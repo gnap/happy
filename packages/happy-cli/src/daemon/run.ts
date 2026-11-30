@@ -22,7 +22,9 @@ import { cleanupDaemonState, checkIfDaemonRunningAndCleanupStaleState } from './
 import { startDaemonControlServer } from './controlServer';
 import { startUnixSocketServer } from './unixSocketServer';
 import { SessionRegistrar } from './sessionRegistrar';
-import { SessionStateSink } from './sessionStateSink';
+import { SessionStateSink, type MirroredSessionState } from './sessionStateSink';
+import { listSessionMirrors, removeSessionMirror, writeSessionMirror, type SessionMirrorRecord } from './sessionMirrorPersistence';
+import { loadSessionCreateRecord } from '@/api/sessionCreateRecord';
 import { readFileSync, writeFileSync } from 'fs';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { basename, dirname, extname, join, resolve } from 'path';
@@ -426,8 +428,50 @@ export async function startDaemon(): Promise<void> {
       activity?: { active: boolean; activeAt: number; thinking: boolean; thinkingAt: number };
     }>();
 
+    /**
+     * Mirrors left by a previous daemon. They seed the LAN view immediately and let a sink for a
+     * session whose process is gone still reach the server after this daemon restarts.
+     */
+    const persistedMirrors = new Map<string, SessionMirrorRecord>();
+    for (const mirror of listSessionMirrors()) {
+      persistedMirrors.set(mirror.tag, mirror);
+      const key = mirror.wireId ?? mirror.sessionUid ?? mirror.tag;
+      if (mirror.metadata || mirror.agentState) {
+        const known = lanSessionState.get(key) ?? {};
+        lanSessionState.set(key, {
+          ...known,
+          ...(mirror.metadata ? { metadata: mirror.metadata } : {}),
+          ...(mirror.agentState ? { agentState: mirror.agentState } : {}),
+        });
+      }
+    }
+
     /** Server-state sinks for local-first sessions, keyed by the CLI's private tag. */
     const sessionStateSinks = new Map<string, SessionStateSink>();
+
+    const mirrorWriteTimers = new Map<string, ReturnType<typeof setTimeout>>();
+    const pendingMirrorWrites = new Map<string, SessionMirrorRecord>();
+    function scheduleSessionMirrorWrite(record: SessionMirrorRecord): void {
+      pendingMirrorWrites.set(record.tag, record);
+      if (mirrorWriteTimers.has(record.tag)) return;
+      const timer = setTimeout(() => {
+        mirrorWriteTimers.delete(record.tag);
+        const pending = pendingMirrorWrites.get(record.tag);
+        if (pending) {
+          pendingMirrorWrites.delete(record.tag);
+          writeSessionMirror(pending);
+        }
+      }, 250);
+      timer.unref?.();
+      mirrorWriteTimers.set(record.tag, timer);
+    }
+
+    function flushSessionMirrorWrites(): void {
+      for (const timer of mirrorWriteTimers.values()) clearTimeout(timer);
+      mirrorWriteTimers.clear();
+      for (const record of pendingMirrorWrites.values()) writeSessionMirror(record);
+      pendingMirrorWrites.clear();
+    }
 
     function stopSessionStateSink(tag: string | undefined): void {
       if (!tag) return;
@@ -438,18 +482,26 @@ export async function startDaemon(): Promise<void> {
       logger.debug(`[state-sink] stopped for ${tag}`);
     }
 
-    function startSessionStateSink(tag: string, serverSessionId: string): void {
+    function startSessionStateSink(tag: string, serverSessionId: string, persisted?: SessionMirrorRecord): void {
       if (sessionStateSinks.has(tag)) return;
       const findTracked = () => Array.from(pidToTrackedSession.values())
         .find((candidate) => candidate.sessionTag === tag);
       const tracked = findTracked();
       // A server-first session already owns its state through the real client. Only the local-first
-      // window — before that process adopts the server id — needs the daemon to speak for it.
-      if (!tracked || tracked.localFirst !== true || tracked.adopted === true) return;
+      // window — before that process adopts the server id — needs the daemon to speak for it. A
+      // persisted mirror is the evidence that a dead process was local-first.
+      if (tracked?.adopted === true) return;
+      if (!tracked && !persisted) return;
+      if (tracked && tracked.localFirst !== true && !persisted) return;
       // The last state seen stays available after the process exits: the point of the sink is
       // that a dead session can still be replayed to the server. The mirror itself may be pruned
       // once the process is no longer tracked, so the sink keeps its own copy.
-      let lastState: { metadata?: { version: number; value: string }; agentState?: { version: number; value: string | null } } | undefined;
+      let lastState: MirroredSessionState | undefined = persisted
+        ? {
+            ...(persisted.metadata ? { metadata: persisted.metadata } : {}),
+            ...(persisted.agentState ? { agentState: persisted.agentState } : {}),
+          }
+        : undefined;
       const sink = new SessionStateSink({
         token: credentials.token,
         sessionId: serverSessionId,
@@ -469,6 +521,13 @@ export async function startDaemon(): Promise<void> {
       sessionStateSinks.set(tag, sink);
       sink.start();
       logger.debug(`[state-sink] started for ${tag} (${serverSessionId})`);
+    }
+
+    for (const mirror of persistedMirrors.values()) {
+      const record = loadSessionCreateRecord(mirror.tag);
+      if (record?.serverSessionId) {
+        startSessionStateSink(mirror.tag, record.serverSessionId, mirror);
+      }
     }
 
     // Session spawning awaiter system
@@ -844,8 +903,11 @@ export async function startDaemon(): Promise<void> {
         generation,
       });
       markSessionArchived(sessionId);
-      // The session is gone for good; a sink would keep a socket open for a row nobody wants.
+      // The session is gone for good; a sink would keep a socket open for a row nobody wants,
+      // and its last mirror is not a reflection of anything the person still holds.
       stopSessionStateSink(tag);
+      if (tag) persistedMirrors.delete(tag);
+      removeSessionMirror(tag);
       return generation;
     };
 
@@ -1136,11 +1198,16 @@ export async function startDaemon(): Promise<void> {
         if (!existingSession.agent && sessionMetadata.flavor) existingSession.agent = sessionMetadata.flavor as TrackedSession['agent'];
       }
       const s = pidToTrackedSession.get(pid);
-      if (s && identity.adopted === true) {
+      if (identity.adopted === true) {
         // The process now owns its own server state; a sink writing the stub's last snapshot
-        // would fight it over the version counter.
-        s.adopted = true;
-        stopSessionStateSink(s.sessionTag ?? tag);
+        // would fight it over the version counter, and the persisted copy is no longer the truth.
+        const mirrorTag = s?.sessionTag ?? tag ?? identity.sessionTag;
+        if (s) s.adopted = true;
+        stopSessionStateSink(mirrorTag);
+        if (mirrorTag) {
+          persistedMirrors.delete(mirrorTag);
+          removeSessionMirror(mirrorTag);
+        }
       }
       if (s?.sessionTag && s.happySessionId && s.localFirst === true && s.adopted !== true) {
         // The registrar normally starts this; a process that learned its id another way still
@@ -3376,6 +3443,23 @@ export async function startDaemon(): Promise<void> {
             known.agentState = change.agentState;
           }
           lanSessionState.set(wireId, known);
+          const mirrorTag = tracked?.sessionTag ?? sessions[wireId]?.sessionTag;
+          if (mirrorTag && tracked?.adopted !== true && (known.metadata || known.agentState)) {
+            // The ciphertext, not the decrypted state: the daemon cannot read it and the server
+            // needs exactly these bytes. Persisting here is what lets a sink survive a restart
+            // even when the session process does not.
+            const record: SessionMirrorRecord = {
+              v: 1,
+              tag: mirrorTag,
+              wireId,
+              ...(tracked?.sessionUid ? { sessionUid: tracked.sessionUid } : {}),
+              ...(known.metadata ? { metadata: known.metadata } : {}),
+              ...(known.agentState ? { agentState: known.agentState } : {}),
+              updatedAt: Date.now(),
+            };
+            persistedMirrors.set(mirrorTag, record);
+            scheduleSessionMirrorWrite(record);
+          }
         }
         lanServer?.broadcast('update', {
           id: `lan-${++lanEventCounter}`,
@@ -4928,6 +5012,7 @@ export async function startDaemon(): Promise<void> {
         sink.stop();
       }
       sessionStateSinks.clear();
+      flushSessionMirrorWrites();
 
       // Update daemon state before shutting down. Deliberately the bounded variant: the
       // regular one retries forever, so on an unreachable server this await would never
