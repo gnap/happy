@@ -998,6 +998,55 @@ export async function startDaemon(): Promise<void> {
           || session.sessionTag === sessionId,
         );
 
+    /**
+     * Everything this machine knows about an address, whether the caller used the server id, the
+     * public uid, the wire address or the private tag.
+     *
+     * Actions arrive from the App with the row id it holds (the uid for a local-first session),
+     * while the process and the persisted record may be keyed by the server id. Resolving once
+     * here is what keeps stop/delete/archive from acting on a name no map uses.
+     */
+    type ResolvedSession = {
+      tracked?: { pid: number; session: TrackedSession };
+      stopped?: { key: string; session: TrackedSession };
+      stored?: { key: string; session: PersistedSession };
+      tag?: string;
+      uid?: string;
+      serverSessionId?: string;
+    };
+    const resolveSession = (address: string): ResolvedSession => {
+      const trackedEntry = activeSessionsBySessionId(address)[0];
+      const stoppedEntry = Object.entries(stoppedSessions).find(([key, session]) =>
+        key === address
+        || session.happySessionId === address
+        || session.wireId === address
+        || session.sessionUid === address
+        || session.sessionTag === address);
+      const storedEntry = Object.entries(sessions).find(([key, session]) =>
+        key === address
+        || session.sessionId === address
+        || session.serverSessionId === address
+        || session.sessionUid === address
+        || session.sessionTag === address);
+      const tracked = trackedEntry ? { pid: trackedEntry[0], session: trackedEntry[1] } : undefined;
+      const stopped = stoppedEntry ? { key: stoppedEntry[0], session: stoppedEntry[1] } : undefined;
+      const stored = storedEntry ? { key: storedEntry[0], session: storedEntry[1] } : undefined;
+      return {
+        ...(tracked ? { tracked } : {}),
+        ...(stopped ? { stopped } : {}),
+        ...(stored ? { stored } : {}),
+        ...(tracked?.session.sessionTag ?? stopped?.session.sessionTag ?? stored?.session.sessionTag
+          ? { tag: tracked?.session.sessionTag ?? stopped?.session.sessionTag ?? stored?.session.sessionTag }
+          : {}),
+        ...(tracked?.session.sessionUid ?? stopped?.session.sessionUid ?? stored?.session.sessionUid
+          ? { uid: tracked?.session.sessionUid ?? stopped?.session.sessionUid ?? stored?.session.sessionUid }
+          : {}),
+        ...(tracked?.session.happySessionId ?? stopped?.session.happySessionId ?? stored?.session.serverSessionId
+          ? { serverSessionId: tracked?.session.happySessionId ?? stopped?.session.happySessionId ?? stored?.session.serverSessionId }
+          : {}),
+      };
+    };
+
     const waitForPidsToExit = async (pids: number[], timeoutMs = 5_000, sessionsByPid?: Map<number, TrackedSession>) => {
       const deadline = Date.now() + timeoutMs;
       let remaining = pids;
@@ -1989,18 +2038,24 @@ export async function startDaemon(): Promise<void> {
     const stopSession = (sessionId: string): boolean => {
       logger.debug(`[DAEMON RUN] Attempting to stop session ${sessionId}`);
 
-      // Try to find by sessionId first
-      for (const [pid, session] of pidToTrackedSession.entries()) {
-        if (session.happySessionId === sessionId ||
-          (sessionId.startsWith('PID-') && pid === parseInt(sessionId.replace('PID-', '')))) {
-
-          signalSession({ pid, scopeUnit: session.scopeUnit }, 'SIGTERM');
-          logger.debug(`[DAEMON RUN] Sent SIGTERM to session ${sessionId} (PID ${pid}${session.scopeUnit ? `, scope ${session.scopeUnit}` : ''})`);
-
-          persistSessionTagBeforeRemove(session);
-          logger.debug(`[DAEMON RUN] Stop requested for session ${sessionId}; keeping it tracked until exit is observed`);
-          return true;
-        }
+      // The caller may address a local-first row by the uid it shows, while the tracked process
+      // carries its server id. Resolve before looking at the PID index.
+      const resolved = resolveSession(sessionId);
+      const active = resolved.tracked
+        ?? (sessionId.startsWith('PID-')
+          ? (() => {
+              const pid = parseInt(sessionId.replace('PID-', ''), 10);
+              const session = pidToTrackedSession.get(pid);
+              return session ? { pid, session } : undefined;
+            })()
+          : undefined);
+      if (active) {
+        const { pid, session } = active;
+        signalSession({ pid, scopeUnit: session.scopeUnit }, 'SIGTERM');
+        logger.debug(`[DAEMON RUN] Sent SIGTERM to session ${sessionId} (PID ${pid}${session.scopeUnit ? `, scope ${session.scopeUnit}` : ''})`);
+        persistSessionTagBeforeRemove(session);
+        logger.debug(`[DAEMON RUN] Stop requested for session ${sessionId}; keeping it tracked until exit is observed`);
+        return true;
       }
 
       logger.debug(`[DAEMON RUN] Session ${sessionId} not found`);
@@ -2049,11 +2104,15 @@ export async function startDaemon(): Promise<void> {
      * session.
      */
     const deleteSession = (sessionId: string): SessionLifecycleResult => {
-      const stored = sessions[sessionId];
-      const tracked = stoppedSessions.get(sessionId)
-        ?? [...pidToTrackedSession.values()].find((session) => session.happySessionId === sessionId);
+      const resolved = resolveSession(sessionId);
+      const tracked = resolved.tracked?.session ?? resolved.stopped?.session;
+      const stored = resolved.stored?.session;
       const known = tracked !== undefined || stored !== undefined;
-      const tag = tracked?.sessionTag || stored?.sessionTag || undefined;
+      const tag = resolved.tag;
+      // The server knows the session by its own id; the App may have addressed this machine by
+      // the uid it holds. Record the deletion under the id the server can act on, and let the
+      // uid/tag carry the lineage.
+      const deletionId = resolved.serverSessionId ?? stored?.sessionId ?? sessionId;
       // A deletion is about the session, not just its row: a process left behind is an orphan no
       // reader can reach.
       const stopped = stopSession(sessionId);
@@ -2061,21 +2120,30 @@ export async function startDaemon(): Promise<void> {
       // is written — a spec that outlived it would put a Scheduling row back for a session the
       // user just deleted.
       forgetPendingSpawnsFor(sessionId, tag);
+      if (deletionId !== sessionId) forgetPendingSpawnsFor(deletionId, tag);
       // Written first: a deletion is a fact every reader has to be able to replay, and the
       // tracking below is what stops being able to tell them.
-      const generation = commitDeletion(sessionId, tag);
-      let removed = stoppedSessions.delete(sessionId);
+      const generation = commitDeletion(deletionId, tag);
+      let removed = false;
+      for (const [key, session] of stoppedSessions) {
+        if (key === sessionId
+          || key === deletionId
+          || session.happySessionId === sessionId
+          || session.wireId === sessionId
+          || session.sessionUid === sessionId
+          || (tag !== undefined && session.sessionTag === tag)) {
+          stoppedSessions.delete(key);
+          removed = true;
+        }
+      }
       if (removed) {
-        logger.debug(`[DAEMON RUN] Deleted session ${sessionId}`);
+        logger.debug(`[DAEMON RUN] Deleted stopped session ${sessionId}`);
       }
       // Also handle the edge case where it's still in active tracking (e.g. delete while running)
-      for (const [pid, session] of pidToTrackedSession.entries()) {
-        if (session.happySessionId === sessionId) {
-          pidToTrackedSession.delete(pid);
-          logger.debug(`[DAEMON RUN] Deleted active session ${sessionId} (PID ${pid})`);
-          removed = true;
-          break;
-        }
+      for (const [pid, session] of activeSessionsBySessionId(sessionId)) {
+        pidToTrackedSession.delete(pid);
+        logger.debug(`[DAEMON RUN] Deleted active session ${sessionId} (PID ${pid})`);
+        removed = true;
       }
       announceLifecycle();
       persistNow();
@@ -2098,12 +2166,13 @@ export async function startDaemon(): Promise<void> {
      * away. A later `running` want is what brings it back.
      */
     const archiveSession = (sessionId: string): SessionLifecycleResult => {
-      const stored = sessions[sessionId];
-      const tracked = stoppedSessions.get(sessionId)
-        ?? [...pidToTrackedSession.values()].find((session) => session.happySessionId === sessionId);
+      const resolved = resolveSession(sessionId);
+      const tracked = resolved.tracked?.session ?? resolved.stopped?.session;
+      const stored = resolved.stored?.session;
       const known = tracked !== undefined || stored !== undefined;
-      const current = specFor(sessionId, tracked?.sessionTag ?? stored?.sessionTag);
-      const tag = tracked?.sessionTag || stored?.sessionTag || current?.tag || undefined;
+      const archiveId = resolved.serverSessionId ?? stored?.sessionId ?? sessionId;
+      const current = specFor(archiveId, resolved.tag) ?? specFor(sessionId, resolved.tag);
+      const tag = resolved.tag ?? current?.tag;
       if (tag === undefined) {
         // A `created` line names the session by its tag. A row this machine never knew cannot be
         // archived, and inventing a tag would make a second lineage.
@@ -2115,6 +2184,7 @@ export async function startDaemon(): Promise<void> {
       }
       // A scheduled spawn would put a Scheduling row back for a session meant to stay away.
       forgetPendingSpawnsFor(sessionId, tag);
+      if (archiveId !== sessionId) forgetPendingSpawnsFor(archiveId, tag);
       let generation: number | undefined;
       if (current?.lifecycle !== 'archived') {
         generation = Math.max(current?.generation ?? 0, stored?.generation ?? 0) + 1;
@@ -2122,7 +2192,7 @@ export async function startDaemon(): Promise<void> {
         lifecycleLog.record({
           op: 'created',
           tag,
-          sessionId,
+          sessionId: archiveId,
           ...(uid !== undefined ? { sessionUid: uid } : {}),
           lifecycle: 'archived',
           generation,
