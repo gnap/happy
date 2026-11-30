@@ -19,6 +19,7 @@ import {
     listSessionCreateRecords,
     loadSessionCreateRecord,
     markSessionCreateRegistered,
+    removeSessionCreateRecord,
     sessionCreateRecordPath,
     writeSessionCreateRecord,
 } from './sessionCreateRecord';
@@ -72,6 +73,16 @@ describe('sessionCreateRecord', () => {
             serverSessionId: 'server-c',
             metadata: 'cipher-metadata',
         });
+    });
+
+    it('removes a record so a deleted session cannot be resurrected', () => {
+        writeSessionCreateRecord(record('tag-remove'));
+        expect(loadSessionCreateRecord('tag-remove')).not.toBeNull();
+
+        removeSessionCreateRecord('tag-remove');
+
+        expect(loadSessionCreateRecord('tag-remove')).toBeNull();
+        expect(listSessionCreateRecords().map((entry) => entry.tag)).not.toContain('tag-remove');
     });
 
     it('skips invalid files instead of failing the whole list', () => {

@@ -14,7 +14,7 @@
  */
 
 import { createHash } from 'node:crypto';
-import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
 import { basename, join } from 'node:path';
 import { configuration } from '@/configuration';
 import { logger } from '@/ui/logger';
@@ -87,6 +87,23 @@ export function writeSessionCreateRecord(record: Omit<SessionCreateRecord, 'v'>)
             /* best effort */
         }
         return full;
+    }
+}
+
+/**
+ * Drop a creation transaction that no longer has a future.
+ *
+ * A deleted or archived session must not be registered by the daemon later: the record exists
+ * only to replay a create the process could not deliver, and its owner has now said the session
+ * is not wanted. Removing it is also how the retrying registrar stops replaying to a server row
+ * that no longer exists.
+ */
+export function removeSessionCreateRecord(tag: string): void {
+    try {
+        const path = sessionCreateRecordPath(tag);
+        if (existsSync(path)) unlinkSync(path);
+    } catch (error) {
+        logger.debug('[session-create] failed to remove the creation record', { tag, error: String(error) });
     }
 }
 

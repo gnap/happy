@@ -24,7 +24,7 @@ import { startUnixSocketServer } from './unixSocketServer';
 import { SessionRegistrar } from './sessionRegistrar';
 import { SessionStateSink, type MirroredSessionState } from './sessionStateSink';
 import { listSessionMirrors, removeSessionMirror, writeSessionMirror, type SessionMirrorRecord } from './sessionMirrorPersistence';
-import { loadSessionCreateRecord } from '@/api/sessionCreateRecord';
+import { loadSessionCreateRecord, removeSessionCreateRecord } from '@/api/sessionCreateRecord';
 import { readFileSync, writeFileSync } from 'fs';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { basename, dirname, extname, join, resolve } from 'path';
@@ -2124,6 +2124,9 @@ export async function startDaemon(): Promise<void> {
       // Written first: a deletion is a fact every reader has to be able to replay, and the
       // tracking below is what stops being able to tell them.
       const generation = commitDeletion(deletionId, tag);
+      // The creation record is a replay of a session the person just removed. Leaving it would
+      // let the registrar resurrect the row on the server after the delete.
+      if (tag) removeSessionCreateRecord(tag);
       let removed = false;
       for (const [key, session] of stoppedSessions) {
         if (key === sessionId
@@ -2199,7 +2202,10 @@ export async function startDaemon(): Promise<void> {
         });
       }
       // The want is on disk; now make the facts match it. Only the process is stopped — the row
-      // stays tracked, which is what lets a later running want resume it.
+      // stays tracked, which is what lets a later running want resume it. The creation record is
+      // not a fact to keep: an archived session must not be registered by a later registrar
+      // tick, and a running want writes a fresh one when it starts.
+      removeSessionCreateRecord(tag);
       const stopped = stopSession(sessionId);
       // Archived means this machine no longer runs the session; the daemon should stop speaking
       // for its state too. The mirror stays for LAN readers, and a later running want starts a
