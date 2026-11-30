@@ -523,13 +523,6 @@ export async function startDaemon(): Promise<void> {
       logger.debug(`[state-sink] started for ${tag} (${serverSessionId})`);
     }
 
-    for (const mirror of persistedMirrors.values()) {
-      const record = loadSessionCreateRecord(mirror.tag);
-      if (record?.serverSessionId) {
-        startSessionStateSink(mirror.tag, record.serverSessionId, mirror);
-      }
-    }
-
     // Session spawning awaiter system
     const pidToAwaiter = new Map<number, (session: TrackedSession) => void>();
 
@@ -2138,6 +2131,10 @@ export async function startDaemon(): Promise<void> {
       // The want is on disk; now make the facts match it. Only the process is stopped — the row
       // stays tracked, which is what lets a later running want resume it.
       const stopped = stopSession(sessionId);
+      // Archived means this machine no longer runs the session; the daemon should stop speaking
+      // for its state too. The mirror stays for LAN readers, and a later running want starts a
+      // fresh sink when the process reports again.
+      stopSessionStateSink(tag);
       announceLifecycle();
       persistNow();
       return {
@@ -2179,6 +2176,16 @@ export async function startDaemon(): Promise<void> {
       }
       return sessionId === undefined ? undefined : folded.get(sessionId);
     };
+
+    // A persisted mirror is enough to start a sink for a session whose process is gone, but not
+    // for one this machine put away: the archive is the newer want, and its state no longer moves.
+    for (const mirror of persistedMirrors.values()) {
+      if (specFor(undefined, mirror.tag)?.lifecycle === 'archived') continue;
+      const record = loadSessionCreateRecord(mirror.tag);
+      if (record?.serverSessionId) {
+        startSessionStateSink(mirror.tag, record.serverSessionId, mirror);
+      }
+    }
 
     /**
      * Tells whoever is reading on a live socket that the log has moved.
