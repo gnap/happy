@@ -242,13 +242,9 @@ export async function runClaude(credentials: Credentials, options: StartOptions 
         response = localSession;
         localFirstStart = true;
         machineRegistration.catch((error: unknown) => logger.debug('[START] Machine registration failed:', error));
-        serverAnswer
-            .then((fresh) => {
-                if (fresh) {
-                    logger.debug(`[START] Local-first session ${localSession.sessionUid} is named ${fresh.id} by the server`);
-                }
-            })
-            .catch((error: unknown) => logger.debug('[START] Server create still pending for the local-first session:', error));
+        serverAnswer.catch((error: unknown) => {
+            logger.debug('[START] Server create still pending for the local-first session:', error);
+        });
     } else {
         [, response] = await Promise.all([machineRegistration, serverAnswer]);
     }
@@ -358,7 +354,12 @@ export async function runClaude(credentials: Credentials, options: StartOptions 
     // The daemon needs the names this process currently holds, not only the address it uses:
     // a local-first process reports under its uid and has no server id until the daemon's
     // server sink learns one. The webhook/hello carries both so adoption never erases a name.
-    const reportIdentity = {
+    const reportIdentity: {
+        sessionTag: string;
+        sessionUid?: string;
+        serverSessionId?: string;
+        localFirst?: boolean;
+    } = {
         sessionTag,
         ...(response.sessionUid !== undefined ? { sessionUid: response.sessionUid } : {}),
         ...(response.serverSessionId !== undefined ? { serverSessionId: response.serverSessionId } : {}),
@@ -436,7 +437,7 @@ export async function runClaude(credentials: Credentials, options: StartOptions 
     const sessionClientOpts = options.resumeAfterSeq !== undefined
         ? { initialLastSeq: options.resumeAfterSeq }
         : undefined;
-    const session = localFirstStart
+    let session = localFirstStart
         ? createOfflineSessionStub({
             tag: sessionTag,
             ...(response.sessionUid !== undefined ? { sessionUid: response.sessionUid } : {}),
@@ -1150,6 +1151,70 @@ export async function runClaude(credentials: Credentials, options: StartOptions 
     });
 
     registerKillSessionHandler(session.rpcHandlerManager, () => cleanup(true));
+
+    /**
+     * Replace the offline stub with the client the server named.
+     *
+     * The process started before the server answered, on a client addressed by its uid. Once the
+     * create lands, the server's id is the address the server channel speaks, so the real client
+     * takes over while the daemon keeps addressing the same lineage by uid. The swap carries the
+     * runner's handlers and listeners; the tag-keyed log/outbox are already the handover, and the
+     * real client seeds (and dedupes) from them. Adoption is retried without limit for the same
+     * reason the cold-start wait is: giving up leaves the session alive but deaf to the App.
+     */
+    let adoptedServerSession = false;
+    const adoptLocalFirstSession = async (): Promise<void> => {
+        let fresh = await serverAnswer.catch((error: unknown) => {
+            logger.debug('[START] Server create still pending for the local-first session:', error);
+            return null;
+        });
+        for (let wait = 5_000; !fresh; wait = Math.min(wait * 2, 60_000)) {
+            await delay(wait);
+            fresh = await api.getOrCreateSession({
+                tag: sessionTag,
+                site: machineId,
+                metadata,
+                state,
+                existingEncryptionKey,
+            }).catch((error: unknown) => {
+                logger.debug('[START] Still cannot reach the server for the local-first session:', error);
+                return null;
+            });
+        }
+        if (!fresh || adoptedServerSession) return;
+        adoptedServerSession = true;
+
+        // What the stub accumulated while the server was away is newer than the create payload:
+        // it has the lanSocket declaration and any mode change the person made. Keep that view on
+        // the real client rather than letting its first write roll the row back to what the
+        // create happened to carry.
+        const stub = session;
+        const localMetadata = stub.getMetadata();
+        const localAgentState = stub.getAgentState();
+        const adopted = {
+            ...fresh,
+            ...(localMetadata ? { metadata: localMetadata } : {}),
+            ...(localAgentState ? { agentState: localAgentState } : {}),
+        };
+
+        const real = api.sessionSyncClient(adopted, true);
+        if (handleUserMessage) {
+            real.onUserMessage(handleUserMessage);
+        }
+        if (currentSession) {
+            currentSession.adoptClient(real);
+        }
+        session = real;
+        reportIdentity.serverSessionId = fresh.id;
+        reportToDaemon();
+        // The stub declared the LAN capability only to the daemon; the server's copy must carry
+        // it too, or a reader that has only the server treats the session as server-only.
+        real.updateAgentState((current) => ({ ...current, lanSocket: true }));
+        logger.debug(`[START] Adopted server session ${fresh.id} for local-first ${fresh.sessionUid ?? ''}`);
+    };
+    if (localFirstStart) {
+        void adoptLocalFirstSession();
+    }
 
     // Create claude loop
     const exitCode = await loop({

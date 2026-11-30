@@ -682,6 +682,13 @@ export class ApiSessionClient extends EventEmitter {
             logger.debug(`[API] restored ${restoredOutbox.entries.length} unsent message(s) from disk`);
             this.sendSync.invalidate();
         }
+        // A message in the outbox was already handed to the agent -- by this process before a
+        // restart, or by the offline stub this client may have just adopted. The server's echo of
+        // it carries the same localId, and without this the receive path would treat that echo as
+        // a new user turn and answer twice.
+        for (const entry of restoredOutbox.entries) {
+            this.routedMessageIds.add(`local:${entry.localId}`);
+        }
         // Seed the counter even when the queue came back empty -- that is precisely why it
         // is stored apart from the entries.
         const writerChanged = restoredOutbox.site !== undefined && restoredOutbox.site !== this.site;

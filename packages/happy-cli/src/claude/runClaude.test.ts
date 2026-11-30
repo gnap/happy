@@ -309,7 +309,11 @@ describe('runClaude resume plumbing', () => {
       true,
       expect.objectContaining({ serverCursorPending: true }),
     );
-    expect(mocks.mockNotifyDaemonSessionStarted).toHaveBeenCalledWith('session-1', expect.anything());
+    expect(mocks.mockNotifyDaemonSessionStarted).toHaveBeenCalledWith(
+      'session-1',
+      expect.anything(),
+      expect.objectContaining({ sessionTag: 'session-tag-1' }),
+    );
     expect(loop).toHaveBeenCalled();
   });
 
