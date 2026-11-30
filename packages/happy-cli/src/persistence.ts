@@ -360,7 +360,14 @@ function migrateSettings(raw: any, fromVersion: number): any {
  * whether it's running, stopped, or archived.
  */
 export interface PersistedSession {
+  /**
+   * The stable local address: the server id for a registered session, the public `sessionUid`
+   * for a local-first one. `serverSessionId` carries the server's name when it exists.
+   */
   sessionId: string;
+  sessionUid?: string;
+  serverSessionId?: string;
+  localFirst?: boolean;
   directory: string;
   sessionTag: string;
   agent: string;
@@ -419,6 +426,8 @@ export interface PersistedSession {
 export interface PendingSpawnSpec {
   /** The lineage tag, minted by the daemon so the session is nameable before it reports. */
   tag: string;
+  /** The public lineage name; a reader can key a pending row by it before the tag's log is written. */
+  sessionUid?: string;
   directory: string;
   agent: string;
   /** The spec revision this spawn realizes. */

@@ -29,7 +29,7 @@
 
 import { EventEmitter } from 'node:events';
 import { randomUUID } from 'node:crypto';
-import { encodeBase64, encrypt } from '@/api/encryption';
+import { decodeBase64, decrypt, encodeBase64, encrypt } from '@/api/encryption';
 import { loadOutbox, saveOutbox, type OutboxEntry } from '@/api/outboxPersistence';
 import { appendSessionLog } from '@/api/sessionLog';
 import {
@@ -45,15 +45,36 @@ import {
     type SessionRecord,
 } from '@/api/sessionPayloads';
 import type { ApiSessionClient, ACPMessageData, ACPProvider, OutputFormatData } from '@/api/apiSession';
-import type { AgentState, A2AInboxMessage, A2AInboxState, Metadata } from '@/api/types';
+import {
+    sanitizeSessionMetadataForApp,
+    UserMessageSchema,
+    type AgentState,
+    type A2AInboxMessage,
+    type A2AInboxState,
+    type Metadata,
+    type UserMessage,
+} from '@/api/types';
+import { RpcHandlerManager } from '@/api/rpc/RpcHandlerManager';
+import { mapClaudeLogMessageToSessionEnvelopes, type ClaudeSessionProtocolState } from '@/claude/utils/sessionProtocolMapper';
+import { forwardSessionEventToDaemon } from '@/daemon/unixSocketClient';
+import { logger } from '@/ui/logger';
 import type { SessionEnvelope } from '@slopus/happy-wire';
 import type { RawJSONLines } from '@/claude/types';
 
 export type OfflineSessionStubOptions = {
     /** Client-owned session identity. The outbox is keyed by it, so the reconnected client finds these messages. */
     tag: string;
+    /**
+     * The public lineage name. A local-first session is addressed by it on the daemon/LAN before
+     * the server issues an id; older callers omit it and fall back to the historical
+     * `offline-<tag>` synthetic id.
+     */
+    sessionUid?: string;
     /** Writer identity, stamped onto envelopes as `site`. */
     site?: string;
+    /** The session's local metadata/state, so the runner and the LAN mirror have real values. */
+    metadata?: Metadata;
+    agentState?: AgentState | null;
     encryptionKey: Uint8Array;
     encryptionVariant: 'legacy' | 'dataKey';
 };
@@ -61,7 +82,7 @@ export type OfflineSessionStubOptions = {
 class OfflineSessionStub extends EventEmitter {
     readonly sessionId: string;
     readonly sessionEncryptionKey: Uint8Array;
-    readonly rpcHandlerManager = { registerHandler: () => {} };
+    readonly rpcHandlerManager: RpcHandlerManager;
 
     private readonly tag: string;
     private readonly site: string | undefined;
@@ -70,14 +91,50 @@ class OfflineSessionStub extends EventEmitter {
     private readonly queued: OutboxEntry[];
     /** Next value of the per-writer envelope counter; seeded from disk, see `queueRecord`. */
     private nextN: number;
+    private metadata: Metadata;
+    private metadataVersion = 0;
+    private agentState: AgentState | null;
+    private agentStateVersion = 0;
+    private presence: { thinking: boolean; thinkingAt: number; startedAt: number };
+    private pendingMessages: UserMessage[] = [];
+    private pendingMessageCallback: ((data: UserMessage) => void) | null = null;
+    private readonly routedMessageIds = new Set<string>();
+    private claudeSessionProtocolState: ClaudeSessionProtocolState = {
+        currentTurnId: null,
+        uuidToProviderSubagent: new Map<string, string>(),
+        taskPromptToSubagents: new Map<string, string[]>(),
+        providerSubagentToSessionSubagent: new Map<string, string>(),
+        subagentTitles: new Map<string, string>(),
+        bufferedSubagentMessages: new Map<string, RawJSONLines[]>(),
+        hiddenParentToolCalls: new Set<string>(),
+        startedSubagents: new Set<string>(),
+        activeSubagents: new Set<string>(),
+    };
 
     constructor(opts: OfflineSessionStubOptions) {
         super();
-        this.sessionId = `offline-${opts.tag}`;
+        this.sessionId = opts.sessionUid ?? `offline-${opts.tag}`;
         this.tag = opts.tag;
         this.site = opts.site;
         this.sessionEncryptionKey = opts.encryptionKey;
         this.encryptionVariant = opts.encryptionVariant;
+        this.metadata = opts.metadata ?? ({} as Metadata);
+        this.agentState = opts.agentState ?? null;
+        this.presence = { thinking: false, thinkingAt: 0, startedAt: Date.now() };
+        this.rpcHandlerManager = new RpcHandlerManager({
+            scopePrefix: this.sessionId,
+            encryptionKey: opts.encryptionKey,
+            encryptionVariant: opts.encryptionVariant,
+            logger: (message, data) => {
+                // The stub must not depend on the UI logger for request failures; keep the
+                // diagnostics available to the daemon log without throwing in tests.
+                try {
+                    logger.debug(message, data);
+                } catch {
+                    /* logging must never break an RPC */
+                }
+            },
+        });
         const restored = loadOutbox(opts.tag);
         this.queued = restored.entries;
         // Continue the counter rather than restarting it: the reconnected client reads this
@@ -94,7 +151,7 @@ class OfflineSessionStub extends EventEmitter {
         const encrypted = encodeBase64(encrypt(this.sessionEncryptionKey, this.encryptionVariant, record));
         this.queued.push({ localId, content: encrypted });
         // Same ciphertext string as the outbox entry, so the log and the queue agree on bytes.
-        appendSessionLog(this.tag, this.site, {
+        const anchor = appendSessionLog(this.tag, this.site, {
             id: localId,
             localId,
             dir: 'out',
@@ -102,6 +159,10 @@ class OfflineSessionStub extends EventEmitter {
             c: encrypted,
         });
         saveOutbox(this.tag, { entries: this.queued, nextN: this.nextN, site: this.site });
+        // A live LAN reader learns that the log moved; the entry itself is then fetched by
+        // `(site,n)`/byte anchor. Without this a local-first session's output is only visible on
+        // the next explicit read, which reads as "the agent is silent".
+        forwardSessionEventToDaemon({ t: 'log-grew', id: this.sessionId, head: anchor });
     }
 
     private withWriterIdentity(envelope: SessionEnvelope): SessionEnvelope {
@@ -138,7 +199,16 @@ class OfflineSessionStub extends EventEmitter {
         this.queueAgentRecord(buildAgentMessagePayload(provider, body));
     }
 
-    sendClaudeSessionMessage(_body: RawJSONLines): void {}
+    sendClaudeSessionMessage(body: RawJSONLines): void {
+        // The real client's mapper is the one place that knows a Claude transcript line's turn,
+        // subagent and tool structure. Reuse it so an offline session's log is byte-for-byte the
+        // shape a reconnected client would have written.
+        const mapped = mapClaudeLogMessageToSessionEnvelopes(body, this.claudeSessionProtocolState);
+        this.claudeSessionProtocolState.currentTurnId = mapped.currentTurnId;
+        for (const envelope of mapped.envelopes) {
+            this.sendSessionProtocolMessage(envelope);
+        }
+    }
 
     sendSessionProtocolMessage(envelope: SessionEnvelope, extraMeta?: Record<string, unknown>): void {
         // Counter issued on the line above the enqueue, as in ApiSessionClient: an `n`
@@ -157,10 +227,32 @@ class OfflineSessionStub extends EventEmitter {
         this.queueAgentRecord(buildSessionEventPayload(eventId, event), eventId);
     }
 
-    sendSessionDeath(): void {}
-    setThinking(_thinking: boolean): boolean { return false; }
+    sendSessionDeath(): void {
+        // No socket exists yet, but the daemon's LAN view is what other clients see; tell it the
+        // session is over rather than leaving the last presence snapshot claiming otherwise.
+        forwardSessionEventToDaemon({ t: 'session-end', id: this.sessionId, time: Date.now() });
+    }
+
+    setThinking(thinking: boolean): boolean {
+        if (this.presence.thinking === thinking) {
+            return false;
+        }
+        this.presence = {
+            ...this.presence,
+            thinking,
+            thinkingAt: thinking ? Date.now() : 0,
+        };
+        forwardSessionEventToDaemon({
+            t: 'session-alive',
+            id: this.sessionId,
+            time: Date.now(),
+            ...this.presence,
+        });
+        return true;
+    }
+
     getPresence(): { thinking: boolean; thinkingAt: number; startedAt: number } {
-        return { thinking: false, thinkingAt: 0, startedAt: 0 };
+        return { ...this.presence };
     }
     sendUsageData(_usage: unknown, _model?: string): void {}
     sendCursorQuotaReport(_payload: unknown): void {}
@@ -172,17 +264,50 @@ class OfflineSessionStub extends EventEmitter {
         return output;
     }
 
-    // ── Metadata / state (ignored while offline) ─────────────────────────────
+    // ── Metadata / state (local, mirrored to the daemon while offline) ───────
 
-    getMetadata(): Metadata | null { return null; }
+    getMetadata(): Metadata | null { return this.metadata; }
 
-    updateMetadata(_handler: (metadata: Metadata) => Metadata): Promise<void> {
+    updateMetadata(handler: (metadata: Metadata) => Metadata): Promise<void> {
+        const next = sanitizeSessionMetadataForApp(handler(this.metadata)) as Metadata;
+        this.metadata = next;
+        this.metadataVersion += 1;
+        try {
+            // The daemon cannot decrypt this; it only has to carry the ciphertext to LAN readers
+            // and (through the create record) to the server sink later.
+            forwardSessionEventToDaemon({
+                t: 'update-session',
+                id: this.sessionId,
+                metadata: {
+                    version: this.metadataVersion,
+                    value: encodeBase64(encrypt(this.sessionEncryptionKey, this.encryptionVariant, next)),
+                },
+            });
+        } catch {
+            /* a best-effort LAN mirror must not break the runner */
+        }
         return Promise.resolve();
     }
 
-    getAgentState(): AgentState | null { return null; }
+    getAgentState(): AgentState | null { return this.agentState; }
 
-    updateAgentState(_handler: (state: AgentState) => AgentState): void {}
+    updateAgentState(handler: (state: AgentState) => AgentState): void {
+        const next = handler(this.agentState ?? ({} as AgentState));
+        this.agentState = next;
+        this.agentStateVersion += 1;
+        try {
+            forwardSessionEventToDaemon({
+                t: 'update-session',
+                id: this.sessionId,
+                agentState: {
+                    version: this.agentStateVersion,
+                    value: encodeBase64(encrypt(this.sessionEncryptionKey, this.encryptionVariant, next)),
+                },
+            });
+        } catch {
+            /* best effort */
+        }
+    }
 
     // ── A2A inbox (empty while offline) ──────────────────────────────────────
 
@@ -198,7 +323,66 @@ class OfflineSessionStub extends EventEmitter {
 
     // ── Incoming message handler ──────────────────────────────────────────────
 
-    onUserMessage(_callback: (data: unknown) => void): void {}
+    onUserMessage(callback: (data: UserMessage) => void): void {
+        this.pendingMessageCallback = callback;
+        while (this.pendingMessages.length > 0) {
+            callback(this.pendingMessages.shift()!);
+        }
+    }
+
+    /**
+     * A user message that arrived over the LAN while the server was unavailable.
+     *
+     * It is handed to the agent through the same callback a server-delivered message would use,
+     * recorded in the tag log for LAN readers, and queued in the durable outbox under the App's
+     * localId. The server sink (the real client on adoption, or the daemon's registrar) replays
+     * it later and dedupes on that localId, so it cannot become two messages.
+     */
+    deliverLanUserMessage(payload: { localId: string; content: string }): boolean {
+        const body = decrypt(this.sessionEncryptionKey, this.encryptionVariant, decodeBase64(payload.content));
+        if (body == null || typeof body !== 'object') {
+            logger.debug('[stub] LAN user message did not decrypt; dropping', { sessionId: this.sessionId });
+            return false;
+        }
+        const key = `local:${payload.localId}`;
+        if (this.routedMessageIds.has(key)) {
+            return true;
+        }
+        this.routedMessageIds.add(key);
+        if (this.routedMessageIds.size > 1000) {
+            this.routedMessageIds.clear();
+            this.routedMessageIds.add(key);
+        }
+
+        const entry = {
+            id: payload.localId,
+            localId: payload.localId,
+            dir: 'in' as const,
+            at: Date.now(),
+            c: payload.content,
+        };
+        const anchor = appendSessionLog(this.tag, this.site, entry);
+        forwardSessionEventToDaemon({ t: 'log-entry', id: this.sessionId, entry, anchor });
+        if (!this.queued.some((queued) => queued.localId === payload.localId)) {
+            this.queued.push({ localId: payload.localId, content: payload.content });
+            saveOutbox(this.tag, { entries: this.queued, nextN: this.nextN, site: this.site });
+        }
+
+        const parsed = UserMessageSchema.safeParse(body);
+        if (!parsed.success) {
+            logger.debug('[stub] LAN user message did not parse as a user message', {
+                sessionId: this.sessionId,
+                keys: Object.keys(body as Record<string, unknown>),
+            });
+            return true;
+        }
+        if (this.pendingMessageCallback) {
+            this.pendingMessageCallback(parsed.data);
+        } else {
+            this.pendingMessages.push(parsed.data);
+        }
+        return true;
+    }
 
     // ── Connection state ──────────────────────────────────────────────────────
 

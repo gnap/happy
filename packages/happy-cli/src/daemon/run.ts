@@ -21,6 +21,7 @@ import { writeDaemonState, DaemonLocallyPersistedState, readDaemonState, acquire
 import { cleanupDaemonState, checkIfDaemonRunningAndCleanupStaleState } from './controlClient';
 import { startDaemonControlServer } from './controlServer';
 import { startUnixSocketServer } from './unixSocketServer';
+import { SessionRegistrar } from './sessionRegistrar';
 import { readFileSync, writeFileSync } from 'fs';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { basename, dirname, extname, join, resolve } from 'path';
@@ -482,8 +483,8 @@ export async function startDaemon(): Promise<void> {
       // same write-once file when it starts its metadata, so this is the uid it will use — and it
       // means a scheduled row can be named by something other than the CLI's private tag from the
       // moment it is listed. A failed write still leaves the row keyed the older way.
-      resolveSessionUid(spec.tag);
-      pendingSpawns.set(spec.tag, spec);
+      const sessionUid = resolveSessionUid(spec.tag);
+      pendingSpawns.set(spec.tag, { ...spec, sessionUid });
       armPendingSpawnExpiry(spec.tag, PENDING_SPAWN_GRACE_MS);
       persistNow();
     };
@@ -571,8 +572,22 @@ export async function startDaemon(): Promise<void> {
       if (!record.id) {
         return 'skipped';
       }
-      const existing = sessions[record.id];
+      // A local-first session is stored under its uid, not the server id. The server's poll record
+      // has no uid (that lives in encrypted metadata), so the only links are the adoption the CLI
+      // already reported (`serverSessionId`) or — when the server's changed list carries one — the
+      // tag. Fold the record into that row rather than growing a second row for one lineage.
+      const localFirstRow = sessions[record.id]
+        ? undefined
+        : Object.values(sessions).find((row) =>
+            row.serverSessionId === record.id
+            || (record.tag !== undefined
+              && row.sessionTag === record.tag
+              && row.localFirst === true
+              && row.serverSessionId === undefined),
+          );
+      const existing = sessions[record.id] ?? localFirstRow;
       if (existing) {
+        if (existing.serverSessionId === undefined) existing.serverSessionId = record.id;
         existing.lastSeq = Math.max(existing.lastSeq ?? 0, record.seq ?? 0);
         if (!existing.sessionTag && record.tag) existing.sessionTag = record.tag;
         if (!existing.serverMetadata && record.metadata) {
@@ -859,7 +874,14 @@ export async function startDaemon(): Promise<void> {
 
     const activeSessionsBySessionId = (sessionId: string): Array<[number, TrackedSession]> =>
       Array.from(pidToTrackedSession.entries())
-        .filter(([, session]) => session.happySessionId === sessionId);
+        // A reader may address a local-first session by its public uid, by the wire id, or (for
+        // compatibility with older clients) by its private tag; all name the same process.
+        .filter(([, session]) =>
+          session.happySessionId === sessionId
+          || session.wireId === sessionId
+          || session.sessionUid === sessionId
+          || session.sessionTag === sessionId,
+        );
 
     const waitForPidsToExit = async (pids: number[], timeoutMs = 5_000, sessionsByPid?: Map<number, TrackedSession>) => {
       const deadline = Date.now() + timeoutMs;
@@ -939,7 +961,16 @@ export async function startDaemon(): Promise<void> {
     };
 
     // Handle webhook from happy session reporting itself
-    const onHappySessionWebhook = (sessionId: string, sessionMetadata: Metadata) => {
+    const onHappySessionWebhook = (
+      sessionId: string,
+      sessionMetadata: Metadata,
+      identity: {
+        sessionUid?: string;
+        sessionTag?: string;
+        serverSessionId?: string;
+        localFirst?: boolean;
+      } = {},
+    ) => {
       logger.debugLargeJson(`[DAEMON RUN] Session reported`, sessionMetadata);
 
       const pid = sessionMetadata.hostPid;
@@ -948,31 +979,47 @@ export async function startDaemon(): Promise<void> {
         return;
       }
 
-      logger.debug(`[DAEMON RUN] Session webhook: ${sessionId}, PID: ${pid}, started by: ${sessionMetadata.startedBy || 'unknown'}`);
+      // A local-first session is named by its public uid on every local channel, even after the
+      // server names it. A server-created session keeps the server id as its wire address. The
+      // `sessionId` field is the caller's current address and remains the compatibility input for
+      // an older CLI that sends no identity at all.
+      const localFirst = identity.localFirst === true;
+      const sessionUid = identity.sessionUid ?? (localFirst ? sessionId : undefined);
+      const serverSessionId = identity.serverSessionId ?? (localFirst ? undefined : sessionId);
+      const wireId = localFirst ? (sessionUid ?? sessionId) : (serverSessionId ?? sessionId);
+      const tag = identity.sessionTag ?? sessionMetadata.sessionTag;
+
+      logger.debug(`[DAEMON RUN] Session webhook: ${wireId} (server ${serverSessionId ?? 'pending'}), PID: ${pid}, started by: ${sessionMetadata.startedBy || 'unknown'}`);
       logger.debug(`[DAEMON RUN] Current tracked sessions before webhook: ${Array.from(pidToTrackedSession.keys()).join(', ')}`);
       // A process that reports after its session was archived is the orphan the archive was meant
       // to remove, not a session coming back. Registering it would append a newer `created` and
       // undo the want; the tombstone is the stronger statement, so the process is signalled
       // instead. This is the half the reconciler cannot finish when it had no tracked PID to stop.
-      if (archivedSessionIds[sessionId]) {
-        logger.debug(`[DAEMON RUN] Session ${sessionId} reported after being archived; stopping PID ${pid}`);
+      if (archivedSessionIds[wireId] || (serverSessionId !== undefined && archivedSessionIds[serverSessionId])) {
+        logger.debug(`[DAEMON RUN] Session ${wireId} reported after being archived; stopping PID ${pid}`);
         signalSession({ pid }, 'SIGTERM');
         return;
       }
-      if (!replaceDuplicateActiveSessions(sessionId, pid)) {
+      if (!replaceDuplicateActiveSessions(wireId, pid)) {
         return;
       }
-      stoppedSessions.delete(sessionId);
+      stoppedSessions.delete(wireId);
+      if (serverSessionId !== undefined) stoppedSessions.delete(serverSessionId);
 
       // Check if we already have this PID (daemon-spawned)
       const existingSession = pidToTrackedSession.get(pid);
 
       if (existingSession && existingSession.startedBy === 'daemon') {
-        // Update daemon-spawned session with reported data
-        existingSession.happySessionId = sessionId;
+        // Update daemon-spawned session with reported data. A local-first process keeps reporting
+        // without a server id even after the daemon's registrar learned one; that report must not
+        // erase the adoption.
+        existingSession.happySessionId = serverSessionId ?? existingSession.happySessionId;
+        existingSession.wireId = wireId;
+        existingSession.sessionUid = sessionUid;
+        existingSession.localFirst = localFirst;
         existingSession.happySessionMetadataFromLocalWebhook = sessionMetadata;
-        if (sessionMetadata.sessionTag) {
-          existingSession.sessionTag = sessionMetadata.sessionTag;
+        if (tag) {
+          existingSession.sessionTag = tag;
         }
         existingSession.lastHeartbeat = Date.now();
         // It just reported itself, so it is running: whatever an earlier disconnect wrote down
@@ -983,9 +1030,11 @@ export async function startDaemon(): Promise<void> {
         existingSession.exitSignal = undefined;
         logger.debug(`[DAEMON RUN] Updated daemon-spawned session ${sessionId} with metadata`);
 
-        // Resolve any awaiter for this PID
+        // Resolve any awaiter for this PID. A local-first report without a server id is not the
+        // answer a blocking spawn waiter needs; that waiter stays armed for the adoption report,
+        // while an `expectAccepted` caller was already answered when the process was launched.
         const awaiter = pidToAwaiter.get(pid);
-        if (awaiter) {
+        if (awaiter && serverSessionId !== undefined) {
           pidToAwaiter.delete(pid);
           awaiter(existingSession);
           logger.debug(`[DAEMON RUN] Resolved session awaiter for PID ${pid}`);
@@ -994,11 +1043,14 @@ export async function startDaemon(): Promise<void> {
         // New session started externally (or re-registration after daemon restart)
         const trackedSession: TrackedSession = {
           startedBy: sessionMetadata.startedBy === 'daemon' ? 'daemon' : 'happy directly - likely by user from terminal',
-          happySessionId: sessionId,
+          happySessionId: serverSessionId,
+          wireId,
+          sessionUid,
+          localFirst,
           happySessionMetadataFromLocalWebhook: sessionMetadata,
           pid,
           directory: sessionMetadata.path,
-          sessionTag: sessionMetadata.sessionTag,
+          sessionTag: tag,
           agent: (sessionMetadata.flavor as TrackedSession['agent']) ?? 'cursor',
           // A session that survived a daemon restart is still in its scope; reading it back from
           // /proc keeps it kill-routable without relying on persisted state.
@@ -1006,15 +1058,19 @@ export async function startDaemon(): Promise<void> {
           lastHeartbeat: Date.now(),
           // A session restarted into the desktop keeps that mode across a daemon restart; the
           // flag is in the persisted record, and this is where a surviving process rejoins.
-          ...(sessions[sessionId]?.requiresDesktop ? { requiresDesktop: true } : {}),
+          ...(sessions[wireId]?.requiresDesktop ? { requiresDesktop: true } : {}),
         };
         pidToTrackedSession.set(pid, trackedSession);
-        logger.debug(`[DAEMON RUN] Registered session ${sessionId} (started by: ${trackedSession.startedBy})`);
+        logger.debug(`[DAEMON RUN] Registered session ${wireId} (started by: ${trackedSession.startedBy})`);
       } else {
         // Existing external session: refresh heartbeat and fill in any missing fields
         existingSession.lastHeartbeat = Date.now();
+        if (!existingSession.wireId) existingSession.wireId = wireId;
+        if (!existingSession.sessionUid) existingSession.sessionUid = sessionUid;
+        if (localFirst) existingSession.localFirst = true;
+        if (!existingSession.happySessionId && serverSessionId !== undefined) existingSession.happySessionId = serverSessionId;
         if (!existingSession.directory && sessionMetadata.path) existingSession.directory = sessionMetadata.path;
-        if (!existingSession.sessionTag && sessionMetadata.sessionTag) existingSession.sessionTag = sessionMetadata.sessionTag;
+        if (!existingSession.sessionTag && tag) existingSession.sessionTag = tag;
         if (!existingSession.agent && sessionMetadata.flavor) existingSession.agent = sessionMetadata.flavor as TrackedSession['agent'];
       }
       const s = pidToTrackedSession.get(pid);
@@ -1033,6 +1089,7 @@ export async function startDaemon(): Promise<void> {
         // after a restart is written once without an id, and when the server later names it the same
         // session has to be written again — a reader keys on the id, and an entry that never carries
         // one leaves it hanging on a tag forever.
+        const storeKey = s.wireId ?? s.happySessionId;
         const knownLifecycle = lifecycleLog.read();
         const alreadyWritten = knownLifecycle.some((entry) => entry.op === 'created'
           && entry.tag === s.sessionTag
@@ -1050,17 +1107,23 @@ export async function startDaemon(): Promise<void> {
             // came to the process from the spawn spec, so a restart's creation is not mistaken for
             // the original one.
             lifecycle: 'running',
-            generation: s.generation ?? sessions[s.happySessionId]?.generation ?? 0,
+            generation: s.generation ?? sessions[storeKey]?.generation ?? 0,
           });
           announceLifecycle();
         }
-        const existing = sessions[s.happySessionId];
-        sessions[s.happySessionId] = {
+        // If the server poll already imported this id as a separate row, fold that record into the
+        // local-first row rather than leaving two rows for one lineage.
+        const imported = s.happySessionId !== storeKey ? sessions[s.happySessionId] : undefined;
+        const existing = sessions[storeKey] ?? imported;
+        sessions[storeKey] = {
           // Spread first so what the server imported for this row — its ciphertext and versions —
           // is not thrown away by this machine running the session itself. The fields below are
           // this machine's own facts and win over whatever was recorded.
           ...existing,
-          sessionId: s.happySessionId,
+          sessionId: storeKey,
+          ...(s.sessionUid ? { sessionUid: s.sessionUid } : {}),
+          serverSessionId: s.happySessionId,
+          ...(s.localFirst ? { localFirst: true } : {}),
           directory: s.directory ?? existing?.directory ?? '',
           sessionTag: s.sessionTag ?? existing?.sessionTag ?? '',
           agent: s.agent ?? existing?.agent ?? 'cursor',
@@ -1073,6 +1136,49 @@ export async function startDaemon(): Promise<void> {
           generation: s.generation ?? existing?.generation,
           // A row this machine runs is this machine's own answer, whatever it was before: its
           // liveness is no longer the server's word.
+          origin: 'daemon',
+          ...(s.requiresDesktop || existing?.requiresDesktop ? { requiresDesktop: true } : {}),
+        };
+        if (s.happySessionId !== storeKey) {
+          delete sessions[s.happySessionId];
+        }
+      } else if (s?.wireId && s.sessionTag) {
+        // Local-first, before the server names it. The row is keyed by the uid readers already
+        // hold, and the lifecycle entry carries only the tag/uid — no server id exists yet.
+        const storeKey = s.wireId;
+        const knownLifecycle = lifecycleLog.read();
+        const alreadyWritten = knownLifecycle.some((entry) => entry.op === 'created'
+          && entry.tag === s.sessionTag
+          && entry.sessionId === undefined);
+        if (!alreadyWritten) {
+          const uid = s.sessionUid ?? sessionUidOfTag(s.sessionTag);
+          lifecycleLog.record({
+            op: 'created',
+            tag: s.sessionTag,
+            ...(uid !== undefined ? { sessionUid: uid } : {}),
+            directory: s.directory,
+            agent: s.agent,
+            lifecycle: 'running',
+            generation: s.generation ?? sessions[storeKey]?.generation ?? 0,
+          });
+          announceLifecycle();
+        }
+        const existing = sessions[storeKey];
+        sessions[storeKey] = {
+          ...existing,
+          sessionId: storeKey,
+          ...(s.sessionUid ? { sessionUid: s.sessionUid } : {}),
+          localFirst: true,
+          directory: s.directory ?? existing?.directory ?? '',
+          sessionTag: s.sessionTag ?? existing?.sessionTag ?? '',
+          agent: s.agent ?? existing?.agent ?? 'cursor',
+          sandbox: sessionMetadata.sandbox ?? existing?.sandbox,
+          scopeUnit: s.scopeUnit ?? existing?.scopeUnit,
+          pid: pid,
+          status: 'running',
+          lastSeq: existing?.lastSeq ?? -1,
+          lastHeartbeat: Date.now(),
+          generation: s.generation ?? existing?.generation,
           origin: 'daemon',
           ...(s.requiresDesktop || existing?.requiresDesktop ? { requiresDesktop: true } : {}),
         };
@@ -1210,6 +1316,10 @@ export async function startDaemon(): Promise<void> {
 
         // Final merge: Profile vars first, then auth (auth takes precedence to protect authentication)
         let extraEnv = { ...profileEnv, ...authEnv };
+        // Capability advertisement: this daemon can accept a session that exists before the
+        // server names it. An older daemon does not set this, so a new CLI keeps the old
+        // server-first startup against it and the compatibility path stays intact.
+        extraEnv.HAPPY_LOCAL_FIRST = '1';
         logger.debug(`[DAEMON RUN] Final environment variable keys (before expansion) (${Object.keys(extraEnv).length}): ${Object.keys(extraEnv).join(', ')}`);
 
         // Expand ${VAR} references from daemon's process.env
@@ -1431,7 +1541,14 @@ export async function startDaemon(): Promise<void> {
                 // The process exists; registration is now a fact this machine will record, not
                 // something the caller has to wait through. The timeout above still runs, so a
                 // session that never registers loses its spec either way.
-                resolve({ type: 'accepted', ref: sessionTag, tag: sessionTag, generation: spawnGeneration, phase: 'Starting' });
+                resolve({
+                  type: 'accepted',
+                  ref: sessionTag,
+                  tag: sessionTag,
+                  ...(sessionUidOfTag(sessionTag) ? { sessionUid: sessionUidOfTag(sessionTag) } : {}),
+                  generation: spawnGeneration,
+                  phase: 'Starting',
+                });
               }
             });
           } else {
@@ -1694,7 +1811,14 @@ export async function startDaemon(): Promise<void> {
               // A process exists, which is all "accepted" promises. Registration still runs its
               // course above; the timeout and exit handler remain armed to take the spec back if
               // it never does.
-              resolve({ type: 'accepted', ref: sessionTag, tag: sessionTag, generation: spawnGeneration, phase: 'Starting' });
+              resolve({
+                type: 'accepted',
+                ref: sessionTag,
+                tag: sessionTag,
+                ...(sessionUidOfTag(sessionTag) ? { sessionUid: sessionUidOfTag(sessionTag) } : {}),
+                generation: spawnGeneration,
+                phase: 'Starting',
+              });
             }
           });
         }
@@ -3056,6 +3180,57 @@ export async function startDaemon(): Promise<void> {
       },
     });
 
+    /**
+     * The server sink for sessions created without it.
+     *
+     * It runs here, in the daemon, rather than in the session process: the creation record and
+     * the outbox are already ciphertext plus the account-wrapped key, and the daemon holds the
+     * account credentials. A dead session process therefore cannot block the server from
+     * catching up. It is an independent retrying loop; a down server only makes it idle.
+     */
+    const sessionRegistrar = new SessionRegistrar({
+      token: credentials.token,
+      onRegistered: (record, serverSessionId, seq) => {
+        const tracked = activeSessionsBySessionId(record.sessionUid)[0]?.[1]
+          ?? Array.from(pidToTrackedSession.values()).find((candidate) => candidate.sessionTag === record.tag);
+        if (tracked) {
+          tracked.happySessionId = serverSessionId;
+          tracked.wireId = tracked.wireId ?? record.sessionUid;
+          tracked.sessionUid = tracked.sessionUid ?? record.sessionUid;
+        }
+        const key = tracked?.wireId ?? record.sessionUid;
+        const existing = sessions[key] ?? sessions[serverSessionId];
+        sessions[key] = {
+          ...(existing ?? {
+            directory: tracked?.directory ?? '',
+            sessionTag: record.tag,
+            agent: tracked?.agent ?? 'claude',
+            pid: tracked?.pid ?? -1,
+            status: 'running' as const,
+            lastSeq: -1,
+          }),
+          sessionId: key,
+          sessionUid: record.sessionUid,
+          serverSessionId,
+          localFirst: true,
+          lastSeq: Math.max(existing?.lastSeq ?? -1, seq),
+          lastHeartbeat: Date.now(),
+          origin: 'daemon',
+          serverMetadata: existing?.serverMetadata ?? { version: record.metadataVersion, value: record.metadata },
+          serverAgentState: existing?.serverAgentState
+            ?? (record.agentState ? { version: record.agentStateVersion, value: record.agentState } : null),
+          dataEncryptionKey: existing?.dataEncryptionKey ?? record.dataEncryptionKey,
+        };
+        if (serverSessionId !== key) {
+          delete sessions[serverSessionId];
+        }
+        persistNow();
+        relayClient?.publishDirectory();
+        logger.debug(`[DAEMON RUN] Session ${key} registered with the server as ${serverSessionId}`);
+      },
+    });
+    sessionRegistrar.start();
+
     // Start Unix Domain Socket server for real-time daemon ↔ session IPC.
     // Sessions connect on startup and register via { type: 'hello' }.
     // Replaces the periodic HTTP webhook for registration and heartbeat.
@@ -3069,15 +3244,24 @@ export async function startDaemon(): Promise<void> {
         // against this channel. The outer `seq` is the user-wide counter the App explicitly
         // ignores for cursors; the ordering it does use, the session-internal `message.seq`,
         // travels inside `body` and is passed through untouched.
+        //
+        // The address is the session's stable `wireId`, not whatever id this particular client used
+        // in the frame: a local-first session keeps its uid after the server names it, so readers
+        // that opened the row by uid do not lose it at adoption.
+        const tracked = sessionId ? activeSessionsBySessionId(sessionId)[0]?.[1] : undefined;
+        const wireId = tracked?.wireId ?? sessionId ?? '';
+        const forwarded = sessionId && wireId !== sessionId && event && typeof event === 'object' && 'id' in event
+          ? { ...event, id: (event as { id?: unknown }).id === sessionId ? wireId : (event as { id?: unknown }).id }
+          : event;
         // A session's keepAlive, on its way to the machine's own readers. The server turns this
         // into an `activity` ephemeral frame; the LAN does the same here, in the same shape, so the
         // App's ephemeral handler runs unchanged against either channel. It is not a server-shaped
         // update, so it must not fall through to the `update` broadcast below.
-        if (sessionId && event.t === 'session-alive') {
-          const alive = event as { time?: unknown; thinking?: unknown; thinkingAt?: unknown };
+        if (sessionId && forwarded.t === 'session-alive') {
+          const alive = forwarded as { time?: unknown; thinking?: unknown; thinkingAt?: unknown };
           const at = typeof alive.time === 'number' ? alive.time : Date.now();
           const thinking = alive.thinking === true;
-          const known = lanSessionState.get(sessionId) ?? {};
+          const known = lanSessionState.get(wireId) ?? {};
           const previous = known.activity;
           // Keep the turn's start while it is still the same turn; a repeated frame must not
           // reset it, or "thinking since" drifts with every heartbeat the old CLI still sends.
@@ -3097,32 +3281,32 @@ export async function startDaemon(): Promise<void> {
             && previous.thinking === activity.thinking
             && previous.thinkingAt === activity.thinkingAt) {
             // State unchanged: advance the cache's timestamp without waking every LAN reader.
-            lanSessionState.set(sessionId, { ...known, activity });
+            lanSessionState.set(wireId, { ...known, activity });
             return;
           }
-          lanSessionState.set(sessionId, { ...known, activity });
-          lanServer?.broadcast('ephemeral', { type: 'activity', id: sessionId, ...activity });
+          lanSessionState.set(wireId, { ...known, activity });
+          lanServer?.broadcast('ephemeral', { type: 'activity', id: wireId, ...activity });
           return;
         }
-        if (sessionId && event.t === 'session-end') {
-          markLanSessionInactive(sessionId);
+        if (sessionId && forwarded.t === 'session-end') {
+          markLanSessionInactive(wireId);
           return;
         }
-        if (sessionId && event.t === 'update-session') {
-          const change = event as { metadata?: { version: number; value: string }; agentState?: { version: number; value: string | null } };
-          const known = lanSessionState.get(sessionId) ?? {};
+        if (sessionId && forwarded.t === 'update-session') {
+          const change = forwarded as { metadata?: { version: number; value: string }; agentState?: { version: number; value: string | null } };
+          const known = lanSessionState.get(wireId) ?? {};
           if (change.metadata && change.metadata.version >= (known.metadata?.version ?? 0)) {
             known.metadata = change.metadata;
           }
           if (change.agentState && change.agentState.version >= (known.agentState?.version ?? 0)) {
             known.agentState = change.agentState;
           }
-          lanSessionState.set(sessionId, known);
+          lanSessionState.set(wireId, known);
         }
         lanServer?.broadcast('update', {
           id: `lan-${++lanEventCounter}`,
           seq: 0,
-          body: event,
+          body: forwarded,
           createdAt: Date.now(),
         });
       },
@@ -3136,7 +3320,7 @@ export async function startDaemon(): Promise<void> {
         }
       },
       onSessionHello(_sock, msg) {
-        const { sessionId, pid, sessionTag, metadata, presence } = msg;
+        const { sessionId, pid, sessionTag, sessionUid, serverSessionId, localFirst, metadata, presence } = msg;
         if (!sessionId || !pid) return;
         logger.debug(`[DAEMON RUN] Socket session registered: ${sessionId} (pid=${pid})`);
         // The daemon may have restarted with an empty mirror; the hello carries the session's
@@ -3175,12 +3359,17 @@ export async function startDaemon(): Promise<void> {
           sandbox: metadata?.sandbox ?? null,
           dangerouslySkipPermissions: metadata?.dangerouslySkipPermissions ?? false,
         };
-        onHappySessionWebhook(sessionId, sessionMetadata);
+        onHappySessionWebhook(sessionId, sessionMetadata, {
+          ...(sessionUid !== undefined ? { sessionUid } : {}),
+          ...(sessionTag !== undefined ? { sessionTag } : {}),
+          ...(serverSessionId !== undefined ? { serverSessionId } : {}),
+          ...(localFirst !== undefined ? { localFirst } : {}),
+        });
       },
       onSessionDisconnect(sessionId) {
         if (!sessionId) return;
         logger.debug(`[DAEMON RUN] Socket session disconnected: ${sessionId}`);
-        const tracked = Array.from(pidToTrackedSession.values()).find(s => s.happySessionId === sessionId);
+        const tracked = activeSessionsBySessionId(sessionId)[0]?.[1];
         if (!tracked || tracked.pid <= 0) {
           return;
         }
@@ -3389,9 +3578,22 @@ export async function startDaemon(): Promise<void> {
                 ...(restartingSince !== undefined ? { restartingSince } : {}),
                 ...(session.generation !== undefined ? { generation: session.generation } : {}),
               });
+              const wireId = session.wireId ?? session.happySessionId;
+              const mirrored = wireId ? lanSessionState.get(wireId) : undefined;
+              // A row with no server id, or one whose stable wire address is its uid, is local-first
+              // for the reader: the App must key it by uid and, once adopted, read the server id as
+              // an attribute rather than moving the row.
+              const localFirst = session.localFirst === true
+                || session.happySessionId === undefined
+                || (session.wireId !== undefined && session.wireId !== session.happySessionId);
               return {
               ...(session.happySessionId ? { happySessionId: session.happySessionId } : {}),
               ...(session.sessionTag ? { tag: session.sessionTag } : {}),
+              ...(session.sessionUid ? { sessionUid: session.sessionUid } : {}),
+              ...(localFirst ? { localFirst: true } : {}),
+              ...(session.happySessionId && wireId && session.happySessionId !== wireId
+                ? { serverSessionId: session.happySessionId }
+                : {}),
               directory: session.directory ?? '',
               agent: session.agent ?? '',
               startedBy: String(session.startedBy),
@@ -3405,18 +3607,18 @@ export async function startDaemon(): Promise<void> {
                 (session.happySessionId && sessions[session.happySessionId]?.requiresDesktop))
                 ? { desktop: { required: true, available: sidecarHub?.usable ?? false } }
                 : {}),
-              ...(session.happySessionId && lanSessionState.get(session.happySessionId)?.metadata
+              ...(mirrored?.metadata
                 ? {
-                    metadataVersion: lanSessionState.get(session.happySessionId)!.metadata!.version,
-                    metadata: lanSessionState.get(session.happySessionId)!.metadata!.value,
+                    metadataVersion: mirrored.metadata.version,
+                    metadata: mirrored.metadata.value,
                   }
                 : {}),
               // The session's agentState, mirrored the same way. `lanSocket` lives here: a reader
               // that has it can choose LAN/relay for a session the server has not described yet.
-              ...(session.happySessionId && lanSessionState.get(session.happySessionId)?.agentState
+              ...(mirrored?.agentState
                 ? {
-                    agentStateVersion: lanSessionState.get(session.happySessionId)!.agentState!.version,
-                    agentState: lanSessionState.get(session.happySessionId)!.agentState!.value,
+                    agentStateVersion: mirrored.agentState.version,
+                    agentState: mirrored.agentState.value,
                   }
                 : {}),
               // The list needs the name before it needs messages; carrying the key is what lets
@@ -3496,6 +3698,8 @@ export async function startDaemon(): Promise<void> {
             summaries.push({
               tag: spec.tag,
               ...(uid !== undefined ? { sessionUid: uid } : {}),
+              // No server id exists yet; the reader keys this row by the uid the spec minted.
+              localFirst: true,
               directory: spec.directory,
               agent: spec.agent,
               startedBy: 'daemon',
@@ -4645,6 +4849,7 @@ export async function startDaemon(): Promise<void> {
         clearInterval(heartbeatTimer);
         logger.debug('[DAEMON RUN] Health check interval cleared');
       }
+      sessionRegistrar.stop();
 
       // Update daemon state before shutting down. Deliberately the bounded variant: the
       // regular one retries forever, so on an unreachable server this await would never

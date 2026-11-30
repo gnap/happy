@@ -61,11 +61,21 @@ async function daemonPost(path: string, body?: any): Promise<{ error?: string } 
 
 export async function notifyDaemonSessionStarted(
   sessionId: string,
-  metadata: Metadata
+  metadata: Metadata,
+  identity?: {
+    sessionUid?: string;
+    sessionTag?: string;
+    serverSessionId?: string;
+    localFirst?: boolean;
+  },
 ): Promise<{ error?: string } | any> {
   return await daemonPost('/session-started', {
     sessionId,
-    metadata
+    metadata,
+    ...(identity?.sessionUid !== undefined ? { sessionUid: identity.sessionUid } : {}),
+    ...(identity?.sessionTag !== undefined ? { sessionTag: identity.sessionTag } : {}),
+    ...(identity?.serverSessionId !== undefined ? { serverSessionId: identity.serverSessionId } : {}),
+    ...(identity?.localFirst !== undefined ? { localFirst: identity.localFirst } : {}),
   });
 }
 

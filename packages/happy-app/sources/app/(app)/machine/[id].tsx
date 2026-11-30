@@ -241,6 +241,13 @@ export default function MachineDetailScreen() {
                     router.back();
                     navigateToSession(result.sessionId);
                     break;
+                case 'accepted':
+                    // The machine has a process; the server id follows through its sink. Open
+                    // the row at its stable address instead of waiting for that id.
+                    router.back();
+                    router.back();
+                    navigateToSession(result.sessionUid ?? result.tag);
+                    break;
                 case 'requestToApproveDirectoryCreation': {
                     const approved = await Modal.confirm('Create Directory?', `The directory '${result.directory}' does not exist. Would you like to create it?`, { cancelText: t('common.cancel'), confirmText: t('common.create') });
                     if (approved) {

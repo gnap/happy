@@ -24,6 +24,9 @@ import type { LanSessionSummary } from './lanServer';
 /** The fields of a `PersistedSession` a roster entry is built from. */
 export type PersistedSessionEntry = {
     sessionId: string;
+    sessionUid?: string;
+    serverSessionId?: string;
+    localFirst?: boolean;
     directory?: string;
     sessionTag?: string;
     agent?: string;
@@ -67,12 +70,17 @@ export function mergeSessionRoster(
 
     const seenIds = new Set(roster.map((session) => session.happySessionId).filter(Boolean));
     const seenTags = new Set(roster.map((session) => session.tag).filter(Boolean));
+    const seenUids = new Set(roster.map((session) => session.sessionUid).filter(Boolean));
+    const seenWires = new Set(roster.map((session) =>
+        session.localFirst ? session.sessionUid : session.happySessionId).filter(Boolean));
 
     for (const entry of Object.values(persisted)) {
         if (!entry.sessionId || entry.sessionId.startsWith(DIRECTORY_PLACEHOLDER_PREFIX)) {
             continue;
         }
-        if (archived[entry.sessionId]) {
+        if (archived[entry.sessionId]
+            || (entry.serverSessionId !== undefined && archived[entry.serverSessionId])
+            || (entry.sessionUid !== undefined && archived[entry.sessionUid])) {
             continue;
         }
         // A tag is the evidence that this machine ran the session: the CLI writes one at spawn,
@@ -89,11 +97,21 @@ export function mergeSessionRoster(
         if (!entry.sessionTag && entry.origin !== 'server') {
             continue;
         }
-        if (seenIds.has(entry.sessionId) || (entry.sessionTag && seenTags.has(entry.sessionTag))) {
+        if (seenWires.has(entry.sessionId)
+            || seenIds.has(entry.serverSessionId ?? entry.sessionId)
+            || (entry.sessionUid !== undefined && seenUids.has(entry.sessionUid))
+            || (entry.sessionTag && seenTags.has(entry.sessionTag))) {
             continue;
         }
+        const wireId = entry.sessionId;
+        const localFirst = entry.localFirst === true
+            || (entry.sessionUid !== undefined && entry.serverSessionId !== wireId);
+        const serverId = entry.serverSessionId ?? (localFirst ? undefined : entry.sessionId);
         roster.push({
-            happySessionId: entry.sessionId,
+            ...(serverId !== undefined ? { happySessionId: serverId } : {}),
+            ...(entry.sessionUid !== undefined ? { sessionUid: entry.sessionUid } : {}),
+            ...(localFirst ? { localFirst: true } : {}),
+            ...(serverId !== undefined && serverId !== wireId ? { serverSessionId: serverId } : {}),
             ...(entry.sessionTag ? { tag: entry.sessionTag } : {}),
             directory: entry.directory ?? '',
             agent: entry.agent ?? '',
@@ -109,7 +127,10 @@ export function mergeSessionRoster(
             ...(entry.createdAt !== undefined ? { createdAt: entry.createdAt } : {}),
             ...(entry.updatedAt !== undefined ? { updatedAt: entry.updatedAt } : {}),
         });
+        seenWires.add(wireId);
         seenIds.add(entry.sessionId);
+        if (serverId !== undefined) seenIds.add(serverId);
+        if (entry.sessionUid !== undefined) seenUids.add(entry.sessionUid);
         if (entry.sessionTag) {
             seenTags.add(entry.sessionTag);
         }

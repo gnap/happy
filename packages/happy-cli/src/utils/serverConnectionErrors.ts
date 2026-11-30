@@ -240,7 +240,11 @@ export function startOfflineReconnection<TSession>(
 /** All network error codes that trigger offline mode */
 export const NETWORK_ERROR_CODES = [
     'ECONNREFUSED', 'ENOTFOUND', 'ETIMEDOUT',
-    'ECONNRESET', 'EHOSTUNREACH', 'ENETUNREACH',
+    'ECONNRESET', 'EHOSTUNREACH', 'ENETUNREACH', 'ENETDOWN',
+    // DNS failures that are not ENOTFOUND: a resolver timeout or a temporary resolver failure.
+    // Bun surfaces a stalled resolver as `ETIMEOUT`; libc/Node use `EAI_AGAIN`. Treating these as
+    // "not network" is what made a DNS blip throw instead of entering the offline/retry path.
+    'ETIMEOUT', 'EAI_AGAIN', 'EAI_FAIL',
     // Axios request timeout (timeout: N exceeded) and cancellation
     'ECONNABORTED', 'ERR_CANCELED',
 ] as const;
@@ -248,6 +252,34 @@ export const NETWORK_ERROR_CODES = [
 /** Check if error code indicates server unreachable */
 export function isNetworkError(code: string | undefined): boolean {
     return code !== undefined && (NETWORK_ERROR_CODES as readonly string[]).includes(code);
+}
+
+/**
+ * The network code behind an error, including one a wrapper put under `cause`.
+ *
+ * Axios/fetch wrappers often preserve only a message at the top level and hang the real socket or
+ * resolver error off `cause` (sometimes nested). Reading only `error.code` classified a DNS
+ * timeout as an unknown failure and threw it at the session start path; walking the chain is what
+ * lets the existing offline/retry machinery see it. Aggregate errors (e.g. multiple address
+ * attempts) are inspected too — one network failure is enough to mean the server is unreachable.
+ */
+export function networkErrorCode(error: unknown, seen: Set<unknown> = new Set()): string | undefined {
+    if (error === null || error === undefined || seen.has(error)) return undefined;
+    if (typeof error === 'string') return isNetworkError(error) ? error : undefined;
+    if (typeof error !== 'object') return undefined;
+    seen.add(error);
+
+    const record = error as { code?: unknown; errno?: unknown; cause?: unknown; errors?: unknown };
+    if (typeof record.code === 'string' && isNetworkError(record.code)) return record.code;
+    if (typeof record.errno === 'string' && isNetworkError(record.errno)) return record.errno;
+
+    if (Array.isArray(record.errors)) {
+        for (const inner of record.errors) {
+            const code = networkErrorCode(inner, seen);
+            if (code) return code;
+        }
+    }
+    return networkErrorCode(record.cause, seen);
 }
 
 /** Maps error codes to human-readable descriptions - exported for discoverability */
@@ -259,6 +291,10 @@ export const ERROR_DESCRIPTIONS: Record<string, string> = {
     ECONNRESET: 'connection reset by server',
     EHOSTUNREACH: 'server host unreachable',
     ENETUNREACH: 'network unreachable',
+    ENETDOWN: 'network is down',
+    ETIMEOUT: 'server hostname lookup timed out',
+    EAI_AGAIN: 'server hostname lookup temporarily failed',
+    EAI_FAIL: 'server hostname lookup failed',
     // HTTP errors
     '401': 'authentication failed - run `happy auth`',
     '403': 'access forbidden',

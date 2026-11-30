@@ -1088,10 +1088,18 @@ function NewSessionWizard() {
 
             spawnPromise
                 .then(async (result) => {
-                    if (!('sessionId' in result) || !result.sessionId) {
+                    // An `accepted` answer is the machine saying it has a process before the
+                    // server has named it. Its stable address is the uid; the tag is the fallback
+                    // for a machine that predates publishing one. Either is enough to open the
+                    // roster row and send to it over the machine's channel.
+                    const sessionId = result.type === 'success'
+                        ? result.sessionId
+                        : result.type === 'accepted'
+                            ? (result.sessionUid ?? result.tag)
+                            : undefined;
+                    if (!sessionId) {
                         throw new Error('Session spawning failed - no session ID returned.');
                     }
-                    const sessionId = result.sessionId;
                     // The draft is cleared only once the prompt has somewhere to go: clearing it
                     // here lost the text when the session was not ready to be sent to.
                     // The machine that spawned it knows the session before the server does: its

@@ -23,7 +23,17 @@ function requireChannelFor(operation: ChannelOperation): void {
 
 import { apiSocket } from './apiSocket';
 import { sync } from './sync';
-import { getSessions, storage } from './storage';
+import { getSession, getSessions, storage } from './storage';
+
+/**
+ * The server's name for a row.
+ *
+ * The UI holds a local-first session under its uid; server RPCs are addressed by the id the
+ * server issued. A normal session has no separate id, so this is the row id unchanged.
+ */
+function serverSessionIdFor(sessionId: string): string {
+    return getSession(sessionId)?.serverSessionId ?? sessionId;
+}
 import type { LanRestartVerdict } from './lan/client';
 import type { MachineMetadata } from './storageTypes';
 import { channelDrivers } from './channels/measure';
@@ -150,6 +160,19 @@ interface SessionKillRequest {
 // Response types for spawn session
 export type SpawnSessionResult =
     | { type: 'success'; sessionId: string }
+    /**
+     * The machine started the process but the server has not named the session yet. The caller
+     * can open the row at `sessionUid` (or the private tag as a fallback); the server id arrives
+     * later through the machine's sink.
+     */
+    | {
+        type: 'accepted';
+        ref: string;
+        tag: string;
+        sessionUid?: string;
+        generation: number;
+        phase: string;
+    }
     | { type: 'requestToApproveDirectoryCreation'; directory: string }
     | { type: 'error'; errorMessage: string };
 
@@ -391,7 +414,7 @@ async function sessionControl<T>(
             throw new Error(`The machine rejected this request (${outcome.status}): ${outcome.body ?? 'no explanation'}`);
         }
     }
-    return apiSocket.sessionRPC<T, unknown>(sessionId, method, params);
+    return apiSocket.sessionRPC<T, unknown>(serverSessionIdFor(sessionId), method, params);
 }
 
 export async function sessionAbort(sessionId: string): Promise<void> {
@@ -422,7 +445,7 @@ export async function sessionDeny(sessionId: string, id: string, mode?: 'default
 export async function sessionSwitch(sessionId: string, to: 'remote' | 'local'): Promise<boolean> {
     const request: SessionModeChangeRequest = { to };
     const response = await apiSocket.sessionRPC<boolean, SessionModeChangeRequest>(
-        sessionId,
+        serverSessionIdFor(sessionId),
         'switch',
         request,
     );
@@ -435,7 +458,7 @@ export async function sessionSwitch(sessionId: string, to: 'remote' | 'local'): 
 export async function sessionBash(sessionId: string, request: SessionBashRequest): Promise<SessionBashResponse> {
     try {
         const response = await apiSocket.sessionRPC<SessionBashResponse, SessionBashRequest>(
-            sessionId,
+            serverSessionIdFor(sessionId),
             'bash',
             request
         );
@@ -458,7 +481,7 @@ export async function sessionReadFile(sessionId: string, path: string): Promise<
     try {
         const request: SessionReadFileRequest = { path };
         const response = await apiSocket.sessionRPC<SessionReadFileResponse, SessionReadFileRequest>(
-            sessionId,
+            serverSessionIdFor(sessionId),
             'readFile',
             request
         );
@@ -483,7 +506,7 @@ export async function sessionWriteFile(
     try {
         const request: SessionWriteFileRequest = { path, content, expectedHash };
         const response = await apiSocket.sessionRPC<SessionWriteFileResponse, SessionWriteFileRequest>(
-            sessionId,
+            serverSessionIdFor(sessionId),
             'writeFile',
             request
         );
@@ -503,7 +526,7 @@ export async function sessionListDirectory(sessionId: string, path: string): Pro
     try {
         const request: SessionListDirectoryRequest = { path };
         const response = await apiSocket.sessionRPC<SessionListDirectoryResponse, SessionListDirectoryRequest>(
-            sessionId,
+            serverSessionIdFor(sessionId),
             'listDirectory',
             request
         );
@@ -527,7 +550,7 @@ export async function sessionGetDirectoryTree(
     try {
         const request: SessionGetDirectoryTreeRequest = { path, maxDepth };
         const response = await apiSocket.sessionRPC<SessionGetDirectoryTreeResponse, SessionGetDirectoryTreeRequest>(
-            sessionId,
+            serverSessionIdFor(sessionId),
             'getDirectoryTree',
             request
         );
@@ -551,7 +574,7 @@ export async function sessionRipgrep(
     try {
         const request: SessionRipgrepRequest = { args, cwd };
         const response = await apiSocket.sessionRPC<SessionRipgrepResponse, SessionRipgrepRequest>(
-            sessionId,
+            serverSessionIdFor(sessionId),
             'ripgrep',
             request
         );
@@ -667,7 +690,7 @@ export async function getToolCallFullContent(
 ): Promise<GetToolCallFullContentResponse> {
     try {
         const response = await apiSocket.sessionRPC<GetToolCallFullContentResponse, GetToolCallFullContentRequest>(
-            sessionId,
+            serverSessionIdFor(sessionId),
             'getToolCallFullContent',
             { callId }
         );

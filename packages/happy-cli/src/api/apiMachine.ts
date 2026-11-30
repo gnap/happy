@@ -215,6 +215,7 @@ export class ApiMachineClient {
                         stage: 'starting',
                         ref: result.ref,
                         tag: result.tag,
+                        ...(result.sessionUid ? { sessionUid: result.sessionUid } : {}),
                         generation: result.generation,
                         phase: result.phase,
                     };

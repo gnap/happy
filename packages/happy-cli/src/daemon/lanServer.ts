@@ -86,6 +86,17 @@ export type LanSessionSummary = {
    */
   tag?: string;
   /**
+   * The server-assigned id when it differs from the stable wire address (the uid of a local-first
+   * session). Readers that key the row by uid use this only for server-channel calls.
+   */
+  serverSessionId?: string;
+  /**
+   * True when this row's stable address is the lineage uid, not a server id: the session was
+   * created locally-first, or has not been named by the server yet. The App keys such a row by
+   * uid and merges the server attributes into it when they arrive.
+   */
+  localFirst?: boolean;
+  /**
    * The lineage's public name: an opaque, write-once id the CLI mints per tag and the App stores
    * beside the server's id.
    *
@@ -979,6 +990,8 @@ export async function startLanServer(opts: LanServerOptions): Promise<LanServerH
       requiresDesktop?: unknown;
       /** One per create action, so a retried or fallback ask is answered rather than duplicated. */
       spawnRequestId?: unknown;
+      /** Ask for the pre-server-id answer; the caller can open the row without waiting for one. */
+      expectAccepted?: unknown;
     } | null;
     const directory = typeof body?.directory === 'string' ? body.directory : '';
     if (!directory) {
@@ -1015,6 +1028,7 @@ export async function startLanServer(opts: LanServerOptions): Promise<LanServerH
       ...(sandboxConfig ? { sandboxConfig: sandboxConfig as NonNullable<import('@/modules/common/registerCommonHandlers').SpawnSessionOptions['sandboxConfig']> } : {}),
       ...(body?.requiresDesktop === true ? { requiresDesktop: true } : {}),
       ...(typeof body?.spawnRequestId === 'string' && body.spawnRequestId.length > 0 ? { spawnRequestId: body.spawnRequestId } : {}),
+      ...(body?.expectAccepted === true ? { expectAccepted: true } : {}),
     });
     switch (result.type) {
       case 'success':
@@ -1030,6 +1044,7 @@ export async function startLanServer(opts: LanServerOptions): Promise<LanServerH
           type: 'accepted',
           ref: result.ref,
           tag: result.tag,
+          ...(result.sessionUid ? { sessionUid: result.sessionUid } : {}),
           generation: result.generation,
           phase: result.phase,
         });

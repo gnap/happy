@@ -34,6 +34,7 @@ import { projectPath } from '../projectPath';
 import { detectWorktree } from '../utils/createSessionMetadata';
 import { resolveSessionUid } from '@/api/sessionUid';
 import { startOfflineReconnection, connectionState } from '@/utils/serverConnectionErrors';
+import { createOfflineSessionStub } from '@/utils/offlineSessionStub';
 import { claudeLocal } from '@/claude/claudeLocal';
 import { createSessionScanner } from '@/claude/utils/sessionScanner';
 import { createBackoff, delay } from '@/utils/time';
@@ -203,6 +204,16 @@ export async function runClaude(credentials: Credentials, options: StartOptions 
     const serverAnswer = api.getOrCreateSession({ tag: sessionTag, site: machineId, metadata, state, existingEncryptionKey });
     const cachedSession = api.loadCachedSession({ tag: sessionTag, site: machineId, metadata, existingEncryptionKey });
 
+    /**
+     * Whether this process may exist before the server names it.
+     *
+     * The daemon sets `HAPPY_LOCAL_FIRST=1` in a child's environment only when its build can
+     * accept a session with no server id (uid wire address, local roster row, LAN key/metadata).
+     * An older daemon leaves it unset, and this process keeps the server-first startup it has
+     * always had; a new CLI against an old daemon therefore stays compatible.
+     */
+    const localFirstSupported = options.startedBy === 'daemon' && process.env.HAPPY_LOCAL_FIRST === '1';
+
     // When started by the daemon, the machine is already registered — skip the redundant call.
     // Machine registration and session creation are independent, so they run together.
     const machineRegistration = options.startedBy === 'daemon'
@@ -210,11 +221,34 @@ export async function runClaude(credentials: Credentials, options: StartOptions 
         : api.getOrCreateMachine({ machineId, metadata: initialMachineMetadata });
 
     let response: Awaited<typeof serverAnswer>;
+    let localFirstStart = false;
     if (cachedSession) {
         logger.debug(`[START] Starting from cached session binding ${cachedSession.id}; server answer pending`);
         response = cachedSession;
         machineRegistration.catch((error: unknown) => logger.debug('[START] Machine registration failed:', error));
         serverAnswer.catch(() => {});
+    } else if (localFirstSupported) {
+        // The daemon has already minted the tag/uid and the create transaction is durable. Start
+        // from the local identity instead of waiting for a server round trip; the daemon's own
+        // server sink replays create/messages later. The background answer only settles the
+        // server id/seq for a process that later adopts it.
+        const localSession = api.loadLocalSession({
+            tag: sessionTag,
+            site: machineId,
+            metadata,
+            state,
+            existingEncryptionKey,
+        });
+        response = localSession;
+        localFirstStart = true;
+        machineRegistration.catch((error: unknown) => logger.debug('[START] Machine registration failed:', error));
+        serverAnswer
+            .then((fresh) => {
+                if (fresh) {
+                    logger.debug(`[START] Local-first session ${localSession.sessionUid} is named ${fresh.id} by the server`);
+                }
+            })
+            .catch((error: unknown) => logger.debug('[START] Server create still pending for the local-first session:', error));
     } else {
         [, response] = await Promise.all([machineRegistration, serverAnswer]);
     }
@@ -321,9 +355,19 @@ export async function runClaude(credentials: Credentials, options: StartOptions 
         logger.debug(`[START] Restoring Claude session ID from metadata: ${initialClaudeSessionId}`);
     }
 
+    // The daemon needs the names this process currently holds, not only the address it uses:
+    // a local-first process reports under its uid and has no server id until the daemon's
+    // server sink learns one. The webhook/hello carries both so adoption never erases a name.
+    const reportIdentity = {
+        sessionTag,
+        ...(response.sessionUid !== undefined ? { sessionUid: response.sessionUid } : {}),
+        ...(response.serverSessionId !== undefined ? { serverSessionId: response.serverSessionId } : {}),
+        ...(response.localFirst ? { localFirst: true } : {}),
+    };
+
     // Report to daemon on startup and every 60s so daemon re-discovers sessions after restart
     const reportToDaemon = () => {
-        notifyDaemonSessionStarted(response.id, metadata).then((result) => {
+        notifyDaemonSessionStarted(response.id, metadata, reportIdentity).then((result) => {
             if (result?.error) logger.debug(`[START] Daemon report failed:`, result.error);
         }).catch((err) => logger.debug('[START] Daemon report error:', err));
     };
@@ -337,6 +381,9 @@ export async function runClaude(credentials: Credentials, options: StartOptions 
         pid: process.pid,
         sessionTag,
         metadata,
+        ...(response.sessionUid !== undefined ? { sessionUid: response.sessionUid } : {}),
+        ...(response.serverSessionId !== undefined ? { serverSessionId: response.serverSessionId } : {}),
+        ...(response.localFirst ? { localFirst: true } : {}),
     }, reportToDaemon, (payload) => {
         // A message the App sent over the LAN, routed exactly as a server-delivered one so the
         // session is unaware of the channel. Nothing here relays it to the server: the CLI's own
@@ -358,7 +405,7 @@ export async function runClaude(credentials: Credentials, options: StartOptions 
         // Prefixed here rather than by the sender: the prefix is the session's own id, and the
         // daemon is not the party that owns it.
         void session.rpcHandlerManager.handleRequest({
-            method: `${response.id}:${rpc.method}`,
+            method: `${session.sessionId}:${rpc.method}`,
             params: rpc.params ?? '',
         });
     }, () => session.getPresence());
@@ -382,14 +429,27 @@ export async function runClaude(credentials: Credentials, options: StartOptions 
         });
     });
 
-    // Create realtime session
+    // Create realtime session. A local-first start uses the durable offline client: it has the
+    // same Claude message mapping, RPC handlers, LAN delivery and tag log/outbox as the real
+    // client, but no server socket to block on. The daemon's server sink replays create/messages
+    // while this process keeps working; adopting the server id in-process is a later refinement.
     const sessionClientOpts = options.resumeAfterSeq !== undefined
         ? { initialLastSeq: options.resumeAfterSeq }
         : undefined;
-    const session = api.sessionSyncClient(response, true, {
-        ...sessionClientOpts,
-        serverCursorPending: cachedSession !== null,
-    });
+    const session = localFirstStart
+        ? createOfflineSessionStub({
+            tag: sessionTag,
+            ...(response.sessionUid !== undefined ? { sessionUid: response.sessionUid } : {}),
+            site: machineId,
+            metadata: response.metadata,
+            agentState: response.agentState,
+            encryptionKey: response.encryptionKey,
+            encryptionVariant: response.encryptionVariant,
+        })
+        : api.sessionSyncClient(response, true, {
+            ...sessionClientOpts,
+            serverCursorPending: cachedSession !== null,
+        });
     writeSessionPidFile(session.sessionId);
 
     if (cachedSession) {

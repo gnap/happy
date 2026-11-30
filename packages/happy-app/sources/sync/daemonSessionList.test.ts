@@ -64,6 +64,25 @@ describe('daemonSessionRows', () => {
         });
     });
 
+    it('keeps a local-first row keyed by uid after the server names it', () => {
+        const rows = daemonSessionRows([report({
+            happySessionId: 'server-1',
+            sessionUid: 'uid-1',
+            localFirst: true,
+            serverSessionId: 'server-1',
+        })], 10);
+
+        // The App's Session row and every live store are keyed by the uid; changing the roster
+        // key at adoption would make the channel resolver lose the session it was reading.
+        expect(Object.keys(rows)).toEqual(['uid-1']);
+        expect(rows['uid-1']).toMatchObject({
+            happySessionId: 'server-1',
+            sessionUid: 'uid-1',
+            serverSessionId: 'server-1',
+            localFirst: true,
+        });
+    });
+
     it('drops a row with neither name, which nothing could address', () => {
         expect(daemonSessionRows([report({ happySessionId: undefined, tag: undefined })], 10)).toEqual({});
     });

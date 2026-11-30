@@ -61,6 +61,62 @@ describe('mergeSessionRoster', () => {
         expect(roster[0].tag).toBe('tag-x');
     });
 
+    it('lists a local-first row by its uid before the server has named it', () => {
+        const roster = mergeSessionRoster(
+            [],
+            {
+                'uid-local-1': stored({
+                    sessionId: 'uid-local-1',
+                    sessionUid: 'uid-local-1',
+                    localFirst: true,
+                    sessionTag: 'tag-local-1',
+                    directory: '/w/local',
+                }),
+            },
+            {},
+        );
+        expect(roster).toEqual([{
+            sessionUid: 'uid-local-1',
+            localFirst: true,
+            tag: 'tag-local-1',
+            directory: '/w/local',
+            agent: 'cursor',
+            startedBy: 'daemon',
+            isAlive: false,
+        }]);
+    });
+
+    it('keeps the uid as the wire address after a local-first row is adopted', () => {
+        const roster = mergeSessionRoster(
+            [],
+            {
+                'uid-local-2': stored({
+                    sessionId: 'uid-local-2',
+                    sessionUid: 'uid-local-2',
+                    serverSessionId: 'server-2',
+                    localFirst: true,
+                    sessionTag: 'tag-local-2',
+                }),
+            },
+            {},
+        );
+        expect(roster).toHaveLength(1);
+        expect(roster[0].happySessionId).toBe('server-2');
+        expect(roster[0].sessionUid).toBe('uid-local-2');
+        expect(roster[0].localFirst).toBe(true);
+        expect(roster[0].serverSessionId).toBe('server-2');
+    });
+
+    it('does not list a local-first row twice when a live row and the store share its uid', () => {
+        const roster = mergeSessionRoster(
+            [liveSession({ happySessionId: undefined, sessionUid: 'uid-local-3', tag: 'tag-local-3' })],
+            { 'uid-local-3': stored({ sessionId: 'uid-local-3', sessionUid: 'uid-local-3', localFirst: true, sessionTag: 'tag-local-3' }) },
+            {},
+        );
+        expect(roster).toHaveLength(1);
+        expect(roster[0].isAlive).toBe(true);
+    });
+
     it('drops archived sessions from both sides — the one removal that means gone', () => {
         const roster = mergeSessionRoster(
             [liveSession({ happySessionId: 'archived-live' })],

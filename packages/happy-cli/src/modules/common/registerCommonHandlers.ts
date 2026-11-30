@@ -192,7 +192,15 @@ export type SpawnSessionResult =
      * The machine has taken responsibility and a process exists; the session has not registered
      * yet, so there is no server id. Only produced when the caller asked for `expectAccepted`.
      */
-    | { type: 'accepted'; ref: string; tag: string; generation: number; phase: 'Scheduling' | 'Starting' }
+    | {
+        type: 'accepted';
+        ref: string;
+        tag: string;
+        /** The public lineage name, when the machine can name it before a server id exists. */
+        sessionUid?: string;
+        generation: number;
+        phase: 'Scheduling' | 'Starting';
+    }
     | { type: 'requestToApproveDirectoryCreation'; directory: string }
     | { type: 'error'; errorMessage: string };
 

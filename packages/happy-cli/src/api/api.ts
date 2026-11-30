@@ -9,9 +9,11 @@ import { PushNotificationClient } from './pushNotifications';
 import { configuration, serverHttpsAgent } from '@/configuration';
 import chalk from 'chalk';
 import { Credentials } from '@/persistence';
-import { connectionState, isNetworkError } from '@/utils/serverConnectionErrors';
+import { connectionState, networkErrorCode } from '@/utils/serverConnectionErrors';
 import { persistSessionKey, readSessionKey } from './sessionKeyPersistence';
 import { loadSessionBinding, saveSessionBinding } from './sessionBinding';
+import { resolveSessionUid } from './sessionUid';
+import { markSessionCreateRegistered, writeSessionCreateRecord } from './sessionCreateRecord';
 
 export class ApiClient {
 
@@ -79,15 +81,41 @@ export class ApiClient {
       dataEncryptionKey.set(encryptedDataKey, 1); // Data key
     }
 
+    // The creation transaction is durable before the network call. Everything below is already
+    // ciphertext or a key wrapped for the account, so the daemon can replay it later without the
+    // session's plaintext key — and without this process being alive.
+    const metadataCiphertext = encodeBase64(encrypt(
+      encryptionKey,
+      encryptionVariant,
+      sanitizeSessionMetadataForApp(opts.metadata) as Metadata,
+    ));
+    const agentStateCiphertext = opts.state
+      ? encodeBase64(encrypt(encryptionKey, encryptionVariant, opts.state))
+      : null;
+    const wrappedDataKey = dataEncryptionKey ? encodeBase64(dataEncryptionKey) : null;
+    const sessionUid = resolveSessionUid(opts.tag);
+    writeSessionCreateRecord({
+      tag: opts.tag,
+      sessionUid,
+      ...(opts.site !== undefined ? { site: opts.site } : {}),
+      metadata: metadataCiphertext,
+      metadataVersion: 0,
+      agentState: agentStateCiphertext,
+      agentStateVersion: 0,
+      dataEncryptionKey: wrappedDataKey,
+      localId: opts.tag,
+      createdAt: Date.now(),
+    });
+
     // Create session
     try {
       const response = await axios.post<CreateSessionResponse>(
         `${configuration.serverUrl}/v1/sessions`,
         {
           tag: opts.tag,
-          metadata: encodeBase64(encrypt(encryptionKey, encryptionVariant, sanitizeSessionMetadataForApp(opts.metadata) as Metadata)),
-          agentState: opts.state ? encodeBase64(encrypt(encryptionKey, encryptionVariant, opts.state)) : null,
-          dataEncryptionKey: dataEncryptionKey ? encodeBase64(dataEncryptionKey) : null,
+          metadata: metadataCiphertext,
+          agentState: agentStateCiphertext,
+          dataEncryptionKey: wrappedDataKey,
         },
         {
           headers: {
@@ -103,6 +131,10 @@ export class ApiClient {
 
       logger.debug(`Session created/loaded: ${response.data.session.id} (tag: ${opts.tag})`)
       let raw = response.data.session;
+      // The creation record's purpose is to be replayed by the daemon when this process never
+      // reached the server. Once the server has answered, mark it so the registrar does not
+      // POST the same create on every tick.
+      markSessionCreateRegistered(opts.tag, raw.id);
       saveSessionBinding(opts.tag, {
         id: raw.id,
         metadata: raw.metadata,
@@ -110,12 +142,15 @@ export class ApiClient {
         agentState: raw.agentState ?? null,
         agentStateVersion: raw.agentStateVersion,
       });
+      const decryptedMetadata = decrypt(encryptionKey, encryptionVariant, decodeBase64(raw.metadata));
       let session: Session = {
         id: raw.id,
         tag: opts.tag,
         site: opts.site,
+        sessionUid,
+        serverSessionId: raw.id,
         seq: raw.seq,
-        metadata: decrypt(encryptionKey, encryptionVariant, decodeBase64(raw.metadata)),
+        metadata: decryptedMetadata,
         metadataVersion: raw.metadataVersion,
         agentState: raw.agentState ? decrypt(encryptionKey, encryptionVariant, decodeBase64(raw.agentState)) : null,
         agentStateVersion: raw.agentStateVersion,
@@ -130,18 +165,17 @@ export class ApiClient {
     } catch (error) {
       logger.debug('[API] [ERROR] Failed to get or create session:', error);
 
-      // Check if it's a connection error
-      if (error && typeof error === 'object' && 'code' in error) {
-        const errorCode = (error as any).code;
-        if (isNetworkError(errorCode)) {
-          connectionState.fail({
-            operation: 'Session creation',
-            caller: 'api.getOrCreateSession',
-            errorCode,
-            url: `${configuration.serverUrl}/v1/sessions`
-          });
-          return null;
-        }
+      // Check if it's a connection error. The code may be nested under `cause` when a fetch/axios
+      // wrapper preserved only a message; a DNS `ETIMEOUT` is exactly that shape.
+      const errorCode = networkErrorCode(error);
+      if (errorCode) {
+        connectionState.fail({
+          operation: 'Session creation',
+          caller: 'api.getOrCreateSession',
+          errorCode,
+          url: `${configuration.serverUrl}/v1/sessions`
+        });
+        return null;
       }
 
       // Handle 404 gracefully - server endpoint may not be available yet
@@ -197,6 +231,9 @@ export class ApiClient {
     if (!binding) {
       return null;
     }
+    // A cached binding is proof the server already named this tag; keep the creation record's
+    // replay marker in step so the daemon does not POST the create again.
+    markSessionCreateRegistered(opts.tag, binding.id);
     const { encryptionKey, encryptionVariant } = this.resolveSessionEncryption(opts.tag, opts.existingEncryptionKey);
     try {
       const metadata = decrypt(encryptionKey, encryptionVariant, decodeBase64(binding.metadata));
@@ -206,10 +243,15 @@ export class ApiClient {
       const agentState = binding.agentState
         ? decrypt(encryptionKey, encryptionVariant, decodeBase64(binding.agentState))
         : null;
+      const sessionUid = typeof (metadata as { sessionUid?: unknown } | null)?.sessionUid === 'string'
+        ? (metadata as { sessionUid: string }).sessionUid
+        : undefined;
       return {
         id: binding.id,
         tag: opts.tag,
         site: opts.site,
+        ...(sessionUid !== undefined ? { sessionUid } : {}),
+        serverSessionId: binding.id,
         seq: 0,
         metadata: sanitizeSessionMetadataForApp(metadata) as Metadata,
         metadataVersion: binding.metadataVersion,
@@ -223,6 +265,70 @@ export class ApiClient {
       logger.debug('[API] Cached session binding unusable; will wait for the server', { tag: opts.tag, error: String(error) });
       return null;
     }
+  }
+
+  /**
+   * A session that exists locally before the server has named it.
+   *
+   * The identity this returns is the client-owned one: `id` is the public `sessionUid` (stable
+   * across the later server-id adoption), `tag`/`site`/key are the CLI's, and the metadata/state
+   * are the local values the runner just built. The server id is deliberately absent; the caller
+   * reports this as `localFirst`, and the daemon/LAN path must not wait for a server id. When the
+   * server answers, `getOrCreateSession` supplies its id and the client adopts it as
+   * `serverSessionId` without changing this address.
+   */
+  loadLocalSession(opts: {
+    tag: string,
+    site?: string,
+    metadata: Metadata,
+    state: AgentState | null,
+    existingEncryptionKey?: Uint8Array,
+  }): Session {
+    const { encryptionKey, encryptionVariant } = this.resolveSessionEncryption(opts.tag, opts.existingEncryptionKey);
+    const sessionUid = resolveSessionUid(opts.tag);
+    const metadataCiphertext = encodeBase64(encrypt(
+      encryptionKey,
+      encryptionVariant,
+      sanitizeSessionMetadataForApp(opts.metadata) as Metadata,
+    ));
+    const agentStateCiphertext = opts.state
+      ? encodeBase64(encrypt(encryptionKey, encryptionVariant, opts.state))
+      : null;
+    let wrappedDataKey: string | null = null;
+    if (this.credential.encryption.type === 'dataKey') {
+      const encryptedDataKey = libsodiumEncryptForPublicKey(encryptionKey, this.credential.encryption.publicKey);
+      const dataEncryptionKey = new Uint8Array(encryptedDataKey.length + 1);
+      dataEncryptionKey.set([0], 0);
+      dataEncryptionKey.set(encryptedDataKey, 1);
+      wrappedDataKey = encodeBase64(dataEncryptionKey);
+    }
+    writeSessionCreateRecord({
+      tag: opts.tag,
+      sessionUid,
+      ...(opts.site !== undefined ? { site: opts.site } : {}),
+      metadata: metadataCiphertext,
+      metadataVersion: 0,
+      agentState: agentStateCiphertext,
+      agentStateVersion: 0,
+      dataEncryptionKey: wrappedDataKey,
+      localId: opts.tag,
+      createdAt: Date.now(),
+    });
+    return {
+      id: sessionUid,
+      tag: opts.tag,
+      sessionUid,
+      localFirst: true,
+      site: opts.site,
+      seq: 0,
+      metadata: sanitizeSessionMetadataForApp(opts.metadata) as Metadata,
+      metadataVersion: 0,
+      agentState: opts.state,
+      agentStateVersion: 0,
+      encryptionKey,
+      encryptionVariant,
+      requestedMetadata: opts.metadata,
+    };
   }
 
   /**
@@ -316,11 +422,12 @@ export class ApiClient {
         logger.warn(`[API] Machine ${opts.machineId} registration hit its own 60s bound`);
       }
       // Handle connection errors gracefully
-      if (axios.isAxiosError(error) && error.code && isNetworkError(error.code)) {
+      const machineErrorCode = networkErrorCode(error);
+      if (machineErrorCode) {
         connectionState.fail({
           operation: 'Machine registration',
           caller: 'api.getOrCreateMachine',
-          errorCode: error.code,
+          errorCode: machineErrorCode,
           url: `${configuration.serverUrl}/v1/machines`
         });
         return createMinimalMachine();

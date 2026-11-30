@@ -728,7 +728,15 @@ export async function restartSessionAt(
 /** The daemon's answer to a spawn, in the same tagged shape the server's machine RPC returns. */
 export type LanSpawnVerdict =
     | { type: 'success'; sessionId: string; tag?: string; generation?: number }
-    | { type: 'accepted'; ref: string; tag: string; generation: number; phase: string }
+    | {
+        type: 'accepted';
+        ref: string;
+        tag: string;
+        /** The public uid, when the daemon can name the lineage before the server does. */
+        sessionUid?: string;
+        generation: number;
+        phase: string;
+    }
     | { type: 'requestToApproveDirectoryCreation'; directory: string }
     | { type: 'error'; errorMessage: string };
 
@@ -743,6 +751,8 @@ export type LanSpawnRequest = {
     requiresDesktop?: boolean;
     /** Repeated on the server fallback so the daemon can answer instead of spawning twice. */
     spawnRequestId?: string;
+    /** Ask for the pre-server-id answer so the row can be opened without waiting. */
+    expectAccepted?: boolean;
 };
 
 /**

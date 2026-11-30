@@ -19,6 +19,13 @@ vi.mock('axios', () => ({
     isAxiosError: mockIsAxiosError
 }));
 
+// Keep the create record out of the real happy home in unit tests; the record module has its
+// own tests with a temp home.
+vi.mock('./sessionCreateRecord', () => ({
+    writeSessionCreateRecord: vi.fn((record: Record<string, unknown>) => ({ v: 1, ...record })),
+    markSessionCreateRegistered: vi.fn(),
+}));
+
 vi.mock('@/ui/logger', () => ({
     // The whole method set, not just `debug`. A mock missing one a code path reaches throws
     // `logger.warn is not a function` from inside that path, which reads as the path being broken
@@ -149,6 +156,31 @@ describe('Api server error handling', () => {
 
             // Mock axios to throw timeout error
             mockPost.mockRejectedValue({ code: 'ETIMEDOUT' });
+
+            const result = await api.getOrCreateSession({
+                tag: 'test-tag',
+                metadata: testMetadata,
+                state: null
+            });
+
+            expect(result).toBeNull();
+            expect(consoleSpy).toHaveBeenCalledWith(
+                expect.stringContaining('⚠️  Happy server unreachable')
+            );
+
+            consoleSpy.mockRestore();
+        });
+
+        it('should return null when the DNS lookup times out with a nested cause (ETIMEOUT)', async () => {
+            connectionState.reset();
+            const consoleSpy = vi.spyOn(logger, 'warn').mockImplementation(() => {});
+
+            // Bun/libc surface a stalled resolver as ETIMEOUT; a fetch/axios wrapper may leave the
+            // code only on `cause`, which is the shape that used to be thrown instead of retried.
+            mockPost.mockRejectedValue({
+                message: 'getaddrinfo ETIMEOUT api.cluster-fluster.com',
+                cause: { code: 'ETIMEOUT' },
+            });
 
             const result = await api.getOrCreateSession({
                 tag: 'test-tag',
