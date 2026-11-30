@@ -122,6 +122,15 @@ export type Session = {
    * transplant an envelope into a different session undetected.
    */
   tag: string,
+  /**
+   * Public, write-once lineage name. A local-first session is addressed by it until the server
+   * issues an id; it survives a server-id adoption, so an App row can keep the same key.
+   */
+  sessionUid?: string,
+  /** The server-assigned id, when this process has one. Absent while creation is local-first. */
+  serverSessionId?: string,
+  /** True while this process exists without a server id; the daemon/LAN path must not wait on one. */
+  localFirst?: boolean,
   /** Writer identity, propagated to the envelope as `site`. CLI = machine id. */
   site?: string,
   seq: number,

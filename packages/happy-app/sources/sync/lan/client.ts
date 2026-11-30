@@ -725,6 +725,67 @@ export async function restartSessionAt(
     return (await response.json()) as LanRestartVerdict;
 }
 
+/** The daemon's answer to a spawn, in the same tagged shape the server's machine RPC returns. */
+export type LanSpawnVerdict =
+    | { type: 'success'; sessionId: string; tag?: string; generation?: number }
+    | {
+        type: 'accepted';
+        ref: string;
+        tag: string;
+        /** The public uid, when the daemon can name the lineage before the server does. */
+        sessionUid?: string;
+        generation: number;
+        phase: string;
+    }
+    | { type: 'requestToApproveDirectoryCreation'; directory: string }
+    | { type: 'error'; errorMessage: string };
+
+export type LanSpawnRequest = {
+    directory: string;
+    approvedNewDirectoryCreation?: boolean;
+    token?: string;
+    agent?: 'codex' | 'claude' | 'cursor' | 'cursor-acp' | 'gemini';
+    environmentVariables?: Record<string, string>;
+    proxyViaRelay?: boolean;
+    sandboxConfig?: unknown;
+    requiresDesktop?: boolean;
+    /** Repeated on the server fallback so the daemon can answer instead of spawning twice. */
+    spawnRequestId?: string;
+    /** Ask for the pre-server-id answer so the row can be opened without waiting. */
+    expectAccepted?: boolean;
+};
+
+/**
+ * Starts a session on a machine over its own channel.
+ *
+ * Null means the daemon does not offer the route — an older build — which is the one answer that
+ * belongs to another channel. A refusal or a failed spawn is thrown, carrying the daemon's own
+ * words: a spawn that reached the machine and lost its answer must not be retried somewhere else
+ * as if nothing had happened.
+ */
+export async function spawnSessionAt(
+    baseUrl: string,
+    token: string,
+    body: LanSpawnRequest,
+    proof?: Record<string, string>,
+): Promise<LanSpawnVerdict | null> {
+    const response = await request(`${baseUrl}/lan/spawn`, {
+        method: 'POST',
+        token,
+        headers: { ...(proof ?? {}), 'content-type': 'application/json' },
+        body: JSON.stringify(body),
+        // A spawn starts a process and waits for it to report in; it is the slowest write here.
+        timeoutMs: 30_000,
+    });
+    if (response.status === 404) {
+        return null;
+    }
+    if (!response.ok) {
+        return throwAnswer(response, 'spawn request failed');
+    }
+    return (await response.json()) as LanSpawnVerdict;
+}
+
 /**
  * Asks a daemon to forward a control call to one of its sessions.
  *

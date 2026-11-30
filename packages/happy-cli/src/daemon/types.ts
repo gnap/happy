@@ -100,9 +100,38 @@ export type RestartProfileAsk = {
 /**
  * Session tracking for daemon
  */
+/**
+ * What a session process tells the daemon about the names it currently holds.
+ *
+ * `sessionUid`/`localFirst` are present for a session created without the server; `serverSessionId`
+ * appears once the server has named it. The daemon keeps the uid as the stable wire address and
+ * treats the server id as an attribute, so adoption does not move a reader's row.
+ */
+export type SessionWebhookIdentity = {
+  sessionUid?: string;
+  sessionTag?: string;
+  serverSessionId?: string;
+  localFirst?: boolean;
+  /** The process has built its real server client and no longer needs the daemon as its sink. */
+  adopted?: boolean;
+};
+
 export interface TrackedSession {
   startedBy: 'daemon' | string;
+  /** The server-assigned id, when it exists. */
   happySessionId?: string;
+  /**
+   * The stable address this machine uses for the session on every local channel. For a
+   * server-registered session it is the server id; for a local-first session it is the public
+   * `sessionUid`, so adoption does not change the address readers already hold.
+   */
+  wireId?: string;
+  /** The public lineage name, minted by the CLI before the server answers. */
+  sessionUid?: string;
+  /** True while the session exists without a server id. */
+  localFirst?: boolean;
+  /** Set once the process reports that it adopted the real server client. */
+  adopted?: boolean;
   happySessionMetadataFromLocalWebhook?: Metadata;
   pid: number;
   childProcess?: ChildProcess;

@@ -1,14 +1,11 @@
 /**
  * Refuse an action this App cannot carry out on any channel it has switched on, saying why.
  *
- * Every machine action *except* a restart goes through the server: the daemon's own API reads a
- * session, takes a message for one and restarts its process, and refuses to start sessions or run
- * anything inside them (a test on the CLI side pins that boundary). So a machine this device is
- * reaching perfectly well over the LAN is still not spawnable when the server channel is switched
- * off — and that used to surface as whatever the thrown socket error happened to say, which reads
- * as the App being broken rather than as a setting.
- *
- * Asked before the attempt, so the answer is about the channels rather than about a failure.
+ * The daemon's own API reads a session, takes a message for one, starts and restarts its process;
+ * stopping the daemon and running things inside a session stay server-only. This predicate is for
+ * the calls that do go through the server directly — `spawnSessionOnMachine` tries the machine's
+ * channels first and reaches the server RPC only as the fallback. Asked before the attempt, so the
+ * answer is about the channels rather than about a failure.
  */
 function requireChannelFor(operation: ChannelOperation): void {
     const state = storage.getState();
@@ -26,7 +23,17 @@ function requireChannelFor(operation: ChannelOperation): void {
 
 import { apiSocket } from './apiSocket';
 import { sync } from './sync';
-import { getSessions, storage } from './storage';
+import { getSession, getSessions, storage } from './storage';
+
+/**
+ * The server's name for a row.
+ *
+ * The UI holds a local-first session under its uid; server RPCs are addressed by the id the
+ * server issued. A normal session has no separate id, so this is the row id unchanged.
+ */
+function serverSessionIdFor(sessionId: string): string {
+    return getSession(sessionId)?.serverSessionId ?? sessionId;
+}
 import type { LanRestartVerdict } from './lan/client';
 import type { MachineMetadata } from './storageTypes';
 import { channelDrivers } from './channels/measure';
@@ -153,6 +160,19 @@ interface SessionKillRequest {
 // Response types for spawn session
 export type SpawnSessionResult =
     | { type: 'success'; sessionId: string }
+    /**
+     * The machine started the process but the server has not named the session yet. The caller
+     * can open the row at `sessionUid` (or the private tag as a fallback); the server id arrives
+     * later through the machine's sink.
+     */
+    | {
+        type: 'accepted';
+        ref: string;
+        tag: string;
+        sessionUid?: string;
+        generation: number;
+        phase: string;
+    }
     | { type: 'requestToApproveDirectoryCreation'; directory: string }
     | { type: 'error'; errorMessage: string };
 
@@ -160,6 +180,13 @@ export type SpawnSessionResult =
 export interface SpawnSessionOptions {
     machineId: string;
     directory: string;
+    /**
+     * One per create action, reused when the ask is repeated over another channel.
+     *
+     * The daemon answers a repeated id with the result it already has, so a lost LAN answer does
+     * not turn into a second session when the server carries the fallback.
+     */
+    spawnRequestId?: string;
     approvedNewDirectoryCreation?: boolean;
     token?: string;
     agent?: 'codex' | 'claude' | 'cursor' | 'cursor-acp' | 'gemini';
@@ -198,7 +225,7 @@ export interface SpawnSessionOptions {
 export async function machineSpawnNewSession(options: SpawnSessionOptions): Promise<SpawnSessionResult> {
     requireChannelFor('spawn');
 
-    const { machineId, directory, approvedNewDirectoryCreation = false, token, agent, environmentVariables, proxyViaRelay, sandboxConfig, requiresDesktop } = options;
+    const { machineId, directory, approvedNewDirectoryCreation = false, token, agent, environmentVariables, proxyViaRelay, sandboxConfig, requiresDesktop, spawnRequestId } = options;
 
     try {
         const result = await apiSocket.machineRPC<SpawnSessionResult, {
@@ -211,10 +238,11 @@ export async function machineSpawnNewSession(options: SpawnSessionOptions): Prom
             proxyViaRelay?: boolean;
             sandboxConfig?: typeof sandboxConfig;
             requiresDesktop?: boolean;
+            spawnRequestId?: string;
         }>(
             machineId,
             'spawn-happy-session',
-            { type: 'spawn-in-directory', directory, approvedNewDirectoryCreation, token, agent, environmentVariables, ...(proxyViaRelay !== undefined ? { proxyViaRelay } : {}), sandboxConfig, ...(requiresDesktop ? { requiresDesktop } : {}) }
+            { type: 'spawn-in-directory', directory, approvedNewDirectoryCreation, token, agent, environmentVariables, ...(proxyViaRelay !== undefined ? { proxyViaRelay } : {}), sandboxConfig, ...(requiresDesktop ? { requiresDesktop } : {}), ...(spawnRequestId ? { spawnRequestId } : {}) }
         );
         return result;
     } catch (error) {
@@ -386,7 +414,7 @@ async function sessionControl<T>(
             throw new Error(`The machine rejected this request (${outcome.status}): ${outcome.body ?? 'no explanation'}`);
         }
     }
-    return apiSocket.sessionRPC<T, unknown>(sessionId, method, params);
+    return apiSocket.sessionRPC<T, unknown>(serverSessionIdFor(sessionId), method, params);
 }
 
 export async function sessionAbort(sessionId: string): Promise<void> {
@@ -417,7 +445,7 @@ export async function sessionDeny(sessionId: string, id: string, mode?: 'default
 export async function sessionSwitch(sessionId: string, to: 'remote' | 'local'): Promise<boolean> {
     const request: SessionModeChangeRequest = { to };
     const response = await apiSocket.sessionRPC<boolean, SessionModeChangeRequest>(
-        sessionId,
+        serverSessionIdFor(sessionId),
         'switch',
         request,
     );
@@ -430,7 +458,7 @@ export async function sessionSwitch(sessionId: string, to: 'remote' | 'local'): 
 export async function sessionBash(sessionId: string, request: SessionBashRequest): Promise<SessionBashResponse> {
     try {
         const response = await apiSocket.sessionRPC<SessionBashResponse, SessionBashRequest>(
-            sessionId,
+            serverSessionIdFor(sessionId),
             'bash',
             request
         );
@@ -453,7 +481,7 @@ export async function sessionReadFile(sessionId: string, path: string): Promise<
     try {
         const request: SessionReadFileRequest = { path };
         const response = await apiSocket.sessionRPC<SessionReadFileResponse, SessionReadFileRequest>(
-            sessionId,
+            serverSessionIdFor(sessionId),
             'readFile',
             request
         );
@@ -478,7 +506,7 @@ export async function sessionWriteFile(
     try {
         const request: SessionWriteFileRequest = { path, content, expectedHash };
         const response = await apiSocket.sessionRPC<SessionWriteFileResponse, SessionWriteFileRequest>(
-            sessionId,
+            serverSessionIdFor(sessionId),
             'writeFile',
             request
         );
@@ -498,7 +526,7 @@ export async function sessionListDirectory(sessionId: string, path: string): Pro
     try {
         const request: SessionListDirectoryRequest = { path };
         const response = await apiSocket.sessionRPC<SessionListDirectoryResponse, SessionListDirectoryRequest>(
-            sessionId,
+            serverSessionIdFor(sessionId),
             'listDirectory',
             request
         );
@@ -522,7 +550,7 @@ export async function sessionGetDirectoryTree(
     try {
         const request: SessionGetDirectoryTreeRequest = { path, maxDepth };
         const response = await apiSocket.sessionRPC<SessionGetDirectoryTreeResponse, SessionGetDirectoryTreeRequest>(
-            sessionId,
+            serverSessionIdFor(sessionId),
             'getDirectoryTree',
             request
         );
@@ -546,7 +574,7 @@ export async function sessionRipgrep(
     try {
         const request: SessionRipgrepRequest = { args, cwd };
         const response = await apiSocket.sessionRPC<SessionRipgrepResponse, SessionRipgrepRequest>(
-            sessionId,
+            serverSessionIdFor(sessionId),
             'ripgrep',
             request
         );
@@ -662,7 +690,7 @@ export async function getToolCallFullContent(
 ): Promise<GetToolCallFullContentResponse> {
     try {
         const response = await apiSocket.sessionRPC<GetToolCallFullContentResponse, GetToolCallFullContentRequest>(
-            sessionId,
+            serverSessionIdFor(sessionId),
             'getToolCallFullContent',
             { callId }
         );

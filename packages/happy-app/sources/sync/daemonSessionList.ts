@@ -26,6 +26,10 @@ export type DaemonSessionEntry = {
      * it keeps applying when the row comes back under a different id.
      */
     sessionUid?: string;
+    /** The stable address is the uid (local-first) rather than a server id. */
+    localFirst?: boolean;
+    /** The server's name when the row is keyed by uid. */
+    serverSessionId?: string;
     origin?: 'daemon' | 'server';
     restartingSince?: number;
     desktop?: { required: boolean; available: boolean };
@@ -61,9 +65,13 @@ export function daemonSessionRows(
     const rows: Record<string, DaemonSessionEntry> = {};
     for (const session of sessions) {
         // The server id is what a registered row is addressed by; before it exists, the lineage
-        // uid is the public name a reader may keep. The tag is this machine's private word, and
-        // is only a key for a machine too old to publish a uid.
-        const key = session.happySessionId ?? session.sessionUid ?? session.tag;
+        // uid is the public name a reader may keep. A local-first row keeps the uid even after
+        // adoption: the App's Session row and every live store are keyed by it, so the channel
+        // resolver must find the machine's row under the same address. The tag is this machine's
+        // private word, and is only a key for a machine too old to publish a uid.
+        const key = session.localFirst && session.sessionUid !== undefined
+            ? session.sessionUid
+            : session.happySessionId ?? session.sessionUid ?? session.tag;
         if (key === undefined) continue;
         rows[key] = {
             ...(session.desktop ? { desktop: session.desktop } : {}),
@@ -75,6 +83,8 @@ export function daemonSessionRows(
             ...(session.happySessionId !== undefined ? { happySessionId: session.happySessionId } : {}),
             ...(session.tag !== undefined ? { tag: session.tag } : {}),
             ...(session.sessionUid !== undefined ? { sessionUid: session.sessionUid } : {}),
+            ...(session.localFirst ? { localFirst: true } : {}),
+            ...(session.serverSessionId !== undefined ? { serverSessionId: session.serverSessionId } : {}),
             ...(session.origin ? { origin: session.origin } : {}),
             at,
             ...(session.restartingSince !== undefined ? { restartingSince: session.restartingSince } : {}),
@@ -138,7 +148,9 @@ export function keepPendingDaemonSessionRows(
 ): Record<string, DaemonSessionEntry> {
     const kept: Record<string, DaemonSessionEntry> = {};
     for (const [key, row] of Object.entries(list)) {
-        if (row.happySessionId === undefined && now - row.at < ttlMs) {
+        // A local-first row keeps its uid key for the App's lifetime; a server answer must not
+        // erase the machine's evidence for it just because the server has also named it.
+        if ((row.happySessionId === undefined || row.localFirst === true) && now - row.at < ttlMs) {
             kept[key] = row;
         }
     }

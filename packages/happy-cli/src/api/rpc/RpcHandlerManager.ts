@@ -99,6 +99,34 @@ export class RpcHandlerManager {
     }
 
     /**
+     * Take over the handlers registered on another manager.
+     *
+     * A local-first session starts on the offline client under its uid and adopts the client the
+     * server named later. The runner registered its handlers on the first manager; they have to
+     * exist on the second, under the second's prefix, or abort/permission/kill stop working the
+     * moment adoption happens. Handlers this manager already owns are left alone: the real client
+     * brings its own common and identity handlers, and those must stay its own.
+     *
+     * Returns how many were copied, which is the only thing a caller can assert about the swap.
+     */
+    adoptHandlersFrom(source: RpcHandlerManager): number {
+        const sourcePrefix = `${source.scopePrefix}:`;
+        let copied = 0;
+        for (const [method, handler] of source.handlers) {
+            if (!method.startsWith(sourcePrefix)) continue;
+            const unprefixed = method.slice(sourcePrefix.length);
+            const targetMethod = this.getPrefixedMethod(unprefixed);
+            if (this.handlers.has(targetMethod)) continue;
+            this.handlers.set(targetMethod, handler);
+            if (this.socket) {
+                this.socket.emit('rpc-register', { method: targetMethod });
+            }
+            copied++;
+        }
+        return copied;
+    }
+
+    /**
      * Get the number of registered handlers
      */
     getHandlerCount(): number {

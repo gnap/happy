@@ -10,7 +10,7 @@ import { storage, getSession, getSessionGitStatus, getSessionMessages, getSessio
 import { ApiEphemeralUpdateSchema, ApiMessage, ApiUpdateContainerSchema } from './apiTypes';
 import type { ApiEphemeralActivityUpdate } from './apiTypes';
 import { Session, Machine } from './storageTypes';
-import type { GitStatus, Metadata } from './storageTypes';
+import type { AgentState, GitStatus, Metadata } from './storageTypes';
 import { InvalidateSync } from '@/utils/sync';
 import { ActivityUpdateAccumulator } from './reducer/activityUpdateAccumulator';
 import { randomUUID } from 'expo-crypto';
@@ -58,10 +58,10 @@ import { channelAvailability } from './channels/resolve';
 import { candidateInputsFor, orderedCandidates } from './channels/candidates';
 import { attemptFromStatus, carryOperation, type CarryOutcome, type HealthRecorder } from './channels/execute';
 import { dropDeletedDaemonSessionRows, preferDaemonSessionAnswer } from './daemonSessionList';
-import { fetchToolContent, fetchSessionListing, fetchSessionDiff, fetchPreviewGrant, previewUrlFor, type SessionListing } from './lan/client';
+import { fetchToolContent, fetchSessionListing, fetchSessionDiff, fetchPreviewGrant, previewUrlFor, spawnSessionAt, type LanSpawnVerdict, type SessionListing } from './lan/client';
 import { downloadSessionFileFromDaemon, downloadSessionFolderFromDaemon } from './lan/fileDownload';
 import { getGitStatusFiles as getGitStatusFilesViaRpc, parseGitStatusFiles, type GitStatusFiles } from './gitStatusFiles';
-import { getToolCallFullContent as getToolCallFullContentFromServer, sessionBash, type GetToolCallFullContentResponse } from './ops';
+import { getToolCallFullContent as getToolCallFullContentFromServer, machineSpawnNewSession, sessionBash, type GetToolCallFullContentResponse, type SpawnSessionOptions, type SpawnSessionResult } from './ops';
 import { readRoutes } from './channels/readRoute';
 import { endpointBaseUrl, type ChannelDriver, type ChannelOperation } from './channels/types';
 import { sendBatch, type SendResult } from './channels/ops';
@@ -2324,26 +2324,31 @@ class Sync {
                 const visibleId = this.currentVisibleSessionId;
                 if (!visibleId) return;
                 for (const session of decryptedSessions) {
-                    if (session.id !== visibleId) continue;
+                    // The server names an adopted local-first row by its own id; the row, its
+                    // cache and its message sync all live under the uid. Resolve before doing
+                    // any of that work, or the fetch schedules a sync for a session the store
+                    // does not hold.
+                    const rowId = this.rowIdForServerId(session.id);
+                    if (rowId !== visibleId) continue;
                     try {
-                        const cached = await getCachedLastSeq(session.id);
+                        const cached = await getCachedLastSeq(rowId);
                         if (cached != null && cached < session.seq) {
                             const gapSize = session.seq - cached;
-                            const lastWsAt = this.sessionLastWsMessageAt.get(session.id) ?? 0;
+                            const lastWsAt = this.sessionLastWsMessageAt.get(rowId) ?? 0;
                             const wsGap = Date.now() - lastWsAt;
                             if (gapSize < 100 && wsGap < 5000) {
-                                log.log(`📥 fetchSessions: skipping redundant message fetch for ${session.id} (gap=${gapSize}, WS delivered ${wsGap}ms ago, cached=${cached} < seq=${session.seq})`);
+                                log.log(`📥 fetchSessions: skipping redundant message fetch for ${rowId} (gap=${gapSize}, WS delivered ${wsGap}ms ago, cached=${cached} < seq=${session.seq})`);
                                 continue;
                             }
-                            if (!this.encryption.getSessionEncryption(session.id)) {
-                                log.log(`📥 fetchSessions: skipping message sync for ${session.id} — encryption not ready`);
+                            if (!this.encryption.getSessionEncryption(rowId)) {
+                                log.log(`📥 fetchSessions: skipping message sync for ${rowId} — encryption not ready`);
                                 continue;
                             }
-                            log.log(`📥 fetchSessions: cached lastSeq ${cached} < session.seq ${session.seq} for ${session.id}, invalidating message sync`);
-                            this.getMessagesSync(session.id).invalidate();
+                            log.log(`📥 fetchSessions: cached lastSeq ${cached} < session.seq ${session.seq} for ${rowId}, invalidating message sync`);
+                            this.getMessagesSync(rowId).invalidate();
                         }
                     } catch (e) {
-                        log.log(`📥 fetchSessions: getCachedLastSeq for ${session.id}: ${e}`);
+                        log.log(`📥 fetchSessions: getCachedLastSeq for ${rowId}: ${e}`);
                     }
                 }
             })();
@@ -3259,6 +3264,9 @@ class Sync {
                 daemon: this.daemonSendTarget(sessionId)?.handle ?? null,
                 server: apiSocket,
                 sessionId,
+                // The server channel uses its own name for a local-first row; the daemon path
+                // keeps the uid the machine's roster and log are addressed by.
+                serverSessionId: this.serverIdForRow(sessionId),
                 batch,
                 signal: controller.signal,
             });
@@ -3306,7 +3314,13 @@ class Sync {
             // The one path that says where the session now stands: the server answered with the seqs
             // it assigned, so the receive cursor moves with it rather than being pulled.
             const currentLastSeq = this.sessionLastSeq.get(sessionId) ?? 0;
-            if (result.advanceTo > currentLastSeq) {
+            if (result.advanceFrom !== undefined && result.advanceFrom > currentLastSeq + 1) {
+                // Another writer's message committed at the sequence just after the cursor while
+                // this batch was allocated. Jumping to the batch's max would skip it; read the gap
+                // instead. The batch's own localIds keep its copy from being applied twice.
+                log.log(`📮 send ${sessionId}: batch starts at seq ${result.advanceFrom} but the cursor is ${currentLastSeq}; reading the gap first`);
+                this.getMessagesSync(sessionId).invalidate();
+            } else if (result.advanceTo > currentLastSeq) {
                 this.sessionLastSeq.set(sessionId, result.advanceTo);
             }
         }
@@ -4023,9 +4037,12 @@ class Sync {
                 // neither completes nor fails holds this session's lock, fetch slot and sync for
                 // as long as it sits there. Measured on a device against a sick server: one read
                 // wedged a session for minutes with every later invalidate swallowed behind it.
+                // The server knows a local-first session by its own id; the window/lock stay on
+                // the row's stable uid, and only the URL crosses into the server's naming.
+                const serverSessionId = this.serverIdForRow(sessionId);
                 const read = (async () => {
                     const response = await apiSocket.request(
-                        `/v3/sessions/${sessionId}/messages?after_seq=${afterSeq}&limit=100`,
+                        `/v3/sessions/${serverSessionId}/messages?after_seq=${afterSeq}&limit=100`,
                         this.serverReadOptions(),
                     );
                     if (!response.ok) {
@@ -4254,7 +4271,8 @@ class Sync {
                 const alignedAfterSeq = olderAfterSeq(oldestSeq);
                 log.log(`💬 fetchOlderMessages: requesting after_seq=${alignedAfterSeq} limit=100 for ${sessionId} (oldestSeq=${oldestSeq})`);
 
-                const response = await apiSocket.request(`/v3/sessions/${sessionId}/messages?after_seq=${alignedAfterSeq}&limit=100`);
+                const serverSessionId = this.serverIdForRow(sessionId);
+                const response = await apiSocket.request(`/v3/sessions/${serverSessionId}/messages?after_seq=${alignedAfterSeq}&limit=100`);
                 if (!response.ok) throw new Error(`Failed to fetch older messages: ${response.status}`);
 
                 const data = await response.json() as V3GetSessionMessagesResponse;
@@ -4553,17 +4571,21 @@ class Sync {
 
         if (updateData.body.t === 'new-message') {
 
+            // The server names a local-first session differently from the row the App holds;
+            // resolve to the one row/live store before touching encryption or messages.
+            const sid = this.rowIdForServerId(updateData.body.sid);
+
             // Get encryption
-            const encryption = this.encryption.getSessionEncryption(updateData.body.sid);
+            const encryption = this.encryption.getSessionEncryption(sid);
             if (!encryption) {
                 // Session encryption not yet initialized (e.g. cache hasn't restored keys,
                 // or a previous fetchSessions cooldown-blocked the recovery). Force-refetch
                 // now to decrypt the dataEncryptionKey from the server response. Without
                 // 'force' the cooldown would silently drop the recovery and leave the app
                 // permanently unable to decrypt messages for this session.
-                if (!this._loggedMissingSessionForSid.has(updateData.body.sid)) {
-                    this._loggedMissingSessionForSid.add(updateData.body.sid);
-                    log.log(`Session ${updateData.body.sid} not found (refetching sessions)`);
+                if (!this._loggedMissingSessionForSid.has(sid)) {
+                    this._loggedMissingSessionForSid.add(sid);
+                    log.log(`Session ${sid} not found (refetching sessions)`);
                 }
                 this.fetchSessions(true);
                 return;
@@ -4572,7 +4594,6 @@ class Sync {
             // Decrypt message
             let lastMessage: NormalizedMessage | null = null;
             let didFastPath = false;
-            const sid = updateData.body.sid;
             if (updateData.body.message) {
                 // Fast ack: if the incoming localId matches a pending sent message,
                 // this is our own user message echo. Ack it without decrypting.
@@ -4619,13 +4640,13 @@ class Sync {
                     }
 
                     const thinkingPatch = this.applySessionThinkingFromRawContent(
-                        updateData.body.sid,
+                        sid,
                         decrypted?.content,
                         updateData.createdAt,
                     );
                     const shouldClearThinking = thinkingPatch?.thinking === false;
 
-                    const session = getSession(updateData.body.sid);
+                    const session = getSession(sid);
                     if (session) {
                         this.applySessions([{
                             ...session,
@@ -4645,22 +4666,22 @@ class Sync {
                     // enqueue the message immediately so it appears in the UI without waiting
                     // for fetchMessages. fetchMessages is still triggered to fill any real gaps;
                     // the reducer's messageIds deduplication handles re-delivery of the same msg.
-                    const currentLastSeq = this.sessionLastSeq.get(updateData.body.sid);
+                    const currentLastSeq = this.sessionLastSeq.get(sid);
                     const incomingSeq = updateData.body.message.seq;
                     // The channel is one answer, for reads *and* writes. A push from the server says
                     // what the server's log holds; when this session is served by a daemon, the
                     // server's copy is a second source writing the same conversation into the same
                     // store — the duplicates measured at 1793527483300 came from exactly that: two
                     // writers, no shared identity between a server id and the log's local id.
-                    const channelCarriesMessages = this.preferredChannel(updateData.body.sid) === 'server';
+                    const channelCarriesMessages = this.preferredChannel(sid) === 'server';
                     const isFastPath = lastMessage !== null && currentLastSeq !== undefined && incomingSeq === currentLastSeq + 1;
                     if (isFastPath && lastMessage && channelCarriesMessages) {
                         traceUpdate(() => `🔄 Sync: Applying message (fast path): ${JSON.stringify(lastMessage).substring(0, 300)}`);
-                        this.enqueueMessages(updateData.body.sid, [lastMessage]);
-                        this.sessionLastSeq.set(updateData.body.sid, incomingSeq);
+                        this.enqueueMessages(sid, [lastMessage]);
+                        this.sessionLastSeq.set(sid, incomingSeq);
                         // Advance the store's newestSeq so fetchMessages' up-to-date check
                         // reflects messages actually applied (not just seen on the wire).
-                        storage.getState().setNewestSeq(updateData.body.sid, incomingSeq);
+                        storage.getState().setNewestSeq(sid, incomingSeq);
                         didFastPath = true;
                     } else {
                         // Seq gap → trigger fetch to fill missing messages.
@@ -4675,28 +4696,28 @@ class Sync {
                         // message was just applied — the daemon's own `log-grew` hint, sent after
                         // a burst, is what fills a frame the socket actually missed.
                         if (lastMessage && channelCarriesMessages) {
-                            this.getMessagesSync(updateData.body.sid).invalidate();
+                            this.getMessagesSync(sid).invalidate();
                         }
                         // Enqueue immediately so the UI updates without waiting for fetchMessages.
                         // Neither sessionLastSeq nor newestSeq is advanced here — the gap must
                         // be filled by fetchMessages before the store is considered caught up.
                         if (lastMessage && channelCarriesMessages) {
                             traceUpdate(() => `🔄 Sync: Applying message (lenient path, seq gap): ${JSON.stringify(lastMessage).substring(0, 300)}`);
-                            this.enqueueMessages(updateData.body.sid, [lastMessage]);
+                            this.enqueueMessages(sid, [lastMessage]);
                         }
                     }
                     // Refresh git status only when turn is done (ready), not on every mutable tool
                     // result — and not at all for a session whose CLI publishes it: the last tool
                     // result already scheduled a fresh one.
-                    if (shouldClearThinking && !this.gitStatusPublished(updateData.body.sid)) {
-                        gitStatusSync.invalidate(updateData.body.sid);
+                    if (shouldClearThinking && !this.gitStatusPublished(sid)) {
+                        gitStatusSync.invalidate(sid);
                     }
 
                     // When the agent responds, clean up acked outbox entries for this session.
                     // The server already received and processed our message(s) — any sending/acked
                     // entries should be removed since the agent turn is now producing output.
                     if (lastMessage && lastMessage.role !== 'user') {
-                        storage.getState().removeOutboxEntriesForSession(updateData.body.sid);
+                        storage.getState().removeOutboxEntriesForSession(sid);
                     }
                 }
             }
@@ -4714,8 +4735,8 @@ class Sync {
             // applied above and the daemon sends its own `log-grew` hint for a frame the socket
             // missed — reading on every push cost a full page per message (measured: a read per
             // 300ms per active session, each one a store write and a re-render of the list).
-            if (!didFastPath && this.preferredChannel(updateData.body.sid) === 'server') {
-                this.readScheduler.wake(updateData.body.sid, 'push');
+            if (!didFastPath && this.preferredChannel(sid) === 'server') {
+                this.readScheduler.wake(sid, 'push');
             }
 
         } else if (updateData.body.t === 'new-session') {
@@ -4726,7 +4747,17 @@ class Sync {
                 //    appears in the list without waiting for any network round-trip.
                 //    Minimal metadata with path set to a sentinel so getSessionName
                 //    renders a localized "Creating…" label instead of "unknown".
+                //
+                // A local-first row is already on screen under its uid, and this event carries
+                // only the server's name for it; inserting a second placeholder would draw one
+                // session twice until a delta fetch could undo it. The delta fetch below maps
+                // the server record into the existing row by uid.
+                const localFirstPending = Object.values(getSessions()).some((session) =>
+                    session.origin === 'daemon' && session.serverSessionId === undefined);
                 try {
+                    if (localFirstPending) {
+                        throw new Error('local-first row already present');
+                    }
                     storage.getState().applySessions([{
                         id,
                         seq: 0,
@@ -4753,13 +4784,18 @@ class Sync {
             this.sessionsSync.invalidate();
         } else if (updateData.body.t === 'delete-session') {
             log.log('🗑️ Delete session update received');
-            const sessionId = updateData.body.sid;
+            const serverSessionId = updateData.body.sid;
+            const sessionId = this.rowIdForServerId(serverSessionId);
 
             // Remove session from storage
             storage.getState().deleteSession(sessionId);
 
-            // Remove encryption keys from memory
+            // Remove encryption keys from memory. A local-first row may have been registered
+            // under both names; neither should survive the deletion.
             this.encryption.removeSessionEncryption(sessionId);
+            if (serverSessionId !== sessionId) {
+                this.encryption.removeSessionEncryption(serverSessionId);
+            }
 
             // Remove from project manager
             projectManager.removeSession(sessionId);
@@ -4787,15 +4823,16 @@ class Sync {
 
             log.log(`🗑️ Session ${sessionId} deleted from local storage`);
         } else if (updateData.body.t === 'update-session') {
-            const session = getSession(updateData.body.id);
+            const id = this.rowIdForServerId(updateData.body.id);
+            const session = getSession(id);
             if (session) {
                 // Get session encryption
-                const sessionEncryption = this.encryption.getSessionEncryption(updateData.body.id);
+                const sessionEncryption = this.encryption.getSessionEncryption(id);
                 if (!sessionEncryption) {
                     // Encryption key not yet initialised for this session — the cache may
                     // have been missing the key or a previous fetch may have been cooldown-blocked.
                     // Force-fetch sessions to recover rather than silently dropping the update.
-                    log.log(`Session encryption not found for ${updateData.body.id} — force-fetching sessions to recover`);
+                    log.log(`Session encryption not found for ${id} — force-fetching sessions to recover`);
                     this.fetchSessions(true);
                     return;
                 }
@@ -4823,7 +4860,7 @@ class Sync {
                     || updateData.body.divergence !== undefined
                     || updateData.body.desiredLifecycle !== undefined) {
                     storage.getState().applySessionRuntime([{
-                        sessionId: updateData.body.id,
+                        sessionId: id,
                         phase: updateData.body.phase ?? undefined,
                         generation: updateData.body.generation ?? undefined,
                         observedGeneration: updateData.body.observedGeneration ?? undefined,
@@ -4856,7 +4893,7 @@ class Sync {
                 // A working tree the session published is the badge, as soon as it says so — no
                 // round trip, and no waiting for a turn boundary.
                 if (metadata?.gitStatus) {
-                    this.applyPublishedGitStatus([{ id: updateData.body.id, metadata }]);
+                    this.applyPublishedGitStatus([{ id: id, metadata }]);
                 }
 
                 // Git status is refreshed on ready/turn-end only (see new-message), not on every agentState push
@@ -4866,7 +4903,7 @@ class Sync {
                         const requestIds = Object.keys(agentState.requests);
                         const firstRequest = agentState.requests[requestIds[0]];
                         const toolName = firstRequest?.tool;
-                        voiceHooks.onPermissionRequested(updateData.body.id, requestIds[0], toolName, firstRequest?.arguments);
+                        voiceHooks.onPermissionRequested(id, requestIds[0], toolName, firstRequest?.arguments);
                     }
 
                     // Re-fetch messages when control returns to mobile (local -> remote mode switch)
@@ -4874,8 +4911,8 @@ class Sync {
                     const wasControlledByUser = session.agentState?.controlledByUser;
                     const isNowControlledByUser = agentState?.controlledByUser;
                     if (!wasControlledByUser && isNowControlledByUser) {
-                        log.log(`🔄 Control returned to mobile for session ${updateData.body.id}, re-fetching messages`);
-                        this.readScheduler.wake(updateData.body.id, 'control returned');
+                        log.log(`🔄 Control returned to mobile for session ${id}, re-fetching messages`);
+                        this.readScheduler.wake(id, 'control returned');
                     }
                 }
             }
@@ -5228,7 +5265,10 @@ class Sync {
 
         const now = Date.now();
         for (const [sessionId, update] of updates) {
-            const session = getSession(sessionId);
+            // Activity frames from the server carry its id for the session; an adopted local-first
+            // row is stored under the uid. Without this the frame is dropped on the floor.
+            const rowId = this.rowIdForServerId(sessionId);
+            const session = getSession(rowId);
             if (session) {
                 let thinking = update.thinking ?? false;
                 // The transition's own time, not the heartbeat's: "thinking since" must not drift
@@ -5236,7 +5276,7 @@ class Sync {
                 let thinkingAt = thinking
                     ? (update.thinkingAt ?? (session.thinking ? session.thinkingAt : update.activeAt))
                     : 0;
-                const turnStartAt = this.sessionTurnStartAt.get(sessionId);
+                const turnStartAt = this.sessionTurnStartAt.get(rowId);
                 if (
                     thinking === false
                     && turnStartAt !== undefined
@@ -6254,7 +6294,8 @@ class Sync {
      */
     private async deleteSessionOnServer(sessionId: string): Promise<{ success: boolean; message?: string }> {
         try {
-            const response = await apiSocket.request(`/v1/sessions/${sessionId}`, {
+            const serverSessionId = this.serverIdForRow(sessionId);
+            const response = await apiSocket.request(`/v1/sessions/${serverSessionId}`, {
                 method: 'DELETE'
             });
 
@@ -6307,11 +6348,13 @@ class Sync {
             if (!status) {
                 continue;
             }
-            const current = getSessionGitStatus(session.id);
+            // Badges are read for the row on screen, which is keyed by uid for a local-first row.
+            const id = this.rowIdForServerId(session.id);
+            const current = getSessionGitStatus(id);
             if (current && this.sameGitStatus(current, status)) {
                 continue;
             }
-            store.applyGitStatus(session.id, status);
+            store.applyGitStatus(id, status);
         }
     }
 
@@ -6513,6 +6556,86 @@ class Sync {
     }
 
     /**
+     * Starts a session on a machine, over whichever channel can carry it.
+     *
+     * Spawn used to be server-only: the machine RPC was the only route, so a new session failed
+     * — with no id, after the daemon had already started the process — whenever the server
+     * channel was slow or down. The machine carries it now, with the server RPC kept as the
+     * fallback for older daemons and for a device holding no machine key.
+     */
+    async spawnSessionOnMachine(options: SpawnSessionOptions): Promise<SpawnSessionResult> {
+        // One id for this create action, repeated on every channel this call tries. The daemon
+        // answers a repeated id with the result it already has, so an answer lost after the process
+        // started cannot become a second session on the fallback.
+        const spawnRequestId = options.spawnRequestId ?? randomUUID();
+        const machineKey = this.getMachineKey(options.machineId);
+        const routes = this.daemonRoutesEnabled();
+        if (machineKey && (routes.lan || routes.relay)) {
+            const body = {
+                directory: options.directory,
+                spawnRequestId,
+                ...(options.approvedNewDirectoryCreation !== undefined
+                    ? { approvedNewDirectoryCreation: options.approvedNewDirectoryCreation }
+                    : {}),
+                ...(options.token ? { token: options.token } : {}),
+                ...(options.agent ? { agent: options.agent } : {}),
+                ...(options.environmentVariables ? { environmentVariables: options.environmentVariables } : {}),
+                ...(options.proxyViaRelay !== undefined ? { proxyViaRelay: options.proxyViaRelay } : {}),
+                ...(options.sandboxConfig ? { sandboxConfig: options.sandboxConfig } : {}),
+                ...(options.requiresDesktop ? { requiresDesktop: true } : {}),
+                // A machine that can answer before the server names the session should do so:
+                // without this the App waits its 30s for an id and the local-first start looks
+                // like a failed spawn.
+                expectAccepted: true,
+            };
+            const outcome = await this.carryAtDaemon<LanSpawnVerdict>({
+                machineId: options.machineId,
+                operation: 'spawn',
+                proofAction: { operation: 'spawn', target: options.directory },
+                run: (baseUrl, token, proof) => spawnSessionAt(baseUrl, token, body, proof ?? undefined),
+            });
+            log.log(`🔄 spawn ${options.directory}: ${outcome.kind}${outcome.kind === 'done' ? ` via ${outcome.channel}` : ''}`);
+            if (outcome.kind === 'done') {
+                const verdict = outcome.value;
+                switch (verdict.type) {
+                    case 'success':
+                        return { type: 'success', sessionId: verdict.sessionId };
+                    case 'requestToApproveDirectoryCreation':
+                        return { type: 'requestToApproveDirectoryCreation', directory: verdict.directory };
+                    case 'accepted':
+                        // Only produced for a caller that asks for it. The row is addressable by
+                        // uid right away; the server id arrives through the machine's sink and is
+                        // merged into the same row.
+                        return {
+                            type: 'accepted',
+                            ref: verdict.ref,
+                            tag: verdict.tag,
+                            ...(verdict.sessionUid ? { sessionUid: verdict.sessionUid } : {}),
+                            generation: verdict.generation,
+                            phase: verdict.phase,
+                        };
+                    case 'error':
+                        return { type: 'error', errorMessage: verdict.errorMessage };
+                }
+            }
+            if (outcome.kind === 'refused' || outcome.kind === 'bad-request') {
+                // The machine answered. Asking the server too would at best be a second spawn,
+                // and at worst contradict the machine's own answer.
+                return {
+                    type: 'error',
+                    errorMessage: outcome.kind === 'bad-request'
+                        ? `the machine rejected the request: ${outcome.body ?? `HTTP ${outcome.status}`}`
+                        : 'the machine refused to start the session',
+                };
+            }
+            // absent (an older daemon with no spawn route) or unreachable: the server may still
+            // carry it. A spawn the machine performed whose answer was lost, then repeated on
+            // the server, is the known cost of a second route.
+        }
+        return machineSpawnNewSession({ ...options, spawnRequestId });
+    }
+
+    /**
      * The addresses one read may try, asked of the channels themselves.
      *
      * The channels answer where they would send — ordered, health-filtered, and skipping an address a
@@ -6702,6 +6825,167 @@ class Sync {
      * list on its own. What it buys is knowing which sessions exist and are alive on a machine we
      * can still reach, including one this app has never seen.
      */
+    /**
+     * Opens the part of a session's record its machine already holds.
+     *
+     * The daemon mirrors the session's metadata and agentState and carries the wrapped session key
+     * (see `LanSessionSummary`). Consuming them here is what makes the session the machine just
+     * started usable without waiting for the server's session list: the key opens encryption, the
+     * metadata names the machine, and agentState carries `lanSocket` — the channel resolver's
+     * evidence. A session this App has never seen is created here with `origin: 'daemon'`, which
+     * the server's full refresh merges over rather than replaces.
+     */
+    /**
+     * The row key for a server id.
+     *
+     * A local-first session is stored under its uid; the server id arrives later as an attribute.
+     * Server frames and RPCs carry the server's name, so every server-facing handler resolves it
+     * back to the one row/live store the App already holds. A normal server-created session is
+     * its own row, so the lookup falls through unchanged.
+     */
+    private rowIdForServerId(serverId: string): string {
+        if (getSession(serverId)) return serverId;
+        for (const session of Object.values(getSessions())) {
+            if (session.serverSessionId === serverId) return session.id;
+        }
+        return serverId;
+    }
+
+    /** The server's name for a row, for server-channel calls only. */
+    private serverIdForRow(rowId: string): string {
+        return getSession(rowId)?.serverSessionId ?? rowId;
+    }
+
+    private async applyDaemonSessionRecords(
+        summaries: ReadonlyArray<LanSessionSummary & { machineId: string }>,
+    ): Promise<void> {
+        const now = Date.now();
+        const updates: Array<{
+            id: string;
+            metadata?: Metadata;
+            metadataVersion?: number;
+            agentState?: AgentState;
+            agentStateVersion?: number;
+            serverSessionId?: string;
+            daemonTag?: string;
+        }> = [];
+        const created: Array<Omit<Session, 'presence'>> = [];
+
+        for (const summary of summaries) {
+            // The stable address is the uid when the session was created locally-first; the
+            // server id is then only an attribute. An adopted row already held under its uid must
+            // be updated, not duplicated under the server's name.
+            const serverId = summary.happySessionId;
+            const uid = summary.sessionUid;
+            const heldByUid = uid
+                ? Object.values(getSessions()).find((session) => session.sessionUid === uid)
+                : undefined;
+            const id = heldByUid?.id ?? serverId ?? uid ?? summary.tag;
+            if (!id) continue;
+
+            // What the roster says is only worth opening when it is newer than the row. A machine
+            // lists every session on every poll, and decrypting metadata/agentState for all of
+            // them each time is a recurring stay on the JS thread — the list starves behind it and
+            // a tap does nothing. The same version is the same plaintext, so only the first sight
+            // of a row (or a genuine version bump) pays for a decrypt.
+            const existing = getSession(id);
+            const metadataIsNewer = summary.metadata !== undefined
+                && summary.metadataVersion !== undefined
+                && (existing === undefined
+                    || existing.metadataVersion < summary.metadataVersion
+                    // A row first drawn from the machine alone has a placeholder `host`; the real
+                    // metadata can carry the same version, so it must still be allowed through.
+                    || existing.metadata === null
+                    || existing.metadata.host === '');
+            const agentStateIsNewer = summary.agentStateVersion !== undefined
+                && (existing === undefined
+                    || existing.agentStateVersion < summary.agentStateVersion
+                    || existing.agentState === null);
+            const learnedServerId = existing !== undefined
+                && serverId !== undefined && serverId !== id && existing.serverSessionId !== serverId;
+            const learnedTag = existing !== undefined
+                && summary.tag !== undefined && existing.daemonTag === undefined;
+
+            // The key first: the metadata and agentState are sealed with it. A row adopted from a
+            // local-first start may have the key registered under either name.
+            const keyIds = serverId && serverId !== id ? [id, serverId] : [id];
+            let sessionEncryption = keyIds
+                .map((keyId) => this.encryption.getSessionEncryption(keyId))
+                .find((encryption) => encryption != null) ?? null;
+            if (existing !== undefined
+                && !metadataIsNewer && !agentStateIsNewer && !learnedServerId && !learnedTag
+                && (sessionEncryption || summary.dataEncryptionKey === undefined)) {
+                continue;
+            }
+            if (summary.dataEncryptionKey && !sessionEncryption) {
+                try {
+                    const key = await this.encryption.decryptEncryptionKey(summary.dataEncryptionKey);
+                    if (key) {
+                        await this.encryption.initializeSessions(new Map(keyIds.map((keyId) => [keyId, key])));
+                        for (const keyId of keyIds) {
+                            this.sessionEncryptionKeySources.set(keyId, summary.dataEncryptionKey);
+                        }
+                        sessionEncryption = this.encryption.getSessionEncryption(id);
+                    }
+                } catch {
+                    // A key this build cannot open leaves the server's copy as the only route.
+                }
+            }
+
+            const metadata = metadataIsNewer && sessionEncryption
+                && summary.metadata !== undefined && summary.metadataVersion !== undefined
+                ? await sessionEncryption.decryptMetadata(summary.metadataVersion, summary.metadata).catch(() => null)
+                : null;
+            const agentState = agentStateIsNewer && sessionEncryption && summary.agentStateVersion !== undefined
+                ? await sessionEncryption.decryptAgentState(summary.agentStateVersion, summary.agentState ?? null).catch(() => null)
+                : null;
+
+            if (existing) {
+                if (metadata || agentState || learnedServerId || learnedTag) {
+                    updates.push({
+                        id,
+                        ...(metadata ? { metadata, metadataVersion: summary.metadataVersion } : {}),
+                        ...(agentState ? { agentState, agentStateVersion: summary.agentStateVersion } : {}),
+                        ...(learnedServerId ? { serverSessionId: serverId } : {}),
+                        ...(learnedTag ? { daemonTag: summary.tag } : {}),
+                    });
+                }
+                continue;
+            }
+            // A row this App has never held. Its `seq` is unknown here and 0 means exactly that;
+            // the server's answer (or a daemon log read) replaces it with the real counter. A
+            // local-first row may not have its metadata/key yet — the directory/machine pair is
+            // still enough to show it and route LAN reads, and a later roster fills the rest.
+            const displayMetadata = metadata
+                ?? ({ path: summary.directory, host: '', machineId: summary.machineId } as unknown as Metadata);
+            created.push({
+                id,
+                ...(uid ? { sessionUid: uid } : {}),
+                ...(serverId && serverId !== id ? { serverSessionId: serverId } : {}),
+                ...(summary.tag ? { daemonTag: summary.tag } : {}),
+                seq: 0,
+                createdAt: summary.createdAt ?? now,
+                updatedAt: summary.updatedAt ?? now,
+                active: summary.isAlive,
+                activeAt: summary.lastHeartbeat ?? now,
+                metadata: displayMetadata,
+                metadataVersion: summary.metadataVersion ?? 0,
+                agentState: agentState ?? null,
+                agentStateVersion: summary.agentStateVersion ?? 0,
+                thinking: false,
+                thinkingAt: 0,
+                origin: 'daemon',
+            });
+        }
+
+        if (created.length > 0) {
+            storage.getState().applySessions(created, false);
+        }
+        if (updates.length > 0) {
+            storage.getState().applyDaemonSessionState(updates);
+        }
+    }
+
     async fetchSessionListFromDaemons(): Promise<number> {
         const accountPublicKey = this.encryption?.contentDataKey;
         if (!accountPublicKey) {
@@ -6795,6 +7079,13 @@ class Sync {
         // read it (see `serverAxisSeq`).
         this.sessionsListAxis = 'daemon';
         storage.getState().applyDaemonSessionList(sessions);
+        // The roster also carries each session's own metadata/agentState and its wrapped key.
+        // Opening them here is what lets a session this machine just started be read, listed and
+        // sent to over the machine's own channel without the server's session list — the slowest
+        // and, on a bad network, least reliable source of the same facts.
+        await this.applyDaemonSessionRecords(sessions).catch((error) => {
+            log.log(`📡 fetchSessions: daemon session state failed: ${String(error)}`);
+        });
         // The projection from the listing goes to the runtime store, not the session rows: what a
         // machine says now must not be frozen into the list cache. A row that says nothing about
         // it (an older daemon) contributes nothing and leaves the stored answer alone.
@@ -6803,7 +7094,11 @@ class Sync {
             storage.getState().deletedSessions,
             storage.getState().deletedSessionUids,
         ).flatMap((summary) => {
-            const sessionId = summary.happySessionId;
+            // The runtime projection follows the same stable address as the row: uid for a
+            // local-first session, the server id otherwise.
+            const sessionId = summary.localFirst && summary.sessionUid
+                ? summary.sessionUid
+                : summary.happySessionId;
             if (!sessionId) return [];
             if (summary.phase === undefined && summary.generation === undefined
                 && summary.observedGeneration === undefined && summary.observedAt === undefined
@@ -6843,6 +7138,17 @@ class Sync {
             // webhook names it and a later listing carries the id.
             const id = summary.happySessionId;
             if (!id) continue;
+            // A local-first row already exists under its uid; the server's name is an attribute of
+            // that row, not a second session. `applyDaemonSessionRecords` has already folded this
+            // summary into it, so only the catalog bookkeeping remains.
+            const alias = summary.sessionUid
+                ? Object.values(knownSessions).find((session) =>
+                    session.sessionUid === summary.sessionUid && session.id !== id)
+                : undefined;
+            if (alias) {
+                catalogIds.add(alias.id);
+                continue;
+            }
             const existing = knownSessions[id];
             const uid = summary.sessionUid ?? existing?.sessionUid;
             // A deletion of the lineage is a deletion of this row, whatever id it arrives under.
@@ -8337,12 +8643,19 @@ class Sync {
         presence?: "online" | number;
     })[], fullRefresh?: boolean) => {
         const active = storage.getState().getActiveSessions();
-        const channelBefore = new Map(sessions.map((s) => [s.id, this.preferredChannel(s.id)]));
+        // The server's list names an adopted local-first row by its own id. The row, its channel
+        // and its seq all live under the uid, so resolve before using the id for any of them; the
+        // raw list is still what storage merges, so the alias keeps its daemon origin.
+        const rowIdOf = (session: { id: string }) => this.rowIdForServerId(session.id);
+        const channelBefore = new Map(sessions.map((s) => {
+            const id = rowIdOf(s);
+            return [id, this.preferredChannel(id)];
+        }));
         // The server's own list: its seqs are the server axis, the freshest such numbers this App
         // can hold, and the axis flag retires whatever the daemon fallback last wrote.
         this.sessionsListAxis = 'server';
         for (const applied of sessions) {
-            this.serverSessionSeq.set(applied.id, applied.seq);
+            this.serverSessionSeq.set(rowIdOf(applied), applied.seq);
         }
         storage.getState().applySessions(sessions, fullRefresh);
         this.applyPublishedGitStatus(sessions);

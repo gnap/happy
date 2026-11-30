@@ -682,6 +682,13 @@ export class ApiSessionClient extends EventEmitter {
             logger.debug(`[API] restored ${restoredOutbox.entries.length} unsent message(s) from disk`);
             this.sendSync.invalidate();
         }
+        // A message in the outbox was already handed to the agent -- by this process before a
+        // restart, or by the offline stub this client may have just adopted. The server's echo of
+        // it carries the same localId, and without this the receive path would treat that echo as
+        // a new user turn and answer twice.
+        for (const entry of restoredOutbox.entries) {
+            this.routedMessageIds.add(`local:${entry.localId}`);
+        }
         // Seed the counter even when the queue came back empty -- that is precisely why it
         // is stored apart from the entries.
         const writerChanged = restoredOutbox.site !== undefined && restoredOutbox.site !== this.site;
@@ -1734,11 +1741,24 @@ export class ApiSessionClient extends EventEmitter {
                 flushed += chunk.length;
 
                 const messages = Array.isArray(response.data.messages) ? response.data.messages : [];
-                const maxSeq = messages.reduce((acc, message) => (
-                    message.seq > acc ? message.seq : acc
-                ), this.lastSeq);
+                const seqs = messages
+                    .map((message) => message.seq)
+                    .filter((seq): seq is number => typeof seq === 'number');
+                const maxSeq = seqs.length > 0 ? Math.max(...seqs) : this.lastSeq;
+                const minSeq = seqs.length > 0 ? Math.min(...seqs) : undefined;
                 if (!this.serverCursorPending) {
-                    this.lastSeq = maxSeq;
+                    if (minSeq !== undefined && minSeq > this.lastSeq + 1) {
+                        // Another writer's message took the sequence just after the cursor while
+                        // this batch was being allocated. Advancing to the batch's max would skip
+                        // that message forever; leave the cursor and read the gap — the batch's
+                        // own entries are in that range too and dedupe on localId.
+                        logger.debug(
+                            `[API] outbox batch starts at seq ${minSeq} but the cursor is ${this.lastSeq}; reading the gap first`,
+                        );
+                        this.receiveSync.invalidate();
+                    } else if (maxSeq > this.lastSeq) {
+                        this.lastSeq = maxSeq;
+                    }
                 }
                 logger.debug(`[API] flushOutbox via HTTP: sent ${chunk.length} message(s) to server (replies visible in app)`);
                 return;
@@ -2413,7 +2433,15 @@ export class ApiSessionClient extends EventEmitter {
         this.agentStateLock.inLock(async () => {
             await backoff(async () => {
                 let updated = handler(this.agentState || {});
-                const answer = await this.socket.emitWithAck('update-state', { sid: this.sessionId, expectedVersion: this.agentStateVersion, agentState: updated ? encodeBase64(encrypt(this.encryptionKey, this.encryptionVariant, updated)) : null });
+                const encryptedState = updated
+                    ? encodeBase64(encrypt(this.encryptionKey, this.encryptionVariant, updated))
+                    : null;
+                // The machine owns this session and its readers need the new state now, not after
+                // the server confirms a version. Mirroring the intended state immediately is what
+                // lets a LAN/relay reader learn `lanSocket` while the server is slow or
+                // unreachable; the authoritative version below replaces this one when it answers.
+                this.mirrorStateToDaemon({ agentState: { version: this.agentStateVersion + 1, value: encryptedState } });
+                const answer = await this.socket.emitWithAck('update-state', { sid: this.sessionId, expectedVersion: this.agentStateVersion, agentState: encryptedState });
                 if (answer.result === 'success') {
                     this.agentState = answer.agentState ? decrypt(this.encryptionKey, this.encryptionVariant, decodeBase64(answer.agentState)) : null;
                     this.agentStateVersion = answer.version;

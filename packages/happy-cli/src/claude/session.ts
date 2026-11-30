@@ -1,4 +1,5 @@
 import { ApiClient, ApiSessionClient } from "@/lib";
+import { EventEmitter } from "node:events";
 import { MessageQueue2 } from "@/utils/MessageQueue2";
 import { EnhancedMode } from "./loop";
 import { logger } from "@/ui/logger";
@@ -11,7 +12,7 @@ export class Session {
     readonly path: string;
     readonly logPath: string;
     readonly api: ApiClient;
-    readonly client: ApiSessionClient;
+    client: ApiSessionClient;
     readonly queue: MessageQueue2<EnhancedMode>;
     claudeEnvVars?: Record<string, string>;
     /** Increments every time claudeEnvVars is replaced — used to detect mid-turn profile switches. */
@@ -32,6 +33,18 @@ export class Session {
     a2aInboxTurn?: A2AInboxTurnHooks<EnhancedMode>;
     /** Remote loop sets true while a Claude turn is in flight. */
     claudeTurnActiveRef?: { current: boolean };
+    /**
+     * Lifecycle of bridge-injected turns, reported by the remote launcher (set by runClaude).
+     *
+     * The launcher is where a queued message becomes SDK input and where the SDK reports the
+     * result, so it is the only place that can tell "the peer's message is being worked on" from
+     * "the message was queued".
+     */
+    bridgeTurn?: {
+        started: (msgId: string) => void;
+        completed: (msgId: string) => void;
+        failed: (msgId: string, error: string) => void;
+    };
     /** Sync App permission mode changes to the active PermissionHandler (remote mode). */
     syncPermissionMode?: (mode: PermissionMode) => void;
 
@@ -83,6 +96,25 @@ export class Session {
         this.hookServerPort = opts.hookServerPort;
         this.jsRuntime = opts.jsRuntime ?? 'node';
 
+    }
+
+    /**
+     * Point this session at the client that now speaks for it.
+     *
+     * A local-first process starts on the offline stub addressed by its uid; once the server
+     * names it, that stub is replaced by the real client. The handlers and listeners the runner
+     * already attached are conversation state, not transport state, so they move across; later
+     * registrations land on the new client because every launcher reads `session.client` afresh.
+     */
+    adoptClient = (client: ApiSessionClient): void => {
+        const previous = this.client;
+        client.rpcHandlerManager.adoptHandlersFrom(previous.rpcHandlerManager);
+        for (const event of previous.eventNames()) {
+            for (const listener of previous.listeners(event)) {
+                (client as EventEmitter).on(event, listener as (...args: unknown[]) => void);
+            }
+        }
+        this.client = client;
     }
 
     /**

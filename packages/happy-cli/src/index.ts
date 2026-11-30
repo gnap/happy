@@ -827,6 +827,126 @@ ${chalk.bold('To clean up runaway processes:')} Use ${chalk.cyan('happy doctor c
 `)
     }
     return;
+  } else if (subcommand === 'bridge') {
+    const bridgeSubcommand = args[1];
+    const { readBridgeState, waitForBridgeState, stopBridge, bridgeStatus, bridgePeers, bridgeMessages } = await import('./bridge/control');
+
+    if (bridgeSubcommand === 'start') {
+      const existing = readBridgeState();
+      if (existing) {
+        console.log(`Bridge already running (pid ${existing.pid}, port ${existing.port})`);
+        process.exit(0);
+      }
+      const child = spawnHappyCLI(['bridge', 'start-sync'], {
+        detached: true,
+        stdio: 'ignore',
+        env: process.env,
+      });
+      child.unref();
+
+      const state = await waitForBridgeState();
+      if (!state) {
+        console.error('Failed to start bridge');
+        process.exit(1);
+      }
+      console.log(`Bridge started (pid ${state.pid}, port ${state.port})`);
+      process.exit(0);
+    } else if (bridgeSubcommand === 'start-sync') {
+      const { runBridge } = await import('./bridge/start');
+      try {
+        await runBridge();
+      } catch (error) {
+        console.error(chalk.red('Error:'), error instanceof Error ? error.message : 'Unknown error');
+        process.exit(1);
+      }
+      process.exit(0);
+    } else if (bridgeSubcommand === 'stop') {
+      const result = await stopBridge();
+      if (!result.stopped) {
+        console.error(result.error ?? 'Failed to stop bridge');
+        process.exit(1);
+      }
+      console.log('Bridge stopped');
+      process.exit(0);
+    } else if (bridgeSubcommand === 'status') {
+      const state = readBridgeState();
+      if (!state) {
+        console.log('Bridge is not running');
+        process.exit(1);
+      }
+      try {
+        const status = await bridgeStatus(state);
+        const uptime = Math.max(0, Math.round((Date.now() - status.startedAt) / 1000));
+        console.log(`Bridge running (pid ${status.pid}, port ${status.port}, version ${status.version}, up ${uptime}s)`);
+        console.log(`Peers: ${status.peers.length}`);
+        for (const peer of status.peers) {
+          const thread = peer.threadId ? ` thread=${peer.threadId}` : '';
+          const directory = peer.directory ? ` ${peer.directory}` : '';
+          console.log(`  ${peer.alive ? '●' : '○'} ${peer.agent.padEnd(6)} ${peer.peerId} pid=${peer.pid}${thread}${directory}`);
+        }
+        console.log(`Messages: ${status.messages}`);
+      } catch (error) {
+        console.error(chalk.red('Error:'), error instanceof Error ? error.message : 'Unknown error');
+        process.exit(1);
+      }
+      process.exit(0);
+    } else if (bridgeSubcommand === 'peers') {
+      const state = readBridgeState();
+      if (!state) {
+        console.error('Bridge is not running');
+        process.exit(1);
+      }
+      try {
+        const { peers } = await bridgePeers(state);
+        if (peers.length === 0) {
+          console.log('No peers attached');
+        }
+        for (const peer of peers) {
+          const thread = peer.threadId ? ` thread=${peer.threadId}` : '';
+          const directory = peer.directory ? ` ${peer.directory}` : '';
+          console.log(`${peer.agent.padEnd(6)} ${peer.peerId}${thread}${directory}`);
+        }
+      } catch (error) {
+        console.error(chalk.red('Error:'), error instanceof Error ? error.message : 'Unknown error');
+        process.exit(1);
+      }
+      process.exit(0);
+    } else if (bridgeSubcommand === 'messages') {
+      const parsedLimit = Number.parseInt(args[2] ?? '50', 10);
+      const state = readBridgeState();
+      if (!state) {
+        console.error('Bridge is not running');
+        process.exit(1);
+      }
+      try {
+        const { messages } = await bridgeMessages(state, Number.isFinite(parsedLimit) ? parsedLimit : 50);
+        if (messages.length === 0) {
+          console.log('No messages');
+        }
+        for (const message of messages) {
+          const when = new Date(message.createdAt).toISOString();
+          const reply = message.replyTo ? ` reply_to=${message.replyTo}` : '';
+          const text = message.text.replace(/\s+/g, ' ').slice(0, 80);
+          console.log(`${when} ${message.status.padEnd(8)} ${message.msgId} ${message.fromAgent}(${message.fromPeerId})→${message.toAgent}(${message.toPeerId})${reply}  ${text}`);
+        }
+      } catch (error) {
+        console.error(chalk.red('Error:'), error instanceof Error ? error.message : 'Unknown error');
+        process.exit(1);
+      }
+      process.exit(0);
+    } else {
+      console.log(`
+${chalk.bold('happy bridge')} - session message bus
+
+${chalk.bold('Usage:')}
+  happy bridge start                  Start the bridge (detached)
+  happy bridge stop                   Stop the bridge
+  happy bridge status                 Show attached peers and message count
+  happy bridge peers                  List the sessions attached to the bus
+  happy bridge messages [limit]       Show recent cross-session messages
+`)
+    }
+    return;
   } else {
 
     // If the first argument is claude, remove it

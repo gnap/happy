@@ -478,6 +478,83 @@ describe('MessageQueue2', () => {
         expect(batch3?.mode.type).toBe('A');
     });
 
+    it('should run a priority control message first and keep every pending message', async () => {
+        const queue = new MessageQueue2<{ type: string }>((mode) => mode.type);
+        const bridgeMeta = { bridgeTurn: { msgId: 'bridge-1' } };
+
+        queue.push('before-1', { type: 'A' });
+        queue.pushIsolated('bridge', { type: 'A' }, bridgeMeta);
+        queue.push('before-2', { type: 'A' });
+
+        // The control message jumps the queue but does not discard what was already accepted.
+        queue.pushIsolatedPriority('/compact', { type: 'A' });
+
+        const control = await queue.waitForMessagesAndGetAsString();
+        expect(control?.message).toBe('/compact');
+        expect(control?.isolate).toBe(true);
+
+        const first = await queue.waitForMessagesAndGetAsString();
+        expect(first?.message).toBe('before-1');
+
+        const bridge = await queue.waitForMessagesAndGetAsString();
+        expect(bridge?.message).toBe('bridge');
+        expect(bridge?.isolate).toBe(true);
+        expect(bridge?.meta).toEqual(bridgeMeta);
+
+        const last = await queue.waitForMessagesAndGetAsString();
+        expect(last?.message).toBe('before-2');
+    });
+
+    it('should order control turns by priority and keep arrival order at the same priority', async () => {
+        const queue = new MessageQueue2<{ type: string }>((mode) => mode.type);
+
+        queue.push('ordinary', { type: 'A' });
+        queue.pushIsolatedPriority('/clear-later', { type: 'A' }, undefined, 1);
+        queue.pushIsolatedPriority('/compact', { type: 'A' }, undefined, 2);
+        queue.pushIsolatedPriority('/clear-earlier', { type: 'A' }, undefined, 1);
+
+        const compact = await queue.waitForMessagesAndGetAsString();
+        expect(compact?.message).toBe('/compact');
+
+        const firstClear = await queue.waitForMessagesAndGetAsString();
+        expect(firstClear?.message).toBe('/clear-later');
+
+        const secondClear = await queue.waitForMessagesAndGetAsString();
+        expect(secondClear?.message).toBe('/clear-earlier');
+
+        const ordinary = await queue.waitForMessagesAndGetAsString();
+        expect(ordinary?.message).toBe('ordinary');
+    });
+
+    it('should leave non-inbox isolated items for the normal loop when claiming an inbox turn', async () => {
+        const queue = new MessageQueue2<{ type: string }>((mode) => mode.type);
+
+        queue.pushIsolated('bridge', { type: 'A' }, { bridgeTurn: { msgId: 'bridge-1' } });
+
+        // Claiming an inbox turn must not shift someone else's isolated item out of the queue.
+        expect(queue.tryConsumeIsolated()).toBeNull();
+        expect(queue.size()).toBe(1);
+
+        const batch = await queue.waitForMessagesAndGetAsString();
+        expect(batch?.message).toBe('bridge');
+        expect(batch?.meta).toEqual({ bridgeTurn: { msgId: 'bridge-1' } });
+    });
+
+    it('should claim only A2A inbox turns and leave the rest queued', async () => {
+        const queue = new MessageQueue2<{ type: string }>((mode) => mode.type);
+
+        queue.pushIsolated('', { type: 'A' }, { a2aInboxTurn: true });
+        queue.pushIsolated('', { type: 'A' }, { a2aInboxTurn: true });
+        queue.pushIsolated('bridge', { type: 'A' }, { bridgeTurn: { msgId: 'bridge-1' } });
+
+        const claimed = queue.tryConsumeIsolated();
+        expect(claimed?.message).toBe('\n');
+        expect(queue.size()).toBe(1);
+
+        const rest = await queue.waitForMessagesAndGetAsString();
+        expect(rest?.message).toBe('bridge');
+    });
+
     it('should wake a blocked waiter via poke without enqueueing messages', async () => {
         const queue = new MessageQueue2<{ type: string }>((mode) => mode.type);
         const waitPromise = queue.waitForMessagesAndGetAsString();

@@ -1,6 +1,7 @@
 import { render } from "ink";
 import { Session } from "./session";
 import { MessageBuffer } from "@/ui/ink/messageBuffer";
+import { readBridgeTurnMeta } from "@/bridge/protocol";
 
 /** Parse a 5-field cron expression and return the next fire time (ms). */
 function nextCronFire(expr: string, from: number): number {
@@ -613,6 +614,17 @@ export async function claudeRemoteLauncher(session: Session): Promise<'switch' |
             wasCompactTurn = false;
             turnSucceeded = false;
             lastMainThreadUsage = undefined;
+            /**
+             * Bridge messages handed to the SDK in this turn. Their end is reported when the SDK
+             * reports a result, or as failed if the turn ends without one.
+             */
+            const bridgeTurnIds: string[] = [];
+            const markBridgeTurn = (meta: unknown) => {
+                const turn = readBridgeTurnMeta(meta);
+                if (!turn) return;
+                bridgeTurnIds.push(turn.msgId);
+                session.bridgeTurn?.started(turn.msgId);
+            };
             try {
                 const remoteResult = await claudeRemote({
                     // The process belongs to the happy session, not to the turn: this is what the
@@ -660,6 +672,7 @@ export async function claudeRemoteLauncher(session: Session): Promise<'switch' |
                                 session.onThinkingChange(true);
                                 return { message: inboxPrompt, mode: inboxMode };
                             }
+                            markBridgeTurn(p.meta);
                             return p;
                         }
 
@@ -764,6 +777,7 @@ export async function claudeRemoteLauncher(session: Session): Promise<'switch' |
                                 }
                                 const held = pending;
                                 pending = null;
+                                if (held) markBridgeTurn(held.meta);
                                 return held;
                             }
                             if (session.claudeTurnActiveRef) {
@@ -793,6 +807,7 @@ export async function claudeRemoteLauncher(session: Session): Promise<'switch' |
                                 logger.debug(`[remote] popEcho pending for appMessageId=${appMessageId}`);
                             }
                             const wrapperMeta = msg.meta as { meta?: unknown; files?: unknown[] } | undefined;
+                            markBridgeTurn(msg.meta);
                             return {
                                 message: msg.message,
                                 mode: msg.mode,
@@ -880,6 +895,18 @@ export async function claudeRemoteLauncher(session: Session): Promise<'switch' |
                         }
                         if (session.claudeTurnActiveRef) {
                             session.claudeTurnActiveRef.current = false;
+                        }
+                        // A result ends the turn for every bridge message it carried. An errored
+                        // result is a failed turn; a later reply through the bridge is still
+                        // matched by its own msg id.
+                        if (bridgeTurnIds.length > 0) {
+                            const reason = typeof result.result === 'string' && result.result.trim().length > 0
+                                ? result.result.trim()
+                                : 'the Claude turn reported an error';
+                            for (const msgId of bridgeTurnIds.splice(0)) {
+                                if (isError) session.bridgeTurn?.failed(msgId, reason);
+                                else session.bridgeTurn?.completed(msgId);
+                            }
                         }
                         if (wasInboxTurn) {
                             session.a2aInboxTurn?.setInboxTurnActive(false);
@@ -1022,6 +1049,14 @@ export async function claudeRemoteLauncher(session: Session): Promise<'switch' |
                 permissionHandler.reset();
                 if (session.claudeTurnActiveRef) {
                     session.claudeTurnActiveRef.current = false;
+                }
+                // A turn that ends without a result (abort, re-spawn, unexpected exit) still owes
+                // the bridge an outcome for every message it carried.
+                if (bridgeTurnIds.length > 0) {
+                    const reason = turnCancelled ? 'the turn was cancelled' : 'the turn ended without a result';
+                    for (const msgId of bridgeTurnIds.splice(0)) {
+                        session.bridgeTurn?.failed(msgId, reason);
+                    }
                 }
                 // onReady pops inbox-turn MCP scope on the happy path. When claudeRemote()
                 // returns without ever delivering a result (env-changed re-spawn, abort,

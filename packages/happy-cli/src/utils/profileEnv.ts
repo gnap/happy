@@ -3,6 +3,21 @@ import { expandEnvironmentVariables } from '@/utils/expandEnvVars';
 /** Env prefixes owned by AI backend profiles (cleared before applying profile vars). */
 const PROFILE_MANAGED_PREFIXES = ['ANTHROPIC_', 'CLAUDE_CODE_'] as const;
 
+/**
+ * The profile the App selected when it spawned this session.
+ *
+ * It travels as an environment entry because that is the one spawn input both channels carry: the
+ * LAN route and the server RPC both accept `environmentVariables`, while a dedicated spawn field
+ * would have to be added to the server contract. Without it a new session shows no profile until
+ * its first message arrives, which is exactly when the App looks for it.
+ */
+export const INITIAL_PROFILE_ENV = 'HAPPY_INITIAL_PROFILE_ID';
+
+export function initialProfileIdFromEnv(): string | undefined {
+    const value = process.env[INITIAL_PROFILE_ENV]?.trim();
+    return value ? value : undefined;
+}
+
 export function isProfileManagedEnvKey(key: string): boolean {
     return PROFILE_MANAGED_PREFIXES.some((prefix) => key.startsWith(prefix));
 }

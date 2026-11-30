@@ -290,7 +290,15 @@ describe('ApiSessionClient local message log', () => {
             {
                 t: 'log-entry',
                 id: 'test-session-id',
-                entry: { id: 'env-lan', localId: 'env-lan', dir: 'out', at: logged.at, c: logged.c },
+                entry: {
+                    id: 'env-lan',
+                    localId: 'env-lan',
+                    dir: 'out',
+                    at: logged.at,
+                    c: logged.c,
+                    n: 0,
+                    site: 'test-machine-id',
+                },
                 // The boundary after the appended entry: the reader's "I am up to date" without
                 // a round trip. Opaque here — its presence is the contract.
                 anchor: expect.any(String),
@@ -404,6 +412,31 @@ describe('ApiSessionClient outbox durability', () => {
 
         await waitFor(() => expect(mockAxiosPost).toHaveBeenCalled());
         expect(mockSocket.emit).not.toHaveBeenCalledWith('message', expect.anything());
+    });
+
+    it('does not walk the cursor past a sequence another writer took', async () => {
+        // Seed one unsent message, as a process that died before delivery would leave it.
+        const seeded = new ApiSessionClient('fake-token', makeSession());
+        mockAxiosPost.mockRejectedValue(new Error('ECONNREFUSED'));
+        seeded.sendSessionProtocolMessage(envelope('env-gap', 'gap') as never);
+        await waitFor(() => expect(loadOutbox(TAG).entries.length).toBe(1));
+        await seeded.close();
+
+        mockAxiosPost.mockReset();
+        // The batch was allocated seq 2 because another writer's message committed at seq 1
+        // first. Jumping to 2 would skip that message forever.
+        mockAxiosPost.mockResolvedValue({
+            data: { messages: [{ id: 'm2', seq: 2, localId: 'env-gap', createdAt: 1, updatedAt: 1 }] },
+        });
+        mockAxiosGet.mockResolvedValue({ data: { messages: [] } });
+
+        const restored = new ApiSessionClient('fake-token', makeSession());
+        await waitFor(() => expect((restored as unknown as { pendingOutbox: unknown[] }).pendingOutbox).toHaveLength(0));
+
+        // The cursor stays put; the receive path reads seq 1 (and this batch again) and the
+        // outbox's localId keeps its own copy from starting a second turn.
+        expect((restored as unknown as { lastSeq: number }).lastSeq).toBe(0);
+        await restored.close();
     });
 
     it('keeps the writer-state file on close even when the queue is empty', async () => {

@@ -25,6 +25,9 @@ import { extractA2aText, extractA2aTitle } from "@/a2a/parse";
 import { buildA2AInboxNotificationWithPreview, getA2AUnreadCount, listA2AInboxMessages } from "@/a2a/inbox";
 import { buildA2AInboxMessagePreview } from "@/a2a/inboxMessageBody";
 import { getDaemonA2aMessageUri } from "@/daemon/controlClient";
+import { BRIDGE_TURN_PATH, parseBridgeInboundTurn } from "@/bridge/protocol";
+import { listBridgePeers, sendToPeer } from "@/bridge/sendToPeer";
+import type { BridgeInboundTurn } from "@/bridge/types";
 
 export interface HappyServerCursorContext {
     getCurrentTurnId: () => string | null;
@@ -47,6 +50,19 @@ export interface StartHappyServerOptions {
      * set this directly. When omitted, MCP returns previews without a bodyFile path.
      */
     workspacePath?: string;
+    /**
+     * The Claude ↔ Codex bridge's inbound edge.
+     *
+     * The route is mounted on this server because every session already listens here, which is
+     * what makes a bridge turn reach the runner without a second listener or a second MCP server.
+     * The token is read per request: it does not exist until the session registers.
+     */
+    bridge?: {
+        /** This session's address on the bus: its daemon-minted session tag. */
+        peerId: string;
+        getToken: () => string | null;
+        onTurn: (turn: BridgeInboundTurn) => Promise<{ accepted: boolean; queued: boolean }>;
+    };
 }
 
 /** Resolves the live session client (e.g. after offline→online swap). MCP must not capture a one-shot reference. */
@@ -155,6 +171,79 @@ export async function startHappyServer(getSession: GetSessionClient, options?: S
             isError: false,
         };
     });
+
+    // The model's side of the bridge. Present only for agents that attach to the bridge; the
+    // tool is registered at session start and fails closed until the session has registered.
+    if (options?.bridge) {
+        const bridge = options.bridge;
+        mcp.registerTool('list_peers', {
+            description:
+                'List the other agent sessions attached to this machine\'s Happy bridge. '
+                + 'Each entry has a peerId, its agent, and its working directory. '
+                + 'Use it before send_to_peer when you need to choose who to message.',
+            title: 'List bridge peers',
+            inputSchema: {},
+        }, async () => {
+            const result = await listBridgePeers({ token: bridge.getToken() });
+            if (result.ok) {
+                logger.debug(`[happyMCP] list_peers returned ${result.peers.length} peer(s)`);
+                return {
+                    content: [{
+                        type: 'text' as const,
+                        text: result.peers.length === 0
+                            ? 'No other sessions are attached to the Happy bridge right now.'
+                            : JSON.stringify(result.peers, null, 2),
+                    }],
+                    isError: false,
+                };
+            }
+            logger.debug(`[happyMCP] list_peers failed code=${result.code ?? '-'}: ${result.error}`);
+            return {
+                content: [{
+                    type: 'text' as const,
+                    text: `Could not list the bridge peers: ${result.error}${result.code ? ` (${result.code})` : ''}`,
+                }],
+                isError: true,
+            };
+        });
+
+        mcp.registerTool('send_to_peer', {
+            description:
+                'Send a message to another session on this machine through the Happy bridge. '
+                + 'Use list_peers to find the peerId, then pass it as `to`. '
+                + 'When a turn begins with "[Happy bridge] message <id>", answer it with reply_to set to that id instead of `to`. '
+                + 'Only this tool crosses sessions; ordinary replies stay in this conversation.',
+            title: 'Send a message to another session',
+            inputSchema: {
+                text: z.string().min(1).describe('The message to send'),
+                to: z.string().min(1).optional().describe('The peerId to send to (from list_peers)'),
+                reply_to: z.string().min(1).optional().describe('The id of the bridge message this answers'),
+            },
+        }, async (args) => {
+            const result = await sendToPeer({
+                peerId: bridge.peerId,
+                token: bridge.getToken(),
+                text: args.text,
+                ...(args.to ? { toPeerId: args.to } : {}),
+                ...(args.reply_to ? { replyTo: args.reply_to } : {}),
+            });
+            if (result.ok) {
+                logger.debug(`[happyMCP] send_to_peer delivered msgId=${result.msgId} status=${result.status}`);
+                return {
+                    content: [{ type: 'text' as const, text: `Sent (message ${result.msgId}, status ${result.status}).` }],
+                    isError: false,
+                };
+            }
+            logger.debug(`[happyMCP] send_to_peer failed code=${result.code ?? '-'}: ${result.error}`);
+            return {
+                content: [{
+                    type: 'text' as const,
+                    text: `Could not send: ${result.error}${result.code ? ` (${result.code})` : ''}`,
+                }],
+                isError: true,
+            };
+        });
+    }
 
     const ctx = options?.cursorContext;
 
@@ -277,7 +366,15 @@ export async function startHappyServer(getSession: GetSessionClient, options?: S
         };
     });
 
-    const toolNames: string[] = ['change_title', 'get_a2a_message_uri', 'list_a2a_messages', 'read_a2a_message', 'mark_a2a_message_read', 'mark_a2a_messages_read'];
+    const toolNames: string[] = [
+        'change_title',
+        'get_a2a_message_uri',
+        'list_a2a_messages',
+        'read_a2a_message',
+        'mark_a2a_message_read',
+        'mark_a2a_messages_read',
+        ...(options?.bridge ? ['list_peers', 'send_to_peer'] : []),
+    ];
 
     let subagentManager: SubagentManager | null = null;
 
@@ -531,6 +628,47 @@ export async function startHappyServer(getSession: GetSessionClient, options?: S
         logger.debug(`[happyMCP] a2a:using-daemon-route sessionId=${getSession().sessionId}`);
     }
 
+    /**
+     * The bridge's inbound turn.
+     *
+     * A 401 is the normal answer while the session has not registered yet (or while the bridge is
+     * not running): the session fails closed rather than accepting unauthenticated turns.
+     */
+    const handleBridgeTurn = async (req: IncomingMessage, res: ServerResponse): Promise<void> => {
+        const write = (status: number, body: unknown) => {
+            if (res.headersSent) return;
+            const text = JSON.stringify(body);
+            res.writeHead(status, { 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(text) });
+            res.end(text);
+        };
+        const bridge = options?.bridge;
+        const token = bridge?.getToken() ?? null;
+        const provided = req.headers['x-bridge-token'];
+        if (!bridge || !token || typeof provided !== 'string' || provided !== token) {
+            write(401, { error: 'unauthorized' });
+            return;
+        }
+        let turn: BridgeInboundTurn | null = null;
+        try {
+            turn = parseBridgeInboundTurn(await readJsonBody(req));
+        } catch {
+            write(400, { error: 'invalid body' });
+            return;
+        }
+        if (!turn) {
+            write(400, { error: 'invalid bridge turn' });
+            return;
+        }
+        try {
+            const result = await bridge.onTurn(turn);
+            logger.debug(`[happyMCP] bridge turn ${turn.msgId} accepted (queued=${result.queued})`);
+            write(200, result);
+        } catch (error) {
+            logger.warn('[happyMCP] bridge turn failed', error);
+            write(500, { error: 'bridge turn failed' });
+        }
+    };
+
     //
     // Create the HTTP server
     //
@@ -544,6 +682,10 @@ export async function startHappyServer(getSession: GetSessionClient, options?: S
         res.once('finish', closeSocket);
         res.once('close', closeSocket);
         try {
+            if ((req.url ?? '').split('?')[0] === BRIDGE_TURN_PATH) {
+                await handleBridgeTurn(req, res);
+                return;
+            }
             // Reconnect a fresh transport for every request after the first (see
             // stateless-mode note above).
             if (transportHandledRequest) {

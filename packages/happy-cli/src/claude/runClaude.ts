@@ -23,6 +23,10 @@ import { notifyDaemonSessionStarted, notifyDaemonSessionEnding } from '@/daemon/
 import { startUnixSocketClient, reportLanDelivery } from '@/daemon/unixSocketClient';
 import { initialMachineMetadata } from '@/daemon/run';
 import { startHappyServer } from '@/claude/utils/startHappyServer';
+import { BridgeSessionAdapter } from '@/bridge/adapter';
+import { createBridgeTurnDeduper } from '@/bridge/dedupe';
+import { formatBridgeTurnText } from '@/bridge/protocol';
+import type { BridgeInboundTurn } from '@/bridge/types';
 import { startHookServer } from '@/claude/utils/startHookServer';
 import { generateHookSettingsFile, cleanupHookSettingsFile } from '@/claude/utils/generateHookSettings';
 import { registerKillSessionHandler } from './registerKillSessionHandler';
@@ -30,6 +34,7 @@ import { projectPath } from '../projectPath';
 import { detectWorktree } from '../utils/createSessionMetadata';
 import { resolveSessionUid } from '@/api/sessionUid';
 import { startOfflineReconnection, connectionState } from '@/utils/serverConnectionErrors';
+import { createOfflineSessionStub } from '@/utils/offlineSessionStub';
 import { claudeLocal } from '@/claude/claudeLocal';
 import { createSessionScanner } from '@/claude/utils/sessionScanner';
 import { createBackoff, delay } from '@/utils/time';
@@ -42,7 +47,7 @@ import {
     isA2ATriggerMessage,
     pruneA2AInboxOnSessionStart,
 } from '@/a2a/inboxTurnController';
-import { applyProfileEnvToProcess, mergeProfileIntoEnv } from '@/utils/profileEnv';
+import { applyProfileEnvToProcess, initialProfileIdFromEnv, mergeProfileIntoEnv } from '@/utils/profileEnv';
 import {
     applyNetworkProxyPolicy,
     reassertNetworkProxy,
@@ -158,6 +163,8 @@ export async function runClaude(credentials: Credentials, options: StartOptions 
     logger.debug(`Using machineId: ${machineId}`);
 
     const worktree = detectWorktree(workingDirectory);
+    /** The profile the App spawned with, so the session carries it before its first message. */
+    const initialProfileId = initialProfileIdFromEnv();
     let metadata: Metadata = {
         path: workingDirectory,
         host: os.hostname(),
@@ -179,6 +186,7 @@ export async function runClaude(credentials: Credentials, options: StartOptions 
         flavor: 'claude',
         sandbox: sandboxConfig?.enabled ? sandboxConfig : null,
         dangerouslySkipPermissions,
+        ...(initialProfileId ? { profileId: initialProfileId } : {}),
         ...(worktree ? {
             projectPath: worktree.projectPath,
             branchName: worktree.branchName,
@@ -196,6 +204,16 @@ export async function runClaude(credentials: Credentials, options: StartOptions 
     const serverAnswer = api.getOrCreateSession({ tag: sessionTag, site: machineId, metadata, state, existingEncryptionKey });
     const cachedSession = api.loadCachedSession({ tag: sessionTag, site: machineId, metadata, existingEncryptionKey });
 
+    /**
+     * Whether this process may exist before the server names it.
+     *
+     * The daemon sets `HAPPY_LOCAL_FIRST=1` in a child's environment only when its build can
+     * accept a session with no server id (uid wire address, local roster row, LAN key/metadata).
+     * An older daemon leaves it unset, and this process keeps the server-first startup it has
+     * always had; a new CLI against an old daemon therefore stays compatible.
+     */
+    const localFirstSupported = options.startedBy === 'daemon' && process.env.HAPPY_LOCAL_FIRST === '1';
+
     // When started by the daemon, the machine is already registered — skip the redundant call.
     // Machine registration and session creation are independent, so they run together.
     const machineRegistration = options.startedBy === 'daemon'
@@ -203,11 +221,30 @@ export async function runClaude(credentials: Credentials, options: StartOptions 
         : api.getOrCreateMachine({ machineId, metadata: initialMachineMetadata });
 
     let response: Awaited<typeof serverAnswer>;
+    let localFirstStart = false;
     if (cachedSession) {
         logger.debug(`[START] Starting from cached session binding ${cachedSession.id}; server answer pending`);
         response = cachedSession;
         machineRegistration.catch((error: unknown) => logger.debug('[START] Machine registration failed:', error));
         serverAnswer.catch(() => {});
+    } else if (localFirstSupported) {
+        // The daemon has already minted the tag/uid and the create transaction is durable. Start
+        // from the local identity instead of waiting for a server round trip; the daemon's own
+        // server sink replays create/messages later. The background answer only settles the
+        // server id/seq for a process that later adopts it.
+        const localSession = api.loadLocalSession({
+            tag: sessionTag,
+            site: machineId,
+            metadata,
+            state,
+            existingEncryptionKey,
+        });
+        response = localSession;
+        localFirstStart = true;
+        machineRegistration.catch((error: unknown) => logger.debug('[START] Machine registration failed:', error));
+        serverAnswer.catch((error: unknown) => {
+            logger.debug('[START] Server create still pending for the local-first session:', error);
+        });
     } else {
         [, response] = await Promise.all([machineRegistration, serverAnswer]);
     }
@@ -314,9 +351,25 @@ export async function runClaude(credentials: Credentials, options: StartOptions 
         logger.debug(`[START] Restoring Claude session ID from metadata: ${initialClaudeSessionId}`);
     }
 
+    // The daemon needs the names this process currently holds, not only the address it uses:
+    // a local-first process reports under its uid and has no server id until the daemon's
+    // server sink learns one. The webhook/hello carries both so adoption never erases a name.
+    const reportIdentity: {
+        sessionTag: string;
+        sessionUid?: string;
+        serverSessionId?: string;
+        localFirst?: boolean;
+        adopted?: boolean;
+    } = {
+        sessionTag,
+        ...(response.sessionUid !== undefined ? { sessionUid: response.sessionUid } : {}),
+        ...(response.serverSessionId !== undefined ? { serverSessionId: response.serverSessionId } : {}),
+        ...(response.localFirst ? { localFirst: true } : {}),
+    };
+
     // Report to daemon on startup and every 60s so daemon re-discovers sessions after restart
     const reportToDaemon = () => {
-        notifyDaemonSessionStarted(response.id, metadata).then((result) => {
+        notifyDaemonSessionStarted(response.id, metadata, reportIdentity).then((result) => {
             if (result?.error) logger.debug(`[START] Daemon report failed:`, result.error);
         }).catch((err) => logger.debug('[START] Daemon report error:', err));
     };
@@ -330,6 +383,9 @@ export async function runClaude(credentials: Credentials, options: StartOptions 
         pid: process.pid,
         sessionTag,
         metadata,
+        ...(response.sessionUid !== undefined ? { sessionUid: response.sessionUid } : {}),
+        ...(response.serverSessionId !== undefined ? { serverSessionId: response.serverSessionId } : {}),
+        ...(response.localFirst ? { localFirst: true } : {}),
     }, reportToDaemon, (payload) => {
         // A message the App sent over the LAN, routed exactly as a server-delivered one so the
         // session is unaware of the channel. Nothing here relays it to the server: the CLI's own
@@ -351,7 +407,7 @@ export async function runClaude(credentials: Credentials, options: StartOptions 
         // Prefixed here rather than by the sender: the prefix is the session's own id, and the
         // daemon is not the party that owns it.
         void session.rpcHandlerManager.handleRequest({
-            method: `${response.id}:${rpc.method}`,
+            method: `${session.sessionId}:${rpc.method}`,
             params: rpc.params ?? '',
         });
     }, () => session.getPresence());
@@ -375,14 +431,27 @@ export async function runClaude(credentials: Credentials, options: StartOptions 
         });
     });
 
-    // Create realtime session
+    // Create realtime session. A local-first start uses the durable offline client: it has the
+    // same Claude message mapping, RPC handlers, LAN delivery and tag log/outbox as the real
+    // client, but no server socket to block on. The daemon's server sink replays create/messages
+    // while this process keeps working; adopting the server id in-process is a later refinement.
     const sessionClientOpts = options.resumeAfterSeq !== undefined
         ? { initialLastSeq: options.resumeAfterSeq }
         : undefined;
-    const session = api.sessionSyncClient(response, true, {
-        ...sessionClientOpts,
-        serverCursorPending: cachedSession !== null,
-    });
+    let session = localFirstStart
+        ? createOfflineSessionStub({
+            tag: sessionTag,
+            ...(response.sessionUid !== undefined ? { sessionUid: response.sessionUid } : {}),
+            site: machineId,
+            metadata: response.metadata,
+            agentState: response.agentState,
+            encryptionKey: response.encryptionKey,
+            encryptionVariant: response.encryptionVariant,
+        })
+        : api.sessionSyncClient(response, true, {
+            ...sessionClientOpts,
+            serverCursorPending: cachedSession !== null,
+        });
     writeSessionPidFile(session.sessionId);
 
     if (cachedSession) {
@@ -426,6 +495,11 @@ export async function runClaude(credentials: Credentials, options: StartOptions 
     let handleUserMessage: ((message: UserMessage) => Promise<void>) | null = null;
     let isA2AInboxTurnActiveFn: () => boolean = () => false;
     let describeInboxMcpScopeFn: () => string = () => 'empty';
+    /** The session's side of the Claude ↔ Codex bridge; created once the MCP URL is known. */
+    let bridgeAdapter: BridgeSessionAdapter | null = null;
+    /** Ready once the queue and the mode resolver exist; a turn before that is refused. */
+    const bridgeTurns = createBridgeTurnDeduper();
+    let enqueueBridgeTurn: ((turn: BridgeInboundTurn) => boolean) | null = null;
 
     // Start Happy MCP server
     const happyServer = await startHappyServer(() => session, {
@@ -434,7 +508,24 @@ export async function runClaude(credentials: Credentials, options: StartOptions 
         isA2AInboxTurnActive: () => isA2AInboxTurnActiveFn(),
         describeInboxMcpScope: () => describeInboxMcpScopeFn(),
         workspacePath: workingDirectory,
+        bridge: {
+            peerId: sessionTag,
+            getToken: () => bridgeAdapter?.token ?? null,
+            onTurn: async (turn) => {
+                if (!enqueueBridgeTurn) {
+                    throw new Error('bridge turn received before the session was ready');
+                }
+                return { accepted: true, queued: enqueueBridgeTurn(turn) };
+            },
+        },
     });
+    bridgeAdapter = new BridgeSessionAdapter({
+        peerId: sessionTag,
+        agent: 'claude',
+        inboundUrl: happyServer.url,
+        directory: workingDirectory,
+    });
+    bridgeAdapter.start();
     logger.debug(`[START] Happy MCP server started at ${happyServer.url}`);
 
     // Variable to track current session instance (updated via onSessionReady callback)
@@ -502,7 +593,7 @@ export async function runClaude(credentials: Credentials, options: StartOptions 
     let currentAppendSystemPrompt: string | undefined = undefined; // Track current append system prompt
     let currentAllowedTools: string[] | undefined = undefined; // Track current allowed tools
     let currentDisallowedTools: string[] | undefined = undefined; // Track current disallowed tools
-    let currentProfileId: string | null | undefined = undefined; // Track current env profile id for change detection
+    let currentProfileId: string | null | undefined = initialProfileId; // Track current env profile id for change detection
     /** The profile's relay/direct choice last applied; null until a message states one. */
     let currentViaRelay: boolean | null = null;
     const spawnClaudeEnvVars: Record<string, string> = (() => {
@@ -543,6 +634,22 @@ export async function runClaude(credentials: Credentials, options: StartOptions 
         disallowedTools: currentDisallowedTools,
         sandboxIsolation: sandboxEnabled ? (sandboxConfig?.sessionIsolation ?? 'workspace') : 'off',
     });
+
+    /**
+     * Queues one bridge turn as its own turn, under the session's current mode.
+     *
+     * The launcher reports its start and end — that is where a queued message becomes SDK input
+     * and where the SDK reports the result — so the queue item carries the turn for it to read.
+     */
+    enqueueBridgeTurn = (turn) => {
+        if (!bridgeTurns.isNew(turn.msgId)) {
+            logger.debug(`[Claude] Bridge turn ${turn.msgId} already queued; duplicate ignored`);
+            return false;
+        }
+        messageQueue.pushIsolated(formatBridgeTurnText(turn), currentEnhancedMode(), { bridgeTurn: turn });
+        logger.debug(`[Claude] Bridge turn queued: ${turn.msgId} from ${turn.from.agent}`);
+        return true;
+    };
     const a2aInbox = createA2AInboxTurnController({
         logTag: 'claude',
         messageQueue,
@@ -562,7 +669,7 @@ export async function runClaude(credentials: Credentials, options: StartOptions 
         workspacePath: workingDirectory,
         sessionId: session.sessionId,
         buildTurnPrompt: buildA2ATurnPromptForClaude,
-        scheduleCompactTurn: (mode) => messageQueue.pushIsolateAndClear('', mode),
+        scheduleCompactTurn: (mode) => messageQueue.pushIsolatedPriority('', mode, undefined, 2),
     });
     isA2AInboxTurnActiveFn = a2aInbox.isInboxMcpAllowed;
     describeInboxMcpScopeFn = a2aInbox.describeInboxMcpScope;
@@ -848,7 +955,10 @@ export async function runClaude(credentials: Credentials, options: StartOptions 
                 disallowedTools: messageDisallowedTools,
                 sandboxIsolation: sandboxEnabled ? (sandboxConfig?.sessionIsolation ?? 'workspace') : 'off',
             };
-            messageQueue.pushIsolateAndClear(specialCommand.originalMessage || getUserMessageText(message), enhancedMode, message.meta);
+            // Priority, not a queue purge: pending messages (including bridge turns) are still
+            // owed a turn after the compaction, and a dropped bridge turn would stay `injected`.
+            // Compaction outranks a pending clear: the context it works on is the older one.
+            messageQueue.pushIsolatedPriority(specialCommand.originalMessage || getUserMessageText(message), enhancedMode, message.meta, 2);
             logger.debugLargeJson('[start] /compact command pushed to queue:', message);
             return;
         }
@@ -866,8 +976,11 @@ export async function runClaude(credentials: Credentials, options: StartOptions 
                 disallowedTools: messageDisallowedTools,
                 sandboxIsolation: sandboxEnabled ? (sandboxConfig?.sessionIsolation ?? 'workspace') : 'off',
             };
-            messageQueue.pushIsolateAndClear(specialCommand.originalMessage || getUserMessageText(message), enhancedMode, message.meta);
-            logger.debugLargeJson('[start] /compact command pushed to queue:', message);
+            // A clear resets the conversation, not the messages already accepted into the queue.
+            // Dropping them silently would strand bridge turns at `injected`; the command runs
+            // before ordinary work and the pending items get their turn in the new conversation.
+            messageQueue.pushIsolatedPriority(specialCommand.originalMessage || getUserMessageText(message), enhancedMode, message.meta, 1);
+            logger.debugLargeJson('[start] /clear command pushed to queue:', message);
             return;
         }
 
@@ -980,6 +1093,8 @@ export async function runClaude(credentials: Credentials, options: StartOptions 
 
             a2aInbox.dispose();
 
+            // Leave the bridge's registry before the inbound server goes away.
+            await bridgeAdapter?.stop();
 
             // Stop Happy MCP server
             happyServer.stop();
@@ -1038,6 +1153,71 @@ export async function runClaude(credentials: Credentials, options: StartOptions 
 
     registerKillSessionHandler(session.rpcHandlerManager, () => cleanup(true));
 
+    /**
+     * Replace the offline stub with the client the server named.
+     *
+     * The process started before the server answered, on a client addressed by its uid. Once the
+     * create lands, the server's id is the address the server channel speaks, so the real client
+     * takes over while the daemon keeps addressing the same lineage by uid. The swap carries the
+     * runner's handlers and listeners; the tag-keyed log/outbox are already the handover, and the
+     * real client seeds (and dedupes) from them. Adoption is retried without limit for the same
+     * reason the cold-start wait is: giving up leaves the session alive but deaf to the App.
+     */
+    let adoptedServerSession = false;
+    const adoptLocalFirstSession = async (): Promise<void> => {
+        let fresh = await serverAnswer.catch((error: unknown) => {
+            logger.debug('[START] Server create still pending for the local-first session:', error);
+            return null;
+        });
+        for (let wait = 5_000; !fresh; wait = Math.min(wait * 2, 60_000)) {
+            await delay(wait);
+            fresh = await api.getOrCreateSession({
+                tag: sessionTag,
+                site: machineId,
+                metadata,
+                state,
+                existingEncryptionKey,
+            }).catch((error: unknown) => {
+                logger.debug('[START] Still cannot reach the server for the local-first session:', error);
+                return null;
+            });
+        }
+        if (!fresh || adoptedServerSession) return;
+        adoptedServerSession = true;
+
+        // What the stub accumulated while the server was away is newer than the create payload:
+        // it has the lanSocket declaration and any mode change the person made. Keep that view on
+        // the real client rather than letting its first write roll the row back to what the
+        // create happened to carry.
+        const stub = session;
+        const localMetadata = stub.getMetadata();
+        const localAgentState = stub.getAgentState();
+        const adopted = {
+            ...fresh,
+            ...(localMetadata ? { metadata: localMetadata } : {}),
+            ...(localAgentState ? { agentState: localAgentState } : {}),
+        };
+
+        const real = api.sessionSyncClient(adopted, true);
+        if (handleUserMessage) {
+            real.onUserMessage(handleUserMessage);
+        }
+        if (currentSession) {
+            currentSession.adoptClient(real);
+        }
+        session = real;
+        reportIdentity.serverSessionId = fresh.id;
+        reportIdentity.adopted = true;
+        reportToDaemon();
+        // The stub declared the LAN capability only to the daemon; the server's copy must carry
+        // it too, or a reader that has only the server treats the session as server-only.
+        real.updateAgentState((current) => ({ ...current, lanSocket: true }));
+        logger.debug(`[START] Adopted server session ${fresh.id} for local-first ${fresh.sessionUid ?? ''}`);
+    };
+    if (localFirstStart) {
+        void adoptLocalFirstSession();
+    }
+
     // Create claude loop
     const exitCode = await loop({
         path: workingDirectory,
@@ -1060,6 +1240,13 @@ export async function runClaude(credentials: Credentials, options: StartOptions 
             currentSession = sessionInstance;
             sessionInstance.a2aInboxTurn = a2aInbox;
             sessionInstance.claudeTurnActiveRef = claudeTurnActiveRef;
+            // Let the remote launcher report a bridge turn's start and end; it is the only place
+            // that sees a queued message become SDK input and the result that ends that turn.
+            sessionInstance.bridgeTurn = {
+                started: (msgId) => bridgeAdapter?.turnStarted(msgId),
+                completed: (msgId) => bridgeAdapter?.turnCompleted(msgId),
+                failed: (msgId, error) => bridgeAdapter?.turnFailed(msgId, error),
+            };
         },
         mcpServers: {
             'happy': {
@@ -1098,6 +1285,9 @@ export async function runClaude(credentials: Credentials, options: StartOptions 
     // Stop caffeinate before exiting
     stopCaffeinate();
     logger.debug('Stopped sleep prevention');
+
+    // Leave the bridge's registry before the inbound server goes away.
+    await bridgeAdapter?.stop();
 
     // Stop Happy MCP server
     happyServer.stop();

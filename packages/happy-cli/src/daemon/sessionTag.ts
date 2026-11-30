@@ -17,11 +17,17 @@
 export type LiveSessionName = {
     happySessionId?: string;
     sessionTag?: string;
+    /** The stable local address: the uid for a local-first session, the server id otherwise. */
+    wireId?: string;
+    /** The public lineage name; a reader may address the session by it before a server id exists. */
+    sessionUid?: string;
 };
 
 /** The fields of a `PersistedSession` this resolution reads. */
 export type PersistedSessionName = {
     sessionTag?: string;
+    sessionUid?: string;
+    serverSessionId?: string;
 };
 
 /**
@@ -41,9 +47,25 @@ export function sessionTagOf(
         return null;
     }
     for (const session of live) {
-        if (session.happySessionId === sessionId && session.sessionTag) {
+        // A local-first session is addressed by its uid (its wireId) before the server names it;
+        // the server id remains one more way to reach the same process.
+        if ((session.happySessionId === sessionId
+            || session.wireId === sessionId
+            || session.sessionUid === sessionId)
+            && session.sessionTag) {
             return session.sessionTag;
         }
     }
-    return persisted[sessionId]?.sessionTag || null;
+    const direct = persisted[sessionId]?.sessionTag;
+    if (direct) {
+        return direct;
+    }
+    // The persisted store is keyed by the wire address, so a lookup by uid or server id has to
+    // scan for the attribute when the keyed form differs.
+    for (const session of Object.values(persisted)) {
+        if ((session.sessionUid === sessionId || session.serverSessionId === sessionId) && session.sessionTag) {
+            return session.sessionTag;
+        }
+    }
+    return null;
 }

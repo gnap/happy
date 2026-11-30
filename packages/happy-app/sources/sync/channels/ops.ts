@@ -32,7 +32,7 @@ export type SendOutcome =
      * the channel says — the server's HTTP route knows the seq it assigned; its socket does not,
      * and says so by leaving it out.
      */
-    | { kind: 'acked'; advanceTo?: number }
+    | { kind: 'acked'; advanceTo?: number; advanceFrom?: number }
     /**
      * The channel took it and nothing has confirmed it. The caller waits for the session's own
      * verdict; on the daemon channels that is the only thing that ever proves delivery.
@@ -148,7 +148,9 @@ export async function sendOverServerHttp(args: {
         }
         const data = await response.json() as { messages?: { seq: number }[] };
         const seqs = (data.messages ?? []).map((message) => message.seq).filter((seq) => typeof seq === 'number');
-        return seqs.length > 0 ? { kind: 'acked', advanceTo: Math.max(...seqs) } : { kind: 'acked' };
+        return seqs.length > 0
+            ? { kind: 'acked', advanceFrom: Math.min(...seqs), advanceTo: Math.max(...seqs) }
+            : { kind: 'acked' };
     } catch (error) {
         return { kind: 'failed', error };
     }
@@ -163,7 +165,7 @@ export async function sendOverServerHttp(args: {
 export type SendResult =
     /** Taken, nothing confirms it. The caller waits on the session's own verdict. */
     | { kind: 'unconfirmed' }
-    | { kind: 'acked'; over: 'socket' | 'http'; advanceTo?: number }
+    | { kind: 'acked'; over: 'socket' | 'http'; advanceTo?: number; advanceFrom?: number }
     | { kind: 'failed'; error: unknown }
     /**
      * The channel this device selected has no writable transport right now.
@@ -198,7 +200,10 @@ export async function sendBatch(args: {
     /** The selected channel's socket, when it is a daemon one and it is writable. */
     daemon?: DaemonSendSocket | null;
     server: ServerSendTransport;
+    /** The row's stable address (uid for a local-first session), used by the daemon path. */
     sessionId: string;
+    /** The server's name for the row, when it differs; used by the server transports only. */
+    serverSessionId?: string;
     batch: readonly OutgoingMessage[];
     signal?: AbortSignal;
 }): Promise<SendResult> {
@@ -225,9 +230,11 @@ export async function sendBatch(args: {
         return { kind: 'channel-unavailable', channel: args.channel };
     }
 
+    // A local-first row is addressed by uid on the wire; the server knows it by its own id.
+    const serverSessionId = args.serverSessionId ?? args.sessionId;
     const overSocket = sendOverServerSocket({
         transport: args.server,
-        sessionId: args.sessionId,
+        sessionId: serverSessionId,
         batch: args.batch,
     });
     if (overSocket.kind === 'acked') {
@@ -239,7 +246,7 @@ export async function sendBatch(args: {
     // attempt failing, not by this one declining to try.
     const overHttp = await sendOverServerHttp({
         transport: args.server,
-        sessionId: args.sessionId,
+        sessionId: serverSessionId,
         batch: args.batch,
         signal: args.signal,
     });
@@ -249,5 +256,5 @@ export async function sendBatch(args: {
             error: overHttp.kind === 'failed' ? overHttp.error : new Error('send: the HTTP route did not acknowledge'),
         };
     }
-    return { kind: 'acked', over: 'http', advanceTo: overHttp.advanceTo };
+    return { kind: 'acked', over: 'http', advanceTo: overHttp.advanceTo, advanceFrom: overHttp.advanceFrom };
 }

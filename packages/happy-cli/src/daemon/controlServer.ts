@@ -8,7 +8,7 @@ import { z } from 'zod';
 import { serializerCompiler, validatorCompiler, ZodTypeProvider } from 'fastify-type-provider-zod';
 import { logger } from '@/ui/logger';
 import { Metadata } from '@/api/types';
-import { TrackedSession, type SessionLifecycleResult } from './types';
+import { TrackedSession, type SessionLifecycleResult, type SessionWebhookIdentity } from './types';
 import { SpawnSessionOptions, SpawnSessionResult } from '@/modules/common/registerCommonHandlers';
 import type { RestartSessionResult } from './types';
 import { extractA2aText, extractA2aTitle } from '@/a2a/parse';
@@ -42,7 +42,7 @@ export function startDaemonControlServer({
   /** Stop a session and keep it, marked archived. */
   archiveSession: (sessionId: string) => SessionLifecycleResult;
   requestShutdown: () => void;
-  onHappySessionWebhook: (sessionId: string, metadata: Metadata) => void;
+  onHappySessionWebhook: (sessionId: string, metadata: Metadata, identity?: SessionWebhookIdentity) => void;
   onSessionEnding: (sessionId: string, pid: number, reason: string, exitCode?: number, archive?: boolean) => void;
   /**
    * A session's proxy route. `null` forgets it.
@@ -69,7 +69,12 @@ export function startDaemonControlServer({
       schema: {
         body: z.object({
           sessionId: z.string(),
-          metadata: z.any() // Metadata type from API
+          metadata: z.any(), // Metadata type from API
+          sessionUid: z.string().optional(),
+          sessionTag: z.string().optional(),
+          serverSessionId: z.string().optional(),
+          localFirst: z.boolean().optional(),
+          adopted: z.boolean().optional(),
         }),
         response: {
           200: z.object({
@@ -78,10 +83,16 @@ export function startDaemonControlServer({
         }
       }
     }, async (request) => {
-      const { sessionId, metadata } = request.body;
+      const { sessionId, metadata, sessionUid, sessionTag, serverSessionId, localFirst, adopted } = request.body;
 
       logger.debug(`[CONTROL SERVER] Session started: ${sessionId}`);
-      onHappySessionWebhook(sessionId, metadata);
+      onHappySessionWebhook(sessionId, metadata, {
+        ...(sessionUid !== undefined ? { sessionUid } : {}),
+        ...(sessionTag !== undefined ? { sessionTag } : {}),
+        ...(serverSessionId !== undefined ? { serverSessionId } : {}),
+        ...(localFirst !== undefined ? { localFirst } : {}),
+        ...(adopted !== undefined ? { adopted } : {}),
+      });
 
       return { status: 'ok' as const };
     });

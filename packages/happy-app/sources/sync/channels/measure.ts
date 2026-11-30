@@ -40,7 +40,7 @@ export type ChannelState = {
      */
     candidateHealth: Record<string, CandidateHealth>;
     relayEndpoints: Record<string, { baseUrl?: string; source?: string } | undefined>;
-    relayDirectory: Record<string, { at: number; sessions: { happySessionId?: string; tag?: string; isAlive: boolean; origin?: 'daemon' | 'server'; restartingSince?: number }[] }>;
+    relayDirectory: Record<string, { at: number; sessions: { happySessionId?: string; sessionUid?: string; tag?: string; isAlive: boolean; origin?: 'daemon' | 'server'; restartingSince?: number }[] }>;
     relayHubConnected: boolean;
 };
 
@@ -60,6 +60,10 @@ const DAEMON_OPERATIONS: ReadonlySet<ChannelOperation> = new Set([
     'listSessions',
     'archive',
     'delete',
+    // Starting a session is the machine's own work: it owns the directory, the process and the
+    // lifecycle log, and the server only names the session afterwards. Listing it here is what
+    // lets a new session be created while the server channel is down.
+    'spawn',
 ]);
 
 /**
@@ -404,7 +408,10 @@ function relayDriver(state: ChannelState): ChannelDriver {
                 return { reaching: ownerReportsPresent(answered, now), fromOwner: true, seenAt: answered.at };
             }
             const entry = machineId ? state.relayDirectory[machineId] : undefined;
-            const published = entry?.sessions.find((session) => session.happySessionId === sessionId);
+            const published = entry?.sessions.find((session) =>
+                session.happySessionId === sessionId
+                || session.sessionUid === sessionId
+                || session.tag === sessionId);
             if (entry && published && published.origin !== 'server') {
                 // The relay republishes the machine's own summary verbatim, so this is the same
                 // answer from the same party, carried rather than inferred. An imported row is the

@@ -16,7 +16,8 @@
  */
 
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { startOfflineReconnection, printOfflineWarning, connectionState, isNetworkError, NETWORK_ERROR_CODES } from './serverConnectionErrors';
+import { logger } from '@/ui/logger';
+import { startOfflineReconnection, printOfflineWarning, connectionState, isNetworkError, networkErrorCode, NETWORK_ERROR_CODES } from './serverConnectionErrors';
 
 // Mock axios - only isAxiosError needed for error type detection
 vi.mock('axios', () => ({
@@ -34,7 +35,9 @@ vi.mock('axios', () => ({
 // Mock logger to prevent console noise in tests
 vi.mock('@/ui/logger', () => ({
     logger: {
-        debug: vi.fn()
+        debug: vi.fn(),
+        info: vi.fn(),
+        warn: vi.fn(),
     }
 }));
 
@@ -516,34 +519,34 @@ describe('printOfflineWarning', () => {
     });
 
     it('should print offline warning with unified format', () => {
-        const consoleSpy = vi.spyOn(console, 'log').mockImplementation(() => {});
+        const warnSpy = vi.spyOn(logger, 'warn').mockImplementation(() => {});
 
         printOfflineWarning();
 
         // New unified format via connectionState.fail()
-        expect(consoleSpy).toHaveBeenCalledWith(
+        expect(warnSpy).toHaveBeenCalledWith(
             expect.stringContaining('⚠️  Happy server unreachable, offline mode with auto-reconnect enabled')
         );
-        expect(consoleSpy).toHaveBeenCalledWith(
+        expect(warnSpy).toHaveBeenCalledWith(
             expect.stringContaining('Server connection failed')
         );
 
-        consoleSpy.mockRestore();
+        warnSpy.mockRestore();
     });
 
     it('should deduplicate repeated calls', () => {
-        const consoleSpy = vi.spyOn(console, 'log').mockImplementation(() => {});
+        const warnSpy = vi.spyOn(logger, 'warn').mockImplementation(() => {});
 
         printOfflineWarning('Claude');
-        const callCountAfterFirst = consoleSpy.mock.calls.length;
+        const callCountAfterFirst = warnSpy.mock.calls.length;
 
         printOfflineWarning('Claude'); // Second call should be deduplicated
-        const callCountAfterSecond = consoleSpy.mock.calls.length;
+        const callCountAfterSecond = warnSpy.mock.calls.length;
 
         // Should not print again (same call count)
         expect(callCountAfterSecond).toBe(callCountAfterFirst);
 
-        consoleSpy.mockRestore();
+        warnSpy.mockRestore();
     });
 });
 
@@ -560,6 +563,10 @@ describe('isNetworkError', () => {
         expect(isNetworkError('ECONNRESET')).toBe(true);
         expect(isNetworkError('EHOSTUNREACH')).toBe(true);
         expect(isNetworkError('ENETUNREACH')).toBe(true);
+        expect(isNetworkError('ENETDOWN')).toBe(true);
+        expect(isNetworkError('ETIMEOUT')).toBe(true);
+        expect(isNetworkError('EAI_AGAIN')).toBe(true);
+        expect(isNetworkError('EAI_FAIL')).toBe(true);
         expect(isNetworkError('ECONNABORTED')).toBe(true);
     });
 
@@ -578,14 +585,47 @@ describe('isNetworkError', () => {
         expect(isNetworkError('')).toBe(false);
     });
 
-    it('should have exactly 7 network error codes', () => {
-        expect(NETWORK_ERROR_CODES).toHaveLength(7);
-        expect(NETWORK_ERROR_CODES).toContain('ECONNREFUSED');
-        expect(NETWORK_ERROR_CODES).toContain('ENOTFOUND');
-        expect(NETWORK_ERROR_CODES).toContain('ETIMEDOUT');
-        expect(NETWORK_ERROR_CODES).toContain('ECONNRESET');
-        expect(NETWORK_ERROR_CODES).toContain('EHOSTUNREACH');
-        expect(NETWORK_ERROR_CODES).toContain('ENETUNREACH');
-        expect(NETWORK_ERROR_CODES).toContain('ECONNABORTED');
+    it('should contain every known network error code', () => {
+        expect(NETWORK_ERROR_CODES).toHaveLength(12);
+        for (const code of [
+            'ECONNREFUSED', 'ENOTFOUND', 'ETIMEDOUT', 'ECONNRESET',
+            'EHOSTUNREACH', 'ENETUNREACH', 'ENETDOWN', 'ETIMEOUT',
+            'EAI_AGAIN', 'EAI_FAIL', 'ECONNABORTED', 'ERR_CANCELED',
+        ]) {
+            expect(NETWORK_ERROR_CODES).toContain(code);
+        }
+    });
+});
+
+// ============================================================================
+// networkErrorCode Tests
+// ============================================================================
+
+describe('networkErrorCode', () => {
+    it('reads the top-level code', () => {
+        expect(networkErrorCode({ code: 'ETIMEOUT' })).toBe('ETIMEOUT');
+        expect(networkErrorCode({ code: 'ENOTFOUND' })).toBe('ENOTFOUND');
+    });
+
+    it('walks a wrapped cause, including a nested one', () => {
+        expect(networkErrorCode({ cause: { code: 'ETIMEOUT' } })).toBe('ETIMEOUT');
+        expect(networkErrorCode({ code: 'UNKNOWN', cause: { cause: { code: 'EAI_AGAIN' } } })).toBe('EAI_AGAIN');
+    });
+
+    it('inspects aggregate errors', () => {
+        expect(networkErrorCode({ errors: [{ code: 'UNKNOWN' }, { code: 'ETIMEOUT' }] })).toBe('ETIMEOUT');
+    });
+
+    it('accepts a bare code string and ignores non-network values', () => {
+        expect(networkErrorCode('EAI_AGAIN')).toBe('EAI_AGAIN');
+        expect(networkErrorCode({ code: 'EACCES' })).toBeUndefined();
+        expect(networkErrorCode(undefined)).toBeUndefined();
+        expect(networkErrorCode(null)).toBeUndefined();
+    });
+
+    it('does not loop on a self-referential cause', () => {
+        const error: { code?: string; cause?: unknown } = { code: 'UNKNOWN' };
+        error.cause = error;
+        expect(networkErrorCode(error)).toBeUndefined();
     });
 });

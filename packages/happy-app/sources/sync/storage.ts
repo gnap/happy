@@ -1,6 +1,6 @@
 import { create } from "zustand";
 import { useShallow } from 'zustand/react/shallow'
-import { Session, Machine, GitStatus } from "./storageTypes";
+import { Session, Machine, GitStatus, type AgentState, type Metadata } from "./storageTypes";
 import { computeBitmap } from "./cacheSegment";
 import { createReducer, reducer, ReducerState } from "./reducer/reducer";
 import { bump } from './metrics';
@@ -291,6 +291,22 @@ interface StorageState {
     /** Records what a machine said it is running. Null forgets it, for a machine that moved. */
     applyDaemonVersion: (machineId: string, versions: { running: string; onDisk: string | null; restartRequired: boolean } | null) => void;
     applyDaemonSessionList: (sessions: (Omit<DaemonSessionEntry, 'at'> & { happySessionId?: string })[] | null) => void;
+    /**
+     * Merges session state a machine reported in its roster — its own copy of the session's
+     * metadata and agentState. Version-guarded per field, so a slower server answer cannot undo a
+     * newer one the machine already had.
+     */
+    applyDaemonSessionState: (updates: Array<{
+        id: string;
+        metadata?: Metadata;
+        metadataVersion?: number;
+        agentState?: AgentState;
+        agentStateVersion?: number;
+        /** The server's name for a local-first row, when the machine learned it. */
+        serverSessionId?: string;
+        /** The machine's private tag, kept for tag-addressed routes. */
+        daemonTag?: string;
+    }>) => void;
     channelOverride: Record<string, SessionChannel>;
     /** Pass null to return the session to automatic. */
     setSessionChannelOverride: (sessionId: string, channel: SessionChannel | null) => void;
@@ -1151,12 +1167,39 @@ export const storage = create<StorageState>()((set, get) => {
             // the deletion while it reaches them — a machine's catalog keeps listing a row until
             // its own delete is written, and the server keeps serving one until that deletion is
             // replayed to it — and re-adding the row here would undo what the person asked for.
-            const sessions = offered.filter((session) => {
-                if (state.deletedSessions[session.id] !== undefined) return false;
-                // The same conversation under a name the server issued after the delete.
-                const uid = session.sessionUid ?? session.metadata?.sessionUid;
-                return uid === undefined || state.deletedSessionUids[uid] === undefined;
-            });
+            const heldByUid = new Map<string, Session>();
+            for (const held of Object.values(heldSessions)) {
+                if (held.sessionUid !== undefined) {
+                    heldByUid.set(held.sessionUid, held);
+                }
+            }
+            const sessions = offered
+                .filter((session) => {
+                    if (state.deletedSessions[session.id] !== undefined) return false;
+                    // The same conversation under a name the server issued after the delete.
+                    const uid = session.sessionUid ?? session.metadata?.sessionUid;
+                    return uid === undefined || state.deletedSessionUids[uid] === undefined;
+                })
+                .map((session) => {
+                    // A local-first row is keyed by uid. When the server's record for the same
+                    // lineage arrives, fold it into that row instead of creating a second one
+                    // under the server's name; the server id becomes an attribute used by the
+                    // server channel alone.
+                    const uid = session.sessionUid ?? session.metadata?.sessionUid;
+                    const alias = uid !== undefined ? heldByUid.get(uid) : undefined;
+                    if (!alias || alias.id === session.id || alias.origin !== 'daemon') {
+                        return session;
+                    }
+                    return {
+                        ...session,
+                        id: alias.id,
+                        serverSessionId: session.id,
+                        // Keep the row machine-owned across full refreshes; the server's list is
+                        // one source for it, not the only one that may have told us about it.
+                        ...(alias.origin !== undefined ? { origin: alias.origin } : {}),
+                        ...(alias.daemonTag !== undefined ? { daemonTag: alias.daemonTag } : {}),
+                    };
+                });
             // A delta that says nothing new must cost nothing: this runs for every list refresh
             // and used to be reached every two seconds by the activity heartbeat. Compare the
             // fields the merge below can change before touching MMKV, the list, or the store.
@@ -2152,6 +2195,35 @@ export const storage = create<StorageState>()((set, get) => {
                 return state;
             }
             return { ...state, daemonSessionList: next };
+        }),
+        applyDaemonSessionState: (updates) => set((state) => {
+            for (const update of updates) {
+                const existing = sessionLive.get(update.id);
+                if (!existing) continue;
+                // Per field, by version: a machine's copy of the metadata and its copy of the
+                // agentState are independent updates, and the server may still be behind either.
+                const metadataWins = update.metadata !== undefined
+                    && update.metadataVersion !== undefined
+                    && update.metadataVersion >= existing.metadataVersion;
+                const agentStateWins = update.agentState !== undefined
+                    && update.agentStateVersion !== undefined
+                    && update.agentStateVersion >= existing.agentStateVersion;
+                const serverIdWins = update.serverSessionId !== undefined
+                    && update.serverSessionId !== existing.serverSessionId;
+                const daemonTagWins = update.daemonTag !== undefined
+                    && existing.daemonTag === undefined;
+                if (!metadataWins && !agentStateWins && !serverIdWins && !daemonTagWins) continue;
+                sessionLive.set(update.id, {
+                    ...existing,
+                    ...(metadataWins ? { metadata: update.metadata!, metadataVersion: update.metadataVersion! } : {}),
+                    ...(agentStateWins ? { agentState: update.agentState!, agentStateVersion: update.agentStateVersion! } : {}),
+                    // Adoption changes an attribute of the row, not its key: the uid stays the
+                    // address the channel resolver and every live store use.
+                    ...(serverIdWins ? { serverSessionId: update.serverSessionId } : {}),
+                    ...(daemonTagWins ? { daemonTag: update.daemonTag } : {}),
+                });
+            }
+            return state;
         }),
         applySessionRuntime: (entries) => set((state) => {
             if (entries === null) {

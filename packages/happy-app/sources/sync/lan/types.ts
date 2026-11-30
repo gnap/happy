@@ -106,6 +106,13 @@ export type LanSessionSummary = {
      */
     sessionUid?: string;
     /**
+     * The server's name when the stable wire address is the uid instead. Readers key the row by
+     * uid and use this only for server-channel calls.
+     */
+    serverSessionId?: string;
+    /** True when the row was created locally-first and its uid is the stable address. */
+    localFirst?: boolean;
+    /**
      * The session's metadata, ciphertext and revision. Mirrored by the daemon from the session's
      * own `update-session`, so it is the same record the server holds.
      */

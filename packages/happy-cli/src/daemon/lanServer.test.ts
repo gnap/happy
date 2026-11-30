@@ -44,6 +44,7 @@ function signed(path: string, init: { token?: string; body?: unknown } = {}) {
     const isPreview = /\/sessions\/[^/?]+\/preview(?:\?|$)/.test(path);
     const isListing = /\/sessions\/[^/?]+\/listing(?:\?|$)/.test(path);
     const isDiff = /\/sessions\/[^/?]+\/diff(?:\?|$)/.test(path);
+    const isSpawn = path === '/lan/spawn';
     const sessionId = path.split('/sessions/')[1]?.split(/[/?]/)[0] ?? '-';
     // A file's (and a diff's) target is the session and the path it names, which is what the
     // route checks; the path travels in the query string, not the URL path. A preview names its
@@ -66,18 +67,26 @@ function signed(path: string, init: { token?: string; body?: unknown } = {}) {
                         ? 'listing'
                         : isToolContent
                             ? 'tool-content'
-                            : path.endsWith('/delete')
-                                ? 'delete'
-                                : path.endsWith('/archive')
-                                    ? 'archive'
-                                    : path.endsWith('/restart')
-                                        ? 'restart'
-                                        : 'control';
-    const target = isFile || isDiff || isFolder || isPreview
-        ? `${sessionId}:${queryPath}`
-        : isToolContent
-            ? path.split('/tool-content/')[1] ? `${sessionId}:${path.split('/tool-content/')[1]}` : '-'
-            : sessionId;
+                            : isSpawn
+                                ? 'spawn'
+                                : path.endsWith('/delete')
+                                    ? 'delete'
+                                    : path.endsWith('/archive')
+                                        ? 'archive'
+                                        : path.endsWith('/restart')
+                                            ? 'restart'
+                                            : 'control';
+    // A spawn has no session: the proof names the directory, which is the part of the request
+    // that decides what happens on disk.
+    const target = isSpawn
+        ? (init.body && typeof (init.body as { directory?: unknown }).directory === 'string'
+            ? String((init.body as { directory: string }).directory)
+            : '-')
+        : isFile || isDiff || isFolder || isPreview
+            ? `${sessionId}:${queryPath}`
+            : isToolContent
+                ? path.split('/tool-content/')[1] ? `${sessionId}:${path.split('/tool-content/')[1]}` : '-'
+                : sessionId;
     const message = accountProofMessage({ operation, target, nonce, at, bodyDigest: '' });
     return {
         method: isToolContent || isFile || isFolder || isListing || isDiff ? 'GET' : 'POST',
@@ -162,6 +171,8 @@ let restartHandler: ((
     generation?: number;
     phase?: string;
 }>) | undefined;
+/** One would-be spawn; unset by default, like a daemon from before the route. */
+let spawnHandler: LanServerOptions['spawnSession'];
 /** Sessions a route was asked to act on, in order. Unset by default, like restart. */
 let deleted: string[] = [];
 let archived: string[] = [];
@@ -203,6 +214,7 @@ async function start(limits?: Parameters<typeof startLanServer>[0]['limits']) {
                 ) => restartHandler!(sessionId, sandboxConfig, requiresDesktop, expectGeneration, mode)) as NonNullable<LanServerOptions['restartSession']>,
             }
             : {}),
+        ...(spawnHandler ? { spawnSession: spawnHandler } : {}),
         ...(deleteHandler ? { deleteSession: deleteHandler } : {}),
         ...(archiveHandler ? { archiveSession: archiveHandler } : {}),
         ...(toolContentHandler ? { getToolContent: toolContentHandler } : {}),
@@ -273,6 +285,7 @@ afterEach(async () => {
     liveSessions = new Set(['sess-1']);
     lifecycleEntries = [];
     restartHandler = undefined;
+    spawnHandler = undefined;
     deleteHandler = undefined;
     archiveHandler = undefined;
     subagentsHandler = undefined;
@@ -570,6 +583,97 @@ describe('lanServer read-only API', () => {
             expect((await fetch(url('/lan/sessions/sess-1/restart'), first)).status).toBe(200);
             expect((await fetch(url('/lan/sessions/sess-1/restart'), first)).status).toBe(403);
             expect(restarted).toEqual(['sess-1']);
+        });
+    });
+
+    describe('starting a session', () => {
+        it('hands the request to the machine and returns its answer', async () => {
+            const seen: unknown[] = [];
+            spawnHandler = async (options) => {
+                seen.push(options);
+                return { type: 'success', sessionId: 'sess-new', tag: 'tag-new', generation: 0 };
+            };
+            await start();
+            const token = await getToken();
+
+            const res = await fetch(url('/lan/spawn'), signed('/lan/spawn', {
+                token,
+                body: {
+                    directory: '/work/new',
+                    approvedNewDirectoryCreation: true,
+                    agent: 'codex',
+                    environmentVariables: { CODEX_HOME: '/tmp/codex-home' },
+                    proxyViaRelay: true,
+                    spawnRequestId: 'create-1',
+                },
+            }));
+
+            expect(res.status).toBe(200);
+            expect(await res.json()).toEqual({
+                type: 'success',
+                sessionId: 'sess-new',
+                tag: 'tag-new',
+                generation: 0,
+            });
+            expect(seen).toHaveLength(1);
+            expect(seen[0]).toMatchObject({
+                directory: '/work/new',
+                approvedNewDirectoryCreation: true,
+                agent: 'codex',
+                environmentVariables: { CODEX_HOME: '/tmp/codex-home' },
+                proxyViaRelay: true,
+                spawnRequestId: 'create-1',
+            });
+        });
+
+        it('requires the token and the account proof', async () => {
+            spawnHandler = async () => ({ type: 'success', sessionId: 'sess-new' });
+            await start();
+            const token = await getToken();
+
+            const bare = await fetch(url('/lan/spawn'), {
+                method: 'POST',
+                headers: { 'content-type': 'application/json' },
+                body: JSON.stringify({ directory: '/work/new' }),
+            });
+            expect(bare.status).toBe(401);
+
+            const unsigned = await fetch(url('/lan/spawn'), {
+                method: 'POST',
+                headers: { ...authorized(token).headers, 'content-type': 'application/json' },
+                body: JSON.stringify({ directory: '/work/new' }),
+            });
+            expect(unsigned.status).toBe(403);
+        });
+
+        it('answers 404 when this daemon does not start sessions', async () => {
+            await start();
+            const token = await getToken();
+
+            const res = await fetch(url('/lan/spawn'), signed('/lan/spawn', {
+                token,
+                body: { directory: '/work/new' },
+            }));
+
+            expect(res.status).toBe(404);
+        });
+
+        it('reports a failed spawn in the machine\'s own words', async () => {
+            spawnHandler = async () => ({ type: 'error', errorMessage: 'directory is not writable' });
+            await start();
+            const token = await getToken();
+
+            const res = await fetch(url('/lan/spawn'), signed('/lan/spawn', {
+                token,
+                body: { directory: '/work/new' },
+            }));
+
+            expect(res.status).toBe(500);
+            expect(await res.json()).toEqual({
+                error: 'directory is not writable',
+                type: 'error',
+                errorMessage: 'directory is not writable',
+            });
         });
     });
 

@@ -11,12 +11,11 @@ import type { Session } from '@/sync/storageTypes';
 import { machineStopDaemon, machineUpdateMetadata } from '@/sync/ops';
 import { Modal } from '@/modal';
 import { formatPathRelativeToHome, getSessionName, getSessionSubtitle } from '@/utils/sessionUtils';
-import { machineConnectedToServer, machineIsReachable } from '@/utils/machineUtils';
+import { machineIsReachable } from '@/utils/machineUtils';
 import { sync } from '@/sync/sync';
 import { useUnistyles, StyleSheet } from 'react-native-unistyles';
 import { t } from '@/text';
 import { useNavigateToSession } from '@/hooks/useNavigateToSession';
-import { machineSpawnNewSession } from '@/sync/ops';
 import { resolveAbsolutePath } from '@/utils/pathUtils';
 import { MultiTextInput, type MultiTextInputHandle } from '@/components/MultiTextInput';
 
@@ -73,9 +72,10 @@ export default function MachineDetailScreen() {
     /**
      * Whether anything is reaching this machine, from the channels.
      *
-     * What every status on this page is drawn from. The server's own connection is a different
-     * question — it is what a *spawn* needs, because a spawn is an RPC the server forwards — and
-     * reading it as "online" made a machine this device was talking to over the LAN look stopped.
+     * What every status on this page is drawn from, and what the spawn buttons ask too: the spawn
+     * ladder rides the daemon's own channels first, so a machine the server has not heard from is
+     * still a machine that can start a session. Reading the server flag instead made both look
+     * stopped.
      */
     const reachable = machineIsReachable(useMachinePresence(machineId));
 
@@ -224,10 +224,12 @@ export default function MachineDetailScreen() {
         if (!machine || !machineId) return;
         try {
             const pathToUse = (customPath.trim() || '~');
-            if (!machineConnectedToServer(machine)) return;
+            if (!reachable) return;
             setIsSpawning(true);
             const absolutePath = resolveAbsolutePath(pathToUse, machine?.metadata?.homeDir);
-            const result = await machineSpawnNewSession({
+            // Same ladder as the new-session screen: the machine's own channels first, the server
+            // only when neither can answer.
+            const result = await sync.spawnSessionOnMachine({
                 machineId: machineId!,
                 directory: absolutePath,
                 approvedNewDirectoryCreation
@@ -238,6 +240,13 @@ export default function MachineDetailScreen() {
                     router.back();
                     router.back();
                     navigateToSession(result.sessionId);
+                    break;
+                case 'accepted':
+                    // The machine has a process; the server id follows through its sink. Open
+                    // the row at its stable address instead of waiting for that id.
+                    router.back();
+                    router.back();
+                    navigateToSession(result.sessionUid ?? result.tag);
                     break;
                 case 'requestToApproveDirectoryCreation': {
                     const approved = await Modal.confirm('Create Directory?', `The directory '${result.directory}' does not exist. Would you like to create it?`, { cancelText: t('common.cancel'), confirmText: t('common.create') });
@@ -288,7 +297,7 @@ export default function MachineDetailScreen() {
     const metadata = machine.metadata;
     const machineName = metadata?.displayName || metadata?.host || 'unknown machine';
 
-    const spawnButtonDisabled = !customPath.trim() || isSpawning || !machineConnectedToServer(machine!);
+    const spawnButtonDisabled = !customPath.trim() || isSpawning || !reachable;
 
     return (
         <>
@@ -408,11 +417,11 @@ export default function MachineDetailScreen() {
                                         key={path}
                                         title={display}
                                         leftElement={<Ionicons name="folder-outline" size={18} color={theme.colors.textSecondary} />}
-                                        onPress={machineConnectedToServer(machine) ? () => {
+                                        onPress={reachable ? () => {
                                             setCustomPath(display);
                                             setTimeout(() => inputRef.current?.focus(), 50);
                                         } : undefined}
-                                        disabled={!machineConnectedToServer(machine)}
+                                        disabled={!reachable}
                                         selected={isSelected}
                                         showChevron={false}
                                         pressableStyle={isSelected ? { backgroundColor: theme.colors.surfaceSelected } : undefined}

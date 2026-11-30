@@ -121,6 +121,13 @@ export interface SpawnSessionOptions {
     sessionId?: string;
     approvedNewDirectoryCreation?: boolean;
     agent?: 'claude' | 'codex' | 'gemini' | 'cursor' | 'cursor-acp' | 'acp-cursor';
+    /**
+     * Client-minted id for one create action, repeated when the caller asks over another channel.
+     *
+     * A lost answer must not become a second session: the daemon answers a repeated id with the
+     * result it already has. Absent for restarts, which are deliberately new work each time.
+     */
+    spawnRequestId?: string;
     /** Start the session in the user's desktop session (Happy Sidecar), not the daemon's domain. */
     requiresDesktop?: boolean;
     token?: string;
@@ -185,7 +192,15 @@ export type SpawnSessionResult =
      * The machine has taken responsibility and a process exists; the session has not registered
      * yet, so there is no server id. Only produced when the caller asked for `expectAccepted`.
      */
-    | { type: 'accepted'; ref: string; tag: string; generation: number; phase: 'Scheduling' | 'Starting' }
+    | {
+        type: 'accepted';
+        ref: string;
+        tag: string;
+        /** The public lineage name, when the machine can name it before a server id exists. */
+        sessionUid?: string;
+        generation: number;
+        phase: 'Scheduling' | 'Starting';
+    }
     | { type: 'requestToApproveDirectoryCreation'; directory: string }
     | { type: 'error'; errorMessage: string };
 

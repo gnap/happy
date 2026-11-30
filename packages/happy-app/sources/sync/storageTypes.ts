@@ -185,6 +185,20 @@ export interface Session {
      * so a refresh keeps whatever was already held.
      */
     sessionUid?: string,
+    /**
+     * The server's id for a row whose `id` is the client-owned sessionUid.
+     *
+     * A local-first session is keyed by uid from its first appearance, so adopting the server's
+     * name must not move the row (and every live store keyed by it). The server id is an attribute
+     * used only for the server channel; absent means `id` itself is the server id, as before.
+     */
+    serverSessionId?: string,
+    /**
+     * The machine's private tag for this lineage, when the daemon published it. It is the address
+     * of `/lan/tags/:tag/*`; a daemon that resolves uid does not require it, but older/mixed paths
+     * may, and it is never exposed on the server.
+     */
+    daemonTag?: string,
     /** Session-internal message seq (matches server Session.seq and body.message.seq; do not use envelope seq) */
     seq: number,
     createdAt: number,

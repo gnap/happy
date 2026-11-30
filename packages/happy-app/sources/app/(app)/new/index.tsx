@@ -13,7 +13,6 @@ import { t } from '@/text';
 import { KeyboardAvoidingView } from 'react-native-keyboard-controller';
 import { useHeaderHeight } from '@/utils/responsive';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import { machineSpawnNewSession } from '@/sync/ops';
 import { Modal } from '@/modal';
 import { sync } from '@/sync/sync';
 import { SessionTypeSelector } from '@/components/SessionTypeSelector';
@@ -1046,7 +1045,13 @@ function NewSessionWizard() {
                 // Defense in depth: the picker only offers compatible profiles, but a selection
                 // can race an agent change. Never hand a profile to a CLI it was not written for.
                 if (profile && validateProfileForAgent(profile, agentType)) {
-                    environmentVariables = transformProfileToEnvironmentVars(profile, agentType);
+                    environmentVariables = {
+                        ...transformProfileToEnvironmentVars(profile, agentType),
+                        // The profile id is spawn input, not profile content: it rides in the env map
+                        // because both spawn channels already carry that. Without it the session row
+                        // has no profile to show until its first message names one.
+                        HAPPY_INITIAL_PROFILE_ID: selectedProfileId,
+                    };
                     proxyViaRelay = profile.proxyViaRelay ?? false;
                 }
             }
@@ -1067,7 +1072,7 @@ function NewSessionWizard() {
             } : undefined;
 
             // Fire spawn in background; navigate back to list immediately so user is not blocked
-            const spawnPromise = machineSpawnNewSession({
+            const spawnPromise = sync.spawnSessionOnMachine({
                 machineId: selectedMachineId,
                 directory: actualPath,
                 approvedNewDirectoryCreation: true,
@@ -1083,10 +1088,18 @@ function NewSessionWizard() {
 
             spawnPromise
                 .then(async (result) => {
-                    if (!('sessionId' in result) || !result.sessionId) {
+                    // An `accepted` answer is the machine saying it has a process before the
+                    // server has named it. Its stable address is the uid; the tag is the fallback
+                    // for a machine that predates publishing one. Either is enough to open the
+                    // roster row and send to it over the machine's channel.
+                    const sessionId = result.type === 'success'
+                        ? result.sessionId
+                        : result.type === 'accepted'
+                            ? (result.sessionUid ?? result.tag)
+                            : undefined;
+                    if (!sessionId) {
                         throw new Error('Session spawning failed - no session ID returned.');
                     }
-                    const sessionId = result.sessionId;
                     // The draft is cleared only once the prompt has somewhere to go: clearing it
                     // here lost the text when the session was not ready to be sent to.
                     // The machine that spawned it knows the session before the server does: its
