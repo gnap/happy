@@ -2413,7 +2413,15 @@ export class ApiSessionClient extends EventEmitter {
         this.agentStateLock.inLock(async () => {
             await backoff(async () => {
                 let updated = handler(this.agentState || {});
-                const answer = await this.socket.emitWithAck('update-state', { sid: this.sessionId, expectedVersion: this.agentStateVersion, agentState: updated ? encodeBase64(encrypt(this.encryptionKey, this.encryptionVariant, updated)) : null });
+                const encryptedState = updated
+                    ? encodeBase64(encrypt(this.encryptionKey, this.encryptionVariant, updated))
+                    : null;
+                // The machine owns this session and its readers need the new state now, not after
+                // the server confirms a version. Mirroring the intended state immediately is what
+                // lets a LAN/relay reader learn `lanSocket` while the server is slow or
+                // unreachable; the authoritative version below replaces this one when it answers.
+                this.mirrorStateToDaemon({ agentState: { version: this.agentStateVersion + 1, value: encryptedState } });
+                const answer = await this.socket.emitWithAck('update-state', { sid: this.sessionId, expectedVersion: this.agentStateVersion, agentState: encryptedState });
                 if (answer.result === 'success') {
                     this.agentState = answer.agentState ? decrypt(this.encryptionKey, this.encryptionVariant, decodeBase64(answer.agentState)) : null;
                     this.agentStateVersion = answer.version;

@@ -172,7 +172,7 @@ export class ApiMachineClient {
     }: MachineRpcHandlers) {
         // Register spawn session handler
         this.rpcHandlerManager.registerHandler('spawn-happy-session', async (params: any) => {
-            const { directory, sessionId, machineId, approvedNewDirectoryCreation, agent, token, environmentVariables, sandboxConfig, requiresDesktop, expect, generation, proxyViaRelay } = params || {};
+            const { directory, sessionId, machineId, approvedNewDirectoryCreation, agent, token, environmentVariables, sandboxConfig, requiresDesktop, expect, generation, proxyViaRelay, spawnRequestId } = params || {};
             // Keys only: the values carry provider tokens, and a profile can name its SOCKS5 hop
             // there too — a URL with credentials this log has no business holding.
             logger.debug(`[API MACHINE] Spawning session in ${directory ?? '(none)'} agent=${agent ?? '(default)'} envKeys=${Object.keys(environmentVariables ?? {}).join(',') || '(none)'} proxyViaRelay=${typeof proxyViaRelay === 'boolean' ? proxyViaRelay : '(unset)'}`);
@@ -187,6 +187,7 @@ export class ApiMachineClient {
                 ...(expect === 'accepted' ? { expectAccepted: true } : {}),
                 ...(typeof generation === 'number' ? { generation } : {}),
                 ...(typeof proxyViaRelay === 'boolean' ? { proxyViaRelay } : {}),
+                ...(typeof spawnRequestId === 'string' && spawnRequestId.length > 0 ? { spawnRequestId } : {}),
             });
 
             switch (result.type) {

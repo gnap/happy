@@ -121,6 +121,13 @@ export interface SpawnSessionOptions {
     sessionId?: string;
     approvedNewDirectoryCreation?: boolean;
     agent?: 'claude' | 'codex' | 'gemini' | 'cursor' | 'cursor-acp' | 'acp-cursor';
+    /**
+     * Client-minted id for one create action, repeated when the caller asks over another channel.
+     *
+     * A lost answer must not become a second session: the daemon answers a repeated id with the
+     * result it already has. Absent for restarts, which are deliberately new work each time.
+     */
+    spawnRequestId?: string;
     /** Start the session in the user's desktop session (Happy Sidecar), not the daemon's domain. */
     requiresDesktop?: boolean;
     token?: string;

@@ -23,6 +23,10 @@ import { notifyDaemonSessionStarted, notifyDaemonSessionEnding } from '@/daemon/
 import { startUnixSocketClient, reportLanDelivery } from '@/daemon/unixSocketClient';
 import { initialMachineMetadata } from '@/daemon/run';
 import { startHappyServer } from '@/claude/utils/startHappyServer';
+import { BridgeSessionAdapter } from '@/bridge/adapter';
+import { createBridgeTurnDeduper } from '@/bridge/dedupe';
+import { formatBridgeTurnText } from '@/bridge/protocol';
+import type { BridgeInboundTurn } from '@/bridge/types';
 import { startHookServer } from '@/claude/utils/startHookServer';
 import { generateHookSettingsFile, cleanupHookSettingsFile } from '@/claude/utils/generateHookSettings';
 import { registerKillSessionHandler } from './registerKillSessionHandler';
@@ -42,7 +46,7 @@ import {
     isA2ATriggerMessage,
     pruneA2AInboxOnSessionStart,
 } from '@/a2a/inboxTurnController';
-import { applyProfileEnvToProcess, mergeProfileIntoEnv } from '@/utils/profileEnv';
+import { applyProfileEnvToProcess, initialProfileIdFromEnv, mergeProfileIntoEnv } from '@/utils/profileEnv';
 import {
     applyNetworkProxyPolicy,
     reassertNetworkProxy,
@@ -158,6 +162,8 @@ export async function runClaude(credentials: Credentials, options: StartOptions 
     logger.debug(`Using machineId: ${machineId}`);
 
     const worktree = detectWorktree(workingDirectory);
+    /** The profile the App spawned with, so the session carries it before its first message. */
+    const initialProfileId = initialProfileIdFromEnv();
     let metadata: Metadata = {
         path: workingDirectory,
         host: os.hostname(),
@@ -179,6 +185,7 @@ export async function runClaude(credentials: Credentials, options: StartOptions 
         flavor: 'claude',
         sandbox: sandboxConfig?.enabled ? sandboxConfig : null,
         dangerouslySkipPermissions,
+        ...(initialProfileId ? { profileId: initialProfileId } : {}),
         ...(worktree ? {
             projectPath: worktree.projectPath,
             branchName: worktree.branchName,
@@ -426,6 +433,11 @@ export async function runClaude(credentials: Credentials, options: StartOptions 
     let handleUserMessage: ((message: UserMessage) => Promise<void>) | null = null;
     let isA2AInboxTurnActiveFn: () => boolean = () => false;
     let describeInboxMcpScopeFn: () => string = () => 'empty';
+    /** The session's side of the Claude ↔ Codex bridge; created once the MCP URL is known. */
+    let bridgeAdapter: BridgeSessionAdapter | null = null;
+    /** Ready once the queue and the mode resolver exist; a turn before that is refused. */
+    const bridgeTurns = createBridgeTurnDeduper();
+    let enqueueBridgeTurn: ((turn: BridgeInboundTurn) => boolean) | null = null;
 
     // Start Happy MCP server
     const happyServer = await startHappyServer(() => session, {
@@ -434,7 +446,24 @@ export async function runClaude(credentials: Credentials, options: StartOptions 
         isA2AInboxTurnActive: () => isA2AInboxTurnActiveFn(),
         describeInboxMcpScope: () => describeInboxMcpScopeFn(),
         workspacePath: workingDirectory,
+        bridge: {
+            peerId: sessionTag,
+            getToken: () => bridgeAdapter?.token ?? null,
+            onTurn: async (turn) => {
+                if (!enqueueBridgeTurn) {
+                    throw new Error('bridge turn received before the session was ready');
+                }
+                return { accepted: true, queued: enqueueBridgeTurn(turn) };
+            },
+        },
     });
+    bridgeAdapter = new BridgeSessionAdapter({
+        peerId: sessionTag,
+        agent: 'claude',
+        inboundUrl: happyServer.url,
+        directory: workingDirectory,
+    });
+    bridgeAdapter.start();
     logger.debug(`[START] Happy MCP server started at ${happyServer.url}`);
 
     // Variable to track current session instance (updated via onSessionReady callback)
@@ -502,7 +531,7 @@ export async function runClaude(credentials: Credentials, options: StartOptions 
     let currentAppendSystemPrompt: string | undefined = undefined; // Track current append system prompt
     let currentAllowedTools: string[] | undefined = undefined; // Track current allowed tools
     let currentDisallowedTools: string[] | undefined = undefined; // Track current disallowed tools
-    let currentProfileId: string | null | undefined = undefined; // Track current env profile id for change detection
+    let currentProfileId: string | null | undefined = initialProfileId; // Track current env profile id for change detection
     /** The profile's relay/direct choice last applied; null until a message states one. */
     let currentViaRelay: boolean | null = null;
     const spawnClaudeEnvVars: Record<string, string> = (() => {
@@ -543,6 +572,22 @@ export async function runClaude(credentials: Credentials, options: StartOptions 
         disallowedTools: currentDisallowedTools,
         sandboxIsolation: sandboxEnabled ? (sandboxConfig?.sessionIsolation ?? 'workspace') : 'off',
     });
+
+    /**
+     * Queues one bridge turn as its own turn, under the session's current mode.
+     *
+     * The launcher reports its start and end — that is where a queued message becomes SDK input
+     * and where the SDK reports the result — so the queue item carries the turn for it to read.
+     */
+    enqueueBridgeTurn = (turn) => {
+        if (!bridgeTurns.isNew(turn.msgId)) {
+            logger.debug(`[Claude] Bridge turn ${turn.msgId} already queued; duplicate ignored`);
+            return false;
+        }
+        messageQueue.pushIsolated(formatBridgeTurnText(turn), currentEnhancedMode(), { bridgeTurn: turn });
+        logger.debug(`[Claude] Bridge turn queued: ${turn.msgId} from ${turn.from.agent}`);
+        return true;
+    };
     const a2aInbox = createA2AInboxTurnController({
         logTag: 'claude',
         messageQueue,
@@ -562,7 +607,7 @@ export async function runClaude(credentials: Credentials, options: StartOptions 
         workspacePath: workingDirectory,
         sessionId: session.sessionId,
         buildTurnPrompt: buildA2ATurnPromptForClaude,
-        scheduleCompactTurn: (mode) => messageQueue.pushIsolateAndClear('', mode),
+        scheduleCompactTurn: (mode) => messageQueue.pushIsolatedPriority('', mode, undefined, 2),
     });
     isA2AInboxTurnActiveFn = a2aInbox.isInboxMcpAllowed;
     describeInboxMcpScopeFn = a2aInbox.describeInboxMcpScope;
@@ -848,7 +893,10 @@ export async function runClaude(credentials: Credentials, options: StartOptions 
                 disallowedTools: messageDisallowedTools,
                 sandboxIsolation: sandboxEnabled ? (sandboxConfig?.sessionIsolation ?? 'workspace') : 'off',
             };
-            messageQueue.pushIsolateAndClear(specialCommand.originalMessage || getUserMessageText(message), enhancedMode, message.meta);
+            // Priority, not a queue purge: pending messages (including bridge turns) are still
+            // owed a turn after the compaction, and a dropped bridge turn would stay `injected`.
+            // Compaction outranks a pending clear: the context it works on is the older one.
+            messageQueue.pushIsolatedPriority(specialCommand.originalMessage || getUserMessageText(message), enhancedMode, message.meta, 2);
             logger.debugLargeJson('[start] /compact command pushed to queue:', message);
             return;
         }
@@ -866,8 +914,11 @@ export async function runClaude(credentials: Credentials, options: StartOptions 
                 disallowedTools: messageDisallowedTools,
                 sandboxIsolation: sandboxEnabled ? (sandboxConfig?.sessionIsolation ?? 'workspace') : 'off',
             };
-            messageQueue.pushIsolateAndClear(specialCommand.originalMessage || getUserMessageText(message), enhancedMode, message.meta);
-            logger.debugLargeJson('[start] /compact command pushed to queue:', message);
+            // A clear resets the conversation, not the messages already accepted into the queue.
+            // Dropping them silently would strand bridge turns at `injected`; the command runs
+            // before ordinary work and the pending items get their turn in the new conversation.
+            messageQueue.pushIsolatedPriority(specialCommand.originalMessage || getUserMessageText(message), enhancedMode, message.meta, 1);
+            logger.debugLargeJson('[start] /clear command pushed to queue:', message);
             return;
         }
 
@@ -980,6 +1031,8 @@ export async function runClaude(credentials: Credentials, options: StartOptions 
 
             a2aInbox.dispose();
 
+            // Leave the bridge's registry before the inbound server goes away.
+            await bridgeAdapter?.stop();
 
             // Stop Happy MCP server
             happyServer.stop();
@@ -1060,6 +1113,13 @@ export async function runClaude(credentials: Credentials, options: StartOptions 
             currentSession = sessionInstance;
             sessionInstance.a2aInboxTurn = a2aInbox;
             sessionInstance.claudeTurnActiveRef = claudeTurnActiveRef;
+            // Let the remote launcher report a bridge turn's start and end; it is the only place
+            // that sees a queued message become SDK input and the result that ends that turn.
+            sessionInstance.bridgeTurn = {
+                started: (msgId) => bridgeAdapter?.turnStarted(msgId),
+                completed: (msgId) => bridgeAdapter?.turnCompleted(msgId),
+                failed: (msgId, error) => bridgeAdapter?.turnFailed(msgId, error),
+            };
         },
         mcpServers: {
             'happy': {
@@ -1098,6 +1158,9 @@ export async function runClaude(credentials: Credentials, options: StartOptions 
     // Stop caffeinate before exiting
     stopCaffeinate();
     logger.debug('Stopped sleep prevention');
+
+    // Leave the bridge's registry before the inbound server goes away.
+    await bridgeAdapter?.stop();
 
     // Stop Happy MCP server
     happyServer.stop();

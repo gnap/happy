@@ -32,6 +32,18 @@ export class Session {
     a2aInboxTurn?: A2AInboxTurnHooks<EnhancedMode>;
     /** Remote loop sets true while a Claude turn is in flight. */
     claudeTurnActiveRef?: { current: boolean };
+    /**
+     * Lifecycle of bridge-injected turns, reported by the remote launcher (set by runClaude).
+     *
+     * The launcher is where a queued message becomes SDK input and where the SDK reports the
+     * result, so it is the only place that can tell "the peer's message is being worked on" from
+     * "the message was queued".
+     */
+    bridgeTurn?: {
+        started: (msgId: string) => void;
+        completed: (msgId: string) => void;
+        failed: (msgId: string, error: string) => void;
+    };
     /** Sync App permission mode changes to the active PermissionHandler (remote mode). */
     syncPermissionMode?: (mode: PermissionMode) => void;
 

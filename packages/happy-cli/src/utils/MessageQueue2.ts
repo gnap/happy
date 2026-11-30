@@ -12,6 +12,8 @@ interface QueueItem<T> {
     mode: T;
     modeHash: string;
     isolate?: boolean; // If true, this message must be processed alone
+    /** Control turns only: higher runs first, equal values keep their arrival order. */
+    priority?: number;
     meta?: unknown;
 }
 
@@ -130,6 +132,51 @@ export class MessageQueue2<T> {
         this.notifyWaiters(true);
 
         logger.debug(`[MessageQueue2] pushIsolated() completed. Queue size: ${this.queue.length}`);
+    }
+
+    /**
+     * Push a control command ahead of the pending messages without discarding them.
+     *
+     * `/compact` and `/clear` must not wait behind queued turns, but the messages already
+     * queued are still owed an answer — a bridge turn that vanished from the queue would
+     * stay `injected` on the bus forever. The command is isolated so it runs alone; the
+     * pending items keep their order and are picked up after it.
+     *
+     * Higher `priority` runs first (compact=2, clear=1, ordinary queued messages=0); equal
+     * priorities keep their arrival order, so repeated commands do not reorder each other.
+     */
+    pushIsolatedPriority(message: string, mode: T, meta?: unknown, priority = 1): void {
+        if (this.closed) {
+            throw new Error('Cannot push to closed queue');
+        }
+
+        const modeHash = this.modeHasher(mode);
+        logger.debug(`[MessageQueue2] pushIsolatedPriority() called with mode hash: ${modeHash} priority: ${priority}`);
+
+        const item: QueueItem<T> = {
+            message,
+            mode,
+            modeHash,
+            isolate: true,
+            priority,
+            meta,
+        };
+        // Ahead of everything that matters less, behind anything that matters at least as
+        // much; ordinary (and bridge) items have no priority and therefore sort last.
+        const at = this.queue.findIndex((queued) => (queued.priority ?? 0) < priority);
+        if (at === -1) {
+            this.queue.push(item);
+        } else {
+            this.queue.splice(at, 0, item);
+        }
+
+        if (this.onMessageHandler) {
+            this.onMessageHandler(message, mode);
+        }
+
+        this.notifyWaiters(true);
+
+        logger.debug(`[MessageQueue2] pushIsolatedPriority() completed. Queue size: ${this.queue.length}`);
     }
 
     /**
@@ -321,26 +368,26 @@ export class MessageQueue2<T> {
     }
 
     /**
-     * Synchronously consume the front of the queue if it is an isolated message.
-     * Returns null without blocking if the queue is empty or the front is not isolated.
+     * Synchronously consume the front of the queue only when it is an A2A inbox turn.
+     * Returns null without consuming anything if the queue is empty, the front is not
+     * isolated, or it is some other isolated item (a bridge turn, `/compact`, `/clear`)
+     * — those belong to the normal message loop, and shifting them here would drop them.
      * Used by outputLoop to claim a pending inbox turn immediately after a result so
      * it can be fed to the SDK in-process rather than requiring a new --resume spawn.
      */
     tryConsumeIsolated(): { message: string; mode: T; hash: string; meta?: unknown } | null {
-        if (this.queue.length === 0 || !this.queue[0].isolate) {
+        if (this.queue.length === 0 || !this.queue[0].isolate || !isA2AInboxTurnMeta(this.queue[0].meta)) {
             return null;
         }
         const first = this.queue[0];
         const item = this.queue.shift()!;
         const messages = [item.message];
         // Coalesce consecutive isolated inbox turns (same pattern as collectBatch)
-        if (isA2AInboxTurnMeta(first.meta)) {
-            while (this.queue.length > 0
-                && this.queue[0].isolate
-                && this.queue[0].modeHash === first.modeHash
-                && isA2AInboxTurnMeta(this.queue[0].meta)) {
-                messages.push(this.queue.shift()!.message);
-            }
+        while (this.queue.length > 0
+            && this.queue[0].isolate
+            && this.queue[0].modeHash === first.modeHash
+            && isA2AInboxTurnMeta(this.queue[0].meta)) {
+            messages.push(this.queue.shift()!.message);
         }
         logger.debug(`[MessageQueue2] tryConsumeIsolated: consumed ${messages.length} inbox turn(s)`);
         return { message: messages.join('\n'), mode: item.mode, hash: item.modeHash, meta: item.meta };

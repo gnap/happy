@@ -33,10 +33,11 @@ describe('pickChannel', () => {
         expect(pickChannel(['relay', 'lan', 'server'], all).channel).toBe('relay');
         expect(pickChannel(['lan', 'server', 'relay'], { ...all, lan: false }).channel).toBe('server');
     });
-    it('default order uses the relay only when the server is not reachable', () => {
-        const down = { lan: false, relay: true, server: false };
-        expect(pickChannel(DEFAULT_CHANNEL_PRIORITY, down).channel).toBe('relay');
-        expect(pickChannel(DEFAULT_CHANNEL_PRIORITY, { ...down, server: true }).channel).toBe('server');
+    it('default order prefers the relay to the server', () => {
+        // The relay reaches the daemon that owns the session; the server is the last resort.
+        expect(DEFAULT_CHANNEL_PRIORITY).toEqual(['lan', 'relay', 'server']);
+        expect(pickChannel(DEFAULT_CHANNEL_PRIORITY, { lan: false, relay: true, server: true }).channel).toBe('relay');
+        expect(pickChannel(DEFAULT_CHANNEL_PRIORITY, { lan: false, relay: false, server: true }).channel).toBe('server');
     });
     it('never leaves the enabled set, even when nothing is reachable', () => {
         const none = { lan: false, relay: false, server: false };

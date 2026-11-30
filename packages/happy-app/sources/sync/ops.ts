@@ -1,14 +1,11 @@
 /**
  * Refuse an action this App cannot carry out on any channel it has switched on, saying why.
  *
- * Every machine action *except* a restart goes through the server: the daemon's own API reads a
- * session, takes a message for one and restarts its process, and refuses to start sessions or run
- * anything inside them (a test on the CLI side pins that boundary). So a machine this device is
- * reaching perfectly well over the LAN is still not spawnable when the server channel is switched
- * off — and that used to surface as whatever the thrown socket error happened to say, which reads
- * as the App being broken rather than as a setting.
- *
- * Asked before the attempt, so the answer is about the channels rather than about a failure.
+ * The daemon's own API reads a session, takes a message for one, starts and restarts its process;
+ * stopping the daemon and running things inside a session stay server-only. This predicate is for
+ * the calls that do go through the server directly — `spawnSessionOnMachine` tries the machine's
+ * channels first and reaches the server RPC only as the fallback. Asked before the attempt, so the
+ * answer is about the channels rather than about a failure.
  */
 function requireChannelFor(operation: ChannelOperation): void {
     const state = storage.getState();
@@ -160,6 +157,13 @@ export type SpawnSessionResult =
 export interface SpawnSessionOptions {
     machineId: string;
     directory: string;
+    /**
+     * One per create action, reused when the ask is repeated over another channel.
+     *
+     * The daemon answers a repeated id with the result it already has, so a lost LAN answer does
+     * not turn into a second session when the server carries the fallback.
+     */
+    spawnRequestId?: string;
     approvedNewDirectoryCreation?: boolean;
     token?: string;
     agent?: 'codex' | 'claude' | 'cursor' | 'cursor-acp' | 'gemini';
@@ -198,7 +202,7 @@ export interface SpawnSessionOptions {
 export async function machineSpawnNewSession(options: SpawnSessionOptions): Promise<SpawnSessionResult> {
     requireChannelFor('spawn');
 
-    const { machineId, directory, approvedNewDirectoryCreation = false, token, agent, environmentVariables, proxyViaRelay, sandboxConfig, requiresDesktop } = options;
+    const { machineId, directory, approvedNewDirectoryCreation = false, token, agent, environmentVariables, proxyViaRelay, sandboxConfig, requiresDesktop, spawnRequestId } = options;
 
     try {
         const result = await apiSocket.machineRPC<SpawnSessionResult, {
@@ -211,10 +215,11 @@ export async function machineSpawnNewSession(options: SpawnSessionOptions): Prom
             proxyViaRelay?: boolean;
             sandboxConfig?: typeof sandboxConfig;
             requiresDesktop?: boolean;
+            spawnRequestId?: string;
         }>(
             machineId,
             'spawn-happy-session',
-            { type: 'spawn-in-directory', directory, approvedNewDirectoryCreation, token, agent, environmentVariables, ...(proxyViaRelay !== undefined ? { proxyViaRelay } : {}), sandboxConfig, ...(requiresDesktop ? { requiresDesktop } : {}) }
+            { type: 'spawn-in-directory', directory, approvedNewDirectoryCreation, token, agent, environmentVariables, ...(proxyViaRelay !== undefined ? { proxyViaRelay } : {}), sandboxConfig, ...(requiresDesktop ? { requiresDesktop } : {}), ...(spawnRequestId ? { spawnRequestId } : {}) }
         );
         return result;
     } catch (error) {

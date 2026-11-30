@@ -37,9 +37,14 @@ import { setupOfflineReconnection } from '@/utils/setupOfflineReconnection';
 import type { ApiSessionClient } from '@/api/apiSession';
 import { getUserMessageText } from '@/api/types';
 import type { UserMessage } from '@/api/types';
+import { BridgeSessionAdapter } from '@/bridge/adapter';
+import { createBridgeTurnDeduper } from '@/bridge/dedupe';
+import { formatBridgeTurnText, readBridgeTurnMeta } from '@/bridge/protocol';
+import type { BridgeInboundTurn } from '@/bridge/types';
 import { isPermissionMode } from '@/claude/utils/permissionMode';
 import { resolveCodexExecutionPolicy, shouldAutoApproveCodexApproval } from './executionPolicy';
 import { applyNetworkProxyPolicy, networkProxySettled, reassertNetworkProxy, resetNetworkProxyPolicy } from '@/utils/networkProxy';
+import { initialProfileIdFromEnv } from '@/utils/profileEnv';
 import { mapCodexMcpMessageToSessionEnvelopes, mapCodexProcessorMessageToSessionEnvelopes } from './utils/sessionProtocolMapper';
 
 type ReadyEventOptions = {
@@ -68,6 +73,17 @@ export function emitReadyIfIdle({ pending, queueSize, shouldExit, sendReady, not
     sendReady();
     notify?.();
     return true;
+}
+
+/**
+ * A queue item that asks the Codex loop itself to start a new thread.
+ *
+ * `/clear` must not disconnect the app-server from the user-message handler: a turn may be in
+ * flight, and the loop is the only place that knows a turn boundary. The item travels through
+ * the normal queue so a clear queued behind work runs as soon as the current turn ends.
+ */
+function isClearTurnMeta(meta: unknown): boolean {
+    return !!meta && typeof meta === 'object' && (meta as { codexClear?: unknown }).codexClear === true;
 }
 
 /**
@@ -349,10 +365,32 @@ export async function runCodex(opts: {
      * it; Codex only read the env, so a restart from a client without the local mapping spawned
      * bare with no route and no credential.
      */
-    let currentProfileId: string | null | undefined = undefined;
+    let currentProfileId: string | null | undefined = initialProfileIdFromEnv();
+
+    /**
+     * The session's side of the Claude ↔ Codex bridge. Declared here so the cleanup paths, which
+     * are defined before the server starts, can unregister on the way out.
+     */
+    let bridgeAdapter: BridgeSessionAdapter | null = null;
+
+    /**
+     * Local commands the runner handles itself (`/clear`). Assigned once the app-server client
+     * exists; until then a message simply falls through to the model.
+     */
+    let handleLocalCommand: ((text: string) => boolean) | null = null;
+
+    /**
+     * Whether Happy itself manages the sandbox — in that mode every approval is auto-approved,
+     * so a mode change must also release requests that were already waiting (see approvePending).
+     */
+    let sandboxManagedByHappy = false;
 
     let handleUserMessage: ((message: UserMessage) => void) | null = null;
     handleUserMessage = (message) => {
+        // A local command is ours, not the model's. An A2A turn is never allowed to trigger one.
+        if (message.meta?.origin !== 'a2a' && handleLocalCommand?.(getUserMessageText(message))) {
+            return;
+        }
         const profileEnv = message.meta?.environmentVariables as Record<string, string> | undefined;
         if (profileEnv) {
             pendingProfileEnv = profileEnv;
@@ -392,6 +430,14 @@ export async function runCodex(opts: {
                 ...metadata,
                 currentOperatingModeCode: effectivePermissionMode,
             })).catch((error) => logger.debug('[Codex] Failed to persist permission mode to session metadata', error));
+
+            // A mode that auto-approves must also settle requests that were already waiting. The
+            // switch is how a person stops being asked; leaving the current turn blocked on the
+            // old question made "I switched to yolo" look like it did nothing. Claude's handler
+            // has always done this — Codex's did not.
+            if (permissionHandler && shouldAutoApproveCodexApproval(currentPermissionMode ?? 'default', sandboxManagedByHappy)) {
+                permissionHandler.approvePending();
+            }
         } else {
             logger.debug(`[Codex] User message received with no permission mode override, using current: ${currentPermissionMode ?? 'default (effective)'}`);
         }
@@ -530,6 +576,7 @@ export async function runCodex(opts: {
             }
 
             stopCaffeinate();
+            await bridgeAdapter?.stop();
             happyServer.stop();
 
             logger.debug('[Codex] Session termination complete, exiting');
@@ -597,6 +644,45 @@ export async function runCodex(opts: {
     //
 
     const client = new CodexAppServerClient(sandboxConfig);
+
+    /**
+     * `/clear` starts a new Codex thread.
+     *
+     * Codex's app-server has no local-command surface of its own: without this, `/clear` is sent
+     * to the model as ordinary text and the thread — including the MCP tool list it was created
+     * with — stays alive. Dropping the stored pointer and reconnecting makes the next turn start a
+     * fresh thread. The app-server restart is also what makes `client.threadId` empty again; the
+     * bridge adapter re-registers with the new thread when that turn starts.
+     */
+    const clearCodexThread = async (): Promise<void> => {
+        logger.info('[Codex] /clear: starting a new thread');
+        try {
+            fs.rmSync(threadIdPath, { force: true });
+        } catch (error) {
+            logger.debug('[Codex] /clear: could not remove the stored thread id', error);
+        }
+        try {
+            await client.disconnect();
+            await client.connect();
+        } catch (error) {
+            logger.warn('[Codex] /clear: app-server restart failed', error);
+        }
+        messageBuffer.addMessage('Conversation cleared', 'status');
+        session.sendSessionEvent({ type: 'message', message: 'Conversation cleared' });
+    };
+
+    handleLocalCommand = (text) => {
+        if (text.trim() !== '/clear') return false;
+        // The loop owns the app-server; disconnecting here would abort whatever turn is in
+        // flight. Queue the clear ahead of pending messages and let the loop perform it at the
+        // next turn boundary. The pending items stay queued and run in the new thread.
+        messageQueue.pushIsolatedPriority('', {
+            permissionMode: currentPermissionMode || 'default',
+            model: currentModel,
+        }, { codexClear: true }, 1);
+        logger.debug('[Codex] /clear queued for the next turn boundary');
+        return true;
+    };
 
     // The App's picker is metadata-driven: publish the stable tier keys and which one this
     // session is on. A tier's concrete model is decided here (see modelTiers.ts).
@@ -775,11 +861,40 @@ export async function runCodex(opts: {
         }
     });
 
+    /**
+     * Queues one bridge turn as its own turn.
+     *
+     * Isolated on purpose: a message from the peer is a conversation of its own, and batching it
+     * with a user message would make the turn's reply-target ambiguous. The turn object travels
+     * with the queue item so the loop can report turn_started/turn_completed for this msgId.
+     */
+    const bridgeTurns = createBridgeTurnDeduper();
+    const enqueueBridgeTurn = (turn: BridgeInboundTurn): boolean => {
+        if (!bridgeTurns.isNew(turn.msgId)) {
+            logger.debug(`[Codex] Bridge turn ${turn.msgId} already queued; duplicate ignored`);
+            return false;
+        }
+        const mode: EnhancedMode = {
+            permissionMode: currentPermissionMode || 'default',
+            model: currentModel,
+        };
+        messageQueue.pushIsolated(formatBridgeTurnText(turn), mode, { bridgeTurn: turn });
+        logger.debug(`[Codex] Bridge turn queued: ${turn.msgId} from ${turn.from.agent}`);
+        return true;
+    };
+
     // Start Happy MCP server (HTTP) and prepare STDIO bridge config for Codex
     const happyServer = await startHappyServer(() => session, {
         useDaemonA2ARoute: opts.startedBy === 'daemon',
         onA2aMessage: (message) => handleUserMessage?.(message),
         workspacePath: process.cwd(),
+        bridge: {
+            peerId: sessionTag,
+            getToken: () => bridgeAdapter?.token ?? null,
+            onTurn: async (turn) => {
+                return { accepted: true, queued: enqueueBridgeTurn(turn) };
+            },
+        },
     });
     const bridgeCommand = join(projectPath(), 'bin', 'happy-mcp.mjs');
     const mcpServers = {
@@ -788,11 +903,21 @@ export async function runCodex(opts: {
             args: ['--url', happyServer.url]
         }
     } as const;
+    const storedThreadIdAtStart = readStoredThreadId();
+    bridgeAdapter = new BridgeSessionAdapter({
+        peerId: sessionTag,
+        agent: 'codex',
+        inboundUrl: happyServer.url,
+        directory: metadata.path,
+        ...(storedThreadIdAtStart ? { threadId: storedThreadIdAtStart } : {}),
+    });
+    bridgeAdapter.start();
     let first = true;
 
     try {
         logger.debug('[codex]: client.connect begin');
         await client.connect();
+        sandboxManagedByHappy = client.sandboxEnabled;
         logger.debug('[codex]: client.connect done');
         let pending: { message: string; mode: EnhancedMode; isolate: boolean; hash: string } | null = null;
         publishModelCatalog(undefined);
@@ -802,6 +927,7 @@ export async function runCodex(opts: {
             // Get next batch; respect mode boundaries like Claude
             let message: { message: string; mode: EnhancedMode; isolate: boolean; hash: string } | null = pending;
             pending = null;
+            let bridgeTurn: BridgeInboundTurn | null = null;
             if (!message) {
                 // Capture the current signal to distinguish idle-abort from queue close
                 const waitSignal = abortController.signal;
@@ -815,7 +941,15 @@ export async function runCodex(opts: {
                     logger.debug(`[codex]: batch=${!!batch}, shouldExit=${shouldExit}`);
                     break;
                 }
+                // A queued /clear is a control turn, not model input. Running it here is what
+                // makes it wait for the previous turn instead of aborting it; everything else
+                // queued stays behind it and starts in the new thread.
+                if (isClearTurnMeta(batch.meta)) {
+                    await clearCodexThread();
+                    continue;
+                }
                 message = batch;
+                bridgeTurn = readBridgeTurnMeta(batch.meta);
             }
 
             // Defensive check for TS narrowing
@@ -902,6 +1036,9 @@ export async function runCodex(opts: {
                     }
                     if (client.threadId) {
                         storeThreadId(client.threadId);
+                        // A link is keyed by the thread; register as soon as it is known so the
+                        // bridge can name this session even before the next message.
+                        bridgeAdapter?.setThread(client.threadId);
                     }
                 }
 
@@ -917,18 +1054,36 @@ export async function runCodex(opts: {
                 // environment this call re-asserts.
                 reassertNetworkProxy();
                 await networkProxySettled();
+                if (bridgeTurn) {
+                    bridgeAdapter?.turnStarted(bridgeTurn.msgId, client.threadId ?? undefined);
+                }
                 const result = await client.sendTurnAndWait(prompt, {
                     model,
                     approvalPolicy: executionPolicy.approvalPolicy,
                     sandbox: executionPolicy.sandbox,
                 });
+                if (bridgeTurn) {
+                    bridgeAdapter?.turnCompleted(bridgeTurn.msgId, client.threadId ?? undefined);
+                }
                 if (result.aborted) {
                     logger.debug('[Codex] Turn aborted');
                 }
             } catch (error) {
                 logger.warn('Error in codex session:', error instanceof Error ? error.message : error);
                 const isAbortError = error instanceof Error && error.name === 'AbortError';
-                
+                if (bridgeTurn) {
+                    // An abort ends the turn like any other; anything else is a failed turn.
+                    if (isAbortError) {
+                        bridgeAdapter?.turnCompleted(bridgeTurn.msgId, client.threadId ?? undefined);
+                    } else {
+                        bridgeAdapter?.turnFailed(
+                            bridgeTurn.msgId,
+                            error instanceof Error ? error.message : String(error),
+                            client.threadId ?? undefined,
+                        );
+                    }
+                }
+
                 if (isAbortError) {
                     messageBuffer.addMessage('Aborted by user', 'status');
                     session.sendSessionEvent({ type: 'message', message: 'Aborted by user' });
@@ -990,6 +1145,8 @@ export async function runCodex(opts: {
         // Put back the process environment and tell the daemon this session's route is gone.
         await resetNetworkProxyPolicy();
         stopSocketClient();
+        // Leave the bridge's registry before the inbound server goes away.
+        await bridgeAdapter?.stop();
         // Stop Happy MCP server
         logger.debug('[codex]: happyServer.stop');
         happyServer.stop();

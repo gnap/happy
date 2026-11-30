@@ -271,6 +271,16 @@ export type LanServerOptions = {
   getSessions: () => LanSessionSummary[];
   /** Sessions this machine has archived, so a reader can apply deletions from the same state. */
   getTombstones?: () => Array<{ sessionId: string; tag?: string; at: number }>;
+  /**
+   * Start a session on this machine.
+   *
+   * Spawn is a machine operation, like restart: the machine owns the directory, the process and
+   * the lifecycle log, and the server is only what names the session afterwards. Offering it here
+   * is what lets a session be created while the server channel is down — the case that made
+   * "create session" fail with no id even though the daemon had started the process.
+   */
+  spawnSession?: (options: import('@/modules/common/registerCommonHandlers').SpawnSessionOptions) =>
+    Promise<import('@/modules/common/registerCommonHandlers').SpawnSessionResult>;
   /** Delete locally and record the tombstone; the daemon replays it to the server. */
   deleteSession?: (sessionId: string) => SessionLifecycleResult;
   /** Stop the session and record that this machine wants it archived; the row stays. */
@@ -942,6 +952,92 @@ export async function startLanServer(opts: LanServerOptions): Promise<LanServerH
     );
     logger.debug(`[lan] restart ${sessionId} success=${result.success} accepted=${result.accepted} stage=${result.stage}${result.error ? ` error=${result.error}` : ''}`);
     return reply.send({ v: LAN_PROTOCOL_VERSION, ...result });
+  });
+
+  /**
+   * Start a session on this machine.
+   *
+   * The same work as the server's `spawn-happy-session` RPC, on the channel that is up when the
+   * server is not. Spawn is a machine operation in the same sense restart is: the machine owns the
+   * directory, the process and the lifecycle log, and the server only names the session afterwards.
+   * The proof names the directory — that is the part of the request that decides what happens on
+   * disk. The answer is the same tagged shape the RPC returns, so a caller parses one result
+   * whichever channel carried it.
+   */
+  app.post('/lan/spawn', { bodyLimit: RESTART_BODY_LIMIT_BYTES }, async (request, reply) => {
+    if (!requireToken(request)) {
+      return reply.code(401).send({ error: 'unauthorized' });
+    }
+    const body = request.body as {
+      directory?: unknown;
+      approvedNewDirectoryCreation?: unknown;
+      token?: unknown;
+      agent?: unknown;
+      environmentVariables?: unknown;
+      proxyViaRelay?: unknown;
+      sandboxConfig?: unknown;
+      requiresDesktop?: unknown;
+      /** One per create action, so a retried or fallback ask is answered rather than duplicated. */
+      spawnRequestId?: unknown;
+    } | null;
+    const directory = typeof body?.directory === 'string' ? body.directory : '';
+    if (!directory) {
+      return reply.code(400).send({ error: 'directory is required' });
+    }
+    if (!requireAccountProof(request, { operation: 'spawn', target: directory })) {
+      return reply.code(403).send({ error: 'account proof required' });
+    }
+    if (!opts.spawnSession) {
+      return reply.code(404).send({ error: 'this daemon does not start sessions' });
+    }
+    const agent = body?.agent === 'codex' || body?.agent === 'claude' || body?.agent === 'cursor'
+      || body?.agent === 'cursor-acp' || body?.agent === 'gemini'
+      ? body.agent
+      : undefined;
+    const environmentVariables = body?.environmentVariables && typeof body.environmentVariables === 'object' && !Array.isArray(body.environmentVariables)
+      ? Object.fromEntries(
+          Object.entries(body.environmentVariables as Record<string, unknown>)
+            .filter((entry): entry is [string, string] => typeof entry[1] === 'string'),
+        )
+      : undefined;
+    const sandboxConfig = body?.sandboxConfig && typeof body.sandboxConfig === 'object' && !Array.isArray(body.sandboxConfig)
+      ? body.sandboxConfig
+      : undefined;
+    // Keys only: the values carry provider credentials.
+    logger.debug(`[lan] spawn ${directory} from=${clientAddress(request)} agent=${agent ?? 'default'} envKeys=${Object.keys(environmentVariables ?? {}).join(',') || '(none)'} proxyViaRelay=${typeof body?.proxyViaRelay === 'boolean' ? body.proxyViaRelay : '(unset)'}`);
+    const result = await opts.spawnSession({
+      directory,
+      ...(typeof body?.approvedNewDirectoryCreation === 'boolean' ? { approvedNewDirectoryCreation: body.approvedNewDirectoryCreation } : {}),
+      ...(typeof body?.token === 'string' ? { token: body.token } : {}),
+      ...(agent ? { agent } : {}),
+      ...(environmentVariables ? { environmentVariables: environmentVariables as NonNullable<import('@/modules/common/registerCommonHandlers').SpawnSessionOptions['environmentVariables']> } : {}),
+      ...(typeof body?.proxyViaRelay === 'boolean' ? { proxyViaRelay: body.proxyViaRelay } : {}),
+      ...(sandboxConfig ? { sandboxConfig: sandboxConfig as NonNullable<import('@/modules/common/registerCommonHandlers').SpawnSessionOptions['sandboxConfig']> } : {}),
+      ...(body?.requiresDesktop === true ? { requiresDesktop: true } : {}),
+      ...(typeof body?.spawnRequestId === 'string' && body.spawnRequestId.length > 0 ? { spawnRequestId: body.spawnRequestId } : {}),
+    });
+    switch (result.type) {
+      case 'success':
+        logger.debug(`[lan] spawned ${result.sessionId} in ${directory}`);
+        return reply.send({
+          type: 'success',
+          sessionId: result.sessionId,
+          ...(result.tag ? { tag: result.tag } : {}),
+          ...(result.generation !== undefined ? { generation: result.generation } : {}),
+        });
+      case 'accepted':
+        return reply.send({
+          type: 'accepted',
+          ref: result.ref,
+          tag: result.tag,
+          generation: result.generation,
+          phase: result.phase,
+        });
+      case 'requestToApproveDirectoryCreation':
+        return reply.send({ type: 'requestToApproveDirectoryCreation', directory: result.directory });
+      case 'error':
+        return reply.code(500).send({ error: result.errorMessage, type: 'error', errorMessage: result.errorMessage });
+    }
   });
 
   /**

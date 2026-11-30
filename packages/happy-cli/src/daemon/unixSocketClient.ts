@@ -42,6 +42,35 @@ let state: SessionSocketState = {
     getPresence: null,
 };
 
+/**
+ * The newest session state this process has mirrored, kept across a socket that is not open.
+ *
+ * The first agentState update — the one that declares `lanSocket` — usually happens before the
+ * socket has finished connecting, and a daemon restart empties the daemon's own copy. Holding the
+ * last snapshot here and replaying it on every connect is what makes the machine's roster carry
+ * the session's capability regardless of either timing.
+ */
+let mirroredState: {
+    id: string;
+    metadata?: { version: number; value: string };
+    agentState?: { version: number; value: string | null };
+} | null = null;
+
+function rememberMirroredState(event: Record<string, unknown>): void {
+    const change = event as {
+        id?: unknown;
+        metadata?: { version: number; value: string };
+        agentState?: { version: number; value: string | null };
+    };
+    if (typeof change.id !== 'string') return;
+    const base = mirroredState && mirroredState.id === change.id ? mirroredState : { id: change.id };
+    mirroredState = {
+        ...base,
+        ...(change.metadata ? { metadata: change.metadata } : {}),
+        ...(change.agentState ? { agentState: change.agentState } : {}),
+    };
+}
+
 function send(socket: Socket, msg: Record<string, unknown>): void {
     if (socket.readyState === 'open') {
         socket.write(JSON.stringify(msg) + '\n');
@@ -71,6 +100,11 @@ function connect(helloPayload: Record<string, unknown>): Socket {
         // State rides on the hello: the daemon may have just restarted with an empty mirror,
         // and this is the only thing that would otherwise wait for the next turn transition.
         send(socket, { type: 'hello', ...helloPayload, presence: state.getPresence?.() ?? null });
+        // The newest metadata/agentState this process has, replayed right behind the hello. The
+        // declaring update usually precedes this connection, and a daemon restart loses its mirror.
+        if (mirroredState) {
+            send(socket, { type: 'session-event', event: { t: 'update-session', ...mirroredState } });
+        }
         startHeartbeat(socket);
     });
 
@@ -180,6 +214,11 @@ export function startUnixSocketClient(
  * Returns false when there is no daemon socket — the session still runs, just without a mirror.
  */
 export function forwardSessionEventToDaemon(event: Record<string, unknown>): boolean {
+    // A state change is a snapshot, not a fire-and-forget notification: the newest one is kept
+    // even when there is no socket, and replayed when one opens (see on 'connect').
+    if (event.t === 'update-session') {
+        rememberMirroredState(event);
+    }
     // Logged at each exit so a silent drop is distinguishable from a call that never happened —
     // `send` swallows a socket that is not open, so without this the two look identical.
     if (!state.socket) {
