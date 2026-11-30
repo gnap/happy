@@ -1,216 +1,264 @@
-# Claude ↔ Codex 消息 bridge：调研与设计
+# Happy 会话消息总线（bridge）：设计
 
-**状态：调研完成，实现未开始。** 本文记录已验证的事实、收敛后的架构和第一版范围，留给后续会话实现。
+**状态：设计定稿（v3，总线）。注册表、`list_peers` / `send_to_peer`、双侧 adapter、去重、
+状态与 daemon 生命周期已实现，bridge 测试全绿；总线真实往返已在一个真实 Claude 会话与
+假 peer、以及两个真实 Claude 会话之间跑通（`list_peers` → `send_to_peer(to=...)` →
+`reply_to`）。**
 
-目标是在一个 Claude 会话和一个 Codex 会话之间双向传消息：
-
-- 两边都用**真实的会话/线程**，不模拟子 agent、不代理最终文本；
-- 模型显式调用发送工具时才跨会话，普通输出仍留在各自会话；
-- 记录消息来源、目标、thread/turn、回复关系和投递状态，可去重；
-- bridge 是**独立服务**，重启周期与 daemon 分开。
-
----
-
-## 1. 已验证的事实
-
-### Claude 侧
-
-- `claude agents --json` 可列活跃会话；按 name/sessionId 定位。
-- 每个会话在 `~/.claude/sessions/<pid>.json` 里有：
-  - `messagingSocketPath`（AF_UNIX / SOCK_STREAM）
-  - `startedAt`、`peerProtocol`、`peerFeatures`、`status`
-- 向该 socket 写一行 UTF-8 JSON：
-
-  ```json
-  {"type":"user","from":"uds:bridge","msg_id":"<uuid>","message":{"role":"user","content":"<text>"}}
-  ```
-
-- **已验证**：Codex 侧的 bridge-probe 以 cross-session message 形式到达 `happy-cursor-ios-14`，对方回 `BRIDGE_PROBE_ACK`。即 **写入 → 跨会话投递**这一段已经实投成功；模型是否处理、回复寻址还需单独验。
-- peer socket 是**入站通道**；写入成功只代表投递，不代表模型已处理。
-- Claude 的正常输出仍走 stdout / transcript / Happy session events。
-- Happy 的发现逻辑可参考 `packages/happy-cli/src/daemon/peerSocket.ts`：扫描 daemon 的 session 进程树，选最新的有效 socket。
-
-### Codex 侧
-
-- 原生边界是 app-server JSON-RPC：
-  - stdio 上 JSONL；
-  - `initialize` → `initialized` → `thread/start` 或 `thread/resume`；
-  - `turn/start` 参数是 `threadId` + 文本 input；
-  - 用真实 `item/*`、`turn/*` 事件观察执行，按 threadId/turnId/item id 关联，检查 `turn/completed.status`；
-  - 已验证本机 0.172.0 schema 的 `turn/steer` 需要 `threadId`、`expectedTurnId`、input。
-- Happy 正在跑的 Codex 使用 `stdio://`，管道由 wrapper 持有；独立 app-server 支持 `stdio://`、`unix://`、`ws://`。
-- `codex app-server proxy --sock <path>` 提供 stdio 接口，是“第二个客户端”路径的下一步实测项；**第一版不使用**。
-- Happy A2A 仍是可用入口：`POST /a2a/:sessionId/message` 或 `happy daemon send-a2a`。Codex runner 把 A2A 放进隔离队列。HTTP 回执只证明转发，真正起 turn 和沿用原上下文仍需验证。
-- MCP：Codex app-server 已有 `mcpServers = { happy: ... }`，可以再加一个 `bridge` MCP；模型在真实 thread 内调用工具。
-- 相关代码：
-  - `packages/happy-cli/src/daemon/controlServer.ts`
-  - `packages/happy-cli/src/codex/runCodex.ts`
-  - `packages/happy-cli/src/codex/codexAppServerClient.ts`
-  - `packages/happy-cli/src/claude/loop.ts`
-
-### 与 bridge 相关的近期修复
-
-- Codex 的 `CODEX_HOME` 现在按 session tag 固定；切 profile/账号只切换 `auth.json` 链接，threads / plugins / skills 不跟着搬。这样 bridge 绑定的 Codex thread 不会因为换 profile/账号丢失。
-  - `packages/happy-cli/src/codex/profileCodexHome.ts`
-- 原始 bridge 讨论所在的 Codex thread 是 `01a211fb-3b80-71b2-94e4-38a55021e7d7`。
+v2 的成对 link（Claude session ↔ Codex thread）已删除：它只是“工具没有收件人”时的引导
+机制，不是产品需求。v3 把 bridge 做成一台主机上的会话总线。旧 adapter 的会话进程需要重启
+一次才会挂上新总线（当前机器上的 Codex 会话就是这种情况）。
 
 ---
 
-## 2. 结论与架构
+## 0. 一句话
 
-**收敛方案：独立 bridge 服务 + 两侧显式 MCP 工具 + 现有 A2A/peer socket 入口。**
+同一台主机上的会话都挂在一个 bridge 上；模型用 `list_peers` 看见彼此，用 `send_to_peer`
+显式发一条消息，bridge 把它作为目标会话里的**一条真实 user turn** 投进去，目标自己的
+adapter 回报 turn 的开始、结束和回复，bridge 据此维护状态与回复关联。
 
-不采用：
+## 1. 目标与原则
 
-- 第二个 app-server 客户端（`proxy --sock`）作为第一版主路径：Happy 的 app-server 由 wrapper 以 stdio 持有，再挂一个客户端会引入事件重复、turn/steer 归属和 thread writer 竞争。
-- 转发最终文本、模拟子 agent、代理并合成 turn 事件。
+- 总线是**可见性**，不是广播：会话能看见彼此，只有显式工具调用才产生跨会话消息。
+- 两边都是真实的会话/线程，不模拟子 agent、不代理最终文本、不合成 turn 事件。
+- 总线范围是**同一台主机**（同一个 bridge 进程）。
+- bridge 是独立服务；会话启动不依赖 bridge，bridge 起停也不要求重开会话。
+- 每个会话的地址稳定：用 daemon 铸造的 **session tag** 作为 peer id，而不是会变的
+  server session id，因此重连、`/clear`、进程重启都不改变地址。
+- 状态可观测：投递、目标开始 turn、回复、失败，均由目标侧自己的事件产生。
+- 记录 `msg_id`、来源 peer、目标 peer、`reply_to`、thread/turn 关联，可按 `msg_id` 去重。
+
+## 2. 为什么不是成对 link
+
+- link 需要 UI/CLI 额外维护“谁和谁配对”，而用户真正要的是“这个主机上的会话互相看得见”。
+- link 的身份不得不绑定 thread，`/clear`、bridge 停机期间换 thread 都会让 link 失效。
+- 配对是路由的负担：没 link 时 `send_to_peer` 不知道发给谁；总线让收件人成为消息的一部分。
+
+## 3. 组件
 
 ```
-happy-bridge.service（独立进程/独立 launchd 单元）
-  ├─ 本地 HTTP MCP：/mcp/<sessionToken>   ← Codex/Claude 会话的 MCP 客户端连这里
-  ├─ 本地控制 socket/HTTP：links / status / pair  ← App 或 CLI 调
-  ├─ Claude peer socket 客户端（~/.claude/sessions/<pid>.json 的 messagingSocketPath）
-  └─ Codex A2A 客户端（daemon 控制端口；daemon 重启时重读 state 并重试）
+happy-bridge（独立进程，state/lock/log）
+  ├─ 注册表：哪些会话在线（peerId、agent、pid、directory、threadId、入站地址与 token）
+  ├─ 消息库：msg_id / from / to / reply_to / status / thread+turn
+  ├─ 路由：send → 目标 adapter 的 /bridge/turn
+  └─ 控制接口：状态、peers、消息查询（CLI；App 面板后补）
+
+每个会话进程内：bridge adapter（Claude / Codex runner 各自实现）
+  ├─ 启动时注册，失败每 5s 重试；bridge 后启动也能补上
+  ├─ 在现有 happy MCP 的 HTTP server 上加 /bridge/turn 入站
+  └─ 向 bridge 回报 turn 生命周期
+
+模型可见工具（都在现有 happy MCP 里，不新开第二个 MCP）
+  ├─ list_peers() → 其他在线会话的 peerId / agent / directory
+  └─ send_to_peer(text, to?, reply_to?)
 ```
 
-会话侧只挂一个很薄的 `happy-bridge-mcp` stdio shim（类似现在的 `bin/happy-mcp.mjs`），把工具调用转发到 bridge 的 HTTP MCP。bridge 重启时会话不用重启；下一次工具调用自动重连；bridge 不在时工具不可用，fail closed。
+bridge 不读会话密钥、不碰 server 凭据：它只和本机 adapter 的 loopback HTTP 说话。
 
-### 消息流
+## 4. 协议
 
-**Claude → Codex**
+### 4.1 注册
 
-1. Claude 模型调用 `send_to_peer(text, reply_to?)`。
-2. bridge 解析 link，向 Codex 会话的 A2A 入口投递（带 bridge `msg_id`、来源、reply_to）。
-3. Codex runner 起一个 user turn，模型在同一 thread 里看到消息。
-4. Codex 要回复时调用 `send_to_peer`。
+`POST /peers/register`
 
-**Codex → Claude**
-
-1. Codex 模型调用 `send_to_peer(text, reply_to?)`。
-2. bridge 写 Claude 的 `messagingSocketPath` user frame。
-3. Claude 模型把它当 user turn 处理；要回复时调用 `send_to_peer`。
-
-普通最终文本不转发；只有显式工具调用才算“发给对方”。
-
----
-
-## 3. 独立服务的生命周期
-
-用户已定：**像 sidecar 一样独立服务，重启周期与 daemon 分开。**
-
-- `happy bridge start/stop/status`，自己的 PID / state / lock / log，版本独立。
-- `happy bridge install/uninstall` 注册独立 launchd/systemd 单元，`KeepAlive` + `ThrottleInterval`。
-- 建议 macOS 用 **LaunchAgent**（和 sidecar 一样在用户会话里）：bridge 需要用户的 Claude peer socket；注销后本来也没有 Claude 会话可桥。LaunchDaemon（和 happy daemon 一样注销后仍在）可以在需要时再讨论。
-- bridge 重启：
-  - 持久化 links/messages 从 `~/.happy/bridge/` 恢复；
-  - 正在进行的工具调用返回失败，会话继续；
-  - 下一次工具调用重连。
-- daemon 重启：
-  - bridge 的 Codex A2A 调用重读 `daemon.state.json` / 控制端口并重试；
-  - Claude 路径不受影响。
-
-参考现有 sidecar 的控制通道实现：
-
-- `packages/happy-cli/src/daemon/sidecar.ts`
-- `packages/happy-cli/src/daemon/sidecarHub.ts`
-- `packages/happy-cli/src/daemon/sidecarClient.ts`
-- `packages/happy-cli/src/daemon/sidecarInstall.ts`
-
-注意 bridge 与 sidecar 的方向相反：sidecar 是 daemon 的客户端；bridge 是对会话提供 MCP 的服务，同时是 daemon A2A 和 Claude peer socket 的客户端。
-
-### 目录
-
-```
-~/.happy/bridge/
-  state.json          # pid, port, version, startedAt
-  bridge.sock         # 控制接口（0600）
-  links.json          # Claude session ↔ Codex session
-  messages.db/json    # msg_id, reply_to, status, thread/turn ids
-  logs/...            # 或 ~/.happy/logs/bridge-<pid>.log
+```json
+{ "peerId": "<session tag>", "agent": "claude|codex", "pid": 1234,
+  "directory": "/work/repo", "threadId": "（Codex 必填）",
+  "inboundUrl": "http://127.0.0.1:<port>" }
 ```
 
----
+响应 `{ "inboundToken": "<random>" }`。
 
-## 4. 会话注册与 MCP
+- 会话启动时注册；bridge 不在则每 5s 重试，直到成功。
+- bridge 重启（`state.json` 的 pid/port 变化）后重新注册。
+- 同一 `peerId` 重复注册覆盖旧记录并换新 token（进程重启）。
+- 退出时 `POST /peers/unregister`，best effort。
 
-- bridge 启动时写 `state.json`（端口 + 控制 socket）。
-- Codex runner / Claude runner 启动时读 `state.json`；存在就把 `bridge` MCP server 加进 `mcpServers`，URL 带 per-session token（bridge 侧据此识别调用者并解析 link）。
-- bridge 没启动时，会话照常运行，只是没有 `send_to_peer` 工具；bridge 后启动也不会自动补进已启动会话（要么重开会话，要么以后做动态 MCP 注入）。
-- bridge 控制接口负责：
-  - 建立/解除 link；
-  - 列出已连接的 Claude/Codex 会话；
-  - 查看消息状态。
-- 第一版 link 用 CLI/config 建立，App 面板后补。
+### 4.2 看见彼此
 
----
+`GET /peers`，header `x-bridge-token`
 
-## 5. 消息模型与投递语义
+返回**除自己以外**的在线会话：
 
-每条消息至少记录：
+```json
+{ "peers": [ { "peerId": "...", "agent": "claude", "directory": "/work/repo" } ] }
+```
 
-- `msg_id`（发送工具生成，幂等键）
-- `from` / `to`（claude/codex + session id）
-- `reply_to`（可选）
-- `text`
-- `sourceMessageId`（来源侧的消息 id）
-- `codexThreadId` / `codexTurnId`
-- `claudeSessionId`
-- `status`、时间戳、错误
+token 无效或未注册 → `401`。控制 socket 上的 `GET /peers` 返回全部在线会话（CLI 用）。
 
-状态：
+### 4.3 发送
+
+`POST /send`（工具调用）
+
+```json
+{ "fromPeerId": "...", "token": "...", "text": "...",
+  "toPeerId": "（新消息必填）", "replyTo": "（回复时）" }
+→ { "msgId": "...", "status": "injected" }
+```
+
+- `token` 是注册时返回的，只有该会话进程知道。
+- `replyTo` 存在时，收件人由原消息的 `fromPeerId` 决定，`toPeerId` 可省略；两者同时给出
+  但不一致 → `400 conflicting_target`。
+- 都没有 → `400 no_target`；发给自己 → `400 self_target`。
+- 目标从未注册 → `404 unknown_target`；注册过但进程已死 → `409 peer_offline`。
+- `msgId` 由 bridge 生成，是幂等键；同一 `msg_id` 只投一次。
+- 回复必须来自原消息的收件人，否则 `403 not_your_message`。
+
+### 4.4 入站
+
+bridge → 目标 adapter：`POST {inboundUrl}/bridge/turn`，header `x-bridge-token`
+
+```json
+{ "msgId": "...", "from": { "peerId": "...", "agent": "claude", "directory": "..." },
+  "replyTo": "（可选）", "text": "..." }
+→ { "accepted": true, "queued": true }
+```
+
+- adapter 把它排进目标**自己的**队列：Codex 用 `messageQueue`，Claude 用 runner 的
+  loop 队列。目标忙时由目标排队，bridge 不再排第二层。
+- adapter 按 `msgId` 去重：重复入站不再起 turn，回 `queued=false`。
+
+### 4.5 事件
+
+adapter → bridge：`POST /peers/{peerId}/events`，header `x-bridge-token`
+
+```json
+{ "msgId": "...", "type": "turn_started|turn_completed|failed",
+  "threadId": "（Codex）", "turnId": "（Codex）", "error": "（失败时）" }
+```
+
+- Codex：`turn/start` 前报 `turn_started`，`turn/completed` 报完成/失败。
+- Claude：loop 取到这条消息时报 `turn_started`，turn 结束报 `turn_completed`。
+- 只有消息的 `toPeerId` 能上报它的事件。
+
+### 4.6 消息模型与状态
+
+字段：`msg_id`、`fromPeerId`、`fromAgent`、`toPeerId`、`toAgent`、`reply_to`、`text`、
+`threadId`（目标 Codex thread，仅供展示）、`turnId`、`status`、时间戳、错误。
 
 ```
 accepted → injected → running → replied
-                     ↘ failed
+                          ↘ failed
 ```
 
-- `accepted`：bridge 接受工具调用；
-- `injected`：写入 peer socket 或 A2A HTTP 返回成功；
-- `running`：目标会话真的起了 turn（通过 agentState/event 确认，A2A 的 HTTP 回执不算）；
-- `replied`：目标调用了 `send_to_peer` 且 `reply_to` 对上；
-- 按 `msg_id` 去重，重复投递直接返回已有状态。
+- `accepted`：bridge 收下 `/send`，写了消息记录；
+- `injected`：目标 adapter 的 `/bridge/turn` 返回成功（已入目标队列）；
+- `running`：目标 adapter 报 `turn_started`；
+- `replied`：目标调用 `send_to_peer(reply_to=<这条 msg_id>)`；
+- `failed`：adapter 报失败，或目标明确拒绝。
 
-第一版：
+### 4.7 语义
 
-- 目标空闲再投；忙时排队，不打断；
-- Codex 的 `turn/steer` 和 Claude 的运行中 steer 留到后面单独验；
-- A2A 的 200 只记 `injected`，`running` 以目标会话事件为准。
+- **去重**：adapter 按 `msg_id` 幂等（每进程最近 256 条）。
+- **离线**：直接 `peer_offline`，不在 bridge 囤消息。
+- **忙**：不在 bridge 排队；adapter 用目标自己的队列。
+- **超时**：不自动重发。状态停在该值，查询方（CLI/App）自己看到。
+
+## 5. 工具
+
+放 `packages/happy-cli/src/claude/utils/startHappyServer.ts`，Claude、Codex、Cursor、Gemini
+共用，每个会话启动时本来就有这个 HTTP MCP：
+
+- `list_peers()`：返回其他在线会话，模型据此选择收件人；
+- `send_to_peer(text, to?, reply_to?)`：新消息用 `to=<peerId>`，回复用
+  `reply_to=<msgId>`（不需要 `to`）；
+- 工具在会话启动时就注册，调用时才读 `~/.happy/bridge/state.json` 找 bridge，不在就返回
+  `bridge_offline`（fail closed）；
+- token 由 adapter 在注册拿到，通过 `startHappyServer` 的 `getToken()` 提供给工具。
+
+注入到目标会话的正文：
+
+```
+[Happy bridge] message <msgId> from <agent> at <directory> (peer <peerId>).
+[This message answers <replyTo>.]
+Answer with send_to_peer(text, reply_to="<msgId>") if a reply is needed;
+list_peers shows the other sessions on this machine.
+
+<正文>
+```
+
+## 6. 身份与范围
+
+- peer id = daemon 铸造的 session tag：在 server 命名会话之前就存在，跨重连、`/clear`、
+  进程重启都不变。
+- 总线范围是同一个 bridge 进程（同一台主机）；跨主机不在 v1 内。
+- 所有挂上 bridge 的 agent 互相可见；没有“只允许 Claude↔Codex”的限制。
+- `threadId` 只是 Codex 的当前线程信息，不参与寻址；`/clear` 只是换 thread，地址不变。
+
+## 7. 生命周期与目录
+
+- **生命周期跟随 daemon 的“存在”，不跟随它的重启**：daemon 启动时若没有 bridge 就拉起一个
+  （detached），已有 bridge 则不动。bridge 是独立进程，daemon 重启不会重启它，已挂上的会话
+  也不用重新注册。
+- **不单独做 LaunchAgent / LaunchDaemon**：bridge 没有 GUI 依赖（和 sidecar 不同），daemon 在
+  就保证它在即可。
+- daemon 显式 stop / 退出**不结束** bridge；手工 `happy bridge stop` 之后不会被立刻拉起，
+  下一次 daemon 启动才恢复。
+- 不做看门狗：bridge 异常退出后，由 adapter 的注册重试继续尝试，下一次 daemon 启动补起。
+- 目录：
+
+```
+~/.happy/bridge/
+  state.json       # pid, port, version, startedAt
+  bridge.sock      # 控制接口（0600）
+  messages.jsonl   # 追加写；启动时重建 msg_id 索引
+```
+
+- bridge 重启：进行中的消息停在原状态；adapter 注册重试；下一次工具调用自动连上。不重投。
+- 会话重启：以同一个 peer id 重新注册；其他会话看到的地址不变。
+
+## 8. 安全
+
+- 只监听 `127.0.0.1`；控制 socket `0600`。
+- 每会话 `inboundToken`；注册后的 peer 列表、发送和事件都校验。
+- 注入的是目标会话里的普通 user turn，不绕过目标会话的权限/审批。
+- bridge 不读会话密钥、不接触服务器凭据；消息正文只在本机进程间传递。
+
+## 9. 已验证 / 待验证
+
+已验证：
+
+- Codex app-server JSON-RPC（`initialize` → `thread/start|resume` → `turn/start`），
+  `item/*`、`turn/*` 事件可按 threadId/turnId 关联，`turn/completed.status` 可判成败。
+- `CODEX_HOME` 已按 session tag 固定，切 profile 只换 `auth.json` 链接，threads 不搬。
+- Codex `MessageQueue2.pushIsolated` 与 Claude 的 `messageQueue` 都能被 adapter 注入。
+- 真实 Codex 会话 ↔ 假 Claude 对端、真实 Claude 会话 ↔ 假 Codex 对端都跑通过
+  `injected → running → replied`，两侧模型都能看到并调用 `send_to_peer`。
+- 真实 Claude 会话的 `failed` 上报路径实测（无鉴权时状态正确落到 `failed`）。
+- adapter 按 `msgId` 去重；目标忙时两条消息顺序实测（Claude：ORDER_A → ORDER_B）。
+- daemon 重启不动已有 bridge（日志 `Bridge already running (pid 2702)`，bridge pid 不变）。
+- 总线版真实往返：一个真实 Claude 会话（peer id 为 session tag）与一个假 peer 通过总线通信。
+  真会话的模型先调用 `mcp__happy__list_peers`（返回 1 个 peer），再调用
+  `mcp__happy__send_to_peer`，以 `to="e2e-fake-peer"` 发出 `BUS_OK`；假 peer 收到，来源里带
+  peerId 与目录。
+- 两个**真实** Claude 会话在总线上互发：A 调 `list_peers`（看到 B 和 seed），用
+  `send_to_peer(to=B)` 把一条“请用 reply_to 回我”的指令发给 B；B 收到后调
+  `send_to_peer(text="TWO_REAL_OK", reply_to=<A 的消息 id>)`，桥把 A→B 那条标为 `replied`，
+  B 的回信送达 A。
+
+待验证（总线版）：
+
+1. 真实 **Codex** 会话挂上总线（当前机器上的 Codex 会话还是旧 adapter，需要重启进程）。
+2. daemon 在 bridge **缺席**时拉起的那条分支（`Starting bridge`）。
+3. Codex 侧忙时两条消息的顺序（与 Claude 共用 `MessageQueue2.pushIsolated`，未单独实测）。
+
+## 10. 不采用
+
+- 成对 link / 配对 UI：总线不需要。
+- 以 A2A / daemon 控制端口 / server 注入作为 bridge 的传输。
+- 第二个 MCP server：工具进现有 happy MCP 即可。
+- 第二个 app-server client（`codex app-server proxy --sock` 或独立 `unix://` app-server）。
+- 转发最终文本、模拟子 agent、代理并合成 turn 事件。
+- 跨主机的总线（v1 不做）。
+
+## 11. 实施顺序
+
+1. ~~bridge 骨架~~：state/lock、注册表、消息库、`/send`、事件接收、控制接口。
+2. ~~Codex adapter~~ / ~~Claude adapter~~：注册、`/bridge/turn` 入队、turn 事件回报。
+3. ~~工具~~：`list_peers` + `send_to_peer(text, to?, reply_to?)`。
+4. ~~端到端（成对版）~~：已被总线版取代，总线版待重跑。
+5. ~~去重~~；App 面板后续（只读：谁在总线上、最近的跨会话消息）。
 
 ---
 
-## 6. 第一版范围
-
-- bridge 独立服务，单 link；
-- 两侧各一个 `send_to_peer` MCP 工具；
-- Codex → Claude：写 peer socket；
-- Claude → Codex：daemon A2A；
-- 状态/去重/空闲队列；
-- CLI 配对与状态查看；
-- 不做第二 app-server client、不做最终文本转发、不做多 link、不做 UI 面板。
-
----
-
-## 7. 待验证 / 风险
-
-按优先级：
-
-1. **Claude 的 bridge MCP 注册**：Happy 的 Claude runner 是否方便在 SDK `mcpServers` 里加第二个 server，且模型能稳定调用。
-2. **Codex 的第二个 MCP server**：app-server 能否同时挂 `happy` + `bridge`，工具在真实 thread 内可用。
-3. **A2A 同 thread**：投递到 Codex 后是否真的在同一 thread 起 turn（HTTP 回执不算）。
-4. **peer socket 模型处理**：已有投递 ACK，但还没有验证 Claude 模型把入站帧当 user turn 处理并调用 `send_to_peer`。
-5. **忙时行为**：目标忙时 A2A / peer socket 是排队、拒绝还是 steer；第一版要求排队直到空闲。
-6. **bridge 生命周期**：LaunchAgent vs LaunchDaemon；安装/升级/日志。
-7. **多 link / 多会话**：第一版单 link，后续需要 target 参数和权限边界。
-8. **安全**：只监听 loopback，socket 0600；MCP token 绑定 session；不绕过目标会话的权限/审批。
-
-后备路径：`codex app-server proxy --sock` / 独立 `unix://` app-server 的第二客户端。只有需要从 bridge 外部驱动 turn 或 steer 时才纳入。
-
----
-
-## 8. 实施顺序
-
-1. bridge 服务骨架：state/lock/log、控制 socket、MCP HTTP per-session、link 存储。
-2. Codex → Claude 最小闭环：Claude bridge MCP 注册 + `send_to_peer` + peer socket 写入。
-3. Claude → Codex：Codex bridge MCP + A2A 投递 + 同 thread 验证。
-4. 状态机 / 去重 / 空闲队列。
-5. App 配对面板、多 link、steer（另验）。
+附录：最初的 bridge 讨论在 Codex thread `01a211fb-3b80-71b2-94e4-38a55021e7d7`。

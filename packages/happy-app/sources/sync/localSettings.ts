@@ -44,7 +44,7 @@ export const localSettingsDefaults: LocalSettings = {
     lazyLoadToolContent: true,
     lastUsedModelMode: null,
     lastUsedMaxMode: false,
-    channelPriority: ['lan', 'server', 'relay'],
+    channelPriority: ['lan', 'relay', 'server'],
 };
 Object.freeze(localSettingsDefaults);
 

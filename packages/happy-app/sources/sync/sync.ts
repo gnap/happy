@@ -10,7 +10,7 @@ import { storage, getSession, getSessionGitStatus, getSessionMessages, getSessio
 import { ApiEphemeralUpdateSchema, ApiMessage, ApiUpdateContainerSchema } from './apiTypes';
 import type { ApiEphemeralActivityUpdate } from './apiTypes';
 import { Session, Machine } from './storageTypes';
-import type { GitStatus, Metadata } from './storageTypes';
+import type { AgentState, GitStatus, Metadata } from './storageTypes';
 import { InvalidateSync } from '@/utils/sync';
 import { ActivityUpdateAccumulator } from './reducer/activityUpdateAccumulator';
 import { randomUUID } from 'expo-crypto';
@@ -58,10 +58,10 @@ import { channelAvailability } from './channels/resolve';
 import { candidateInputsFor, orderedCandidates } from './channels/candidates';
 import { attemptFromStatus, carryOperation, type CarryOutcome, type HealthRecorder } from './channels/execute';
 import { dropDeletedDaemonSessionRows, preferDaemonSessionAnswer } from './daemonSessionList';
-import { fetchToolContent, fetchSessionListing, fetchSessionDiff, fetchPreviewGrant, previewUrlFor, type SessionListing } from './lan/client';
+import { fetchToolContent, fetchSessionListing, fetchSessionDiff, fetchPreviewGrant, previewUrlFor, spawnSessionAt, type LanSpawnVerdict, type SessionListing } from './lan/client';
 import { downloadSessionFileFromDaemon, downloadSessionFolderFromDaemon } from './lan/fileDownload';
 import { getGitStatusFiles as getGitStatusFilesViaRpc, parseGitStatusFiles, type GitStatusFiles } from './gitStatusFiles';
-import { getToolCallFullContent as getToolCallFullContentFromServer, sessionBash, type GetToolCallFullContentResponse } from './ops';
+import { getToolCallFullContent as getToolCallFullContentFromServer, machineSpawnNewSession, sessionBash, type GetToolCallFullContentResponse, type SpawnSessionOptions, type SpawnSessionResult } from './ops';
 import { readRoutes } from './channels/readRoute';
 import { endpointBaseUrl, type ChannelDriver, type ChannelOperation } from './channels/types';
 import { sendBatch, type SendResult } from './channels/ops';
@@ -6513,6 +6513,75 @@ class Sync {
     }
 
     /**
+     * Starts a session on a machine, over whichever channel can carry it.
+     *
+     * Spawn used to be server-only: the machine RPC was the only route, so a new session failed
+     * — with no id, after the daemon had already started the process — whenever the server
+     * channel was slow or down. The machine carries it now, with the server RPC kept as the
+     * fallback for older daemons and for a device holding no machine key.
+     */
+    async spawnSessionOnMachine(options: SpawnSessionOptions): Promise<SpawnSessionResult> {
+        // One id for this create action, repeated on every channel this call tries. The daemon
+        // answers a repeated id with the result it already has, so an answer lost after the process
+        // started cannot become a second session on the fallback.
+        const spawnRequestId = options.spawnRequestId ?? randomUUID();
+        const machineKey = this.getMachineKey(options.machineId);
+        const routes = this.daemonRoutesEnabled();
+        if (machineKey && (routes.lan || routes.relay)) {
+            const body = {
+                directory: options.directory,
+                spawnRequestId,
+                ...(options.approvedNewDirectoryCreation !== undefined
+                    ? { approvedNewDirectoryCreation: options.approvedNewDirectoryCreation }
+                    : {}),
+                ...(options.token ? { token: options.token } : {}),
+                ...(options.agent ? { agent: options.agent } : {}),
+                ...(options.environmentVariables ? { environmentVariables: options.environmentVariables } : {}),
+                ...(options.proxyViaRelay !== undefined ? { proxyViaRelay: options.proxyViaRelay } : {}),
+                ...(options.sandboxConfig ? { sandboxConfig: options.sandboxConfig } : {}),
+                ...(options.requiresDesktop ? { requiresDesktop: true } : {}),
+            };
+            const outcome = await this.carryAtDaemon<LanSpawnVerdict>({
+                machineId: options.machineId,
+                operation: 'spawn',
+                proofAction: { operation: 'spawn', target: options.directory },
+                run: (baseUrl, token, proof) => spawnSessionAt(baseUrl, token, body, proof ?? undefined),
+            });
+            log.log(`🔄 spawn ${options.directory}: ${outcome.kind}${outcome.kind === 'done' ? ` via ${outcome.channel}` : ''}`);
+            if (outcome.kind === 'done') {
+                const verdict = outcome.value;
+                switch (verdict.type) {
+                    case 'success':
+                        return { type: 'success', sessionId: verdict.sessionId };
+                    case 'requestToApproveDirectoryCreation':
+                        return { type: 'requestToApproveDirectoryCreation', directory: verdict.directory };
+                    case 'accepted':
+                        // Only produced for a caller that asked to answer at "accepted"; this
+                        // flow needs the id, so say what happened rather than wait for an id
+                        // that has not been issued yet.
+                        return { type: 'error', errorMessage: 'the machine started the session but the server has not named it yet' };
+                    case 'error':
+                        return { type: 'error', errorMessage: verdict.errorMessage };
+                }
+            }
+            if (outcome.kind === 'refused' || outcome.kind === 'bad-request') {
+                // The machine answered. Asking the server too would at best be a second spawn,
+                // and at worst contradict the machine's own answer.
+                return {
+                    type: 'error',
+                    errorMessage: outcome.kind === 'bad-request'
+                        ? `the machine rejected the request: ${outcome.body ?? `HTTP ${outcome.status}`}`
+                        : 'the machine refused to start the session',
+                };
+            }
+            // absent (an older daemon with no spawn route) or unreachable: the server may still
+            // carry it. A spawn the machine performed whose answer was lost, then repeated on
+            // the server, is the known cost of a second route.
+        }
+        return machineSpawnNewSession({ ...options, spawnRequestId });
+    }
+
+    /**
      * The addresses one read may try, asked of the channels themselves.
      *
      * The channels answer where they would send — ordered, health-filtered, and skipping an address a
@@ -6702,6 +6771,90 @@ class Sync {
      * list on its own. What it buys is knowing which sessions exist and are alive on a machine we
      * can still reach, including one this app has never seen.
      */
+    /**
+     * Opens the part of a session's record its machine already holds.
+     *
+     * The daemon mirrors the session's metadata and agentState and carries the wrapped session key
+     * (see `LanSessionSummary`). Consuming them here is what makes the session the machine just
+     * started usable without waiting for the server's session list: the key opens encryption, the
+     * metadata names the machine, and agentState carries `lanSocket` — the channel resolver's
+     * evidence. A session this App has never seen is created here with `origin: 'daemon'`, which
+     * the server's full refresh merges over rather than replaces.
+     */
+    private async applyDaemonSessionRecords(
+        summaries: ReadonlyArray<LanSessionSummary & { machineId: string }>,
+    ): Promise<void> {
+        const now = Date.now();
+        const updates: Array<{ id: string; metadata?: Metadata; metadataVersion?: number; agentState?: AgentState; agentStateVersion?: number }> = [];
+        const created: Array<Omit<Session, 'presence'>> = [];
+
+        for (const summary of summaries) {
+            const id = summary.happySessionId;
+            if (!id) continue;
+
+            // The key first: the metadata and agentState are sealed with it. Skip the unwrap when
+            // this session's encryption is already open — it may have come from the server or the
+            // cache, and re-deriving it would only cost a box open per row.
+            if (summary.dataEncryptionKey && !this.encryption.getSessionEncryption(id)) {
+                try {
+                    const key = await this.encryption.decryptEncryptionKey(summary.dataEncryptionKey);
+                    if (key) {
+                        await this.encryption.initializeSessions(new Map([[id, key]]));
+                        this.sessionEncryptionKeySources.set(id, summary.dataEncryptionKey);
+                    }
+                } catch {
+                    // A key this build cannot open leaves the server's copy as the only route.
+                }
+            }
+            const sessionEncryption = this.encryption.getSessionEncryption(id);
+            if (!sessionEncryption) continue;
+
+            const metadata = summary.metadata !== undefined && summary.metadataVersion !== undefined
+                ? await sessionEncryption.decryptMetadata(summary.metadataVersion, summary.metadata).catch(() => null)
+                : null;
+            const agentState = summary.agentStateVersion !== undefined
+                ? await sessionEncryption.decryptAgentState(summary.agentStateVersion, summary.agentState ?? null).catch(() => null)
+                : null;
+            if (!metadata && !agentState) continue;
+
+            const existing = getSession(id);
+            if (existing) {
+                updates.push({
+                    id,
+                    ...(metadata ? { metadata, metadataVersion: summary.metadataVersion } : {}),
+                    ...(agentState ? { agentState, agentStateVersion: summary.agentStateVersion } : {}),
+                });
+                continue;
+            }
+            // A row this App has never held. Its `seq` is unknown here and 0 means exactly that;
+            // the server's answer (or a daemon log read) replaces it with the real counter.
+            if (!metadata) continue;
+            created.push({
+                id,
+                ...(summary.sessionUid ? { sessionUid: summary.sessionUid } : {}),
+                seq: 0,
+                createdAt: summary.createdAt ?? now,
+                updatedAt: summary.updatedAt ?? now,
+                active: summary.isAlive,
+                activeAt: summary.lastHeartbeat ?? now,
+                metadata,
+                metadataVersion: summary.metadataVersion ?? 0,
+                agentState: agentState ?? null,
+                agentStateVersion: summary.agentStateVersion ?? 0,
+                thinking: false,
+                thinkingAt: 0,
+                origin: 'daemon',
+            });
+        }
+
+        if (created.length > 0) {
+            storage.getState().applySessions(created, false);
+        }
+        if (updates.length > 0) {
+            storage.getState().applyDaemonSessionState(updates);
+        }
+    }
+
     async fetchSessionListFromDaemons(): Promise<number> {
         const accountPublicKey = this.encryption?.contentDataKey;
         if (!accountPublicKey) {
@@ -6795,6 +6948,13 @@ class Sync {
         // read it (see `serverAxisSeq`).
         this.sessionsListAxis = 'daemon';
         storage.getState().applyDaemonSessionList(sessions);
+        // The roster also carries each session's own metadata/agentState and its wrapped key.
+        // Opening them here is what lets a session this machine just started be read, listed and
+        // sent to over the machine's own channel without the server's session list — the slowest
+        // and, on a bad network, least reliable source of the same facts.
+        await this.applyDaemonSessionRecords(sessions).catch((error) => {
+            log.log(`📡 fetchSessions: daemon session state failed: ${String(error)}`);
+        });
         // The projection from the listing goes to the runtime store, not the session rows: what a
         // machine says now must not be frozen into the list cache. A row that says nothing about
         // it (an older daemon) contributes nothing and leaves the stored answer alone.

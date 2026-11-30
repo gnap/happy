@@ -93,4 +93,27 @@ describe('createSessionMetadata', () => {
 
         expect(metadata.sessionUid).toBeUndefined();
     });
+
+    it('carries the profile the App spawned with, before any message names one', () => {
+        const previous = process.env.HAPPY_INITIAL_PROFILE_ID;
+        process.env.HAPPY_INITIAL_PROFILE_ID = 'profile-1';
+        try {
+            const { metadata } = createSessionMetadata({ flavor: 'codex', machineId: 'machine-8' });
+            expect(metadata.profileId).toBe('profile-1');
+        } finally {
+            if (previous === undefined) delete process.env.HAPPY_INITIAL_PROFILE_ID;
+            else process.env.HAPPY_INITIAL_PROFILE_ID = previous;
+        }
+    });
+
+    it('has no profile when the spawn named none', () => {
+        const previous = process.env.HAPPY_INITIAL_PROFILE_ID;
+        delete process.env.HAPPY_INITIAL_PROFILE_ID;
+        try {
+            const { metadata } = createSessionMetadata({ flavor: 'codex', machineId: 'machine-9' });
+            expect(metadata.profileId).toBeUndefined();
+        } finally {
+            if (previous !== undefined) process.env.HAPPY_INITIAL_PROFILE_ID = previous;
+        }
+    });
 });

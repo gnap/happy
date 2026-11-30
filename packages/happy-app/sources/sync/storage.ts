@@ -1,6 +1,6 @@
 import { create } from "zustand";
 import { useShallow } from 'zustand/react/shallow'
-import { Session, Machine, GitStatus } from "./storageTypes";
+import { Session, Machine, GitStatus, type AgentState, type Metadata } from "./storageTypes";
 import { computeBitmap } from "./cacheSegment";
 import { createReducer, reducer, ReducerState } from "./reducer/reducer";
 import { bump } from './metrics';
@@ -291,6 +291,18 @@ interface StorageState {
     /** Records what a machine said it is running. Null forgets it, for a machine that moved. */
     applyDaemonVersion: (machineId: string, versions: { running: string; onDisk: string | null; restartRequired: boolean } | null) => void;
     applyDaemonSessionList: (sessions: (Omit<DaemonSessionEntry, 'at'> & { happySessionId?: string })[] | null) => void;
+    /**
+     * Merges session state a machine reported in its roster — its own copy of the session's
+     * metadata and agentState. Version-guarded per field, so a slower server answer cannot undo a
+     * newer one the machine already had.
+     */
+    applyDaemonSessionState: (updates: Array<{
+        id: string;
+        metadata?: Metadata;
+        metadataVersion?: number;
+        agentState?: AgentState;
+        agentStateVersion?: number;
+    }>) => void;
     channelOverride: Record<string, SessionChannel>;
     /** Pass null to return the session to automatic. */
     setSessionChannelOverride: (sessionId: string, channel: SessionChannel | null) => void;
@@ -2152,6 +2164,27 @@ export const storage = create<StorageState>()((set, get) => {
                 return state;
             }
             return { ...state, daemonSessionList: next };
+        }),
+        applyDaemonSessionState: (updates) => set((state) => {
+            for (const update of updates) {
+                const existing = sessionLive.get(update.id);
+                if (!existing) continue;
+                // Per field, by version: a machine's copy of the metadata and its copy of the
+                // agentState are independent updates, and the server may still be behind either.
+                const metadataWins = update.metadata !== undefined
+                    && update.metadataVersion !== undefined
+                    && update.metadataVersion >= existing.metadataVersion;
+                const agentStateWins = update.agentState !== undefined
+                    && update.agentStateVersion !== undefined
+                    && update.agentStateVersion >= existing.agentStateVersion;
+                if (!metadataWins && !agentStateWins) continue;
+                sessionLive.set(update.id, {
+                    ...existing,
+                    ...(metadataWins ? { metadata: update.metadata!, metadataVersion: update.metadataVersion! } : {}),
+                    ...(agentStateWins ? { agentState: update.agentState!, agentStateVersion: update.agentStateVersion! } : {}),
+                });
+            }
+            return state;
         }),
         applySessionRuntime: (entries) => set((state) => {
             if (entries === null) {

@@ -1,7 +1,14 @@
 import type { SessionChannel } from './types';
 
-/** The order the app used before it was configurable: a machine on the network, the server, then the emergency relay. */
-export const DEFAULT_CHANNEL_PRIORITY: SessionChannel[] = ['lan', 'server', 'relay'];
+/**
+ * A machine on the network first, then the relay that reaches its daemon, and the server last.
+ *
+ * The server is transport, not the owner of a session: the daemon keeps the session and the relay
+ * reaches the daemon directly, so a session the server has not heard about yet is still reachable.
+ * Putting the server ahead of the relay made a newly created session look server-bound even when
+ * the machine could be reached through the relay.
+ */
+export const DEFAULT_CHANNEL_PRIORITY: SessionChannel[] = ['lan', 'relay', 'server'];
 
 /**
  * Turns a stored priority list into a usable one: unknown and repeated entries are dropped, and an

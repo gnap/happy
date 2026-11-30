@@ -15,6 +15,7 @@ import { configuration } from '@/configuration';
 import { startCaffeinate, stopCaffeinate } from '@/utils/caffeinate';
 import { getEnvironmentInfo } from '@/ui/doctor';
 import { getHappyCliLaunchSpec, spawnHappyCLI } from '@/utils/spawnHappyCLI';
+import { readBridgeState, waitForBridgeState } from '@/bridge/control';
 import { writeDaemonState, DaemonLocallyPersistedState, readDaemonState, acquireDaemonLock, releaseDaemonLock, readSettings, validateProfileForAgent, getProfileEnvironmentVariables, SandboxConfigSchema, PersistedSession, PendingSpawnSpec, migrateLegacySessionState } from '@/persistence';
 
 import { cleanupDaemonState, checkIfDaemonRunningAndCleanupStaleState } from './controlClient';
@@ -40,6 +41,7 @@ import nacl from 'tweetnacl';
 import type { UpdateSessionBody } from '@slopus/happy-wire';
 import { versionStateOf } from './versionState';
 import { sessionTagOf } from './sessionTag';
+import { createSpawnRequestCache } from './spawnRequestCache';
 import { mergeSessionRoster } from './sessionRoster';
 import { sessionStatusOf, type SessionPhase, type SessionStatusFacts } from './sessionStatus';
 import { decideReconcile, nextReconcileProgress, type ReconcileProgress, type ReconcileSpec } from './lifecycleReconciler';
@@ -270,6 +272,44 @@ function versionArtifacts(): string[] {
   return [join(bundleDir, 'version.json'), join(dirname(bundleDir), 'src', 'version.ts')];
 }
 
+/**
+ * The bridge runs beside the daemon, not under it.
+ *
+ * A daemon start makes sure there is a bridge — a machine that boots the daemon gets one without
+ * anyone running `happy bridge start` — but an existing bridge is left untouched. It outlived the
+ * last daemon, its sessions are still attached, and restarting it would only cost them a
+ * re-registration. The bridge's own lock decides who runs; this decides whether to ask.
+ *
+ * Deliberately a start-time check, not a watchdog: a bridge stopped on purpose stays stopped, and
+ * the next daemon start is what brings it back.
+ */
+function ensureBridgeRunning(): void {
+  const existing = readBridgeState();
+  if (existing) {
+    logger.debug(`[DAEMON RUN] Bridge already running (pid ${existing.pid}, port ${existing.port})`);
+    return;
+  }
+
+  try {
+    logger.info('[DAEMON RUN] Starting bridge');
+    const child = spawnHappyCLI(['bridge', 'start-sync'], {
+      detached: true,
+      stdio: 'ignore',
+      env: process.env,
+    });
+    child.unref();
+    void waitForBridgeState(5_000).then((state) => {
+      if (state) {
+        logger.info(`[DAEMON RUN] Bridge running (pid ${state.pid}, port ${state.port})`);
+      } else {
+        logger.warn('[DAEMON RUN] Bridge did not report a state; check its log');
+      }
+    });
+  } catch (error) {
+    logger.warn(`[DAEMON RUN] Could not start the bridge: ${error instanceof Error ? error.message : String(error)}`);
+  }
+}
+
 export async function startDaemon(): Promise<void> {
   // We don't have cleanup function at the time of server construction
   // Control flow is:
@@ -366,6 +406,10 @@ export async function startDaemon(): Promise<void> {
     // Ensure auth and machine registration BEFORE anything else
     const { credentials, machineId } = await authAndSetupMachineIfNeeded();
     logger.debug('[DAEMON RUN] Auth and machine setup complete');
+
+    // The bridge is this machine's companion: present whenever the daemon is, independent of its
+    // restarts. Start one only when nothing is already serving.
+    ensureBridgeRunning();
 
     // Setup state - key by PID
     const pidToTrackedSession = new Map<number, TrackedSession>();
@@ -1051,7 +1095,7 @@ export async function startDaemon(): Promise<void> {
     const routeProxies: LocalProxyHandle[] = [];
 
     // Spawn a new session (sessionId reserved for future --resume functionality)
-    const spawnSession = async (options: SpawnSessionOptions): Promise<SpawnSessionResult> => {
+    const spawnSessionOnce = async (options: SpawnSessionOptions): Promise<SpawnSessionResult> => {
       logger.debugLargeJson('[DAEMON RUN] Spawning session', options);
 
       const { directory, sessionId, machineId, approvedNewDirectoryCreation = true, resumeSessionTag: explicitResumeSessionTag } = options;
@@ -1665,6 +1709,16 @@ export async function startDaemon(): Promise<void> {
         };
       }
     };
+
+    /**
+     * The one named request is answered once, whichever channel it arrives on.
+     *
+     * The App mints an id per create and repeats it on its fallback: a LAN answer lost after the
+     * process started must not become a second process when the server carries the same ask.
+     */
+    const spawnRequests = createSpawnRequestCache();
+    const spawnSession = (options: SpawnSessionOptions): Promise<SpawnSessionResult> =>
+      spawnRequests.run(options.spawnRequestId, () => spawnSessionOnce(options));
 
     // Stop a session by sessionId or PID fallback.
     // Keep the session tracked until the real exit path runs so it can still
@@ -3345,6 +3399,14 @@ export async function startDaemon(): Promise<void> {
                     metadata: lanSessionState.get(session.happySessionId)!.metadata!.value,
                   }
                 : {}),
+              // The session's agentState, mirrored the same way. `lanSocket` lives here: a reader
+              // that has it can choose LAN/relay for a session the server has not described yet.
+              ...(session.happySessionId && lanSessionState.get(session.happySessionId)?.agentState
+                ? {
+                    agentStateVersion: lanSessionState.get(session.happySessionId)!.agentState!.version,
+                    agentState: lanSessionState.get(session.happySessionId)!.agentState!.value,
+                  }
+                : {}),
               // The list needs the name before it needs messages; carrying the key is what lets
               // the App open the metadata the roster already has.
               ...((() => {
@@ -3536,6 +3598,9 @@ export async function startDaemon(): Promise<void> {
             },
             getSessions: sessionSummaries,
             getTombstones,
+            // Starting a session is a machine operation; the server's RPC is one route to it, not
+            // the only one. Same handler, same refusals, whichever channel the App reaches.
+            spawnSession,
             // The App's delete and archive land here: each is a transaction in this machine's log,
             // replayed to the server only when it has an effect there (a deletion does, an archive
             // does not).

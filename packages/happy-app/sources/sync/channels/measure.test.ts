@@ -49,14 +49,14 @@ describe('channelDrivers', () => {
     it('falls back to the default set rather than building no channels at all', () => {
         // A device whose setting was blanked or unreadable must not end up with no channels: the
         // header would say nothing, which reads as "this App has no channels".
-        expect(byChannel(channelDrivers(state(), []))).toEqual(['lan', 'server', 'relay']);
-        expect(byChannel(channelDrivers(state(), ['nonsense'] as never))).toEqual(['lan', 'server', 'relay']);
+        expect(byChannel(channelDrivers(state(), []))).toEqual(['lan', 'relay', 'server']);
+        expect(byChannel(channelDrivers(state(), ['nonsense'] as never))).toEqual(['lan', 'relay', 'server']);
     });
 
     it('treats the pre-relay list as never having decided about the relay', () => {
         // `['lan','server']` is the old default, not a decision about a channel that did not exist
         // when it was saved — same migration the resolver applies.
-        expect(byChannel(channelDrivers(state(), ['lan', 'server']))).toEqual(['lan', 'server', 'relay']);
+        expect(byChannel(channelDrivers(state(), ['lan', 'server']))).toEqual(['lan', 'relay', 'server']);
     });
 });
 
@@ -309,18 +309,19 @@ describe('what each channel can do', () => {
         }
     });
 
-    it('leaves starting a session to the server, and says so when the server is off', () => {
-        // Not a defect to be smoothed over: starting a session is an RPC the server forwards to the
-        // daemon, and the daemon's own API refuses it. The point of naming the operations is that
-        // the App can say this *before* trying, instead of reporting whatever the failure looked
-        // like — which is how "the server is switched off" read as an unknown error.
+    it('starts a session on the machine, and leaves stop/exec to the server', () => {
+        // Spawn belongs to the machine: it owns the directory, the process and the lifecycle log,
+        // and the server only names the session afterwards. A new session therefore does not need
+        // the server channel to exist — the case that used to fail with "no session id" after the
+        // daemon had already started the process. Stopping the daemon and running things inside a
+        // session stay server-only.
         const withoutServer = channels(['lan', 'relay']);
-        expect(operationSupported(withoutServer, 'spawn')).toBe(false);
+        expect(operationSupported(withoutServer, 'spawn')).toBe(true);
         expect(operationSupported(withoutServer, 'stop')).toBe(false);
         expect(operationSupported(withoutServer, 'exec')).toBe(false);
-        expect(channelsFor(withoutServer, 'spawn')).toEqual([]);
-        // And with the server on, it is the only channel that offers them.
-        expect(channelsFor(channels(['lan', 'server']), 'spawn')).toEqual(['server']);
+        expect(channelsFor(withoutServer, 'spawn')).toEqual(['lan', 'relay']);
+        // With the server in the list, every channel can carry it; the order is the driver order.
+        expect(channelsFor(channels(['lan', 'server']), 'spawn')).toEqual(['lan', 'relay', 'server']);
     });
 
     it('offers a restart over both kinds of channel, which is what makes it survivable', () => {
@@ -423,8 +424,9 @@ describe('what a driver offers to send to', () => {
         expect(accepts(withAddress, 'lan', 'relay' as ChannelOperation)).toBe(false);
         // Nowhere to send it: no address, so nothing is accepted however capable the channel is.
         expect(accepts({}, 'lan', 'read')).toBe(false);
-        // And starting a session is the server's, whichever channel is asked.
-        expect(accepts(withAddress, 'lan', 'spawn')).toBe(false);
+        // Starting a session is the machine's own work; the server can carry it too, for a
+        // machine this device holds no address for.
+        expect(accepts(withAddress, 'lan', 'spawn')).toBe(true);
         expect(accepts(withAddress, 'server', 'spawn')).toBe(true);
     });
 });

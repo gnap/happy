@@ -60,6 +60,10 @@ const DAEMON_OPERATIONS: ReadonlySet<ChannelOperation> = new Set([
     'listSessions',
     'archive',
     'delete',
+    // Starting a session is the machine's own work: it owns the directory, the process and the
+    // lifecycle log, and the server only names the session afterwards. Listing it here is what
+    // lets a new session be created while the server channel is down.
+    'spawn',
 ]);
 
 /**
