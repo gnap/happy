@@ -112,6 +112,8 @@ export type SessionWebhookIdentity = {
   sessionTag?: string;
   serverSessionId?: string;
   localFirst?: boolean;
+  /** The process has built its real server client and no longer needs the daemon as its sink. */
+  adopted?: boolean;
 };
 
 export interface TrackedSession {
@@ -128,6 +130,8 @@ export interface TrackedSession {
   sessionUid?: string;
   /** True while the session exists without a server id. */
   localFirst?: boolean;
+  /** Set once the process reports that it adopted the real server client. */
+  adopted?: boolean;
   happySessionMetadataFromLocalWebhook?: Metadata;
   pid: number;
   childProcess?: ChildProcess;

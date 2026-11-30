@@ -67,6 +67,7 @@ export async function notifyDaemonSessionStarted(
     sessionTag?: string;
     serverSessionId?: string;
     localFirst?: boolean;
+    adopted?: boolean;
   },
 ): Promise<{ error?: string } | any> {
   return await daemonPost('/session-started', {
@@ -76,6 +77,7 @@ export async function notifyDaemonSessionStarted(
     ...(identity?.sessionTag !== undefined ? { sessionTag: identity.sessionTag } : {}),
     ...(identity?.serverSessionId !== undefined ? { serverSessionId: identity.serverSessionId } : {}),
     ...(identity?.localFirst !== undefined ? { localFirst: identity.localFirst } : {}),
+    ...(identity?.adopted !== undefined ? { adopted: identity.adopted } : {}),
   });
 }
 

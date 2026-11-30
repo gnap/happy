@@ -359,6 +359,7 @@ export async function runClaude(credentials: Credentials, options: StartOptions 
         sessionUid?: string;
         serverSessionId?: string;
         localFirst?: boolean;
+        adopted?: boolean;
     } = {
         sessionTag,
         ...(response.sessionUid !== undefined ? { sessionUid: response.sessionUid } : {}),
@@ -1206,6 +1207,7 @@ export async function runClaude(credentials: Credentials, options: StartOptions 
         }
         session = real;
         reportIdentity.serverSessionId = fresh.id;
+        reportIdentity.adopted = true;
         reportToDaemon();
         // The stub declared the LAN capability only to the daemon; the server's copy must carry
         // it too, or a reader that has only the server treats the session as server-only.

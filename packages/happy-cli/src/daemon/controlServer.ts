@@ -74,6 +74,7 @@ export function startDaemonControlServer({
           sessionTag: z.string().optional(),
           serverSessionId: z.string().optional(),
           localFirst: z.boolean().optional(),
+          adopted: z.boolean().optional(),
         }),
         response: {
           200: z.object({
@@ -82,7 +83,7 @@ export function startDaemonControlServer({
         }
       }
     }, async (request) => {
-      const { sessionId, metadata, sessionUid, sessionTag, serverSessionId, localFirst } = request.body;
+      const { sessionId, metadata, sessionUid, sessionTag, serverSessionId, localFirst, adopted } = request.body;
 
       logger.debug(`[CONTROL SERVER] Session started: ${sessionId}`);
       onHappySessionWebhook(sessionId, metadata, {
@@ -90,6 +91,7 @@ export function startDaemonControlServer({
         ...(sessionTag !== undefined ? { sessionTag } : {}),
         ...(serverSessionId !== undefined ? { serverSessionId } : {}),
         ...(localFirst !== undefined ? { localFirst } : {}),
+        ...(adopted !== undefined ? { adopted } : {}),
       });
 
       return { status: 'ok' as const };

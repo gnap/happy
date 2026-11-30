@@ -22,6 +22,7 @@ import { cleanupDaemonState, checkIfDaemonRunningAndCleanupStaleState } from './
 import { startDaemonControlServer } from './controlServer';
 import { startUnixSocketServer } from './unixSocketServer';
 import { SessionRegistrar } from './sessionRegistrar';
+import { SessionStateSink } from './sessionStateSink';
 import { readFileSync, writeFileSync } from 'fs';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { basename, dirname, extname, join, resolve } from 'path';
@@ -414,6 +415,61 @@ export async function startDaemon(): Promise<void> {
 
     // Setup state - key by PID
     const pidToTrackedSession = new Map<number, TrackedSession>();
+    /**
+     * The latest `update-session` state each session has mirrored to us, so a LAN reader that
+     * connects late still gets the current agentState/metadata instead of waiting for the server.
+     * Ciphertext only, exactly as the server would have sent it.
+     */
+    const lanSessionState = new Map<string, {
+      metadata?: { version: number; value: string };
+      agentState?: { version: number; value: string | null };
+      activity?: { active: boolean; activeAt: number; thinking: boolean; thinkingAt: number };
+    }>();
+
+    /** Server-state sinks for local-first sessions, keyed by the CLI's private tag. */
+    const sessionStateSinks = new Map<string, SessionStateSink>();
+
+    function stopSessionStateSink(tag: string | undefined): void {
+      if (!tag) return;
+      const sink = sessionStateSinks.get(tag);
+      if (!sink) return;
+      sink.stop();
+      sessionStateSinks.delete(tag);
+      logger.debug(`[state-sink] stopped for ${tag}`);
+    }
+
+    function startSessionStateSink(tag: string, serverSessionId: string): void {
+      if (sessionStateSinks.has(tag)) return;
+      const findTracked = () => Array.from(pidToTrackedSession.values())
+        .find((candidate) => candidate.sessionTag === tag);
+      const tracked = findTracked();
+      // A server-first session already owns its state through the real client. Only the local-first
+      // window — before that process adopts the server id — needs the daemon to speak for it.
+      if (!tracked || tracked.localFirst !== true || tracked.adopted === true) return;
+      // The last state seen stays available after the process exits: the point of the sink is
+      // that a dead session can still be replayed to the server. The mirror itself may be pruned
+      // once the process is no longer tracked, so the sink keeps its own copy.
+      let lastState: { metadata?: { version: number; value: string }; agentState?: { version: number; value: string | null } } | undefined;
+      const sink = new SessionStateSink({
+        token: credentials.token,
+        sessionId: serverSessionId,
+        getState: () => {
+          const current = findTracked();
+          if (current?.adopted === true) return undefined;
+          const mirror = current ? lanSessionState.get(current.wireId ?? current.sessionUid ?? tag) : undefined;
+          if (mirror?.metadata || mirror?.agentState) {
+            lastState = {
+              ...(mirror.metadata ? { metadata: mirror.metadata } : {}),
+              ...(mirror.agentState ? { agentState: mirror.agentState } : {}),
+            };
+          }
+          return lastState;
+        },
+      });
+      sessionStateSinks.set(tag, sink);
+      sink.start();
+      logger.debug(`[state-sink] started for ${tag} (${serverSessionId})`);
+    }
 
     // Session spawning awaiter system
     const pidToAwaiter = new Map<number, (session: TrackedSession) => void>();
@@ -788,6 +844,8 @@ export async function startDaemon(): Promise<void> {
         generation,
       });
       markSessionArchived(sessionId);
+      // The session is gone for good; a sink would keep a socket open for a row nobody wants.
+      stopSessionStateSink(tag);
       return generation;
     };
 
@@ -820,8 +878,9 @@ export async function startDaemon(): Promise<void> {
           session.exitReason = resolveExitReason(code ?? null, signal);
         }
         session.exitTime = session.exitTime ?? Date.now();
-        if (session.happySessionId) {
-          markLanSessionInactive(session.happySessionId);
+        const lanId = session.wireId ?? session.happySessionId;
+        if (lanId) {
+          markLanSessionInactive(lanId);
         }
         persistSessionTagBeforeRemove(session);
         pushRecentlyExited(session);
@@ -859,8 +918,9 @@ export async function startDaemon(): Promise<void> {
       logger.debug(`[DAEMON RUN] ${reason}: terminating PID ${pid}`);
       session.exitReason = reason;
       session.exitTime = session.exitTime ?? Date.now();
-      if (session.happySessionId) {
-        markLanSessionInactive(session.happySessionId);
+      const lanId = session.wireId ?? session.happySessionId;
+      if (lanId) {
+        markLanSessionInactive(lanId);
       }
       persistSessionTagBeforeRemove(session);
       pushRecentlyExited(session);
@@ -969,6 +1029,8 @@ export async function startDaemon(): Promise<void> {
         sessionTag?: string;
         serverSessionId?: string;
         localFirst?: boolean;
+        /** The process has built its real server client; the daemon no longer speaks for it. */
+        adopted?: boolean;
       } = {},
     ) => {
       logger.debugLargeJson(`[DAEMON RUN] Session reported`, sessionMetadata);
@@ -1074,6 +1136,17 @@ export async function startDaemon(): Promise<void> {
         if (!existingSession.agent && sessionMetadata.flavor) existingSession.agent = sessionMetadata.flavor as TrackedSession['agent'];
       }
       const s = pidToTrackedSession.get(pid);
+      if (s && identity.adopted === true) {
+        // The process now owns its own server state; a sink writing the stub's last snapshot
+        // would fight it over the version counter.
+        s.adopted = true;
+        stopSessionStateSink(s.sessionTag ?? tag);
+      }
+      if (s?.sessionTag && s.happySessionId && s.localFirst === true && s.adopted !== true) {
+        // The registrar normally starts this; a process that learned its id another way still
+        // gets a sink while its stub is the only writer.
+        startSessionStateSink(s.sessionTag, s.happySessionId);
+      }
       // The spec becomes a fact here: the process that realizes it has registered, so its
       // generation is now the record's, and anything still listing the spawn as pending stops.
       const spawnSpec = takePendingSpawn(s?.sessionTag);
@@ -3226,6 +3299,7 @@ export async function startDaemon(): Promise<void> {
         }
         persistNow();
         relayClient?.publishDirectory();
+        startSessionStateSink(record.tag, serverSessionId);
         logger.debug(`[DAEMON RUN] Session ${key} registered with the server as ${serverSessionId}`);
       },
     });
@@ -3399,16 +3473,6 @@ export async function startDaemon(): Promise<void> {
     // (loopback is its only protection) and can spawn/stop sessions. This one only reads,
     // so widening it to the network does not widen the control surface.
     //
-    /**
-     * The latest `update-session` state each session has mirrored to us, so a LAN reader that
-     * connects late still gets the current agentState/metadata instead of waiting for the server.
-     * Ciphertext only, exactly as the server would have sent it.
-     */
-    const lanSessionState = new Map<string, {
-      metadata?: { version: number; value: string };
-      agentState?: { version: number; value: string | null };
-      activity?: { active: boolean; activeAt: number; thinking: boolean; thinkingAt: number };
-    }>();
 
     /**
      * A session's process is gone: mark its LAN activity offline at once instead of waiting for
@@ -3770,7 +3834,17 @@ export async function startDaemon(): Promise<void> {
             accountFingerprint,
             port: configuration.lanPort,
             getSnapshot: () => {
-              const live = new Set([...pidToTrackedSession.values()].map(s => s.happySessionId));
+              // The mirror is keyed by the address readers use, which for a local-first session
+              // is the uid even after the server names it. Collecting only `happySessionId`
+              // made the snapshot prune exactly those rows, so a connecting reader lost the
+              // metadata/agentState (`lanSocket` included) on every reconnect.
+              const live = new Set<string>();
+              for (const tracked of pidToTrackedSession.values()) {
+                if (tracked.happySessionId) live.add(tracked.happySessionId);
+                if (tracked.wireId) live.add(tracked.wireId);
+                if (tracked.sessionUid) live.add(tracked.sessionUid);
+                if (tracked.sessionTag) live.add(tracked.sessionTag);
+              }
               const frames: Array<{ event: 'update' | 'ephemeral'; payload: unknown }> = [];
               for (const [id, state] of lanSessionState) {
                 if (!live.has(id)) {
@@ -4850,6 +4924,10 @@ export async function startDaemon(): Promise<void> {
         logger.debug('[DAEMON RUN] Health check interval cleared');
       }
       sessionRegistrar.stop();
+      for (const sink of sessionStateSinks.values()) {
+        sink.stop();
+      }
+      sessionStateSinks.clear();
 
       // Update daemon state before shutting down. Deliberately the bounded variant: the
       // regular one retries forever, so on an unreachable server this await would never
