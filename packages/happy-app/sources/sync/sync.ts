@@ -6867,12 +6867,40 @@ class Sync {
             const id = heldByUid?.id ?? serverId ?? uid ?? summary.tag;
             if (!id) continue;
 
+            // What the roster says is only worth opening when it is newer than the row. A machine
+            // lists every session on every poll, and decrypting metadata/agentState for all of
+            // them each time is a recurring stay on the JS thread — the list starves behind it and
+            // a tap does nothing. The same version is the same plaintext, so only the first sight
+            // of a row (or a genuine version bump) pays for a decrypt.
+            const existing = getSession(id);
+            const metadataIsNewer = summary.metadata !== undefined
+                && summary.metadataVersion !== undefined
+                && (existing === undefined
+                    || existing.metadataVersion < summary.metadataVersion
+                    // A row first drawn from the machine alone has a placeholder `host`; the real
+                    // metadata can carry the same version, so it must still be allowed through.
+                    || existing.metadata === null
+                    || existing.metadata.host === '');
+            const agentStateIsNewer = summary.agentStateVersion !== undefined
+                && (existing === undefined
+                    || existing.agentStateVersion < summary.agentStateVersion
+                    || existing.agentState === null);
+            const learnedServerId = existing !== undefined
+                && serverId !== undefined && serverId !== id && existing.serverSessionId !== serverId;
+            const learnedTag = existing !== undefined
+                && summary.tag !== undefined && existing.daemonTag === undefined;
+
             // The key first: the metadata and agentState are sealed with it. A row adopted from a
             // local-first start may have the key registered under either name.
             const keyIds = serverId && serverId !== id ? [id, serverId] : [id];
             let sessionEncryption = keyIds
                 .map((keyId) => this.encryption.getSessionEncryption(keyId))
                 .find((encryption) => encryption != null) ?? null;
+            if (existing !== undefined
+                && !metadataIsNewer && !agentStateIsNewer && !learnedServerId && !learnedTag
+                && (sessionEncryption || summary.dataEncryptionKey === undefined)) {
+                continue;
+            }
             if (summary.dataEncryptionKey && !sessionEncryption) {
                 try {
                     const key = await this.encryption.decryptEncryptionKey(summary.dataEncryptionKey);
@@ -6888,17 +6916,15 @@ class Sync {
                 }
             }
 
-            const metadata = summary.metadata !== undefined && summary.metadataVersion !== undefined && sessionEncryption
+            const metadata = metadataIsNewer && sessionEncryption
+                && summary.metadata !== undefined && summary.metadataVersion !== undefined
                 ? await sessionEncryption.decryptMetadata(summary.metadataVersion, summary.metadata).catch(() => null)
                 : null;
-            const agentState = summary.agentStateVersion !== undefined && sessionEncryption
+            const agentState = agentStateIsNewer && sessionEncryption && summary.agentStateVersion !== undefined
                 ? await sessionEncryption.decryptAgentState(summary.agentStateVersion, summary.agentState ?? null).catch(() => null)
                 : null;
 
-            const existing = getSession(id);
             if (existing) {
-                const learnedServerId = serverId !== undefined && serverId !== id && existing.serverSessionId !== serverId;
-                const learnedTag = summary.tag !== undefined && existing.daemonTag === undefined;
                 if (metadata || agentState || learnedServerId || learnedTag) {
                     updates.push({
                         id,
