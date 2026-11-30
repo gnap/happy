@@ -3414,6 +3414,18 @@ export async function startDaemon(): Promise<void> {
     const sessionRegistrar = new SessionRegistrar({
       token: credentials.token,
       onRegistered: (record, serverSessionId, seq) => {
+        // The create may have been in flight when the person deleted the session. The record was
+        // removed, but this answer is already here; accepting it would resurrect a row nobody
+        // wants. Record the deletion under the server id we just learned so the replay removes it.
+        if (archivedSessionIds[record.sessionUid] !== undefined
+          || archivedSessionIds[record.tag] !== undefined
+          || archivedSessionIds[serverSessionId] !== undefined) {
+          logger.debug(`[DAEMON RUN] Session ${record.tag} was deleted while its create was in flight; deleting ${serverSessionId}`);
+          commitDeletion(serverSessionId, record.tag);
+          announceLifecycle();
+          persistNow();
+          return;
+        }
         const tracked = activeSessionsBySessionId(record.sessionUid)[0]?.[1]
           ?? Array.from(pidToTrackedSession.values()).find((candidate) => candidate.sessionTag === record.tag);
         if (tracked) {
