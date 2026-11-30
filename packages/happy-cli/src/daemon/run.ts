@@ -459,7 +459,10 @@ export async function startDaemon(): Promise<void> {
         const pending = pendingMirrorWrites.get(record.tag);
         if (pending) {
           pendingMirrorWrites.delete(record.tag);
-          writeSessionMirror(pending);
+          // A write scheduled before an archive must not outlive it.
+          if (specFor(undefined, pending.tag)?.lifecycle !== 'archived') {
+            writeSessionMirror(pending);
+          }
         }
       }, 250);
       timer.unref?.();
@@ -471,6 +474,21 @@ export async function startDaemon(): Promise<void> {
       mirrorWriteTimers.clear();
       for (const record of pendingMirrorWrites.values()) writeSessionMirror(record);
       pendingMirrorWrites.clear();
+    }
+
+    /**
+     * Stop caring about a tag's mirror: cancel a pending debounced write, drop the in-memory
+     * copy and remove the file. Used when the person deletes/archives the session or when the
+     * real client takes over — a timer that fires afterwards must not put the file back.
+     */
+    function forgetSessionMirror(tag: string | undefined): void {
+      if (!tag) return;
+      const timer = mirrorWriteTimers.get(tag);
+      if (timer) clearTimeout(timer);
+      mirrorWriteTimers.delete(tag);
+      pendingMirrorWrites.delete(tag);
+      persistedMirrors.delete(tag);
+      removeSessionMirror(tag);
     }
 
     function stopSessionStateSink(tag: string | undefined): void {
@@ -899,8 +917,7 @@ export async function startDaemon(): Promise<void> {
       // The session is gone for good; a sink would keep a socket open for a row nobody wants,
       // and its last mirror is not a reflection of anything the person still holds.
       stopSessionStateSink(tag);
-      if (tag) persistedMirrors.delete(tag);
-      removeSessionMirror(tag);
+      forgetSessionMirror(tag);
       return generation;
     };
 
@@ -1016,12 +1033,17 @@ export async function startDaemon(): Promise<void> {
     };
     const resolveSession = (address: string): ResolvedSession => {
       const trackedEntry = activeSessionsBySessionId(address)[0];
-      const stoppedEntry = Object.entries(stoppedSessions).find(([key, session]) =>
-        key === address
-        || session.happySessionId === address
-        || session.wireId === address
-        || session.sessionUid === address
-        || session.sessionTag === address);
+      let stoppedEntry: [string, TrackedSession] | undefined;
+      for (const [key, session] of stoppedSessions) {
+        if (key === address
+          || session.happySessionId === address
+          || session.wireId === address
+          || session.sessionUid === address
+          || session.sessionTag === address) {
+          stoppedEntry = [key, session];
+          break;
+        }
+      }
       const storedEntry = Object.entries(sessions).find(([key, session]) =>
         key === address
         || session.sessionId === address
@@ -1246,10 +1268,7 @@ export async function startDaemon(): Promise<void> {
         const mirrorTag = s?.sessionTag ?? tag ?? identity.sessionTag;
         if (s) s.adopted = true;
         stopSessionStateSink(mirrorTag);
-        if (mirrorTag) {
-          persistedMirrors.delete(mirrorTag);
-          removeSessionMirror(mirrorTag);
-        }
+        forgetSessionMirror(mirrorTag);
       }
       if (s?.sessionTag && s.happySessionId && s.localFirst === true && s.adopted !== true) {
         // The registrar normally starts this; a process that learned its id another way still
