@@ -2324,26 +2324,31 @@ class Sync {
                 const visibleId = this.currentVisibleSessionId;
                 if (!visibleId) return;
                 for (const session of decryptedSessions) {
-                    if (session.id !== visibleId) continue;
+                    // The server names an adopted local-first row by its own id; the row, its
+                    // cache and its message sync all live under the uid. Resolve before doing
+                    // any of that work, or the fetch schedules a sync for a session the store
+                    // does not hold.
+                    const rowId = this.rowIdForServerId(session.id);
+                    if (rowId !== visibleId) continue;
                     try {
-                        const cached = await getCachedLastSeq(session.id);
+                        const cached = await getCachedLastSeq(rowId);
                         if (cached != null && cached < session.seq) {
                             const gapSize = session.seq - cached;
-                            const lastWsAt = this.sessionLastWsMessageAt.get(session.id) ?? 0;
+                            const lastWsAt = this.sessionLastWsMessageAt.get(rowId) ?? 0;
                             const wsGap = Date.now() - lastWsAt;
                             if (gapSize < 100 && wsGap < 5000) {
-                                log.log(`📥 fetchSessions: skipping redundant message fetch for ${session.id} (gap=${gapSize}, WS delivered ${wsGap}ms ago, cached=${cached} < seq=${session.seq})`);
+                                log.log(`📥 fetchSessions: skipping redundant message fetch for ${rowId} (gap=${gapSize}, WS delivered ${wsGap}ms ago, cached=${cached} < seq=${session.seq})`);
                                 continue;
                             }
-                            if (!this.encryption.getSessionEncryption(session.id)) {
-                                log.log(`📥 fetchSessions: skipping message sync for ${session.id} — encryption not ready`);
+                            if (!this.encryption.getSessionEncryption(rowId)) {
+                                log.log(`📥 fetchSessions: skipping message sync for ${rowId} — encryption not ready`);
                                 continue;
                             }
-                            log.log(`📥 fetchSessions: cached lastSeq ${cached} < session.seq ${session.seq} for ${session.id}, invalidating message sync`);
-                            this.getMessagesSync(session.id).invalidate();
+                            log.log(`📥 fetchSessions: cached lastSeq ${cached} < session.seq ${session.seq} for ${rowId}, invalidating message sync`);
+                            this.getMessagesSync(rowId).invalidate();
                         }
                     } catch (e) {
-                        log.log(`📥 fetchSessions: getCachedLastSeq for ${session.id}: ${e}`);
+                        log.log(`📥 fetchSessions: getCachedLastSeq for ${rowId}: ${e}`);
                     }
                 }
             })();
@@ -5254,7 +5259,10 @@ class Sync {
 
         const now = Date.now();
         for (const [sessionId, update] of updates) {
-            const session = getSession(sessionId);
+            // Activity frames from the server carry its id for the session; an adopted local-first
+            // row is stored under the uid. Without this the frame is dropped on the floor.
+            const rowId = this.rowIdForServerId(sessionId);
+            const session = getSession(rowId);
             if (session) {
                 let thinking = update.thinking ?? false;
                 // The transition's own time, not the heartbeat's: "thinking since" must not drift
@@ -5262,7 +5270,7 @@ class Sync {
                 let thinkingAt = thinking
                     ? (update.thinkingAt ?? (session.thinking ? session.thinkingAt : update.activeAt))
                     : 0;
-                const turnStartAt = this.sessionTurnStartAt.get(sessionId);
+                const turnStartAt = this.sessionTurnStartAt.get(rowId);
                 if (
                     thinking === false
                     && turnStartAt !== undefined
@@ -6334,11 +6342,13 @@ class Sync {
             if (!status) {
                 continue;
             }
-            const current = getSessionGitStatus(session.id);
+            // Badges are read for the row on screen, which is keyed by uid for a local-first row.
+            const id = this.rowIdForServerId(session.id);
+            const current = getSessionGitStatus(id);
             if (current && this.sameGitStatus(current, status)) {
                 continue;
             }
-            store.applyGitStatus(session.id, status);
+            store.applyGitStatus(id, status);
         }
     }
 
@@ -8627,12 +8637,19 @@ class Sync {
         presence?: "online" | number;
     })[], fullRefresh?: boolean) => {
         const active = storage.getState().getActiveSessions();
-        const channelBefore = new Map(sessions.map((s) => [s.id, this.preferredChannel(s.id)]));
+        // The server's list names an adopted local-first row by its own id. The row, its channel
+        // and its seq all live under the uid, so resolve before using the id for any of them; the
+        // raw list is still what storage merges, so the alias keeps its daemon origin.
+        const rowIdOf = (session: { id: string }) => this.rowIdForServerId(session.id);
+        const channelBefore = new Map(sessions.map((s) => {
+            const id = rowIdOf(s);
+            return [id, this.preferredChannel(id)];
+        }));
         // The server's own list: its seqs are the server axis, the freshest such numbers this App
         // can hold, and the axis flag retires whatever the daemon fallback last wrote.
         this.sessionsListAxis = 'server';
         for (const applied of sessions) {
-            this.serverSessionSeq.set(applied.id, applied.seq);
+            this.serverSessionSeq.set(rowIdOf(applied), applied.seq);
         }
         storage.getState().applySessions(sessions, fullRefresh);
         this.applyPublishedGitStatus(sessions);
