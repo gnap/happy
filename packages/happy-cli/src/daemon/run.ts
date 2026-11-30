@@ -3543,7 +3543,11 @@ export async function startDaemon(): Promise<void> {
           // server-first session's real client owns that state already; persisting its mirror
           // would make a restart start a sink that competes with it.
           const mirrorIsLocalFirst = tracked?.localFirst === true || sessions[wireId]?.localFirst === true;
-          if (mirrorTag && mirrorIsLocalFirst && tracked?.adopted !== true && (known.metadata || known.agentState)) {
+          // A final update-session frame can arrive after the delete/archive removed the row; the
+          // process is dying, not changing its mind. The lifecycle spec is the durable answer.
+          const mirrorIsArchived = mirrorTag !== undefined
+            && specFor(undefined, mirrorTag)?.lifecycle === 'archived';
+          if (mirrorTag && mirrorIsLocalFirst && !mirrorIsArchived && tracked?.adopted !== true && (known.metadata || known.agentState)) {
             // The ciphertext, not the decrypted state: the daemon cannot read it and the server
             // needs exactly these bytes. Persisting here is what lets a sink survive a restart
             // even when the session process does not.
