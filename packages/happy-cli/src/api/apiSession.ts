@@ -1741,11 +1741,24 @@ export class ApiSessionClient extends EventEmitter {
                 flushed += chunk.length;
 
                 const messages = Array.isArray(response.data.messages) ? response.data.messages : [];
-                const maxSeq = messages.reduce((acc, message) => (
-                    message.seq > acc ? message.seq : acc
-                ), this.lastSeq);
+                const seqs = messages
+                    .map((message) => message.seq)
+                    .filter((seq): seq is number => typeof seq === 'number');
+                const maxSeq = seqs.length > 0 ? Math.max(...seqs) : this.lastSeq;
+                const minSeq = seqs.length > 0 ? Math.min(...seqs) : undefined;
                 if (!this.serverCursorPending) {
-                    this.lastSeq = maxSeq;
+                    if (minSeq !== undefined && minSeq > this.lastSeq + 1) {
+                        // Another writer's message took the sequence just after the cursor while
+                        // this batch was being allocated. Advancing to the batch's max would skip
+                        // that message forever; leave the cursor and read the gap — the batch's
+                        // own entries are in that range too and dedupe on localId.
+                        logger.debug(
+                            `[API] outbox batch starts at seq ${minSeq} but the cursor is ${this.lastSeq}; reading the gap first`,
+                        );
+                        this.receiveSync.invalidate();
+                    } else if (maxSeq > this.lastSeq) {
+                        this.lastSeq = maxSeq;
+                    }
                 }
                 logger.debug(`[API] flushOutbox via HTTP: sent ${chunk.length} message(s) to server (replies visible in app)`);
                 return;
