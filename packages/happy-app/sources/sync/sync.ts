@@ -3314,7 +3314,13 @@ class Sync {
             // The one path that says where the session now stands: the server answered with the seqs
             // it assigned, so the receive cursor moves with it rather than being pulled.
             const currentLastSeq = this.sessionLastSeq.get(sessionId) ?? 0;
-            if (result.advanceTo > currentLastSeq) {
+            if (result.advanceFrom !== undefined && result.advanceFrom > currentLastSeq + 1) {
+                // Another writer's message committed at the sequence just after the cursor while
+                // this batch was allocated. Jumping to the batch's max would skip it; read the gap
+                // instead. The batch's own localIds keep its copy from being applied twice.
+                log.log(`📮 send ${sessionId}: batch starts at seq ${result.advanceFrom} but the cursor is ${currentLastSeq}; reading the gap first`);
+                this.getMessagesSync(sessionId).invalidate();
+            } else if (result.advanceTo > currentLastSeq) {
                 this.sessionLastSeq.set(sessionId, result.advanceTo);
             }
         }

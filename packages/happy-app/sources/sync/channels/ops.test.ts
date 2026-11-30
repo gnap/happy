@@ -107,7 +107,7 @@ describe('sendOverServerHttp', () => {
             sessionId: 'sess-1',
             batch,
         });
-        expect(outcome).toEqual({ kind: 'acked', advanceTo: 9 });
+        expect(outcome).toEqual({ kind: 'acked', advanceFrom: 4, advanceTo: 9 });
     });
 
     it('is acked without a cursor when the server sent no messages back', async () => {
@@ -218,7 +218,7 @@ describe('sendBatch', () => {
             batch,
         });
         expect(requested).toHaveLength(1);
-        expect(result).toEqual({ kind: 'acked', over: 'http', advanceTo: 7 });
+        expect(result).toEqual({ kind: 'acked', over: 'http', advanceFrom: 7, advanceTo: 7 });
     });
 
     it('carries the server cursor back, because HTTP is the only rung that knows it', async () => {
@@ -231,7 +231,7 @@ describe('sendBatch', () => {
             sessionId: 'sess-1',
             batch,
         });
-        expect(result).toEqual({ kind: 'acked', over: 'http', advanceTo: 11 });
+        expect(result).toEqual({ kind: 'acked', over: 'http', advanceFrom: 3, advanceTo: 11 });
     });
 
     it('reports the walk as failed when the last rung fails', async () => {
