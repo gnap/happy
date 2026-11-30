@@ -599,7 +599,7 @@ export async function runClaude(credentials: Credentials, options: StartOptions 
         workspacePath: workingDirectory,
         sessionId: session.sessionId,
         buildTurnPrompt: buildA2ATurnPromptForClaude,
-        scheduleCompactTurn: (mode) => messageQueue.pushIsolateAndClear('', mode),
+        scheduleCompactTurn: (mode) => messageQueue.pushIsolatedPriority('', mode, undefined, 2),
     });
     isA2AInboxTurnActiveFn = a2aInbox.isInboxMcpAllowed;
     describeInboxMcpScopeFn = a2aInbox.describeInboxMcpScope;
@@ -874,7 +874,10 @@ export async function runClaude(credentials: Credentials, options: StartOptions 
                 disallowedTools: messageDisallowedTools,
                 sandboxIsolation: sandboxEnabled ? (sandboxConfig?.sessionIsolation ?? 'workspace') : 'off',
             };
-            messageQueue.pushIsolateAndClear(specialCommand.originalMessage || getUserMessageText(message), enhancedMode, message.meta);
+            // Priority, not a queue purge: pending messages (including bridge turns) are still
+            // owed a turn after the compaction, and a dropped bridge turn would stay `injected`.
+            // Compaction outranks a pending clear: the context it works on is the older one.
+            messageQueue.pushIsolatedPriority(specialCommand.originalMessage || getUserMessageText(message), enhancedMode, message.meta, 2);
             logger.debugLargeJson('[start] /compact command pushed to queue:', message);
             return;
         }
@@ -892,8 +895,11 @@ export async function runClaude(credentials: Credentials, options: StartOptions 
                 disallowedTools: messageDisallowedTools,
                 sandboxIsolation: sandboxEnabled ? (sandboxConfig?.sessionIsolation ?? 'workspace') : 'off',
             };
-            messageQueue.pushIsolateAndClear(specialCommand.originalMessage || getUserMessageText(message), enhancedMode, message.meta);
-            logger.debugLargeJson('[start] /compact command pushed to queue:', message);
+            // A clear resets the conversation, not the messages already accepted into the queue.
+            // Dropping them silently would strand bridge turns at `injected`; the command runs
+            // before ordinary work and the pending items get their turn in the new conversation.
+            messageQueue.pushIsolatedPriority(specialCommand.originalMessage || getUserMessageText(message), enhancedMode, message.meta, 1);
+            logger.debugLargeJson('[start] /clear command pushed to queue:', message);
             return;
         }
 

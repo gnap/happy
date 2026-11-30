@@ -76,6 +76,17 @@ export function emitReadyIfIdle({ pending, queueSize, shouldExit, sendReady, not
 }
 
 /**
+ * A queue item that asks the Codex loop itself to start a new thread.
+ *
+ * `/clear` must not disconnect the app-server from the user-message handler: a turn may be in
+ * flight, and the loop is the only place that knows a turn boundary. The item travels through
+ * the normal queue so a clear queued behind work runs as soon as the current turn ends.
+ */
+function isClearTurnMeta(meta: unknown): boolean {
+    return !!meta && typeof meta === 'object' && (meta as { codexClear?: unknown }).codexClear === true;
+}
+
+/**
  * Main entry point for the codex command with ink UI
  */
 export async function runCodex(opts: {
@@ -662,7 +673,14 @@ export async function runCodex(opts: {
 
     handleLocalCommand = (text) => {
         if (text.trim() !== '/clear') return false;
-        void clearCodexThread();
+        // The loop owns the app-server; disconnecting here would abort whatever turn is in
+        // flight. Queue the clear ahead of pending messages and let the loop perform it at the
+        // next turn boundary. The pending items stay queued and run in the new thread.
+        messageQueue.pushIsolatedPriority('', {
+            permissionMode: currentPermissionMode || 'default',
+            model: currentModel,
+        }, { codexClear: true }, 1);
+        logger.debug('[Codex] /clear queued for the next turn boundary');
         return true;
     };
 
@@ -922,6 +940,13 @@ export async function runCodex(opts: {
                     }
                     logger.debug(`[codex]: batch=${!!batch}, shouldExit=${shouldExit}`);
                     break;
+                }
+                // A queued /clear is a control turn, not model input. Running it here is what
+                // makes it wait for the previous turn instead of aborting it; everything else
+                // queued stays behind it and starts in the new thread.
+                if (isClearTurnMeta(batch.meta)) {
+                    await clearCodexThread();
+                    continue;
                 }
                 message = batch;
                 bridgeTurn = readBridgeTurnMeta(batch.meta);
