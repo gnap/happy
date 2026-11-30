@@ -3444,7 +3444,11 @@ export async function startDaemon(): Promise<void> {
           }
           lanSessionState.set(wireId, known);
           const mirrorTag = tracked?.sessionTag ?? sessions[wireId]?.sessionTag;
-          if (mirrorTag && tracked?.adopted !== true && (known.metadata || known.agentState)) {
+          // Only a local-first lineage needs the daemon to speak for it on the server. A
+          // server-first session's real client owns that state already; persisting its mirror
+          // would make a restart start a sink that competes with it.
+          const mirrorIsLocalFirst = tracked?.localFirst === true || sessions[wireId]?.localFirst === true;
+          if (mirrorTag && mirrorIsLocalFirst && tracked?.adopted !== true && (known.metadata || known.agentState)) {
             // The ciphertext, not the decrypted state: the daemon cannot read it and the server
             // needs exactly these bytes. Persisting here is what lets a sink survive a restart
             // even when the session process does not.
