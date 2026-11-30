@@ -74,7 +74,7 @@ async function startEnv(): Promise<Env> {
 
 async function register(
     env: Env,
-    peer: { peerId: string; agent: 'claude' | 'codex'; pid?: number; threadId?: string; directory?: string },
+    peer: { peerId: string; agent: 'claude' | 'codex' | 'cursor' | 'gemini'; pid?: number; threadId?: string; directory?: string },
 ): Promise<{ status: number; token?: string }> {
     const response = await fetch(`http://127.0.0.1:${env.bridge.port}/peers/register`, {
         method: 'POST',
@@ -182,6 +182,21 @@ describe('the bus', () => {
 
             const peers = await control(env.bridge, 'GET', '/peers');
             expect(peers.data.peers).toHaveLength(2);
+        } finally {
+            await env.close();
+        }
+    });
+
+    it('attaches other agents without a thread', async () => {
+        const env = await startEnv();
+        try {
+            const cursor = await register(env, { peerId: 'cursor-1', agent: 'cursor', directory: '/work/cursor' });
+            const gemini = await register(env, { peerId: 'gemini-1', agent: 'gemini', directory: '/work/gemini' });
+
+            expect(cursor.status).toBe(200);
+            expect(gemini.status).toBe(200);
+            const peers = await control(env.bridge, 'GET', '/peers');
+            expect(peers.data.peers.map((peer: { peerId: string }) => peer.peerId)).toEqual(['cursor-1', 'gemini-1']);
         } finally {
             await env.close();
         }

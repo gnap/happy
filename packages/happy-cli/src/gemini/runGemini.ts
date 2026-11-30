@@ -20,6 +20,10 @@ import { MessageQueue2 } from '@/utils/MessageQueue2';
 import { hashObject } from '@/utils/deterministicJson';
 import { projectPath } from '@/projectPath';
 import { startHappyServer } from '@/claude/utils/startHappyServer';
+import { BridgeSessionAdapter } from '@/bridge/adapter';
+import { createBridgeTurnDeduper } from '@/bridge/dedupe';
+import { formatBridgeTurnText, readBridgeTurnMeta } from '@/bridge/protocol';
+import type { BridgeInboundTurn } from '@/bridge/types';
 import { MessageBuffer } from '@/ui/ink/messageBuffer';
 import { notifyDaemonSessionStarted, notifyDaemonSessionEnding } from '@/daemon/controlClient';
 import { registerKillSessionHandler } from '@/claude/registerKillSessionHandler';
@@ -221,6 +225,27 @@ export async function runGemini(opts: {
   // Track current overrides to apply per message
   let currentPermissionMode: PermissionMode | undefined = undefined;
   let currentModel: string | undefined = undefined;
+
+  const bridgeTurns = createBridgeTurnDeduper();
+  const enqueueBridgeTurn = (turn: BridgeInboundTurn): boolean => {
+    if (!bridgeTurns.isNew(turn.msgId)) {
+      logger.debug(`[Gemini] Bridge turn ${turn.msgId} already queued; duplicate ignored`);
+      return false;
+    }
+    const mode: GeminiMode = {
+      permissionMode: currentPermissionMode || 'default',
+      model: currentModel,
+      originalUserMessage: turn.text,
+    };
+    messageQueue.pushIsolated(formatBridgeTurnText(turn), mode, { bridgeTurn: turn });
+    logger.debug(`[Gemini] Bridge turn queued: ${turn.msgId} from ${turn.from.agent}`);
+    return true;
+  };
+  let bridgeAdapter: BridgeSessionAdapter | null = null;
+  /** The bridge turn this loop iteration is serving, if any. */
+  let activeBridgeTurn: BridgeInboundTurn | null = null;
+  /** Why the current turn failed, for the adapter; null means it completed. */
+  let bridgeTurnError: string | null = null;
 
   let handleUserMessage: ((message: UserMessage) => void) | null = null;
   handleUserMessage = (message) => {
@@ -538,7 +563,19 @@ export async function runGemini(opts: {
     useDaemonA2ARoute: opts.startedBy === 'daemon',
     onA2aMessage: (message) => handleUserMessage?.(message),
     workspacePath: process.cwd(),
+    bridge: {
+      peerId: sessionTag,
+      getToken: () => bridgeAdapter?.token ?? null,
+      onTurn: async (turn) => ({ accepted: true, queued: enqueueBridgeTurn(turn) }),
+    },
   });
+  bridgeAdapter = new BridgeSessionAdapter({
+    peerId: sessionTag,
+    agent: 'gemini',
+    inboundUrl: happyServer.url,
+    directory: process.cwd(),
+  });
+  bridgeAdapter.start();
   const bridgeCommand = join(projectPath(), 'bin', 'happy-mcp.mjs');
   const mcpServers = {
     happy: {
@@ -937,6 +974,12 @@ export async function runGemini(opts: {
         }
         logger.debug(`[gemini] Main loop: received message from queue (length: ${batch.message.length})`);
         message = batch;
+        const bridgeTurn = readBridgeTurnMeta(batch.meta);
+        if (bridgeTurn) {
+          activeBridgeTurn = bridgeTurn;
+          bridgeTurnError = null;
+          bridgeAdapter?.turnStarted(bridgeTurn.msgId);
+        }
       }
 
       if (!message) {
@@ -1167,6 +1210,7 @@ export async function runGemini(opts: {
         }
       } catch (error) {
         logger.debug('[gemini] Error in gemini session:', error);
+        bridgeTurnError = error instanceof Error ? error.message : String(error);
         const isAbortError = error instanceof Error && error.name === 'AbortError';
 
         if (isAbortError) {
@@ -1301,6 +1345,16 @@ export async function runGemini(opts: {
         isProcessingMessage = false;
         applyPendingSessionSwap();
 
+        if (activeBridgeTurn) {
+          if (bridgeTurnError) {
+            bridgeAdapter?.turnFailed(activeBridgeTurn.msgId, bridgeTurnError);
+          } else {
+            bridgeAdapter?.turnCompleted(activeBridgeTurn.msgId);
+          }
+          activeBridgeTurn = null;
+          bridgeTurnError = null;
+        }
+
         logger.debug(`[gemini] Main loop: turn completed, continuing to next iteration (queue size: ${messageQueue.size()})`);
       }
     }
@@ -1329,6 +1383,8 @@ export async function runGemini(opts: {
       logger.debug('[gemini]: Error while closing session', e);
     }
 
+    await bridgeAdapter?.stop();
+    bridgeAdapter = null;
     if (geminiBackend) {
       await geminiBackend.dispose();
     }

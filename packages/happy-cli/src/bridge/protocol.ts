@@ -16,7 +16,7 @@ const inboundTurnSchema = z.object({
     msgId: z.string().min(1),
     from: z.object({
         peerId: z.string().min(1),
-        agent: z.enum(['claude', 'codex']),
+        agent: z.enum(['claude', 'codex', 'cursor', 'gemini']),
         directory: z.string().min(1).optional(),
     }),
     replyTo: z.string().min(1).optional(),

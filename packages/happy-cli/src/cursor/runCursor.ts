@@ -30,6 +30,10 @@ import { MessageQueue2 } from '@/utils/MessageQueue2';
 import { hashObject } from '@/utils/deterministicJson';
 import { projectPath } from '@/projectPath';
 import { startHappyServer } from '@/claude/utils/startHappyServer';
+import { BridgeSessionAdapter } from '@/bridge/adapter';
+import { createBridgeTurnDeduper } from '@/bridge/dedupe';
+import { formatBridgeTurnText, readBridgeTurnMeta } from '@/bridge/protocol';
+import type { BridgeInboundTurn } from '@/bridge/types';
 import { MessageBuffer } from '@/ui/ink/messageBuffer';
 import { CursorDisplay } from '@/ui/ink/CursorDisplay';
 import { notifyDaemonSessionStarted, notifyDaemonSessionEnding } from '@/daemon/controlClient';
@@ -979,6 +983,22 @@ export async function runCursor(opts: {
 
   let currentTurnIdRef: string | null = null;
   const enableSubagentMcp = process.env.HAPPY_SUBAGENT_MCP === '1';
+  const bridgeTurns = createBridgeTurnDeduper();
+  const enqueueBridgeTurn = (turn: BridgeInboundTurn): boolean => {
+    if (!bridgeTurns.isNew(turn.msgId)) {
+      logger.debug(`[Cursor] Bridge turn ${turn.msgId} already queued; duplicate ignored`);
+      return false;
+    }
+    const mode: CursorMode = {
+      permissionMode: currentPermissionMode || 'default',
+      model: currentModel,
+      maxMode: currentMaxMode,
+    };
+    messageQueue.pushIsolated(formatBridgeTurnText(turn), mode, { bridgeTurn: turn });
+    logger.debug(`[Cursor] Bridge turn queued: ${turn.msgId} from ${turn.from.agent}`);
+    return true;
+  };
+  let bridgeAdapter: BridgeSessionAdapter | null = null;
   const happyServer = await startHappyServer(() => session, {
     useDaemonA2ARoute: opts.startedBy === 'daemon',
     isA2AInboxTurnActive: () => inboxMcpScopeStack.isAllowed(),
@@ -990,7 +1010,19 @@ export async function runCursor(opts: {
       getAbortSignal: () => abortController.signal,
     },
     onA2aMessage: handleUserMessage,
+    bridge: {
+      peerId: sessionTag,
+      getToken: () => bridgeAdapter?.token ?? null,
+      onTurn: async (turn) => ({ accepted: true, queued: enqueueBridgeTurn(turn) }),
+    },
   });
+  bridgeAdapter = new BridgeSessionAdapter({
+    peerId: sessionTag,
+    agent: 'cursor',
+    inboundUrl: happyServer.url,
+    directory: workspacePath,
+  });
+  bridgeAdapter.start();
   ensureCursorMcpHappy(workspacePath, happyServer.url);
   step('mcpServer');
   logger.debug(`[cursor] Happy MCP: url=${happyServer.url}, workspacePath=${workspacePath}, subagentMcp=${enableSubagentMcp}`);
@@ -1071,6 +1103,10 @@ export async function runCursor(opts: {
       }
 
       const { message: userMessage, mode, meta } = batch;
+      const bridgeTurn = readBridgeTurnMeta(meta);
+      if (bridgeTurn) {
+        bridgeAdapter?.turnStarted(bridgeTurn.msgId);
+      }
       const isA2AInboxTurn = !!(meta && typeof meta === 'object' && (meta as { a2aInboxTurn?: boolean }).a2aInboxTurn === true);
       const isCursorCompactTurn = !!(meta && typeof meta === 'object' && (meta as { cursorCompactTurn?: boolean }).cursorCompactTurn === true);
       const inboxTurnIdsAtStart = isA2AInboxTurn
@@ -1567,6 +1603,13 @@ export async function runCursor(opts: {
         }
 
         logger.debug(`[cursor] Turn completed (queue: ${messageQueue.size()})`);
+        if (bridgeTurn) {
+          if (turnSucceeded) {
+            bridgeAdapter?.turnCompleted(bridgeTurn.msgId);
+          } else {
+            bridgeAdapter?.turnFailed(bridgeTurn.msgId, `cursor turn ${turnEndStatus}`);
+          }
+        }
 
         // Re-fetch models after each turn: cursor-agent may have received upstream model updates.
         // This also validates currentModel and resets it if the key is no longer recognised.
@@ -1608,6 +1651,8 @@ export async function runCursor(opts: {
       logger.debug('[cursor]: Error closing session', e);
     }
 
+    await bridgeAdapter?.stop();
+    bridgeAdapter = null;
     happyServer.stop();
 
     if (process.stdin.isTTY) {

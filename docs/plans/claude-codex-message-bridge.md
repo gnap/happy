@@ -41,9 +41,9 @@ happy-bridge（独立进程，state/lock/log）
   ├─ 注册表：哪些会话在线（peerId、agent、pid、directory、threadId、入站地址与 token）
   ├─ 消息库：msg_id / from / to / reply_to / status / thread+turn
   ├─ 路由：send → 目标 adapter 的 /bridge/turn
-  └─ 控制接口：状态、peers、消息查询（CLI；App 面板后补）
+  └─ 控制接口：状态、peers、消息查询（CLI）
 
-每个会话进程内：bridge adapter（Claude / Codex runner 各自实现）
+每个会话进程内：bridge adapter（Claude / Codex / Cursor / Gemini runner 各自实现；ACP 后续）
   ├─ 启动时注册，失败每 5s 重试；bridge 后启动也能补上
   ├─ 在现有 happy MCP 的 HTTP server 上加 /bridge/turn 入站
   └─ 向 bridge 回报 turn 生命周期
@@ -239,8 +239,10 @@ list_peers shows the other sessions on this machine.
 待验证（总线版）：
 
 1. 真实 **Codex** 会话挂上总线（当前机器上的 Codex 会话还是旧 adapter，需要重启进程）。
-2. daemon 在 bridge **缺席**时拉起的那条分支（`Starting bridge`）。
-3. Codex 侧忙时两条消息的顺序（与 Claude 共用 `MessageQueue2.pushIsolated`，未单独实测）。
+2. Cursor / Gemini adapter 已接线（注册、入站入队、turn 事件），但这台机器没有可用的
+   Cursor/Gemini 凭据，未做真实会话验证。
+3. daemon 在 bridge **缺席**时拉起的那条分支（`Starting bridge`）。
+4. Codex 侧忙时两条消息的顺序（与 Claude 共用 `MessageQueue2.pushIsolated`，未单独实测）。
 
 ## 10. 不采用
 
@@ -250,14 +252,15 @@ list_peers shows the other sessions on this machine.
 - 第二个 app-server client（`codex app-server proxy --sock` 或独立 `unix://` app-server）。
 - 转发最终文本、模拟子 agent、代理并合成 turn 事件。
 - 跨主机的总线（v1 不做）。
+- 为 App 暴露 bridge 的 API（daemon 路由或 App 面板）：bridge 只服务本机 CLI 会话，App 没有单独查询它的理由。
 
 ## 11. 实施顺序
 
 1. ~~bridge 骨架~~：state/lock、注册表、消息库、`/send`、事件接收、控制接口。
 2. ~~Codex adapter~~ / ~~Claude adapter~~：注册、`/bridge/turn` 入队、turn 事件回报。
 3. ~~工具~~：`list_peers` + `send_to_peer(text, to?, reply_to?)`。
-4. ~~端到端（成对版）~~：已被总线版取代，总线版待重跑。
-5. ~~去重~~；App 面板后续（只读：谁在总线上、最近的跨会话消息）。
+4. ~~端到端~~：总线版已实测（真 Claude + 假 peer；两个真 Claude 会话 A→B→A）。
+5. ~~去重~~。App 面板不做：bridge 的消费者是 CLI 会话里的模型，App 看到的已经是注入到会话里的普通 turn；不为它加 App API。
 
 ---
 

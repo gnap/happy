@@ -41,7 +41,7 @@ describe('parseBridgeInboundTurn', () => {
         expect(parseBridgeInboundTurn({ from: TURN.from, text: 'x' })).toBeNull();
         expect(parseBridgeInboundTurn({ msgId: 'm-1', text: 'x' })).toBeNull();
         expect(parseBridgeInboundTurn({ msgId: 'm-1', from: TURN.from })).toBeNull();
-        expect(parseBridgeInboundTurn({ msgId: 'm-1', from: { peerId: 'c', agent: 'cursor' }, text: 'x' })).toBeNull();
+        expect(parseBridgeInboundTurn({ msgId: 'm-1', from: { peerId: 'c', agent: 'unknown' }, text: 'x' })).toBeNull();
     });
 });
 

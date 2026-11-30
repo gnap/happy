@@ -7,7 +7,7 @@
  * any pairing record.
  */
 
-export type BridgeAgent = 'claude' | 'codex';
+export type BridgeAgent = 'claude' | 'codex' | 'cursor' | 'gemini';
 
 /** What a session sends to attach itself to the bus. */
 export type BridgeRegistration = {
