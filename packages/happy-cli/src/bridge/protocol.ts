@@ -16,7 +16,7 @@ const inboundTurnSchema = z.object({
     msgId: z.string().min(1),
     from: z.object({
         peerId: z.string().min(1),
-        agent: z.enum(['claude', 'codex']),
+        agent: z.enum(['claude', 'codex', 'cursor', 'gemini']),
         directory: z.string().min(1).optional(),
     }),
     replyTo: z.string().min(1).optional(),
@@ -36,6 +36,10 @@ export function formatBridgeTurnText(turn: BridgeInboundTurn): string {
         : `${turn.from.agent} (peer ${turn.from.peerId})`;
     const header = [
         `[Happy bridge] message ${turn.msgId} from ${from}.`,
+        // Factual, and the only claim that belongs in peer-controlled text: a cautious model is
+        // right not to trust "the user authorized this" when it arrives from the peer. The
+        // authorization itself is a developer instruction from this session's own CLI.
+        'This is another of your user\'s local agent sessions on this machine.',
         ...(turn.replyTo ? [`This message answers ${turn.replyTo}.`] : []),
         `Answer with send_to_peer(text, reply_to="${turn.msgId}") if a reply is needed; `
         + 'list_peers shows the other sessions on this machine.',

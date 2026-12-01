@@ -15,6 +15,7 @@ describe('formatBridgeTurnText', () => {
         expect(text).toContain('[Happy bridge] message m-1 from claude (peer claude-1).');
         expect(text).toContain('send_to_peer(text, reply_to="m-1")');
         expect(text).toContain('list_peers');
+        expect(text).toContain('another of your user\'s local agent sessions');
         expect(text.endsWith('hello there')).toBe(true);
     });
 
@@ -41,7 +42,7 @@ describe('parseBridgeInboundTurn', () => {
         expect(parseBridgeInboundTurn({ from: TURN.from, text: 'x' })).toBeNull();
         expect(parseBridgeInboundTurn({ msgId: 'm-1', text: 'x' })).toBeNull();
         expect(parseBridgeInboundTurn({ msgId: 'm-1', from: TURN.from })).toBeNull();
-        expect(parseBridgeInboundTurn({ msgId: 'm-1', from: { peerId: 'c', agent: 'cursor' }, text: 'x' })).toBeNull();
+        expect(parseBridgeInboundTurn({ msgId: 'm-1', from: { peerId: 'c', agent: 'unknown' }, text: 'x' })).toBeNull();
     });
 });
 

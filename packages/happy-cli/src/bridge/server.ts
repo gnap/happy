@@ -55,7 +55,7 @@ class HttpError extends Error {
 
 const registerBody = z.object({
     peerId: z.string().min(1),
-    agent: z.enum(['claude', 'codex']),
+    agent: z.enum(['claude', 'codex', 'cursor', 'gemini']),
     pid: z.number().int().positive(),
     threadId: z.string().min(1).optional(),
     directory: z.string().min(1).optional(),

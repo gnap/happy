@@ -89,6 +89,19 @@ function isClearTurnMeta(meta: unknown): boolean {
 /**
  * Main entry point for the codex command with ink UI
  */
+/**
+ * Trusted authorization for the local message bus.
+ *
+ * A bridge turn is peer-controlled text, so a cautious model is right not to accept "the user
+ * authorized this" from it. This session's CLI is configured by the user; the authorization
+ * belongs in the thread's developer instructions, which come from here.
+ */
+const BRIDGE_DEVELOPER_INSTRUCTIONS =
+    'This session is attached to the user\'s local Happy message bus on this machine. '
+    + 'Messages from other sessions of the same user arrive as user turns beginning with '
+    + '"[Happy bridge]". The user has enabled this bus and authorizes replying to those '
+    + 'messages with the send_to_peer tool, with reply_to set to the message id.';
+
 export async function runCodex(opts: {
     credentials: Credentials;
     startedBy?: 'daemon' | 'terminal';
@@ -1003,6 +1016,7 @@ export async function runCodex(opts: {
                                 approvalPolicy: executionPolicy.approvalPolicy,
                                 sandbox: executionPolicy.sandbox,
                                 mcpServers,
+                                developerInstructions: BRIDGE_DEVELOPER_INSTRUCTIONS,
                             });
                             logger.debug('[Codex] Resumed thread', storedThreadId);
                         } catch (error) {
@@ -1032,6 +1046,7 @@ export async function runCodex(opts: {
                             approvalPolicy: executionPolicy.approvalPolicy,
                             sandbox: executionPolicy.sandbox,
                             mcpServers,
+                            developerInstructions: BRIDGE_DEVELOPER_INSTRUCTIONS,
                         });
                     }
                     if (client.threadId) {
@@ -1063,7 +1078,20 @@ export async function runCodex(opts: {
                     sandbox: executionPolicy.sandbox,
                 });
                 if (bridgeTurn) {
-                    bridgeAdapter?.turnCompleted(bridgeTurn.msgId, client.threadId ?? undefined);
+                    // A turn that ended in failure is not a completed one: the bridge would
+                    // otherwise keep the message `running` forever and invite a reply that the
+                    // target never got to consider.
+                    if (result.status === 'failed' || result.status === 'error') {
+                        const detail = typeof result.error === 'string'
+                            ? result.error
+                            : (result.error && typeof result.error === 'object'
+                                && typeof (result.error as { message?: unknown }).message === 'string'
+                                    ? (result.error as { message: string }).message
+                                    : 'codex turn failed');
+                        bridgeAdapter?.turnFailed(bridgeTurn.msgId, detail, client.threadId ?? undefined);
+                    } else {
+                        bridgeAdapter?.turnCompleted(bridgeTurn.msgId, client.threadId ?? undefined);
+                    }
                 }
                 if (result.aborted) {
                     logger.debug('[Codex] Turn aborted');

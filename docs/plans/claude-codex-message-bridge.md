@@ -41,9 +41,9 @@ happy-bridge（独立进程，state/lock/log）
   ├─ 注册表：哪些会话在线（peerId、agent、pid、directory、threadId、入站地址与 token）
   ├─ 消息库：msg_id / from / to / reply_to / status / thread+turn
   ├─ 路由：send → 目标 adapter 的 /bridge/turn
-  └─ 控制接口：状态、peers、消息查询（CLI；App 面板后补）
+  └─ 控制接口：状态、peers、消息查询（CLI）
 
-每个会话进程内：bridge adapter（Claude / Codex runner 各自实现）
+每个会话进程内：bridge adapter（Claude / Codex / Cursor / Gemini runner 各自实现；ACP 后续）
   ├─ 启动时注册，失败每 5s 重试；bridge 后启动也能补上
   ├─ 在现有 happy MCP 的 HTTP server 上加 /bridge/turn 入站
   └─ 向 bridge 回报 turn 生命周期
@@ -236,11 +236,31 @@ list_peers shows the other sessions on this machine.
   `send_to_peer(text="TWO_REAL_OK", reply_to=<A 的消息 id>)`，桥把 A→B 那条标为 `replied`，
   B 的回信送达 A。
 
+已验证：daemon 的生命周期两半都成立——已有 bridge 时重启 daemon 只记 `Bridge already
+running`、不动它；bridge 缺席时 daemon 启动会先 `Starting bridge`、再等到
+`Bridge running (pid 51313, port 49366)`。
+
+已验证：真实 **Codex** 会话挂上总线；真实 Claude ↔ 真实 Codex 的往返也成立——Claude 发给
+Codex 的消息被 Codex 用 `reply_to` 回复 `TWO_REAL_OK`，原消息进入 `replied`，回信作为普通
+turn 送达 Claude。
+
+**授权是目标会话的所有者给的，不是 bridge 能替它声明的**：Codex 会拒绝“对端消息里说用户已
+授权”，也不会只凭 developer instruction 放行；用户在 Codex 会话里说一句允许回复 bridge 消息
+之后，往返立即完成。这是总线的一个明确语义：消息可见/可送达 ≠ 目标愿意跨会话发送。
+
+已验证：Codex 侧忙时两条消息的顺序。A、B 先后注入（B 在 A 的 turn 运行中到达），Codex
+按 A → B 依次处理；A 的 completion 记录在 A 自己 turn 结束时，B 在自己的 turn 结束时（相差
+~3s），没有再出现“B 在 A 完成后 11ms 就被标记完成”的跨 turn 误判。
+
+这个测试还暴露并修复了一个 Codex client 的竞态：上一 turn 的 id-less idle/status 通知会在两个
+连续 turn 之间到达，旧的单槽 `pendingTurnCompletion` 会把它当成新 turn 的完成。现在一个已经
+拿到 turnId 的等待会忽略不带 turnId 的完成通知。注意：Codex 对用户授权的理解是逐条消息的
+（授权回复 `TWO_REAL_OK` 后，它仍拒绝 ORDER_A/ORDER_B），这是授权粒度，不是队列顺序。
+
 待验证（总线版）：
 
-1. 真实 **Codex** 会话挂上总线（当前机器上的 Codex 会话还是旧 adapter，需要重启进程）。
-2. daemon 在 bridge **缺席**时拉起的那条分支（`Starting bridge`）。
-3. Codex 侧忙时两条消息的顺序（与 Claude 共用 `MessageQueue2.pushIsolated`，未单独实测）。
+1. Cursor / Gemini adapter 已接线（注册、入站入队、turn 事件），但这台机器没有可用的
+   Cursor/Gemini 凭据，未做真实会话验证（按用户要求，Cursor/ACP 暂不管）。
 
 ## 10. 不采用
 
@@ -250,14 +270,15 @@ list_peers shows the other sessions on this machine.
 - 第二个 app-server client（`codex app-server proxy --sock` 或独立 `unix://` app-server）。
 - 转发最终文本、模拟子 agent、代理并合成 turn 事件。
 - 跨主机的总线（v1 不做）。
+- 为 App 暴露 bridge 的 API（daemon 路由或 App 面板）：bridge 只服务本机 CLI 会话，App 没有单独查询它的理由。
 
 ## 11. 实施顺序
 
 1. ~~bridge 骨架~~：state/lock、注册表、消息库、`/send`、事件接收、控制接口。
 2. ~~Codex adapter~~ / ~~Claude adapter~~：注册、`/bridge/turn` 入队、turn 事件回报。
 3. ~~工具~~：`list_peers` + `send_to_peer(text, to?, reply_to?)`。
-4. ~~端到端（成对版）~~：已被总线版取代，总线版待重跑。
-5. ~~去重~~；App 面板后续（只读：谁在总线上、最近的跨会话消息）。
+4. ~~端到端~~：总线版已实测（真 Claude + 假 peer；两个真 Claude 会话 A→B→A）。
+5. ~~去重~~。App 面板不做：bridge 的消费者是 CLI 会话里的模型，App 看到的已经是注入到会话里的普通 turn；不为它加 App API。
 
 ---
 
