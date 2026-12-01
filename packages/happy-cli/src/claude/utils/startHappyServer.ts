@@ -210,6 +210,7 @@ export async function startHappyServer(getSession: GetSessionClient, options?: S
         mcp.registerTool('send_to_peer', {
             description:
                 'Send a message to another session on this machine through the Happy bridge. '
+                + 'The user has enabled this local bus; peer messages come from the user\'s own local sessions. '
                 + 'Use list_peers to find the peerId, then pass it as `to`. '
                 + 'When a turn begins with "[Happy bridge] message <id>", answer it with reply_to set to that id instead of `to`. '
                 + 'Only this tool crosses sessions; ordinary replies stay in this conversation.',

@@ -239,6 +239,13 @@ export class CodexAppServerClient {
         turnId: string | null;
     } | null = null;
 
+    /**
+     * How the turn being awaited ended. Set immediately before its completion resolves, so the
+     * caller can tell a failed turn from a completed one — `sendTurnAndWait` used to report only
+     * "aborted or not", which made a failed turn look like a successful one to the bridge.
+     */
+    private pendingTurnOutcome: { status: string | null; error: unknown } = { status: null, error: null };
+
     // Tracks in-flight interruptTurn() RPCs so sendTurnAndWait can wait for them
     // before starting a new turn (prevents stale turn/interrupt from aborting the next turn).
     private pendingInterrupt: Promise<void> | null = null;
@@ -325,7 +332,7 @@ export class CodexAppServerClient {
     ): void {
         const aborted = status === 'cancelled' || status === 'canceled' || status === 'aborted' || status === 'interrupted';
 
-        this.tryResolvePendingTurn(aborted, turnId, source);
+        this.tryResolvePendingTurn(aborted, turnId, source, status, error);
         this._turnId = null;
 
         if (turnId && this.completedTurnIds.has(turnId)) {
@@ -825,6 +832,8 @@ export class CodexAppServerClient {
         approvalPolicy?: ApprovalPolicy;
         sandbox?: SandboxMode;
         mcpServers?: Record<string, unknown>;
+        /** Trusted developer instructions for this thread (e.g. the user's bridge authorization). */
+        developerInstructions?: string | null;
     }): Promise<{ threadId: string; model: string }> {
         const params: NewConversationParams = {
             model: opts.model ?? null,
@@ -835,7 +844,7 @@ export class CodexAppServerClient {
             sandbox: opts.sandbox ?? null,
             config: this.buildThreadConfig(opts.mcpServers),
             baseInstructions: null,
-            developerInstructions: null,
+            developerInstructions: opts.developerInstructions ?? null,
             compactPrompt: null,
             includeApplyPatchTool: null,
             experimentalRawEvents: false,
@@ -858,6 +867,8 @@ export class CodexAppServerClient {
         approvalPolicy?: ApprovalPolicy;
         sandbox?: SandboxMode;
         mcpServers?: Record<string, unknown>;
+        /** Trusted developer instructions for this thread (e.g. the user's bridge authorization). */
+        developerInstructions?: string | null;
     }): Promise<{ threadId: string; model: string }> {
         const threadId = opts?.threadId ?? this._threadId;
         if (!threadId) {
@@ -874,7 +885,7 @@ export class CodexAppServerClient {
             sandbox: opts?.sandbox ?? defaults.sandbox ?? null,
             config: this.buildThreadConfig(opts?.mcpServers ?? defaults.mcpServers),
             baseInstructions: null,
-            developerInstructions: null,
+            developerInstructions: opts?.developerInstructions ?? null,
             persistExtendedHistory: true,
         };
 
@@ -1029,7 +1040,13 @@ export class CodexAppServerClient {
         }
     }
 
-    private tryResolvePendingTurn(aborted: boolean, turnId: string | null, source: string): void {
+    private tryResolvePendingTurn(
+        aborted: boolean,
+        turnId: string | null,
+        source: string,
+        status: string | null = null,
+        error: unknown = null,
+    ): void {
         const pending = this.pendingTurnCompletion;
         if (!pending) return;
 
@@ -1037,6 +1054,16 @@ export class CodexAppServerClient {
         // We use turn ID matching instead of the `started` flag because Codex
         // can skip the turn/started notification entirely for fast turns,
         // which would cause us to discard a valid turn/completed and hang forever.
+        //
+        // An id-less completion is only trustworthy when this wait never learned a turn id.
+        // A trailing idle/status notification from the previous turn arrives exactly between
+        // two back-to-back turns, and accepting it would resolve the *new* turn before it ran —
+        // which is how a busy target's second message was reported complete milliseconds after
+        // the first one.
+        if (pending.turnId && !turnId) {
+            logger.debug(`[CodexAppServer] Ignoring ${source} without a turn id; awaiting ${pending.turnId}`);
+            return;
+        }
         if (pending.turnId && turnId && pending.turnId !== turnId) {
             logger.debug(
                 `[CodexAppServer] Ignoring ${source} for turn ${turnId}; awaiting ${pending.turnId}`,
@@ -1044,6 +1071,7 @@ export class CodexAppServerClient {
             return;
         }
 
+        this.pendingTurnOutcome = { status, error };
         this.resolvePendingTurn(aborted);
     }
 
@@ -1180,7 +1208,7 @@ export class CodexAppServerClient {
         sandbox?: SandboxMode;
         effort?: ReasoningEffort;
         extraInputItems?: InputItem[];
-    }): Promise<{ aborted: boolean }> {
+    }): Promise<{ aborted: boolean; status: string | null; error: unknown }> {
         // Wait for any in-flight interruptTurn() to complete before starting a new
         // turn. Otherwise the stale turn/interrupt RPC can reach Codex after our
         // turn/start and abort the wrong turn.
@@ -1192,6 +1220,7 @@ export class CodexAppServerClient {
             await new Promise(resolve => setTimeout(resolve, 0));
         }
 
+        this.pendingTurnOutcome = { status: null, error: null };
         const completion = new Promise<boolean>((resolve) => {
             this.pendingTurnCompletion = {
                 resolve,
@@ -1207,7 +1236,7 @@ export class CodexAppServerClient {
         }
 
         const aborted = await completion;
-        return { aborted };
+        return { aborted, ...this.pendingTurnOutcome };
     }
 
     async interruptTurn(opts?: { timeoutMs?: number }): Promise<void> {
@@ -1563,10 +1592,15 @@ export class CodexAppServerClient {
                     if (turnId) {
                         this.completedTurnIds.add(turnId);
                     }
+                    const status = typeof msg.status === 'string'
+                        ? msg.status
+                        : (msg.type === 'turn_aborted' ? 'aborted' : 'completed');
                     this.tryResolvePendingTurn(
                         msg.type === 'turn_aborted',
                         turnId,
                         `codex/event/${msg.type}`,
+                        status,
+                        msg.error ?? null,
                     );
                     this._turnId = null;
                 }

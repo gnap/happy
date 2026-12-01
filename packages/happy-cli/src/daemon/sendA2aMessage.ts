@@ -5,6 +5,7 @@ import { join } from 'node:path';
 import { configuration, serverHttpsAgent } from '@/configuration';
 import { encrypt, encodeBase64 } from '@/api/encryption';
 import { readCredentials, readDaemonState } from '@/persistence';
+import { readSessionKey as readPersistedSessionKey } from '@/api/sessionKeyPersistence';
 import { sendA2aOverPeerSocket } from './peerSocket';
 
 type SendA2AOptions = {
@@ -30,6 +31,17 @@ export async function readDaemonSessionKey(sessionId: string): Promise<Uint8Arra
   const tag = sessionEntry?.sessionTag
     ?? Object.values(state?.sessions ?? {}).find(s => s.directory === sessionEntry?.directory)?.sessionTag
     ?? (knownPrefix !== 'claude' ? cursorTagFallback : '');
+  // The CLI persists a data-key session's content key by tag (`session-key-<hash>`), and that is
+  // the only copy for agents that never wrote the legacy `<agent>-session-key-<tag>` files — Codex
+  // and Gemini, whose messages the old lookup therefore decrypted as garbage (null), silently
+  // turning profile recovery into "no message with profileId meta".
+  if (tag) {
+    const persisted = readPersistedSessionKey(tag);
+    if (persisted) {
+      return persisted;
+    }
+  }
+
   const keyPrefixes = (() => {
     if (knownPrefix) return [knownPrefix];
     // Fall back to both known agent key families for older daemon state.
