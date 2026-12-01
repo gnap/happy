@@ -820,16 +820,12 @@ function normalizeSessionEnvelopeContent(
     createdAt: number,
     meta: MessageMeta | undefined,
 ): NormalizedMessage | null {
-    // Session protocol requires turn id on all agent-originated envelopes.
-    // Drop malformed agent events without turn to avoid attaching stray messages.
-    // Permission lifecycle events are exempt: they attach to tool messages by call id and
-    // never render on their own, and the CLI emits them from the permission handler, which
-    // knows the call but not the turn — dropping them there would leave a request reading as
-    // pending (or a result unseen) on every channel except the server's agentState echo.
-    if (envelope.role === 'agent' && !envelope.turn
-        && envelope.ev.t !== 'permission-request' && envelope.ev.t !== 'permission-result') {
-        return null;
-    }
+    // A turn id is what the protocol asks of agent-originated envelopes, but a missing one is not
+    // a reason to throw the message away: the envelope still names its own id and time, and the
+    // only thing a turn adds is grouping. Dropping these is what made a live session show a reply
+    // that the log plainly held — the CLI had emitted it from a turn whose start it never wrote.
+    // Permission lifecycle events are exempt by design: they attach to tool messages by call id
+    // and never render on their own.
 
     const messageId = envelope.id;
     const messageCreatedAt = envelope.time;

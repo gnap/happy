@@ -6847,6 +6847,14 @@ class Sync {
         if (getSession(serverId)) return serverId;
         for (const session of Object.values(getSessions())) {
             if (session.serverSessionId === serverId) return session.id;
+            // A local-first session's own channel names it by the public uid, and that uid may be
+            // the address in the frame even when this App's row ended up keyed by the server id
+            // (the server's list answered before any daemon row existed to fold into). Resolving
+            // it here is what keeps a log entry or an update from landing on a store key no row
+            // is read by — the shape where replies exist and the screen stays empty.
+            if (session.metadata?.sessionUid === serverId || session.sessionUid === serverId) {
+                return session.id;
+            }
         }
         return serverId;
     }
@@ -7781,18 +7789,23 @@ class Sync {
         // It stays even though entries are pushed as well — it is what recovers a frame the socket
         // missed while it was down.
         if (body?.t === 'log-grew' && body.id) {
-            if (this.preferredChannel(body.id) !== route) {
+            // The session's own channel names it by whatever address it holds (its uid, for a
+            // local-first lineage); the row this App reads may be keyed by the server id. Resolve
+            // once, so the hint, the head it carries and the read it schedules are all about the
+            // row the screen actually reads.
+            const id = this.rowIdForServerId(body.id);
+            if (this.preferredChannel(id) !== route) {
                 return;
             }
             // The hint carries where the log now ends, so a reader that is already there has
             // nothing to do. Without this the App read the log every time anything was appended —
             // a round trip, a decrypt and a store write to learn that the entry had already arrived
             // over this very socket, which is a radio waking up every couple of seconds on a phone.
-            this.lastHintHeads.set(body.id, body.head ?? '(none)');
-            if (this.isAtLogHead(body.id, body.head)) {
+            this.lastHintHeads.set(id, body.head ?? '(none)');
+            if (this.isAtLogHead(id, body.head)) {
                 return;
             }
-            this.scheduleLogGrewRead(body.id);
+            this.scheduleLogGrewRead(id);
             return;
         }
         // An entry the session wrote to its log, pushed as it was appended. Applying it here is what
@@ -7801,12 +7814,13 @@ class Sync {
         // to this route — a session pinned to the server reads the same bytes from there, and
         // applying both would be the one path the dedup is not set up to cover.
         if (body?.t === 'log-entry' && body.id && body.entry) {
-            if (this.preferredChannel(body.id) === route) {
+            const id = this.rowIdForServerId(body.id);
+            if (this.preferredChannel(id) === route) {
                 // An agent streaming output appends entries in bursts; applying and rendering each
                 // one separately re-rendered the whole visible list per entry, which is the
                 // "message page takes seconds to update" shape. Entries are batched into one
                 // store update instead.
-                this.queuePushedEntry(body.id, body.entry, body.anchor);
+                this.queuePushedEntry(id, body.entry, body.anchor);
             }
             return;
         }
