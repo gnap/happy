@@ -452,6 +452,7 @@ export const ja: TranslationStructure = {
         channelWhyReachable: 'セッションがLAN対応を宣言し、マシンがこのネットワーク上にあります',
         channelWhyNotDeclared: 'セッションがLAN未対応の古い版です。再起動してください',
         channelWhyNotOnNetwork: 'このネットワークでマシンが見つかりません',
+        channelWhyDaemonAbsent: 'このマシンにはこのセッションの履歴がありません。サーバーのコピーを読み込んでいます',
         channelWhyNoKey: 'このデバイスにこのマシンの鍵がありません',
         channelWhyUnknown: 'セッション情報を待っています',
         machineStatus: 'マシンの状態',

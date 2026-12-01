@@ -34,6 +34,7 @@ function channelReasonText(reason: ChannelReason): string {
         case 'reachable': return t('sessionInfo.channelWhyReachable');
         case 'not-declared': return t('sessionInfo.channelWhyNotDeclared');
         case 'not-on-network': return t('sessionInfo.channelWhyNotOnNetwork');
+        case 'daemon-absent': return t('sessionInfo.channelWhyDaemonAbsent');
         case 'no-machine-key': return t('sessionInfo.channelWhyNoKey');
         case 'by-priority': return t('sessionInfo.channelWhyByPriority');
         case 'server-down-relay': return t('sessionInfo.channelWhyServerDownRelay');

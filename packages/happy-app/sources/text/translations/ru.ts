@@ -343,6 +343,7 @@ export const ru: TranslationStructure = {
         channelWhyReachable: 'Сессия поддерживает LAN, машина в этой сети',
         channelWhyNotDeclared: 'Сессия запущена без поддержки LAN, перезапустите её',
         channelWhyNotOnNetwork: 'Машина не найдена в этой сети',
+        channelWhyDaemonAbsent: 'У машины нет истории этого сеанса; читается копия с сервера',
         channelWhyNoKey: 'На этом устройстве нет ключа для машины',
         channelWhyUnknown: 'Ожидание данных сессии',
         machineStatus: 'Состояние машины',

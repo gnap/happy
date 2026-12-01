@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { judgeDaemonPage, pageMovedTheLog, planDaemonRead } from './windowPlan';
+import { judgeDaemonPage, judgeStaleAnchor, pageMovedTheLog, planDaemonRead } from './windowPlan';
 
 describe('planDaemonRead', () => {
     it('continues from the window it already holds', () => {
@@ -27,6 +27,18 @@ describe('pageMovedTheLog', () => {
 
     it('is true when the anchor was pruned, so what is held describes a different log', () => {
         expect(pageMovedTheLog({ hasNewer: false, reset: true })).toBe(true);
+    });
+});
+
+describe('judgeStaleAnchor', () => {
+    it('extends a held window instead of replacing it with a log that may be shorter', () => {
+        // A stale persisted cursor means the tail is the only page this log can answer with. It is
+        // not the whole conversation, so it may not stand in for the window the App already has.
+        expect(judgeStaleAnchor({ hasWindow: true })).toEqual({ kind: 'extend' });
+    });
+
+    it('replaces when there is no window to keep', () => {
+        expect(judgeStaleAnchor({ hasWindow: false })).toEqual({ kind: 'replace' });
     });
 });
 

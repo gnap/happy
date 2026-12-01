@@ -88,6 +88,31 @@ describe('reducer', () => {
             expect(result2.messages).toHaveLength(0);
         });
 
+        it('should deduplicate agent messages by localId across channels', () => {
+            const state = createReducer();
+            const first: NormalizedMessage[] = [{
+                id: 'server-msg-1',
+                localId: 'envelope-1',
+                createdAt: 1000,
+                role: 'agent',
+                isSidechain: false,
+                content: [{ type: 'text', text: 'Only once', uuid: 'u1', parentUUID: null }],
+            }];
+            expect(reducer(state, first).messages).toHaveLength(1);
+
+            // The daemon copy has the same localId but a different wire id.
+            const second: NormalizedMessage[] = [{
+                id: 'lan-log-1',
+                localId: 'envelope-1',
+                createdAt: 1000,
+                role: 'agent',
+                isSidechain: false,
+                content: [{ type: 'text', text: 'Only once', uuid: 'u1', parentUUID: null }],
+            }];
+            expect(reducer(state, second).messages).toHaveLength(0);
+            expect(state.messageIds.has('lan-log-1')).toBe(true);
+        });
+
         it('should deduplicate user messages by message id when no localId', () => {
             const state = createReducer();
             

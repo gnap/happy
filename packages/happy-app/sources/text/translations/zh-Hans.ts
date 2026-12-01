@@ -396,6 +396,7 @@ export const zhHans: TranslationStructure = {
         channelWhyReachable: '会话已声明支持局域网，且机器在当前网络中',
         channelWhyNotDeclared: '会话版本较旧，不支持局域网，请重启',
         channelWhyNotOnNetwork: '当前网络中未发现该机器',
+        channelWhyDaemonAbsent: '该机器没有此会话的历史记录，正在读取服务器副本',
         channelWhyNoKey: '此设备上没有该机器的密钥',
         channelWhyUnknown: '正在等待会话信息',
         machineStatus: '机器状态',

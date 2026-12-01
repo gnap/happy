@@ -495,12 +495,13 @@ export async function readSessionOverLan(options: {
             }
             // The daemon answered and has no log for this session: true of every one of its
             // addresses, so there is nothing to gain from asking the rest.
+            return { kind: 'absent', baseUrl: cached.baseUrl };
         } catch (error) {
             // The address is a memory, and what it names may have moved, gone, or restarted with a
             // different port — so an address that does not answer is rediscovered rather than
             // reported. A daemon that answered and refused is a different thing, and one this App
             // cannot fix by looking around: a rejected proof or a server error belongs to the
-            // caller. The token's own expiry no longer reaches here at all; `getLanCredential`
+            // caller. The token's own expiry no longer reaches here at all: `getLanCredential`
             // replaces a token before it dies and retries once after a rejection.
             if (error instanceof LanRequestError) {
                 return { kind: 'refused', baseUrl: cached.baseUrl, status: error.status };
@@ -508,7 +509,6 @@ export async function readSessionOverLan(options: {
             // Nothing answered there. That is a reason to try another address, not a reason to give
             // up on the machine — and it is the fact the caller records against this address.
         }
-        return { kind: 'absent', baseUrl: cached.baseUrl };
     }
 
     let attempt: LanAttempt = { kind: 'absent', baseUrl: options.candidates[0]?.baseUrl ?? '' };

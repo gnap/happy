@@ -394,6 +394,7 @@ export const es: TranslationStructure = {
         channelWhyReachable: 'La sesión admite LAN y la máquina está en esta red',
         channelWhyNotDeclared: 'La sesión no admite LAN, reiníciala',
         channelWhyNotOnNetwork: 'La máquina no se ve en esta red',
+        channelWhyDaemonAbsent: 'La máquina no tiene historial de esta sesión; se lee la copia del servidor',
         channelWhyNoKey: 'No hay clave de esta máquina en este dispositivo',
         channelWhyUnknown: 'Esperando datos de la sesión',
         machineStatus: 'Estado de la máquina',
