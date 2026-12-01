@@ -132,6 +132,20 @@ export type ThreadGoalClearedNotification = {
     threadId: ThreadId;
 };
 
+export type ThreadGoalGetParams = {
+    threadId: ThreadId;
+};
+
+export type ThreadGoalGetResponse = {
+    goal: ThreadGoal | null;
+};
+
+export type ThreadCompactStartParams = {
+    threadId: ThreadId;
+};
+
+export type ThreadCompactStartResponse = Record<string, never>;
+
 export type ThreadGoalSetParams = {
     threadId: ThreadId;
     objective?: string | null;

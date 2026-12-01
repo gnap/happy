@@ -61,6 +61,7 @@ const DEFAULT_COMMANDS: CommandItem[] = [
 // Command descriptions for known tools/commands
 const COMMAND_DESCRIPTIONS: Record<string, string> = {
     // Default commands
+    goal: 'Set or view the long-running goal',
     compact: 'Compact the conversation history',
     
     // Common tool commands

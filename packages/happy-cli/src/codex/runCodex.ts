@@ -46,6 +46,7 @@ import { resolveCodexExecutionPolicy, shouldAutoApproveCodexApproval } from './e
 import { applyNetworkProxyPolicy, networkProxySettled, reassertNetworkProxy, resetNetworkProxyPolicy } from '@/utils/networkProxy';
 import { initialProfileIdFromEnv } from '@/utils/profileEnv';
 import { mapCodexMcpMessageToSessionEnvelopes, mapCodexProcessorMessageToSessionEnvelopes } from './utils/sessionProtocolMapper';
+import { CODEX_SLASH_COMMANDS, codexGoalToActiveGoal, parseCodexGoalCommand, readCodexGoal, readCodexGoalTurnMeta, type CodexGoalCommand, type CodexGoalView } from './goal';
 
 type ReadyEventOptions = {
     pending: unknown;
@@ -386,9 +387,26 @@ export async function runCodex(opts: {
      */
     let bridgeAdapter: BridgeSessionAdapter | null = null;
 
+    /** The goal the current Codex thread is aiming at, when it has one. */
+    let currentGoal: CodexGoalView | null = null;
+
     /**
-     * Local commands the runner handles itself (`/clear`). Assigned once the app-server client
-     * exists; until then a message simply falls through to the model.
+     * Mirror the goal into agentState, which is what the App's badge reads.
+     *
+     * The App's three-state view also serves Claude's goal-status attachments, so Codex's finer
+     * statuses are collapsed by `codexGoalToActiveGoal` rather than exposing a second shape.
+     */
+    const mirrorGoal = (goal: CodexGoalView | null): void => {
+        currentGoal = goal;
+        session.updateAgentState((state) => ({
+            ...state,
+            activeGoal: goal ? codexGoalToActiveGoal(goal) : null,
+        }));
+    };
+
+    /**
+     * Local commands the runner handles itself (`/clear`, `/goal`). Assigned once the app-server
+     * client exists; until then a message simply falls through to the model.
      */
     let handleLocalCommand: ((text: string) => boolean) | null = null;
 
@@ -397,6 +415,13 @@ export async function runCodex(opts: {
      * so a mode change must also release requests that were already waiting (see approvePending).
      */
     let sandboxManagedByHappy = false;
+
+    // The App's command menu is metadata-driven, like Claude's. Codex has no SDK list to read,
+    // so publish the commands this integration actually handles locally.
+    void session.updateMetadata((metadata) => ({
+        ...metadata,
+        slashCommands: [...CODEX_SLASH_COMMANDS],
+    })).catch((error) => logger.debug('[Codex] Failed to publish slash commands', error));
 
     let handleUserMessage: ((message: UserMessage) => void) | null = null;
     handleUserMessage = (message) => {
@@ -680,20 +705,58 @@ export async function runCodex(opts: {
         } catch (error) {
             logger.warn('[Codex] /clear: app-server restart failed', error);
         }
+        // A fresh thread has no goal; the old badge would otherwise outlive the conversation.
+        mirrorGoal(null);
         messageBuffer.addMessage('Conversation cleared', 'status');
         session.sendSessionEvent({ type: 'message', message: 'Conversation cleared' });
     };
 
     handleLocalCommand = (text) => {
-        if (text.trim() !== '/clear') return false;
-        // The loop owns the app-server; disconnecting here would abort whatever turn is in
-        // flight. Queue the clear ahead of pending messages and let the loop perform it at the
-        // next turn boundary. The pending items stay queued and run in the new thread.
-        messageQueue.pushIsolatedPriority('', {
+        const trimmed = text.trim();
+        if (trimmed === '/clear') {
+            // The loop owns the app-server; disconnecting here would abort whatever turn is in
+            // flight. Queue the clear ahead of pending messages and let the loop perform it at the
+            // next turn boundary. The pending items stay queued and run in the new thread.
+            messageQueue.pushIsolatedPriority('', {
+                permissionMode: currentPermissionMode || 'default',
+                model: currentModel,
+            }, { codexClear: true }, 1);
+            logger.debug('[Codex] /clear queued for the next turn boundary');
+            return true;
+        }
+        if (trimmed === '/compact') {
+            // A compact is a real operation on the thread, not text for the model. Queue it ahead
+            // of ordinary work so it runs at a turn boundary and the queued turns see the result.
+            messageQueue.pushIsolatedPriority('/compact', {
+                permissionMode: currentPermissionMode || 'default',
+                model: currentModel,
+            }, { codexCompact: true }, 2);
+            logger.debug('[Codex] /compact queued for the next turn boundary');
+            return true;
+        }
+        const goalCommand = parseCodexGoalCommand(trimmed);
+        if (!goalCommand) return false;
+        if (goalCommand.action === 'show') {
+            messageQueue.pushIsolatedPriority('/goal', {
+                permissionMode: currentPermissionMode || 'default',
+                model: currentModel,
+            }, { codexGoal: goalCommand }, 1);
+            logger.debug('[Codex] /goal status queued for the next turn boundary');
+            return true;
+        }
+        if (goalCommand.action === 'edit') {
+            const message = 'Editing a goal is not supported here; set a new objective with /goal <text>.';
+            messageBuffer.addMessage(message, 'status');
+            session.sendSessionEvent({ type: 'message', message });
+            return true;
+        }
+        // The app-server only sets a goal on a live thread, so this waits for the same turn
+        // boundary as /clear and is applied once the thread exists.
+        messageQueue.pushIsolatedPriority(goalCommand.text, {
             permissionMode: currentPermissionMode || 'default',
             model: currentModel,
-        }, { codexClear: true }, 1);
-        logger.debug('[Codex] /clear queued for the next turn boundary');
+        }, { codexGoal: goalCommand }, 1);
+        logger.debug(`[Codex] /goal ${goalCommand.action} queued for the next turn boundary`);
         return true;
     };
 
@@ -792,6 +855,18 @@ export async function runCodex(opts: {
             const text = detail && detail !== base && !base.includes(detail) ? `${base} — ${detail}` : base;
             messageBuffer.addMessage(`Error: ${text}`, 'status');
             session.sendSessionEvent({ type: 'message', message: text });
+        } else if (msg.type === 'thread_goal_updated') {
+            const goal = readCodexGoal(msg.goal);
+            if (goal) mirrorGoal(goal);
+        } else if (msg.type === 'thread_goal_cleared') {
+            mirrorGoal(null);
+        } else if (msg.type === 'thread_compacted') {
+            const threadId = typeof msg.threadId === 'string'
+                ? msg.threadId
+                : (typeof msg.thread_id === 'string' ? msg.thread_id : undefined);
+            if (compactWaiter && (threadId === undefined || compactWaiter.threadId === threadId)) {
+                compactWaiter.resolve();
+            }
         }
 
         if (msg.type === 'task_started') {
@@ -925,6 +1000,66 @@ export async function runCodex(opts: {
         ...(storedThreadIdAtStart ? { threadId: storedThreadIdAtStart } : {}),
     });
     bridgeAdapter.start();
+
+    /** Resolved by `thread/compacted`, so a queued turn starts after the compaction, not beside it. */
+    let compactWaiter: { threadId: string; resolve: () => void } | null = null;
+    const waitForCompacted = (threadId: string, timeoutMs = 120_000): Promise<void> => new Promise((resolve) => {
+        let settled = false;
+        const finish = () => {
+            if (settled) return;
+            settled = true;
+            clearTimeout(timer);
+            if (compactWaiter?.resolve === finish) compactWaiter = null;
+            resolve();
+        };
+        const timer = setTimeout(finish, timeoutMs);
+        timer.unref?.();
+        compactWaiter = { threadId, resolve: finish };
+    });
+
+    const applyGoalCommand = async (command: CodexGoalCommand): Promise<void> => {
+        const threadId = client.threadId;
+        if (!threadId) {
+            throw new Error('Codex has no active thread for the goal command');
+        }
+        if (command.action === 'clear') {
+            await client.clearGoal({ threadId });
+            mirrorGoal(null);
+            return;
+        }
+        if (command.action === 'show') {
+            let goal: CodexGoalView | null = null;
+            if (client.supportsGoalActions()) {
+                const response = await client.getGoal({ threadId }).catch(() => null);
+                goal = response ? readCodexGoal(response.goal) : currentGoal;
+            } else {
+                goal = currentGoal;
+            }
+            mirrorGoal(goal);
+            const message = goal
+                ? `Goal (${goal.status}): ${goal.objective}`
+                : 'No goal is currently set.';
+            messageBuffer.addMessage(message, 'status');
+            session.sendSessionEvent({ type: 'message', message });
+            return;
+        }
+        const objective = command.action === 'set' ? command.objective : currentGoal?.objective;
+        if (!objective) {
+            const message = 'No goal is currently set.';
+            messageBuffer.addMessage(message, 'status');
+            session.sendSessionEvent({ type: 'message', message });
+            return;
+        }
+        const status = command.action === 'pause' ? 'paused' : command.action === 'resume' ? 'active' : undefined;
+        const response = await client.setGoal({
+            threadId,
+            objective,
+            ...(status ? { status } : {}),
+        });
+        const goal = readCodexGoal(response.goal);
+        if (goal) mirrorGoal(goal);
+    };
+
     let first = true;
 
     try {
@@ -941,6 +1076,8 @@ export async function runCodex(opts: {
             let message: { message: string; mode: EnhancedMode; isolate: boolean; hash: string } | null = pending;
             pending = null;
             let bridgeTurn: BridgeInboundTurn | null = null;
+            let goalCommand: CodexGoalCommand | null = null;
+            let compactCommand = false;
             if (!message) {
                 // Capture the current signal to distinguish idle-abort from queue close
                 const waitSignal = abortController.signal;
@@ -962,7 +1099,9 @@ export async function runCodex(opts: {
                     continue;
                 }
                 message = batch;
-                bridgeTurn = readBridgeTurnMeta(batch.meta);
+                goalCommand = readCodexGoalTurnMeta(batch.meta);
+                compactCommand = (batch.meta as { codexCompact?: unknown } | undefined)?.codexCompact === true;
+                bridgeTurn = goalCommand || compactCommand ? null : readBridgeTurnMeta(batch.meta);
             }
 
             // Defensive check for TS narrowing
@@ -1050,11 +1189,46 @@ export async function runCodex(opts: {
                         });
                     }
                     if (client.threadId) {
-                        storeThreadId(client.threadId);
+                        const threadId = client.threadId;
+                        storeThreadId(threadId);
                         // A link is keyed by the thread; register as soon as it is known so the
                         // bridge can name this session even before the next message.
-                        bridgeAdapter?.setThread(client.threadId);
+                        bridgeAdapter?.setThread(threadId);
+                        // Goals live on the thread, not in the turn stream; a resumed thread may
+                        // already have one. The app-server answers the question directly.
+                        if (client.supportsGoalActions()) {
+                            void (async () => {
+                                try {
+                                    const response = await client.getGoal({ threadId });
+                                    mirrorGoal(readCodexGoal(response.goal));
+                                } catch (error) {
+                                    logger.debug('[Codex] Could not read the thread goal', error);
+                                }
+                            })();
+                        }
                     }
+                }
+
+                if (compactCommand) {
+                    const threadId = client.threadId;
+                    if (!threadId) throw new Error('Codex has no active thread to compact');
+                    const compacted = waitForCompacted(threadId);
+                    // The app-server may answer this request only after the compact turn; waiting
+                    // for the answer would hold the queue past the event that says it finished.
+                    void client.compactThread({ threadId }).catch((error) => {
+                        logger.debug('[Codex] /compact request failed', error);
+                    });
+                    messageBuffer.addMessage('Compacting conversation...', 'status');
+                    await compacted;
+                    messageBuffer.addMessage('Conversation compacted', 'status');
+                    session.sendSessionEvent({ type: 'message', message: 'Conversation compacted' });
+                    continue;
+                }
+
+                if (goalCommand) {
+                    // The thread exists now; apply the local command without spending a model turn.
+                    await applyGoalCommand(goalCommand);
+                    continue;
                 }
 
                 const prompt = first
