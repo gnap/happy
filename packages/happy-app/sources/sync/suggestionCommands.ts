@@ -61,7 +61,11 @@ const DEFAULT_COMMANDS: CommandItem[] = [
 // Command descriptions for known tools/commands
 const COMMAND_DESCRIPTIONS: Record<string, string> = {
     // Default commands
+    goal: 'Set or view the long-running goal',
     compact: 'Compact the conversation history',
+    review: 'Review the current changes and find issues',
+    status: 'Show the session configuration and token usage',
+    skills: 'List the skills available to this session',
     
     // Common tool commands
     help: 'Show available commands',
@@ -69,7 +73,6 @@ const COMMAND_DESCRIPTIONS: Record<string, string> = {
     reset: 'Reset the session',
     export: 'Export conversation',
     debug: 'Show debug information',
-    status: 'Show connection status',
     stop: 'Stop current operation',
     abort: 'Abort current operation',
     cancel: 'Cancel current operation',

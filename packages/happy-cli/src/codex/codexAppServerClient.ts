@@ -31,10 +31,18 @@ import type {
     RollbackConversationResponse,
     InjectItemsParams,
     InjectItemsResponse,
+    ThreadGoalGetParams,
+    ThreadGoalGetResponse,
     ThreadGoalSetParams,
     ThreadGoalSetResponse,
     ThreadGoalClearParams,
     ThreadGoalClearResponse,
+    ThreadCompactStartParams,
+    ThreadCompactStartResponse,
+    ReviewStartParams,
+    ReviewStartResponse,
+    SkillsListParams,
+    SkillsListResponse,
     Thread,
     InterruptConversationParams,
     ReviewDecision,
@@ -302,6 +310,7 @@ export class CodexAppServerClient {
         const isRawNotification = method === 'thread/started'
             || method === 'thread/goal/updated'
             || method === 'thread/goal/cleared'
+            || method === 'thread/compacted'
             || method === 'turn/started'
             || method === 'turn/completed'
             || method === 'error'
@@ -451,6 +460,17 @@ export class CodexAppServerClient {
             return true;
         }
 
+        if (method === 'thread/compacted') {
+            const threadId = typeof params?.threadId === 'string' ? params.threadId : undefined;
+            const turnId = typeof params?.turnId === 'string' ? params.turnId : undefined;
+            this.eventHandler?.({
+                type: 'thread_compacted',
+                ...(threadId ? { thread_id: threadId, threadId } : {}),
+                ...(turnId ? { turn_id: turnId, turnId } : {}),
+            });
+            return true;
+        }
+
         if (method === 'thread/tokenUsage/updated') {
             const tokenUsage = params?.tokenUsage;
             if (tokenUsage && typeof tokenUsage === 'object') {
@@ -465,6 +485,19 @@ export class CodexAppServerClient {
         const item = params?.item;
         if (!item || typeof item !== 'object') {
             return method.startsWith('item/');
+        }
+
+        if (method === 'item/completed' && (item.type === 'contextCompaction' || item.type === 'compaction')) {
+            // The protocol says `thread/compacted` is deprecated in favour of this item; accept
+            // both so the `/compact` control turn can wait for whichever this Codex emits.
+            const threadId = stringOrNull(params?.threadId) ?? this._threadId ?? undefined;
+            const turnId = stringOrNull(params?.turnId) ?? undefined;
+            this.eventHandler?.({
+                type: 'thread_compacted',
+                ...(threadId ? { thread_id: threadId, threadId } : {}),
+                ...(turnId ? { turn_id: turnId, turnId } : {}),
+            });
+            return true;
         }
 
         if (method === 'item/started' && item.type === 'commandExecution') {
@@ -996,6 +1029,46 @@ export class CodexAppServerClient {
             threadId: opts.threadId,
         };
         return await this.request('thread/goal/clear', params) as ThreadGoalClearResponse;
+    }
+
+    async getGoal(opts: {
+        threadId: string;
+    }): Promise<ThreadGoalGetResponse> {
+        const params: ThreadGoalGetParams = {
+            threadId: opts.threadId,
+        };
+        return await this.request('thread/goal/get', params) as ThreadGoalGetResponse;
+    }
+
+    async compactThread(opts: {
+        threadId: string;
+    }): Promise<ThreadCompactStartResponse> {
+        const params: ThreadCompactStartParams = {
+            threadId: opts.threadId,
+        };
+        return await this.request('thread/compact/start', params) as ThreadCompactStartResponse;
+    }
+
+    async startReview(opts: {
+        threadId: string;
+        target: ReviewStartParams['target'];
+    }): Promise<ReviewStartResponse> {
+        const params: ReviewStartParams = {
+            threadId: opts.threadId,
+            target: opts.target,
+        };
+        return await this.request('review/start', params) as ReviewStartResponse;
+    }
+
+    async listSkills(opts?: {
+        cwds?: string[];
+        forceReload?: boolean;
+    }): Promise<SkillsListResponse> {
+        const params: SkillsListParams = {
+            ...(opts?.cwds !== undefined ? { cwds: opts.cwds } : {}),
+            ...(opts?.forceReload !== undefined ? { forceReload: opts.forceReload } : {}),
+        };
+        return await this.request('skills/list', params) as SkillsListResponse;
     }
 
     async reconnectAndResumeThread(): Promise<boolean> {

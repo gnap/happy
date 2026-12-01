@@ -132,6 +132,57 @@ export type ThreadGoalClearedNotification = {
     threadId: ThreadId;
 };
 
+export type ReviewTarget =
+    | { type: 'uncommittedChanges' }
+    | { type: 'baseBranch'; branch: string }
+    | { type: 'commit'; sha: string; title?: string | null }
+    | { type: 'custom'; instructions: string };
+
+export type ReviewStartParams = {
+    threadId: ThreadId;
+    target: ReviewTarget;
+    delivery?: 'inline';
+};
+
+export type ReviewStartResponse = {
+    reviewThreadId: string;
+    turn: { id?: string; threadId?: string; [key: string]: unknown };
+};
+
+export type SkillsListParams = {
+    cwds?: string[];
+    forceReload?: boolean;
+};
+
+export type SkillListEntry = {
+    cwd: string;
+    errors: unknown[];
+    skills: Array<{
+        name: string;
+        description: string;
+        enabled: boolean;
+        [key: string]: unknown;
+    }>;
+};
+
+export type SkillsListResponse = {
+    data: SkillListEntry[];
+};
+
+export type ThreadGoalGetParams = {
+    threadId: ThreadId;
+};
+
+export type ThreadGoalGetResponse = {
+    goal: ThreadGoal | null;
+};
+
+export type ThreadCompactStartParams = {
+    threadId: ThreadId;
+};
+
+export type ThreadCompactStartResponse = Record<string, never>;
+
 export type ThreadGoalSetParams = {
     threadId: ThreadId;
     objective?: string | null;
