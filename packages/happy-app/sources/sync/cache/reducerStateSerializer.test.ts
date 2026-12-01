@@ -34,6 +34,7 @@ function makeFullReducerState(): ReducerState {
     state.resolvedPermissionIds.add('perm1');
     state.localIds.set('local1', 'internal1');
     state.messageIds.set('real1', 'internal1');
+    state.messageLocalIds.set('local1', 'internal1');
     state.lastThinkingMessageId = 'think1';
     state.messages.set('internal1', {
         id: 'internal1',
@@ -165,6 +166,7 @@ describe('serializeReducerState / deserializeReducerState', () => {
 
         expect(restored.localIds.get('local1')).toBe('internal1');
         expect(restored.messageIds.get('real1')).toBe('internal1');
+        expect(restored.messageLocalIds.get('local1')).toBe('internal1');
         expect(restored.lastThinkingMessageId).toBe('think1');
 
         const msg = restored.messages.get('internal1');

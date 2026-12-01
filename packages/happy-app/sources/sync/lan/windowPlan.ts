@@ -55,6 +55,21 @@ export type PageVerdict =
     | { kind: 'keep' };
 
 /**
+ * What to do with the newest page after a persisted anchor turned out to be stale.
+ *
+ * The page is the only truthful thing the daemon can offer, but it is not necessarily *all* the
+ * conversation: the log may have been restarted, or may never have held the messages the App's
+ * window came from (the server copy is the durable one). Replacing a held window with it therefore
+ * trades history the App already has for whatever this log happens to contain — measured as a
+ * 94-message conversation becoming 34 on the next read. When there is a window, the page extends
+ * it; the ranges are not adjacent, but an overlap is deduplicated by message id/localId, and a
+ * missing stretch is survivable where discarded history is not.
+ */
+export function judgeStaleAnchor(args: { hasWindow: boolean }): PageVerdict {
+    return args.hasWindow ? { kind: 'extend' } : { kind: 'replace' };
+}
+
+/**
  * What to do with the page a daemon read returned.
  *
  * Three rules, each of which costs a conversation when it is got wrong, and each of which was

@@ -167,6 +167,15 @@ export type ReducerState = {
     resolvedPermissionIds: Set<string>;
     localIds: Map<string, string>;
     messageIds: Map<string, string>; // originalId -> internalId
+    /**
+     * localId -> internal message id for every message already drawn, whatever its role.
+     *
+     * The same message arrives over two channels with different wire ids but the same localId.
+     * `localIds` is the optimistic user map; agent bubbles have no optimistic copy, so they need
+     * their own memory to keep a LAN-then-server delivery from drawing the answer twice. Values
+     * are internal ids, which is what lets the cache trim this map with the window.
+     */
+    messageLocalIds: Map<string, string>;
     /** Last message id that was a thinking message; used to merge streaming thinking chunks into one bubble */
     lastThinkingMessageId: string | null;
     /** Last message id that was a regular agent text message; used to merge consecutive text chunks into one bubble */
@@ -234,6 +243,7 @@ export function createReducer(): ReducerState {
         messages: new Map(),
         localIds: new Map(),
         messageIds: new Map(),
+        messageLocalIds: new Map(),
         lastThinkingMessageId: null,
         lastAgentTextMessageId: null,
         sidechains: new Map(),
@@ -297,6 +307,13 @@ export function reducer(state: ReducerState, messages: NormalizedMessage[], agen
         }
     }
 
+    // A state object can predate this map: the cache restores it as empty, but Fast Refresh keeps
+    // the object the previous module built, which never had the field. One reducer call must not
+    // throw and leave the conversation unapplied because of that.
+    if (!state.messageLocalIds) {
+        state.messageLocalIds = new Map();
+    }
+
     // `resolvedPermissionIds` only exists to hide requests the server still lists after the
     // stream closed them. Once the server's own list drops an id, there is nothing left to hide;
     // deleting costs no re-render because it cannot change what a reader computes from the list.
@@ -331,7 +348,37 @@ export function reducer(state: ReducerState, messages: NormalizedMessage[], agen
 
     // Separate sidechain and non-sidechain messages
     let nonSidechainMessages = tracedMessages.filter(msg => !msg.sidechainId);
-    const sidechainMessages = tracedMessages.filter(msg => msg.sidechainId);
+    let sidechainMessages = tracedMessages.filter(msg => msg.sidechainId);
+
+    // The same message can arrive over two channels: the daemon's log and the server's copy have
+    // different wire ids but the same localId (the envelope the writer queued). Dedup by localId
+    // for every role, not only user messages — an agent bubble has no optimistic copy to claim it,
+    // so a LAN-then-server or server-then-LAN delivery used to draw the answer twice.
+    //
+    // Existing rows are the memory of what was already drawn; the set also covers duplicates
+    // inside one batch, which the per-message id checks below cannot see until the first is
+    // stored.
+    const heldLocalIds = new Set<string>([...state.localIds.keys(), ...state.messageLocalIds.keys()]);
+    for (const message of state.messages.values()) {
+        if (!message.localId) continue;
+        heldLocalIds.add(message.localId);
+        if (!state.messageLocalIds.has(message.localId)) {
+            state.messageLocalIds.set(message.localId, message.id);
+        }
+    }
+    const dedupeByLocalId = (list: NormalizedMessage[]): NormalizedMessage[] => list.filter((msg) => {
+        if (!msg.localId) return true;
+        if (heldLocalIds.has(msg.localId)) {
+            // The second copy still names a real wire id; record it so a later fetch that carries
+            // only that id is ignored too.
+            state.messageIds.set(msg.id, state.messageLocalIds.get(msg.localId) ?? state.localIds.get(msg.localId) ?? msg.id);
+            return false;
+        }
+        heldLocalIds.add(msg.localId);
+        return true;
+    });
+    nonSidechainMessages = dedupeByLocalId(nonSidechainMessages);
+    sidechainMessages = dedupeByLocalId(sidechainMessages);
 
     //
     // Phase 0.5: Message-to-Event Conversion
@@ -1582,6 +1629,19 @@ export function reducer(state: ReducerState, messages: NormalizedMessage[], agen
                 meta: msg.meta,
             });
             changed.add(mid);
+        }
+    }
+
+    //
+    // Remember which localId each accepted message was drawn under. The id checks above run per
+    // wire id; this map is the cross-channel memory, and the cache trim keeps it by these values.
+    //
+
+    for (const msg of tracedMessages) {
+        if (!msg.localId) continue;
+        const mid = state.messageIds.get(msg.id);
+        if (mid !== undefined) {
+            state.messageLocalIds.set(msg.localId, mid);
         }
     }
 
