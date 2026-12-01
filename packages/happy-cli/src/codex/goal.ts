@@ -19,7 +19,7 @@ import type { AgentState } from '@/api/types';
  * actions or already have App surfaces. Publishing only the commands that end in an app-server
  * call here keeps `/` from offering a command that would be sent to the model as prose.
  */
-export const CODEX_SLASH_COMMANDS = ['goal', 'compact', 'clear'] as const;
+export const CODEX_SLASH_COMMANDS = ['goal', 'compact', 'clear', 'review', 'status', 'skills'] as const;
 
 export type CodexGoalStatus = 'active' | 'paused' | 'blocked' | 'usageLimited' | 'budgetLimited' | 'complete';
 

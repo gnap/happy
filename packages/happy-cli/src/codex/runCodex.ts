@@ -734,6 +734,41 @@ export async function runCodex(opts: {
             logger.debug('[Codex] /compact queued for the next turn boundary');
             return true;
         }
+        if (trimmed === '/status') {
+            const usage = lastTokenUsage as {
+                total?: { totalTokens?: unknown };
+                modelContextWindow?: unknown;
+            } | undefined;
+            const tokens = typeof usage?.total?.totalTokens === 'number' ? usage.total.totalTokens : undefined;
+            const contextWindow = typeof usage?.modelContextWindow === 'number' ? usage.modelContextWindow : undefined;
+            const message = [
+                `Model: ${currentModel ?? 'default'}`,
+                `Permission: ${currentPermissionMode ?? 'default'}`,
+                `Goal: ${currentGoal ? `${currentGoal.status} — ${currentGoal.objective}` : 'none'}`,
+                ...(tokens !== undefined
+                    ? [`Tokens: ${tokens}${contextWindow !== undefined ? ` / ${contextWindow}` : ''}`]
+                    : []),
+            ].join(' · ');
+            messageBuffer.addMessage(message, 'status');
+            session.sendSessionEvent({ type: 'message', message });
+            return true;
+        }
+        if (trimmed === '/review') {
+            messageQueue.pushIsolatedPriority('/review', {
+                permissionMode: currentPermissionMode || 'default',
+                model: currentModel,
+            }, { codexReview: true }, 1);
+            logger.debug('[Codex] /review queued for the next turn boundary');
+            return true;
+        }
+        if (trimmed === '/skills') {
+            messageQueue.pushIsolatedPriority('/skills', {
+                permissionMode: currentPermissionMode || 'default',
+                model: currentModel,
+            }, { codexSkills: true }, 1);
+            logger.debug('[Codex] /skills queued for the next turn boundary');
+            return true;
+        }
         const goalCommand = parseCodexGoalCommand(trimmed);
         if (!goalCommand) return false;
         if (goalCommand.action === 'show') {
@@ -866,6 +901,14 @@ export async function runCodex(opts: {
                 : (typeof msg.thread_id === 'string' ? msg.thread_id : undefined);
             if (compactWaiter && (threadId === undefined || compactWaiter.threadId === threadId)) {
                 compactWaiter.resolve();
+            }
+        }
+        if (turnWaiter && (msg.type === 'task_complete' || msg.type === 'turn_aborted')) {
+            const turnId = typeof msg.turn_id === 'string'
+                ? msg.turn_id
+                : (typeof msg.turnId === 'string' ? msg.turnId : undefined);
+            if (turnId === undefined || turnId === turnWaiter.turnId) {
+                turnWaiter.resolve();
             }
         }
 
@@ -1001,6 +1044,22 @@ export async function runCodex(opts: {
     });
     bridgeAdapter.start();
 
+    /** Resolved by the review turn's completion, so the queue does not race it. */
+    let turnWaiter: { turnId: string; resolve: () => void } | null = null;
+    const waitForTurn = (turnId: string, timeoutMs = 600_000): Promise<void> => new Promise((resolve) => {
+        let settled = false;
+        const finish = () => {
+            if (settled) return;
+            settled = true;
+            clearTimeout(timer);
+            if (turnWaiter?.resolve === finish) turnWaiter = null;
+            resolve();
+        };
+        const timer = setTimeout(finish, timeoutMs);
+        timer.unref?.();
+        turnWaiter = { turnId, resolve: finish };
+    });
+
     /** Resolved by `thread/compacted`, so a queued turn starts after the compaction, not beside it. */
     let compactWaiter: { threadId: string; resolve: () => void } | null = null;
     const waitForCompacted = (threadId: string, timeoutMs = 120_000): Promise<void> => new Promise((resolve) => {
@@ -1078,6 +1137,8 @@ export async function runCodex(opts: {
             let bridgeTurn: BridgeInboundTurn | null = null;
             let goalCommand: CodexGoalCommand | null = null;
             let compactCommand = false;
+            let reviewCommand = false;
+            let skillsCommand = false;
             if (!message) {
                 // Capture the current signal to distinguish idle-abort from queue close
                 const waitSignal = abortController.signal;
@@ -1100,8 +1161,13 @@ export async function runCodex(opts: {
                 }
                 message = batch;
                 goalCommand = readCodexGoalTurnMeta(batch.meta);
-                compactCommand = (batch.meta as { codexCompact?: unknown } | undefined)?.codexCompact === true;
-                bridgeTurn = goalCommand || compactCommand ? null : readBridgeTurnMeta(batch.meta);
+                const meta = batch.meta as { codexCompact?: unknown; codexReview?: unknown; codexSkills?: unknown } | undefined;
+                compactCommand = meta?.codexCompact === true;
+                reviewCommand = meta?.codexReview === true;
+                skillsCommand = meta?.codexSkills === true;
+                bridgeTurn = goalCommand || compactCommand || reviewCommand || skillsCommand
+                    ? null
+                    : readBridgeTurnMeta(batch.meta);
             }
 
             // Defensive check for TS narrowing
@@ -1207,6 +1273,36 @@ export async function runCodex(opts: {
                             })();
                         }
                     }
+                }
+
+                if (reviewCommand) {
+                    const threadId = client.threadId;
+                    if (!threadId) throw new Error('Codex has no active thread to review');
+                    const response = await client.startReview({
+                        threadId,
+                        target: { type: 'uncommittedChanges' },
+                    });
+                    const turnId = typeof response.turn?.id === 'string' ? response.turn.id : undefined;
+                    const finished = turnId ? waitForTurn(turnId) : Promise.resolve();
+                    messageBuffer.addMessage('Review started', 'status');
+                    session.sendSessionEvent({ type: 'message', message: 'Review started' });
+                    await finished;
+                    messageBuffer.addMessage('Review finished', 'status');
+                    session.sendSessionEvent({ type: 'message', message: 'Review finished' });
+                    continue;
+                }
+
+                if (skillsCommand) {
+                    const response = await client.listSkills({ cwds: [process.cwd()] });
+                    const skills = (response.data ?? [])
+                        .flatMap((entry) => entry.skills ?? [])
+                        .filter((skill) => skill.enabled !== false);
+                    const message = skills.length > 0
+                        ? `Skills (${skills.length}): ${skills.map((skill) => skill.name).join(', ')}`
+                        : 'No skills available.';
+                    messageBuffer.addMessage(message, 'status');
+                    session.sendSessionEvent({ type: 'message', message });
+                    continue;
                 }
 
                 if (compactCommand) {

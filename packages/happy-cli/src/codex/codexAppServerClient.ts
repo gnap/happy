@@ -39,6 +39,10 @@ import type {
     ThreadGoalClearResponse,
     ThreadCompactStartParams,
     ThreadCompactStartResponse,
+    ReviewStartParams,
+    ReviewStartResponse,
+    SkillsListParams,
+    SkillsListResponse,
     Thread,
     InterruptConversationParams,
     ReviewDecision,
@@ -1043,6 +1047,28 @@ export class CodexAppServerClient {
             threadId: opts.threadId,
         };
         return await this.request('thread/compact/start', params) as ThreadCompactStartResponse;
+    }
+
+    async startReview(opts: {
+        threadId: string;
+        target: ReviewStartParams['target'];
+    }): Promise<ReviewStartResponse> {
+        const params: ReviewStartParams = {
+            threadId: opts.threadId,
+            target: opts.target,
+        };
+        return await this.request('review/start', params) as ReviewStartResponse;
+    }
+
+    async listSkills(opts?: {
+        cwds?: string[];
+        forceReload?: boolean;
+    }): Promise<SkillsListResponse> {
+        const params: SkillsListParams = {
+            ...(opts?.cwds !== undefined ? { cwds: opts.cwds } : {}),
+            ...(opts?.forceReload !== undefined ? { forceReload: opts.forceReload } : {}),
+        };
+        return await this.request('skills/list', params) as SkillsListResponse;
     }
 
     async reconnectAndResumeThread(): Promise<boolean> {
