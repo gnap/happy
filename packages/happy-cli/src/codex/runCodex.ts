@@ -47,6 +47,7 @@ import { applyNetworkProxyPolicy, networkProxySettled, reassertNetworkProxy, res
 import { initialProfileIdFromEnv } from '@/utils/profileEnv';
 import { mapCodexMcpMessageToSessionEnvelopes, mapCodexProcessorMessageToSessionEnvelopes } from './utils/sessionProtocolMapper';
 import { CODEX_SLASH_COMMANDS, codexGoalToActiveGoal, parseCodexGoalCommand, readCodexGoal, readCodexGoalTurnMeta, type CodexGoalCommand, type CodexGoalView } from './goal';
+import { activityTasksFor, agentDescription, isTerminalAgentStatus } from './activityTasks';
 
 type ReadyEventOptions = {
     pending: unknown;
@@ -371,6 +372,14 @@ export async function runCodex(opts: {
         logger.debug(`[Codex] Restored permission mode from session metadata: ${currentPermissionMode}`);
     }
     let currentModel: string | undefined = undefined;
+    // A restart must not forget the model the person chose. The App already resolves its next
+    // message from `currentModelCode`; keeping the same value here makes the process agree with
+    // it, and lets the header show a model before the thread is resumed on the first turn.
+    const storedModelCode = response?.metadata?.currentModelCode;
+    if (typeof storedModelCode === 'string' && storedModelCode.trim().length > 0) {
+        currentModel = storedModelCode;
+        logger.debug(`[Codex] Restored model from session metadata: ${currentModel}`);
+    }
     /**
      * The profile this session is on, mirrored to metadata.
      *
@@ -507,6 +516,106 @@ export async function runCodex(opts: {
     // The app-server reports usage separately from the turn; keep the latest report so the
     // turn-end envelope can carry it to the App's context gauge.
     let lastTokenUsage: Record<string, unknown> | undefined;
+    // The concrete model the app-server says this thread uses. Claude publishes the SDK's init
+    // model into the same metadata field, and the App reads it for the header's right-hand label.
+    let publishedSessionModel: string | undefined;
+
+    // ─── Background work ───────────────────────────────────────────────────
+    //
+    // The App already draws `agentState.backgroundTasks`: Claude writes shell tasks, subagents,
+    // monitors and wakeups there, and the activity badge is what tells a quiet session apart from
+    // one that is waiting on something. Codex exposes the same facts in its own vocabulary — a
+    // thread's background terminals and its collab agents — so this list is the bridge.
+    const backgroundTerminals = new Map<string, { processId: string; command: string; startedAt: number }>();
+    const backgroundAgents = new Map<string, {
+        id: string;
+        description: string;
+        agentType?: string;
+        status: string;
+        startedAt: number;
+    }>();
+    let publishedActivityJson = '';
+    const emitBackgroundTasks = (): void => {
+        const tasks = activityTasksFor(backgroundTerminals.values(), backgroundAgents.values());
+        const json = JSON.stringify(tasks);
+        if (json === publishedActivityJson) return;
+        publishedActivityJson = json;
+        session.updateAgentState((state) => ({ ...state, backgroundTasks: tasks }));
+    };
+    const clearBackgroundActivity = (): void => {
+        backgroundTerminals.clear();
+        backgroundAgents.clear();
+        emitBackgroundTasks();
+    };
+    const applyCollabAgentEvent = (msg: Record<string, unknown>): void => {
+        const states = (msg.agents_states ?? msg.agentsStates ?? {}) as Record<string, { status?: string }>;
+        const rawReceivers = msg.receiver_thread_ids ?? msg.receiverThreadIds;
+        const receivers = Array.isArray(rawReceivers)
+            ? rawReceivers.filter((id): id is string => typeof id === 'string' && id.length > 0)
+            : [];
+        if (receivers.length === 0) return;
+        const eventType = typeof msg.type === 'string' ? msg.type : '';
+        const callStatus = typeof msg.status === 'string' ? msg.status : undefined;
+        const prompt = typeof msg.prompt === 'string' ? msg.prompt : undefined;
+        const model = typeof msg.model === 'string' ? msg.model : undefined;
+        const tool = typeof msg.tool === 'string' ? msg.tool : 'Agent';
+        for (const id of receivers) {
+            const status = states[id]?.status;
+            if (isTerminalAgentStatus(status)) {
+                backgroundAgents.delete(id);
+                continue;
+            }
+            // A call that failed before the child existed leaves no state to read; do not invent
+            // a live agent for it. A spawn whose call is already `completed` is not the same
+            // thing — that just says the spawn request was accepted.
+            if (!status
+                && eventType === 'collab_agent_end'
+                && (callStatus === 'failed' || callStatus === 'interrupted')) {
+                backgroundAgents.delete(id);
+                continue;
+            }
+            const existing = backgroundAgents.get(id);
+            const agentType = existing?.agentType ?? model;
+            backgroundAgents.set(id, {
+                id,
+                description: existing?.description
+                    ?? agentDescription(prompt, `${tool} · ${id.slice(0, 8)}`),
+                ...(agentType !== undefined ? { agentType } : {}),
+                status: 'running',
+                startedAt: existing?.startedAt ?? Date.now(),
+            });
+        }
+        emitBackgroundTasks();
+    };
+    const applySubagentActivity = (msg: Record<string, unknown>): void => {
+        const id = typeof msg.agent_thread_id === 'string'
+            ? msg.agent_thread_id
+            : typeof msg.agentThreadId === 'string' ? msg.agentThreadId : undefined;
+        if (!id) return;
+        const kind = typeof msg.kind === 'string' ? msg.kind : '';
+        if (kind === 'completed' || kind === 'interrupted') {
+            if (backgroundAgents.delete(id)) emitBackgroundTasks();
+            return;
+        }
+        const existing = backgroundAgents.get(id);
+        const agentType = existing?.agentType
+            ?? (typeof msg.model === 'string' ? msg.model : undefined);
+        const agentPath = typeof msg.agent_path === 'string'
+            ? msg.agent_path
+            : typeof msg.agentPath === 'string' ? msg.agentPath : undefined;
+        backgroundAgents.set(id, {
+            id,
+            description: existing?.description ?? agentDescription(agentPath, `Sub-agent ${id.slice(0, 8)}`),
+            ...(agentType !== undefined ? { agentType } : {}),
+            status: 'running',
+            startedAt: existing?.startedAt ?? Date.now(),
+        });
+        emitBackgroundTasks();
+    };
+    // Whatever a previous process left behind is not running in this one. Publish the empty list
+    // at birth, the way Claude clears its in-process crons, instead of waiting for a turn to
+    // replace stale entries.
+    emitBackgroundTasks();
     let codexStartedSubagents = new Set<string>();
     let codexActiveSubagents = new Set<string>();
     let codexProviderSubagentToSessionSubagent = new Map<string, string>();
@@ -684,6 +793,66 @@ export async function runCodex(opts: {
     const client = new CodexAppServerClient(sandboxConfig);
 
     /**
+     * Codex has no notification for background terminals; its own TUI polls the per-thread list.
+     * A poll is bounded (a handful of entries over stdio), and the publisher drops the write when
+     * the set has not changed, so this is not metadata churn.
+     */
+    let activityPollTimer: ReturnType<typeof setInterval> | null = null;
+    let activityPollInFlight = false;
+    let backgroundTerminalsUnavailable = false;
+    const pollBackgroundTerminals = async (): Promise<void> => {
+        if (activityPollInFlight || backgroundTerminalsUnavailable || shouldExit) return;
+        const threadId = client.threadId;
+        if (!threadId) return;
+        activityPollInFlight = true;
+        try {
+            const terminals = await client.listBackgroundTerminals({ threadId });
+            // `/clear` or a reconnect can move the thread while the request is in flight; the
+            // answer then describes a thread this process no longer owns.
+            if (client.threadId !== threadId) return;
+            const seen = new Set<string>();
+            const now = Date.now();
+            for (const terminal of terminals) {
+                seen.add(terminal.processId);
+                const existing = backgroundTerminals.get(terminal.processId);
+                backgroundTerminals.set(terminal.processId, {
+                    processId: terminal.processId,
+                    command: terminal.command,
+                    startedAt: existing?.startedAt ?? now,
+                });
+            }
+            for (const id of [...backgroundTerminals.keys()]) {
+                if (!seen.has(id)) backgroundTerminals.delete(id);
+            }
+            emitBackgroundTasks();
+        } catch (error) {
+            // A version without the method (JSON-RPC -32601) will never answer it; everything
+            // else — a reconnect, a thread being replaced by /clear — is transient and the next
+            // tick should try again.
+            const message = error instanceof Error ? error.message : String(error);
+            if (message.includes('code=-32601') || /method not found/i.test(message)) {
+                backgroundTerminalsUnavailable = true;
+                logger.debug('[Codex] Background terminals are unavailable on this app-server', error);
+            } else {
+                logger.debug('[Codex] Background terminal poll failed; will retry', error);
+            }
+        } finally {
+            activityPollInFlight = false;
+        }
+    };
+    const startActivityPolling = (): void => {
+        if (activityPollTimer) return;
+        activityPollTimer = setInterval(() => { void pollBackgroundTerminals(); }, 3_000);
+        activityPollTimer.unref?.();
+    };
+    const stopActivityPolling = (): void => {
+        if (activityPollTimer) {
+            clearInterval(activityPollTimer);
+            activityPollTimer = null;
+        }
+    };
+
+    /**
      * `/clear` starts a new Codex thread.
      *
      * Codex's app-server has no local-command surface of its own: without this, `/clear` is sent
@@ -705,8 +874,10 @@ export async function runCodex(opts: {
         } catch (error) {
             logger.warn('[Codex] /clear: app-server restart failed', error);
         }
-        // A fresh thread has no goal; the old badge would otherwise outlive the conversation.
+        // A fresh thread has no goal and no background work; the old badges would otherwise
+        // outlive the conversation.
         mirrorGoal(null);
+        clearBackgroundActivity();
         messageBuffer.addMessage('Conversation cleared', 'status');
         session.sendSessionEvent({ type: 'message', message: 'Conversation cleared' });
     };
@@ -742,7 +913,7 @@ export async function runCodex(opts: {
             const tokens = typeof usage?.total?.totalTokens === 'number' ? usage.total.totalTokens : undefined;
             const contextWindow = typeof usage?.modelContextWindow === 'number' ? usage.modelContextWindow : undefined;
             const message = [
-                `Model: ${currentModel ?? 'default'}`,
+                `Model: ${publishedSessionModel ?? currentModel ?? 'default'}`,
                 `Permission: ${currentPermissionMode ?? 'default'}`,
                 `Goal: ${currentGoal ? `${currentGoal.status} — ${currentGoal.objective}` : 'none'}`,
                 ...(tokens !== undefined
@@ -795,6 +966,29 @@ export async function runCodex(opts: {
         return true;
     };
 
+    /**
+     * Publish the actual model, not the tier the App asked for.
+     *
+     * Codex answers `thread/start`, `thread/resume` and `thread/settings/updated` with the model
+     * it is configured to use; the token report has only a context window. The App's header and
+     * info page read `metadata.sessionModel`, as they already do for Claude.
+     */
+    const publishSessionModel = (model: string | undefined): void => {
+        const value = model?.trim();
+        if (!value || publishedSessionModel === value) return;
+        publishedSessionModel = value;
+        logger.debug(`[Codex] Session model: ${value}`);
+        void session.updateMetadata((metadata) => ({
+            ...metadata,
+            sessionModel: value,
+        })).catch((error) => logger.debug('[Codex] Failed to persist the session model', error));
+    };
+
+    // The thread is only resumed when the first turn arrives, so ask nothing of Codex yet:
+    // publish what that turn will send. `thread/start`, `thread/resume` or
+    // `thread/settings/updated` replaces this with the model Codex actually resolved.
+    publishSessionModel(resolveCodexModel(currentModel));
+
     // The App's picker is metadata-driven: publish the stable tier keys and which one this
     // session is on. A tier's concrete model is decided here (see modelTiers.ts).
     let publishedModelKey: string | null = null;
@@ -811,13 +1005,19 @@ export async function runCodex(opts: {
 
     permissionHandler = new CodexPermissionHandler(session);
     const reasoningProcessor = new ReasoningProcessor((message) => {
-        const envelopes = mapCodexProcessorMessageToSessionEnvelopes(message, { currentTurnId });
+        // The mapper mints a turn when the provider never announced one, so the id it hands back
+        // has to survive to the next call: a fresh literal per call would mint a turn per item.
+        const turn = { currentTurnId };
+        const envelopes = mapCodexProcessorMessageToSessionEnvelopes(message, turn);
+        currentTurnId = turn.currentTurnId;
         for (const envelope of envelopes) {
             session.sendSessionProtocolMessage(envelope);
         }
     });
     const diffProcessor = new DiffProcessor((message) => {
-        const envelopes = mapCodexProcessorMessageToSessionEnvelopes(message, { currentTurnId });
+        const turn = { currentTurnId };
+        const envelopes = mapCodexProcessorMessageToSessionEnvelopes(message, turn);
+        currentTurnId = turn.currentTurnId;
         for (const envelope of envelopes) {
             session.sendSessionProtocolMessage(envelope);
         }
@@ -895,6 +1095,12 @@ export async function runCodex(opts: {
             if (goal) mirrorGoal(goal);
         } else if (msg.type === 'thread_goal_cleared') {
             mirrorGoal(null);
+        } else if (msg.type === 'collab_agent_begin' || msg.type === 'collab_agent_end') {
+            applyCollabAgentEvent(msg);
+        } else if (msg.type === 'subagent_activity') {
+            applySubagentActivity(msg);
+        } else if (msg.type === 'thread_settings_updated') {
+            publishSessionModel(typeof msg.model === 'string' ? msg.model : undefined);
         } else if (msg.type === 'thread_compacted') {
             const threadId = typeof msg.threadId === 'string'
                 ? msg.threadId
@@ -1125,6 +1331,7 @@ export async function runCodex(opts: {
         logger.debug('[codex]: client.connect begin');
         await client.connect();
         sandboxManagedByHappy = client.sandboxEnabled;
+        startActivityPolling();
         logger.debug('[codex]: client.connect done');
         let pending: { message: string; mode: EnhancedMode; isolate: boolean; hash: string } | null = null;
         publishModelCatalog(undefined);
@@ -1209,12 +1416,16 @@ export async function runCodex(opts: {
                 // off a model the backend says is at capacity.
                 const model = resolveCodexModel(message.mode.model);
                 publishModelCatalog(message.mode.model);
+                // Before the thread answers: the model this turn will actually send. The
+                // `thread/settings/updated` notification that follows corrects it if Codex resolved
+                // the slug differently (for example a backend-side alias).
+                publishSessionModel(model);
 
                 if (!client.hasActiveThread()) {
                     const storedThreadId = readStoredThreadId();
                     if (storedThreadId) {
                         try {
-                            await client.resumeThread({
+                            const resumed = await client.resumeThread({
                                 threadId: storedThreadId,
                                 model,
                                 cwd: process.cwd(),
@@ -1223,6 +1434,7 @@ export async function runCodex(opts: {
                                 mcpServers,
                                 developerInstructions: BRIDGE_DEVELOPER_INSTRUCTIONS,
                             });
+                            publishSessionModel(resumed.model);
                             logger.debug('[Codex] Resumed thread', storedThreadId);
                         } catch (error) {
                             // A failed resume must not silently erase the only pointer to this
@@ -1245,7 +1457,7 @@ export async function runCodex(opts: {
                         }
                     }
                     if (!client.hasActiveThread()) {
-                        await client.startThread({
+                        const started = await client.startThread({
                             model,
                             cwd: process.cwd(),
                             approvalPolicy: executionPolicy.approvalPolicy,
@@ -1253,6 +1465,7 @@ export async function runCodex(opts: {
                             mcpServers,
                             developerInstructions: BRIDGE_DEVELOPER_INSTRUCTIONS,
                         });
+                        publishSessionModel(started.model);
                     }
                     if (client.threadId) {
                         const threadId = client.threadId;
@@ -1413,6 +1626,8 @@ export async function runCodex(opts: {
         // Clean up resources when main loop exits
         logger.debug('[codex]: Final cleanup start');
         removeSessionPidFile();
+        stopActivityPolling();
+        clearBackgroundActivity();
         logActiveHandles('cleanup-start');
 
         // Cancel offline reconnection if still running

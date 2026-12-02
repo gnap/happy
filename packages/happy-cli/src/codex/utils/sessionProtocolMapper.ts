@@ -92,6 +92,38 @@ function buildEnvelopeOptions(currentTurnId: string | null, subagent?: string): 
     };
 }
 
+/**
+ * Every agent envelope names the turn it belongs to, minting one when the provider never
+ * announced a turn start.
+ *
+ * The app-server does not always announce a turn it began from queued input: the previous turn's
+ * `task_complete` clears `currentTurnId`, and the items that follow then arrive with no turn at
+ * all. The protocol asks for a turn on every agent envelope, and a reader that enforces it (the
+ * App dropped these) showed the session as silent while its log plainly held the replies.
+ * Minting here costs one id and keeps the grouping a reader derives from the turn well-formed;
+ * the turn-start it emits is the boundary that grouping needs.
+ */
+function stampAgentTurns(
+    envelopes: SessionEnvelope[],
+    holder: { currentTurnId: string | null },
+): SessionEnvelope[] {
+    let turn = holder.currentTurnId;
+    const stamped: SessionEnvelope[] = [];
+    for (const envelope of envelopes) {
+        if (envelope.role !== 'agent' || envelope.turn) {
+            stamped.push(envelope);
+            continue;
+        }
+        if (!turn) {
+            turn = createId();
+            stamped.push(createEnvelope('agent', { t: 'turn-start' }, { turn }));
+        }
+        stamped.push({ ...envelope, turn });
+    }
+    holder.currentTurnId = turn;
+    return stamped;
+}
+
 function pickProviderSubagent(message: Record<string, unknown>): string | undefined {
     const candidates = [message.subagent, message.parent_call_id, message.parentCallId];
     for (const candidate of candidates) {
@@ -220,7 +252,7 @@ function turnEndUsageFromTokenCount(raw: Record<string, unknown> | undefined): S
     };
 }
 
-export function mapCodexMcpMessageToSessionEnvelopes(message: Record<string, unknown>, state: CodexTurnState): CodexMapperResult {
+function mapCodexMcpMessageToSessionEnvelopesRaw(message: Record<string, unknown>, state: CodexTurnState): CodexMapperResult {
     const type = message.type;
     const startedSubagents = getStartedSubagents(state);
     const activeSubagents = getActiveSubagents(state);
@@ -430,7 +462,24 @@ export function mapCodexMcpMessageToSessionEnvelopes(message: Record<string, unk
     };
 }
 
+export function mapCodexMcpMessageToSessionEnvelopes(
+    message: Record<string, unknown>,
+    state: CodexTurnState,
+): CodexMapperResult {
+    const result = mapCodexMcpMessageToSessionEnvelopesRaw(message, state);
+    const turn = { currentTurnId: result.currentTurnId };
+    const envelopes = stampAgentTurns(result.envelopes, turn);
+    return { ...result, currentTurnId: turn.currentTurnId, envelopes };
+}
+
 export function mapCodexProcessorMessageToSessionEnvelopes(
+    message: ReasoningOutput | DiffToolCall | DiffToolResult,
+    state: CodexTurnState,
+): SessionEnvelope[] {
+    return stampAgentTurns(mapCodexProcessorMessageToSessionEnvelopesRaw(message, state), state);
+}
+
+function mapCodexProcessorMessageToSessionEnvelopesRaw(
     message: ReasoningOutput | DiffToolCall | DiffToolResult,
     state: CodexTurnState,
 ): SessionEnvelope[] {

@@ -54,6 +54,8 @@ import type {
     InputItem,
     ReasoningEffort,
     McpServerElicitationRequestResponse,
+    ThreadBackgroundTerminal,
+    ThreadBackgroundTerminalsListResponse,
 } from './codexAppServerTypes';
 import type { SandboxConfig } from '@/persistence';
 import { initializeSandbox, wrapForMcpTransport } from '@/sandbox/manager';
@@ -311,6 +313,7 @@ export class CodexAppServerClient {
             || method === 'thread/goal/updated'
             || method === 'thread/goal/cleared'
             || method === 'thread/compacted'
+            || method === 'thread/settings/updated'
             || method === 'turn/started'
             || method === 'turn/completed'
             || method === 'error'
@@ -467,6 +470,25 @@ export class CodexAppServerClient {
                 type: 'thread_compacted',
                 ...(threadId ? { thread_id: threadId, threadId } : {}),
                 ...(turnId ? { turn_id: turnId, turnId } : {}),
+            });
+            return true;
+        }
+
+        if (method === 'thread/settings/updated') {
+            // The configured model for the thread. Codex sends this after `turn/start` when the
+            // turn's model differs, so it is also how a switch made on the App's picker reaches
+            // the header without waiting for the next turn's usage report (which has no model).
+            // The field names have moved between protocol revisions; accept the known spellings.
+            const settings = params?.threadSettings ?? params?.thread_settings ?? params?.settings;
+            const model = stringOrNull(settings?.model) ?? stringOrNull(params?.model);
+            const modelProvider = stringOrNull(settings?.modelProvider)
+                ?? stringOrNull(settings?.model_provider);
+            const threadId = stringOrNull(params?.threadId) ?? stringOrNull(params?.thread_id);
+            this.eventHandler?.({
+                type: 'thread_settings_updated',
+                ...(threadId ? { threadId } : {}),
+                ...(model ? { model } : {}),
+                ...(modelProvider ? { modelProvider } : {}),
             });
             return true;
         }
@@ -633,6 +655,8 @@ export class CodexAppServerClient {
                     agentThreadId: item.agentThreadId,
                     agent_path: item.agentPath,
                     agentPath: item.agentPath,
+                    ...(item.model ? { model: item.model } : {}),
+                    ...(item.reasoningEffort ? { reasoningEffort: item.reasoningEffort } : {}),
                 });
             }
             return true;
@@ -972,6 +996,24 @@ export class CodexAppServerClient {
         });
         logger.debug('[CodexAppServer] Thread forked:', opts.threadId, '->', this._threadId);
         return { threadId: result.thread.id, model: result.model, thread: result.thread };
+    }
+
+    /**
+     * The commands this thread is still running in the background.
+     *
+     * Codex has no notification for this list; the TUI polls it for its background-terminal
+     * panel. A bounded request is enough here — the list is a handful of entries and the caller
+     * polls it to keep the App's activity badge current.
+     */
+    async listBackgroundTerminals(opts: { threadId?: string; limit?: number } = {}): Promise<ThreadBackgroundTerminal[]> {
+        const threadId = opts.threadId ?? this._threadId;
+        if (!threadId) return [];
+        const result = await this.request('thread/backgroundTerminals/list', {
+            threadId,
+            cursor: null,
+            limit: opts.limit ?? 100,
+        }) as ThreadBackgroundTerminalsListResponse;
+        return Array.isArray(result?.data) ? result.data : [];
     }
 
     async readThread(opts: {

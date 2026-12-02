@@ -5,6 +5,28 @@
 
 export type ThreadId = string;
 
+/**
+ * A command the thread is still running in the background.
+ *
+ * Codex keeps these outside the turn: the TUI lists them, can terminate them, and a later turn
+ * can interact with them. The App wants the same fact in `agentState.backgroundTasks`, where
+ * Claude's shell tasks live.
+ */
+export type ThreadBackgroundTerminal = {
+    processId: string;
+    itemId: string;
+    command: string;
+    cwd: string;
+    osPid?: number | null;
+    cpuPercent?: number | null;
+    rssKb?: number | null;
+};
+
+export type ThreadBackgroundTerminalsListResponse = {
+    data: ThreadBackgroundTerminal[];
+    nextCursor?: string | null;
+};
+
 // --- Initialize ---
 
 export type InitializeParams = {
