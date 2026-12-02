@@ -1016,6 +1016,23 @@ export async function startDaemon(): Promise<void> {
         );
 
     /**
+     * Every name the live session behind an address answers to, the caller's own name first.
+     *
+     * The socket a session opened for itself is keyed by whatever it called itself when it said
+     * hello — before adoption a local-first process helloed as its uid, after adoption as the
+     * server id — while a caller may use any of the other names. Sends and control RPCs therefore
+     * resolve the address to the process first, then try the names that process has been known by;
+     * a lookup on the raw address alone is what dropped a message for a row the App holds by uid.
+     */
+    const namesOfLiveSession = (address: string): string[] => {
+      const tracked = activeSessionsBySessionId(address)[0]?.[1];
+      const names = [address, tracked?.happySessionId, tracked?.wireId, tracked?.sessionUid, tracked?.sessionTag];
+      return [...new Set(names.filter((name): name is string => typeof name === 'string' && name.length > 0))];
+    };
+    const sendToLiveSession = (address: string, message: Record<string, unknown>): boolean =>
+      namesOfLiveSession(address).some((name) => sendToSession(name, message));
+
+    /**
      * Everything this machine knows about an address, whether the caller used the server id, the
      * public uid, the wire address or the private tag.
      *
@@ -1171,13 +1188,26 @@ export async function startDaemon(): Promise<void> {
       // server names it. A server-created session keeps the server id as its wire address. The
       // `sessionId` field is the caller's current address and remains the compatibility input for
       // an older CLI that sends no identity at all.
-      const localFirst = identity.localFirst === true;
-      const sessionUid = identity.sessionUid ?? (localFirst ? sessionId : undefined);
-      const serverSessionId = identity.serverSessionId ?? (localFirst ? undefined : sessionId);
-      const wireId = localFirst ? (sessionUid ?? sessionId) : (serverSessionId ?? sessionId);
       const tag = identity.sessionTag ?? sessionMetadata.sessionTag;
+      // The public name is written down under the tag from the moment the lineage is scheduled, so
+      // a report that does not carry it (an older CLI, or an agent path that was never taught the
+      // identity fields) is still resolvable: read it from the same write-once file the session
+      // process uses. Without this the row is tracked under the server id only, while the App
+      // addresses it by uid — every send and restart then lands on a name no socket is keyed by.
+      const knownUid = identity.sessionUid ?? sessionUidOfTag(tag);
+      // A lineage that has a public uid is named by it on every local channel, whatever the caller
+      // said: the App keys its row by the uid it reads from the session's metadata, so pushes and
+      // history addressed by the server id arrive for a row it does not hold and are dropped. Only
+      // a caller that explicitly says otherwise keeps the server id as its wire address.
+      const localFirst = identity.localFirst ?? (knownUid !== undefined);
+      const sessionUid = knownUid ?? (localFirst ? sessionId : undefined);
+      // The caller's address is the server id unless it *is* the uid — a local-first process
+      // reports under its uid until adoption and under the server id afterwards.
+      const serverSessionId = identity.serverSessionId
+        ?? (sessionId !== sessionUid ? sessionId : undefined);
+      const wireId = localFirst ? (sessionUid ?? sessionId) : (serverSessionId ?? sessionId);
 
-      logger.debug(`[DAEMON RUN] Session webhook: ${wireId} (server ${serverSessionId ?? 'pending'}), PID: ${pid}, started by: ${sessionMetadata.startedBy || 'unknown'}`);
+      logger.debug(`[DAEMON RUN] Session webhook: ${wireId} (server ${serverSessionId ?? 'pending'}, uid ${sessionUid ?? 'none'}), PID: ${pid}, started by: ${sessionMetadata.startedBy || 'unknown'}`);
       logger.debug(`[DAEMON RUN] Current tracked sessions before webhook: ${Array.from(pidToTrackedSession.keys()).join(', ')}`);
       // A process that reports after its session was archived is the orphan the archive was meant
       // to remove, not a session coming back. Registering it would append a newer `created` and
@@ -3211,18 +3241,28 @@ export async function startDaemon(): Promise<void> {
         found = activeMatches[0][1];
       }
       if (!found) {
-        found = stoppedSessions.get(sessionId);
+        // The address may be the uid the App holds while the row was stored under the server id;
+        // a restart that only asked the map by key answered "Session not found" for a live session.
+        found = stoppedSessions.get(sessionId)
+          ?? Array.from(stoppedSessions.values()).find((s: TrackedSession) =>
+            s.happySessionId === sessionId || s.sessionUid === sessionId || s.sessionTag === sessionId);
         if (found) logger.debug(`[DAEMON RUN] Restart: session ${sessionId} found in stoppedSessions`);
       }
       if (!found) {
-        found = recentlyExited.slice().reverse().find((s: TrackedSession) => s.happySessionId === sessionId);
+        found = recentlyExited.slice().reverse().find((s: TrackedSession) =>
+          s.happySessionId === sessionId || s.sessionUid === sessionId || s.sessionTag === sessionId);
         if (found) {
           logger.debug(`[DAEMON RUN] Restart: session ${sessionId} found in recentlyExited (exitReason: ${found.exitReason ?? 'unknown'})`);
         }
       }
 
       if (!found) {
-        const persisted = sessions[sessionId] ?? persistedState?.sessions?.[sessionId];
+        const byAddress = (record: PersistedSession | undefined): boolean =>
+          record?.sessionUid === sessionId || record?.serverSessionId === sessionId || record?.sessionTag === sessionId;
+        const persisted = sessions[sessionId]
+          ?? persistedState?.sessions?.[sessionId]
+          ?? Object.values(sessions).find(byAddress)
+          ?? Object.values(persistedState?.sessions ?? {}).find(byAddress);
         const persistedDirectory = persisted?.directory;
         if (persistedDirectory) {
           if (archivedSessionIds[sessionId]) {
@@ -4151,7 +4191,7 @@ export async function startDaemon(): Promise<void> {
               if (activeSessionsBySessionId(sessionId).length === 0) {
                 return false;
               }
-              return sendToSession(sessionId, { type: 'rpc', rpc: { method, params } });
+              return sendToLiveSession(sessionId, { type: 'rpc', rpc: { method, params } });
             },
             // The daemon is the only party that knows both what it is running and what is on disk,
             // and the two differ whenever the bundle was rebuilt under it. Read per request, since
@@ -4167,7 +4207,7 @@ export async function startDaemon(): Promise<void> {
               // Hand it to the session that owns it. The session routes it exactly as a
               // server-delivered message, so its own outgoing sync then carries it to the server —
               // which is what keeps the two channels in agreement without the App writing twice.
-              const delivered = sendToSession(sessionId, {
+              const delivered = sendToLiveSession(sessionId, {
                 type: 'deliver',
                 deliver: { sessionId, localId, content },
               });
