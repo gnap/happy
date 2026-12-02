@@ -1878,7 +1878,10 @@ describe('Zod Transform - WOLOG Content Normalization', () => {
             });
         });
 
-        it('still drops turnless agent text events', () => {
+        it('keeps a turnless agent text event rather than dropping the reply', () => {
+            // A CLI that began a turn from queued input without announcing the turn start emits
+            // these. Dropping them is what made a live session read as silent while its log held
+            // the reply; the envelope's own id and time are enough to show it.
             const normalized = normalizeRawMessage('db-noturn-text-1', null, 1, {
                 ...base,
                 content: {
@@ -1892,7 +1895,11 @@ describe('Zod Transform - WOLOG Content Normalization', () => {
                 }
             });
 
-            expect(normalized).toBeNull();
+            expect(normalized).not.toBeNull();
+            expect(normalized?.role).toBe('agent');
+            expect(normalized?.content).toEqual([
+                expect.objectContaining({ type: 'text', text: 'no turn' }),
+            ]);
         });
 
         it('maps turn-end to ready event and drops turn-start', () => {
@@ -2205,7 +2212,9 @@ describe('Zod Transform - WOLOG Content Normalization', () => {
             expect(normalized).toBeNull();
         });
 
-        it('returns null for agent session events without turn', () => {
+        it('keeps agent session events without turn', () => {
+            // Same rule as the turnless-text case above: a missing turn costs grouping, not the
+            // message. Permission events were already exempt for the same reason.
             const normalized = normalizeRawMessage('db-9', null, 1, {
                 ...base,
                 content: {
@@ -2219,7 +2228,8 @@ describe('Zod Transform - WOLOG Content Normalization', () => {
                 }
             });
 
-            expect(normalized).toBeNull();
+            expect(normalized).not.toBeNull();
+            expect(normalized?.role).toBe('agent');
         });
 
         it('returns null for turn-end session events without status', () => {

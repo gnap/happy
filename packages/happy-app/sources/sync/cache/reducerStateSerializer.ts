@@ -71,6 +71,8 @@ export interface PersistedReducerState {
     resolvedPermissionIds?: string[];
     localIds: [string, string][];
     messageIds: [string, string][];
+    /** Optional so a state written before this map existed still restores (as empty). */
+    messageLocalIds?: [string, string][];
     lastThinkingMessageId: string | null;
     messages: [string, PersistedReducerMessage][];
     sidechains: [string, PersistedReducerMessage[]][];
@@ -140,6 +142,7 @@ export function serializeReducerState(state: ReducerState): PersistedReducerStat
         resolvedPermissionIds: Array.from(state.resolvedPermissionIds),
         localIds: Array.from(state.localIds.entries()),
         messageIds: Array.from(state.messageIds.entries()),
+        messageLocalIds: Array.from(state.messageLocalIds.entries()),
         lastThinkingMessageId: state.lastThinkingMessageId,
         messages: Array.from(state.messages.entries()),
         sidechains: Array.from(state.sidechains.entries()),
@@ -169,6 +172,7 @@ export function trimReducerState(state: ReducerState, keepIds: Set<string>): Red
         messages: byKey(state.messages),
         messageIds: byKey(state.messageIds),
         localIds: byKey(state.localIds),
+        messageLocalIds: byValue(state.messageLocalIds),
         toolIdToMessageId: byValue(state.toolIdToMessageId),
         sidechainToolIdToMessageId: byValue(state.sidechainToolIdToMessageId),
         tracerState: {
@@ -209,6 +213,7 @@ export function deserializeReducerState(persisted: PersistedReducerState): Reduc
         resolvedPermissionIds: new Set(persisted.resolvedPermissionIds ?? []),
         localIds: new Map(persisted.localIds),
         messageIds: new Map(persisted.messageIds),
+        messageLocalIds: new Map(persisted.messageLocalIds ?? []),
         lastThinkingMessageId: persisted.lastThinkingMessageId,
         lastAgentTextMessageId: null, // always reset on restore — streaming state is transient
         messages: new Map(persisted.messages),

@@ -395,6 +395,7 @@ export const zhHant: TranslationStructure = {
         channelWhyReachable: '工作階段已宣告支援區域網路，且機器在目前網路中',
         channelWhyNotDeclared: '工作階段版本較舊，不支援區域網路，請重新啟動',
         channelWhyNotOnNetwork: '目前網路中未發現該機器',
+        channelWhyDaemonAbsent: '該機器沒有此會話的歷史記錄，正在讀取伺服器副本',
         channelWhyNoKey: '此裝置上沒有該機器的金鑰',
         channelWhyUnknown: '正在等待工作階段資訊',
         machineStatus: '機器狀態',

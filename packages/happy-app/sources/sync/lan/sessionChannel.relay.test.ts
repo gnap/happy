@@ -128,6 +128,29 @@ describe('readSessionOverLan', () => {
         }
     });
 
+    it('falls through to another address when the cached one stops answering', async () => {
+        // A cached connection is a memory, not an answer. If the address it names no longer
+        // answers, the read must try the rest of the candidate list — including the relay.
+        authenticate.mockImplementation(async (baseUrl: string) => {
+            if (baseUrl === LAN) {
+                throw new Error('connect timeout');
+            }
+            return { token: 't', expiresAt: Date.now() + 90_000 };
+        });
+        fetchHistory.mockResolvedValue(page);
+
+        const attempt = await readSessionOverLan({
+            ...base,
+            candidates: [{ baseUrl: LAN, route: 'lan' }, { baseUrl: RELAY, route: 'relay' }],
+            connection: { machineId: 'm1', route: 'lan' as const, baseUrl: LAN },
+        });
+
+        expect(attempt.kind).toBe('read');
+        if (attempt.kind === 'read') {
+            expect(attempt.read.connection.baseUrl).toBe(RELAY);
+        }
+    });
+
     it('is an attempt at nothing when there is no address to try', async () => {
         const attempt = await readSessionOverLan({ ...base, candidates: [] });
         expect(attempt.kind).toBe('absent');

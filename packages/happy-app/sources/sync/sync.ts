@@ -68,7 +68,7 @@ import { sendBatch, type SendResult } from './channels/ops';
 import type { ChannelReason } from './channels/types';
 import { FetchSlots } from './fetchSlots';
 import { DaemonConnections, type DaemonTarget } from './lan/daemonConnections';
-import { judgeDaemonPage, pageMovedTheLog, planDaemonRead } from './lan/windowPlan';
+import { judgeDaemonPage, judgeStaleAnchor, pageMovedTheLog, planDaemonRead } from './lan/windowPlan';
 import type { DaemonRoute, LanSessionLogEntry, LanSessionSummary, LanSubagentSummary, SessionChannel } from './lan/types';
 import { parseLanEndpoints, parseRelayEndpoint } from './lan/relay';
 import { fetchWithTimeout } from '@/utils/fetchWithTimeout';
@@ -3975,14 +3975,35 @@ class Sync {
                     // current channels (logged as `relay (by-priority)` and `asking the server`
                     // in the same breath). A failure is reported back to the resolver — the next
                     // tick resolves to the server explicitly, with the reason on record.
-                    if (!served) {
-                        // The channel is the session's — its metadata says it supports it and the
-                        // machine is reachable on it. A daemon with no log for the session is a
-                        // fact about that daemon's own state, not about which channel the session
-                        // is on, and switching here would move a session whose channel is fine.
-                        log.log(`📡 fetchMessages: daemon could not serve ${sessionId}; keeping the session's channel`);
+                    if (served) {
+                        this.daemonSessionUnavailable.delete(sessionId);
+                        return;
                     }
-                    return;
+                    if (storage.getState().channelOverride[sessionId] !== undefined) {
+                        // A pin chose this channel deliberately; it is the one place a read must
+                        // not disagree with the selection.
+                        log.log(`📡 fetchMessages: pinned daemon could not serve ${sessionId}; keeping the pin`);
+                        return;
+                    }
+                    if (this.daemonReadOutcome.get(sessionId) === 'absent') {
+                        // The machine answered and has no log for this session: not an address
+                        // failure, but not a usable channel for this row either. Switch this
+                        // session to the server and continue in this same tick, rather than
+                        // leaving the conversation at whatever the cache held (which is what an
+                        // empty history looks like). The verdict expires so a daemon that grows a
+                        // log is retried.
+                        this.daemonSessionUnavailable.set(
+                            sessionId,
+                            Date.now() + Sync.DAEMON_SESSION_ABSENT_TTL_MS,
+                        );
+                        log.log(`📡 fetchMessages: daemon has no log for ${sessionId}; switching this read to the server`);
+                        // Fall through to the server read below.
+                    } else {
+                        // Nothing answered there. That is a fact about the address, not about the
+                        // session's channel; keep it and let the next tick try again.
+                        log.log(`📡 fetchMessages: daemon did not answer for ${sessionId}; keeping the session's channel`);
+                        return;
+                    }
                 }
 
                 const encryption = this.encryption.getSessionEncryption(sessionId);
@@ -5559,6 +5580,9 @@ class Sync {
          * and nothing about whether the address works.
          */
         let lastReadFailure: string | null = null;
+        // The read layer separates "this daemon has no log for the session" from "nothing answered
+        // the address". Only the former means this channel can never serve the row.
+        let sawAbsent = false;
         // What this read already holds: the daemon answers with a whole bounded page, and
         // entries the store already has are dropped before the decryptor sees them. Without this
         // a poll re-decrypts and re-normalises hundreds of entries to learn about a handful.
@@ -5588,6 +5612,9 @@ class Sync {
                 storage.getState().candidateSucceeded(machineId, attempt.read.connection.route, attempt.read.connection.baseUrl);
             }
             if (attempt.kind !== 'read') {
+                if (attempt.kind === 'absent') {
+                    sawAbsent = true;
+                }
                 lastReadFailure = `${attempt.kind}${'reason' in attempt && typeof attempt.reason === 'string' ? `: ${attempt.reason}` : ''}`;
             }
             return attempt.kind === 'read' ? attempt.read : null;
@@ -5617,7 +5644,7 @@ class Sync {
         // refusal to empty a conversation on the strength of an empty page. Both invariants live in
         // `judgeDaemonPage`, where they are stated once and tested, rather than inline here.
         let verdict = stalePersistedAnchor
-            ? { kind: 'replace' as const }
+            ? judgeStaleAnchor({ hasWindow })
             : judgeDaemonPage({
                 planned: plan,
                 hasWindow,
@@ -5669,9 +5696,11 @@ class Sync {
             // already been recorded per address, by the read that tried it — a route is no longer
             // marked down as a whole, which is what used to take a working address out of the
             // running along with a broken one.
+            this.daemonReadOutcome.set(sessionId, sawAbsent ? 'absent' : 'unreachable');
             log.log(`📡 fetchSessionFromDaemon: no page for ${sessionId} on ${routes.join('>')}${machineId ? ` (${machineId.slice(0, 8)})` : ''}: ${lastReadFailure ?? 'no candidate answered'}`);
             return null;
         }
+        this.daemonReadOutcome.delete(sessionId);
         this.settleReceivedMessages(read.received);
         const window = replace
             ? { cursor: read.cursor, older: read.older, hasOlder: read.hasOlder }
@@ -6847,6 +6876,14 @@ class Sync {
         if (getSession(serverId)) return serverId;
         for (const session of Object.values(getSessions())) {
             if (session.serverSessionId === serverId) return session.id;
+            // A local-first session's own channel names it by the public uid, and that uid may be
+            // the address in the frame even when this App's row ended up keyed by the server id
+            // (the server's list answered before any daemon row existed to fold into). Resolving
+            // it here is what keeps a log entry or an update from landing on a store key no row
+            // is read by — the shape where replies exist and the screen stays empty.
+            if (session.metadata?.sessionUid === serverId || session.sessionUid === serverId) {
+                return session.id;
+            }
         }
         return serverId;
     }
@@ -7393,6 +7430,29 @@ class Sync {
 
     private channelReasons = new Map<string, string>();
 
+    /**
+     * Sessions whose daemon answered "I have no log for this one".
+     *
+     * The daemon is still the session's machine and its route is healthy; that is precisely why
+     * this is per session and time-bounded rather than a machine health failure. While it is set,
+     * the resolver sends the read to the server, which is the durable copy of the same
+     * conversation. The daemon can grow a log later (the process writes one when it starts), so
+     * the verdict expires instead of becoming a permanent pin.
+     */
+    private daemonSessionUnavailable = new Map<string, number>();
+    private static readonly DAEMON_SESSION_ABSENT_TTL_MS = 30_000;
+
+    /**
+     * Why the daemon's last read for a session returned nothing.
+     *
+     * "Absent" is an answer: the machine is up and has no log for this session, so retrying that
+     * channel cannot produce one. "Unreachable" is not an answer about the session at all — the
+     * address failed — and must not send the read to the server, which may be the one that is
+     * down. The read layer already distinguishes the two; this keeps the distinction until the
+     * caller decides what to do with it.
+     */
+    private daemonReadOutcome = new Map<string, 'absent' | 'unreachable'>();
+
     /** Which channel a session is on right now, and why. The single source for logic and UI alike. */
     describeChannel(sessionId: string): { channel: SessionChannel; reason: ChannelReason } {
         const [channel, reason] = this.resolveChannel(sessionId);
@@ -7435,6 +7495,15 @@ class Sync {
         // found a daemon on its network.
         const state = storage.getState();
         const priority = this.channelPriority();
+        const unavailableUntil = this.daemonSessionUnavailable.get(sessionId);
+        if (unavailableUntil !== undefined) {
+            if (unavailableUntil > Date.now()) {
+                // The machine has no log for this session right now. The server holds the same
+                // conversation; asking the daemon again this tick would only repeat the 404.
+                return [enabledChannels(priority).server ? 'server' : priority[0], 'daemon-absent'];
+            }
+            this.daemonSessionUnavailable.delete(sessionId);
+        }
         const serverDown = state.socketStatus === 'disconnected' || state.socketStatus === 'error';
         // Which channels could serve this session, from the same rule the header and the badges are
         // drawn from — they used to be worked out separately, and disagreed about the same session.
@@ -7781,18 +7850,23 @@ class Sync {
         // It stays even though entries are pushed as well — it is what recovers a frame the socket
         // missed while it was down.
         if (body?.t === 'log-grew' && body.id) {
-            if (this.preferredChannel(body.id) !== route) {
+            // The session's own channel names it by whatever address it holds (its uid, for a
+            // local-first lineage); the row this App reads may be keyed by the server id. Resolve
+            // once, so the hint, the head it carries and the read it schedules are all about the
+            // row the screen actually reads.
+            const id = this.rowIdForServerId(body.id);
+            if (this.preferredChannel(id) !== route) {
                 return;
             }
             // The hint carries where the log now ends, so a reader that is already there has
             // nothing to do. Without this the App read the log every time anything was appended —
             // a round trip, a decrypt and a store write to learn that the entry had already arrived
             // over this very socket, which is a radio waking up every couple of seconds on a phone.
-            this.lastHintHeads.set(body.id, body.head ?? '(none)');
-            if (this.isAtLogHead(body.id, body.head)) {
+            this.lastHintHeads.set(id, body.head ?? '(none)');
+            if (this.isAtLogHead(id, body.head)) {
                 return;
             }
-            this.scheduleLogGrewRead(body.id);
+            this.scheduleLogGrewRead(id);
             return;
         }
         // An entry the session wrote to its log, pushed as it was appended. Applying it here is what
@@ -7801,12 +7875,13 @@ class Sync {
         // to this route — a session pinned to the server reads the same bytes from there, and
         // applying both would be the one path the dedup is not set up to cover.
         if (body?.t === 'log-entry' && body.id && body.entry) {
-            if (this.preferredChannel(body.id) === route) {
+            const id = this.rowIdForServerId(body.id);
+            if (this.preferredChannel(id) === route) {
                 // An agent streaming output appends entries in bursts; applying and rendering each
                 // one separately re-rendered the whole visible list per entry, which is the
                 // "message page takes seconds to update" shape. Entries are batched into one
                 // store update instead.
-                this.queuePushedEntry(body.id, body.entry, body.anchor);
+                this.queuePushedEntry(id, body.entry, body.anchor);
             }
             return;
         }
