@@ -1,0 +1,296 @@
+import * as React from 'react';
+import { Pressable, ScrollView, View } from 'react-native';
+import { StyleSheet, useUnistyles } from 'react-native-unistyles';
+import { Ionicons } from '@expo/vector-icons';
+import { Text } from '@/components/StyledText';
+import { Typography } from '@/constants/Typography';
+import { t } from '@/text';
+import { layout } from '@/components/layout';
+import { GOAL_STATUS_ICONS, type GoalStatus } from '@/utils/goalUtils';
+import {
+    activityTaskText,
+    groupActivityTasks,
+    subagentActivityTasks,
+    type ActivityTask,
+} from '@/utils/activityTasks';
+import type { AgentState } from '@/sync/storageTypes';
+import { useCountdown, formatCountdown } from '@/hooks/useCountdown';
+
+type ActivityGoal = { condition: string; status: GoalStatus; reason?: string; iterations?: number };
+
+type Cron = { schedule: string; recurring: boolean; nextFireAt?: number; prompt?: string };
+
+/**
+ * The activity rail, shown beside the conversation when the window is wide and landscape.
+ *
+ * The composer's icon bubbles are the same information, but they are a constrained-width answer:
+ * a count, and a popover that covers the conversation. When there is room, the work stays visible
+ * instead of being one gesture away — background commands, sub-agents and the goal each get a
+ * section, and the conversation keeps its full height.
+ *
+ * Portrait and width-constrained layouts keep the bubbles; this component is not rendered there.
+ */
+export const SessionActivityRail = React.memo(function SessionActivityRail({
+    tasks,
+    subagents,
+    goal,
+    crons,
+    onOpenSubagent,
+    topInset = 0,
+    fillHeight = false,
+}: {
+    tasks?: ActivityTask[] | null;
+    subagents?: AgentState['subagents'] | null;
+    goal?: ActivityGoal | null;
+    crons?: Record<string, Cron> | null;
+    onOpenSubagent?: (id: string) => void;
+    /** The window's top safe area; the rail spans the full height, beside the header. */
+    topInset?: number;
+    /** Fill the drawer's height instead of the fixed row height (the iOS swipe-over panel). */
+    fillHeight?: boolean;
+}) {
+    const styles = stylesheet;
+    const { theme } = useUnistyles();
+    const now = Date.now();
+    const liveTasks = (tasks ?? []).filter((task) => !(
+        task.status === 'running' && task.deadlineAt !== undefined && task.deadlineAt + 60_000 < now
+    ));
+    const groups = groupActivityTasks(liveTasks);
+    const subagentTasks = subagentActivityTasks(subagents);
+    const cronList = Object.values(crons ?? {});
+    const empty = groups.length === 0 && subagentTasks.length === 0 && !goal && cronList.length === 0;
+
+    return (
+        <ScrollView
+            style={[styles.rail, fillHeight ? styles.railFill : null]}
+            contentContainerStyle={[styles.content, topInset > 0 ? { paddingTop: 16 + topInset } : null]}
+            showsVerticalScrollIndicator={false}
+        >
+            {/* Stable sections first: a goal outlives the work around it, so putting it at the top
+                keeps it from being pushed down (and back up) every time a task starts or ends. */}
+            {goal ? (
+                <Section label={t('session.activityGoals')}>
+                    <GoalRow goal={goal} />
+                </Section>
+            ) : null}
+
+            {cronList.length > 0 ? (
+                <Section label={t('session.activityScheduled')}>
+                    {cronList.map((cron, index) => (
+                        <CronRow key={`${cron.schedule}:${index}`} cron={cron} />
+                    ))}
+                </Section>
+            ) : null}
+
+            {groups.length > 0 ? (
+                <Section label={t('session.backgroundTasks')}>
+                    {groups.map((group) => (
+                        <View key={group.type} style={styles.group}>
+                            <Text style={styles.groupLabel}>{groupLabel(group.type)}</Text>
+                            {group.tasks.map((task) => (
+                                <TaskRow key={task.id} task={task} />
+                            ))}
+                        </View>
+                    ))}
+                </Section>
+            ) : null}
+
+            {subagentTasks.length > 0 ? (
+                <Section label={t('session.subagents')}>
+                    {subagentTasks.map((task) => (
+                        <SubagentRow
+                            key={task.id}
+                            task={task}
+                            onPress={onOpenSubagent
+                                ? () => onOpenSubagent(task.id.replace(/^subagent:/, ''))
+                                : undefined}
+                        />
+                    ))}
+                </Section>
+            ) : null}
+
+            {empty ? (
+                <View style={styles.empty}>
+                    <Ionicons name="sparkles-outline" size={18} color={theme.colors.textSecondary} />
+                    <Text style={styles.emptyText}>{t('session.activityEmpty')}</Text>
+                </View>
+            ) : null}
+        </ScrollView>
+    );
+});
+
+function Section({ label, children }: { label: string; children: React.ReactNode }) {
+    return (
+        <View style={stylesheet.section}>
+            <Text style={stylesheet.sectionLabel}>{label}</Text>
+            {children}
+        </View>
+    );
+}
+
+function SubagentRow({ task, onPress }: { task: ActivityTask; onPress?: () => void }) {
+    const { theme } = useUnistyles();
+    const body = (
+        <>
+            <View style={[stylesheet.dot, { backgroundColor: '#FF9500' }]} />
+            <View style={stylesheet.rowBody}>
+                <Text style={stylesheet.rowTitle} numberOfLines={2}>{task.description}</Text>
+                {task.agentType ? <Text style={stylesheet.rowDetail} numberOfLines={1}>{task.agentType}</Text> : null}
+            </View>
+            {onPress ? <Ionicons name="chevron-forward" size={13} color={theme.colors.textSecondary} /> : null}
+        </>
+    );
+    if (!onPress) {
+        return <View style={stylesheet.row}>{body}</View>;
+    }
+    return (
+        <Pressable onPress={onPress} style={stylesheet.row} hitSlop={4}>
+            {body}
+        </Pressable>
+    );
+}
+
+function TaskRow({ task }: { task: ActivityTask }) {
+    const { theme } = useUnistyles();
+    const { title, detail } = activityTaskText(task);
+    const remaining = useCountdown(task.deadlineAt);
+    return (
+        <View style={stylesheet.row}>
+            <View style={[stylesheet.dot, { backgroundColor: task.status === 'running' ? '#FF9500' : theme.colors.textSecondary }]} />
+            <View style={stylesheet.rowBody}>
+                <Text style={stylesheet.rowTitle} numberOfLines={2}>{title}</Text>
+                {detail ? <Text style={stylesheet.rowDetail} numberOfLines={2}>{detail}</Text> : null}
+                {remaining !== null && remaining > 0 ? (
+                    <Text style={stylesheet.rowDetail}>
+                        {t('tools.countdown.in', { time: formatCountdown(remaining) })}
+                    </Text>
+                ) : null}
+            </View>
+        </View>
+    );
+}
+
+function GoalRow({ goal }: { goal: ActivityGoal }) {
+    const status = GOAL_STATUS_ICONS[goal.status];
+    return (
+        <View style={stylesheet.row}>
+            <Ionicons name={status.icon} size={15} color={status.color} />
+            <View style={stylesheet.rowBody}>
+                <Text style={stylesheet.rowTitle} numberOfLines={3}>{goal.condition}</Text>
+                {goal.reason ? <Text style={stylesheet.rowDetail} numberOfLines={2}>{goal.reason}</Text> : null}
+            </View>
+        </View>
+    );
+}
+
+function CronRow({ cron }: { cron: Cron }) {
+    const { theme } = useUnistyles();
+    const remaining = useCountdown(cron.nextFireAt);
+    return (
+        <View style={stylesheet.row}>
+            <Ionicons name="time-outline" size={15} color={theme.colors.textSecondary} />
+            <View style={stylesheet.rowBody}>
+                <Text style={stylesheet.rowTitle} numberOfLines={2}>{cron.prompt?.trim() || cron.schedule}</Text>
+                <Text style={stylesheet.rowDetail} numberOfLines={1}>{cron.schedule}</Text>
+                {remaining !== null && remaining > 0 ? (
+                    <Text style={stylesheet.rowDetail}>
+                        {t('tools.countdown.in', { time: formatCountdown(remaining) })}
+                    </Text>
+                ) : null}
+            </View>
+        </View>
+    );
+}
+
+function groupLabel(type: string): string {
+    switch (type) {
+        case 'monitor': return t('session.activityMonitors');
+        case 'shell': return t('session.activityShell');
+        case 'workflow': return t('session.activityWorkflows');
+        case 'wakeup': return t('session.activityWakeups');
+        default: return type;
+    }
+}
+
+const stylesheet = StyleSheet.create((theme) => ({
+    rail: {
+        width: layout.activityRailWidth,
+        // React Native's ScrollView base style is `flexGrow: 1`; a width alone is not a cap in a
+        // row, and the rail would take every spare pixel. Fix the flex basis to its stated width.
+        flexGrow: 0,
+        flexShrink: 0,
+        flexBasis: layout.activityRailWidth,
+        borderLeftWidth: StyleSheet.hairlineWidth,
+        borderLeftColor: theme.colors.divider,
+        backgroundColor: theme.colors.surfaceHigh,
+    },
+    railFill: {
+        flexGrow: 1,
+    },
+    content: {
+        paddingHorizontal: 14,
+        paddingTop: 16,
+        paddingBottom: 24,
+        gap: 18,
+    },
+    section: {
+        gap: 8,
+    },
+    sectionLabel: {
+        fontSize: 12,
+        color: theme.colors.textSecondary,
+        textTransform: 'uppercase',
+        letterSpacing: 0.4,
+        ...Typography.default('semiBold'),
+    },
+    group: {
+        gap: 6,
+    },
+    groupLabel: {
+        fontSize: 12,
+        color: theme.colors.textSecondary,
+        marginTop: 2,
+        ...Typography.default(),
+    },
+    row: {
+        flexDirection: 'row',
+        alignItems: 'flex-start',
+        gap: 8,
+        paddingVertical: 4,
+    },
+    rowBody: {
+        flex: 1,
+        minWidth: 0,
+        gap: 2,
+    },
+    rowTitle: {
+        fontSize: 14,
+        lineHeight: 19,
+        color: theme.colors.text,
+        ...Typography.default(),
+    },
+    rowDetail: {
+        fontSize: 12,
+        lineHeight: 16,
+        color: theme.colors.textSecondary,
+        ...Typography.default('semiBold'),
+    },
+    empty: {
+        alignItems: 'center',
+        gap: 8,
+        paddingTop: 32,
+        paddingHorizontal: 16,
+    },
+    emptyText: {
+        fontSize: 13,
+        color: theme.colors.textSecondary,
+        textAlign: 'center',
+        ...Typography.default(),
+    },
+    dot: {
+        width: 7,
+        height: 7,
+        borderRadius: 4,
+        marginTop: 6,
+    },
+}));

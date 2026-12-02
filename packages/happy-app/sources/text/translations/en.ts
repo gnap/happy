@@ -337,6 +337,8 @@ export const en: TranslationStructure = {
         encrypting: 'handshaking…',
         backgroundTasks: 'Background tasks',
         activityScheduled: 'Scheduled',
+        activityEmpty: 'No active work',
+        activityPanel: 'Activity panel',
         activityOnce: 'once',
         activityAgents: 'Agents',
         activityMonitors: 'Monitors',
@@ -582,6 +584,7 @@ export const en: TranslationStructure = {
 
     sidebar: {
         sessionsTitle: 'Happy',
+        toggle: 'Toggle sidebar',
     },
 
     toolView: {

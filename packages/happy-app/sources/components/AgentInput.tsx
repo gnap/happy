@@ -27,6 +27,7 @@ import { useSetting } from '@/sync/storage';
 import { hackMode, hackModes } from '@/sync/modeHacks';
 import { Theme } from '@/theme';
 import { t } from '@/text';
+import type { AgentState } from '@/sync/storageTypes';
 import { Metadata } from '@/sync/storageTypes';
 
 import { AIBackendProfile, getProfileEnvironmentVariables, validateProfileForAgent } from '@/sync/settings';
@@ -37,6 +38,10 @@ import { useRouter } from 'expo-router';
 export type SandboxIsolationLevel = 'off' | 'strict' | 'workspace' | 'custom';
 
 interface AgentInputProps {
+    /** True when the wide layout's right rail owns the activity, so the composer badges stay off. */
+    activityInRail?: boolean;
+    /** Opens the activity sidebar on narrow iOS layouts; badges call this instead of opening bubbles. */
+    onOpenActivity?: () => void;
     /** Whether this session runs in the desktop session, and whether one is available now. */
     desktopState?: { required: boolean; available: boolean } | null;
     value: string;
@@ -91,6 +96,8 @@ interface AgentInputProps {
          * were never sent, when the CLI forwards them.
          */
         backgroundTasks?: ActivityTask[] | null;
+        /** Canonical sub-agent records, shown beside the other activity. */
+        subagents?: AgentState['subagents'] | null;
         /** Pending scheduled jobs (Claude cron tasks), from agentState. */
         crons?: Record<string, { schedule: string; recurring: boolean; nextFireAt?: number; prompt?: string }> | null;
         /** Whether this session runs in the desktop session, and whether one is available now. */
@@ -1039,12 +1046,16 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
                                     {/* Everything the session has in flight — the goal it is aiming
                                         at and the work it started — as one count; the details are a
                                         hover (desktop) or a long press (phone) away. */}
-                                    <SessionActivityBadges
-                                        tasks={props.connectionStatus.backgroundTasks}
-                                        goal={props.connectionStatus.goal}
-                                        crons={props.connectionStatus.crons}
-                                        interactive
-                                    />
+                                    {!props.activityInRail ? (
+                                        <SessionActivityBadges
+                                            tasks={props.connectionStatus.backgroundTasks}
+                                            subagents={props.connectionStatus.subagents}
+                                            goal={props.connectionStatus.goal}
+                                            crons={props.connectionStatus.crons}
+                                            interactive
+                                            onOpen={props.onOpenActivity}
+                                        />
+                                    ) : null}
                                 </>
                             )}
                             {(contextWarning || props.usageData?.contextSize) && (

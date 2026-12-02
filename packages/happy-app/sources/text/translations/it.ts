@@ -377,6 +377,8 @@ export const it: TranslationStructure = {
         encrypting: 'handshaking…',
         backgroundTasks: 'Attività in background',
         activityScheduled: 'Programmato',
+        activityEmpty: 'Nessun lavoro attivo',
+        activityPanel: 'Pannello attività',
         activityOnce: 'una volta',
         activityAgents: 'Agenti',
         activityMonitors: 'Monitor',
@@ -622,6 +624,7 @@ export const it: TranslationStructure = {
 
     sidebar: {
         sessionsTitle: 'Happy',
+        toggle: 'Attiva/disattiva barra laterale',
     },
 
     toolView: {

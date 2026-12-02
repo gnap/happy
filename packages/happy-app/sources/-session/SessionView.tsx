@@ -9,10 +9,14 @@ import {
 } from '@/components/modelModeOptions';
 import { getSuggestions } from '@/components/autocomplete/suggestions';
 import { ChatHeaderView } from '@/components/ChatHeaderView';
+import { layout } from '@/components/layout';
 import { ChatList } from '@/components/ChatList';
+import { SessionActivityRail } from '@/components/SessionActivityRail';
+import { Drawer as DrawerLayout } from 'react-native-drawer-layout';
 import { EmptyMessages } from '@/components/EmptyMessages';
 import { VoiceAssistantStatusBar } from '@/components/VoiceAssistantStatusBar';
 import { useDraft } from '@/hooks/useDraft';
+import { useActivityRailVisible } from '@/hooks/useActivityRail';
 import { Modal } from '@/modal';
 import { gitStatusSync } from '@/sync/gitStatusSync';
 import { sessionAbort } from '@/sync/ops';
@@ -29,7 +33,7 @@ import { useSessionChannel } from '@/hooks/useSessionChannel';
 import { formatPathRelativeToHome, getSessionAvatarId, getSessionName, useSessionStatus } from '@/utils/sessionUtils';
 import { getActiveGoal } from '@/utils/goalUtils';
 import { isVersionSupported, MINIMUM_CLI_VERSION } from '@/utils/versionUtils';
-import { Ionicons } from '@expo/vector-icons';
+import { Ionicons, MaterialCommunityIcons } from '@expo/vector-icons';
 import { useEffect } from 'react';
 import { useRouter, useFocusEffect } from 'expo-router';
 import * as React from 'react';
@@ -67,6 +71,25 @@ export const SessionView = React.memo((props: { id: string }) => {
     const headerHeight = useHeaderHeight();
     const realtimeStatus = useRealtimeStatus();
     const isTablet = useIsTablet();
+    const showActivityRail = useActivityRailVisible();
+    const [activityRailOpen, setActivityRailOpen] = React.useState(true);
+    const activityRailShown = showActivityRail && activityRailOpen;
+    /**
+     * On iOS the rail is not permanent: it slides in over the conversation from the right edge,
+     * dimming the messages behind it. The wide-layout rail above stays a real column.
+     */
+    const [activityDrawerOpen, setActivityDrawerOpen] = React.useState(false);
+    const activityDrawerAvailable = Platform.OS === 'ios' && !activityRailShown;
+    const railToggleVisible = !!session && (showActivityRail || activityDrawerAvailable);
+    React.useEffect(() => {
+        setActivityDrawerOpen(false);
+    }, [sessionId]);
+    React.useEffect(() => {
+        // The rail is a real column again; an overlay would only duplicate it.
+        if (activityRailShown) {
+            setActivityDrawerOpen(false);
+        }
+    }, [activityRailShown]);
     /** Whether anything is reaching this session — the only part the header draws. */
     const isSessionOnline = useSessionOnline(sessionId, session?.metadata?.machineId);
     /**
@@ -143,29 +166,8 @@ export const SessionView = React.memo((props: { id: string }) => {
         };
     }, [session, sessionUsage?.model, waitingForFirstData, sessionId, router, isSessionOnline, sessionRuntime?.phase]);
 
-    return (
-        <>
-            {/* Status bar shadow for landscape mode */}
-            {isLandscape && deviceType === 'phone' && (
-                <View style={{
-                    position: 'absolute',
-                    top: 0,
-                    left: 0,
-                    right: 0,
-                    height: safeArea.top,
-                    backgroundColor: theme.colors.surface,
-                    zIndex: 1000,
-                    shadowColor: theme.colors.shadow.color,
-                    shadowOffset: {
-                        width: 0,
-                        height: 2,
-                    },
-                    shadowOpacity: theme.colors.shadow.opacity,
-                    shadowRadius: 3,
-                    elevation: 5,
-                }} />
-            )}
-
+    const conversationColumn = (
+        <View style={{ flex: 1, minWidth: 0 }}>
             {/* Header - always shown on desktop/Mac, hidden in landscape mode only on actual phones */}
             {!(isLandscape && deviceType === 'phone' && Platform.OS !== 'web') && (
                 <View style={{
@@ -177,6 +179,33 @@ export const SessionView = React.memo((props: { id: string }) => {
                 }}>
                     <ChatHeaderView
                         {...headerProps}
+                        rightActions={railToggleVisible ? (
+                            <Pressable
+                                onPress={() => {
+                                    if (showActivityRail) {
+                                        setActivityRailOpen((open) => !open);
+                                    } else {
+                                        setActivityDrawerOpen((open) => !open);
+                                    }
+                                }}
+                                hitSlop={12}
+                                accessibilityRole="button"
+                                accessibilityLabel={t('session.activityPanel')}
+                                style={{
+                                    width: 36,
+                                    height: 36,
+                                    alignItems: 'center',
+                                    justifyContent: 'center',
+                                }}
+                            >
+                                <MaterialCommunityIcons
+                                    name="page-layout-sidebar-right"
+                                    size={22}
+                                    color={theme.colors.header.tint}
+                                    style={{ opacity: (activityRailShown || (activityDrawerAvailable && activityDrawerOpen)) ? 1 : 0.55 }}
+                                />
+                            </Pressable>
+                        ) : undefined}
                         onBackPress={() => router.back()}
                     />
                     {/* Voice status bar below header - not on tablet (shown in sidebar) */}
@@ -202,15 +231,86 @@ export const SessionView = React.memo((props: { id: string }) => {
                     </View>
                 ) : (
                     // Normal session view
-                    <SessionViewLoaded key={sessionId} sessionId={sessionId} session={session} />
+                    <SessionViewLoaded
+                        key={sessionId}
+                        sessionId={sessionId}
+                        session={session}
+                        activityInRail={activityRailShown}
+                        onOpenActivity={activityDrawerAvailable ? () => setActivityDrawerOpen(true) : undefined}
+                    />
                 )}
             </View>
+        </View>
+    );
+
+    const renderActivityRail = (fillHeight: boolean) => session ? (
+        <SessionActivityRail
+            tasks={session.agentState?.backgroundTasks ?? null}
+            subagents={session.agentState?.subagents ?? null}
+            goal={getActiveGoal(session)}
+            crons={isSessionOnline ? (session.agentState?.crons ?? null) : null}
+            topInset={safeArea.top}
+            fillHeight={fillHeight}
+            onOpenSubagent={(id) => router.push(`/session/${sessionId}/agent/${id}`)}
+        />
+    ) : null;
+
+    // Wide layouts keep the rail as a real column. On iOS without that room, the same rail
+    // becomes a drawer that follows a left swipe from the right edge and dims the conversation.
+    const sessionBody = activityRailShown && session ? (
+        <View style={{ flex: 1, flexDirection: 'row' }}>
+            {conversationColumn}
+            {renderActivityRail(false)}
+        </View>
+    ) : activityDrawerAvailable && session ? (
+        <DrawerLayout
+            open={activityDrawerOpen}
+            onOpen={() => setActivityDrawerOpen(true)}
+            onClose={() => setActivityDrawerOpen(false)}
+            drawerPosition="right"
+            drawerType="front"
+            swipeEnabled
+            swipeEdgeWidth={32}
+            drawerStyle={{ width: layout.activityRailWidth }}
+            style={{ flex: 1 }}
+            renderDrawerContent={() => renderActivityRail(true)}
+        >
+            {conversationColumn}
+        </DrawerLayout>
+    ) : (
+        conversationColumn
+    );
+
+    return (
+        <>
+            {/* Status bar shadow for landscape mode */}
+            {isLandscape && deviceType === 'phone' && (
+                <View style={{
+                    position: 'absolute',
+                    top: 0,
+                    left: 0,
+                    right: 0,
+                    height: safeArea.top,
+                    backgroundColor: theme.colors.surface,
+                    zIndex: 1000,
+                    shadowColor: theme.colors.shadow.color,
+                    shadowOffset: {
+                        width: 0,
+                        height: 2,
+                    },
+                    shadowOpacity: theme.colors.shadow.opacity,
+                    shadowRadius: 3,
+                    elevation: 5,
+                }} />
+            )}
+
+            {sessionBody}
         </>
     );
 });
 
 
-function SessionViewLoaded({ sessionId, session }: { sessionId: string, session: Session }) {
+function SessionViewLoaded({ sessionId, session, activityInRail, onOpenActivity }: { sessionId: string, session: Session, activityInRail: boolean, onOpenActivity?: () => void }) {
     /** This session runs in the user's desktop session (Happy Sidecar), and whether one is up. */
     const desktopState = useSessionDesktop(sessionId);
     /** Whether anything is reaching the session: a dead process has no schedules to show. */
@@ -394,8 +494,17 @@ function SessionViewLoaded({ sessionId, session }: { sessionId: string, session:
         </>
     ) : null;
 
+    // The composer badges and the rail read the same fields; compute them once here so the
+    // composer cannot disagree with the session about what is running.
+    const activityGoal = getActiveGoal(session);
+    const activityBackgroundTasks = session.agentState?.backgroundTasks ?? null;
+    const activitySubagents = session.agentState?.subagents ?? null;
+    const activityCrons = sessionOnline ? (session.agentState?.crons ?? null) : null;
+
     const input = (
         <AgentInput
+            activityInRail={activityInRail}
+            onOpenActivity={onOpenActivity}
             desktopState={desktopState}
             placeholder={t('session.inputPlaceholder')}
             value={message}
@@ -419,14 +528,6 @@ function SessionViewLoaded({ sessionId, session }: { sessionId: string, session:
             metadata={session.metadata}
             isSendDisabled={!sync.encryption.getSessionEncryption(sessionId)}
             connectionStatus={(() => {
-                // /goal status is independent of the connection, so it rides along in both branches.
-                const goal = getActiveGoal(session);
-                // Likewise the background tasks: they say why the turn is still open, which is
-                // worth saying even while encryption is still being set up.
-                const backgroundTasks = session.agentState?.backgroundTasks ?? null;
-                // Session-scoped: a session nothing reaches cannot fire them, and a crashed
-                // process never ran its SessionEnd hook to clear the list.
-                const crons = sessionOnline ? (session.agentState?.crons ?? null) : null;
                 const hasEncryption = sync.encryption.getSessionEncryption(sessionId);
                 // The channel is known whether or not the key is: it is how the App is reaching the
                 // session, and while a key is being fetched that is exactly what a reader wants to
@@ -440,9 +541,10 @@ function SessionViewLoaded({ sessionId, session }: { sessionId: string, session:
                         dotColor: theme.colors.warning,
                         isPulsing: true,
                         channel,
-                        goal,
-                        backgroundTasks,
-                        crons,
+                        goal: activityGoal,
+                        backgroundTasks: activityBackgroundTasks,
+                        subagents: activitySubagents,
+                        crons: activityCrons,
                     };
                 }
                 return {
@@ -451,9 +553,10 @@ function SessionViewLoaded({ sessionId, session }: { sessionId: string, session:
                     dotColor: sessionStatus.statusDotColor,
                     isPulsing: sessionStatus.isPulsing,
                     channel,
-                    goal,
-                    backgroundTasks,
-                    crons,
+                    goal: activityGoal,
+                    backgroundTasks: activityBackgroundTasks,
+                    subagents: activitySubagents,
+                    crons: activityCrons,
                 };
             })()}
             onSend={() => {
@@ -542,13 +645,16 @@ function SessionViewLoaded({ sessionId, session }: { sessionId: string, session:
                 </Pressable>
             )}
 
-            {/* Main content area - no padding since header is overlay */}
-            <View style={{ flexBasis: 0, flexGrow: 1, paddingBottom: safeArea.bottom + ((isRunningOnMac() || Platform.OS === 'web') ? 32 : 0) }}>
-                <AgentContentView
-                    content={content}
-                    input={input}
-                    placeholder={placeholder}
-                />
+            {/* Main content area - no padding since header is overlay. The message list and the
+                composer center themselves in the conversation column; the rail lives outside it. */}
+            <View style={{ flexBasis: 0, flexGrow: 1, alignItems: 'center', paddingBottom: safeArea.bottom + ((isRunningOnMac() || Platform.OS === 'web') ? 32 : 0) }}>
+                <View style={{ flex: 1, width: '100%', maxWidth: layout.maxWidth }}>
+                    <AgentContentView
+                        content={content}
+                        input={input}
+                        placeholder={placeholder}
+                    />
+                </View>
             </View >
 
             {/* Back button for landscape phone mode when header is hidden */}

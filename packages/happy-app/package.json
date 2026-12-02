@@ -159,6 +159,7 @@
     "react-native-audio-api": "^0.8.2",
     "react-native-device-info": "^14.1.1",
     "react-native-diff-view": "^1.1.2",
+    "react-native-drawer-layout": "^4.2.10",
     "react-native-enriched-markdown": "^0.7.3",
     "react-native-gesture-handler": "~2.32.0",
     "react-native-keyboard-controller": "1.21.9",

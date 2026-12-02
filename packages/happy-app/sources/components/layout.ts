@@ -40,5 +40,7 @@ function getMaxLayoutWidth(): number {
 
 export const layout = {
     maxWidth: getMaxLayoutWidth(),
-    headerMaxWidth: getMaxWidth()
+    headerMaxWidth: getMaxWidth(),
+    /** The activity rail's fixed width in the wide, landscape layout. */
+    activityRailWidth: 240,
 }
