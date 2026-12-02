@@ -324,6 +324,8 @@ export const zhHans: TranslationStructure = {
         encrypting: '连接中…',
         backgroundTasks: '后台任务',
         activityScheduled: '定时任务',
+        activityEmpty: '暂无进行中的工作',
+        activityPanel: '活动面板',
         activityOnce: '一次',
         activityAgents: '代理',
         activityMonitors: '监控',
@@ -569,6 +571,7 @@ export const zhHans: TranslationStructure = {
 
     sidebar: {
         sessionsTitle: 'Happy',
+        toggle: '切换侧边栏',
     },
 
     toolView: {

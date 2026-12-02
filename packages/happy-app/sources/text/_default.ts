@@ -321,6 +321,8 @@ export const en = {
         encrypting: 'handshaking…',
         backgroundTasks: 'Background tasks',
         activityScheduled: 'Scheduled',
+        activityEmpty: 'No active work',
+        activityPanel: 'Activity panel',
         activityOnce: 'once',
         activityAgents: 'Agents',
         activityMonitors: 'Monitors',
@@ -566,6 +568,7 @@ export const en = {
 
     sidebar: {
         sessionsTitle: 'Happy',
+        toggle: 'Toggle sidebar',
     },
 
     toolView: {

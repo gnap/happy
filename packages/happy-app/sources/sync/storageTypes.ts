@@ -148,6 +148,22 @@ export const AgentStateSchema = z.object({
         startedAt: z.number().optional(),
     })).optional(),
     /**
+     * The session's canonical sub-agents, running or settled.
+     *
+     * This is the one list the activity badge and the agents page read. The same `id` keys the
+     * transcript in the daemon's session log, so a row here and a stream there name one thing.
+     */
+    subagents: z.array(z.object({
+        id: z.string(),
+        taskCall: z.string().optional(),
+        agentType: z.string().optional(),
+        description: z.string(),
+        status: z.enum(['running', 'completed', 'failed', 'interrupted']),
+        startedAt: z.number(),
+        updatedAt: z.number(),
+        model: z.string().optional(),
+    })).optional(),
+    /**
      * Declared by a CLI that can serve this session over the LAN socket — it keeps the message log
      * the LAN reads from and can take a message delivered back over it.
      *

@@ -380,6 +380,8 @@ export const ja: TranslationStructure = {
         encrypting: '接続を確立中…',
         backgroundTasks: 'バックグラウンドタスク',
         activityScheduled: 'スケジュール',
+        activityEmpty: '進行中の作業はありません',
+        activityPanel: 'アクティビティパネル',
         activityOnce: '1回',
         activityAgents: 'エージェント',
         activityMonitors: 'モニター',
@@ -625,6 +627,7 @@ export const ja: TranslationStructure = {
 
     sidebar: {
         sessionsTitle: 'Happy',
+        toggle: 'サイドバーを切り替え',
     },
 
     toolView: {

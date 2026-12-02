@@ -323,6 +323,8 @@ export const zhHant: TranslationStructure = {
         encrypting: '正在建立連線…',
         backgroundTasks: '後台任務',
         activityScheduled: '定時任務',
+        activityEmpty: '暫無進行中的工作',
+        activityPanel: '活動面板',
         activityOnce: '一次',
         activityAgents: '代理',
         activityMonitors: '監控',
@@ -568,6 +570,7 @@ export const zhHant: TranslationStructure = {
 
     sidebar: {
         sessionsTitle: 'Happy',
+        toggle: '切換側邊欄',
     },
 
     toolView: {

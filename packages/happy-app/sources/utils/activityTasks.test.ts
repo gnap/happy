@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { activityTaskText, groupActivityTasks, type ActivityTask } from './activityTasks';
+import { activityTaskText, activityTasksForDisplay, groupActivityTasks, subagentActivityTasks, type ActivityTask } from './activityTasks';
 
 const task = (type: string, id = type): ActivityTask => ({ id, type, status: 'running', description: `${type} thing` });
 
@@ -65,5 +65,57 @@ describe('activityTaskText', () => {
             .toEqual({ title: 'Audit the parser', detail: 'code-reviewer' });
         expect(activityTaskText({ ...base, type: 'monitor', description: 'Watch CI', server: 'github', tool: 'checks' }))
             .toEqual({ title: 'Watch CI', detail: 'github · checks' });
+    });
+});
+
+
+describe('subagentActivityTasks', () => {
+    const subagent = {
+        id: 'stream-1',
+        taskCall: 'call-1',
+        agentType: 'general-purpose',
+        description: 'Review the auth module',
+        status: 'running' as const,
+        startedAt: 1000,
+        updatedAt: 1000,
+    };
+
+    it('turns a running canonical record into the badge subagent row', () => {
+        expect(subagentActivityTasks([subagent])).toEqual([{
+            id: 'subagent:stream-1',
+            type: 'subagent',
+            status: 'running',
+            description: 'Review the auth module',
+            agentType: 'general-purpose',
+            startedAt: 1000,
+        }]);
+    });
+
+    it('keeps settled records for the page but not for the running badge', () => {
+        expect(subagentActivityTasks([{ ...subagent, status: 'completed' }])).toEqual([]);
+    });
+});
+
+describe('activityTasksForDisplay', () => {
+    const subagent = {
+        id: 'stream-1',
+        description: 'Review the auth module',
+        status: 'running' as const,
+        startedAt: 1000,
+        updatedAt: 1000,
+    };
+
+    it('reads sub-agents only from the canonical list, never from the old background field', () => {
+        // Old CLIs still send the summary in backgroundTasks. Once the canonical field exists,
+        // that entry is a duplicate source and must not be counted again.
+        const tasks = activityTasksForDisplay([
+            { id: 'shell', type: 'shell', status: 'running', description: 'npm test' },
+            { id: 'old-subagent', type: 'subagent', status: 'running', description: 'duplicate' },
+            { id: 'legacy-agent', type: 'local_agent', status: 'running', description: 'duplicate again' },
+        ], [subagent]);
+
+        expect(tasks.map((task) => task.id)).toEqual(['shell', 'subagent:stream-1']);
+        expect(tasks[0].type).toBe('shell');
+        expect(tasks[1].type).toBe('subagent');
     });
 });

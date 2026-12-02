@@ -448,6 +448,8 @@ export const ru: TranslationStructure = {
         encrypting: 'установка соединения…',
         backgroundTasks: 'Фоновые задачи',
         activityScheduled: 'Запланировано',
+        activityEmpty: 'Нет активной работы',
+        activityPanel: 'Панель активности',
         activityOnce: 'однократно',
         activityAgents: 'Агенты',
         activityMonitors: 'Мониторы',
@@ -577,6 +579,7 @@ export const ru: TranslationStructure = {
 
     sidebar: {
         sessionsTitle: 'Happy',
+        toggle: 'Переключить боковую панель',
     },
 
     toolView: {

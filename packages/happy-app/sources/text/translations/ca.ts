@@ -322,6 +322,8 @@ export const ca: TranslationStructure = {
         encrypting: 'establint connexió…',
         backgroundTasks: 'Tasques en segon pla',
         activityScheduled: 'Programat',
+        activityEmpty: 'No hi ha feina activa',
+        activityPanel: 'Panell d’activitat',
         activityOnce: 'una vegada',
         activityAgents: 'Agents',
         activityMonitors: 'Monitors',
@@ -567,6 +569,7 @@ export const ca: TranslationStructure = {
 
     sidebar: {
         sessionsTitle: 'Happy',
+        toggle: 'Alterna la barra lateral',
     },
 
     toolView: {

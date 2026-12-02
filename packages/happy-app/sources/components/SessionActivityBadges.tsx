@@ -6,7 +6,8 @@ import { Text } from '@/components/StyledText';
 import { Typography } from '@/constants/Typography';
 import { t } from '@/text';
 import { GOAL_STATUS_ICONS, type GoalStatus } from '@/utils/goalUtils';
-import { activityTaskText, groupActivityTasks, type ActivityGroup, type ActivityTask } from '@/utils/activityTasks';
+import { activityTasksForDisplay, activityTaskText, groupActivityTasks, subagentActivityTasks, type ActivityGroup, type ActivityTask } from '@/utils/activityTasks';
+import type { AgentState } from '@/sync/storageTypes';
 import { nextCronFire } from '@/utils/cron';
 import { ActivityBubble, type ActivityDetailSection } from '@/components/ActivityBubble';
 
@@ -115,7 +116,7 @@ const HOVER_DWELL_MS = 450;
 /** Grace after the pointer leaves, so crossing the gap to the bubble does not close it. */
 const HOVER_LEAVE_MS = 200;
 
-type OpenBubble = 'tasks' | 'goal' | null;
+type OpenBubble = 'tasks' | 'subagents' | 'goal' | null;
 
 /** Next fire per schedule, kept across renders: the search is minute-granular and must not run per tick. */
 const cronFireCache = new Map<string, number>();
@@ -136,19 +137,29 @@ function nextFireFor(schedule: string): number | null {
 
 export const SessionActivityBadges = React.memo(function SessionActivityBadges({
     tasks,
+    subagents,
     goal,
     crons,
     /** Row-sized rather than input-bar-sized. */
     compact = false,
     /** Whether the badges answer a gesture and open a bubble. Off in the session list, where the row owns them. */
     interactive = false,
+    /**
+     * Where a phone should send the gesture instead of opening a bubble. On a narrow iOS layout
+     * the same facts live in the swipe-over activity sidebar, so long-pressing a badge brings
+     * that sidebar in rather than covering the conversation with a popover.
+     */
+    onOpen,
 }: {
     tasks?: ActivityTask[] | null;
+    /** Canonical sub-agent records; the badge's subagent group comes from here, not tasks. */
+    subagents?: AgentState['subagents'] | null;
     goal?: ActivityGoal | null;
     /** Pending scheduled jobs: a countdown to the next one is the thing a reader wants. */
     crons?: Record<string, { schedule: string; recurring: boolean; nextFireAt?: number; prompt?: string }> | null;
     compact?: boolean;
     interactive?: boolean;
+    onOpen?: () => void;
 }) {
     const styles = stylesheet;
     const { theme } = useUnistyles();
@@ -173,8 +184,12 @@ export const SessionActivityBadges = React.memo(function SessionActivityBadges({
     const liveTasks = (tasks ?? []).filter((task) => !(
         task.status === 'running' && task.deadlineAt !== undefined && task.deadlineAt + 60_000 < now
     ));
-    const groups = groupActivityTasks(liveTasks);
+    // Sub-agents have their own badge and bubble; the background count is only the work that is
+    // not an addressable agent, so the same agent is never counted twice.
+    const groups = groupActivityTasks(activityTasksForDisplay(liveTasks, null));
     const running = groups.reduce((total, group) => total + group.tasks.length, 0);
+    const subagentGroups = groupActivityTasks(subagentActivityTasks(subagents));
+    const runningSubagents = subagentGroups.reduce((total, group) => total + group.tasks.length, 0);
     const active = goal ?? null;
     const cronList = Object.values(crons ?? {});
     const onWeb = Platform.OS === 'web';
@@ -207,7 +222,7 @@ export const SessionActivityBadges = React.memo(function SessionActivityBadges({
         setOpen((current) => (current === which ? null : which));
     }, [clear]);
 
-    if (running === 0 && !active && cronList.length === 0) {
+    if (running === 0 && runningSubagents === 0 && !active && cronList.length === 0) {
         return null;
     }
 
@@ -218,13 +233,24 @@ export const SessionActivityBadges = React.memo(function SessionActivityBadges({
      * and a badge that swallowed it would open a bubble where the user expected a conversation. A
      * desktop hovers, and a click toggles, because that is what a mouse expects to be able to do.
      */
-    const gesture = (which: Exclude<OpenBubble, null>) => ({
-        onLongPress: () => toggle(which),
-        delayLongPress: 350,
-        ...(onWeb
-            ? { onPress: () => toggle(which), onMouseEnter: () => enter(which), onMouseLeave: leave }
-            : {}),
-    });
+    const gesture = (which: Exclude<OpenBubble, null>) => {
+        if (onOpen) {
+            // A narrow iOS session has the activity sidebar one swipe away; the badge is another
+            // way to pull it in, so it must not open the old popover on top of it.
+            return {
+                onLongPress: onOpen,
+                delayLongPress: 350,
+                ...(onWeb ? { onPress: onOpen } : {}),
+            };
+        }
+        return {
+            onLongPress: () => toggle(which),
+            delayLongPress: 350,
+            ...(onWeb
+                ? { onPress: () => toggle(which), onMouseEnter: () => enter(which), onMouseLeave: leave }
+                : {}),
+        };
+    };
 
     const runningBadge = (
         <>
@@ -242,6 +268,19 @@ export const SessionActivityBadges = React.memo(function SessionActivityBadges({
 
     return (
         <View style={styles.row}>
+            {runningSubagents > 0 ? (
+                interactive ? (
+                    <Pressable {...gesture('subagents')} hitSlop={6} style={[styles.badge, compact && styles.badgeCompact]}>
+                        <Ionicons name="git-branch-outline" size={compact ? 10 : 12} color={theme.colors.textSecondary} />
+                        <Text style={styles.count}>{runningSubagents}</Text>
+                    </Pressable>
+                ) : (
+                    <View style={[styles.badge, compact && styles.badgeCompact]}>
+                        <Ionicons name="git-branch-outline" size={compact ? 10 : 12} color={theme.colors.textSecondary} />
+                        <Text style={styles.count}>{runningSubagents}</Text>
+                    </View>
+                )
+            ) : null}
             {(running > 0 || cronList.length > 0) ? (
                 interactive ? (
                     <Pressable {...gesture('tasks')} hitSlop={6} style={[styles.badge, compact && styles.badgeCompact]}>
@@ -260,7 +299,7 @@ export const SessionActivityBadges = React.memo(function SessionActivityBadges({
                     <View style={styles.goal}>{goalBadge}</View>
                 )
             ) : null}
-            {interactive && open !== null ? (
+            {interactive && !onOpen && open !== null ? (
                 <>
                     {/* Anything outside the bubble closes it. The input bar's own bubble does this too:
                         on the web a pointer leaving is the dismissal, and a finger needs a target. */}
@@ -274,9 +313,17 @@ export const SessionActivityBadges = React.memo(function SessionActivityBadges({
                         {...(onWeb ? { onMouseEnter: () => clear(leaveTimer), onMouseLeave: leave } : {})}
                     >
                         <ActivityBubble
-                            title={open === 'goal' ? t('session.activityGoals') : t('session.backgroundTasks')}
-                            icon={open === 'goal' ? GOAL_STATUS_ICONS[(active as ActivityGoal).status].icon : 'sync-outline'}
-                            sections={open === 'goal' && active ? goalSections(active) : [...taskSections(groups), ...cronSections(cronList)]}
+                            title={open === 'goal'
+                                ? t('session.activityGoals')
+                                : open === 'subagents' ? t('session.subagents') : t('session.backgroundTasks')}
+                            icon={open === 'goal'
+                                ? GOAL_STATUS_ICONS[(active as ActivityGoal).status].icon
+                                : open === 'subagents' ? 'git-branch-outline' : 'sync-outline'}
+                            sections={open === 'goal' && active
+                                ? goalSections(active)
+                                : open === 'subagents'
+                                    ? taskSections(subagentGroups)
+                                    : [...taskSections(groups), ...cronSections(cronList)]}
                         />
                     </View>
                 </>

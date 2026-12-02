@@ -198,6 +198,11 @@ export type LanSubagentSummary = {
     entries: number;
     firstAt: number;
     lastAt: number;
+    /** Plaintext metadata the writer mirrored beside the stream; absent on older entries. */
+    description?: string;
+    agentType?: string;
+    status?: string;
+    model?: string;
 };
 
 export type LanHistory = {

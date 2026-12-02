@@ -333,6 +333,8 @@ export const pl: TranslationStructure = {
         encrypting: 'nawiązywanie połączenia…',
         backgroundTasks: 'Zadania w tle',
         activityScheduled: 'Zaplanowane',
+        activityEmpty: 'Brak aktywnej pracy',
+        activityPanel: 'Panel aktywności',
         activityOnce: 'jednorazowo',
         activityAgents: 'Agenci',
         activityMonitors: 'Monitory',
@@ -577,6 +579,7 @@ export const pl: TranslationStructure = {
 
     sidebar: {
         sessionsTitle: 'Happy',
+        toggle: 'Przełącz panel boczny',
     },
 
     toolView: {
