@@ -54,6 +54,8 @@ import type {
     InputItem,
     ReasoningEffort,
     McpServerElicitationRequestResponse,
+    ThreadBackgroundTerminal,
+    ThreadBackgroundTerminalsListResponse,
 } from './codexAppServerTypes';
 import type { SandboxConfig } from '@/persistence';
 import { initializeSandbox, wrapForMcpTransport } from '@/sandbox/manager';
@@ -653,6 +655,8 @@ export class CodexAppServerClient {
                     agentThreadId: item.agentThreadId,
                     agent_path: item.agentPath,
                     agentPath: item.agentPath,
+                    ...(item.model ? { model: item.model } : {}),
+                    ...(item.reasoningEffort ? { reasoningEffort: item.reasoningEffort } : {}),
                 });
             }
             return true;
@@ -992,6 +996,24 @@ export class CodexAppServerClient {
         });
         logger.debug('[CodexAppServer] Thread forked:', opts.threadId, '->', this._threadId);
         return { threadId: result.thread.id, model: result.model, thread: result.thread };
+    }
+
+    /**
+     * The commands this thread is still running in the background.
+     *
+     * Codex has no notification for this list; the TUI polls it for its background-terminal
+     * panel. A bounded request is enough here — the list is a handful of entries and the caller
+     * polls it to keep the App's activity badge current.
+     */
+    async listBackgroundTerminals(opts: { threadId?: string; limit?: number } = {}): Promise<ThreadBackgroundTerminal[]> {
+        const threadId = opts.threadId ?? this._threadId;
+        if (!threadId) return [];
+        const result = await this.request('thread/backgroundTerminals/list', {
+            threadId,
+            cursor: null,
+            limit: opts.limit ?? 100,
+        }) as ThreadBackgroundTerminalsListResponse;
+        return Array.isArray(result?.data) ? result.data : [];
     }
 
     async readThread(opts: {

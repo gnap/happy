@@ -47,6 +47,7 @@ import { applyNetworkProxyPolicy, networkProxySettled, reassertNetworkProxy, res
 import { initialProfileIdFromEnv } from '@/utils/profileEnv';
 import { mapCodexMcpMessageToSessionEnvelopes, mapCodexProcessorMessageToSessionEnvelopes } from './utils/sessionProtocolMapper';
 import { CODEX_SLASH_COMMANDS, codexGoalToActiveGoal, parseCodexGoalCommand, readCodexGoal, readCodexGoalTurnMeta, type CodexGoalCommand, type CodexGoalView } from './goal';
+import { activityTasksFor, agentDescription, isTerminalAgentStatus } from './activityTasks';
 
 type ReadyEventOptions = {
     pending: unknown;
@@ -518,6 +519,103 @@ export async function runCodex(opts: {
     // The concrete model the app-server says this thread uses. Claude publishes the SDK's init
     // model into the same metadata field, and the App reads it for the header's right-hand label.
     let publishedSessionModel: string | undefined;
+
+    // ─── Background work ───────────────────────────────────────────────────
+    //
+    // The App already draws `agentState.backgroundTasks`: Claude writes shell tasks, subagents,
+    // monitors and wakeups there, and the activity badge is what tells a quiet session apart from
+    // one that is waiting on something. Codex exposes the same facts in its own vocabulary — a
+    // thread's background terminals and its collab agents — so this list is the bridge.
+    const backgroundTerminals = new Map<string, { processId: string; command: string; startedAt: number }>();
+    const backgroundAgents = new Map<string, {
+        id: string;
+        description: string;
+        agentType?: string;
+        status: string;
+        startedAt: number;
+    }>();
+    let publishedActivityJson = '';
+    const emitBackgroundTasks = (): void => {
+        const tasks = activityTasksFor(backgroundTerminals.values(), backgroundAgents.values());
+        const json = JSON.stringify(tasks);
+        if (json === publishedActivityJson) return;
+        publishedActivityJson = json;
+        session.updateAgentState((state) => ({ ...state, backgroundTasks: tasks }));
+    };
+    const clearBackgroundActivity = (): void => {
+        backgroundTerminals.clear();
+        backgroundAgents.clear();
+        emitBackgroundTasks();
+    };
+    const applyCollabAgentEvent = (msg: Record<string, unknown>): void => {
+        const states = (msg.agents_states ?? msg.agentsStates ?? {}) as Record<string, { status?: string }>;
+        const rawReceivers = msg.receiver_thread_ids ?? msg.receiverThreadIds;
+        const receivers = Array.isArray(rawReceivers)
+            ? rawReceivers.filter((id): id is string => typeof id === 'string' && id.length > 0)
+            : [];
+        if (receivers.length === 0) return;
+        const eventType = typeof msg.type === 'string' ? msg.type : '';
+        const callStatus = typeof msg.status === 'string' ? msg.status : undefined;
+        const prompt = typeof msg.prompt === 'string' ? msg.prompt : undefined;
+        const model = typeof msg.model === 'string' ? msg.model : undefined;
+        const tool = typeof msg.tool === 'string' ? msg.tool : 'Agent';
+        for (const id of receivers) {
+            const status = states[id]?.status;
+            if (isTerminalAgentStatus(status)) {
+                backgroundAgents.delete(id);
+                continue;
+            }
+            // A call that failed before the child existed leaves no state to read; do not invent
+            // a live agent for it. A spawn whose call is already `completed` is not the same
+            // thing — that just says the spawn request was accepted.
+            if (!status
+                && eventType === 'collab_agent_end'
+                && (callStatus === 'failed' || callStatus === 'interrupted')) {
+                backgroundAgents.delete(id);
+                continue;
+            }
+            const existing = backgroundAgents.get(id);
+            const agentType = existing?.agentType ?? model;
+            backgroundAgents.set(id, {
+                id,
+                description: existing?.description
+                    ?? agentDescription(prompt, `${tool} · ${id.slice(0, 8)}`),
+                ...(agentType !== undefined ? { agentType } : {}),
+                status: 'running',
+                startedAt: existing?.startedAt ?? Date.now(),
+            });
+        }
+        emitBackgroundTasks();
+    };
+    const applySubagentActivity = (msg: Record<string, unknown>): void => {
+        const id = typeof msg.agent_thread_id === 'string'
+            ? msg.agent_thread_id
+            : typeof msg.agentThreadId === 'string' ? msg.agentThreadId : undefined;
+        if (!id) return;
+        const kind = typeof msg.kind === 'string' ? msg.kind : '';
+        if (kind === 'completed' || kind === 'interrupted') {
+            if (backgroundAgents.delete(id)) emitBackgroundTasks();
+            return;
+        }
+        const existing = backgroundAgents.get(id);
+        const agentType = existing?.agentType
+            ?? (typeof msg.model === 'string' ? msg.model : undefined);
+        const agentPath = typeof msg.agent_path === 'string'
+            ? msg.agent_path
+            : typeof msg.agentPath === 'string' ? msg.agentPath : undefined;
+        backgroundAgents.set(id, {
+            id,
+            description: existing?.description ?? agentDescription(agentPath, `Sub-agent ${id.slice(0, 8)}`),
+            ...(agentType !== undefined ? { agentType } : {}),
+            status: 'running',
+            startedAt: existing?.startedAt ?? Date.now(),
+        });
+        emitBackgroundTasks();
+    };
+    // Whatever a previous process left behind is not running in this one. Publish the empty list
+    // at birth, the way Claude clears its in-process crons, instead of waiting for a turn to
+    // replace stale entries.
+    emitBackgroundTasks();
     let codexStartedSubagents = new Set<string>();
     let codexActiveSubagents = new Set<string>();
     let codexProviderSubagentToSessionSubagent = new Map<string, string>();
@@ -695,6 +793,66 @@ export async function runCodex(opts: {
     const client = new CodexAppServerClient(sandboxConfig);
 
     /**
+     * Codex has no notification for background terminals; its own TUI polls the per-thread list.
+     * A poll is bounded (a handful of entries over stdio), and the publisher drops the write when
+     * the set has not changed, so this is not metadata churn.
+     */
+    let activityPollTimer: ReturnType<typeof setInterval> | null = null;
+    let activityPollInFlight = false;
+    let backgroundTerminalsUnavailable = false;
+    const pollBackgroundTerminals = async (): Promise<void> => {
+        if (activityPollInFlight || backgroundTerminalsUnavailable || shouldExit) return;
+        const threadId = client.threadId;
+        if (!threadId) return;
+        activityPollInFlight = true;
+        try {
+            const terminals = await client.listBackgroundTerminals({ threadId });
+            // `/clear` or a reconnect can move the thread while the request is in flight; the
+            // answer then describes a thread this process no longer owns.
+            if (client.threadId !== threadId) return;
+            const seen = new Set<string>();
+            const now = Date.now();
+            for (const terminal of terminals) {
+                seen.add(terminal.processId);
+                const existing = backgroundTerminals.get(terminal.processId);
+                backgroundTerminals.set(terminal.processId, {
+                    processId: terminal.processId,
+                    command: terminal.command,
+                    startedAt: existing?.startedAt ?? now,
+                });
+            }
+            for (const id of [...backgroundTerminals.keys()]) {
+                if (!seen.has(id)) backgroundTerminals.delete(id);
+            }
+            emitBackgroundTasks();
+        } catch (error) {
+            // A version without the method (JSON-RPC -32601) will never answer it; everything
+            // else — a reconnect, a thread being replaced by /clear — is transient and the next
+            // tick should try again.
+            const message = error instanceof Error ? error.message : String(error);
+            if (message.includes('code=-32601') || /method not found/i.test(message)) {
+                backgroundTerminalsUnavailable = true;
+                logger.debug('[Codex] Background terminals are unavailable on this app-server', error);
+            } else {
+                logger.debug('[Codex] Background terminal poll failed; will retry', error);
+            }
+        } finally {
+            activityPollInFlight = false;
+        }
+    };
+    const startActivityPolling = (): void => {
+        if (activityPollTimer) return;
+        activityPollTimer = setInterval(() => { void pollBackgroundTerminals(); }, 3_000);
+        activityPollTimer.unref?.();
+    };
+    const stopActivityPolling = (): void => {
+        if (activityPollTimer) {
+            clearInterval(activityPollTimer);
+            activityPollTimer = null;
+        }
+    };
+
+    /**
      * `/clear` starts a new Codex thread.
      *
      * Codex's app-server has no local-command surface of its own: without this, `/clear` is sent
@@ -716,8 +874,10 @@ export async function runCodex(opts: {
         } catch (error) {
             logger.warn('[Codex] /clear: app-server restart failed', error);
         }
-        // A fresh thread has no goal; the old badge would otherwise outlive the conversation.
+        // A fresh thread has no goal and no background work; the old badges would otherwise
+        // outlive the conversation.
         mirrorGoal(null);
+        clearBackgroundActivity();
         messageBuffer.addMessage('Conversation cleared', 'status');
         session.sendSessionEvent({ type: 'message', message: 'Conversation cleared' });
     };
@@ -935,6 +1095,10 @@ export async function runCodex(opts: {
             if (goal) mirrorGoal(goal);
         } else if (msg.type === 'thread_goal_cleared') {
             mirrorGoal(null);
+        } else if (msg.type === 'collab_agent_begin' || msg.type === 'collab_agent_end') {
+            applyCollabAgentEvent(msg);
+        } else if (msg.type === 'subagent_activity') {
+            applySubagentActivity(msg);
         } else if (msg.type === 'thread_settings_updated') {
             publishSessionModel(typeof msg.model === 'string' ? msg.model : undefined);
         } else if (msg.type === 'thread_compacted') {
@@ -1167,6 +1331,7 @@ export async function runCodex(opts: {
         logger.debug('[codex]: client.connect begin');
         await client.connect();
         sandboxManagedByHappy = client.sandboxEnabled;
+        startActivityPolling();
         logger.debug('[codex]: client.connect done');
         let pending: { message: string; mode: EnhancedMode; isolate: boolean; hash: string } | null = null;
         publishModelCatalog(undefined);
@@ -1461,6 +1626,8 @@ export async function runCodex(opts: {
         // Clean up resources when main loop exits
         logger.debug('[codex]: Final cleanup start');
         removeSessionPidFile();
+        stopActivityPolling();
+        clearBackgroundActivity();
         logActiveHandles('cleanup-start');
 
         // Cancel offline reconnection if still running
