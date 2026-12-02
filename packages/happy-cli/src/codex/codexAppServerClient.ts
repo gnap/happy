@@ -311,6 +311,7 @@ export class CodexAppServerClient {
             || method === 'thread/goal/updated'
             || method === 'thread/goal/cleared'
             || method === 'thread/compacted'
+            || method === 'thread/settings/updated'
             || method === 'turn/started'
             || method === 'turn/completed'
             || method === 'error'
@@ -467,6 +468,25 @@ export class CodexAppServerClient {
                 type: 'thread_compacted',
                 ...(threadId ? { thread_id: threadId, threadId } : {}),
                 ...(turnId ? { turn_id: turnId, turnId } : {}),
+            });
+            return true;
+        }
+
+        if (method === 'thread/settings/updated') {
+            // The configured model for the thread. Codex sends this after `turn/start` when the
+            // turn's model differs, so it is also how a switch made on the App's picker reaches
+            // the header without waiting for the next turn's usage report (which has no model).
+            // The field names have moved between protocol revisions; accept the known spellings.
+            const settings = params?.threadSettings ?? params?.thread_settings ?? params?.settings;
+            const model = stringOrNull(settings?.model) ?? stringOrNull(params?.model);
+            const modelProvider = stringOrNull(settings?.modelProvider)
+                ?? stringOrNull(settings?.model_provider);
+            const threadId = stringOrNull(params?.threadId) ?? stringOrNull(params?.thread_id);
+            this.eventHandler?.({
+                type: 'thread_settings_updated',
+                ...(threadId ? { threadId } : {}),
+                ...(model ? { model } : {}),
+                ...(modelProvider ? { modelProvider } : {}),
             });
             return true;
         }

@@ -371,6 +371,14 @@ export async function runCodex(opts: {
         logger.debug(`[Codex] Restored permission mode from session metadata: ${currentPermissionMode}`);
     }
     let currentModel: string | undefined = undefined;
+    // A restart must not forget the model the person chose. The App already resolves its next
+    // message from `currentModelCode`; keeping the same value here makes the process agree with
+    // it, and lets the header show a model before the thread is resumed on the first turn.
+    const storedModelCode = response?.metadata?.currentModelCode;
+    if (typeof storedModelCode === 'string' && storedModelCode.trim().length > 0) {
+        currentModel = storedModelCode;
+        logger.debug(`[Codex] Restored model from session metadata: ${currentModel}`);
+    }
     /**
      * The profile this session is on, mirrored to metadata.
      *
@@ -507,6 +515,9 @@ export async function runCodex(opts: {
     // The app-server reports usage separately from the turn; keep the latest report so the
     // turn-end envelope can carry it to the App's context gauge.
     let lastTokenUsage: Record<string, unknown> | undefined;
+    // The concrete model the app-server says this thread uses. Claude publishes the SDK's init
+    // model into the same metadata field, and the App reads it for the header's right-hand label.
+    let publishedSessionModel: string | undefined;
     let codexStartedSubagents = new Set<string>();
     let codexActiveSubagents = new Set<string>();
     let codexProviderSubagentToSessionSubagent = new Map<string, string>();
@@ -742,7 +753,7 @@ export async function runCodex(opts: {
             const tokens = typeof usage?.total?.totalTokens === 'number' ? usage.total.totalTokens : undefined;
             const contextWindow = typeof usage?.modelContextWindow === 'number' ? usage.modelContextWindow : undefined;
             const message = [
-                `Model: ${currentModel ?? 'default'}`,
+                `Model: ${publishedSessionModel ?? currentModel ?? 'default'}`,
                 `Permission: ${currentPermissionMode ?? 'default'}`,
                 `Goal: ${currentGoal ? `${currentGoal.status} — ${currentGoal.objective}` : 'none'}`,
                 ...(tokens !== undefined
@@ -794,6 +805,29 @@ export async function runCodex(opts: {
         logger.debug(`[Codex] /goal ${goalCommand.action} queued for the next turn boundary`);
         return true;
     };
+
+    /**
+     * Publish the actual model, not the tier the App asked for.
+     *
+     * Codex answers `thread/start`, `thread/resume` and `thread/settings/updated` with the model
+     * it is configured to use; the token report has only a context window. The App's header and
+     * info page read `metadata.sessionModel`, as they already do for Claude.
+     */
+    const publishSessionModel = (model: string | undefined): void => {
+        const value = model?.trim();
+        if (!value || publishedSessionModel === value) return;
+        publishedSessionModel = value;
+        logger.debug(`[Codex] Session model: ${value}`);
+        void session.updateMetadata((metadata) => ({
+            ...metadata,
+            sessionModel: value,
+        })).catch((error) => logger.debug('[Codex] Failed to persist the session model', error));
+    };
+
+    // The thread is only resumed when the first turn arrives, so ask nothing of Codex yet:
+    // publish what that turn will send. `thread/start`, `thread/resume` or
+    // `thread/settings/updated` replaces this with the model Codex actually resolved.
+    publishSessionModel(resolveCodexModel(currentModel));
 
     // The App's picker is metadata-driven: publish the stable tier keys and which one this
     // session is on. A tier's concrete model is decided here (see modelTiers.ts).
@@ -901,6 +935,8 @@ export async function runCodex(opts: {
             if (goal) mirrorGoal(goal);
         } else if (msg.type === 'thread_goal_cleared') {
             mirrorGoal(null);
+        } else if (msg.type === 'thread_settings_updated') {
+            publishSessionModel(typeof msg.model === 'string' ? msg.model : undefined);
         } else if (msg.type === 'thread_compacted') {
             const threadId = typeof msg.threadId === 'string'
                 ? msg.threadId
@@ -1215,12 +1251,16 @@ export async function runCodex(opts: {
                 // off a model the backend says is at capacity.
                 const model = resolveCodexModel(message.mode.model);
                 publishModelCatalog(message.mode.model);
+                // Before the thread answers: the model this turn will actually send. The
+                // `thread/settings/updated` notification that follows corrects it if Codex resolved
+                // the slug differently (for example a backend-side alias).
+                publishSessionModel(model);
 
                 if (!client.hasActiveThread()) {
                     const storedThreadId = readStoredThreadId();
                     if (storedThreadId) {
                         try {
-                            await client.resumeThread({
+                            const resumed = await client.resumeThread({
                                 threadId: storedThreadId,
                                 model,
                                 cwd: process.cwd(),
@@ -1229,6 +1269,7 @@ export async function runCodex(opts: {
                                 mcpServers,
                                 developerInstructions: BRIDGE_DEVELOPER_INSTRUCTIONS,
                             });
+                            publishSessionModel(resumed.model);
                             logger.debug('[Codex] Resumed thread', storedThreadId);
                         } catch (error) {
                             // A failed resume must not silently erase the only pointer to this
@@ -1251,7 +1292,7 @@ export async function runCodex(opts: {
                         }
                     }
                     if (!client.hasActiveThread()) {
-                        await client.startThread({
+                        const started = await client.startThread({
                             model,
                             cwd: process.cwd(),
                             approvalPolicy: executionPolicy.approvalPolicy,
@@ -1259,6 +1300,7 @@ export async function runCodex(opts: {
                             mcpServers,
                             developerInstructions: BRIDGE_DEVELOPER_INSTRUCTIONS,
                         });
+                        publishSessionModel(started.model);
                     }
                     if (client.threadId) {
                         const threadId = client.threadId;
