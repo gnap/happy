@@ -24,6 +24,41 @@ describe('mapCodexMcpMessageToSessionEnvelopes', () => {
         expect(ended.currentTurnId).toBeNull();
     });
 
+    it('mints a turn for agent output the provider never opened a turn for', () => {
+        // The app-server can begin a turn from queued input without announcing it, and the
+        // previous turn-end has already cleared the id. The envelopes that follow must still
+        // name a turn: the App dropped turnless agent envelopes, so its session read as silent.
+        const result = mapCodexMcpMessageToSessionEnvelopes(
+            { type: 'agent_message', message: 'late reply' },
+            { currentTurnId: null }
+        );
+
+        expect(result.envelopes.map((envelope) => envelope.ev.t)).toEqual(['turn-start', 'text']);
+        expect(result.currentTurnId).not.toBeNull();
+        expect(result.envelopes[0].turn).toBe(result.currentTurnId);
+        expect(result.envelopes[1].turn).toBe(result.currentTurnId);
+    });
+
+    it('mints a turn on the processor path and keeps it in the shared state', () => {
+        const state: { currentTurnId: string | null } = { currentTurnId: null };
+        const envelopes = mapCodexProcessorMessageToSessionEnvelopes(
+            { type: 'reasoning', message: 'thinking' } as any,
+            state as any,
+        );
+
+        expect(envelopes.map((envelope) => envelope.ev.t)).toEqual(['turn-start', 'text']);
+        expect(state.currentTurnId).not.toBeNull();
+        expect(envelopes[1].turn).toBe(state.currentTurnId);
+
+        // The next item joins the same turn instead of minting another one.
+        const next = mapCodexProcessorMessageToSessionEnvelopes(
+            { type: 'reasoning', message: 'more thinking' } as any,
+            state as any,
+        );
+        expect(next).toHaveLength(1);
+        expect(next[0].turn).toBe(state.currentTurnId);
+    });
+
     it('maps abort lifecycle with cancelled turn-end status', () => {
         const result = mapCodexMcpMessageToSessionEnvelopes(
             { type: 'turn_aborted' },

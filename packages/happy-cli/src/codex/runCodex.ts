@@ -811,13 +811,19 @@ export async function runCodex(opts: {
 
     permissionHandler = new CodexPermissionHandler(session);
     const reasoningProcessor = new ReasoningProcessor((message) => {
-        const envelopes = mapCodexProcessorMessageToSessionEnvelopes(message, { currentTurnId });
+        // The mapper mints a turn when the provider never announced one, so the id it hands back
+        // has to survive to the next call: a fresh literal per call would mint a turn per item.
+        const turn = { currentTurnId };
+        const envelopes = mapCodexProcessorMessageToSessionEnvelopes(message, turn);
+        currentTurnId = turn.currentTurnId;
         for (const envelope of envelopes) {
             session.sendSessionProtocolMessage(envelope);
         }
     });
     const diffProcessor = new DiffProcessor((message) => {
-        const envelopes = mapCodexProcessorMessageToSessionEnvelopes(message, { currentTurnId });
+        const turn = { currentTurnId };
+        const envelopes = mapCodexProcessorMessageToSessionEnvelopes(message, turn);
+        currentTurnId = turn.currentTurnId;
         for (const envelope of envelopes) {
             session.sendSessionProtocolMessage(envelope);
         }
