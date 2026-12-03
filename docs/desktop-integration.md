@@ -144,3 +144,41 @@ Notes from the run:
   CDP.
 - `apps/happy-desktop` is untracked in the fork branch until we decide to
   commit the import.
+
+## Running a DeepSeek Claude Code session (validated)
+
+The desktop needs the **Happy Agent daemon**, not the legacy `happy` daemon:
+
+- our legacy CLI daemon: `~/.happy/daemon.sock`, `daemon.state.json`, ports 55672/55673;
+- Happy Agent: `~/.happy/agent/server.sock`, its own token and SQLite database.
+
+They are separate processes and can run together. Happy Agent may import credentials
+from `~/.happy`, but it does not own or replace our daemon's socket or session data.
+For a fully isolated experiment set `HAPPY_HOME_DIR` for both Happy Agent and the
+desktop launch and pass `HAPPY_AGENT_SERVER_SOCKET_PATH` /
+`HAPPY_AGENT_SERVER_TOKEN_PATH`.
+
+The GitHub release lookup is blocked here (HTTP 403), so the desktop cannot install
+Happy Agent itself. The working setup was:
+
+1. Build Happy Agent from source (`packages/happy-agent`, pnpm build).
+2. Put a launcher at `~/.happy/dist/version/2026.11.9/happy-agent` (execs the built
+   `dist/cli.js`), set `downloadedVersions`/`selectedVersion` to `2026.11.9` in
+   `~/.happy/dist/config.json`, and run it with `HAPPY_HOME_DIR=~/.happy`.
+3. Configure `~/Happy/Config/happy.toml`:
+   - `[providers.deepseek] type="claude"`, `base_url="https://api.deepseek.com/anthropic"`,
+     `auth_token`, `config_dir="~/.deepseek-claude"`;
+   - `[harnesses.claude_code] providers=["deepseek"]`;
+   - `[defaults] provider="deepseek"`, `model="claude-code/default"`, `effort="medium"`.
+4. `~/.deepseek-claude/settings.json` carries the profile env
+   (`ANTHROPIC_BASE_URL`, `ANTHROPIC_AUTH_TOKEN`, the deepseek model names) for
+   Claude Code itself.
+5. Start the built daemon, then launch the desktop with the exact daemon socket/token
+   env; Local Happy attaches instead of downloading.
+
+Result: the desktop created a Claude Code agent, sent a message, and received
+`DEEPSEEK OK`; the stored user message reports
+`mode.providerId = "deepseek"`, `mode.modelId = "claude-code/default"`.
+Screenshot: `.dev-loop/artifacts/happy-desktop/deepseek-session.png`.
+
+The token-bearing files are local, mode 0600, and never committed.
