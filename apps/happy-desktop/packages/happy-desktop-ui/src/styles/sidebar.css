@@ -1,0 +1,2861 @@
+/*
+ * C-009 Sidebar — responsive native navigation column.
+ *
+ * Contract: 30% of the desktop width, clamped to 250–360px. It fills height
+ * on the grouped surface, with a 56px header, 32px rows, and a 40px footer.
+ */
+
+.happy-sidebar,
+.happy-sidebar * {
+    box-sizing: border-box;
+}
+
+.happy-sidebar {
+    --happy-surface-header-height: 56px;
+    --happy-surface-footer-height: 40px;
+    --happy-sidebar-floor: 226px;
+    /* The window's device pixel, set by the sidebar from devicePixelRatio,
+       and the corner badges' sizes counted in it; see the badges below. The
+       hundredth of a pixel keeps a ratio such as 1.25, where 4px is exactly
+       five device pixels, from rounding down a whole one in floating point. */
+    --happy-device-pixel: 1px;
+    --happy-sidebar-corner-badge: calc(
+        2 * round(down, 6.01px, var(--happy-device-pixel)) + var(--happy-device-pixel)
+    );
+    --happy-sidebar-corner-dot: calc(
+        2 * round(down, 4.01px, var(--happy-device-pixel)) + var(--happy-device-pixel)
+    );
+    --happy-sidebar-corner-ring: max(
+        var(--happy-device-pixel),
+        round(down, 1.01px, var(--happy-device-pixel))
+    );
+    display: flex;
+    flex: none;
+    flex-direction: column;
+    width: clamp(250px, 30vw, 360px);
+    height: 100%;
+    background: var(--groupped-background);
+    color: var(--text);
+    font-family: var(--happy-font-ui);
+    font-synthesis: none;
+    /* The footer's development menu opens above the sidebar and must be able to
+       paint over the workspace; the body below owns its own scroll clipping. */
+    overflow: visible;
+    -webkit-user-select: none;
+    user-select: none;
+}
+
+.happy-sidebar__item-menu {
+    position: fixed;
+    z-index: 40;
+}
+
+/* ---- Header ----------------------------------------------------------- */
+
+/* The header stands over the rows it names: its inset is where a row's ink
+   starts, which is the panel inset plus the row's own padding. */
+.happy-sidebar__header {
+    display: flex;
+    flex: none;
+    align-items: center;
+    gap: 8px;
+    height: var(--happy-surface-header-height);
+    padding: 0 calc(var(--happy-panel-inset) + var(--happy-panel-row-padding));
+}
+
+.happy-sidebar__heading {
+    display: flex;
+    flex: 1;
+    flex-direction: column;
+    min-width: 0;
+}
+
+.happy-sidebar__title-row {
+    display: flex;
+    align-items: center;
+    gap: 5px;
+    min-width: 0;
+}
+
+/* The stacked Happy Engineering wordmark, at its own aspect ratio, sized to
+   sit inside the header band with room above and below. */
+.happy-sidebar__brand-logo {
+    display: block;
+    flex: none;
+    align-self: flex-start;
+    width: auto;
+    height: 28px;
+    aspect-ratio: 5274 / 1932;
+    object-fit: contain;
+    -webkit-user-drag: none;
+    -webkit-user-select: none;
+    user-select: none;
+}
+
+/*
+ * The sidebar's own header band, in the same quiet tone as the header across
+ * the divider from it: the two bands are one line
+ * across the window and must not disagree about how loud a heading is.
+ */
+.happy-sidebar__title {
+    display: block;
+    overflow: hidden;
+    color: var(--header-tint-secondary);
+    font-size: 15px;
+    font-weight: 800;
+    letter-spacing: -0.01em;
+    line-height: 20px;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    transform: translateY(var(--happy-sidebar-header-optical-y, 0px));
+}
+
+.happy-sidebar__title-chevron {
+    display: flex;
+    flex: none;
+    color: var(--header-tint-secondary);
+    transform: translateY(var(--happy-sidebar-chevron-optical-y, 0px));
+}
+
+.happy-sidebar__subtitle {
+    display: block;
+    overflow: hidden;
+    color: var(--header-tint-secondary);
+    font-size: 11px;
+    font-weight: 500;
+    line-height: 14px;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    transform: translateY(var(--happy-sidebar-header-optical-y, 0px));
+}
+
+.happy-sidebar__top-accessory {
+    display: flex;
+    flex: none;
+    flex-direction: column;
+    min-width: 0;
+}
+
+.happy-sidebar__header-accessory {
+    display: flex;
+    flex: none;
+    flex-direction: column;
+    min-width: 0;
+}
+
+/* The heading's own control: the same 28px box, radius, and tone as the
+   shell's collapse control it sits beside, so the two read as one pair. */
+.happy-sidebar__header-action {
+    display: flex;
+    flex: none;
+    align-items: center;
+    justify-content: center;
+    box-sizing: border-box;
+    width: 28px;
+    height: 28px;
+    margin: 0;
+    padding: 0;
+    border: 0;
+    border-radius: var(--happy-hover-radius);
+    background: transparent;
+    color: var(--header-tint-secondary);
+    cursor: pointer;
+    -webkit-app-region: no-drag;
+    app-region: no-drag;
+}
+
+/* The heading's + as a menu: the same 28px control, kept out of the window's
+   drag band so it can be pressed. */
+.happy-sidebar__header-menu {
+    flex: none;
+    -webkit-app-region: no-drag;
+    app-region: no-drag;
+}
+
+.happy-sidebar__header-menu > .happy-button {
+    color: var(--header-tint-secondary);
+}
+
+.happy-sidebar__header-action:hover:not(:disabled) {
+    background: var(--happy-hover-fill);
+    color: var(--text);
+}
+
+.happy-sidebar__header-action:focus-visible {
+    outline: 2px solid var(--surface-selected);
+    outline-offset: 1px;
+}
+
+.happy-sidebar__header-action:disabled {
+    cursor: default;
+    opacity: 0.4;
+}
+
+.happy-sidebar__header-trailing {
+    display: flex;
+    flex: 0 1 auto;
+    align-items: center;
+    min-width: 0;
+    overflow: hidden;
+    transform: translateY(2px);
+}
+
+/* ---- Back / drill-down header ----------------------------------------- */
+
+.happy-sidebar[data-back] .happy-sidebar__heading {
+    flex-direction: row;
+    align-items: center;
+    gap: 6px;
+}
+
+.happy-sidebar__back {
+    display: flex;
+    flex: none;
+    align-items: center;
+    justify-content: center;
+    width: 28px;
+    height: 28px;
+    margin-left: -6px;
+    padding: 0;
+    border: 0;
+    border-radius: var(--happy-hover-radius);
+    background: transparent;
+    color: var(--text-secondary);
+    cursor: pointer;
+    appearance: none;
+}
+
+/* Mirror the right chevron into a back (left) chevron. Icon uses a font span,
+   not an SVG, so the transform belongs on the shared Icon element. */
+.happy-sidebar__back .happy-icon {
+    transform: scaleX(-1);
+}
+
+.happy-sidebar__back:hover {
+    background: var(--happy-hover-fill);
+    color: var(--text);
+}
+
+.happy-sidebar__back:focus-visible {
+    outline: 2px solid var(--surface-selected);
+    outline-offset: -2px;
+}
+
+/* A drill-down title names a place, not user content, so it never truncates:
+   the column's minimum width already holds it past the traffic lights' safe
+   area. */
+.happy-sidebar__title--back {
+    flex: none;
+    overflow: visible;
+    font-weight: 700;
+}
+
+/* ---- Body ------------------------------------------------------------- */
+
+/* Scrollport: edge-to-edge, no padding of its own. */
+.happy-sidebar__body {
+    flex: 1;
+    min-height: 0;
+}
+
+/* No line between the header and the list at the top. Once rows scroll under
+   the header, a hairline runs across the whole sidebar at that edge; rows are
+   cut by it rather than faded. */
+.happy-sidebar__body::before {
+    content: "";
+    position: absolute;
+    z-index: 1;
+    top: 0;
+    right: 0;
+    left: 0;
+    height: 1px;
+    background: var(--divider);
+    opacity: 0;
+    pointer-events: none;
+}
+
+.happy-sidebar[data-scrolled] > .happy-sidebar__body::before {
+    opacity: 1;
+}
+
+.happy-sidebar__body-viewport {
+    display: flex;
+    flex-direction: column;
+    overflow-x: hidden;
+    overflow-y: auto;
+}
+
+/* Inner content wrapper carries the shared panel inset around the sections —
+   see --happy-panel-inset for what it promises. Under the last row it keeps a
+   permanent floor as tall as the tallest card that floats over the foot of the
+   column (the expanded agent error card, 218px, 8px above the footer), so the rows can
+   always be scrolled clear of it, and nothing that floats there comes or goes
+   by moving a row. Border-box, because the sidebar holds its minimum height at
+   the bottom of what is on screen (see `Sidebar`). */
+.happy-sidebar__body-content {
+    /* The anchor for the drop line, which is laid over the rows. */
+    position: relative;
+    display: flex;
+    flex: 1 0 auto;
+    flex-direction: column;
+    box-sizing: border-box;
+    padding: var(--happy-panel-inset);
+    padding-right: var(--happy-panel-scroll-trailing-inset);
+    padding-bottom: calc(var(--happy-panel-inset) + var(--happy-sidebar-floor));
+}
+
+/* The pinned rows are their own column so a reorder drag measures them and
+   nothing else. They keep the compose row's tight rhythm: this wrapper is a
+   grouping, not a group the reader can see. */
+.happy-sidebar__actions {
+    display: flex;
+    flex: none;
+    flex-direction: column;
+}
+
+.happy-sidebar__search-tooltip {
+    display: flex;
+    flex: none;
+    width: 100%;
+}
+
+.happy-sidebar__search-tooltip > .happy-sidebar__compose {
+    flex: 1;
+}
+
+.happy-sidebar[data-actions-divider] .happy-sidebar__actions {
+    gap: 2px;
+    padding-bottom: 12px;
+    border-bottom: 1px solid var(--divider);
+}
+
+.happy-sidebar[data-actions-divider] .happy-sidebar__compose + .happy-sidebar__actions {
+    margin-top: 2px;
+}
+
+.happy-sidebar[data-actions-divider] .happy-sidebar__actions + .happy-sidebar__section {
+    margin-top: 12px;
+}
+
+.happy-sidebar__section {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+}
+
+.happy-sidebar__section + .happy-sidebar__section {
+    margin-top: 12px;
+}
+
+/* New chat is a SidebarRow; keep the same 2px row rhythm before the first menu,
+   and under Search above it. */
+.happy-sidebar__search-tooltip + .happy-sidebar__compose,
+.happy-sidebar__compose + .happy-sidebar__section,
+.happy-sidebar__actions + .happy-sidebar__section {
+    margin-top: 2px;
+}
+
+/* Whatever an agent hangs here is a group in this column like any other, so the
+   sidebar — not the guest — owns the clear space on both sides of it. */
+/* Out to the scrollport's edges and top, so it sits where a pinned accessory
+   would, and keeps the inset below it before the first row. */
+.happy-sidebar__body-leading {
+    display: flex;
+    flex: none;
+    flex-direction: column;
+    min-width: 0;
+    margin: calc(-1 * var(--happy-panel-inset)) calc(-1 * var(--happy-panel-scroll-trailing-inset))
+        var(--happy-panel-inset) calc(-1 * var(--happy-panel-inset));
+}
+
+.happy-sidebar__body-accessory {
+    display: flex;
+    flex: none;
+    flex-direction: column;
+    min-width: 0;
+}
+
+.happy-sidebar__compose + .happy-sidebar__body-accessory,
+.happy-sidebar__actions + .happy-sidebar__body-accessory,
+.happy-sidebar__body-accessory + .happy-sidebar__section {
+    margin-top: 12px;
+}
+
+/* A window with nothing hung here holds no lane open: the clear space belongs to
+   the group, so with no group there is none, and the sections keep the same
+   rhythm they would have if the host had passed no accessory at all. */
+.happy-sidebar__body-accessory:empty {
+    margin-top: 0;
+}
+
+.happy-sidebar__body-accessory:empty + .happy-sidebar__section {
+    margin-top: 2px;
+}
+
+.happy-sidebar__section-head {
+    /* Offset by `top` while it glides to a new place, like a row. */
+    position: relative;
+    display: flex;
+    flex: none;
+    align-items: center;
+    justify-content: space-between;
+    height: 24px;
+    padding: 0 var(--happy-panel-row-padding);
+}
+
+.happy-sidebar__section-context {
+    display: flex;
+    align-items: center;
+    min-height: 16px;
+    padding: 0 var(--happy-panel-row-padding) 4px;
+    color: var(--text-secondary);
+    font-size: 11px;
+    line-height: 16px;
+}
+
+.happy-sidebar__section-context-text {
+    min-width: 0;
+    max-height: 32px;
+    overflow: hidden;
+    overflow-wrap: anywhere;
+}
+
+.happy-sidebar__section-context-text[data-reserve-lines="2"] {
+    height: 32px;
+}
+
+.happy-sidebar__section-tail {
+    display: flex;
+    flex: none;
+    align-items: center;
+    align-self: stretch;
+    height: 24px;
+    padding: 0 calc(var(--happy-panel-row-padding) + 28px);
+    border: 0;
+    border-radius: var(--happy-hover-radius);
+    background: transparent;
+    color: var(--text-secondary);
+    font: inherit;
+    font-size: 12px;
+    cursor: pointer;
+}
+
+.happy-sidebar__section-tail:hover {
+    background: var(--happy-hover-fill);
+    color: var(--text);
+}
+
+.happy-sidebar__section-tail:focus-visible {
+    outline: 2px solid var(--text-link);
+    outline-offset: -2px;
+}
+
+.happy-sidebar__section-attention {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    color: var(--box-warning-text);
+    font-size: 11px;
+    width: 24px;
+    flex: none;
+}
+
+.happy-sidebar__section-trailing,
+.happy-sidebar__section-marks {
+    display: flex;
+    flex: none;
+    align-items: center;
+    justify-content: flex-end;
+    gap: 6px;
+    min-width: 20px;
+    height: 20px;
+}
+
+.happy-sidebar__section-trailing {
+    margin-left: auto;
+    width: 28px;
+}
+
+.happy-sidebar__section-marks {
+    width: 28px;
+}
+
+.happy-sidebar__section-disclosure {
+    display: flex;
+    flex: 1;
+    align-items: center;
+    min-width: 0;
+    height: 24px;
+    padding: 0;
+    border: 0;
+    background: transparent;
+    color: inherit;
+    font: inherit;
+    cursor: pointer;
+    text-align: left;
+}
+
+.happy-sidebar__section-disclosure:hover .happy-sidebar__section-label {
+    color: var(--text);
+}
+
+.happy-sidebar__section-disclosure:focus-visible {
+    outline: 2px solid var(--text-link);
+    outline-offset: 2px;
+}
+
+.happy-sidebar__image-mark {
+    display: block;
+    flex: none;
+    width: 20px;
+    height: 20px;
+    object-fit: contain;
+}
+
+.happy-sidebar__section-fold {
+    display: flex;
+    flex: none;
+    align-items: center;
+    justify-content: center;
+    width: 20px;
+    height: 20px;
+    padding: 0;
+    border: 0;
+    background: transparent;
+    color: var(--text-secondary);
+    cursor: pointer;
+}
+
+.happy-sidebar[data-fold-control-reveal="hover"] .happy-sidebar__item .happy-sidebar__item-fold {
+    opacity: 0;
+}
+
+.happy-sidebar[data-fold-control-reveal="hover"]
+    .happy-sidebar__section-head:hover
+    .happy-sidebar__section-fold,
+.happy-sidebar[data-fold-control-reveal="hover"]
+    .happy-sidebar__section-head:has(:focus-visible)
+    .happy-sidebar__section-fold,
+.happy-sidebar[data-fold-control-reveal="hover"]
+    .happy-sidebar__section-head:has(:focus-visible)
+    .happy-sidebar__section-action,
+.happy-sidebar[data-fold-control-reveal="hover"] .happy-sidebar__item-fold:hover,
+.happy-sidebar[data-fold-control-reveal="hover"]
+    .happy-sidebar__item:focus-visible
+    .happy-sidebar__item-fold,
+.happy-sidebar[data-fold-control-reveal="hover"]
+    .happy-sidebar__item:has(:focus-visible)
+    .happy-sidebar__item-fold {
+    opacity: 1;
+}
+
+.happy-sidebar[data-fold-control-reveal="hover"] .happy-sidebar__section-fold {
+    margin-left: auto;
+}
+
+.happy-sidebar[data-fold-control-reveal="hover"]
+    .happy-sidebar__section-fold
+    + .happy-sidebar__section-actions {
+    margin-left: 4px;
+}
+
+/*
+ * A heading in the rows' lanes: its name and what waits inside on the left, its
+ * controls at the trailing edge with the fold last, on the same column as every
+ * row's chevron. The controls only fade in; the name never gives them room.
+ */
+.happy-sidebar__section-head[data-lanes] {
+    gap: 8px;
+    /* Its fold on the rows' fold column. */
+    padding-right: var(--happy-sidebar-fold-inset);
+}
+
+.happy-sidebar__section-head[data-lanes] > .happy-sidebar__section-disclosure {
+    gap: 6px;
+}
+
+.happy-sidebar__section-head[data-lanes] .happy-sidebar__section-label {
+    flex: 0 1 auto;
+    min-width: 0;
+}
+
+.happy-sidebar__section-head[data-lanes] .happy-sidebar__section-attention {
+    width: auto;
+}
+
+.happy-sidebar__section-head[data-lanes] > .happy-sidebar__section-actions {
+    margin-right: 0;
+}
+
+.happy-sidebar__section-head[data-lanes]:has(:focus-visible) .happy-sidebar__section-action {
+    opacity: 1;
+}
+
+.happy-sidebar__section-label {
+    display: block;
+    overflow: hidden;
+    color: var(--text-secondary);
+    font-family: var(--happy-font-mono);
+    font-size: 11px;
+    font-weight: 700;
+    letter-spacing: 0.08em;
+    line-height: 24px;
+    text-overflow: ellipsis;
+    text-transform: uppercase;
+    white-space: nowrap;
+    transform: translateY(var(--happy-sidebar-section-optical-y, 0px));
+}
+
+/* The machine a section's rows come from, marked beside its name. It sits
+   between the label and the heading control and never grows, so a heading that
+   gains a status does not move the control the reader reaches for. */
+.happy-sidebar__section-status {
+    flex: none;
+    margin-right: auto;
+    margin-left: 6px;
+}
+
+/* The heading's controls, side by side at the far edge. Optical, for the
+   reason the rows' trailing slot carries the same: a glyph is smaller than its
+   cell, so the lane hangs into the padding to put the last control's ink where
+   a row's trailing marks put theirs. */
+.happy-sidebar__section-actions {
+    display: flex;
+    flex: none;
+    align-items: center;
+    margin-right: -3px;
+    margin-left: auto;
+}
+
+/* The whole control is one target in a desktop window: a native title-bar drag
+   region that overlapped this heading would otherwise hand the press to the
+   window manager instead of to the button. Stated here rather than relying on
+   the shell so the guarantee travels with the control. */
+/* The anchor for a chord's floating key cap under the control. */
+.happy-sidebar__section-action[data-shortcut-hint] {
+    position: relative;
+}
+
+.happy-sidebar__section-action {
+    display: flex;
+    flex: none;
+    align-items: center;
+    justify-content: center;
+    width: 18px;
+    height: 18px;
+    -webkit-app-region: no-drag;
+    app-region: no-drag;
+    margin: 0;
+    padding: 0;
+    border: none;
+    border-radius: var(--happy-hover-radius);
+    background: transparent;
+    color: var(--text-secondary);
+    appearance: none;
+    cursor: pointer;
+    opacity: 0;
+}
+
+.happy-sidebar__section-head:hover .happy-sidebar__section-action,
+.happy-sidebar__section-action:focus-visible {
+    opacity: 1;
+}
+
+/* The secondary control acts on the section's rows, so it shows while the
+   pointer is anywhere over them, not only over the heading. From the keyboard it
+   shows once focus is on the heading: a row clicked and then given any key
+   matches :focus-visible, and would hold the control up after the pointer left. */
+.happy-sidebar__section:hover .happy-sidebar__section-action[data-slot="secondary"],
+.happy-sidebar__section-head:has(:focus-visible)
+    .happy-sidebar__section-action[data-slot="secondary"] {
+    opacity: 1;
+}
+
+/* A control the section exists to offer is not something to go looking for: it
+   stands whether or not the heading is under the pointer, and it keeps standing
+   while the act it started is still running. */
+.happy-sidebar__section-action[data-reveal="always"],
+.happy-sidebar__section-action[data-busy] {
+    opacity: 1;
+}
+
+.happy-sidebar__section-action[data-busy],
+.happy-sidebar__section-action[data-busy]:hover,
+.happy-sidebar__section-action:disabled,
+.happy-sidebar__section-action:disabled:hover {
+    background: transparent;
+    cursor: default;
+}
+
+.happy-sidebar__section-action:hover {
+    background: var(--happy-hover-fill);
+    color: var(--text-secondary);
+}
+
+.happy-sidebar__section-action:focus-visible {
+    outline: 2px solid var(--surface-selected);
+    outline-offset: 1px;
+}
+
+.happy-sidebar__section-error {
+    display: block;
+    flex: none;
+    margin: 0;
+    padding: 0 var(--happy-panel-row-padding) 2px;
+    color: var(--text-destructive);
+    font-family: var(--happy-font-ui);
+    font-size: 11px;
+    font-weight: 500;
+    line-height: 15px;
+}
+
+/*
+ * The tree wrapper owns row spacing while its connector layer leaves the flow.
+ * The layer is an overlay by design: it describes geometry behind the rows and
+ * must not add a box or intercept a pointer intended for a row.
+ */
+.happy-sidebar__tree {
+    position: relative;
+    /* Keep the carried subtree's paint ranks inside this one tree. */
+    isolation: isolate;
+    display: flex;
+    flex: none;
+    flex-direction: column;
+    gap: 2px;
+    width: 100%;
+}
+
+.happy-sidebar__tree > .happy-sidebar__item {
+    position: relative;
+    z-index: 0;
+}
+
+/* The carried tree composes above every section it crosses, including headings. */
+.happy-sidebar__section[data-carrying] {
+    position: relative;
+    z-index: 2;
+}
+
+/* The lift under a carried subtree. Its geometry is never transitioned — that is
+   what keeps it under the hand — but the shadow itself comes up rather than being
+   switched on: a row is picked up and put down, and both take a moment. A drag is
+   the only thing in the sidebar that moves; everything else is instant.
+
+   One element does both halves. It is mounted, empty and invisible, as soon as a
+   row is touched, and stays mounted for the length of its own fade after the hand
+   has gone, so `opacity` is always a transition between two states of the same
+   node rather than a mount and an unmount. */
+.happy-sidebar__tree-drag-surface {
+    position: absolute;
+    /* Once released, the face sits below ordinary rows and stems. */
+    z-index: 0;
+    right: 0;
+    left: 0;
+    display: block;
+    border-radius: var(--happy-radius-sm);
+    /* An opaque base keeps stationary peer ink from showing through the lift. */
+    background: var(--groupped-background);
+    box-shadow:
+        inset 0 0 0 999px var(--surface-ripple),
+        0 4px 12px var(--shadow-subtle);
+    opacity: 0;
+    pointer-events: none;
+    transition: opacity 120ms ease;
+}
+
+.happy-sidebar__tree-drag-surface[data-carried] {
+    z-index: 2;
+    opacity: 1;
+}
+
+/* This opaque backing belongs to the carried rows, independently of the outer
+   shadow's fade or an archived row's opacity. Its top shares the root's FLIP. */
+.happy-sidebar__tree-carried-surface {
+    position: absolute;
+    z-index: 2;
+    right: 0;
+    left: 0;
+    border-radius: var(--happy-radius-sm);
+    background: var(--groupped-background);
+    box-shadow: inset 0 0 0 999px var(--surface-ripple);
+    pointer-events: none;
+}
+
+/* Carried into another section, the subtree passes over rows drawn after it. */
+.happy-sidebar__tree-drag-surface[data-across] {
+    z-index: 1;
+    /* Opaque, so the rows it passes over never read through the carried ones. */
+    background:
+        linear-gradient(var(--surface-ripple), var(--surface-ripple)), var(--groupped-background);
+}
+
+/*
+ * Where a row carried across sections will land. Laid over the rows rather than
+ * opening a gap, so nothing in the list moves until the drop; positioned
+ * absolutely because its y is a measured landing place, not a place in flow.
+ */
+.happy-sidebar__drop-line {
+    position: absolute;
+    z-index: 3;
+    right: calc(var(--happy-panel-inset) + var(--happy-sidebar-fold-inset));
+    left: calc(var(--happy-panel-inset) + var(--happy-sidebar-row-leading));
+    height: 2px;
+    margin-top: -1px;
+    border-radius: 1px;
+    background: var(--text-link);
+    pointer-events: none;
+}
+
+.happy-sidebar__tree-connectors {
+    position: absolute;
+    /* Individual stems share the tree's stack: ordinary ink is under the lift,
+       while stems attached to the carried rows stay over their opaque fill. */
+    inset: 0;
+    pointer-events: none;
+}
+
+.happy-sidebar__tree-connector {
+    position: absolute;
+    z-index: 1;
+    display: block;
+    width: 1px;
+    /* Anchor the stroke to the edge where the row's horizontal border begins.
+       Borders quantize their width once; a filled box rounds its two edges
+       independently and can alternate between thin and thick at browser zoom. */
+    border-right: 1px solid var(--text-secondary);
+    opacity: 0.28;
+    transition: none;
+}
+
+.happy-sidebar__tree-connector[data-carried] {
+    z-index: 4;
+}
+
+.happy-sidebar__empty {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    min-height: 28px;
+    /* Not the row padding on the trailing side: what sits there is a small
+       Button, which already holds its label 11px inside its own box. Padding it
+       like a row of marks would set that label a control's inset further in
+       again; 6px lets the button's box overhang the row's trailing edge
+       slightly, which is where a control's fill belongs against text. */
+    padding: 0 6px 0 var(--happy-panel-row-padding);
+}
+
+.happy-sidebar__empty-description {
+    color: var(--text-secondary);
+    font-size: 11px;
+    font-weight: 500;
+    line-height: 15px;
+    flex: 1;
+    min-width: 0;
+}
+
+.happy-sidebar__empty-action {
+    flex: none;
+    max-width: 100%;
+}
+
+/* ---- Rows ------------------------------------------------------------- */
+
+.happy-sidebar__item {
+    /* Relative offsets keep moving text in its resting paint path. A transform
+       can cache glyphs on a compositor layer at a different pixel phase, then
+       rerasterize them when the drop removes that layer. Repainting during
+       motion makes the final frame paint the same way as normal layout. */
+    position: relative;
+    top: 0;
+    display: flex;
+    flex: none;
+    align-items: center;
+    gap: 8px;
+    width: 100%;
+    height: 32px;
+    margin: 0;
+    padding: 0 var(--happy-panel-row-padding) 0 var(--happy-sidebar-row-leading);
+    border: none;
+    border-radius: var(--happy-hover-radius);
+    background: transparent;
+    color: var(--text-secondary);
+    font-family: var(--happy-font-ui);
+    font-synthesis: none;
+    text-align: left;
+    appearance: none;
+    cursor: pointer;
+}
+
+/* Rows only animate their offset while a reorder is in flight. Once the move
+   is reported the list is rearranged and every offset drops to zero in the
+   same commit; if that drop were transitioned, each row would glide in from
+   wherever it had been pushed to instead of simply being where the new order
+   puts it. Nothing outside a drag — a fold, a selection, rows the document
+   adds or removes — ever transitions. */
+.happy-sidebar__section[data-reordering] .happy-sidebar__item,
+.happy-sidebar__actions[data-reordering] .happy-sidebar__item {
+    transition: top 160ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+/* The row under the pointer rides above its neighbours and drops the transition
+   on its position, so it tracks the pointer exactly while the rows it displaces
+   still glide. The shadow is what lifts it off the column, and it comes up over
+   a moment while `top` stays under the hand. */
+.happy-sidebar__item[data-dragging] {
+    z-index: 1;
+    background: var(--surface-ripple);
+    box-shadow: 0 4px 12px var(--shadow-subtle);
+    transition: box-shadow 120ms ease;
+}
+
+/* Said again inside the list being arranged, because that is where it has to
+   win: on its own the rule above loses to the reordering rule, and the carried
+   row would ease toward the pointer instead of tracking it. */
+.happy-sidebar__section[data-reordering] .happy-sidebar__item[data-dragging],
+.happy-sidebar__actions[data-reordering] .happy-sidebar__item[data-dragging] {
+    transition: box-shadow 120ms ease;
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .happy-sidebar__section[data-reordering] .happy-sidebar__item,
+    .happy-sidebar__actions[data-reordering] .happy-sidebar__item,
+    .happy-sidebar__tree-drag-surface {
+        transition: none;
+    }
+}
+
+.happy-sidebar__item[data-grabbed] {
+    cursor: grabbing;
+}
+
+/* Cross-section capture belongs to the stable body, so it owns the cursor too. */
+.happy-sidebar__body-content[data-dragging] {
+    cursor: grabbing;
+}
+
+/* One surface owns the subtree's outer shadow. Opaque row faces also keep peer
+   ink underneath while that shadow fades and the whole subtree settles. */
+.happy-sidebar__tree[data-connector-dragging] > .happy-sidebar__item[data-dragging] {
+    z-index: 3;
+    /* Keep the same opaque lift tone through settling, after its outer shadow
+       has faded. The existing dropped IDs retain every row in the subtree. */
+    background: var(--groupped-background);
+    box-shadow: inset 0 0 0 999px var(--surface-ripple);
+}
+
+.happy-sidebar__tree[data-connector-dragging] > .happy-sidebar__item[data-dragging][data-active] {
+    background: var(--surface-selected);
+    box-shadow: none;
+}
+
+/* Said out loud, never drawn: the region reports a keyboard move to a screen
+   reader and must not take a line of the sidebar to do it. */
+.happy-sidebar__announcement {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    padding: 0;
+    border: 0;
+    overflow: hidden;
+    clip: rect(0 0 0 0);
+    clip-path: inset(50%);
+    white-space: nowrap;
+}
+
+.happy-sidebar__item:hover,
+.happy-sidebar__item[aria-haspopup="menu"][aria-expanded="true"] {
+    background: var(--happy-hover-fill);
+}
+
+/* New is the last row of the section it closes, at that section's 2px row
+   rhythm, and the next section keeps its usual 12px from it. */
+.happy-sidebar__section + .happy-sidebar__create {
+    margin-top: 2px;
+}
+
+.happy-sidebar__create + .happy-sidebar__section {
+    margin-top: 12px;
+}
+
+/* A section heading is arranged like any row, the same open or folded: only
+   its chevron says which, and the rows after it show or hide. */
+.happy-sidebar__section-item {
+    position: relative;
+    min-width: 0;
+    height: 28px;
+    /* No mark leads a heading, so its title keeps the row padding, about where
+       a leading glyph's ink begins. */
+    padding-left: var(--happy-panel-row-padding);
+}
+
+.happy-sidebar__section-item:hover:not([data-dragging]) {
+    background: transparent;
+}
+
+.happy-sidebar__section-item-label {
+    flex: 1 1 auto;
+    min-width: 0;
+    overflow: hidden;
+    color: var(--text-secondary);
+    font-family: var(--happy-font-mono);
+    font-size: 11px;
+    font-weight: 700;
+    letter-spacing: 0.08em;
+    text-overflow: ellipsis;
+    text-transform: uppercase;
+    white-space: nowrap;
+}
+
+.happy-sidebar__section-item:hover .happy-sidebar__section-item-label {
+    color: var(--text);
+}
+
+/* The same 18px box, on the same trailing column, as a row's own fold. Like a
+   row's, it is foundational: always shown, never moved. */
+.happy-sidebar__section-item-fold {
+    position: absolute;
+    inset: calc(50% - 9px) var(--happy-sidebar-fold-inset) auto auto;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    width: 18px;
+    height: 18px;
+    color: var(--text-secondary);
+}
+
+/* A section is its title alone, no rule: that is a separator's look. The title
+   keeps clear of the fold, which is always there. The heading's + is laid over
+   the title's end, just left of the fold, only while it shows, and the title
+   fades out under it over 16px, so showing it moves nothing. A heading with no
+   fold runs its title to the edge. */
+.happy-sidebar__section-item[data-foldable] {
+    padding-right: calc(var(--happy-sidebar-fold-inset) + 22px);
+}
+
+.happy-sidebar__section-item[data-actionable]:is(
+    :hover,
+    :focus-visible,
+    :has(:focus-visible),
+    :has(.happy-sidebar__item-action:not([data-reveal="hover"]))
+) {
+    --happy-sidebar-heading-cover: linear-gradient(to left, transparent 20px, black 36px);
+}
+
+.happy-sidebar__section-item-label {
+    -webkit-mask-image: var(--happy-sidebar-heading-cover, none);
+    mask-image: var(--happy-sidebar-heading-cover, none);
+}
+
+/* The heading's own control, an 18px box on the column just before the fold's
+   (or on the fold's own column when the heading does not fold). */
+.happy-sidebar__section-item-action {
+    position: absolute;
+    inset: calc(50% - 9px) var(--happy-sidebar-fold-inset) auto auto;
+    display: flex;
+}
+
+.happy-sidebar__section-item[data-foldable] .happy-sidebar__section-item-action {
+    right: calc(var(--happy-sidebar-fold-inset) + 22px);
+}
+
+/* Shown for the keyboard, not left behind by a click: a heading clicked to
+   unfold keeps focus, and its control must not stay up after the pointer goes. */
+.happy-sidebar__section-item:is(:focus-visible, :has(:focus-visible))
+    .happy-sidebar__item-action[data-reveal="hover"] {
+    opacity: 1;
+}
+
+/* A separator is only a hairline, across the row box's whole width: it takes
+   none of the row's padding, so it runs as far as a selected row's fill. */
+.happy-sidebar__separator {
+    min-width: 0;
+    height: 17px;
+    padding: 0;
+    cursor: grab;
+}
+
+.happy-sidebar__separator:hover:not([data-dragging]) {
+    background: transparent;
+}
+
+/* As wide as the straight part of a selected row's edge: the row's box less
+   its corner radius at each end. */
+.happy-sidebar__separator-rule {
+    flex: 1;
+    min-width: 0;
+    height: 1px;
+    margin: 0 var(--happy-hover-radius);
+    background: var(--divider);
+}
+
+.happy-sidebar__item:focus-visible {
+    outline: 2px solid var(--surface-selected);
+    outline-offset: -2px;
+}
+
+.happy-sidebar__item[data-active] {
+    background: var(--surface-selected);
+    color: var(--text);
+}
+
+/* The horizontal elbow from the parent-owned stem into one nested row. */
+.happy-sidebar__item-branch {
+    position: relative;
+    flex: none;
+    align-self: stretch;
+    width: 20px;
+    margin-left: -16px;
+}
+
+.happy-sidebar__item-branch::after {
+    position: absolute;
+    pointer-events: none;
+    /* Use the same border stroke as the stem. A 1px filled rectangle can paint
+       two or four backing rows at 125% zoom solely because its top moved. */
+    border-bottom: 1px solid var(--text-secondary);
+    content: "";
+    opacity: 0.28;
+    /* The stem ends 1px below the row centre. Anchor this edge too, so the
+       browser's quantized border width cannot leave a gap or a trailing stem. */
+    bottom: calc(50% - 1px);
+    /* Start at the stem's far edge, never on top of its painted pixel. */
+    left: calc(50% + 0.5px);
+    width: 9px;
+    height: 0;
+}
+
+/* Cancel the archived row's 0.55 dimming so the elbow keeps the stem's tone. */
+.happy-sidebar__item[data-archived] .happy-sidebar__item-branch::after {
+    opacity: 0.509;
+}
+
+.happy-sidebar__item-leading {
+    position: relative;
+    display: flex;
+    flex: none;
+    align-items: center;
+    justify-content: center;
+    width: 20px;
+    color: var(--text-secondary);
+}
+
+/*
+ * What the row is doing, as one mark inside the trailing slot.
+ *
+ * A fixed square rather than shrink-to-fit, so that starting or finishing work
+ * never resizes it: a spinner and a clock are different widths, and a mark that
+ * took each one's own width would nudge the lane around it as rows became busy.
+ * It is the same square as a control, so the two centre on one column when they
+ * exchange places. It reports only — the control stacked over it is the thing
+ * that can be used.
+ */
+.happy-sidebar__item-activity {
+    display: flex;
+    flex: none;
+    align-items: center;
+    justify-content: center;
+    width: 18px;
+    height: 18px;
+    pointer-events: none;
+}
+
+/* A braille spinner scrolled well out of the sidebar's view stops turning,
+   and starts again a little before it comes back into it, so on screen it is
+   already turning. Its dots lose their animations rather than pausing them:
+   a paused CSS animation beside running ones makes Chromium run the main
+   thread every frame, which costs more than the turning dots ever did.
+   Stopped, the cell stands on the frame it starts again from — dot4 dim, as
+   its phase puts it at time zero — so a row that arrives faster than the
+   observer answers shows that frame for a moment rather than a full cell. */
+.happy-sidebar__item-activity[data-offscreen] .happy-spinner[data-variant="braille-2"] * {
+    animation-name: none;
+}
+
+.happy-sidebar__item-activity[data-offscreen]
+    .happy-spinner[data-variant="braille-2"]
+    .happy-spinner__dot {
+    opacity: 1;
+}
+
+.happy-sidebar__item-activity[data-offscreen]
+    .happy-spinner[data-variant="braille-2"]
+    .happy-spinner__column:last-child
+    .happy-spinner__dot:nth-child(1) {
+    opacity: 0.18;
+}
+
+/* A wait is the same quiet report as the working spinner, in the spinner's own
+   muted ink; only the motion is gone. A question is the one thing here that
+   needs the reader, so it is the one mark in red. */
+.happy-sidebar__item-activity[data-activity="waiting"] {
+    color: var(--text-secondary);
+}
+
+.happy-sidebar__item-activity[data-activity="awaitingInput"] {
+    color: var(--status-error);
+}
+
+.happy-sidebar__item-activity[data-activity="failed"] {
+    color: var(--box-error-text);
+}
+
+.happy-sidebar__item-activity[data-activity="unavailable"] {
+    color: var(--box-warning-text);
+}
+
+/*
+ * The emoji a reader chose for a row, in a fixed 16px square — the same box the
+ * house glyph beside it occupies. Emoji are a colour font with no `currentColor`
+ * to inherit and wildly varying metrics between families, so the box is stated
+ * here rather than left to the character: without it a tall emoji would grow the
+ * 32px row and a wide one would push the name along, and neither would agree
+ * with the glyph rows above and below it.
+ *
+ * `line-height` is repeated on the inner span because an inline box takes its
+ * own, and an emoji's ascent commonly overshoots it; pinning both is what keeps
+ * the ink centred in the square rather than riding out of the top of it.
+ */
+.happy-sidebar__item-emoji {
+    display: flex;
+    flex: none;
+    align-items: center;
+    justify-content: center;
+    width: 16px;
+    height: 16px;
+    overflow: hidden;
+    font-family: var(--happy-font-emoji);
+    font-size: 13px;
+    line-height: 16px;
+}
+
+.happy-sidebar__item-emoji-glyph {
+    display: block;
+    line-height: 16px;
+}
+
+/*
+ * The fold, stacked over the row's own mark in the leading lane rather than
+ * given a lane of its own: the rows here are already a tree hanging off that
+ * lane, and a column of twisties beside it would indent every row in the window
+ * to make room for a control most rows do not have. Stacking also means reaching
+ * for it never resizes or reflows the row — the chevron simply appears where the
+ * avatar was.
+ *
+ * The two are never drawn at once. Rather than covering the mark with an opaque
+ * patch — which has to name the row's background, and so shows as a square of
+ * the wrong colour on exactly the hovered and selected rows where it appears —
+ * the mark is faded out underneath as the chevron comes up. Nothing here paints
+ * a surface, so a fold cannot disagree with the row it sits on.
+ */
+.happy-sidebar__item-fold {
+    position: absolute;
+    inset: 0;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    color: var(--text-secondary);
+    opacity: 0;
+    cursor: pointer;
+}
+
+/*
+ * The chevron comes up only while the pointer is on the mark it covers — the
+ * rest of the row opens it, and a column of chevrons following the pointer
+ * down the list would say nothing about which rows fold. The fold fills the
+ * mark's box, so its own hover is exactly the mark's. Keyboard focus raises it
+ * too, since a focused row is the one being reached for.
+ */
+.happy-sidebar__item-fold:hover,
+.happy-sidebar__item:focus-visible .happy-sidebar__item-fold {
+    opacity: 1;
+}
+
+/* The mark steps aside for exactly as long as the chevron is up. */
+.happy-sidebar__item:not([data-fold-placement="trailing"])[data-foldable]
+    .happy-sidebar__item-leading:hover
+    > :not(.happy-sidebar__item-fold):not(.happy-sidebar__item-unread),
+.happy-sidebar__item:not([data-fold-placement="trailing"])[data-foldable]:focus-visible
+    .happy-sidebar__item-leading
+    > :not(.happy-sidebar__item-fold):not(.happy-sidebar__item-unread) {
+    opacity: 0;
+}
+
+/*
+ * A row that is shut says how many rows it folded away, on the corner of its
+ * mark. The reader has to be able to find that work by looking down the
+ * column rather than sweeping it to see which rows answer — a project that has
+ * quietly hidden its checkouts while looking exactly like one with none is the
+ * whole failure this control could have — and the avatar itself stays as it
+ * is. The count is laid over the lane rather than placed in it, so it moves
+ * nothing, and it steps aside with the mark when the chevron comes up.
+ *
+ * It is ringed in the sidebar's own surface, so it reads against whatever
+ * picture is under it.
+ */
+.happy-sidebar__item-folded {
+    position: absolute;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    box-sizing: border-box;
+    min-width: var(--happy-sidebar-corner-badge);
+    height: var(--happy-sidebar-corner-badge);
+    padding: 0 2px;
+    border: 1px solid var(--surface);
+    border-width: var(--happy-sidebar-corner-ring);
+    border-radius: var(--happy-radius-pill);
+    background: var(--input-background);
+    color: var(--text-secondary);
+    font-family: var(--happy-font-mono);
+    font-size: 8.5px;
+    font-weight: 700;
+    line-height: 1;
+    font-variant-numeric: lining-nums tabular-nums;
+    font-synthesis: none;
+    white-space: nowrap;
+    pointer-events: none;
+}
+
+/* Without a mark of its own, the row's fold is in its branch box on the
+   parent's stem, and so is its count: a knot on the line where the elbow
+   was. */
+.happy-sidebar__item-branch > .happy-sidebar__item-folded {
+    top: 50%;
+    left: 50%;
+    transform: translate(-50%, -50%);
+}
+
+.happy-sidebar__item-branch:hover > .happy-sidebar__item-folded {
+    opacity: 0;
+}
+
+.happy-sidebar__item[data-fold-placement="trailing"] > .happy-sidebar__item-fold {
+    position: static;
+    flex: none;
+    width: 16px;
+    height: 20px;
+    opacity: 1;
+}
+
+/* In lanes the fold is the row's last column, the size of a heading's control,
+   so a row's chevron and a heading's share one box. */
+.happy-sidebar__item[data-fold-placement="trailing"] > .happy-sidebar__item-fold {
+    width: 18px;
+    height: 18px;
+    /* On the fold column, past the row's trailing padding. */
+    margin-right: calc(var(--happy-sidebar-fold-inset) - var(--happy-panel-row-padding));
+}
+
+.happy-sidebar[data-fold-control-reveal="hover"]
+    .happy-sidebar__item:has(:focus-visible)
+    > .happy-sidebar__item-fold {
+    opacity: 1;
+}
+
+/* The fold is foundational: a row that folds always shows it, as its last
+   column, flush right on the one column every fold in the sidebar shares. It
+   never hides, moves or changes places for anything transient — a change mark,
+   its note, a hover control — which all stand left of it. */
+.happy-sidebar[data-fold-control-reveal="hover"]
+    .happy-sidebar__item[data-fold-placement="trailing"]
+    > .happy-sidebar__item-fold {
+    opacity: 1;
+}
+
+/* The name and what the row is doing, in one run: the mark follows the name at
+   the run's gap, and a long name ellipsizes before it rather than pushing it. */
+.happy-sidebar__item-main {
+    display: flex;
+    flex: 1 1 auto;
+    align-items: center;
+    gap: 6px;
+    min-width: 0;
+}
+
+.happy-sidebar__item-main > .happy-sidebar__item-label {
+    flex: 0 1 auto;
+}
+
+.happy-sidebar__item-main > :not(.happy-sidebar__item-label) {
+    flex: none;
+}
+
+.happy-sidebar__item-main > .happy-sidebar__item-activity {
+    margin: 0;
+}
+
+.happy-sidebar__item[data-active] .happy-sidebar__item-fold,
+.happy-sidebar__item-fold:hover {
+    color: var(--text);
+}
+
+/* A chevron's ink sits above the middle of its em, so the glyph is lowered onto
+   the middle of the title's x-height rather than the middle of the row. Like the
+   title chevron above, this aligns a mark to the text beside it; the glyph's own
+   centring in its box is `Icon`'s and unchanged. */
+.happy-sidebar__item-fold > [data-happy-desktop-ui="icon"] {
+    transform: translateY(var(--happy-sidebar-fold-optical-y));
+}
+
+/* An avatar-less row borrows the existing branch box for disclosure instead
+   of adding an empty identity slot. Hide only the elbow under the overlay, or
+   under the count a shut row wears there. */
+.happy-sidebar__item[data-fold-in-branch] .happy-sidebar__item-branch:hover::after,
+.happy-sidebar__item[data-fold-in-branch]:focus-visible .happy-sidebar__item-branch::after,
+.happy-sidebar__item[data-fold-in-branch]
+    .happy-sidebar__item-branch:has(> .happy-sidebar__item-folded)::after {
+    opacity: 0;
+}
+
+/* The compose pencil's ink is bottom-heavy; lift it to the row's optical center. */
+.happy-sidebar__compose .happy-sidebar__item-leading,
+.happy-sidebar__create .happy-sidebar__item-leading {
+    transform: translateY(-1px);
+}
+
+.happy-sidebar__item[data-active] .happy-sidebar__item-leading {
+    color: var(--text);
+}
+
+.happy-sidebar__item-label {
+    display: block;
+    flex: 1;
+    min-width: 0;
+    overflow: hidden;
+    font-size: 13px;
+    font-weight: 500;
+    line-height: 16px;
+    white-space: nowrap;
+    /* A name too long for its row fades out over its box's last
+       `--happy-label-fade` rather than ellipsizing. The box runs to
+       where the name must stop, so a name that fits never reaches the fade.
+       A shimmering name fades with it: the mask is on the label it sits in. */
+    mask-image: linear-gradient(to left, transparent, #000 var(--happy-label-fade));
+    transform: translateY(var(--happy-sidebar-label-optical-y, 0px));
+}
+
+/* A name sharing its run with the row's marks is sized to its text, so a fade
+   would eat a name that fits: it keeps the ellipsis. */
+.happy-sidebar__item-main > .happy-sidebar__item-label {
+    text-overflow: ellipsis;
+    mask-image: none;
+}
+
+/* A name being edited is never faded: its caret may stand anywhere in it. */
+.happy-sidebar__item-label.happy-sidebar__item-rename {
+    mask-image: none;
+}
+
+/* Piled repository tiles, and the count on a pile, part on what the row stands on. */
+.happy-sidebar__item-leading .happy-repository-stack__tile > *,
+.happy-sidebar__item-leading .happy-repository-stack__more {
+    box-shadow: 0 0 0 2px var(--groupped-background);
+}
+
+.happy-sidebar__item[data-active] .happy-sidebar__item-leading .happy-repository-stack__tile > *,
+.happy-sidebar__item[data-active] .happy-sidebar__item-leading .happy-repository-stack__more {
+    box-shadow: 0 0 0 2px var(--surface-selected);
+}
+
+.happy-sidebar__item-context-avatar {
+    display: flex;
+    flex: 0 0 auto;
+    align-items: center;
+    justify-content: center;
+}
+
+/* Edit the label itself so its text stays on the same baseline and paint layer. */
+.happy-sidebar__item-rename {
+    height: 16px;
+    outline: none;
+    cursor: text;
+    text-overflow: clip;
+    user-select: text;
+    -webkit-user-select: text;
+}
+
+.happy-sidebar__item-rename::selection {
+    background: var(--code-selection);
+    color: inherit;
+}
+
+/* At 13/16px, Chromium paints Figtree's menu labels 0.5px above the
+   row center. Align the icon lane to that text, keeping each glyph square. */
+.happy-sidebar__item-menu .happy-menu__item-icon {
+    transform: translateY(-0.5px);
+}
+
+@supports (-moz-appearance: none) or (background: -webkit-named-image(i)) {
+    .happy-sidebar__item-menu .happy-menu__item-icon {
+        transform: none;
+    }
+}
+
+.happy-sidebar__item-leading[data-context] {
+    width: auto;
+    min-width: 20px;
+    gap: 4px;
+}
+
+/* A key cap's ink, not its padded box, ends on the trailing column the deltas
+   end on: the box hangs its own padding into the row's. */
+.happy-sidebar__item-shortcut {
+    display: inline-flex;
+    flex: none;
+    margin-right: -4px;
+}
+
+/* With trailing lanes the key cap sits in the row's main column; it still
+   belongs at the far edge, as on a row without lanes. */
+.happy-sidebar__item-main > .happy-sidebar__item-shortcut {
+    margin-left: auto;
+}
+
+/*
+ * A busy place shimmers its own name, and the shimmer is an inline-block — an
+ * atomic box the label's `text-overflow` cannot reach into, so a long name would
+ * be cut off mid-letter instead of ellipsised. The truncation therefore moves
+ * inside the box, which is a block container for its own text and ellipsises it
+ * the same way.
+ *
+ * `vertical-align` is not cosmetic here: an inline-block with `overflow` other
+ * than `visible` takes its baseline from the bottom of its margin box rather
+ * than from its text, so left on the baseline the name would drop a few pixels
+ * the moment it started shimmering and rise again when it stopped. Aligning the
+ * top edge to the line box keeps it exactly where an ordinary label sits.
+ */
+.happy-sidebar__item-label .happy-shimmer-text {
+    max-width: 100%;
+    overflow: hidden;
+    /* Fades or ellipsizes as the name around it does. */
+    text-overflow: inherit;
+    white-space: nowrap;
+    vertical-align: top;
+}
+
+.happy-sidebar__item[data-active] .happy-sidebar__item-label {
+    font-weight: 600;
+}
+
+.happy-sidebar__item[data-unread] {
+    color: var(--text);
+}
+
+.happy-sidebar__item[data-unread] .happy-sidebar__item-label {
+    font-weight: 700;
+}
+
+.happy-sidebar__item[data-kind="action"] {
+    color: var(--text-secondary);
+}
+
+/* New stays quieter than the rows above it until it is reached for. */
+.happy-sidebar__item.happy-sidebar__create,
+.happy-sidebar__item.happy-sidebar__create .happy-sidebar__item-leading {
+    color: var(--header-tint-secondary);
+}
+
+.happy-sidebar__item.happy-sidebar__create:hover,
+.happy-sidebar__item.happy-sidebar__create:hover .happy-sidebar__item-leading,
+.happy-sidebar__item.happy-sidebar__create[aria-expanded="true"],
+.happy-sidebar__item.happy-sidebar__create[aria-expanded="true"] .happy-sidebar__item-leading {
+    color: var(--text-secondary);
+}
+
+/* An empty section's row stays where it is while its act is unavailable, so
+   the sections below it do not move; it only stops answering the pointer. */
+.happy-sidebar__item.happy-sidebar__create:disabled {
+    background: transparent;
+    cursor: default;
+    opacity: 0.55;
+}
+
+/* Archived channels stay in place and clickable but dim uniformly so the state
+   reads distinctly from an ordinary resting (already secondary-grey) row. The
+   uniform alpha keeps every child glyph's optical centroid unchanged. */
+.happy-sidebar__item[data-archived] {
+    opacity: 0.55;
+}
+.happy-sidebar__item[data-archived] .happy-sidebar__item-label {
+    font-weight: 500;
+}
+
+.happy-sidebar__item-badge {
+    flex: none;
+}
+
+.happy-sidebar__item[data-active] .happy-change-stats [data-tone="added"],
+.happy-sidebar__item:focus-visible .happy-change-stats [data-tone="added"] {
+    color: var(--git-added-text);
+}
+
+.happy-sidebar__item[data-active] .happy-change-stats [data-tone="deleted"],
+.happy-sidebar__item:focus-visible .happy-change-stats [data-tone="deleted"] {
+    color: var(--git-removed-text);
+}
+
+/*
+ * The trailing lane: the Git delta the row reports, then the mark for what the
+ * row is doing, with the controls laid over both.
+ *
+ * The delta is last in flow, so at rest it ends the row on the same column as
+ * the badges and metadata that end the rows around it. Work adds the activity
+ * cell after it and pushes it left by exactly that cell — a running row is the
+ * one row that reads differently, and it should.
+ *
+ * The lane's gap and its resting width are applied inline from
+ * SIDEBAR_TRAILING_GAP and `trailingLaneMinWidth`, because both are terms in
+ * the overlay geometry computed there; a copy here would be a second source of
+ * truth for the same numbers.
+ */
+.happy-sidebar__item-trailing {
+    display: flex;
+    position: relative;
+    flex: none;
+    align-items: center;
+    justify-content: flex-end;
+    height: 18px;
+}
+
+/* With trailing lanes what a row reports follows its name at the status gap
+   (6px), as a count in the name's own run does, rather than at the row's 8px:
+   a long name keeps those two pixels before it has to ellipsize. */
+.happy-sidebar__item[data-fold-placement="trailing"] > .happy-sidebar__item-trailing {
+    margin-left: -2px;
+}
+
+/*
+ * The marks that come and go hang into the row's trailing padding by their own
+ * slack: a glyph is smaller than the cell it is centred in, so a cell stopping
+ * at the padding would put its ink further from the panel edge than the text
+ * and badges that end other rows. Not spacing between siblings — the lane's
+ * gap owns that.
+ */
+.happy-sidebar__item-activity {
+    margin-right: -3px;
+}
+
+/*
+ * Controls are laid over the lane instead of taking a place in it, so a row
+ * costs the same width whether or not the pointer is on it. They sit against
+ * the same optical edge the activity mark uses.
+ */
+.happy-sidebar__item-trailing[data-swaps] .happy-sidebar__item-actions {
+    position: absolute;
+    right: -3px;
+}
+
+/*
+ * Controls that wait for hover never move a row's name. When they are all the
+ * lane holds, the lane takes no width and gives back the row's gap, so the name
+ * runs on to the row's edge. While they show, every lane they sit in claims
+ * their room and the row's gap, on the same two conditions that reveal them —
+ * the same room whether they arrive alone or cover marks the lane reports at
+ * rest, so the name fades out the same distance before them either way. Only
+ * the name's fade moves, since everything in the lane is ranged right and
+ * stays where it stands.
+ */
+.happy-sidebar__item-trailing[data-swaps="alone"] {
+    margin-left: -8px;
+}
+
+.happy-sidebar__item:hover .happy-sidebar__item-trailing[data-swaps],
+.happy-sidebar__item-trailing[data-swaps]:has(:focus-visible) {
+    margin-left: 0;
+    min-width: var(--happy-sidebar-item-controls-reserve);
+}
+
+/*
+ * What the controls cover is hidden exactly while they show, on the same two
+ * conditions that reveal them: the pointer on the row, or a control focused from
+ * the keyboard. A control focused by a click is not shown once the pointer
+ * leaves, so it must not keep the row's report hidden either. A row with no
+ * hover controls never carries `data-swaps` and hides nothing on hover.
+ */
+.happy-sidebar__item:hover .happy-sidebar__item-trailing[data-swaps] .happy-sidebar__item-activity,
+.happy-sidebar__item-trailing[data-swaps]:has(:focus-visible) .happy-sidebar__item-activity,
+.happy-sidebar__item:hover .happy-sidebar__item-trailing[data-swaps] .happy-sidebar__item-count,
+.happy-sidebar__item-trailing[data-swaps]:has(:focus-visible) .happy-sidebar__item-count,
+.happy-sidebar__item:hover
+    .happy-sidebar__item-trailing[data-swaps]
+    .happy-sidebar__item-change-stats,
+.happy-sidebar__item-trailing[data-swaps]:has(:focus-visible) .happy-sidebar__item-change-stats,
+.happy-sidebar__item:hover
+    .happy-sidebar__item-trailing[data-swaps]
+    .happy-sidebar__item-unread-cell,
+.happy-sidebar__item-trailing[data-swaps]:has(:focus-visible) .happy-sidebar__item-unread-cell {
+    visibility: hidden;
+}
+
+/*
+ * Whether a row has news for the reader: a red dot on the top corner of the
+ * row's mark; a mention turns that dot blue. Neither
+ * carries a number: the only number on a row is what a fold hides.
+ */
+.happy-sidebar__item-unread {
+    box-sizing: border-box;
+    width: var(--happy-sidebar-corner-dot);
+    height: var(--happy-sidebar-corner-dot);
+    border: 1px solid var(--surface);
+    border-width: var(--happy-sidebar-corner-ring);
+    border-radius: var(--happy-radius-pill);
+    background: var(--status-error);
+    pointer-events: none;
+}
+
+.happy-sidebar__item-unread[data-mentioned] {
+    background: var(--happy-unread-mention-background);
+}
+
+/*
+ * The corner badges are centred on the mark's outermost pixels: the unread
+ * mark on its top-right pixel, the folded count on its bottom-right one. The
+ * straight edges are extended past the rounded corners, so a square glyph and
+ * a rounded photo place them alike.
+ *
+ * Centred on a pixel, a disc must be an odd number of device pixels across,
+ * so every size and offset here is counted in device pixels: twice a whole
+ * number of them plus the centre one. Offsets in whole device pixels from the
+ * mark also mean the badge and the photo snap to the grid the same way, at any
+ * ratio or page zoom, so neither edge smears.
+ */
+.happy-sidebar__item-leading > .happy-sidebar__item-unread,
+.happy-sidebar__item-leading > .happy-sidebar__item-folded {
+    position: absolute;
+    --happy-sidebar-corner-half: calc(
+        (var(--happy-sidebar-corner-size) - var(--happy-device-pixel)) / 2
+    );
+    left: calc(
+        round(nearest, 100%, var(--happy-device-pixel)) - var(--happy-device-pixel) -
+            var(--happy-sidebar-corner-half)
+    );
+}
+
+.happy-sidebar__item-leading > .happy-sidebar__item-unread {
+    --happy-sidebar-corner-size: var(--happy-sidebar-corner-dot);
+    top: calc(0px - var(--happy-sidebar-corner-half));
+}
+
+.happy-sidebar__item-leading > .happy-sidebar__item-folded {
+    --happy-sidebar-corner-size: var(--happy-sidebar-corner-badge);
+}
+
+.happy-sidebar__item-leading > .happy-sidebar__item-folded {
+    top: calc(
+        round(nearest, 100%, var(--happy-device-pixel)) - var(--happy-device-pixel) -
+            var(--happy-sidebar-corner-half)
+    );
+}
+
+/* A row with no mark of its own: the activity spinner's cell at the trailing
+   edge, the same square and the same optical edge, so the delta before it
+   never moves. */
+.happy-sidebar__item-unread-cell {
+    display: flex;
+    flex: none;
+    align-items: center;
+    justify-content: center;
+    width: 18px;
+    height: 18px;
+    margin-right: -3px;
+}
+
+/* Where a voice call is pointing. It wears the live call's own green — the
+   phone in the footer is that colour while a call is up — as an inset ring and
+   a microphone after the name, so it can sit on a selected or unread row
+   without being mistaken for either. The ring is inset so the row keeps its
+   exact box. */
+.happy-sidebar__item[data-voice-focus] {
+    box-shadow: inset 0 0 0 2px var(--success);
+}
+
+.happy-sidebar__item-voice,
+.happy-sidebar__section-voice {
+    display: flex;
+    align-items: center;
+    color: var(--success);
+}
+
+.happy-sidebar__item-voice {
+    flex: none;
+    justify-content: center;
+    width: 16px;
+    height: 16px;
+}
+
+/* Takes the heading's free space so the microphone stands beside the label
+   rather than midway between it and the heading's controls. */
+.happy-sidebar__section-voice {
+    flex: 1 1 auto;
+    height: 24px;
+    padding-left: 6px;
+}
+
+/* Meta never claims free space, but it must give space back and it must never
+   take more than half the row. A meta longer than the row (a filesystem path,
+   say) would otherwise overflow it and — because the label absorbs the row's
+   free space rather than reserving width of its own — squeeze the name the
+   reader actually scans down to nothing. Capped and clipped, it ellipsizes and
+   the name always keeps at least half the row. */
+.happy-sidebar__item-meta {
+    display: block;
+    flex: 0 1 auto;
+    min-width: 0;
+    max-width: 50%;
+    overflow: hidden;
+    color: var(--text-secondary);
+    font-size: 11px;
+    font-weight: 500;
+    line-height: 16px;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    transform: translateY(var(--happy-sidebar-meta-optical-y, 0px));
+}
+
+.happy-sidebar__item-trailing[data-fixed] .happy-sidebar__item-meta {
+    flex: none;
+    max-width: none;
+}
+
+/* A count of what is open in the row reads as quietly as its meta, in figures
+   that keep their width as the number changes. It is the first mark in the
+   trailing lane, so at rest it ends the row on the column the other rows' marks
+   end on, and a control laid over the lane covers it. */
+.happy-sidebar__item-count {
+    display: block;
+    flex: none;
+    color: var(--text-secondary);
+    font-size: 12px;
+    font-weight: 500;
+    font-variant-numeric: tabular-nums;
+    line-height: 16px;
+    transform: translateY(var(--happy-sidebar-meta-optical-y, 0px));
+}
+
+/* The row's controls, in one lane inside the trailing slot. The slot reserves the
+   lane's width whether or not the controls are showing, so revealing one on
+   hover moves nothing. The controls end flush with the slot, which ends at the
+   panel inset like every other mark in the row.
+
+   The gap between two controls is applied inline from SIDEBAR_CONTROL_GAP,
+   because it is a term in the slot width computed there. */
+.happy-sidebar__item-actions {
+    display: flex;
+    flex: none;
+    align-items: center;
+}
+
+/* One control. It sits inside the row button so it tracks the row's hover, and
+   takes the lane's height so the hit target is the full square rather than the
+   glyph. */
+.happy-sidebar__item-action {
+    display: flex;
+    flex: none;
+    align-items: center;
+    justify-content: center;
+    box-sizing: border-box;
+    width: 18px;
+    height: 18px;
+    border-radius: var(--happy-hover-radius);
+    color: var(--text-secondary);
+    cursor: pointer;
+}
+
+.happy-sidebar__item-action-icon {
+    display: flex;
+    flex: none;
+}
+
+.happy-sidebar__item-action[data-shortcut-hint] {
+    position: relative;
+}
+
+.happy-sidebar__item-action-shortcut {
+    flex: none;
+}
+
+.happy-sidebar__item-action[data-reveal="hover"] {
+    opacity: 0;
+}
+
+.happy-sidebar__item:hover .happy-sidebar__item-action[data-reveal="hover"],
+.happy-sidebar__item-action[data-reveal="hover"]:focus-visible {
+    opacity: 1;
+}
+
+.happy-sidebar__item-action:hover {
+    background: var(--happy-hover-fill);
+    color: var(--text);
+}
+
+.happy-sidebar__item-action[data-disabled],
+.happy-sidebar__item-action[data-disabled]:hover {
+    background: transparent;
+    color: var(--text-secondary);
+    cursor: default;
+}
+
+.happy-sidebar__item-action:focus-visible {
+    outline: 2px solid var(--surface-selected);
+    outline-offset: 1px;
+}
+
+.happy-sidebar__item-working {
+    display: block;
+    flex: none;
+    color: var(--text-secondary);
+    font-family: var(--happy-font-mono);
+    font-size: 11px;
+    font-weight: 500;
+    line-height: 16px;
+    transform: translateY(var(--happy-sidebar-working-optical-y, 0px));
+}
+
+/*
+ * The trailing word for a row's own phase, set in the same mono lane the
+ * "working" marker uses so a row never shifts as it moves between the two. It
+ * is plain text rather than a pill: the row is already carrying a tinted glyph,
+ * and a second filled shape at the other edge would out-shout the row's name.
+ */
+.happy-sidebar__item-lifecycle {
+    display: block;
+    flex: none;
+    max-width: 88px;
+    overflow: hidden;
+    color: var(--text-secondary);
+    font-family: var(--happy-font-mono);
+    font-size: 11px;
+    font-weight: 500;
+    line-height: 16px;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    transform: translateY(var(--happy-sidebar-working-optical-y, 0px));
+}
+
+.happy-sidebar__item-lifecycle[data-lifecycle="failed"] {
+    color: var(--box-error-text);
+}
+
+.happy-sidebar__item-lifecycle[data-lifecycle="unavailable"] {
+    color: var(--box-warning-text);
+}
+
+.happy-sidebar__item-status {
+    flex: none;
+    width: 8px;
+    height: 8px;
+    margin-right: 1px; /* optical: match the 18px badge lane edge */
+    border-radius: var(--happy-radius-pill);
+}
+
+.happy-sidebar__item-status[data-status="ready"] {
+    background: var(--status-connected);
+}
+
+.happy-sidebar__item-status[data-status="working"] {
+    background: var(--status-connecting);
+}
+
+/* ---- Footer ------------------------------------------------------------ */
+
+.happy-sidebar__bottom-section {
+    display: flex;
+    flex: none;
+    flex-direction: column;
+    gap: 2px;
+    min-height: 0;
+    max-height: 50%;
+    padding: var(--happy-panel-inset);
+    border-top: 1px solid var(--divider);
+}
+
+.happy-sidebar__bottom-content {
+    display: flex;
+    flex: 1;
+    min-height: 0;
+}
+
+.happy-sidebar__footer {
+    display: flex;
+    flex: none;
+    align-items: center;
+    /*
+     * The footer closes the sidebar on the same 40px lane as the conversation
+     * dock's card edge; its header keeps the taller 56px surface rhythm.
+     */
+    height: var(--happy-surface-footer-height);
+    padding: 0 12px;
+    border-top: 1px solid var(--divider);
+}
+
+/* The anchor for a panel a footer control opens upward; see SidebarFooter. */
+.happy-sidebar-footer {
+    position: relative;
+}
+
+.happy-sidebar__dev-build {
+    display: flex;
+    flex: 1 1 auto;
+    min-width: 0;
+}
+
+/* A voice call in the status bar takes the row's free space. The development
+   build menu, which otherwise fills it, steps aside until the call is put away,
+   so a development window shows the call as a person's window does and the
+   call is never drawn under the branch name. */
+.happy-sidebar-footer:has(> .happy-gpt-live-call) > .happy-sidebar__dev-build {
+    display: none;
+}
+
+/*
+ * The update mark in the sidebar footer: one 28px slot holding a filled orange
+ * arrow-up-circle. Every other control on this row is a neutral ghost glyph, so
+ * the warning orange is the whole signal — it is the only colour in the footer,
+ * and it is there only while a newer version is waiting. The trigger itself
+ * stays transparent and takes the same ripple as its neighbours; the circle is
+ * the drawn shape, not a painted button.
+ */
+.happy-sidebar-update {
+    display: flex;
+    flex: none;
+}
+
+/*
+ * A Happy Agent update under way, in the same slot. An ordinary ghost footer
+ * button; open, it takes keep-awake's open treatment, and while the update
+ * runs its glyph turns slowly.
+ */
+.happy-sidebar-agent-update {
+    display: flex;
+    flex: none;
+}
+
+.happy-sidebar-agent-update[hidden] {
+    display: none;
+}
+
+.happy-sidebar-agent-update[data-open] > .happy-button {
+    background: var(--surface-ripple);
+    color: var(--text);
+}
+
+.happy-sidebar-agent-update__glyph {
+    display: flex;
+}
+
+.happy-sidebar-agent-update[data-running] .happy-sidebar-agent-update__glyph {
+    animation: happy-sidebar-agent-update-turn 2.4s linear infinite;
+}
+
+@keyframes happy-sidebar-agent-update-turn {
+    to {
+        transform: rotate(360deg);
+    }
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .happy-sidebar-agent-update[data-running] .happy-sidebar-agent-update__glyph {
+        animation: none;
+    }
+}
+
+/* The card stands on the footer row, exactly as wide as it: inside the
+   sidebar column, on the footer's own 12px insets, following the sidebar as it
+   is resized. It covers the sidebar's last rows and nothing outside the
+   sidebar. `.happy-sidebar-footer` is the containing block. It is the row
+   centred in the footer, so the card clears the footer's divider, not the row,
+   by 8px: half the footer's spare height lifts it from the row to the divider. */
+.happy-sidebar-agent-update__panel {
+    position: absolute;
+    right: 0;
+    bottom: calc((100% + var(--happy-surface-footer-height)) / 2 + 8px);
+    left: 0;
+    z-index: 30;
+    display: flex;
+}
+
+.happy-sidebar-agent-update__panel[hidden] {
+    display: none;
+}
+
+.happy-sidebar-update__trigger {
+    display: flex;
+    flex: none;
+    align-items: center;
+    justify-content: center;
+    box-sizing: border-box;
+    width: 28px;
+    height: 28px;
+    margin: 0;
+    padding: 0;
+    border: 0;
+    border-radius: var(--happy-hover-radius);
+    background: transparent;
+    color: var(--box-warning-text);
+    cursor: pointer;
+    appearance: none;
+    /* The mark arrives in a footer the reader is not looking at, so it rises
+       into place instead of appearing between two frames. */
+}
+
+.happy-sidebar-update__trigger:hover,
+.happy-sidebar-update[data-open] .happy-sidebar-update__trigger {
+    background: var(--happy-hover-fill);
+}
+
+.happy-sidebar-update__trigger:focus-visible {
+    outline: 2px solid var(--radio-active);
+    outline-offset: 2px;
+}
+
+/* Temporary footer marks share a card anchored to the row's left gutter. */
+.happy-sidebar-update__panel {
+    position: absolute;
+    right: auto;
+    left: 0;
+    bottom: calc(100% + 8px);
+    z-index: 30;
+    display: flex;
+    flex-direction: column;
+    box-sizing: border-box;
+    width: 100%;
+    max-width: 236px;
+    border: 1px solid var(--modal-border);
+    border-radius: var(--happy-radius-md);
+    background: var(--surface);
+    box-shadow: 0 2px 8px var(--shadow-color);
+    color: var(--text);
+    font-family: var(--happy-font-ui);
+    font-synthesis: none;
+    /* Grows out of the mark it hangs off, so the panel reads as that control
+       opening rather than as a card that was already there. */
+    transform-origin: 0 100%;
+    user-select: none;
+}
+
+.happy-sidebar-update__main {
+    display: flex;
+    flex: none;
+    flex-direction: column;
+    gap: 8px;
+    padding: 10px 12px 12px;
+}
+
+.happy-sidebar-connection-action .happy-sidebar-update__trigger {
+    color: var(--text-secondary);
+}
+
+.happy-sidebar-connection-action[data-status="failed"] .happy-sidebar-update__trigger {
+    color: var(--status-error);
+}
+
+.happy-sidebar-connection-action[data-status="connected"] .happy-sidebar-update__trigger {
+    color: var(--status-connected);
+}
+
+.happy-sidebar-connection-action__panel {
+    height: 126px;
+}
+
+.happy-sidebar-connection-action__panel .happy-sidebar-update__main {
+    flex: 1;
+    gap: 4px;
+    min-height: 0;
+}
+
+.happy-sidebar-connection-action__panel .happy-sidebar-update__eyebrow {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.happy-sidebar-connection-action__explanation {
+    height: 48px;
+    overflow: auto;
+    overflow-wrap: anywhere;
+    user-select: text;
+}
+
+/* Setup left for later is not a warning: the mark is the footer's own quiet ink. */
+.happy-sidebar-setup-action .happy-sidebar-update__trigger {
+    color: var(--text-secondary);
+}
+
+/* Sentence case, as new headings are; the shared eyebrow's capitals are legacy. */
+.happy-sidebar-setup-action .happy-sidebar-update__eyebrow {
+    letter-spacing: 0;
+    text-transform: none;
+}
+
+.happy-sidebar-setup-action__bottom {
+    display: flex;
+    flex: none;
+    align-items: center;
+    justify-content: space-between;
+    gap: 4px;
+    height: 28px;
+}
+
+.happy-sidebar-connection-action__bottom {
+    display: flex;
+    flex: none;
+    align-items: center;
+    justify-content: space-between;
+    gap: 4px;
+    height: 28px;
+    margin-top: auto;
+}
+
+/* The preview-build console mark: the footer marks' trigger widened to carry a
+   count, and their card widened to the footer row so a line of console text
+   has room. The list scrolls inside the card instead of growing it. */
+.happy-sidebar-console-action__trigger {
+    gap: 4px;
+    width: auto;
+    min-width: 28px;
+    padding: 0 6px;
+    font-family: var(--happy-font-ui);
+    font-size: 12px;
+    font-weight: 600;
+    line-height: 16px;
+    font-variant-numeric: tabular-nums;
+}
+
+.happy-sidebar-console-action[data-level="error"] .happy-sidebar-update__trigger {
+    color: var(--status-error);
+}
+
+.happy-sidebar-console-action__panel {
+    max-width: none;
+    max-height: 320px;
+}
+
+.happy-sidebar-console-action__head {
+    display: flex;
+    flex: none;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    height: 28px;
+    padding: 6px 12px;
+    border-bottom: 1px solid var(--divider);
+}
+
+.happy-sidebar-console-action__foot {
+    display: flex;
+    flex: none;
+    align-items: center;
+    justify-content: flex-end;
+    gap: 6px;
+    padding: 6px;
+    border-top: 1px solid var(--divider);
+}
+
+.happy-sidebar-console-action__list {
+    display: flex;
+    flex: 1 1 auto;
+    flex-direction: column;
+    min-height: 0;
+    margin: 0;
+    padding: 0;
+    overflow: auto;
+    list-style: none;
+}
+
+.happy-sidebar-console-action__entry {
+    display: flex;
+    flex: none;
+    flex-direction: column;
+    gap: 2px;
+    padding: 6px 12px;
+}
+
+.happy-sidebar-console-action__entry + .happy-sidebar-console-action__entry {
+    border-top: 1px solid var(--divider);
+}
+
+.happy-sidebar-console-action__source {
+    color: var(--box-warning-text);
+    font-size: 11px;
+    font-weight: 600;
+    line-height: 14px;
+}
+
+.happy-sidebar-console-action__entry[data-level="error"] .happy-sidebar-console-action__source {
+    color: var(--status-error);
+}
+
+.happy-sidebar-console-action__text {
+    display: -webkit-box;
+    overflow: hidden;
+    overflow-wrap: anywhere;
+    color: var(--text);
+    font-family: var(--happy-font-mono);
+    font-size: 11px;
+    font-weight: 400;
+    line-height: 15px;
+    user-select: text;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 4;
+}
+
+/* A refused sidebar act, on the same card as the footer marks but as wide as
+   the footer row: the warning glyph, the reason, and the control that puts it
+   away. Even 6px insets keep the dismiss button's corner parallel to the
+   card's. A long reason scrolls inside four lines rather than growing the card
+   over the list. */
+.happy-sidebar-error-notice {
+    flex-direction: row;
+    align-items: flex-start;
+    gap: 8px;
+    max-width: none;
+    padding: 6px 6px 6px 12px;
+}
+
+.happy-sidebar-error-notice__glyph {
+    display: flex;
+    flex: none;
+    margin-top: 6px;
+    color: var(--box-warning-text);
+}
+
+.happy-sidebar-error-notice__message {
+    display: flex;
+    flex: 1 1 auto;
+    min-width: 0;
+    padding-block: 6px;
+}
+
+.happy-sidebar-error-notice__text {
+    flex: 1 1 auto;
+    min-width: 0;
+    max-height: 64px;
+    overflow: auto;
+    overflow-wrap: anywhere;
+    color: var(--text);
+    font-size: 12px;
+    font-weight: 400;
+    line-height: 16px;
+    user-select: text;
+}
+
+.happy-sidebar-error-notice > .happy-button {
+    flex: none;
+}
+
+/* What is new, above the panel in the same card. The measured height collapses
+   to zero when Install is pressed, so the card shrinks back to the panel's
+   own size in one glide; the hairline under the notes is where the panel's top
+   border was, and it folds away with them. */
+.happy-sidebar-update__notes {
+    display: flex;
+    flex: none;
+    flex-direction: column;
+    height: var(--notes-height, auto);
+    overflow: hidden;
+    transition:
+        height 240ms ease,
+        opacity 180ms ease;
+}
+
+.happy-sidebar-update__notes[data-applying] {
+    height: 0;
+    opacity: 0;
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .happy-sidebar-update__notes {
+        transition: none;
+    }
+}
+
+.happy-sidebar-update__notes-clip {
+    flex: none;
+    min-height: 0;
+    overflow: hidden;
+}
+
+.happy-sidebar-update__notes-body {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    padding: 10px 12px;
+    border-bottom: 1px solid var(--divider);
+}
+
+/* The eyebrow and the tab labels read as one line, so they share a baseline. */
+.happy-sidebar-update__notes-head {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 8px;
+    min-height: 18px;
+}
+
+.happy-sidebar-update__tabs {
+    display: flex;
+    flex: none;
+    gap: 2px;
+}
+
+.happy-sidebar-update__tab,
+.happy-sidebar-update__kind {
+    display: flex;
+    align-items: baseline;
+    gap: 3px;
+    margin: 0;
+    padding: 1px 6px;
+    border: 0;
+    border-radius: var(--happy-hover-radius);
+    background: transparent;
+    color: var(--text-secondary);
+    font: inherit;
+    font-size: 11px;
+    font-weight: 500;
+    line-height: 16px;
+    cursor: pointer;
+    appearance: none;
+}
+
+.happy-sidebar-update__kind {
+    flex: none;
+    color: var(--text);
+    cursor: default;
+}
+
+.happy-sidebar-update__tab:hover {
+    color: var(--text);
+}
+
+.happy-sidebar-update__tab[aria-selected="true"] {
+    background: var(--happy-hover-fill);
+    color: var(--text);
+}
+
+.happy-sidebar-update__tab:focus-visible {
+    outline: 2px solid var(--radio-active);
+    outline-offset: 1px;
+}
+
+.happy-sidebar-update__tab-count {
+    font-family: var(--happy-font-mono);
+    font-size: 10px;
+}
+
+.happy-sidebar-update__notes-meta {
+    display: block;
+    min-width: 0;
+    overflow: hidden;
+    color: var(--text-secondary);
+    font-family: var(--happy-font-mono);
+    font-size: 10.5px;
+    line-height: 14px;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.happy-sidebar-update__notes-list {
+    display: flex;
+    flex-direction: column;
+    gap: 3px;
+    margin: 0;
+    padding: 0;
+    list-style: none;
+}
+
+/* A bullet is release copy of a few words; one that is still too long for the
+   card ends in an ellipsis with the whole line in its title. */
+.happy-sidebar-update__notes-item {
+    position: relative;
+    min-width: 0;
+    overflow: hidden;
+    padding-left: 11px;
+    font-size: 12.5px;
+    line-height: 17px;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.happy-sidebar-update__notes-item::before {
+    position: absolute;
+    top: 7px;
+    left: 1px;
+    width: 4px;
+    height: 4px;
+    border-radius: 2px;
+    background: var(--text-secondary);
+    content: "";
+}
+
+.happy-sidebar-update__notes-overflow {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    padding: 2px 0;
+}
+
+.happy-sidebar-update__notes-headline {
+    font-size: 13px;
+    font-weight: 600;
+    line-height: 18px;
+}
+
+.happy-sidebar-update__notes-line {
+    color: var(--text-secondary);
+    font-size: 12px;
+    line-height: 17px;
+}
+
+.happy-sidebar-update__notes-link {
+    color: var(--text);
+    font-weight: 500;
+    text-decoration: underline;
+    text-decoration-color: var(--divider);
+    text-underline-offset: 2px;
+    user-select: none;
+}
+
+.happy-sidebar-update__notes-link:hover {
+    text-decoration-color: currentColor;
+}
+
+.happy-sidebar-update__notes-link:focus-visible {
+    border-radius: 2px;
+    outline: 2px solid var(--radio-active);
+    outline-offset: 1px;
+}
+
+/* Who the update thanks: a quiet row under the notes that opens in place. The
+   hairline above it separates people from changes. */
+.happy-sidebar-update__contributors {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    margin-top: 4px;
+    padding-top: 8px;
+    border-top: 1px solid var(--divider);
+}
+
+.happy-sidebar-update__contributors-toggle {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    min-width: 0;
+    margin: -2px -4px;
+    padding: 2px 4px;
+    border: 0;
+    border-radius: var(--happy-hover-radius);
+    background: transparent;
+    color: var(--text-secondary);
+    font: inherit;
+    font-size: 12px;
+    font-weight: 500;
+    line-height: 17px;
+    text-align: left;
+    cursor: pointer;
+    appearance: none;
+}
+
+.happy-sidebar-update__contributors-toggle:hover,
+.happy-sidebar-update__contributors[data-open] .happy-sidebar-update__contributors-toggle {
+    color: var(--text);
+}
+
+.happy-sidebar-update__contributors-toggle:hover {
+    background: var(--happy-hover-fill);
+}
+
+.happy-sidebar-update__contributors-toggle:focus-visible {
+    outline: 2px solid var(--radio-active);
+    outline-offset: 1px;
+}
+
+/* Faces overlap by a third, each ringed in the card's own surface so the
+   stack reads as separate people. */
+.happy-sidebar-update__contributors-faces {
+    display: flex;
+    flex: none;
+}
+
+.happy-sidebar-update__contributors-face,
+.happy-sidebar-update__contributor-avatar {
+    flex: none;
+    width: 16px;
+    height: 16px;
+    border-radius: 50%;
+    background: var(--happy-hover-fill);
+    object-fit: cover;
+}
+
+.happy-sidebar-update__contributors-face {
+    box-shadow: 0 0 0 1.5px var(--surface);
+}
+
+.happy-sidebar-update__contributors-face + .happy-sidebar-update__contributors-face {
+    margin-left: -5px;
+}
+
+.happy-sidebar-update__contributors-label {
+    flex: 1;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.happy-sidebar-update__contributors-chevron {
+    display: flex;
+    flex: none;
+    color: var(--text-secondary);
+}
+
+.happy-sidebar-update__contributors-body {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+}
+
+/* At most four people show before the list scrolls, so a long thank-you never
+   pushes the Install button off the top of the window. */
+.happy-sidebar-update__contributors-list {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    max-height: 84px;
+    margin: 0;
+    padding: 0;
+    overflow-y: auto;
+    list-style: none;
+}
+
+.happy-sidebar-update__contributor {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    min-width: 0;
+    font-size: 12px;
+    line-height: 17px;
+}
+
+.happy-sidebar-update__contributor-name {
+    flex: none;
+    max-width: 50%;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.happy-sidebar-update__contributor-references {
+    display: flex;
+    flex: 1;
+    justify-content: flex-end;
+    gap: 6px;
+    min-width: 0;
+    overflow: hidden;
+}
+
+.happy-sidebar-update__contributor-reference {
+    flex: none;
+    color: var(--text-secondary);
+    font-family: var(--happy-font-mono);
+    font-size: 10.5px;
+    line-height: 14px;
+    text-decoration: none;
+    white-space: nowrap;
+}
+
+.happy-sidebar-update__contributor-reference:hover {
+    color: var(--text);
+    text-decoration: underline;
+}
+
+.happy-sidebar-update__contributor-reference:focus-visible {
+    border-radius: 2px;
+    outline: 2px solid var(--radio-active);
+    outline-offset: 1px;
+}
+
+.happy-sidebar-update__copy {
+    display: flex;
+    flex: none;
+    flex-direction: column;
+    gap: 2px;
+    min-width: 0;
+}
+
+.happy-sidebar-update__eyebrow {
+    display: block;
+    flex: none;
+    color: var(--text-secondary);
+    font-family: var(--happy-font-mono);
+    font-size: 10px;
+    font-weight: 700;
+    letter-spacing: 0.08em;
+    line-height: 14px;
+    text-transform: uppercase;
+}
+
+.happy-sidebar-update__subject {
+    display: block;
+    flex: none;
+    min-width: 0;
+    overflow: hidden;
+    font-size: 14px;
+    font-weight: 600;
+    line-height: 20px;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.happy-sidebar-update__state {
+    display: block;
+    flex: none;
+    min-width: 0;
+    overflow: hidden;
+    color: var(--text-secondary);
+    font-size: 12px;
+    font-weight: 500;
+    line-height: 16px;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+/* The one thing in the panel that is a sentence rather than a label, so it is
+   the one thing that wraps. */
+.happy-sidebar-update__assurance {
+    display: block;
+    flex: none;
+    color: var(--text-secondary);
+    font-size: 12px;
+    font-weight: 400;
+    line-height: 16px;
+}
+
+.happy-sidebar-update__apply {
+    flex: none;
+}
+
+/* Profile control pinned in the sidebar footer: avatar + name that opens the
+   viewer's profile, grows to fill the row beside a trailing control. */
+.happy-sidebar__profile {
+    display: flex;
+    flex: 1 1 auto;
+    align-items: center;
+    gap: 8px;
+    min-width: 0;
+    margin: 0;
+    padding: 6px 8px;
+    border: 0;
+    border-radius: var(--happy-hover-radius);
+    background: transparent;
+    color: var(--text);
+    font-family: var(--happy-font-ui);
+    font-synthesis: none;
+    text-align: left;
+    cursor: pointer;
+    appearance: none;
+}
+
+.happy-sidebar__profile:hover {
+    background: var(--happy-hover-fill);
+}
+
+/* A surface with no profile to open renders the same identity row as inert
+   text: same geometry and type, without the affordances of a control. */
+.happy-sidebar__profile--static {
+    cursor: default;
+}
+
+.happy-sidebar__profile--static:hover {
+    background: transparent;
+}
+
+.happy-sidebar__profile:focus-visible {
+    outline: 2px solid var(--surface-selected);
+    outline-offset: -2px;
+}
+
+.happy-sidebar__profile-name {
+    flex: 1 1 auto;
+    min-width: 0;
+    overflow: hidden;
+    font-size: 13px;
+    font-weight: 600;
+    line-height: 20px;
+    white-space: nowrap;
+    text-overflow: ellipsis;
+}
+
+/*
+ * Optical vertical corrections, measured per engine at the fixed 1600×1600
+ * tester viewport (true-2x captures) via alpha-weighted ink centroids in
+ * Sidebar.test.tsx: every row kind and state, section labels, header, footer.
+ * Each var centers the mean painted centroid of its text family inside its
+ * lane; per-row residual is content bias (ascenders/descenders) only. Raw
+ * means before correction — labels: Blink +0.37, Gecko +0.87, WebKit +0.83
+ * (low); meta 11px: Blink -1.0 (high), Gecko/WebKit 0; working: +0.8 low in
+ * all engines; section labels: within 0.26 everywhere (no correction);
+ * heading ink vs header center: Blink -0.45, Gecko +0.22, WebKit -0.06;
+ * chevron ink vs title ink: Blink -0.57, Gecko -1.06, WebKit -0.52 (high).
+ * Engine scopes: only Gecko parses -moz-appearance, only WebKit parses
+ * -webkit-named-image().
+ */
+
+.happy-sidebar {
+    /* Each end of a row centres its mark in a square as tall as the row: the
+       leading mark's 20px lane 16px from the left edge, the fold's 18px box
+       16px from the right, so both sit as far from their side as from the top. */
+    --happy-sidebar-row-leading: 6px;
+    --happy-sidebar-fold-inset: 7px;
+    --happy-sidebar-fold-optical-y: 0.65px;
+    --happy-sidebar-label-optical-y: -0.4px;
+    --happy-sidebar-meta-optical-y: 1px;
+    --happy-sidebar-working-optical-y: -0.6px;
+    --happy-sidebar-section-optical-y: 0px;
+    --happy-sidebar-header-optical-y: 0.5px;
+    --happy-sidebar-chevron-optical-y: 1px;
+}
+
+@supports (-moz-appearance: none) {
+    .happy-sidebar {
+        --happy-sidebar-label-optical-y: -0.7px;
+        --happy-sidebar-meta-optical-y: 0px;
+        --happy-sidebar-header-optical-y: 0px;
+        --happy-sidebar-chevron-optical-y: 0.75px;
+    }
+}
+
+@supports (background: -webkit-named-image(i)) {
+    .happy-sidebar {
+        --happy-sidebar-fold-optical-y: 0.25px;
+        --happy-sidebar-label-optical-y: -0.85px;
+        --happy-sidebar-meta-optical-y: 0px;
+        --happy-sidebar-working-optical-y: -0.8px;
+        --happy-sidebar-header-optical-y: 0px;
+        --happy-sidebar-chevron-optical-y: 0.5px;
+    }
+}
+
+/* Desktop headings reveal their controls without moving any lane. Coarse
+   pointer clients retain their existing controls. */
+@media (hover: hover) and (pointer: fine) {
+    .happy-sidebar__section-item:not([data-collapsed]):not(:hover):not(:focus-visible):not(
+            :has(:focus-visible)
+        )
+        .happy-sidebar__section-item-fold,
+    .happy-sidebar__section-item:not(:hover):not(:focus-visible):not(:has(:focus-visible))
+        .happy-sidebar__section-item-action,
+    .happy-sidebar__section-head:not([data-collapsed]):not(:hover):not(:has(:focus-visible))
+        [data-happy-desktop-ui="sidebar-section-fold"],
+    .happy-sidebar__section-head:not([data-collapsed]):not(:hover):not(:has(:focus-visible))
+        .happy-sidebar__section-fold,
+    .happy-sidebar__section-head:not(:hover):not(:has(:focus-visible)) [data-slot="heading"] {
+        opacity: 0;
+    }
+
+    .happy-sidebar__section-item:is(:hover, :focus-visible, :has(:focus-visible))
+        .happy-sidebar__section-item-action
+        .happy-sidebar__item-action {
+        opacity: 1;
+    }
+}

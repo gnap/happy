@@ -1,0 +1,223 @@
+/*
+ * C-027 Menu — dropdown / context-menu popover on the high surface.
+ *
+ * Contract: a card on the plain surface with a 1px modal hairline, 10px card
+ * radius and a short, faint drop — it floats over arbitrary content, so it
+ * keeps a shadow, but a close one rather than a deep grey cast. Default 220px
+ * wide. Inside, a 4px-padded list of 28px
+ * item rows (8px side padding), optional 24px sentence-case section labels, and 1px
+ * separators with 4px vertical breathing room. Every row corner is 5px — the
+ * card's 10px radius minus the uniform 5px border-box inset (1px border + 4px
+ * padding) — so each row is the true parallel curve of the card and no edge
+ * row needs a per-corner exception. Item labels are 13px Figtree; a 16px
+ * leading icon gutter (+8px gap) is reserved for every row when any item
+ * declares an icon, so labels line up. Shortcuts reuse KeyCap; danger rows
+ * paint in --text-destructive.
+ */
+
+.happy-menu,
+.happy-menu * {
+    box-sizing: border-box;
+}
+
+.happy-menu {
+    display: flex;
+    flex-direction: column;
+    width: 220px;
+    background: var(--surface);
+    border: 1px solid var(--modal-border);
+    border-radius: var(--happy-radius-md);
+    box-shadow: 0 2px 8px var(--shadow-color);
+    color: var(--text);
+    font-family: var(--happy-font-ui);
+    font-synthesis: none;
+    -webkit-user-select: none;
+    user-select: none;
+}
+
+.happy-menu__list {
+    display: flex;
+    flex: 1 1 auto;
+    flex-direction: column;
+    min-height: 0;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+}
+
+.happy-menu__rows {
+    display: flex;
+    flex: none;
+    flex-direction: column;
+    padding: 4px;
+}
+
+/* ---- Item rows -------------------------------------------------------- */
+
+.happy-menu__item {
+    display: flex;
+    flex: none;
+    align-items: center;
+    gap: 8px;
+    width: 100%;
+    height: 28px;
+    margin: 0;
+    padding: 0 8px;
+    border: none;
+    /* 10px card radius minus the 5px border-box inset (1px border + 4px list
+     * padding): the true parallel curve, worn on every corner of every row so
+     * edge rows and middle rows round identically. */
+    border-radius: 5px;
+    background: transparent;
+    color: var(--text);
+    font-family: var(--happy-font-ui);
+    font-synthesis: none;
+    text-align: left;
+    appearance: none;
+    cursor: pointer;
+    transition:
+        background-color 120ms ease,
+        color 120ms ease;
+}
+
+.happy-menu__item:hover {
+    background: var(--surface-ripple);
+}
+
+.happy-menu__item:focus-visible {
+    outline: 2px solid var(--radio-active);
+    outline-offset: -2px;
+}
+
+.happy-menu__item:disabled {
+    cursor: not-allowed;
+    opacity: 0.4;
+}
+
+.happy-menu__item:disabled:hover {
+    background: transparent;
+}
+
+.happy-menu__item[data-danger] {
+    color: var(--text-destructive);
+}
+
+/* Higher specificity than the base :hover, so danger keeps its hue on hover. */
+.happy-menu__item[data-danger]:hover:not(:disabled) {
+    background: var(--box-error-background);
+}
+
+.happy-menu__item-icon {
+    display: flex;
+    flex: none;
+    align-items: center;
+    justify-content: center;
+    width: 16px;
+    height: 16px;
+    color: var(--text-secondary);
+}
+
+/* An application's own artwork, sized to the same gutter as a house glyph and
+   rounded so it reads as an app tile rather than a loose bitmap. */
+.happy-menu__item-image {
+    display: block;
+    width: 16px;
+    height: 16px;
+    border-radius: 3px;
+    object-fit: contain;
+}
+
+.happy-menu__item[data-danger] .happy-menu__item-icon {
+    color: var(--text-destructive);
+}
+
+.happy-menu__item-label {
+    display: block;
+    flex: 1;
+    min-width: 0;
+    overflow: hidden;
+    font-size: 13px;
+    font-weight: 500;
+    line-height: 16px;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.happy-menu__item-shortcut {
+    flex: none;
+    margin-left: 8px;
+}
+
+/* A fixed word beside unbounded text: it stays whole and the label ends in an
+   ellipsis before it (DESIGN.md, "Text that does not fit"). Figures share one
+   width so a column of times lines up on its right edge. */
+.happy-menu__item-detail {
+    display: block;
+    flex: none;
+    color: var(--text-secondary);
+    font-size: 12px;
+    font-variant-numeric: tabular-nums;
+    font-weight: 400;
+    line-height: 16px;
+    white-space: nowrap;
+}
+
+/* ---- Section label --------------------------------------------------- */
+
+/* Sentence case, and wraps rather than truncates (DESIGN.md). A 22px line
+   plus 2px below centres mixed-case ink in the 24px box. */
+.happy-menu__header,
+.happy-menu__label {
+    display: block;
+    flex: none;
+    min-height: 24px;
+    padding: 0 8px 2px;
+    color: var(--text-secondary);
+    font-family: var(--happy-font-ui);
+    font-size: 12px;
+    font-weight: 600;
+    line-height: 22px;
+    overflow-wrap: anywhere;
+}
+
+.happy-menu__header {
+    margin: 4px 4px 0;
+}
+
+/* ---- Separator ------------------------------------------------------- */
+
+.happy-menu__separator {
+    flex: none;
+    height: 1px;
+    margin: 4px 0;
+    background: var(--divider);
+}
+
+/* ---- Context menu ----------------------------------------------------- */
+
+/* A Menu opened at the pointer. The backdrop is a full-window click target
+   that takes the menu down; the card itself is fixed at the point asked for,
+   and the component pushes it back inside the viewport after measuring. The
+   backdrop shares the overlay level with the card, which follows it in the
+   document and so paints above it: a menu opened from inside a modal is mounted
+   after that modal, and its backdrop must cover the modal rather than sit
+   beneath it, or a click beside the menu lands on the modal instead. */
+.happy-context-menu__backdrop {
+    position: fixed;
+    inset: 0;
+    z-index: var(--happy-z-overlay);
+    margin: 0;
+    padding: 0;
+    border: 0;
+    background: transparent;
+    cursor: default;
+}
+
+/* The card floats out of whatever opened it, possibly over a title band, so it
+   owns its hit surface (app-shell.css, rule 2). The backdrop deliberately does
+   not: it is a click target for the page and nothing to the window. */
+.happy-context-menu {
+    position: fixed;
+    z-index: var(--happy-z-overlay);
+    -webkit-app-region: no-drag;
+    app-region: no-drag;
+}

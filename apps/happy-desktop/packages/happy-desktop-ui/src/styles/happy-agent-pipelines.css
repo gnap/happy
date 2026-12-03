@@ -1,0 +1,1895 @@
+/*
+ * P-047 Happy Agent pipelines: the list of a server's pipelines, one
+ * pipeline's page, and one run's page.
+ *
+ * The list reads down the content column under the shared surface header, as
+ * the plugins catalog does. A pipeline's page and a run's page share one
+ * dense layout across the whole lane: a strip as tall as the graph on top, and
+ * below it a main column (the runs, a node's source, or a node's log) beside
+ * a narrow side column of facts. Colors, radii, and type come only from theme
+ * roles.
+ */
+
+/* ---- List -------------------------------------------------------------- */
+
+.happy-pipelines,
+.happy-pipeline-page {
+    display: flex;
+    flex: 1 1 0%;
+    flex-direction: column;
+    min-width: 0;
+    min-height: 0;
+    width: 100%;
+    background: var(--surface);
+    color: var(--text);
+    font-family: var(--happy-font-ui);
+    font-synthesis: none;
+}
+
+.happy-pipelines__header {
+    padding-inline: var(--happy-content-inline);
+}
+
+.happy-pipelines__banner {
+    flex: none;
+    padding: 0 16px 8px;
+}
+
+.happy-pipelines__empty {
+    display: flex;
+    flex: 1 1 auto;
+    align-items: center;
+    justify-content: center;
+    min-height: 0;
+}
+
+/* The pipelines on top, as tall as their rows up to a share of the page; the runs fill the rest. */
+.happy-pipelines__stack {
+    display: flex;
+    flex: 1 1 auto;
+    flex-direction: column;
+    min-height: 0;
+    border-top: 1px solid var(--divider);
+}
+
+.happy-pipelines__strip {
+    flex: 0 1 auto;
+    max-height: 40%;
+    min-height: 0;
+    border-bottom: 1px solid var(--divider);
+    background: var(--groupped-background);
+}
+
+.happy-pipelines__strip-viewport {
+    display: flex;
+    flex-direction: column;
+    overflow-y: auto;
+}
+
+.happy-pipelines__list {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    padding: 6px 8px;
+}
+
+.happy-pipelines__item {
+    display: flex;
+    min-width: 0;
+    border-radius: 6px;
+}
+
+.happy-pipelines__item:hover {
+    background: var(--surface-pressed);
+}
+
+.happy-pipeline-row {
+    display: flex;
+    flex: 1 1 auto;
+    align-items: center;
+    gap: 10px;
+    box-sizing: border-box;
+    min-width: 0;
+    height: 32px;
+    margin: 0;
+    padding: 0 8px;
+    border: 0;
+    border-radius: 6px;
+    background: none;
+    color: inherit;
+    font: inherit;
+    font-size: 13px;
+    line-height: 18px;
+    text-align: start;
+    cursor: pointer;
+}
+
+.happy-pipeline-row:focus-visible,
+.happy-pipeline-version:focus-visible,
+.happy-pipeline-run-row:focus-visible,
+.happy-pipeline-node:focus-visible {
+    outline: 2px solid var(--text-link);
+    outline-offset: -2px;
+}
+
+.happy-pipeline-row__glyph {
+    display: flex;
+    flex: none;
+    align-items: center;
+    color: var(--text-secondary);
+}
+
+.happy-pipeline-row__name {
+    flex: 0 1 auto;
+    min-width: 0;
+    overflow: hidden;
+    font-weight: 600;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.happy-pipeline-row__version {
+    flex: none;
+    color: var(--text-secondary);
+    font-size: 12px;
+    font-variant-numeric: tabular-nums;
+}
+
+.happy-pipeline-row__disabled {
+    flex: none;
+    padding: 0 6px;
+    border: 1px solid var(--divider);
+    border-radius: 999px;
+    color: var(--text-secondary);
+    font-size: 11px;
+    line-height: 16px;
+}
+
+.happy-pipeline-row__run {
+    display: flex;
+    flex: none;
+    align-items: center;
+    gap: 12px;
+    margin-inline-start: auto;
+}
+
+.happy-pipeline-row__time,
+.happy-pipeline-row__never {
+    width: 96px;
+    color: var(--text-secondary);
+    font-size: 12px;
+    line-height: 16px;
+    text-align: end;
+    white-space: nowrap;
+}
+
+/* ---- Runs across pipelines ---------------------------------------------- */
+
+.happy-pipeline-run-across {
+    /* Not flex-only: the open button lies across the whole row beneath its cells. */
+    position: relative;
+    align-items: center;
+    gap: 12px;
+    box-sizing: border-box;
+    height: 32px;
+    padding: 0 8px;
+    font-size: 13px;
+    line-height: 18px;
+}
+
+.happy-pipeline-run-across__open {
+    position: absolute;
+    inset: 0;
+    margin: 0;
+    padding: 0;
+    border: 0;
+    border-radius: 6px;
+    background: none;
+    cursor: pointer;
+}
+
+.happy-pipeline-run-across__open:focus-visible {
+    outline: 2px solid var(--text-link);
+    outline-offset: -2px;
+}
+
+/* Cells let a press through to the row, but the pipeline's name takes its own. */
+.happy-pipeline-run-across > span {
+    pointer-events: none;
+}
+
+.happy-pipeline-run-across__pipeline {
+    display: flex;
+    flex: 0 1 180px;
+    min-width: 0;
+}
+
+.happy-pipeline-run-across__pipeline-name {
+    position: relative;
+    min-width: 0;
+    margin: 0;
+    padding: 0;
+    overflow: hidden;
+    border: 0;
+    background: none;
+    color: inherit;
+    font: inherit;
+    font-weight: 600;
+    text-align: start;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    cursor: pointer;
+    pointer-events: auto;
+}
+
+.happy-pipeline-run-across__pipeline-name:hover {
+    color: var(--text-link);
+    text-decoration: underline;
+}
+
+.happy-pipeline-run-across__pipeline-name:focus-visible {
+    border-radius: 4px;
+    outline: 2px solid var(--text-link);
+}
+
+.happy-pipeline-run-across[data-live] .happy-pipeline-run-row__duration {
+    color: var(--text-link);
+}
+
+.happy-pipeline-run-across__child {
+    display: flex;
+    flex: none;
+    align-items: center;
+    margin-inline: 4px 6px;
+    color: var(--text-secondary);
+}
+
+.happy-pipeline-run-across[data-child] .happy-pipeline-run-across__pipeline-name {
+    font-weight: 500;
+}
+
+/* A run of an archived pipeline still opens; its pipeline no longer does. */
+.happy-pipeline-run-across[data-archived] > span {
+    opacity: 0.55;
+}
+
+.happy-pipeline-run-across[data-archived] .happy-pipeline-run-across__pipeline-name {
+    cursor: inherit;
+    pointer-events: none;
+}
+
+/* ---- State mark -------------------------------------------------------- */
+
+.happy-pipeline-state {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    color: var(--text);
+    font-size: 13px;
+    font-weight: 500;
+    line-height: 18px;
+    white-space: nowrap;
+}
+
+.happy-pipeline-state__dot {
+    flex: none;
+    width: 8px;
+    height: 8px;
+    border-radius: 50%;
+    background: var(--text-secondary);
+}
+
+.happy-pipeline-state[data-tone="active"] .happy-pipeline-state__dot {
+    background: var(--text-link);
+}
+
+.happy-pipeline-state[data-tone="success"] .happy-pipeline-state__dot {
+    background: var(--success);
+}
+
+.happy-pipeline-state[data-tone="danger"] .happy-pipeline-state__dot {
+    background: var(--status-error);
+}
+
+/* ---- Pipeline and run page --------------------------------------------- */
+
+.happy-pipeline-page__stack {
+    display: flex;
+    flex: 1 1 auto;
+    flex-direction: column;
+    min-height: 0;
+    border-top: 1px solid var(--divider);
+}
+
+/* The graph strip: as tall as the drawing, up to a share of the page. */
+.happy-pipeline-page__strip {
+    display: flex;
+    flex: none;
+    flex-direction: column;
+    max-height: 45%;
+    min-height: 0;
+    border-bottom: 1px solid var(--divider);
+    background: var(--groupped-background);
+}
+
+.happy-pipeline-page__bar {
+    display: flex;
+    flex: none;
+    align-items: center;
+    gap: 8px;
+    box-sizing: border-box;
+    height: 32px;
+    padding-inline: 16px;
+}
+
+.happy-pipeline-page__version {
+    color: var(--text-secondary);
+    font-size: 12px;
+    line-height: 16px;
+    white-space: nowrap;
+}
+
+.happy-pipeline-page__bar-end {
+    display: flex;
+    margin-inline-start: auto;
+}
+
+.happy-pipeline-page__strip-note {
+    margin: 0;
+    padding: 4px 16px 12px;
+    color: var(--text-secondary);
+    font-size: 12px;
+    line-height: 16px;
+}
+
+.happy-pipeline-page__lower {
+    display: flex;
+    flex: 1 1 auto;
+    min-height: 0;
+}
+
+.happy-pipeline-page__empty {
+    display: flex;
+    flex: 1 1 auto;
+    align-items: center;
+    justify-content: center;
+    min-height: 0;
+    border-top: 1px solid var(--divider);
+}
+
+.happy-pipeline-page__side {
+    display: flex;
+    flex: none;
+    flex-direction: column;
+    width: clamp(240px, 26vw, 300px);
+    min-height: 0;
+    border-inline-start: 1px solid var(--divider);
+}
+
+.happy-pipeline-page__inspector-scroll {
+    flex: 1 1 auto;
+    min-height: 0;
+    width: 100%;
+}
+
+.happy-pipeline-page__inspector-viewport {
+    display: flex;
+    flex-direction: column;
+    overflow-y: auto;
+}
+
+/* ---- Main column ------------------------------------------------------- */
+
+.happy-pipeline-pane {
+    display: flex;
+    flex: 1 1 auto;
+    flex-direction: column;
+    min-width: 0;
+    min-height: 0;
+}
+
+.happy-pipeline-pane__header {
+    display: flex;
+    flex: none;
+    align-items: center;
+    gap: 8px;
+    box-sizing: border-box;
+    height: 36px;
+    padding-inline: 16px 8px;
+    border-bottom: 1px solid var(--divider);
+}
+
+/* Back to what the node stands in for, with a rule between it and the node. */
+.happy-pipeline-pane__back {
+    display: flex;
+    flex: none;
+    align-items: center;
+    margin-inline-start: -8px;
+    padding-inline-end: 8px;
+    border-inline-end: 1px solid var(--divider);
+}
+
+.happy-pipeline-pane__kind {
+    display: flex;
+    flex: none;
+    align-items: center;
+    justify-content: center;
+    width: 16px;
+    height: 16px;
+    color: var(--text-secondary);
+}
+
+.happy-pipeline-pane__title {
+    overflow: hidden;
+    font-size: 13px;
+    font-weight: 600;
+    line-height: 18px;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.happy-pipeline-pane__subtitle {
+    flex: none;
+    color: var(--text-secondary);
+    font-size: 12px;
+    line-height: 16px;
+    white-space: nowrap;
+}
+
+.happy-pipeline-pane__end {
+    display: flex;
+    margin-inline-start: auto;
+}
+
+.happy-pipeline-pane__scroll {
+    flex: 1 1 auto;
+    min-height: 0;
+    width: 100%;
+}
+
+.happy-pipeline-pane__viewport {
+    display: flex;
+    flex-direction: column;
+    overflow-y: auto;
+}
+
+.happy-pipeline-pane__prose {
+    display: flex;
+    flex: 1 0 auto;
+    flex-direction: column;
+    gap: 8px;
+    box-sizing: border-box;
+    padding: 12px 16px 24px;
+}
+
+.happy-pipeline-pane__source {
+    display: flex;
+    overflow: hidden;
+    border: 1px solid var(--divider);
+    border-radius: 6px;
+}
+
+/* Code never wraps: a long line scrolls sideways inside the block. */
+.happy-pipeline-pane__source > * {
+    flex: 1 1 auto;
+    min-width: 0;
+}
+
+/* ---- Legend ------------------------------------------------------------ */
+
+.happy-pipeline-legend {
+    display: flex;
+    align-items: center;
+    gap: 14px;
+    color: var(--text-secondary);
+    font-size: 12px;
+    line-height: 16px;
+}
+
+.happy-pipeline-legend__item {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+}
+
+.happy-pipeline-legend__stroke {
+    width: 18px;
+    height: 0;
+    border-top: 1.5px solid var(--text-secondary);
+}
+
+.happy-pipeline-legend__stroke[data-on="failure"] {
+    border-top-style: dashed;
+    border-top-color: color-mix(in srgb, var(--status-error) 60%, var(--text-secondary));
+}
+
+/* ---- Graph ------------------------------------------------------------- */
+
+/* As tall as the drawing; the strip's cap shrinks it, and it scrolls. */
+.happy-pipeline-graph {
+    flex: 0 1 auto;
+    min-width: 0;
+    min-height: 0;
+    width: 100%;
+}
+
+.happy-pipeline-graph__viewport {
+    display: flex;
+    overflow: auto;
+}
+
+/* Centres the drawing while it fits; grows past the strip to scroll when it doesn't. */
+.happy-pipeline-graph__stage {
+    display: flex;
+    flex: 1 0 auto;
+    align-items: center;
+    justify-content: center;
+    min-width: 100%;
+    min-height: 100%;
+}
+
+.happy-pipeline-graph__canvas {
+    /* The coordinate space the nodes and edges are placed in. */
+    position: relative;
+    flex: none;
+}
+
+.happy-pipeline-graph__edges {
+    /* Not flex: the edge drawing lies under the node rows at the canvas origin, sharing their coordinate space. */
+    position: absolute;
+    inset: 0;
+    overflow: visible;
+    pointer-events: none;
+}
+
+.happy-pipeline-graph__edge {
+    fill: none;
+    stroke: var(--text-secondary);
+    stroke-width: 1.25;
+}
+
+.happy-pipeline-graph__edge[data-on="failure"] {
+    stroke: color-mix(in srgb, var(--status-error) 60%, var(--text-secondary));
+    stroke-dasharray: 4 3;
+}
+
+.happy-pipeline-graph__arrow path {
+    fill: var(--text-secondary);
+}
+
+.happy-pipeline-graph__arrow[data-on="failure"] path {
+    fill: color-mix(in srgb, var(--status-error) 60%, var(--text-secondary));
+}
+
+.happy-pipeline-graph__entry circle {
+    fill: var(--text);
+}
+
+.happy-pipeline-graph__entry path {
+    fill: none;
+    stroke: var(--text);
+    stroke-width: 1.25;
+}
+
+/* ---- Node: one dense row ----------------------------------------------- */
+
+.happy-pipeline-node {
+    /* Not flex: a node sits at the column and row the layered layout computed, a two-dimensional placement flexbox cannot express. */
+    position: absolute;
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    box-sizing: border-box;
+    margin: 0;
+    padding: 0 10px 0 8px;
+    overflow: hidden;
+    border: 1px solid var(--divider);
+    border-radius: 7px;
+    background: var(--surface);
+    box-shadow: var(--shadow-subtle);
+    color: var(--text);
+    font: inherit;
+    text-align: start;
+    cursor: pointer;
+}
+
+.happy-pipeline-node:hover {
+    border-color: color-mix(in srgb, var(--text) 24%, var(--divider));
+}
+
+.happy-pipeline-node[aria-pressed="true"] {
+    border-color: var(--text-link);
+    box-shadow: 0 0 0 1px var(--text-link);
+}
+
+.happy-pipeline-node__kind {
+    display: flex;
+    flex: none;
+    align-items: center;
+    justify-content: center;
+    width: 14px;
+    height: 14px;
+    color: var(--text-secondary);
+}
+
+.happy-pipeline-node__name {
+    flex: 0 0 auto;
+    max-width: 55%;
+    overflow: hidden;
+    font-size: 12px;
+    font-weight: 600;
+    line-height: 16px;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.happy-pipeline-node__detail {
+    flex: 1 1 auto;
+    min-width: 0;
+    overflow: hidden;
+    color: var(--text-secondary);
+    font-size: 12px;
+    line-height: 16px;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.happy-pipeline-node[data-muted] .happy-pipeline-node__kind,
+.happy-pipeline-node[data-muted] .happy-pipeline-node__name,
+.happy-pipeline-node[data-muted] .happy-pipeline-node__detail {
+    opacity: 0.6;
+}
+
+/* ---- Side column detail ------------------------------------------------ */
+
+.happy-pipeline-detail__body {
+    display: flex;
+    flex: 1 0 auto;
+    flex-direction: column;
+    gap: 16px;
+    box-sizing: border-box;
+    padding: 12px 14px 24px;
+}
+
+.happy-pipeline-detail__group {
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+    padding-top: 12px;
+    border-top: 1px solid var(--divider);
+}
+
+.happy-pipeline-detail__group-title {
+    margin: 0;
+    color: var(--text);
+    font-size: 13px;
+    font-weight: 600;
+    line-height: 18px;
+}
+
+.happy-pipeline-detail__section {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    min-width: 0;
+}
+
+.happy-pipeline-detail__title {
+    margin: 0;
+    color: var(--text-secondary);
+    font-size: 12px;
+    font-weight: 600;
+    line-height: 16px;
+}
+
+.happy-pipeline-detail__note,
+.happy-pipeline-detail__prose {
+    margin: 0;
+    color: var(--text-secondary);
+    font-size: 12px;
+    line-height: 17px;
+}
+
+.happy-pipeline-detail__prose {
+    color: var(--text);
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+}
+
+.happy-pipeline-detail__code {
+    margin: 0;
+    padding: 6px 8px;
+    border-radius: 6px;
+    background: var(--surface-high);
+    color: var(--text);
+    font-family: var(--happy-font-mono);
+    font-size: 11.5px;
+    line-height: 17px;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+}
+
+.happy-pipeline-detail__facts {
+    display: flex;
+    flex-direction: column;
+    gap: 3px;
+    margin: 0;
+}
+
+.happy-pipeline-detail__fact {
+    display: flex;
+    align-items: baseline;
+    gap: 8px;
+    min-width: 0;
+    font-size: 12px;
+    line-height: 17px;
+}
+
+.happy-pipeline-detail__fact dt {
+    flex: none;
+    width: 92px;
+    color: var(--text-secondary);
+}
+
+.happy-pipeline-detail__fact dd {
+    flex: 1 1 auto;
+    min-width: 0;
+    margin: 0;
+    color: var(--text);
+    overflow-wrap: anywhere;
+}
+
+.happy-pipeline-detail__actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+}
+
+.happy-pipeline-detail__failure {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    padding: 6px 8px;
+    border: 1px solid var(--box-error-border);
+    border-radius: 6px;
+    background: var(--box-error-background);
+}
+
+.happy-pipeline-detail__failure-title {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    column-gap: 8px;
+}
+
+.happy-pipeline-detail__failure-name {
+    color: var(--box-error-text);
+    font-size: 12.5px;
+    font-weight: 600;
+    line-height: 18px;
+}
+
+.happy-pipeline-detail__failure-code {
+    color: var(--text-secondary);
+    font-family: var(--happy-font-mono);
+    font-size: 11px;
+    line-height: 16px;
+}
+
+/* A batch run's inputs, numbered oldest first. */
+.happy-pipeline-batch {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    margin: 8px 0 0;
+    padding: 0;
+    list-style: none;
+}
+
+.happy-pipeline-batch__item {
+    display: flex;
+    align-items: flex-start;
+    gap: 8px;
+    min-width: 0;
+}
+
+.happy-pipeline-batch__item > .happy-pipeline-detail__value {
+    flex: 1 1 auto;
+    min-width: 0;
+}
+
+.happy-pipeline-batch__number {
+    flex: none;
+    min-width: 14px;
+    padding-top: 7px;
+    color: var(--text-secondary);
+    font-size: 11px;
+    font-variant-numeric: tabular-nums;
+    line-height: 16px;
+    text-align: end;
+}
+
+/* Several models: one line each, its name and what it spent. */
+.happy-pipeline-usage {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    margin: 8px 0 0;
+    padding: 0;
+    list-style: none;
+}
+
+.happy-pipeline-usage__model {
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+}
+
+.happy-pipeline-usage__name {
+    overflow: hidden;
+    color: var(--text);
+    font-size: 12px;
+    line-height: 16px;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.happy-pipeline-usage__spend {
+    overflow: hidden;
+    color: var(--text-secondary);
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-size: 12px;
+    font-variant-numeric: tabular-nums;
+    line-height: 16px;
+}
+
+.happy-pipeline-detail__failure-text {
+    max-height: 200px;
+    margin: 0;
+    overflow: auto;
+    color: var(--text);
+    font-family: var(--happy-font-mono);
+    font-size: 11.5px;
+    line-height: 16px;
+    white-space: pre;
+}
+
+/* A value keeps its lines and scrolls both ways; the padding is the text's. */
+.happy-pipeline-detail__value {
+    display: flex;
+    max-height: 200px;
+    overflow: auto;
+    border-radius: 6px;
+    background: var(--surface-high);
+}
+
+.happy-pipeline-detail__value-text {
+    flex: 1 0 auto;
+    margin: 0;
+    padding: 6px 8px;
+    color: var(--text);
+    font-family: var(--happy-font-mono);
+    font-size: 11.5px;
+    line-height: 17px;
+    white-space: pre;
+}
+
+.happy-pipeline-statuses {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    margin: 0;
+    padding: 0;
+    list-style: none;
+}
+
+.happy-pipeline-statuses__item {
+    display: flex;
+    align-items: baseline;
+    gap: 8px;
+    min-width: 0;
+    font-size: 12px;
+    line-height: 17px;
+}
+
+.happy-pipeline-statuses__text {
+    flex: 1 1 auto;
+    min-width: 0;
+    overflow-wrap: anywhere;
+}
+
+.happy-pipeline-statuses__time {
+    flex: none;
+    color: var(--text-secondary);
+    font-size: 11.5px;
+}
+
+/* ---- Versions ---------------------------------------------------------- */
+
+.happy-pipeline-versions {
+    display: flex;
+    flex-direction: column;
+    gap: 1px;
+    margin-inline: -6px;
+}
+
+.happy-pipeline-versions__item {
+    display: flex;
+    border-radius: 6px;
+}
+
+.happy-pipeline-versions__item:hover {
+    background: var(--surface-pressed);
+}
+
+.happy-pipeline-version {
+    display: flex;
+    flex: 1 1 auto;
+    flex-direction: column;
+    gap: 1px;
+    box-sizing: border-box;
+    min-width: 0;
+    margin: 0;
+    padding: 5px 6px;
+    border: 0;
+    border-radius: 6px;
+    background: none;
+    color: inherit;
+    font: inherit;
+    text-align: start;
+    cursor: pointer;
+}
+
+.happy-pipeline-version[aria-current="true"] {
+    background: var(--surface-selected);
+}
+
+.happy-pipeline-version__head {
+    display: flex;
+    align-items: baseline;
+    gap: 8px;
+}
+
+.happy-pipeline-version__number {
+    font-size: 12px;
+    font-weight: 600;
+    line-height: 17px;
+}
+
+.happy-pipeline-version__tag {
+    color: var(--text-link);
+    font-size: 11.5px;
+    font-weight: 500;
+    line-height: 16px;
+}
+
+.happy-pipeline-version__message {
+    overflow: hidden;
+    font-size: 12px;
+    line-height: 17px;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.happy-pipeline-version__meta {
+    color: var(--text-secondary);
+    font-size: 11.5px;
+    line-height: 16px;
+}
+
+/* ---- Runs list --------------------------------------------------------- */
+
+.happy-pipeline-runs {
+    display: flex;
+    flex: 1 0 auto;
+    flex-direction: column;
+    gap: 8px;
+    box-sizing: border-box;
+    padding: 4px 8px 16px;
+}
+
+.happy-pipeline-runs > .happy-pipeline-detail__note {
+    padding: 8px;
+}
+
+.happy-pipeline-runs__list {
+    display: flex;
+    flex-direction: column;
+}
+
+.happy-pipeline-runs__item {
+    display: flex;
+    border-radius: 6px;
+}
+
+.happy-pipeline-runs__item:hover {
+    background: var(--surface-pressed);
+}
+
+.happy-pipeline-run-row {
+    display: flex;
+    flex: 1 1 auto;
+    align-items: center;
+    gap: 12px;
+    box-sizing: border-box;
+    min-width: 0;
+    height: 32px;
+    margin: 0;
+    padding: 0 8px;
+    border: 0;
+    border-radius: 6px;
+    background: none;
+    color: inherit;
+    font: inherit;
+    font-size: 13px;
+    line-height: 18px;
+    text-align: start;
+    cursor: pointer;
+}
+
+.happy-pipeline-run-row__state {
+    display: flex;
+    flex: none;
+    width: 104px;
+}
+
+.happy-pipeline-run-row__version {
+    flex: none;
+    width: 32px;
+    color: var(--text-secondary);
+    font-size: 12px;
+    font-variant-numeric: tabular-nums;
+}
+
+.happy-pipeline-run-row__trigger {
+    flex: 1 1 auto;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.happy-pipeline-run-row__time,
+.happy-pipeline-run-row__duration {
+    flex: none;
+    color: var(--text-secondary);
+    font-size: 12px;
+    font-variant-numeric: tabular-nums;
+    text-align: end;
+    white-space: nowrap;
+}
+
+.happy-pipeline-run-row__time {
+    width: 96px;
+}
+
+.happy-pipeline-run-row__duration {
+    width: 64px;
+}
+
+/* ---- A parent or child run -------------------------------------------- */
+
+.happy-pipeline-relatives {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    margin-inline: -8px;
+}
+
+.happy-pipeline-relative {
+    display: flex;
+    align-items: flex-start;
+    gap: 8px;
+    box-sizing: border-box;
+    width: 100%;
+    min-width: 0;
+    margin: 0;
+    padding: 6px 8px;
+    border: 0;
+    border-radius: 6px;
+    background: none;
+    color: inherit;
+    font: inherit;
+    font-size: 13px;
+    line-height: 18px;
+    text-align: start;
+    cursor: pointer;
+}
+
+.happy-pipeline-relative:hover {
+    background: var(--surface-pressed);
+}
+
+.happy-pipeline-relative:focus-visible {
+    outline: 2px solid var(--text-link);
+    outline-offset: -2px;
+}
+
+.happy-pipeline-relative__glyph {
+    display: flex;
+    flex: none;
+    align-items: center;
+    height: 18px;
+    color: var(--text-secondary);
+}
+
+.happy-pipeline-relative__body {
+    display: flex;
+    flex: 1 1 auto;
+    flex-direction: column;
+    gap: 2px;
+    min-width: 0;
+}
+
+.happy-pipeline-relative__head,
+.happy-pipeline-relative__state {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    min-width: 0;
+}
+
+.happy-pipeline-relative__name {
+    flex: 1 1 auto;
+    min-width: 0;
+    overflow: hidden;
+    font-weight: 600;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.happy-pipeline-relative__duration {
+    flex: none;
+    color: var(--text-secondary);
+    font-size: 12px;
+    font-variant-numeric: tabular-nums;
+}
+
+.happy-pipeline-relative__via,
+.happy-pipeline-relative__note {
+    min-width: 0;
+    overflow: hidden;
+    color: var(--text-secondary);
+    font-size: 12px;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.happy-pipeline-relative__state > .happy-pipeline-relative__note {
+    flex: 1 1 auto;
+}
+
+.happy-pipeline-relative__progress {
+    display: flex;
+    height: 2px;
+    margin-top: 2px;
+    overflow: hidden;
+    border-radius: 999px;
+    background: color-mix(in srgb, var(--text) 8%, transparent);
+}
+
+.happy-pipeline-relative__progress[data-empty] {
+    background: transparent;
+}
+
+.happy-pipeline-relative__progress-fill {
+    flex: none;
+    width: 100%;
+    height: 100%;
+    border-radius: 999px;
+    background: var(--text-link);
+    transform-origin: left center;
+}
+
+.happy-pipeline-runs__more {
+    display: flex;
+}
+
+/* ---- Node log ---------------------------------------------------------- */
+
+.happy-pipeline-log {
+    display: flex;
+    flex: 1 1 auto;
+    flex-direction: column;
+    min-height: 0;
+}
+
+.happy-pipeline-log__error {
+    flex: none;
+    margin: 0;
+    padding: 6px 16px;
+    border-bottom: 1px solid var(--divider);
+    color: var(--text-destructive);
+    font-size: 12px;
+    line-height: 16px;
+}
+
+.happy-pipeline-log__empty {
+    margin: 0;
+    padding: 14px 16px;
+    color: var(--text-secondary);
+    font-size: 13px;
+    line-height: 18px;
+}
+
+.happy-pipeline-log__scroll {
+    flex: 1 1 auto;
+    min-height: 0;
+    width: 100%;
+}
+
+.happy-pipeline-log__viewport {
+    display: flex;
+    flex-direction: column;
+    overflow: auto;
+}
+
+.happy-pipeline-log__rows {
+    /* The coordinate space the drawn rows are placed in, as tall as every row together. */
+    position: relative;
+    flex: none;
+    width: 100%;
+    margin-block: 6px;
+}
+
+.happy-pipeline-log__row {
+    /* Not flex: only the rows on screen are drawn, each at the offset the virtualizer measured for it. */
+    position: absolute;
+    top: 0;
+    left: 0;
+    display: flex;
+    box-sizing: border-box;
+    min-width: 100%;
+    color: var(--text);
+    font-family: var(--happy-font-mono);
+    font-size: 12px;
+    line-height: 18px;
+}
+
+.happy-pipeline-log__gutter {
+    /* Not flex: the time gutter stays at the leading edge while long lines scroll sideways. */
+    position: sticky;
+    left: 0;
+    z-index: 1;
+    flex: none;
+    box-sizing: border-box;
+    width: 52px;
+    padding-inline: 12px 10px;
+    background: var(--surface);
+    color: color-mix(in srgb, var(--text-secondary) 70%, transparent);
+    font-variant-numeric: tabular-nums;
+    text-align: end;
+    user-select: none;
+}
+
+/* Each gutter time sits on the first line of its row, whatever that line's height. */
+.happy-pipeline-log__row[data-kind="command"] .happy-pipeline-log__gutter {
+    padding-top: 5px;
+}
+
+.happy-pipeline-log__row[data-kind="tool"] .happy-pipeline-log__gutter,
+.happy-pipeline-log__row[data-kind="status"] .happy-pipeline-log__gutter {
+    padding-top: 2px;
+}
+
+.happy-pipeline-log__row[data-kind="message"] .happy-pipeline-log__gutter {
+    padding-top: 3px;
+}
+
+.happy-pipeline-log__body {
+    display: flex;
+    flex: 1 1 auto;
+    flex-direction: column;
+    min-width: 0;
+    padding-inline-end: 16px;
+}
+
+.happy-pipeline-log__text {
+    margin: 0;
+    color: inherit;
+    font: inherit;
+    white-space: pre;
+}
+
+.happy-pipeline-log__text[data-stream="stderr"] {
+    color: color-mix(in srgb, var(--status-error) 70%, var(--text));
+}
+
+.happy-pipeline-log__aside {
+    flex: none;
+    color: var(--text-secondary);
+    font-family: var(--happy-font-ui);
+    font-size: 11.5px;
+    white-space: nowrap;
+}
+
+.happy-pipeline-log__chevron {
+    display: flex;
+    flex: none;
+    align-items: center;
+    justify-content: center;
+    width: 14px;
+    color: var(--text-secondary);
+}
+
+.happy-pipeline-log__duration,
+.happy-pipeline-log__command-state {
+    flex: none;
+    color: var(--text-secondary);
+    font-family: var(--happy-font-ui);
+    font-size: 11.5px;
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+}
+
+.happy-pipeline-log__command-state {
+    margin-inline-start: auto;
+}
+
+.happy-pipeline-log__duration {
+    width: 52px;
+    text-align: end;
+}
+
+/* A command: its line, and its output folding under it. */
+.happy-pipeline-log__command {
+    display: flex;
+    flex-direction: column;
+    margin-block: 2px;
+}
+
+.happy-pipeline-log__command-head {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    box-sizing: border-box;
+    width: 100%;
+    height: 24px;
+    margin: 0;
+    padding: 0 6px 0 0;
+    border: 0;
+    border-radius: 4px;
+    background: color-mix(in srgb, var(--text) 4%, transparent);
+    color: inherit;
+    font: inherit;
+    text-align: start;
+    cursor: pointer;
+}
+
+.happy-pipeline-log__command-head:hover:not(:disabled) {
+    background: var(--surface-pressed);
+}
+
+.happy-pipeline-log__command-head:disabled {
+    cursor: default;
+}
+
+.happy-pipeline-log__command-head:focus-visible {
+    outline: 2px solid var(--text-link);
+    outline-offset: -2px;
+}
+
+.happy-pipeline-log__prompt {
+    flex: none;
+    color: var(--text-secondary);
+}
+
+.happy-pipeline-log__command-text {
+    flex: 0 1 auto;
+    min-width: 0;
+    overflow: hidden;
+    font-weight: 600;
+    text-overflow: ellipsis;
+    white-space: pre;
+}
+
+.happy-pipeline-log__command[data-state="running"] .happy-pipeline-log__command-state {
+    color: var(--text-link);
+}
+
+.happy-pipeline-log__command[data-failed] .happy-pipeline-log__command-head {
+    background: var(--box-error-background);
+}
+
+.happy-pipeline-log__command[data-failed] .happy-pipeline-log__prompt,
+.happy-pipeline-log__command[data-failed] .happy-pipeline-log__command-text,
+.happy-pipeline-log__command[data-failed] .happy-pipeline-log__command-state {
+    color: var(--box-error-text);
+}
+
+.happy-pipeline-log__command-output {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    margin-inline-start: 6px;
+    padding: 4px 0 4px 14px;
+    border-inline-start: 2px solid var(--divider);
+}
+
+.happy-pipeline-log__command[data-failed] .happy-pipeline-log__command-output {
+    border-inline-start-color: color-mix(in srgb, var(--status-error) 55%, var(--divider));
+}
+
+/* A tool call: one line, and its error under it when it failed. */
+.happy-pipeline-log__tool {
+    display: flex;
+    flex-direction: column;
+}
+
+.happy-pipeline-log__tool-head {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    height: 22px;
+    padding-inline-end: 6px;
+}
+
+.happy-pipeline-log__tool-glyph {
+    display: flex;
+    flex: none;
+    color: var(--text-secondary);
+}
+
+.happy-pipeline-log__tool-name {
+    flex: none;
+    font-weight: 600;
+}
+
+.happy-pipeline-log__tool-summary {
+    flex: 0 1 auto;
+    min-width: 0;
+    overflow: hidden;
+    color: var(--text-secondary);
+    text-overflow: ellipsis;
+    white-space: pre;
+}
+
+.happy-pipeline-log__tool[data-state="running"] .happy-pipeline-log__command-state {
+    color: var(--text-link);
+}
+
+.happy-pipeline-log__tool[data-state="error"] .happy-pipeline-log__tool-glyph,
+.happy-pipeline-log__tool[data-state="error"] .happy-pipeline-log__tool-name,
+.happy-pipeline-log__tool[data-state="error"] .happy-pipeline-log__command-state {
+    color: var(--box-error-text);
+}
+
+.happy-pipeline-log__tool > .happy-pipeline-log__text {
+    padding-inline-start: 20px;
+}
+
+/* An agent's message reads as prose, not as log lines, at the log's own size
+   and on its line: the document's reading scale is brought down to it. */
+.happy-pipeline-log__message {
+    display: flex;
+    flex-direction: column;
+    max-width: 720px;
+    padding-block: 3px;
+    font-family: var(--happy-font-ui);
+    white-space: normal;
+}
+
+.happy-pipeline-log__message .happy-markdown-document__body {
+    font-size: 12.5px;
+    line-height: 18px;
+}
+
+.happy-pipeline-log__message .happy-markdown-document__body > * + * {
+    margin-top: 6px;
+}
+
+.happy-pipeline-log__message .happy-markdown-document__body :is(h1, h2, h3, h4, h5, h6) {
+    margin-top: 8px;
+    font-size: 12.5px;
+    font-weight: 600;
+    line-height: 18px;
+}
+
+.happy-pipeline-log__message .happy-markdown-document__body code {
+    padding: 0 4px;
+    font-size: 11.5px;
+}
+
+.happy-pipeline-log__message .happy-markdown-document__body pre code {
+    padding: 6px 8px;
+    font-size: 11.5px;
+    line-height: 17px;
+}
+
+.happy-pipeline-log__message .happy-markdown-document__body table {
+    font-size: 12px;
+    line-height: 18px;
+}
+
+.happy-pipeline-log__status {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    height: 22px;
+    padding-inline-start: 20px;
+    color: var(--text-secondary);
+    font-family: var(--happy-font-ui);
+    font-size: 12px;
+}
+
+.happy-pipeline-log__status-text {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.happy-pipeline-log__jump {
+    /* Not flex: the way back to the end floats over the log's corner, fixed while the log scrolls. */
+    position: absolute;
+    right: 16px;
+    bottom: 12px;
+    display: flex;
+}
+
+/* ---- Run timeline ------------------------------------------------------ */
+
+.happy-pipeline-timeline {
+    /* The positioning context for the way back to now, floating over the view. */
+    position: relative;
+    display: flex;
+    flex: 0 1 auto;
+    flex-direction: column;
+    min-width: 0;
+    min-height: 0;
+}
+
+.happy-pipeline-timeline__viewport {
+    display: flex;
+    min-height: 0;
+    overflow: auto;
+    container-type: inline-size;
+    cursor: grab;
+    overscroll-behavior-x: contain;
+}
+
+.happy-pipeline-timeline__viewport:focus-visible {
+    outline: 2px solid var(--text-link);
+    outline-offset: -2px;
+}
+
+.happy-pipeline-timeline__viewport[data-dragging] {
+    cursor: grabbing;
+    user-select: none;
+}
+
+/* Half a view of room on either side, so the run's start and end can both reach the centre. */
+.happy-pipeline-timeline__track {
+    /* The coordinate space the plane is placed in, half a view in from the start. */
+    position: relative;
+    flex: none;
+}
+
+.happy-pipeline-timeline__plane {
+    /* Not flex: the plane's origin sits half a view in, where the track's first moment is drawn. */
+    position: absolute;
+    top: 0;
+    bottom: 0;
+    left: 50cqw;
+    contain: layout style;
+}
+
+.happy-pipeline-timeline__tick {
+    /* Not flex: a tick stands at its moment's x, with a faint rule down through the rows. */
+    position: absolute;
+    top: 0;
+    left: 0;
+    bottom: 0;
+    width: 0;
+    border-inline-start: 1px solid color-mix(in srgb, var(--divider) 55%, transparent);
+}
+
+/* The time axis: labels for the ticks, the shortened stretches and now, kept in view while the rows scroll. */
+.happy-pipeline-timeline__axis {
+    /* Not flex: sticky holds the axis at the top while a tall run scrolls beneath it. */
+    position: sticky;
+    top: 0;
+    z-index: 1;
+    height: 22px;
+    background: var(--groupped-background);
+}
+
+.happy-pipeline-timeline__axis-plane {
+    /* Not flex: the labels share the plane's origin, half a view in. */
+    position: absolute;
+    top: 0;
+    bottom: 0;
+    left: 50cqw;
+}
+
+.happy-pipeline-timeline__tick-label {
+    /* Not flex: the label hangs just after its tick's rule. */
+    position: absolute;
+    top: 4px;
+    left: 0;
+    color: var(--text-secondary);
+    font-size: 11px;
+    font-variant-numeric: tabular-nums;
+    line-height: 14px;
+    white-space: nowrap;
+}
+
+.happy-pipeline-timeline__break {
+    /* Not flex: the mark sits where a stretch was shortened. */
+    position: absolute;
+    top: 3px;
+    left: 0;
+    color: var(--text-secondary);
+    font-size: 12px;
+    line-height: 14px;
+}
+
+.happy-pipeline-timeline__edges {
+    /* Not flex: the edges lie under the bars, sharing the plane's coordinates. */
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    overflow: visible;
+    pointer-events: none;
+}
+
+.happy-pipeline-timeline__bar,
+.happy-pipeline-timeline__head {
+    /* Not flex: a node sits at its moment and its row, a two-dimensional placement flexbox cannot express. */
+    position: absolute;
+    top: 0;
+    left: 0;
+    display: flex;
+    align-items: center;
+    gap: 5px;
+    /* Its row's y, written as rows fold; a bar's x is its offset, a head's its own transform. */
+    transform: translateY(calc(var(--y, 0) * 1px));
+    box-sizing: border-box;
+    height: 24px;
+    margin: 0;
+    padding: 0 8px 0 7px;
+    /* Clip, not hidden: a hidden overflow would make each bar a scroller and pin its label to the bar. */
+    overflow: clip;
+    container-type: inline-size;
+    border: 1px solid var(--divider);
+    border-radius: 6px;
+    background: var(--surface);
+    color: var(--text);
+    font: inherit;
+    font-size: 12px;
+    line-height: 16px;
+    text-align: start;
+    white-space: nowrap;
+    cursor: pointer;
+}
+
+.happy-pipeline-timeline__bar:focus-visible,
+.happy-pipeline-timeline__head:focus-visible {
+    outline: 2px solid var(--text-link);
+    outline-offset: 1px;
+}
+
+.happy-pipeline-timeline__bar[aria-pressed="true"],
+.happy-pipeline-timeline__head[aria-pressed="true"] {
+    box-shadow: 0 0 0 2px var(--text-link);
+}
+
+.happy-pipeline-timeline__bar[data-tone="success"] {
+    border-color: color-mix(in srgb, var(--success) 45%, var(--divider));
+    background: color-mix(in srgb, var(--success) 14%, var(--surface));
+}
+
+.happy-pipeline-timeline__bar[data-tone="danger"] {
+    border-color: color-mix(in srgb, var(--status-error) 55%, var(--divider));
+    background: color-mix(in srgb, var(--status-error) 14%, var(--surface));
+}
+
+.happy-pipeline-timeline__bar[data-tone="danger"] .happy-pipeline-timeline__name {
+    color: var(--box-error-text);
+}
+
+.happy-pipeline-timeline__bar[data-tone="neutral"] {
+    background: color-mix(in srgb, var(--text) 6%, var(--surface));
+}
+
+.happy-pipeline-timeline__bar[data-mode="skipped"] {
+    border-style: dashed;
+    background: transparent;
+    color: var(--text-secondary);
+}
+
+/* A bar's name stays in view while the bar runs off the view's leading edge. */
+.happy-pipeline-timeline__label {
+    /* Not flex: sticky keeps the label at the view's leading edge, within its bar. */
+    position: sticky;
+    left: 7px;
+    display: flex;
+    flex: 0 1 auto;
+    align-items: center;
+    gap: 5px;
+    min-width: 0;
+}
+
+.happy-pipeline-timeline__label .happy-pipeline-timeline__meta {
+    margin-inline-start: 2px;
+}
+
+/* A short bar keeps its name and drops its duration, which its tooltip still says. */
+@container (max-width: 120px) {
+    .happy-pipeline-timeline__label .happy-pipeline-timeline__meta {
+        display: none;
+    }
+}
+
+.happy-pipeline-timeline__glyph {
+    display: flex;
+    flex: none;
+    color: var(--text-secondary);
+}
+
+.happy-pipeline-timeline__name {
+    flex: 0 1 auto;
+    min-width: 0;
+    overflow: hidden;
+    font-weight: 600;
+    text-overflow: ellipsis;
+}
+
+.happy-pipeline-timeline__status {
+    flex: 1 1 auto;
+    min-width: 0;
+    overflow: hidden;
+    color: var(--text-secondary);
+    text-overflow: ellipsis;
+}
+
+.happy-pipeline-timeline__meta {
+    flex: none;
+    margin-inline-start: auto;
+    color: var(--text-secondary);
+    font-variant-numeric: tabular-nums;
+}
+
+/* A working node's bar, from when it started to the now line. */
+.happy-pipeline-timeline__trail {
+    /* Not flex: the trail starts at its node's moment and grows with the now line. */
+    position: absolute;
+    top: 0;
+    left: 0;
+    box-sizing: border-box;
+    display: flex;
+    align-items: center;
+    width: calc((var(--now-x, 0) - var(--x0, 0)) * 1px);
+    padding-inline-start: 7px;
+    overflow: clip;
+    color: var(--text-secondary);
+    font-size: 12px;
+    line-height: 16px;
+    white-space: nowrap;
+    transform: translateY(calc(var(--y, 0) * 1px));
+    height: 24px;
+    border: 1px solid color-mix(in srgb, var(--text-link) 40%, var(--divider));
+    border-inline-end: 0;
+    border-radius: 6px 0 0 6px;
+    background: color-mix(in srgb, var(--text-link) 12%, var(--surface));
+}
+
+/* While its card is in view, a working node's trail does not name it again. */
+.happy-pipeline-timeline__track[data-now-in-view]
+    .happy-pipeline-timeline__trail
+    > .happy-pipeline-timeline__label {
+    visibility: hidden;
+}
+
+/* Heads ride the now line: a working node's card, and the nodes still ahead. */
+.happy-pipeline-timeline__head {
+    transform: translate(
+        calc((var(--now-x, 0) + var(--rel, 0) + var(--glide, 0)) * 1px),
+        calc(var(--y, 0) * 1px)
+    );
+    will-change: transform;
+}
+
+.happy-pipeline-timeline__head[data-mode="live"] {
+    width: 232px;
+    border-color: color-mix(in srgb, var(--text-link) 70%, var(--divider));
+    border-radius: 0 6px 6px 0;
+    box-shadow: var(--shadow-subtle);
+}
+
+.happy-pipeline-timeline__head[data-mode="live"] .happy-pipeline-timeline__name {
+    flex: none;
+    max-width: 50%;
+}
+
+.happy-pipeline-timeline__head[data-mode="future"] {
+    width: 148px;
+    border-style: dashed;
+    background: transparent;
+    color: var(--text-secondary);
+}
+
+.happy-pipeline-timeline__progress {
+    /* Not flex: the lane runs along the card's foot, kept whether or not it is painted. */
+    position: absolute;
+    inset-inline: 7px;
+    bottom: 2px;
+    display: flex;
+    height: 2px;
+    overflow: hidden;
+    border-radius: 999px;
+    background: color-mix(in srgb, var(--text) 8%, transparent);
+}
+
+.happy-pipeline-timeline__progress[data-empty] {
+    background: transparent;
+}
+
+.happy-pipeline-timeline__progress-fill {
+    flex: none;
+    width: 100%;
+    height: 100%;
+    border-radius: 999px;
+    background: var(--text-link);
+    transform-origin: left center;
+}
+
+.happy-pipeline-timeline__now-line {
+    /* Not flex: the line stands at now's x through the axis and every row. */
+    position: absolute;
+    top: 0;
+    bottom: 0;
+    left: -1px;
+    width: 2px;
+    background: var(--text-link);
+    transform: translateX(calc(var(--now-x, 0) * 1px));
+    will-change: transform;
+    pointer-events: none;
+}
+
+.happy-pipeline-timeline__now-label {
+    /* Not flex: the label rides the now line's head in the axis. */
+    position: absolute;
+    top: 3px;
+    left: 0;
+    padding: 0 6px;
+    border-radius: 999px;
+    background: var(--text-link);
+    color: var(--text-inverse);
+    font-size: 10.5px;
+    font-weight: 600;
+    line-height: 16px;
+    transform: translateX(calc(var(--now-x, 0) * 1px - 50%));
+    will-change: transform;
+    white-space: nowrap;
+}
+
+.happy-pipeline-timeline__return {
+    /* Not flex: the way back floats over the axis's trailing corner, in the now line's colours. */
+    position: absolute;
+    top: 3px;
+    right: 10px;
+    z-index: 2;
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    height: 16px;
+    margin: 0;
+    padding: 0 8px 0 6px;
+    border: 0;
+    border-radius: 999px;
+    background: var(--text-link);
+    box-shadow: var(--shadow-subtle);
+    color: var(--text-inverse);
+    font: inherit;
+    font-size: 10.5px;
+    font-weight: 600;
+    line-height: 16px;
+    cursor: pointer;
+}
+
+.happy-pipeline-timeline__return:focus-visible {
+    outline: 2px solid var(--text-link);
+    outline-offset: 2px;
+}

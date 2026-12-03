@@ -1,0 +1,25 @@
+/*
+ * C-300 RetainedViews — views kept mounted out of sight. Each fills the column
+ * it is placed in; React's Activity takes the ones out of sight away with an
+ * important `display: none`, so they leave no box behind.
+ */
+
+.happy-retained-views__view {
+    display: flex;
+    flex: 1 1 0%;
+    flex-direction: column;
+    min-width: 0;
+    min-height: 0;
+}
+
+/* What a kept view hangs off the shell's overlay lane, wrapped so it can be
+   hidden with the view: the frame is marked only while React shows that view
+   (see `retainedOverlayMark`). Shown, it lays out nothing, like the lane it
+   sits in. */
+.happy-retained-views__overlay {
+    display: none;
+}
+
+.happy-retained-views__overlay[data-shown] {
+    display: contents;
+}

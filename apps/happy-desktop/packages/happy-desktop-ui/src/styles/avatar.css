@@ -1,0 +1,254 @@
+/*
+ * Avatar — identity mark for humans (circle) and agents (rounded square).
+ * Sizes: xs 20 / sm 28 / md 36 / lg 44. Tones use Happy's direct color roles.
+ */
+
+.happy-avatar,
+.happy-avatar__placeholder,
+.happy-avatar__initials,
+.happy-avatar__glyph,
+.happy-avatar__image,
+.happy-avatar__presence {
+    box-sizing: border-box;
+}
+
+.happy-avatar {
+    position: relative;
+    display: flex;
+    flex: none;
+    align-items: center;
+    justify-content: center;
+    border-radius: var(--happy-radius-pill);
+    /* The neutral mark — what a row gets when nothing about it is worth a
+       colour — is a quiet chip, not a filled tile. A filled tile has to be dark
+       to carry white initials, and no neutral role stays dark in both
+       appearances: an ink role inverts with the text it was made for, so the
+       tile turns into the brightest thing in a dark list. The ripple is the
+       surface's own faint opposite, so the chip stays the same small step above
+       whatever it sits on — the popover, a hovered row, a selected one — rather
+       than matching one of them and disappearing. */
+    background: var(--surface-ripple);
+    color: var(--text-secondary);
+    font-family: var(--happy-font-ui);
+    font-synthesis: none;
+    font-weight: 700;
+    letter-spacing: 0;
+    -webkit-user-select: none;
+    user-select: none;
+}
+
+.happy-avatar[data-size="xs"] {
+    width: 20px;
+    height: 20px;
+    font-size: 8px;
+    line-height: 8px;
+}
+
+.happy-avatar[data-size="sm"] {
+    width: 28px;
+    height: 28px;
+    font-size: 10px;
+    line-height: 10px;
+}
+
+.happy-avatar[data-size="md"] {
+    width: 36px;
+    height: 36px;
+    font-size: 12px;
+    line-height: 12px;
+}
+
+.happy-avatar[data-size="lg"] {
+    width: 44px;
+    height: 44px;
+    font-size: 14px;
+    line-height: 14px;
+}
+
+.happy-avatar[data-type="agent"][data-size="xs"] {
+    border-radius: 6px;
+}
+
+.happy-avatar[data-type="agent"][data-size="sm"] {
+    border-radius: 7px;
+}
+
+.happy-avatar[data-type="agent"][data-size="md"] {
+    border-radius: 9px;
+}
+
+.happy-avatar[data-type="agent"][data-size="lg"] {
+    border-radius: 10px;
+}
+
+/* A colour tone is a filled tile and carries the primary action's white ink. */
+.happy-avatar:not([data-tone="slate"]) {
+    color: var(--button-primary-tint);
+}
+
+.happy-avatar[data-tone="violet"] {
+    background: var(--radio-active);
+}
+
+.happy-avatar[data-tone="ember"] {
+    background: var(--text-destructive);
+}
+
+.happy-avatar[data-tone="mint"] {
+    background: var(--success);
+}
+
+.happy-avatar[data-tone="ocean"] {
+    background: var(--text-link);
+}
+
+.happy-avatar[data-tone="rose"] {
+    background: var(--delete-action);
+}
+
+.happy-avatar[data-tone="amber"] {
+    background: var(--box-warning-border);
+}
+
+.happy-avatar[data-tone="slate"] {
+    background: var(--surface-ripple);
+}
+
+/* Black with white ink in both appearances, exactly as a primary action reads —
+   the FAB role is the one that inverts to white, which would leave the mark's
+   own initials invisible on it. */
+.happy-avatar[data-tone="brand"] {
+    background: var(--button-primary-background);
+}
+
+/* A tinted glyph mark: the glyph in its hue on the same hue very light, as
+   the phone's home rows draw theirs. The fill is translucent, so the tile
+   keeps the same small step over a hovered or selected row as over the list. */
+.happy-avatar[data-tint="blue"] {
+    background: var(--happy-tile-blue-fill);
+    color: var(--happy-tile-blue);
+}
+
+.happy-avatar[data-tint="green"] {
+    background: var(--happy-tile-green-fill);
+    color: var(--happy-tile-green);
+}
+
+.happy-avatar[data-tint="orange"] {
+    background: var(--happy-tile-orange-fill);
+    color: var(--happy-tile-orange);
+}
+
+.happy-avatar[data-tint="indigo"] {
+    background: var(--happy-tile-indigo-fill);
+    color: var(--happy-tile-indigo);
+}
+
+.happy-avatar[data-tint="purple"] {
+    background: var(--happy-tile-purple-fill);
+    color: var(--happy-tile-purple);
+}
+
+.happy-avatar[data-tint="red"] {
+    background: var(--happy-tile-red-fill);
+    color: var(--happy-tile-red);
+}
+
+.happy-avatar[data-tint="teal"] {
+    background: var(--happy-tile-teal-fill);
+    color: var(--happy-tile-teal);
+}
+
+/* A supplied avatar image owns the entire mark. This is especially important
+ * for Happy's theme-selected logo, whose silhouette must not inherit a tile. */
+.happy-avatar[data-image],
+.happy-avatar[data-placeholder] {
+    background: transparent;
+}
+
+/* The placeholder, still or live, is drawn as a picture is: it fills the mark
+ * and takes its corners, a circle for a person and the rounded square for an
+ * agent. */
+.happy-avatar__placeholder {
+    display: block;
+    object-fit: cover;
+    width: 100%;
+    height: 100%;
+    border-radius: inherit;
+}
+
+.happy-avatar__initials {
+    display: block;
+}
+
+/* A glyph carries the tile's meaning instead of initials; it inherits the same
+ * tint and is box-centered by the font, so it needs no optical nudge. */
+.happy-avatar__glyph {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+}
+
+/* Calibrated against the balanced O fixture's visible bounds. */
+.happy-avatar[data-size="sm"] .happy-avatar__initials {
+    transform: translateY(0.5px);
+}
+
+.happy-avatar[data-size="md"] .happy-avatar__initials {
+    transform: translateY(0.25px);
+}
+
+.happy-avatar[data-size="lg"] .happy-avatar__initials {
+    transform: translateY(1px);
+}
+
+@supports (-moz-appearance: none) {
+    .happy-avatar[data-size="sm"] .happy-avatar__initials,
+    .happy-avatar[data-size="md"] .happy-avatar__initials,
+    .happy-avatar[data-size="lg"] .happy-avatar__initials {
+        transform: none;
+    }
+}
+
+@supports (background: -webkit-named-image(i)) {
+    .happy-avatar[data-size="sm"] .happy-avatar__initials,
+    .happy-avatar[data-size="lg"] .happy-avatar__initials {
+        transform: translateY(0.5px);
+    }
+}
+
+.happy-avatar__image {
+    display: block;
+    width: 100%;
+    height: 100%;
+    border-radius: inherit;
+    object-fit: cover;
+}
+
+/* The Happy mark is a square brand glyph, not a portrait tile. It therefore
+ * keeps its full source geometry instead of inheriting an avatar radius. */
+.happy-avatar[data-image-theme="brand"],
+.happy-avatar[data-image-theme="brand"] .happy-avatar__image.happy-brand-logo {
+    border-radius: 0;
+}
+
+.happy-avatar[data-image-theme="brand"] .happy-avatar__image.happy-brand-logo {
+    padding: 1px;
+    object-fit: contain;
+}
+
+.happy-avatar__presence {
+    position: absolute;
+    right: -1px;
+    bottom: -1px;
+    width: 8px;
+    height: 8px;
+    border: 2px solid var(--groupped-background);
+    border-radius: var(--happy-radius-pill);
+    background: var(--status-connected);
+}
+
+.happy-avatar[data-size="lg"] .happy-avatar__presence {
+    width: 10px;
+    height: 10px;
+}

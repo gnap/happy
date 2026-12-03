@@ -1,0 +1,91 @@
+/*
+ * C-047 InfoPanel — channel/user detail side panel.
+ *
+ * A column that fills the panel region: a 56px surface header (shared with
+ * ChannelHeader), then a scrolling body of stacked blocks —
+ * person ProfileCard or read-only channel About, a caller body slot, and a
+ * labeled member roster. Colors and type are theme tokens only.
+ */
+
+.happy-info-panel,
+.happy-info-panel *,
+.happy-info-panel__body {
+    box-sizing: border-box;
+}
+
+.happy-info-panel {
+    display: flex;
+    flex-direction: column;
+    height: 100%;
+    min-height: 0;
+    font-family: var(--happy-font-ui);
+    font-synthesis: none;
+    color: var(--text);
+}
+
+.happy-info-panel__header {
+    flex: none;
+}
+
+/* Scrollport: edge-to-edge, no padding/gap of its own. */
+.happy-info-panel__body {
+    display: flex;
+    flex: 1 1 0%;
+    flex-direction: column;
+    min-height: 0;
+    overflow: auto;
+}
+
+/* Inner content wrapper owns the 16px inset and the 16px section gap. */
+.happy-info-panel__body-content {
+    display: flex;
+    flex: 1 0 auto;
+    flex-direction: column;
+    gap: 16px;
+    padding: 16px;
+}
+
+/* ---- Read-only channel About ----------------------------------------- */
+
+.happy-info-panel__about {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    padding: 12px;
+    background: var(--groupped-background);
+    border: 1px solid var(--divider);
+    border-radius: var(--happy-radius-md);
+}
+
+.happy-info-panel__about-label {
+    color: var(--text-secondary);
+    font-size: 11px;
+    font-weight: 600;
+    line-height: 16px;
+}
+
+.happy-info-panel__about-text {
+    color: var(--text-secondary);
+    font-size: 13px;
+    font-weight: 400;
+    line-height: 20px;
+}
+
+/* ---- Member roster --------------------------------------------------- */
+
+.happy-info-panel__members {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    min-width: 0;
+}
+
+.happy-info-panel__section-label {
+    color: var(--text-secondary);
+    font-family: var(--happy-font-mono);
+    font-size: 11px;
+    font-weight: 700;
+    letter-spacing: 0.06em;
+    line-height: 16px;
+    text-transform: uppercase;
+}

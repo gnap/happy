@@ -1,0 +1,97 @@
+/*
+ * WindowDragRegion + SearchField — the drag target full-window screens put under
+ * the native title bar, and the search well.
+ *
+ * SearchField: 32px, radius 6, inset bg, hairline border, 14px search icon,
+ * 12px text, trailing KeyCap hint.
+ */
+
+.happy-window-drag-region,
+.happy-search-field,
+.happy-search-field * {
+    box-sizing: border-box;
+}
+
+/* Transparent drag target for loading, authentication, and other full-window
+   states that temporarily replace TitleBar. Its containing surface owns the
+   positioning context.
+
+   This is the header's hit target, not a pointer-transparent decoration.
+   Use it only on full-window screens with no controls in the top lane;
+   screens with header controls must use TitleBar and explicit no-drag areas. */
+.happy-window-drag-region {
+    position: absolute;
+    z-index: 1;
+    top: 0;
+    left: 0;
+    width: 100%;
+    background: transparent;
+    pointer-events: auto;
+    -webkit-user-select: none;
+    user-select: none;
+    -webkit-app-region: drag;
+    app-region: drag;
+}
+
+/* ---- SearchField ------------------------------------------------------ */
+
+.happy-search-field {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    width: 100%;
+    min-width: 0;
+    height: 32px;
+    padding: 0 3px 0 8px;
+    background: var(--input-background);
+    border: 1px solid var(--divider);
+    border-radius: var(--happy-radius-sm);
+    font-family: var(--happy-font-ui);
+    font-synthesis: none;
+    -webkit-app-region: no-drag;
+    app-region: no-drag;
+}
+
+.happy-search-field:focus-within {
+    border-color: var(--divider);
+    outline: 2px solid var(--radio-active);
+    outline-offset: 1px;
+}
+
+.happy-search-field__icon {
+    display: flex;
+    flex: none;
+    color: var(--text-secondary);
+}
+
+.happy-search-field__input {
+    flex: 1 1 auto;
+    min-width: 0;
+    height: 30px;
+    margin: 0;
+    padding: 0;
+    background: transparent;
+    border: none;
+    outline: none;
+    color: var(--text);
+    font-family: var(--happy-font-ui);
+    font-size: 12px;
+    font-weight: 500;
+    line-height: 30px;
+    letter-spacing: 0;
+    font-synthesis: none;
+    caret-color: var(--radio-active);
+}
+
+.happy-search-field__input::placeholder {
+    color: var(--text-secondary);
+    opacity: 1;
+}
+
+.happy-search-field__hint {
+    flex: none;
+}
+
+.happy-search-field__hint.happy-key-cap {
+    border-radius: 2px;
+}

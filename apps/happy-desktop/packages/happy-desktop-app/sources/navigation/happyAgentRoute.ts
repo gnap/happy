@@ -1,0 +1,518 @@
+import type { HappyAgentFileTabKind } from "happy-desktop-state";
+
+/**
+ * Every place this window can be, as a value. Paths and stored records are only
+ * how a place is rendered for the router and written down; both parse back into
+ * this union, which is where a place is defined.
+ *
+ * That is what lets a place be reasoned about instead of pattern-matched: asking
+ * whether an address is inside a group compares two fields, rather than re-running
+ * a path through the router's matcher and hoping it decodes the same way.
+ *
+ * A place is its identifiers and nothing else — no query, no fragment. Anything a
+ * route must carry becomes a field here.
+ */
+export type HappyAgentRoute =
+    /** One machine's published artifacts, newest first. */
+    | { readonly kind: "artifacts"; readonly happyAgentId: string }
+    /** One artifact on one machine, open in the viewer. */
+    | { readonly kind: "artifact"; readonly happyAgentId: string; readonly artifactId: string }
+    | { readonly kind: "blueprint" }
+    /**
+     * Where a new bot is named. The machine is in the address because the bot
+     * will live on that machine, so the window's back and forward move between
+     * machines' naming surfaces rather than between two views of one ambiguous
+     * form.
+     */
+    | { readonly kind: "botCreate"; readonly happyAgentId: string }
+    | {
+          readonly kind: "chat";
+          readonly happyAgentId: string;
+          readonly groupId: string;
+          readonly chatId: string;
+      }
+    | { readonly kind: "chats" }
+    /**
+     * Where a bug report is made: a task on the addressed machine, with a
+     * draft of its own beside the ordinary new task's.
+     */
+    | { readonly kind: "bugReportCreate"; readonly happyAgentId: string }
+    /** One machine's feed for the reader: what happened there, newest change first. */
+    | { readonly kind: "feed"; readonly happyAgentId: string }
+    | {
+          readonly kind: "file";
+          readonly happyAgentId: string;
+          readonly groupId: string;
+          /** The session visible behind the file, absent in an empty workspace. */
+          readonly chatId?: string;
+          readonly fileKind: HappyAgentFileTabKind;
+          readonly path: string;
+      }
+    | { readonly kind: "group"; readonly happyAgentId: string; readonly groupId: string }
+    | { readonly kind: "home" }
+    | { readonly kind: "inbox"; readonly happyAgentId: string }
+    /** The plugins one machine offers and its team installed. */
+    | { readonly kind: "plugins"; readonly happyAgentId: string }
+    /** One plugin on one machine, with its installations. */
+    | { readonly kind: "plugin"; readonly happyAgentId: string; readonly pluginId: string }
+    /** The pipelines a Happy Cloud server runs. */
+    | { readonly kind: "pipelines"; readonly happyAgentId: string }
+    /**
+     * Where a Happy Cloud server's handbook used to be addressed, with one item
+     * open when `itemId` names it. It lives in Settings › Handbook now.
+     */
+    | { readonly kind: "handbook"; readonly happyAgentId: string; readonly itemId?: string }
+    /** One pipeline on one server: its graph and history. */
+    | { readonly kind: "pipeline"; readonly happyAgentId: string; readonly pipelineId: string }
+    /** One run of a pipeline on one server, live. A run is addressed alone, as a child run's parent links to it. */
+    | { readonly kind: "pipelineRun"; readonly happyAgentId: string; readonly runId: string }
+    | { readonly kind: "happyAgent"; readonly happyAgentId: string }
+    | { readonly kind: "settings" }
+    | { readonly kind: "settingsSection"; readonly section: string }
+    /** One plugin of this window's Happy Agent, open inside Settings › Plugins. */
+    | { readonly kind: "settingsPlugin"; readonly pluginId: string }
+    /** One page of the server's handbook, open inside Settings › Handbook. */
+    | { readonly kind: "settingsHandbookItem"; readonly itemId: string }
+    /** One Happy Cloud computer's system monitor, open inside Settings › Compute. */
+    | { readonly kind: "settingsComputerMonitor"; readonly computerId: string }
+    /**
+     * One shared Surface on one machine, such as a todo list — with its shared
+     * chat open beside it when `chat` names the conversation the chat is.
+     */
+    | {
+          readonly kind: "surface";
+          readonly happyAgentId: string;
+          readonly surfaceId: string;
+          readonly chat?: { readonly groupId: string; readonly chatId: string };
+      }
+    /** Where a new task is made, on the machine it will live on, as a bot is. */
+    | { readonly kind: "taskCreate"; readonly happyAgentId: string }
+    /** One person's profile on a Happy Cloud server. */
+    | { readonly kind: "userProfile"; readonly happyAgentId: string; readonly userId: string };
+
+/** The place a window opens on before it has been anywhere. */
+export const HAPPY_AGENT_ROUTE_HOME: HappyAgentRoute = { kind: "home" };
+
+/**
+ * The path the router addresses this place by. Identifiers are encoded because
+ * they are values, not path syntax: one containing a slash names one thing, and
+ * must not read as two segments.
+ */
+export function happyAgentRoutePath(route: HappyAgentRoute): string {
+    const part = encodeURIComponent;
+    switch (route.kind) {
+        case "artifacts":
+            return `/artifacts/${part(route.happyAgentId)}`;
+        case "artifact":
+            return `/artifacts/${part(route.happyAgentId)}/${part(route.artifactId)}`;
+        case "blueprint":
+            return "/blueprint";
+        case "botCreate":
+            return `/bots/new/${part(route.happyAgentId)}`;
+        case "chat":
+            return `/chats/${part(route.happyAgentId)}/${part(route.groupId)}/${part(route.chatId)}`;
+        case "chats":
+            return "/chats";
+        case "bugReportCreate":
+            return `/bug-reports/new/${part(route.happyAgentId)}`;
+        case "feed":
+            return `/feed/${part(route.happyAgentId)}`;
+        case "file": {
+            const parent = route.chatId ? `/${part(route.chatId)}` : "";
+            return `/chats/${part(route.happyAgentId)}/${part(route.groupId)}${parent}/file/${part(route.fileKind)}/${part(route.path)}`;
+        }
+        case "group":
+            return `/chats/${part(route.happyAgentId)}/${part(route.groupId)}`;
+        case "home":
+            return "/";
+        case "inbox":
+            return `/inbox/${part(route.happyAgentId)}`;
+        case "plugins":
+            return `/plugins/${part(route.happyAgentId)}`;
+        case "plugin":
+            return `/plugins/${part(route.happyAgentId)}/${part(route.pluginId)}`;
+        case "pipelines":
+            return `/pipelines/${part(route.happyAgentId)}`;
+        case "handbook":
+            return route.itemId === undefined
+                ? `/handbook/${part(route.happyAgentId)}`
+                : `/handbook/${part(route.happyAgentId)}/${part(route.itemId)}`;
+        case "pipeline":
+            return `/pipelines/${part(route.happyAgentId)}/${part(route.pipelineId)}`;
+        case "pipelineRun":
+            return `/pipeline-runs/${part(route.happyAgentId)}/${part(route.runId)}`;
+        case "happyAgent":
+            return `/chats/${part(route.happyAgentId)}`;
+        case "settings":
+            return "/settings";
+        case "settingsSection":
+            return `/settings/${part(route.section)}`;
+        case "settingsPlugin":
+            return `/settings/plugins/${part(route.pluginId)}`;
+        case "settingsHandbookItem":
+            return `/settings/handbook/${part(route.itemId)}`;
+        case "settingsComputerMonitor":
+            return `/settings/compute/${part(route.computerId)}/monitor`;
+        case "surface": {
+            const chat = route.chat
+                ? `/chat/${part(route.chat.groupId)}/${part(route.chat.chatId)}`
+                : "";
+            return `/surfaces/${part(route.happyAgentId)}/${part(route.surfaceId)}${chat}`;
+        }
+        case "taskCreate":
+            return `/tasks/new/${part(route.happyAgentId)}`;
+        case "userProfile":
+            return `/people/${part(route.happyAgentId)}/${part(route.userId)}`;
+    }
+}
+
+/** The segments of a path, decoded, with any query or fragment dropped. */
+function segmentsOf(pathname: string): string[] | undefined {
+    const cut = pathname.search(/[?#]/);
+    const path = cut === -1 ? pathname : pathname.slice(0, cut);
+    if (!path.startsWith("/")) return undefined;
+    const parts = path.slice(1).split("/").filter(Boolean);
+    try {
+        return parts.map(decodeURIComponent);
+    } catch {
+        // A path holding a broken escape names nothing this router can address.
+        return undefined;
+    }
+}
+
+/** A file presentation written into an address, or nothing for an unknown value. */
+function fileKindOf(value: string | undefined): HappyAgentFileTabKind | undefined {
+    return value === "file" || value === "diff" || value === "media" || value === "document"
+        ? value
+        : undefined;
+}
+
+/**
+ * The place a path addresses, or nothing. This is where an address stops being
+ * text and becomes one of the places above; a path matching no route is refused
+ * here rather than carried around as a string that might be one.
+ */
+export function happyAgentRoutePathParse(pathname: string): HappyAgentRoute | undefined {
+    const segments = segmentsOf(pathname);
+    if (segments === undefined) return undefined;
+    const [head, first, second, third, fourth, fifth, sixth] = segments;
+    if (head === undefined) return HAPPY_AGENT_ROUTE_HOME;
+    switch (head) {
+        case "artifacts":
+            if (first === undefined || segments.length > 3) return undefined;
+            return second === undefined
+                ? { kind: "artifacts", happyAgentId: first }
+                : { artifactId: second, kind: "artifact", happyAgentId: first };
+        case "blueprint":
+            return segments.length === 1 ? { kind: "blueprint" } : undefined;
+        case "bug-reports":
+            return first === "new" && second !== undefined && segments.length === 3
+                ? { kind: "bugReportCreate", happyAgentId: second }
+                : undefined;
+        case "bots":
+            return first === "new" && second !== undefined && segments.length === 3
+                ? { kind: "botCreate", happyAgentId: second }
+                : undefined;
+        case "chats":
+            if (first === undefined) return { kind: "chats" };
+            if (second === undefined) return { kind: "happyAgent", happyAgentId: first };
+            if (third === undefined) return { kind: "group", groupId: second, happyAgentId: first };
+            if (third === "file" && segments.length === 6) {
+                const fileKind = fileKindOf(fourth);
+                return fileKind && fifth
+                    ? {
+                          fileKind,
+                          groupId: second,
+                          kind: "file",
+                          happyAgentId: first,
+                          path: fifth,
+                      }
+                    : undefined;
+            }
+            if (fourth === undefined)
+                return { chatId: third, groupId: second, kind: "chat", happyAgentId: first };
+            if (fourth === "file" && segments.length === 7) {
+                const fileKind = fileKindOf(fifth);
+                return fileKind && sixth
+                    ? {
+                          chatId: third,
+                          fileKind,
+                          groupId: second,
+                          kind: "file",
+                          happyAgentId: first,
+                          path: sixth,
+                      }
+                    : undefined;
+            }
+            return undefined;
+        case "feed":
+            return first !== undefined && segments.length === 2
+                ? { kind: "feed", happyAgentId: first }
+                : undefined;
+        case "inbox":
+            return first !== undefined && segments.length === 2
+                ? { kind: "inbox", happyAgentId: first }
+                : undefined;
+        case "plugins":
+            if (first === undefined || segments.length > 3) return undefined;
+            return second === undefined
+                ? { kind: "plugins", happyAgentId: first }
+                : { kind: "plugin", happyAgentId: first, pluginId: second };
+        case "pipelines":
+            if (first === undefined || segments.length > 3) return undefined;
+            return second === undefined
+                ? { kind: "pipelines", happyAgentId: first }
+                : { kind: "pipeline", happyAgentId: first, pipelineId: second };
+        case "handbook":
+            if (first === undefined || segments.length > 3) return undefined;
+            return second === undefined
+                ? { kind: "handbook", happyAgentId: first }
+                : { kind: "handbook", happyAgentId: first, itemId: second };
+        case "pipeline-runs":
+            return first !== undefined && second !== undefined && segments.length === 3
+                ? { kind: "pipelineRun", happyAgentId: first, runId: second }
+                : undefined;
+        case "people":
+            return first !== undefined && second !== undefined && segments.length === 3
+                ? { kind: "userProfile", happyAgentId: first, userId: second }
+                : undefined;
+        case "settings":
+            if (first === undefined) return { kind: "settings" };
+            if (first === "plugins" && second !== undefined && segments.length === 3)
+                return { kind: "settingsPlugin", pluginId: second };
+            if (first === "handbook" && second !== undefined && segments.length === 3)
+                return { kind: "settingsHandbookItem", itemId: second };
+            if (
+                first === "compute" &&
+                second !== undefined &&
+                third === "monitor" &&
+                segments.length === 4
+            )
+                return { kind: "settingsComputerMonitor", computerId: second };
+            return segments.length === 2 ? { kind: "settingsSection", section: first } : undefined;
+        case "surfaces":
+            if (first === undefined || second === undefined) return undefined;
+            if (segments.length === 3)
+                return { kind: "surface", happyAgentId: first, surfaceId: second };
+            return third === "chat" && fourth && fifth && segments.length === 6
+                ? {
+                      chat: { chatId: fifth, groupId: fourth },
+                      kind: "surface",
+                      happyAgentId: first,
+                      surfaceId: second,
+                  }
+                : undefined;
+        case "tasks":
+            return first === "new" && second !== undefined && segments.length === 3
+                ? { kind: "taskCreate", happyAgentId: second }
+                : undefined;
+        default:
+            return undefined;
+    }
+}
+
+/** A required string field of a stored record, absent when it is not one. */
+function fieldOf(record: Record<string, unknown>, name: string): string | undefined {
+    const value = record[name];
+    return typeof value === "string" && value.length > 0 ? value : undefined;
+}
+
+/**
+ * The place a stored record describes, or nothing. Storage holds what an older
+ * build wrote, or what somebody edited by hand, so it is parsed rather than
+ * asserted: a record naming a place this build lacks is no longer a place.
+ */
+export function happyAgentRouteParse(value: unknown): HappyAgentRoute | undefined {
+    if (typeof value !== "object" || value === null) return undefined;
+    const record = value as Record<string, unknown>;
+    switch (record["kind"]) {
+        case "artifacts": {
+            const happyAgentId = fieldOf(record, "happyAgentId");
+            return happyAgentId ? { kind: "artifacts", happyAgentId } : undefined;
+        }
+        case "artifact": {
+            const happyAgentId = fieldOf(record, "happyAgentId");
+            const artifactId = fieldOf(record, "artifactId");
+            return happyAgentId && artifactId
+                ? { artifactId, kind: "artifact", happyAgentId }
+                : undefined;
+        }
+        case "blueprint":
+            return { kind: "blueprint" };
+        case "botCreate": {
+            const happyAgentId = fieldOf(record, "happyAgentId");
+            return happyAgentId ? { kind: "botCreate", happyAgentId } : undefined;
+        }
+        case "chat": {
+            const happyAgentId = fieldOf(record, "happyAgentId");
+            const groupId = fieldOf(record, "groupId");
+            const chatId = fieldOf(record, "chatId");
+            return happyAgentId && groupId && chatId
+                ? { chatId, groupId, kind: "chat", happyAgentId }
+                : undefined;
+        }
+        case "chats":
+            return { kind: "chats" };
+        case "bugReportCreate": {
+            const happyAgentId = fieldOf(record, "happyAgentId");
+            return happyAgentId ? { kind: "bugReportCreate", happyAgentId } : undefined;
+        }
+        case "feed": {
+            const happyAgentId = fieldOf(record, "happyAgentId");
+            return happyAgentId ? { kind: "feed", happyAgentId } : undefined;
+        }
+        case "plugins": {
+            const happyAgentId = fieldOf(record, "happyAgentId");
+            return happyAgentId ? { kind: "plugins", happyAgentId } : undefined;
+        }
+        case "plugin": {
+            const happyAgentId = fieldOf(record, "happyAgentId");
+            const pluginId = fieldOf(record, "pluginId");
+            return happyAgentId && pluginId
+                ? { kind: "plugin", happyAgentId, pluginId }
+                : undefined;
+        }
+        case "pipelines": {
+            const happyAgentId = fieldOf(record, "happyAgentId");
+            return happyAgentId ? { kind: "pipelines", happyAgentId } : undefined;
+        }
+        case "handbook": {
+            const happyAgentId = fieldOf(record, "happyAgentId");
+            const itemId = fieldOf(record, "itemId");
+            if (!happyAgentId) return undefined;
+            return itemId
+                ? { kind: "handbook", happyAgentId, itemId }
+                : { kind: "handbook", happyAgentId };
+        }
+        case "pipelineRun": {
+            const happyAgentId = fieldOf(record, "happyAgentId");
+            const runId = fieldOf(record, "runId");
+            return happyAgentId && runId ? { kind: "pipelineRun", happyAgentId, runId } : undefined;
+        }
+        case "pipeline": {
+            const happyAgentId = fieldOf(record, "happyAgentId");
+            const pipelineId = fieldOf(record, "pipelineId");
+            return happyAgentId && pipelineId
+                ? { kind: "pipeline", happyAgentId, pipelineId }
+                : undefined;
+        }
+        case "file": {
+            const happyAgentId = fieldOf(record, "happyAgentId");
+            const groupId = fieldOf(record, "groupId");
+            const chatId = fieldOf(record, "chatId");
+            const fileKind = fileKindOf(fieldOf(record, "fileKind"));
+            const path = fieldOf(record, "path");
+            return happyAgentId && groupId && fileKind && path
+                ? {
+                      ...(chatId ? { chatId } : {}),
+                      fileKind,
+                      groupId,
+                      kind: "file",
+                      happyAgentId,
+                      path,
+                  }
+                : undefined;
+        }
+        case "group": {
+            const happyAgentId = fieldOf(record, "happyAgentId");
+            const groupId = fieldOf(record, "groupId");
+            return happyAgentId && groupId ? { groupId, kind: "group", happyAgentId } : undefined;
+        }
+        case "home":
+            return HAPPY_AGENT_ROUTE_HOME;
+        case "inbox": {
+            const happyAgentId = fieldOf(record, "happyAgentId");
+            return happyAgentId ? { kind: "inbox", happyAgentId } : undefined;
+        }
+        case "happyAgent": {
+            const happyAgentId = fieldOf(record, "happyAgentId");
+            return happyAgentId ? { kind: "happyAgent", happyAgentId } : undefined;
+        }
+        case "settings":
+            return { kind: "settings" };
+        case "settingsSection": {
+            const section = fieldOf(record, "section");
+            return section ? { kind: "settingsSection", section } : undefined;
+        }
+        case "settingsPlugin": {
+            const pluginId = fieldOf(record, "pluginId");
+            return pluginId ? { kind: "settingsPlugin", pluginId } : undefined;
+        }
+        case "settingsHandbookItem": {
+            const itemId = fieldOf(record, "itemId");
+            return itemId ? { kind: "settingsHandbookItem", itemId } : undefined;
+        }
+        case "settingsComputerMonitor": {
+            const computerId = fieldOf(record, "computerId");
+            return computerId ? { kind: "settingsComputerMonitor", computerId } : undefined;
+        }
+        case "surface": {
+            const happyAgentId = fieldOf(record, "happyAgentId");
+            const surfaceId = fieldOf(record, "surfaceId");
+            const stored = record["chat"];
+            const chatRecord =
+                typeof stored === "object" && stored !== null
+                    ? (stored as Record<string, unknown>)
+                    : undefined;
+            const groupId = chatRecord ? fieldOf(chatRecord, "groupId") : undefined;
+            const chatId = chatRecord ? fieldOf(chatRecord, "chatId") : undefined;
+            return happyAgentId && surfaceId
+                ? {
+                      ...(groupId && chatId ? { chat: { chatId, groupId } } : {}),
+                      kind: "surface",
+                      happyAgentId,
+                      surfaceId,
+                  }
+                : undefined;
+        }
+        case "taskCreate": {
+            const happyAgentId = fieldOf(record, "happyAgentId");
+            return happyAgentId ? { kind: "taskCreate", happyAgentId } : undefined;
+        }
+        case "userProfile": {
+            const happyAgentId = fieldOf(record, "happyAgentId");
+            const userId = fieldOf(record, "userId");
+            return happyAgentId && userId
+                ? { kind: "userProfile", happyAgentId, userId }
+                : undefined;
+        }
+        default:
+            return undefined;
+    }
+}
+
+/** Whether two places are the same place. */
+export function happyAgentRouteSame(one: HappyAgentRoute, other: HappyAgentRoute): boolean {
+    // A file tab is one destination per checkout and path. Its presentation and
+    // the session visible behind it may change on a revisit; keeping either in
+    // identity would leave duplicate Back entries for the same tab.
+    if (one.kind === "file" && other.kind === "file")
+        return (
+            one.happyAgentId === other.happyAgentId &&
+            one.groupId === other.groupId &&
+            one.path === other.path
+        );
+    return happyAgentRoutePath(one) === happyAgentRoutePath(other);
+}
+
+/** Whether a place belongs to one connection: anything addressed by its id. */
+export function happyAgentRouteInConnection(route: HappyAgentRoute, happyAgentId: string): boolean {
+    return "happyAgentId" in route && route.happyAgentId === happyAgentId;
+}
+
+/**
+ * Whether a place sits inside one machine's group — the group itself, a
+ * conversation, or a file in it. Everything else exists in its own right and
+ * outlives the group going away.
+ */
+export function happyAgentRouteInGroup(
+    route: HappyAgentRoute,
+    happyAgentId: string,
+    groupId: string,
+): boolean {
+    return (
+        (route.kind === "group" || route.kind === "chat" || route.kind === "file") &&
+        route.happyAgentId === happyAgentId &&
+        route.groupId === groupId
+    );
+}

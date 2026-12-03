@@ -1,0 +1,90 @@
+/*
+ * The Usage settings category: one plain row per provider account, closed by a
+ * form row's hairline. The readings inside are the model menu's own account
+ * usage (number, ring, resets, freshness), so an account reads the same here as
+ * it does in the menu bar presentation it is drawn after. Accounts sit under
+ * their service's heading and list the models they spent tokens on.
+ *
+ * Layout is flexbox throughout; colors and type come only from theme roles.
+ */
+
+.happy-agent-usage-settings__account {
+    box-sizing: border-box;
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    width: 100%;
+    padding: 16px 0;
+    border-bottom: 1px solid var(--divider);
+}
+
+.happy-agent-usage-settings__account-header {
+    display: flex;
+    align-items: baseline;
+    gap: 8px;
+    min-width: 0;
+}
+
+.happy-agent-usage-settings__name {
+    overflow: hidden;
+    color: var(--text);
+    font-size: 13px;
+    font-weight: 600;
+    line-height: 20px;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.happy-agent-usage-settings__plan {
+    flex: none;
+    color: var(--text-secondary);
+    font-size: 12px;
+    line-height: 16px;
+    white-space: nowrap;
+}
+
+/* The menu's account details, without the menu's own inset. */
+.happy-agent-usage-settings__details {
+    padding: 0;
+}
+
+/* Tokens by model: one quiet line each, the model at the start and its totals at the end. */
+.happy-agent-usage-settings__models {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    margin: 4px 0 0;
+    padding: 0;
+    list-style: none;
+}
+
+.happy-agent-usage-settings__model {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 12px;
+    min-width: 0;
+    color: var(--text-secondary);
+    font-size: 12px;
+    line-height: 16px;
+}
+
+.happy-agent-usage-settings__model-id {
+    overflow: hidden;
+    font-family: var(--happy-font-mono);
+    font-size: 11px;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.happy-agent-usage-settings__model-tokens {
+    flex: none;
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+}
+
+/* The year of daily totals above the accounts, as wide as its weeks. */
+.happy-agent-usage-settings__activity {
+    display: flex;
+    padding: 12px 0;
+}

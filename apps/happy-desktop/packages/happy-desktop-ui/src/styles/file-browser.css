@@ -1,0 +1,185 @@
+/*
+ * C-168 FileBrowser — the file listing of a workspace panel.
+ *
+ * A 32px control row over a full-bleed scrollport. The row holds the one-layer
+ * Changes / All Files choice, diff or selection facts, and the flat layout
+ * switch. No rule separates it from the file rows.
+ */
+
+.happy-file-browser,
+.happy-file-browser * {
+    box-sizing: border-box;
+}
+
+.happy-file-browser {
+    display: flex;
+    flex: 1 1 0%;
+    flex-direction: column;
+    min-height: 0;
+    height: 100%;
+    font-family: var(--happy-font-ui);
+    font-synthesis: none;
+    color: var(--text);
+}
+
+/* ---- Control row ------------------------------------------------------ */
+
+/* The control row is inset like the listing beneath it, so its leading control
+   starts on the same edge the file rows start on. */
+.happy-file-browser__controls {
+    display: flex;
+    flex: none;
+    align-items: center;
+    gap: 8px;
+    height: var(--happy-subheader-height);
+    padding: 0 var(--happy-panel-inset);
+}
+
+.happy-file-browser__scopes {
+    flex: none;
+}
+
+.happy-file-browser__layouts {
+    display: flex;
+    flex: none;
+    align-items: center;
+    gap: 2px;
+}
+
+.happy-file-browser__layout {
+    display: flex;
+    flex: none;
+    align-items: center;
+    justify-content: center;
+    width: 24px;
+    height: var(--happy-subheader-control-height);
+    margin: 0;
+    padding: 0;
+    border: 1px solid transparent;
+    border-radius: var(--happy-radius-sm);
+    background: transparent;
+    color: var(--text-secondary);
+    cursor: pointer;
+}
+
+.happy-file-browser__layout:hover {
+    color: var(--text);
+}
+
+/* Reading the whole change. It is a sibling of the layout choices rather than
+   one of them — those say how this listing is arranged, this leaves it — so it
+   wears the same quiet shape without ever being the pressed one. */
+.happy-file-browser__review {
+    display: flex;
+    flex: none;
+    align-items: center;
+    justify-content: center;
+    width: 24px;
+    height: var(--happy-subheader-control-height);
+    margin: 0;
+    padding: 0;
+    border: 1px solid transparent;
+    border-radius: var(--happy-radius-sm);
+    background: transparent;
+    color: var(--text-secondary);
+    cursor: pointer;
+}
+
+.happy-file-browser__review:hover {
+    color: var(--text);
+}
+
+.happy-file-browser__layout[data-active] {
+    border-color: var(--surface-selected);
+    background: var(--surface-selected);
+    color: var(--text);
+}
+
+/* Takes the slack before the layout switch. The cluster is clipped as a unit
+   if a very narrow panel cannot state the whole selection or diff total. */
+.happy-file-browser__summary {
+    display: flex;
+    flex: 1 1 auto;
+    flex-wrap: wrap;
+    align-items: baseline;
+    justify-content: flex-end;
+    gap: 6px;
+    min-width: 0;
+    height: 16px;
+    overflow: hidden;
+    font-family: var(--happy-font-mono);
+    font-size: 11px;
+    font-weight: 600;
+    line-height: 16px;
+    white-space: nowrap;
+    font-feature-settings: "tnum" 1;
+}
+
+.happy-file-browser__count {
+    display: block;
+    flex: 0 1 auto;
+    min-width: 0;
+    overflow: hidden;
+    color: var(--text-secondary);
+    text-overflow: ellipsis;
+}
+
+/* The two totals travel together: half a diff stat is worse than none. */
+.happy-file-browser__lines {
+    display: flex;
+    flex: none;
+    align-items: baseline;
+    gap: 6px;
+}
+
+.happy-file-browser__added {
+    display: block;
+    flex: none;
+    color: var(--git-added-text);
+}
+
+.happy-file-browser__deleted {
+    display: block;
+    flex: none;
+    color: var(--git-removed-text);
+}
+
+/* ---- Search ----------------------------------------------------------- */
+
+/* Inset to the same edge as the control row and the file rows, so the field,
+   the scope control, and the listing all start on one line. No rule under it:
+   the field already reads as a box, and a hairline as well would cut this
+   narrow column into pieces. */
+.happy-file-browser__search {
+    display: flex;
+    flex: none;
+    padding: 0 var(--happy-panel-inset) 6px;
+}
+
+/* A search still waiting on the checkout says so by going quiet rather than by
+   replacing the rows underneath, which are still the last true answer. */
+.happy-file-browser__search[data-busy] {
+    opacity: 0.6;
+}
+
+.happy-file-browser__note {
+    display: flex;
+    flex: none;
+    align-items: center;
+    padding: 0 12px 6px;
+    color: var(--text-secondary);
+    font-size: 11px;
+    font-weight: 500;
+    line-height: 16px;
+}
+
+/* ---- Body ------------------------------------------------------------- */
+
+/* The region the listing fills. The tree inside it owns the scrolling and the
+   inset, so this is only the box that says how much room it has. */
+.happy-file-browser__body {
+    display: flex;
+    flex: 1 1 0%;
+    flex-direction: column;
+    min-height: 0;
+}

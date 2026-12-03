@@ -1,0 +1,195 @@
+/*
+ * C-019 Select — styled single-select dropdown (native overlay pattern).
+ *
+ * Contract: three control heights (28 / 36 / 44) on the 4px grid, an inset
+ * well with a hairline border and 6px radius, a real transparent `<select>`
+ * filling the control for native open/keyboard/click, a measurable value
+ * `<span>`, and a tuned chevron Icon. The value span and chevron are separate,
+ * non-overlapping flex items so each paints in its own box. Tokens only — every
+ * color, radius, and font is a `var(--*)`; the chevron glyph mass is owned
+ * and corrected by the Icon path data, so this file only pins its box.
+ */
+
+.happy-select,
+.happy-select * {
+    box-sizing: border-box;
+}
+
+.happy-select {
+    display: inline-flex;
+    flex-direction: column;
+    gap: 6px;
+    margin: 0;
+    color: var(--text);
+    font-family: var(--happy-font-ui);
+    font-synthesis: none;
+}
+
+.happy-select[data-full-width] {
+    display: flex;
+    width: 100%;
+}
+
+.happy-select[data-disabled] {
+    cursor: not-allowed;
+    opacity: 0.48;
+}
+
+/* ---- Label ------------------------------------------------------------- */
+
+.happy-select__label {
+    display: block;
+    color: var(--text-secondary);
+    font-family: var(--happy-font-ui);
+    font-size: 12px;
+    font-weight: 600;
+    line-height: 16px;
+    letter-spacing: 0;
+    font-synthesis: none;
+}
+
+/* ---- Control well ------------------------------------------------------ */
+
+.happy-select__control {
+    position: relative;
+    display: flex;
+    align-items: center;
+    width: 100%;
+    margin: 0;
+    padding: 0;
+    background: var(--input-background);
+    border: 1px solid var(--divider);
+    border-radius: var(--happy-radius-sm);
+    transition: border-color 120ms ease;
+}
+
+.happy-select[data-error] .happy-select__control {
+    border-color: var(--box-error-border);
+}
+
+.happy-select__control:focus-within {
+    border-color: var(--divider);
+    outline: 2px solid var(--radio-active);
+    outline-offset: 1px;
+}
+
+/* ---- Visible value text ------------------------------------------------ */
+
+.happy-select__value {
+    flex: 1 1 auto;
+    min-width: 0;
+    overflow: hidden;
+    color: var(--input-text);
+    font-family: var(--happy-font-ui);
+    font-weight: 500;
+    letter-spacing: 0;
+    font-synthesis: none;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.happy-select__value[data-placeholder] {
+    color: var(--input-placeholder);
+}
+
+/* ---- Chevron ----------------------------------------------------------- */
+
+.happy-select__chevron {
+    flex: none;
+    display: flex;
+    align-items: center;
+    color: var(--input-placeholder);
+    pointer-events: none;
+}
+
+/* ---- Native select overlay (transparent, owns interaction) ------------- */
+
+.happy-select__native {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    margin: 0;
+    padding: 0;
+    background: transparent;
+    border: none;
+    outline: none;
+    opacity: 0;
+    color: var(--input-text);
+    font-family: var(--happy-font-ui);
+    cursor: pointer;
+    appearance: none;
+    -webkit-appearance: none;
+    -moz-appearance: none;
+}
+
+.happy-select[data-disabled] .happy-select__native {
+    cursor: not-allowed;
+}
+
+/* Keep the popup list on the Happy surface where the engine allows it. */
+.happy-select__native option {
+    background: var(--surface-high);
+    color: var(--input-text);
+}
+
+/* ---- Sizes (heights on the 4px grid) ----------------------------------- */
+
+.happy-select[data-size="small"] .happy-select__control {
+    height: 28px;
+}
+
+.happy-select[data-size="small"] .happy-select__value {
+    padding: 0 8px 0 10px;
+    font-size: 12px;
+    line-height: 16px;
+}
+
+.happy-select[data-size="small"] .happy-select__chevron {
+    margin-right: 9px;
+}
+
+.happy-select[data-size="medium"] .happy-select__control {
+    height: 36px;
+}
+
+.happy-select[data-size="medium"] .happy-select__value {
+    padding: 0 8px 0 12px;
+    font-size: 13px;
+    line-height: 18px;
+}
+
+.happy-select[data-size="medium"] .happy-select__chevron {
+    margin-right: 11px;
+}
+
+.happy-select[data-size="large"] .happy-select__control {
+    height: 44px;
+}
+
+.happy-select[data-size="large"] .happy-select__value {
+    padding: 0 8px 0 14px;
+    font-size: 14px;
+    line-height: 20px;
+}
+
+.happy-select[data-size="large"] .happy-select__chevron {
+    margin-right: 13px;
+}
+
+/* ---- Hint / error message ---------------------------------------------- */
+
+.happy-select__message {
+    display: block;
+    color: var(--text-secondary);
+    font-family: var(--happy-font-ui);
+    font-size: 12px;
+    font-weight: 500;
+    line-height: 16px;
+    letter-spacing: 0;
+    font-synthesis: none;
+}
+
+.happy-select[data-error] .happy-select__message {
+    color: var(--box-error-text);
+}

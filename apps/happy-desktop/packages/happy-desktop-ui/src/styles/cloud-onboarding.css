@@ -1,0 +1,496 @@
+/* A Happy Cloud server's onboarding: one gate per page, drawn in SetupPage's
+   bands. Ink follows the onboarding foreground so the same body reads on the
+   sky and on the app's own surface. */
+/* Two lines, 4px under the form, whatever is said in them. A refusal longer
+   than that scrolls inside the box instead of pushing the page under it. */
+.happy-cloud-onboarding__hint {
+    display: flex;
+    flex: none;
+    flex-direction: column;
+    align-self: stretch;
+    box-sizing: border-box;
+    height: 36px;
+    padding-top: 4px;
+}
+
+/* The Team step's line, between the invite link and the invites: two lines
+   with no padding, the invite column's own gap above and below. It stays over
+   the list's fading edge so its words can still be read and scrolled. */
+.happy-cloud-onboarding__hint[data-place="list"] {
+    position: relative;
+    z-index: 1;
+    height: 32px;
+    padding-top: 0;
+}
+
+.happy-cloud-onboarding__hint-text {
+    flex: 1 1 auto;
+    min-height: 0;
+    margin: 0;
+    overflow: auto;
+    overflow-wrap: anywhere;
+    color: color-mix(in srgb, var(--onboarding-foreground) 72%, transparent);
+    font-family: var(--happy-font-ui);
+    font-size: 13px;
+    line-height: 16px;
+    text-align: center;
+}
+
+.happy-cloud-onboarding__hint-text[data-tone="attention"] {
+    color: var(--onboarding-foreground);
+    font-weight: 600;
+}
+
+/* Equal 16px on every side: the frame's content sits the same distance from
+   each edge. */
+.happy-cloud-onboarding__note {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    align-self: stretch;
+    box-sizing: border-box;
+    padding: 16px;
+    border-radius: 10px;
+    background: color-mix(in srgb, var(--onboarding-foreground) 6%, transparent);
+    box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--onboarding-foreground) 12%, transparent);
+    color: var(--onboarding-foreground);
+}
+
+.happy-cloud-onboarding__note-title {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    font-family: var(--happy-font-ui);
+    font-size: 13px;
+    font-weight: 600;
+    line-height: 16px;
+}
+
+.happy-cloud-onboarding__note-text {
+    margin: 0;
+    color: color-mix(in srgb, var(--onboarding-foreground) 78%, transparent);
+    font-family: var(--happy-font-ui);
+    font-size: 13px;
+    line-height: 20px;
+}
+
+/* The step bar on the sky: larger names, every step legible, and the step
+   you are on unmistakable. Colour alone changes between states, so no label
+   reflows as it lights. */
+.happy-cloud-onboarding .happy-segmented-progress {
+    color: var(--onboarding-foreground);
+}
+
+.happy-cloud-onboarding .happy-segmented-progress__track {
+    background: color-mix(in srgb, var(--onboarding-foreground) 16%, transparent);
+}
+
+.happy-cloud-onboarding .happy-segmented-progress__label {
+    color: color-mix(in srgb, var(--onboarding-foreground) 56%, transparent);
+    font-size: 12px;
+    font-weight: 600;
+    line-height: 16px;
+    opacity: 1;
+}
+
+/* A name longer than its track, as "Create your server" is in a narrow
+   window, takes a second line under the bar rather than an ellipsis. The bar
+   floats over the page, so nothing under it moves. */
+.happy-cloud-onboarding
+    .happy-segmented-progress[data-mode="steps"]
+    .happy-segmented-progress__label {
+    display: -webkit-box;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 2;
+    line-clamp: 2;
+    white-space: normal;
+    text-wrap: balance;
+}
+
+.happy-cloud-onboarding
+    .happy-segmented-progress__segment[data-state="pending"]
+    .happy-segmented-progress__label {
+    opacity: 1;
+}
+
+.happy-cloud-onboarding
+    .happy-segmented-progress__segment[data-state="done"]
+    .happy-segmented-progress__fill {
+    background: color-mix(in srgb, var(--onboarding-foreground) 48%, transparent);
+}
+
+.happy-cloud-onboarding
+    .happy-segmented-progress[data-mode="steps"]
+    .happy-segmented-progress__segment[data-state="running"]
+    .happy-segmented-progress__fill {
+    background: var(--onboarding-foreground);
+}
+
+.happy-cloud-onboarding
+    .happy-segmented-progress__segment[data-state="done"]
+    .happy-segmented-progress__label {
+    color: color-mix(in srgb, var(--onboarding-foreground) 72%, transparent);
+}
+
+.happy-cloud-onboarding
+    .happy-segmented-progress__segment[data-state="running"]
+    .happy-segmented-progress__label {
+    color: var(--onboarding-foreground);
+}
+
+/* Rows of plugins or invites: one framed list, each row the same 16px inset
+   on every side as the note above it. */
+.happy-cloud-onboarding__list {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    align-self: center;
+    width: 100%;
+    max-width: 480px;
+}
+
+/* Invites sent, oldest first, in the free room under the form: whatever the
+   body's area has left. The list scrolls inside that room and fades through
+   16px at each edge, as the step body does. Its scrollport reaches 16px past
+   the room at both ends, and 16px of its own space at each end keeps the rows
+   at rest exactly where the room puts them, clear of both fades. */
+.happy-cloud-onboarding__rows-room {
+    position: relative;
+    flex: 1 1 0;
+    min-height: 44px;
+}
+
+/* The bar's lane and 4px of air stand outside the column, so a row is as wide
+   as the invite link box above it whether or not the list scrolls. */
+.happy-cloud-onboarding__rows-room > .happy-scroll-area.happy-cloud-onboarding__rows-area {
+    position: absolute;
+    inset: -16px calc(-4px - var(--happy-scrollbar-track)) -16px 0;
+}
+
+.happy-cloud-onboarding__rows {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    overflow: hidden auto;
+    overscroll-behavior: contain;
+    /* Resting on the newest invite stays resting there when the room or the
+       rows settle after the list opened; anywhere else scrolls freely. */
+    scroll-snap-type: y proximity;
+    scroll-padding-block: 16px;
+    -webkit-mask-image: linear-gradient(
+        to bottom,
+        transparent,
+        black 16px,
+        black calc(100% - 16px),
+        transparent
+    );
+    mask-image: linear-gradient(
+        to bottom,
+        transparent,
+        black 16px,
+        black calc(100% - 16px),
+        transparent
+    );
+}
+
+/* With the list's gap, the 16px each end keeps clear of its fade. */
+.happy-cloud-onboarding__rows::before,
+.happy-cloud-onboarding__rows::after {
+    content: "";
+    flex: none;
+    height: 8px;
+}
+
+.happy-cloud-onboarding__rows > .happy-cloud-onboarding__row {
+    margin-right: 4px;
+}
+
+.happy-cloud-onboarding__rows > .happy-cloud-onboarding__row:last-child {
+    scroll-snap-align: end;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+    .happy-cloud-onboarding__rows {
+        scroll-behavior: smooth;
+    }
+}
+
+.happy-cloud-onboarding__row {
+    display: flex;
+    flex: none;
+    align-items: center;
+    gap: 12px;
+    box-sizing: border-box;
+    min-height: 64px;
+    padding: 12px 16px;
+    border-radius: 10px;
+    background: color-mix(in srgb, var(--onboarding-foreground) 6%, transparent);
+    box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--onboarding-foreground) 12%, transparent);
+    color: var(--onboarding-foreground);
+}
+
+/* A row's place before there is anything to say in it. */
+.happy-cloud-onboarding__row[data-pending] {
+    justify-content: center;
+    background: color-mix(in srgb, var(--onboarding-foreground) 3%, transparent);
+    box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--onboarding-foreground) 6%, transparent);
+}
+
+/* A row of one line: its 28px status box and 8px above and below it, which
+   leaves the email's ink 16px from the top of the frame, as it is from the left. */
+.happy-cloud-onboarding__row[data-size="compact"] {
+    min-height: 44px;
+    padding-block: 8px;
+}
+
+/* What arrives after the page is up fades into its place: a row into free
+   room, a row's words into a frame that was held for them, the link into the
+   line that offered it. Opacity only. */
+.happy-cloud-onboarding__rows > .happy-cloud-onboarding__row,
+.happy-cloud-onboarding__list > .happy-cloud-onboarding__row:not([data-pending]) > *,
+.happy-cloud-onboarding__link-text {
+    animation: happy-cloud-onboarding-arrive 160ms ease-out both;
+}
+
+@keyframes happy-cloud-onboarding-arrive {
+    from {
+        opacity: 0;
+    }
+
+    to {
+        opacity: 1;
+    }
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .happy-cloud-onboarding__rows > .happy-cloud-onboarding__row,
+    .happy-cloud-onboarding__list > .happy-cloud-onboarding__row:not([data-pending]) > *,
+    .happy-cloud-onboarding__link-text {
+        animation: none;
+    }
+}
+
+/* The box a row's button stands in, kept for whatever replaces the button. */
+.happy-cloud-onboarding__row-action {
+    display: flex;
+    flex: none;
+    align-items: center;
+    justify-content: center;
+    width: 96px;
+    height: 28px;
+}
+
+.happy-cloud-onboarding__row-text {
+    display: flex;
+    flex: 1 1 auto;
+    flex-direction: column;
+    gap: 2px;
+    min-width: 0;
+}
+
+.happy-cloud-onboarding__row-title {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    min-width: 0;
+    overflow: hidden;
+    font-family: var(--happy-font-ui);
+    font-size: 14px;
+    font-weight: 600;
+    line-height: 20px;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.happy-cloud-onboarding__row-detail {
+    overflow: hidden;
+    color: color-mix(in srgb, var(--onboarding-foreground) 72%, transparent);
+    font-family: var(--happy-font-ui);
+    font-size: 12px;
+    line-height: 16px;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+/* A finished row says so in the box its button took, so nothing moves. */
+.happy-cloud-onboarding__done {
+    display: flex;
+    flex: none;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+    min-width: 96px;
+    height: 28px;
+    color: var(--onboarding-foreground);
+    font-family: var(--happy-font-ui);
+    font-size: 13px;
+    font-weight: 500;
+    line-height: 16px;
+}
+
+.happy-cloud-onboarding__done .happy-icon {
+    color: var(--success);
+}
+
+.happy-cloud-onboarding__done[data-tone="attention"] .happy-icon {
+    color: var(--text-destructive);
+}
+
+.happy-cloud-onboarding__done[data-size="large"] {
+    height: 44px;
+    font-size: 16px;
+    line-height: 20px;
+}
+
+.happy-cloud-onboarding__invite {
+    display: flex;
+    flex: 1 1 auto;
+    flex-direction: column;
+    align-items: stretch;
+    align-self: center;
+    gap: 8px;
+    width: 100%;
+    max-width: 480px;
+}
+
+.happy-cloud-onboarding__invite-row {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+}
+
+.happy-cloud-onboarding__email {
+    flex: 1 1 auto;
+    min-width: 0;
+}
+
+.happy-cloud-onboarding__link-text {
+    min-width: 0;
+    overflow: hidden;
+    font-family: var(--happy-font-mono);
+    font-size: 12px;
+    line-height: 16px;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.happy-cloud-onboarding__stores {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 32px;
+}
+
+.happy-cloud-onboarding__store {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 8px;
+}
+
+.happy-cloud-onboarding__payment {
+    display: flex;
+    flex-direction: column;
+    align-items: stretch;
+    align-self: center;
+    gap: 12px;
+    width: 100%;
+    max-width: 420px;
+}
+
+.happy-cloud-onboarding__figure {
+    font-family: var(--happy-font-ui);
+    font-size: 24px;
+    font-weight: 600;
+    font-variant-numeric: lining-nums tabular-nums;
+    line-height: 32px;
+}
+
+.happy-cloud-onboarding__amounts {
+    display: flex;
+    gap: 8px;
+}
+
+.happy-cloud-onboarding__amounts > .happy-button {
+    flex: 1 1 0;
+    min-width: 0;
+}
+
+.happy-cloud-onboarding__notice {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    align-self: center;
+    width: 72px;
+    height: 72px;
+    border-radius: 50%;
+    background: color-mix(in srgb, var(--onboarding-foreground) 8%, transparent);
+    color: var(--onboarding-foreground);
+}
+
+.happy-cloud-onboarding__tag {
+    display: flex;
+    flex: none;
+    align-items: center;
+    height: 20px;
+    padding: 0 8px;
+    border-radius: 999px;
+    background: color-mix(in srgb, var(--onboarding-foreground) 10%, transparent);
+    color: var(--onboarding-foreground);
+    font-family: var(--happy-font-ui);
+    font-size: 11px;
+    font-weight: 600;
+    line-height: 20px;
+}
+
+.happy-cloud-onboarding__tag[data-tone="attention"] {
+    background: color-mix(in srgb, var(--box-warning-border) 24%, transparent);
+}
+
+.happy-cloud-onboarding__email .happy-text-field__control[data-size="large"] {
+    height: 44px;
+    border-radius: 10px;
+}
+
+/* Four tiles side by side need more measure than a paragraph, like the local
+   setup's assistants page. */
+.happy-cloud-onboarding--wide .happy-setup-page__body {
+    max-width: 720px;
+}
+
+.happy-agent-onboarding-settings__value {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-end;
+    gap: 2px;
+    color: var(--text);
+    font-size: 13px;
+    line-height: 18px;
+}
+
+.happy-cloud-onboarding__notice-body {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 16px;
+}
+
+.happy-cloud-onboarding__next {
+    max-width: 360px;
+    margin: 0;
+    color: color-mix(in srgb, var(--onboarding-foreground) 72%, transparent);
+    font-family: var(--happy-font-ui);
+    font-size: 13px;
+    line-height: 20px;
+    text-align: center;
+}
+
+/* The server a subtitle names, set in bold within its one paragraph. */
+.happy-cloud-onboarding__copy-strong {
+    font-weight: 700;
+}
+
+/* Under a picture above the title, the name field opens the body. */
+.happy-setup-page[data-art] .happy-profile-setup__name {
+    margin-top: 0;
+}

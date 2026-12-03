@@ -1,0 +1,131 @@
+/*
+ * Working-tree diff viewer — a deliberately quiet, full-pane code surface.
+ * Pierre Diffs renders inside Shadow DOM; inherited custom properties align its
+ * typography, material, and colors with Happy without coupling to Pierre's
+ * internals.
+ */
+
+.happy-changed-file-diff {
+    display: flex;
+    flex-direction: column;
+    width: 100%;
+    height: 100%;
+    min-height: 0;
+    background: var(--surface);
+    color: var(--text);
+}
+
+/* The mode switch sits above the code and stays put while it scrolls. */
+.happy-changed-file-diff__bar {
+    box-sizing: border-box;
+    flex: none;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    height: var(--happy-subheader-height);
+    padding: 0 8px;
+    background: var(--surface);
+    box-shadow: inset 0 -1px var(--divider);
+}
+
+.happy-changed-file-diff__bar-end {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+}
+
+.happy-changed-file-diff__body {
+    display: flex;
+    flex: 1 1 auto;
+    flex-direction: column;
+    width: 100%;
+    min-width: 0;
+    min-height: 0;
+    /* Preview and Edit hand scrolling to their own inner viewers. */
+    overflow: hidden;
+}
+
+.happy-changed-file-diff[data-mode="unified"] .happy-changed-file-diff__body,
+.happy-changed-file-diff[data-mode="split"] .happy-changed-file-diff__body {
+    /*
+     * The renderer owns both scroll axes: Pierre keeps horizontal scrolling
+     * inside each code column, while the renderer host owns the one vertical
+     * scrollport for the whole file. Keeping the body clipped prevents a
+     * second scrollport from reserving a blank lane beside the rows.
+     */
+    overflow: hidden;
+}
+
+.happy-changed-file-diff__viewport {
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+    scrollbar-gutter: auto;
+}
+
+.happy-changed-file-diff[data-mode="unified"] .happy-changed-file-diff__viewport,
+.happy-changed-file-diff[data-mode="split"] .happy-changed-file-diff__viewport {
+    display: block;
+    overflow-x: hidden;
+    overflow-y: auto;
+    scrollbar-gutter: stable;
+}
+
+/* The file itself is a whole viewer that owns its own scrolling — a document
+   with a reading measure, a picture on a stage, an editor — so the pane hands
+   it the region rather than scrolling it from outside, which would give the
+   same content two scrollbars. */
+.happy-changed-file-diff[data-mode="rendered"] .happy-changed-file-diff__body,
+.happy-changed-file-diff[data-mode="file"] .happy-changed-file-diff__body {
+    display: flex;
+    overflow: hidden;
+}
+
+.happy-changed-file-diff__renderer {
+    display: block;
+    flex: none;
+    width: 100%;
+    min-width: 0;
+    min-height: 100%;
+    overflow: visible;
+    /* The bar is the product's own (styles/scrollbar.css), the same one the
+       file viewer's editor and every panel draw: it appears while this pane is
+       being scrolled and is gone otherwise. It is an overlay and takes no
+       layout, so a row's green or red runs to the pane edge and continues
+       underneath it.
+
+       Type, material, and colour come from `.happy-diff-surface`, which this
+       element also carries: they are shared with the review stream, because a
+       diff should not change its size or its green because of which surface
+       opened it. */
+}
+
+/* The two steps through the change read as one control, so they sit together
+   with no gap between them and a normal one to whatever is beside them. */
+.happy-changed-file-diff__steps {
+    display: flex;
+    flex: none;
+    align-items: center;
+}
+
+/* The same code editor the file tab uses: editing a change should not look like
+   a different application from editing the file it is a change to. */
+.happy-changed-file-diff__editor {
+    width: 100%;
+    height: 100%;
+}
+
+.happy-changed-file-diff__updating {
+    flex: none;
+    padding: 3px 7px;
+    border: 1px solid var(--divider);
+    border-radius: var(--happy-radius-pill);
+    background: var(--surface-high);
+    color: var(--text-secondary);
+    font-family: var(--happy-font-ui);
+    font-size: 11px;
+    font-weight: 600;
+    line-height: 16px;
+    pointer-events: none;
+}

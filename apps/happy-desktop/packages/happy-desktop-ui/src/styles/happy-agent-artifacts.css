@@ -1,0 +1,890 @@
+/*
+ * P-017 Happy Agent artifacts: the catalog page, the list beside a chat, and
+ * the viewer for one artifact.
+ *
+ * The catalog is read down the content column every page of the main lane
+ * shares, under a surface header that stands on the same column. A row is one
+ * button: the type glyph, then the title over a line of facts. The viewer is a
+ * header on that column and the version on screen — a document or a page on
+ * the column too, a picture, a video, or a PDF across the whole pane — with its
+ * history beside it when asked for.
+ *
+ * Layout is flexbox throughout; colors, radii, and type come only from theme
+ * roles.
+ */
+
+/* ---- Catalog page ------------------------------------------------------ */
+
+.happy-agent-artifacts {
+    display: flex;
+    flex: 1 1 0%;
+    flex-direction: column;
+    min-width: 0;
+    min-height: 0;
+    width: 100%;
+    background: var(--surface);
+    color: var(--text);
+    font-family: var(--happy-font-ui);
+    font-synthesis: none;
+}
+
+/* ---- Header band -------------------------------------------------------
+   The band itself is the shared PanelHeader, so its height, inset, and drag
+   contract are a chat header's. These rules only lay out what it carries:
+   the title and its subtitle on one baseline, then the trailing controls.
+   The catalog's stands on the content column its list is read down. The
+   viewer's spans the whole pane at a header's own inset, since what it heads
+   — a page, a picture, an app — is the whole pane; only a document is read
+   down the column, under it. */
+
+.happy-agent-artifacts__header {
+    padding-inline: var(--happy-content-inline);
+}
+
+/* Under a tab strip: a slim toolbar at a tab toolbar's own small edge inset,
+   with the smaller title a tab's content carries. */
+.happy-agent-artifact-header--compact {
+    display: flex;
+    flex: none;
+    align-items: center;
+    gap: 8px;
+    box-sizing: border-box;
+    width: 100%;
+    height: 36px;
+    padding: 0 8px 0 12px;
+}
+
+.happy-agent-artifact-header--compact .happy-agent-artifact-header__title {
+    font-size: 13px;
+    line-height: 18px;
+}
+
+.happy-agent-artifact-header--compact .happy-agent-artifact-header__subtitle {
+    font-size: 12px;
+    line-height: 18px;
+}
+
+.happy-agent-artifact-header__heading {
+    display: flex;
+    flex: 1 1 0%;
+    align-items: baseline;
+    gap: 8px;
+    min-width: 0;
+}
+
+/* The artifact's own picture, before its title, as a Surface's stood in its row. */
+.happy-agent-artifact-header__mark {
+    flex: none;
+    width: 24px;
+    height: 24px;
+    border-radius: 6px;
+    overflow: hidden;
+}
+
+.happy-agent-artifact-header__title {
+    flex: 0 1 auto;
+    min-width: 0;
+    margin: 0;
+    overflow: hidden;
+    color: var(--text);
+    font-size: 15px;
+    font-weight: 600;
+    line-height: 20px;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.happy-agent-artifact-header__subtitle {
+    flex: 0 1 auto;
+    min-width: 0;
+    overflow: hidden;
+    color: var(--text-secondary);
+    font-size: 13px;
+    line-height: 20px;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.happy-agent-artifact-header__trailing {
+    display: flex;
+    flex: none;
+    align-items: center;
+    gap: 4px;
+}
+
+/* The filters and the rows below them sit on the column's gutter, so the
+   title, the filters, and each row's highlight share one leading edge. */
+.happy-agent-artifacts__filters {
+    display: flex;
+    flex: 0 0 auto;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px 12px;
+    box-sizing: border-box;
+    width: 100%;
+    padding: 0 var(--happy-content-inline) 12px;
+}
+
+.happy-agent-artifacts__scroll {
+    flex: 1 1 auto;
+    min-height: 0;
+    width: 100%;
+}
+
+.happy-agent-artifacts__scroll-viewport {
+    display: flex;
+    flex-direction: column;
+    overflow-y: auto;
+}
+
+.happy-agent-artifacts__content {
+    display: flex;
+    flex: 1 0 auto;
+    flex-direction: column;
+    gap: 12px;
+    box-sizing: border-box;
+    width: 100%;
+    max-width: var(--happy-content-measure);
+    margin-inline: auto;
+    padding: 4px var(--happy-content-gutter) 48px;
+}
+
+.happy-agent-artifacts__list {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    width: 100%;
+}
+
+.happy-agent-artifacts__item {
+    display: flex;
+    min-width: 0;
+}
+
+.happy-agent-artifacts__more {
+    display: flex;
+    justify-content: center;
+}
+
+/* ---- Row --------------------------------------------------------------- */
+
+.happy-agent-artifact-row {
+    display: flex;
+    flex: 1 1 auto;
+    align-items: center;
+    gap: 12px;
+    box-sizing: border-box;
+    min-width: 0;
+    margin: 0;
+    padding: 8px;
+    border: 0;
+    border-radius: var(--happy-radius-md);
+    background: transparent;
+    color: var(--text);
+    font: inherit;
+    text-align: left;
+    cursor: pointer;
+}
+
+.happy-agent-artifact-row[data-density="panel"] {
+    gap: 8px;
+    padding: 6px 8px;
+}
+
+.happy-agent-artifact-row:hover {
+    background: var(--surface-pressed);
+}
+
+.happy-agent-artifact-row[aria-current="true"] {
+    background: var(--surface-selected);
+}
+
+.happy-agent-artifact-row:focus-visible {
+    outline: 2px solid var(--text-link);
+    outline-offset: -2px;
+}
+
+/* Every row leads with one 16:9 slot, so every row is one height whatever it
+   shows: a wide cover across it, a square one whole in its middle, or the
+   type's glyph. The sizes are `THUMBNAIL` in HappyAgentArtifactRow.tsx. */
+.happy-agent-artifact-row__thumbnail {
+    display: flex;
+    flex: 0 0 auto;
+    align-items: center;
+    justify-content: center;
+    overflow: hidden;
+    width: 80px;
+    height: 45px;
+    border-radius: var(--happy-radius-md);
+    background: var(--surface-high);
+    color: var(--text-secondary);
+}
+
+.happy-agent-artifact-row[data-density="panel"] .happy-agent-artifact-row__thumbnail {
+    width: 64px;
+    height: 36px;
+    border-radius: var(--happy-radius-sm);
+}
+
+/* The slot clips and rounds the picture; a square one stands on the slot's
+   own colour, so it has no corners or hairline of its own. */
+.happy-agent-artifact-row__cover.happy-media-image-tile {
+    border-radius: 0;
+    background: transparent;
+}
+
+.happy-agent-artifact-row__cover.happy-media-image-tile::after {
+    content: none;
+}
+
+.happy-agent-artifact-row__text {
+    display: flex;
+    flex: 1 1 auto;
+    flex-direction: column;
+    gap: 2px;
+    min-width: 0;
+}
+
+.happy-agent-artifact-row__headline {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    min-width: 0;
+}
+
+.happy-agent-artifact-row__title {
+    flex: 0 1 auto;
+    min-width: 0;
+    overflow: hidden;
+    font-size: 14px;
+    font-weight: 600;
+    line-height: 20px;
+    letter-spacing: -0.01em;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.happy-agent-artifact-row[data-density="panel"] .happy-agent-artifact-row__title {
+    font-size: 13px;
+    line-height: 18px;
+}
+
+.happy-agent-artifact-row[data-status="deleted"] .happy-agent-artifact-row__title {
+    color: var(--text-secondary);
+    text-decoration: line-through;
+}
+
+.happy-agent-artifact-row__version {
+    flex: 0 0 auto;
+    margin-left: auto;
+    color: var(--text-secondary);
+    font-family: var(--happy-font-mono);
+    font-size: 11px;
+    line-height: 16px;
+    font-variant-numeric: tabular-nums lining-nums;
+}
+
+.happy-agent-artifact-row__meta {
+    display: flex;
+    flex-wrap: nowrap;
+    align-items: baseline;
+    gap: 6px;
+    min-width: 0;
+    overflow: hidden;
+    color: var(--text-secondary);
+    font-size: 12px;
+    line-height: 16px;
+    white-space: nowrap;
+}
+
+.happy-agent-artifact-row__meta-part {
+    flex: 0 1 auto;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+.happy-agent-artifact-row__meta-dot,
+.happy-agent-artifact-row__meta-time {
+    flex: 0 0 auto;
+}
+
+/* ---- Panel beside a chat ---------------------------------------------- */
+
+.happy-agent-artifacts-panel {
+    display: flex;
+    flex: 1 1 0%;
+    flex-direction: column;
+    min-width: 0;
+    min-height: 0;
+    width: 100%;
+    background: var(--surface);
+    color: var(--text);
+    font-family: var(--happy-font-ui);
+    font-synthesis: none;
+}
+
+.happy-agent-artifacts-panel__scope {
+    display: flex;
+    flex: 0 0 auto;
+    padding: 8px 12px;
+}
+
+.happy-agent-artifacts-panel__scroll {
+    flex: 1 1 auto;
+    min-height: 0;
+    width: 100%;
+}
+
+.happy-agent-artifacts-panel__scroll-viewport {
+    display: flex;
+    flex-direction: column;
+    overflow-y: auto;
+}
+
+.happy-agent-artifacts-panel__content {
+    display: flex;
+    flex: 1 0 auto;
+    flex-direction: column;
+    gap: 8px;
+    box-sizing: border-box;
+    width: 100%;
+    padding: 4px 8px 24px;
+}
+
+.happy-agent-artifacts-panel__list {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+}
+
+.happy-agent-artifacts-panel__item {
+    display: flex;
+    min-width: 0;
+}
+
+.happy-agent-artifacts-panel__more {
+    display: flex;
+    justify-content: center;
+}
+
+/* ---- Viewer ------------------------------------------------------------ */
+
+.happy-agent-artifact-viewer {
+    display: flex;
+    flex: 1 1 0%;
+    flex-direction: column;
+    min-width: 0;
+    min-height: 0;
+    width: 100%;
+    background: var(--surface);
+    color: var(--text);
+    font-family: var(--happy-font-ui);
+    font-synthesis: none;
+}
+
+/* The rule runs across the pane; the banner above it stands on the column. */
+.happy-agent-artifact-viewer__older {
+    display: flex;
+    flex: 0 0 auto;
+    padding: 12px var(--happy-content-inline);
+    border-bottom: 1px solid var(--divider);
+}
+
+/* The picture field is opened from the Picture menu and never drawn. */
+.happy-agent-artifact-viewer__image-field {
+    display: none;
+}
+
+/* Why a diff the reader asked for is not drawn, above the document shown instead. */
+.happy-agent-artifact-viewer__note {
+    display: flex;
+    flex: 0 0 auto;
+    padding: 12px var(--happy-content-inline);
+    border-bottom: 1px solid var(--divider);
+}
+
+.happy-agent-artifact-viewer__main {
+    display: flex;
+    flex: 1 1 0%;
+    flex-direction: row;
+    min-width: 0;
+    min-height: 0;
+}
+
+.happy-agent-artifact-viewer__body {
+    position: relative;
+    display: flex;
+    flex: 1 1 0%;
+    flex-direction: column;
+    min-width: 0;
+    min-height: 0;
+}
+
+/* Full screen, the slot is the whole screen: it keeps the surface it was laid
+   on rather than the engine's black backdrop, unless the version names a
+   colour, which its own style still paints. */
+.happy-agent-artifact-viewer__body:fullscreen {
+    background: var(--surface);
+}
+
+/* Says once how to leave, then fades so it never sits over the app. */
+.happy-agent-artifact-viewer__full-screen-hint {
+    position: absolute;
+    top: 24px;
+    left: 50%;
+    padding: 8px 16px;
+    border-radius: var(--happy-radius-pill);
+    background: color-mix(in srgb, var(--text) 80%, transparent);
+    color: var(--surface);
+    font-size: 13px;
+    line-height: 18px;
+    pointer-events: none;
+    transform: translateX(-50%);
+    animation: happy-agent-artifact-full-screen-hint 2400ms ease-in forwards;
+}
+
+@keyframes happy-agent-artifact-full-screen-hint {
+    0%,
+    80% {
+        opacity: 1;
+    }
+    100% {
+        opacity: 0;
+        visibility: hidden;
+    }
+}
+
+.happy-agent-artifact-viewer__document {
+    flex: 1 1 0%;
+    min-height: 0;
+    width: 100%;
+    border: 0;
+}
+
+/* A live artifact's page fills the slot. It is a site written for a browser,
+   so it gets the paper a browser puts under a page that paints none. */
+.happy-agent-artifact-live {
+    position: relative;
+    display: flex;
+    flex: 1 1 0%;
+    flex-direction: column;
+    min-width: 0;
+    min-height: 0;
+    overflow: hidden;
+}
+
+.happy-agent-artifact-live[data-state="page"] {
+    background: var(--page-canvas);
+}
+
+.happy-agent-artifact-live[data-state="unavailable"] {
+    justify-content: center;
+    gap: 8px;
+    padding: 24px;
+}
+
+.happy-agent-artifact-live > webview {
+    display: flex;
+    flex: 1 1 0%;
+    width: 100%;
+    min-width: 0;
+    min-height: 0;
+    border: 0;
+}
+
+/* Covers the blank guest rather than replacing it, so the guest keeps its
+   size and process while the next attempt loads. */
+.happy-agent-artifact-live__error {
+    position: absolute;
+    inset: 0;
+    box-sizing: border-box;
+    display: flex;
+    flex-direction: column;
+    justify-content: center;
+    gap: 8px;
+    padding: 24px;
+    background: var(--surface);
+}
+
+.happy-agent-artifact-live__address,
+.happy-agent-artifact-live__error-code {
+    margin: 0;
+    color: var(--text-secondary);
+    font-family: var(--happy-font-mono);
+    font-size: 12px;
+    line-height: 16px;
+    text-align: center;
+    overflow-wrap: anywhere;
+}
+
+.happy-agent-artifact-live__address {
+    user-select: text;
+}
+
+/* The document reads on the slot it is shown in, not on a surface of its own. */
+.happy-markdown-document.happy-agent-artifact-viewer__markdown {
+    background: transparent;
+}
+
+/* A Gen UI version reads like a reply: one chat-width column on the surface,
+   with room on each side for a card's frame to stand out from it. */
+.happy-agent-artifact-viewer__gen-ui {
+    flex: 1 1 0%;
+    min-width: 0;
+    min-height: 0;
+}
+
+.happy-agent-artifact-viewer__gen-ui-viewport {
+    display: flex;
+    flex-direction: column;
+    overflow: auto;
+}
+
+.happy-agent-artifact-viewer__gen-ui-column {
+    display: flex;
+    flex-direction: column;
+    box-sizing: border-box;
+    width: 100%;
+    max-width: var(--happy-content-measure);
+    margin-inline: auto;
+    padding: 24px calc(var(--happy-content-gutter) + var(--happy-chat-frame-outset));
+}
+
+.happy-agent-artifact-viewer__fallback {
+    display: flex;
+    flex-direction: column;
+    gap: 16px;
+    align-self: center;
+    box-sizing: border-box;
+    width: 100%;
+    max-width: var(--happy-content-measure);
+    padding: 24px var(--happy-content-gutter);
+}
+
+.happy-agent-artifact-viewer__file-card {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    padding: 12px;
+    border: 1px solid var(--divider);
+    border-radius: var(--happy-radius-md);
+}
+
+.happy-agent-artifact-viewer__file-card-glyph {
+    display: flex;
+    flex: 0 0 auto;
+    align-items: center;
+    justify-content: center;
+    width: 40px;
+    height: 40px;
+    border-radius: var(--happy-radius-sm);
+    background: var(--surface-high);
+    color: var(--text-secondary);
+}
+
+.happy-agent-artifact-viewer__file-card-text {
+    display: flex;
+    flex: 1 1 auto;
+    flex-direction: column;
+    gap: 2px;
+    min-width: 0;
+}
+
+.happy-agent-artifact-viewer__file-card-name {
+    overflow: hidden;
+    font-size: 14px;
+    font-weight: 600;
+    line-height: 20px;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.happy-agent-artifact-viewer__file-card-meta {
+    color: var(--text-secondary);
+    font-size: 12px;
+    line-height: 16px;
+}
+
+/* ---- Static page preview ---------------------------------------------- */
+
+.happy-agent-artifact-html {
+    display: flex;
+    flex: 1 1 0%;
+    flex-direction: column;
+    min-width: 0;
+    min-height: 0;
+}
+
+/* A column, so the banner, which never shrinks along its stack, takes the
+   pane's width and wraps its text rather than running out of the pane. */
+.happy-agent-artifact-html__notice {
+    display: flex;
+    flex: 0 0 auto;
+    flex-direction: column;
+    padding: 8px var(--happy-content-inline);
+}
+
+.happy-agent-artifact-html__frame {
+    flex: 1 1 0%;
+    min-height: 0;
+    width: 100%;
+    border: 0;
+    border-top: 1px solid var(--divider);
+}
+
+/* ---- Image series ------------------------------------------------------ */
+
+.happy-agent-artifact-gallery {
+    display: flex;
+    flex: 1 1 0%;
+    flex-direction: column;
+    min-width: 0;
+    min-height: 0;
+}
+
+.happy-agent-artifact-gallery__stage {
+    display: flex;
+    flex: 1 1 0%;
+    min-width: 0;
+    min-height: 0;
+}
+
+/* Where the large picture is in the run, between the bar's step buttons. */
+.happy-agent-artifact-gallery__position {
+    display: flex;
+    flex: none;
+    align-items: center;
+    padding: 0 2px;
+    color: var(--text-secondary);
+    font-family: var(--happy-font-mono);
+    font-size: 11px;
+    font-weight: 500;
+    font-variant-numeric: tabular-nums;
+    line-height: 16px;
+    white-space: nowrap;
+}
+
+.happy-agent-artifact-gallery__strip {
+    flex: 0 0 auto;
+    width: 100%;
+    border-top: 1px solid var(--divider);
+}
+
+.happy-agent-artifact-gallery__strip-viewport {
+    display: flex;
+    overflow-x: auto;
+}
+
+.happy-agent-artifact-gallery__thumbs {
+    display: flex;
+    flex: 0 0 auto;
+    gap: 8px;
+    padding: 8px 12px;
+}
+
+.happy-agent-artifact-gallery__thumb {
+    display: flex;
+    flex: 0 0 auto;
+    align-items: center;
+    justify-content: center;
+    box-sizing: border-box;
+    width: 64px;
+    height: 64px;
+    margin: 0;
+    padding: 2px;
+    overflow: hidden;
+    border: 2px solid transparent;
+    border-radius: var(--happy-radius-md);
+    background: var(--surface-high);
+    cursor: pointer;
+}
+
+.happy-agent-artifact-gallery__thumb[aria-pressed="true"] {
+    border-color: var(--text-link);
+}
+
+.happy-agent-artifact-gallery__thumb:focus-visible {
+    outline: 2px solid var(--text-link);
+    outline-offset: 2px;
+}
+
+.happy-agent-artifact-gallery__thumb-image {
+    display: block;
+    width: 100%;
+    height: 100%;
+    /* Parallel to the thumb's corner: its radius less the 4px border-and-padding inset. */
+    border-radius: calc(var(--happy-radius-md) - 4px);
+    object-fit: cover;
+}
+
+/* ---- History column --------------------------------------------------- */
+
+.happy-agent-artifact-history {
+    display: flex;
+    flex: 0 0 260px;
+    flex-direction: column;
+    min-height: 0;
+    border-left: 1px solid var(--divider);
+}
+
+.happy-agent-artifact-history__scroll {
+    flex: 1 1 auto;
+    min-height: 0;
+    width: 100%;
+}
+
+.happy-agent-artifact-history__scroll-viewport {
+    display: flex;
+    flex-direction: column;
+    overflow-y: auto;
+}
+
+.happy-agent-artifact-history__content {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    box-sizing: border-box;
+    width: 100%;
+    padding: 12px 8px 24px;
+}
+
+.happy-agent-artifact-history__heading {
+    margin: 0;
+    padding: 4px 8px 0;
+    color: var(--text-secondary);
+    font-family: var(--happy-font-mono);
+    font-size: 11px;
+    font-weight: 700;
+    line-height: 16px;
+    letter-spacing: 0.04em;
+    text-transform: uppercase;
+}
+
+.happy-agent-artifact-history__note {
+    margin: 0;
+    padding: 0 8px;
+    color: var(--text-secondary);
+    font-size: 13px;
+    line-height: 18px;
+}
+
+.happy-agent-artifact-history__versions {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    margin: 0;
+    padding: 0;
+    list-style: none;
+}
+
+.happy-agent-artifact-history__version {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    box-sizing: border-box;
+    width: 100%;
+    margin: 0;
+    padding: 8px;
+    border: 0;
+    border-radius: var(--happy-radius-md);
+    background: transparent;
+    color: var(--text);
+    font: inherit;
+    text-align: left;
+    cursor: pointer;
+}
+
+.happy-agent-artifact-history__version:hover {
+    background: var(--surface-pressed);
+}
+
+.happy-agent-artifact-history__version[aria-current="true"] {
+    background: var(--surface-selected);
+}
+
+.happy-agent-artifact-history__version:focus-visible {
+    outline: 2px solid var(--text-link);
+    outline-offset: -2px;
+}
+
+.happy-agent-artifact-history__version-line {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+}
+
+.happy-agent-artifact-history__version-number {
+    font-size: 13px;
+    font-weight: 600;
+    line-height: 18px;
+}
+
+.happy-agent-artifact-history__version-meta {
+    overflow: hidden;
+    color: var(--text-secondary);
+    font-size: 12px;
+    line-height: 16px;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+/* ---- File list --------------------------------------------------------- */
+
+.happy-agent-artifact-files {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    margin: 0;
+    padding: 0;
+    list-style: none;
+}
+
+.happy-agent-artifact-files__item {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    min-width: 0;
+    padding: 2px 0 2px 8px;
+}
+
+.happy-agent-artifact-files__text {
+    display: flex;
+    flex: 1 1 auto;
+    flex-direction: column;
+    min-width: 0;
+}
+
+.happy-agent-artifact-files__name {
+    overflow: hidden;
+    font-size: 13px;
+    line-height: 18px;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.happy-agent-artifact-files__meta {
+    color: var(--text-secondary);
+    font-size: 12px;
+    line-height: 16px;
+}
+
+/* ---- Delete confirmation ---------------------------------------------- */
+
+.happy-agent-artifact-delete-dialog__body {
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+}
+
+.happy-agent-artifact-delete-dialog__message {
+    color: var(--text-secondary);
+    font-size: 14px;
+    line-height: 20px;
+}
+
+.happy-agent-artifact-delete-dialog__actions {
+    display: flex;
+    justify-content: flex-end;
+    gap: 8px;
+}

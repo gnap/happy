@@ -1,0 +1,1142 @@
+/*
+ * AppShell — Happy desktop window composition.
+ *
+ * Flat native-style surfaces fill the desktop window. The title bar,
+ * navigation, workspace, and optional inspector meet on shared hairlines rather
+ * than floating as separate rounded cards.
+ *
+ * Happy's native desktop minimum is 760×670. The shell's own floor sits a
+ * little below it, at 720×640, where the side lanes still leave a real 140px
+ * workspace; the resize hit lanes overlay the joins instead of consuming more
+ * room.
+ */
+
+.happy-desktop-app-shell {
+    /* What each region keeps at the shell's 720px floor. */
+    --happy-desktop-app-shell-lane-min: 250px;
+    --happy-desktop-app-shell-workspace-min: 140px;
+    position: relative;
+    box-sizing: border-box;
+    display: flex;
+    flex-direction: column;
+    width: 100%;
+    height: 100%;
+    min-width: 720px;
+    min-height: 640px;
+    overflow: hidden;
+    background-color: var(--header-background);
+    color: var(--text);
+    font-family: var(--happy-font-ui);
+    font-synthesis: none;
+}
+
+/* An embedded shell owns only the workspace and inspector inside a window-level
+   shell. The outer shell enforces the desktop minimum and keeps navigation
+   mounted, so this surface must shrink to the region it is given. */
+.happy-desktop-app-shell[data-embedded] {
+    min-width: 0;
+    min-height: 0;
+}
+
+/* Integrated window chrome shares a single band with the pane's tabs. */
+.happy-desktop-app-shell[data-navigation-chrome="integrated"] {
+    --happy-integrated-leading-inset: var(--happy-panel-inset);
+    --happy-integrated-band-height: 40px;
+    /* The desktop minimum is a window size, and a zoomed window lays out in
+       fewer pixels than it has: the shell keeps to the window, so its footer
+       and composer stay on screen at any zoom. */
+    min-width: min(720px, 100%);
+    min-height: min(640px, 100%);
+}
+
+/* In a desktop window the band is the native title bar's, in a window and in
+   full screen alike, so the rows below it and the connection rail's band beside
+   it hold one height as the lights come and go. */
+.happy-desktop-app-shell[data-navigation-chrome="integrated"][data-window-controls] {
+    --happy-integrated-band-height: var(--happy-window-controls-height);
+}
+
+/* The sidebar toggle holds one window position per window mode, whether the
+   sidebar is open or folded and whether the connection rail shows. While macOS
+   draws its traffic lights (a macOS window, not full screen) it starts where
+   their lane ends; `data-window-traffic-lights` is set only then. */
+.happy-desktop-app-shell[data-navigation-chrome="integrated"][data-window-traffic-lights] {
+    --happy-integrated-leading-inset: var(--happy-window-controls-width);
+}
+
+/* Beside the rail the shell starts past it, so the same window position is the
+   lane's end less the rail. */
+.happy-desktop-app-shell[data-navigation-chrome="integrated"][data-window-traffic-lights][data-connection-rail] {
+    --happy-integrated-leading-inset: max(
+        var(--happy-panel-inset),
+        calc(var(--happy-window-controls-width) - var(--happy-connections-rail-width))
+    );
+}
+
+/* Without the lights — macOS full screen, Windows, Linux — no lane is held for
+   them: the toggle's glyph
+   starts on the sidebar's own glyph column, 18px from the window's edge. Beside
+   the rail the controls reach back over the rail's title band to that same
+   window position. */
+.happy-desktop-app-shell[data-navigation-chrome="integrated"][data-window-controls]:not(
+    [data-window-traffic-lights]
+) {
+    --happy-integrated-leading-inset: 12px;
+}
+
+.happy-desktop-app-shell[data-navigation-chrome="integrated"][data-window-controls]:not(
+    [data-window-traffic-lights]
+)[data-connection-rail] {
+    --happy-integrated-leading-reach: var(--happy-connections-rail-width);
+}
+
+/* Reaching over the rail means leaving the shell's clipped boxes: the controls
+   are placed against the connection surface (the containing block its layout
+   containment makes), whose top-left is the shell's own. */
+.happy-desktop-app-shell[data-navigation-chrome="integrated"][data-window-controls]:not(
+        [data-window-traffic-lights]
+    )[data-connection-rail]
+    .happy-desktop-app-shell__sidebar-controls {
+    position: fixed;
+}
+
+.happy-desktop-app-shell[data-navigation-chrome="integrated"] .happy-sidebar__header,
+.happy-desktop-app-shell[data-navigation-chrome="integrated"][data-window-controls]
+    .happy-sidebar__header {
+    height: var(--happy-integrated-band-height);
+}
+
+.happy-desktop-app-shell[data-navigation-chrome="integrated"] .happy-tabbed-pane {
+    --happy-tabbed-pane-bar-height: var(--happy-integrated-band-height);
+}
+
+.happy-desktop-app-shell[data-navigation-chrome="integrated"]
+    .happy-tabbed-pane
+    .happy-tabbed-pane__bar {
+    align-items: center;
+    background: var(--groupped-background);
+}
+
+.happy-desktop-app-shell[data-navigation-chrome="integrated"] .happy-tabbed-pane__scroller,
+.happy-desktop-app-shell[data-navigation-chrome="integrated"] .happy-tabbed-pane__strip,
+.happy-desktop-app-shell[data-navigation-chrome="integrated"] .happy-tabbed-pane__tabs {
+    height: 100%;
+}
+
+.happy-desktop-app-shell[data-navigation-chrome="integrated"] .happy-tabs .happy-tabs__tab {
+    height: 100%;
+}
+
+.happy-desktop-app-shell[data-navigation-chrome="integrated"]
+    .happy-desktop-app-shell__sidebar-collapse,
+.happy-desktop-app-shell[data-navigation-chrome="integrated"][data-window-controls]
+    .happy-desktop-app-shell__sidebar-collapse {
+    top: calc((var(--happy-integrated-band-height) - 28px) / 2);
+    left: var(--happy-integrated-leading-inset);
+    right: auto;
+}
+
+.happy-desktop-app-shell[data-navigation-chrome="integrated"] .happy-desktop-app-shell__reveal {
+    align-items: stretch;
+    width: calc(var(--happy-integrated-leading-inset) + 64px + var(--happy-panel-inset));
+    padding: 0;
+}
+
+.happy-desktop-app-shell__reveal-controls {
+    display: flex;
+    align-items: center;
+    align-self: flex-start;
+    gap: 4px;
+    height: var(--happy-integrated-band-height);
+    padding-left: var(--happy-integrated-leading-inset);
+}
+
+/* The collapsed control cluster overlays only the header; the transcript keeps
+   the full width below it, directly beside the connection rail. */
+.happy-desktop-app-shell[data-navigation-chrome="integrated"][data-sidebar-collapsed-layout="overlay"]
+    .happy-desktop-app-shell__reveal {
+    position: absolute;
+    z-index: 4;
+    top: 0;
+    left: 0;
+    height: var(--happy-integrated-band-height);
+    background: var(--surface);
+    /* The cluster is controls in the header, not a surface beside the tabs:
+       spacing alone sets it apart, never a rule. */
+    border-right: 0;
+}
+
+/* Nothing in the shell animates: the sidebar and the panel are there or they
+   are not, and a drag of an edge follows the pointer. */
+.happy-desktop-app-shell__sidebar[data-travel][data-collapsed] {
+    display: flex;
+    visibility: hidden;
+    overflow: hidden;
+}
+
+/* The list keeps its width while its lane is folded away. */
+.happy-desktop-app-shell__sidebar[data-travel][data-collapsed] > .happy-sidebar {
+    flex: none;
+    min-width: var(--happy-app-shell-sidebar-width);
+}
+
+.happy-desktop-app-shell__sidebar-controls {
+    position: absolute;
+    z-index: 4;
+    top: 0;
+    left: calc(-1 * var(--happy-integrated-leading-reach, 0px));
+    box-sizing: border-box;
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    width: calc(var(--happy-app-shell-sidebar-edge) + var(--happy-integrated-leading-reach, 0px));
+    height: var(--happy-integrated-band-height);
+    padding-left: var(--happy-integrated-leading-inset);
+    background: var(--groupped-background);
+    pointer-events: none;
+}
+
+.happy-desktop-app-shell__sidebar-controls > button,
+.happy-desktop-app-shell__sidebar-controls > .happy-tooltip > button,
+.happy-desktop-app-shell__panel-toggle {
+    box-sizing: border-box;
+    display: flex;
+    flex: none;
+    align-items: center;
+    justify-content: center;
+    width: 28px;
+    height: 28px;
+    padding: 0;
+    border: 0;
+    border-radius: var(--happy-hover-radius);
+    background: transparent;
+    color: var(--header-tint-secondary);
+    cursor: pointer;
+    pointer-events: auto;
+    -webkit-app-region: no-drag;
+    app-region: no-drag;
+}
+
+.happy-desktop-app-shell__sidebar-controls > button:hover,
+.happy-desktop-app-shell__sidebar-controls > .happy-tooltip > button:hover,
+.happy-desktop-app-shell__panel-toggle:hover {
+    background: var(--happy-hover-fill);
+    color: var(--text);
+}
+
+.happy-desktop-app-shell__sidebar-controls > button:focus-visible,
+.happy-desktop-app-shell__sidebar-controls > .happy-tooltip > button:focus-visible,
+.happy-desktop-app-shell__panel-toggle:focus-visible {
+    outline: 2px solid var(--surface-selected);
+    outline-offset: 1px;
+}
+
+/* The toggle's bubble hangs under the toggle itself. */
+.happy-desktop-app-shell__sidebar-tip {
+    flex: none;
+}
+
+.happy-desktop-app-shell__sidebar-toggle {
+    position: relative;
+}
+
+.happy-desktop-app-shell__sidebar-controls[data-collapsed] {
+    width: calc(var(--happy-integrated-leading-inset) + 60px + 56px);
+}
+
+/* A short hairline between the toggle and the tabs, clear of the band's top
+   and bottom. */
+.happy-desktop-app-shell__sidebar-controls-rule {
+    position: absolute;
+    top: 0;
+    left: calc(var(--happy-app-shell-sidebar-edge) + var(--happy-integrated-leading-reach, 0px));
+    width: 1px;
+    height: var(--happy-integrated-band-height);
+    background: var(--divider);
+}
+
+.happy-desktop-app-shell__sidebar-controls[data-collapsed]
+    > .happy-desktop-app-shell__sidebar-controls-rule {
+    left: calc(var(--happy-integrated-leading-inset) + 60px + 56px);
+    top: calc(var(--happy-integrated-band-height) * 0.2);
+    height: calc(var(--happy-integrated-band-height) * 0.6);
+}
+
+/* The band's tabs start past the controls and their hairline. The main strip
+   may sit in an embedded shell of its own (one with a side panel), so it is
+   found as any workspace's own strip under the main column. */
+.happy-desktop-app-shell[data-sidebar-travel]
+    > .happy-desktop-app-shell__body
+    .happy-desktop-app-shell__main
+    .happy-desktop-app-shell__workspace
+    > .happy-tabbed-pane
+    > .happy-tabbed-pane__bar {
+    padding-left: 0;
+}
+
+.happy-desktop-app-shell[data-sidebar-travel][data-sidebar-collapsed]
+    > .happy-desktop-app-shell__body
+    .happy-desktop-app-shell__main
+    .happy-desktop-app-shell__workspace
+    > .happy-tabbed-pane
+    > .happy-tabbed-pane__bar {
+    padding-left: calc(var(--happy-integrated-leading-inset) + 60px + 56px);
+}
+
+/* The header continues the navigation surface. Content below the band is
+   edged by a hairline on its left, with square corners; the tab strip's own
+   bottom rule is its top edge, so the two meet in one 1px line. */
+.happy-desktop-app-shell[data-sidebar-travel]:not([data-sidebar-collapsed])
+    > .happy-desktop-app-shell__body
+    > .happy-desktop-app-shell__content
+    > .happy-desktop-app-shell__main
+    > .happy-desktop-app-shell__workspace
+    > .happy-tabbed-pane
+    > .happy-tabbed-pane__body,
+.happy-desktop-app-shell[data-sidebar-travel]:not([data-sidebar-collapsed])
+    > .happy-desktop-app-shell__body
+    > .happy-desktop-app-shell__content
+    > .happy-desktop-app-shell__main
+    > .happy-desktop-app-shell__workspace
+    .happy-desktop-app-shell__workspace
+    > .happy-tabbed-pane
+    > .happy-tabbed-pane__body {
+    box-shadow: inset 1px 0 var(--divider);
+    overflow: hidden;
+}
+
+.happy-desktop-app-shell[data-sidebar-travel] .happy-desktop-app-shell__workspace {
+    background: var(--groupped-background);
+}
+
+.happy-desktop-app-shell[data-sidebar-travel] .happy-tabbed-pane__body {
+    background: var(--surface);
+}
+
+.happy-desktop-app-shell__sidebar[data-travel] > .happy-desktop-app-shell__resize-handle {
+    top: var(--happy-integrated-band-height);
+}
+
+/* One overlay owns the pane toggle in every state, above either tab strip. */
+.happy-desktop-app-shell__panel-controls {
+    position: absolute;
+    z-index: 5;
+    top: 0;
+    right: var(--happy-desktop-app-shell-caption-inset, 0px);
+    box-sizing: border-box;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    width: 44px;
+    height: var(--happy-integrated-band-height, 40px);
+    background: var(--groupped-background);
+    /* The band's bottom rule runs on under the toggle to the window's edge. */
+    box-shadow: inset 0 -1px var(--divider);
+}
+
+.happy-desktop-app-shell[data-panel-toggle]:not([data-panel-open])
+    > .happy-desktop-app-shell__panel-controls::before,
+.happy-desktop-app-shell[data-panel-toggle]
+    > .happy-desktop-app-shell__body
+    > .happy-desktop-app-shell__content
+    > .happy-desktop-app-shell__panel::before {
+    /* The short header rule lies on the same edge as the content divider. */
+    position: absolute;
+    z-index: 3;
+    top: calc(var(--happy-integrated-band-height, 40px) * 0.2);
+    left: 0;
+    width: 1px;
+    height: calc(var(--happy-integrated-band-height, 40px) * 0.6);
+    background: var(--divider);
+    content: "";
+}
+
+.happy-desktop-app-shell[data-panel-toggle][data-panel-open]
+    > .happy-desktop-app-shell__body
+    > .happy-desktop-app-shell__content
+    > .happy-desktop-app-shell__panel::before {
+    top: 0;
+    height: var(--happy-integrated-band-height, 40px);
+}
+
+.happy-desktop-app-shell[data-panel-toggle]
+    > .happy-desktop-app-shell__body
+    > .happy-desktop-app-shell__content
+    > .happy-desktop-app-shell__panel
+    > .happy-desktop-app-shell__resize-handle {
+    top: var(--happy-integrated-band-height, 40px);
+}
+
+/* The pane toggle's 44px lane sits inside whatever the native caption buttons
+   reserve at the window's right edge (zero unless an overlay draws them). */
+.happy-desktop-app-shell[data-panel-toggle]:not([data-panel-open])
+    > .happy-desktop-app-shell__body
+    > .happy-desktop-app-shell__content
+    > .happy-desktop-app-shell__main
+    > .happy-desktop-app-shell__workspace
+    > .happy-tabbed-pane
+    > .happy-tabbed-pane__bar,
+.happy-desktop-app-shell[data-panel-toggle]
+    > .happy-desktop-app-shell__body
+    > .happy-desktop-app-shell__content
+    > .happy-desktop-app-shell__panel
+    .happy-tabbed-pane__bar {
+    padding-right: calc(44px + var(--happy-desktop-app-shell-caption-inset, 0px));
+}
+
+/* A workspace with one document draws no tab strip, and its content reaches
+   the window's top edge. The controls that ride the band keep their places
+   over that content; the band's surface and rules go with the strip, so the
+   controls stand on the content rather than on a patch of the band. */
+.happy-desktop-app-shell[data-panel-toggle]:not([data-panel-open]):has(
+        > .happy-desktop-app-shell__body
+            > .happy-desktop-app-shell__content
+            > .happy-desktop-app-shell__main
+            > .happy-desktop-app-shell__workspace
+            > .happy-tabbed-pane[data-bar-hidden]
+    )
+    > .happy-desktop-app-shell__panel-controls {
+    background: transparent;
+    box-shadow: none;
+}
+
+.happy-desktop-app-shell[data-panel-toggle]:not([data-panel-open]):has(
+        > .happy-desktop-app-shell__body
+            > .happy-desktop-app-shell__content
+            > .happy-desktop-app-shell__main
+            > .happy-desktop-app-shell__workspace
+            > .happy-tabbed-pane[data-bar-hidden]
+    )
+    > .happy-desktop-app-shell__panel-controls::before {
+    content: none;
+}
+
+.happy-desktop-app-shell__main:has(
+        .happy-desktop-app-shell__workspace > .happy-tabbed-pane[data-bar-hidden]
+    )
+    > .happy-desktop-app-shell__sidebar-controls[data-collapsed] {
+    background: transparent;
+}
+
+.happy-desktop-app-shell__main:has(
+        .happy-desktop-app-shell__workspace > .happy-tabbed-pane[data-bar-hidden]
+    )
+    > .happy-desktop-app-shell__sidebar-controls[data-collapsed]
+    > .happy-desktop-app-shell__sidebar-controls-rule {
+    display: none;
+}
+
+/* The collapsed navigation owns a real column, so tabs need no floating-control inset. */
+.happy-desktop-app-shell[data-navigation-chrome="integrated"][data-window-controls][data-sidebar-collapsed]:not(
+        [data-sidebar-collapsed-layout="overlay"]
+    )
+    .happy-desktop-app-shell__workspace
+    > .happy-tabbed-pane:first-child
+    .happy-tabbed-pane__bar {
+    padding-left: 0;
+}
+
+.happy-desktop-app-shell__window-controls {
+    position: absolute;
+    z-index: 3;
+    top: 0;
+    left: 0;
+    width: var(--happy-window-controls-width);
+    height: var(--happy-window-controls-height);
+    pointer-events: none;
+}
+
+.happy-desktop-app-shell__traffic-light-reservation {
+    display: block;
+    width: var(--happy-window-controls-width);
+    height: var(--happy-window-controls-height);
+}
+
+/* A focused surface without a sidebar or supplied TitleBar still needs a real
+   desktop drag lane. It participates in flex layout instead of covering the
+   first 56px of settings/content controls. */
+.happy-desktop-app-shell__standalone-title-bar {
+    display: block;
+    flex: none;
+    width: 100%;
+    height: 56px;
+    -webkit-app-region: drag;
+    app-region: drag;
+}
+
+/*
+ * Native drag regions — the ownership contract.
+ *
+ * Chromium collects every `app-region` box in tree order and the window folds
+ * them into one region: `drag` unions, `no-drag` subtracts. Later rectangles
+ * win outright, and the resulting region is hit-tested by the window *below*
+ * the page, so anything inside it can never receive a click. Two rules follow,
+ * and breaking either one is what makes a header control unclickable:
+ *
+ *   1. Only the top band of a column may declare `drag`. A surface further down
+ *      re-covers every hole punched before it — including a popover hanging out
+ *      of the header above it, whose rows were carved out earlier in the tree.
+ *   2. Anything that floats out of a drag band owns its own hit surface and
+ *      declares `no-drag` itself. A control's own opt-out does not extend to a
+ *      menu, card, or padding box that escapes the band.
+ *
+ * Chat chrome therefore uses its actual visible headers as the drag surface.
+ * The prior transparent full-width overlay sat above these controls and
+ * swallowed pointer input. Interactive descendants opt out explicitly.
+ */
+.happy-desktop-app-shell[data-window-controls] .happy-sidebar__header,
+.happy-desktop-app-shell[data-window-controls] .happy-panel-header,
+.happy-desktop-app-shell__reveal[data-window-controls] {
+    -webkit-app-region: drag;
+    app-region: drag;
+}
+
+/* Rule 1 in force. A tab strip is window chrome only where there is no header
+   above it; nested under a header it is an ordinary control surface, and
+   making it draggable reclaimed the top of every menu that opened downwards out
+   of that header. The test is "no header before it", not `:first-child`: the
+   workspace keeps an always-mounted, usually empty lifecycle lane ahead of its
+   strip, so `:first-child` never matched and
+   the main band, with or without tabs, stopped moving the window. The side
+   panel's strip heads its own column the same way, and the pane toggle's box
+   beside it is chrome around one button. A hidden strip leaves its veil in
+   its place, and the window is held by that instead: a press there used to
+   land on the transcript under it and start a selection. Whatever scrolls up
+   under the veil is out of reach, as it was under the strip; the controls
+   floating over it come later in the tree and punch their own holes. The
+   veil comes before its own bar for the same reason: the bar's trailing
+   controls stay standing over it, and the veil used to take them back. */
+.happy-desktop-app-shell[data-window-controls]
+    .happy-desktop-app-shell__workspace
+    > .happy-tabbed-pane:not(.happy-panel-header ~ *)
+    > .happy-tabbed-pane__bar,
+.happy-desktop-app-shell[data-window-controls]
+    .happy-desktop-app-shell__workspace
+    > .happy-tabbed-pane:not(.happy-panel-header ~ *)
+    > .happy-tabbed-pane__veil,
+.happy-desktop-app-shell[data-window-controls]
+    .happy-desktop-app-shell__panel-content
+    > .happy-tabbed-pane
+    > .happy-tabbed-pane__bar,
+.happy-desktop-app-shell[data-window-controls]
+    .happy-desktop-app-shell__panel-content
+    > .happy-transfer-zone
+    > .happy-tabbed-pane
+    > .happy-tabbed-pane__bar,
+.happy-desktop-app-shell[data-window-controls] .happy-desktop-app-shell__panel-controls {
+    -webkit-app-region: drag;
+    app-region: drag;
+}
+
+/* Without a strip the main band is gone, so a folded sidebar's control cluster
+   is what is left to hold the window by beside the traffic lights. It is the
+   top band of its column, and its own controls opt out below. */
+.happy-desktop-app-shell[data-window-controls]
+    .happy-desktop-app-shell__main:has(
+        .happy-desktop-app-shell__workspace > .happy-tabbed-pane[data-bar-hidden]
+    )
+    > .happy-desktop-app-shell__sidebar-controls[data-collapsed] {
+    -webkit-app-region: drag;
+    app-region: drag;
+}
+
+/* A transparent dismissal backdrop is a full-window button, so this blanket
+   opt-out used to subtract the entire window and leave a window that could not
+   be dragged by any of its chrome for as long as a menu was open. It is a click
+   target for the page and nothing to the window, so it declares no region at
+   all — `app-region: none` is not an escape hatch, Chromium resolves it to
+   `no-drag`, so the only way out of the region list is to not match here.
+
+   The same goes for every control in a tab pane's body. Chromium takes each
+   box's full border box, never clipped by the scrollport around it, so a
+   transcript row scrolled up out of sight still lay over the tab bar above it
+   and punched an undraggable hole there — beside a running chat's tab, whose
+   transcript keeps scrolling. The body sits wholly below its bar, so none of
+   its controls is ever visibly in a drag band — except inside a header or tab
+   bar nested in it, which is a band of its own. */
+.happy-desktop-app-shell[data-window-controls]
+    :is(
+        button:not(
+            .happy-agent-control__backdrop,
+            .happy-composer-model-control__notice-backdrop,
+            .happy-menu-button__backdrop,
+            .happy-context-menu__backdrop,
+            .happy-slot-backdrop
+        ),
+        a,
+        input,
+        select,
+        textarea,
+        [contenteditable="true"]
+    ):is(:not(.happy-tabbed-pane__body *), :is(.happy-panel-header, .happy-tabbed-pane__bar) *) {
+    -webkit-app-region: no-drag;
+    app-region: no-drag;
+}
+
+/* A tab bar heading its column is draggable between its controls, but its
+   trailing action lane is one stable interactive target. Carve out the whole
+   lane so native hit testing cannot reclaim the button's padded surround while
+   tabs scroll or reflow. */
+.happy-desktop-app-shell[data-window-controls] .happy-tabbed-pane__actions {
+    -webkit-app-region: no-drag;
+    app-region: no-drag;
+}
+
+/* Rule 2 in force. A menu, popover, or card that hangs out of a drag band is
+   only partly made of buttons: its own padding, hairline, and separators are
+   not, and the strip of it still overlapping the band above stays draggable
+   unless the overlay claims its whole box. Each of these is the shared surface
+   every product popover is built from, so claiming them here covers the menus
+   opened from any header rather than one call site's control. */
+.happy-desktop-app-shell[data-window-controls] .happy-menu,
+.happy-desktop-app-shell[data-window-controls] .happy-menu-button__popover,
+.happy-desktop-app-shell[data-window-controls] .happy-agent-control__popover {
+    -webkit-app-region: no-drag;
+    app-region: no-drag;
+}
+
+/* Rule 2 in force for a whole pane. A panel taking over lies on the
+   workspace's band and veil, which come earlier in the tree and still hold the
+   window under it, so the controls along the top of its body — a preview's
+   Download and Close — were taken as a window drag. It claims its whole box;
+   its own strip comes later in the tree and is the band again. */
+.happy-desktop-app-shell[data-window-controls]
+    .happy-desktop-app-shell__content[data-panel-takeover]
+    > .happy-desktop-app-shell__panel {
+    -webkit-app-region: no-drag;
+    app-region: no-drag;
+}
+
+/* The window chrome row is the native title bar's own 40pt at any zoom, so the
+   traffic lights, the sidebar toggle, and the heading beside them read as one
+   band of window furniture rather than a 56px product header the lights float
+   inside. A 28px control centres on the lights' axis. The band stays in full
+   screen too, so the rows below keep their place as the lights come and go and
+   nothing sits on the top edge where macOS slides its menu bar down. */
+.happy-desktop-app-shell[data-window-controls] .happy-sidebar__header,
+.happy-desktop-app-shell[data-window-controls] .happy-panel-header {
+    height: var(--happy-window-controls-height);
+}
+
+/* Sidebar content begins past the traffic lights' safe area (window-chrome.css).
+   In full screen the controls disappear and content returns to the window's
+   ordinary 12px inset. */
+.happy-desktop-app-shell[data-window-controls] {
+    --happy-desktop-app-shell-chrome-inset: var(--happy-window-controls-width);
+}
+
+.happy-desktop-app-shell[data-window-controls]:is(
+    :not([data-window-traffic-lights]),
+    [data-connection-rail]
+) {
+    --happy-desktop-app-shell-chrome-inset: 12px;
+}
+
+/* Keep sidebar headings clear of the native traffic lights. The collapse
+   control is independently docked to the sidebar's right edge. */
+.happy-desktop-app-shell[data-window-controls]
+    .happy-desktop-app-shell__sidebar
+    > .happy-sidebar
+    > .happy-sidebar__header {
+    padding-left: var(--happy-desktop-app-shell-chrome-inset);
+}
+
+/* The collapse control floats over the header's trailing 40px. Reserve that
+   lane in the hosted sidebar so header context truncates before the control
+   instead of painting underneath it. */
+.happy-desktop-app-shell__sidebar[data-resizable] > .happy-sidebar > .happy-sidebar__header {
+    padding-right: 56px;
+}
+
+/* A heading control of the sidebar's own pairs with the collapse control: the
+   lane narrows to the control's 28px, its 12px edge inset, and a 4px gap, so
+   the two sit side by side. */
+.happy-desktop-app-shell__sidebar[data-resizable]
+    > .happy-sidebar
+    > .happy-sidebar__header:has(> .happy-sidebar__header-action) {
+    padding-right: 44px;
+}
+
+/* In full screen the traffic lights are gone, so the heading is no longer
+   holding a lane clear for them and the product mark simply heads the list. A
+   row's glyph box starts at the body's 8px inset plus the row's own 10px
+   padding, so the mark begins at that same 18px and its 20px box shares the
+   rows' glyph lane; the 8px gap after it puts the wordmark on their label lane. */
+.happy-desktop-app-shell[data-window-controls]:is(
+        :not([data-window-traffic-lights]),
+        [data-connection-rail]
+    )
+    .happy-desktop-app-shell__sidebar
+    > .happy-sidebar
+    > .happy-sidebar__header {
+    padding-left: 18px;
+}
+
+.happy-desktop-app-shell[data-window-controls]:is(
+        :not([data-window-traffic-lights]),
+        [data-connection-rail]
+    )
+    .happy-desktop-app-shell__sidebar
+    > .happy-sidebar
+    > .happy-sidebar__header
+    .happy-sidebar__title-row {
+    gap: 8px;
+}
+
+/* Beside a rail in a window the lights are still there, reaching past the
+   rail's edge into this heading. Whatever the heading holds — the settings back
+   control and title — starts where the safe area ends: the same window x as
+   without a rail. */
+.happy-desktop-app-shell[data-window-traffic-lights][data-connection-rail]
+    .happy-desktop-app-shell__sidebar
+    > .happy-sidebar
+    > .happy-sidebar__header {
+    padding-left: calc(var(--happy-window-controls-width) - var(--happy-connections-rail-width));
+}
+
+/* A drill-down heading's back control leads the band exactly as the workspace's
+   sidebar toggle does: under the lights its box starts where the safe area
+   ends, rather than reaching 6px back to put its glyph on the rows' ink line,
+   which would carry it into the lights' halo. */
+.happy-desktop-app-shell[data-window-traffic-lights]
+    .happy-desktop-app-shell__sidebar
+    > .happy-sidebar
+    > .happy-sidebar__header
+    .happy-sidebar__back {
+    margin-left: 0;
+}
+
+/* Same reservation on whichever strip heads the workspace once the sidebar is
+   hidden and the traffic lights plus the floating toggle sit over it. */
+.happy-desktop-app-shell[data-window-controls][data-sidebar-collapsed]
+    .happy-desktop-app-shell__workspace
+    > .happy-tabbed-pane:first-child
+    .happy-tabbed-pane__bar {
+    padding-left: calc(var(--happy-desktop-app-shell-chrome-inset) + 44px);
+}
+
+/* A page's header keeps its title over the content column, unless that would
+   put it under the lights. */
+.happy-desktop-app-shell[data-window-controls][data-sidebar-collapsed]
+    :is(.happy-agent-artifacts__header, .happy-agent-plugins__header, .happy-agent-feed__header) {
+    padding-left: max(
+        calc(var(--happy-desktop-app-shell-chrome-inset) + 44px),
+        var(--happy-content-inline)
+    );
+}
+
+/* The viewer's header spans the pane at a header's own inset; under a tab
+   strip it is a toolbar, which the lights never reach. */
+.happy-desktop-app-shell[data-window-controls][data-sidebar-collapsed]
+    .happy-panel-header.happy-agent-artifact-viewer__header {
+    padding-left: max(calc(var(--happy-desktop-app-shell-chrome-inset) + 44px), 16px);
+}
+
+.happy-desktop-app-shell[data-window-controls][data-sidebar-collapsed]
+    .happy-panel-header.happy-agent-artifact-viewer__header[data-edge-control] {
+    padding-left: max(calc(var(--happy-desktop-app-shell-chrome-inset) + 44px), 12px);
+}
+
+/* A Surface's header keeps its name over the page's text, unless that would
+   put it under the lights. */
+.happy-desktop-app-shell[data-window-controls][data-sidebar-collapsed] .happy-agent-surface-header {
+    padding-left: max(
+        calc(var(--happy-desktop-app-shell-chrome-inset) + 44px),
+        var(--happy-agent-surface-header-inline)
+    );
+}
+
+/* And on the surface that takes the whole window. A `fill` overlay covers the
+   native title bar as well, so the Lightbox's header is the row the traffic
+   lights land on: it becomes the same 40px band of window furniture as every
+   other heading here, which puts the file's name and the controls beside it on
+   the lights' own axis rather than 6px under it. Its 28px controls keep the
+   band's y=6, exactly as the sidebar toggle does. */
+.happy-desktop-app-shell[data-window-controls] .happy-lightbox__header {
+    min-height: 40px;
+    padding-top: 0;
+    padding-bottom: 0;
+}
+
+/* The lane held clear of the lights themselves. The overlay covers the whole
+   window, a connection rail included, so it holds the full safe area rather
+   than the shell's own inset. In full screen the lights are gone and the header
+   keeps its own 16px inset, which is why only this half of the reservation is
+   scoped away from it. */
+.happy-desktop-app-shell[data-window-traffic-lights] .happy-lightbox__header {
+    padding-left: var(--happy-window-controls-width);
+}
+
+/* The window's overlay lane: a place in the shell's own stacking context for a
+   surface that covers the window, and nothing else. It draws nothing, takes no
+   room, and lays out none of its contents — everything hung here is fixed to
+   the window — so `display: contents` keeps it out of the shell's column
+   entirely rather than leaving a zero-height flex item in it. */
+.happy-desktop-app-shell__overlays {
+    display: contents;
+}
+
+.happy-desktop-app-shell__title-bar {
+    box-sizing: border-box;
+    flex: none;
+    min-width: 0;
+}
+
+.happy-desktop-app-shell__body {
+    box-sizing: border-box;
+    display: flex;
+    flex: 1 1 0%;
+    min-height: 0;
+}
+
+.happy-desktop-app-shell__content {
+    position: relative;
+    box-sizing: border-box;
+    display: flex;
+    flex: 1 1 0%;
+    gap: 0;
+    min-width: 0;
+    min-height: 0;
+    padding: 0;
+}
+
+.happy-desktop-app-shell__main {
+    position: relative;
+    box-sizing: border-box;
+    display: flex;
+    flex: 1 1 0%;
+    flex-direction: row;
+    min-width: 0;
+    min-height: 0;
+    background: var(--surface);
+    border: 0;
+    border-radius: 0;
+    overflow: hidden;
+}
+
+.happy-desktop-app-shell__sidebar {
+    box-sizing: border-box;
+    display: flex;
+    align-items: stretch;
+    flex: 0 1 auto;
+    width: clamp(250px, 30vw, 360px);
+    min-width: var(--happy-desktop-app-shell-lane-min);
+    min-height: 0;
+    background: var(--groupped-background);
+    position: relative;
+}
+
+/* AppShell owns the sidebar width. The reusable Sidebar keeps its standalone
+   clamp, but must fill rather than overflow when it is hosted by this shell. */
+.happy-desktop-app-shell__sidebar > .happy-sidebar {
+    width: 100%;
+    min-width: 0;
+}
+
+.happy-desktop-app-shell__sidebar::after {
+    position: absolute;
+    z-index: 1;
+    top: 0;
+    right: 0;
+    bottom: 0;
+    width: 1px;
+    background: var(--divider);
+    content: "";
+    pointer-events: none;
+}
+
+/* When the sidebar is resizable the drag handle owns the divider line instead. */
+.happy-desktop-app-shell__sidebar[data-resizable]::after {
+    display: none;
+}
+
+/* Collapsed: keep the sidebar mounted (identity/scroll preserved) but out of layout. */
+.happy-desktop-app-shell__sidebar[data-collapsed] {
+    display: none;
+}
+
+.happy-desktop-app-shell__sidebar-collapse {
+    /* Overlay pinned to the sidebar's empty top-right corner (clear of the
+       top-left macOS traffic lights); it is chrome above the sidebar content.
+       Being an overlay it centres itself rather than inheriting the heading's
+       alignment: the 56px sidebar header centres its content on 28px, so this
+       28px box hangs at 14px to sit on that same line as the heading beside it
+       and the header's content across the divider. */
+    position: absolute;
+    z-index: 2;
+    top: 14px;
+    right: 12px;
+    box-sizing: border-box;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    width: 28px;
+    height: 28px;
+    padding: 0;
+    border: 0;
+    border-radius: var(--happy-hover-radius);
+    background: transparent;
+    /* The band's own tone, shared with its heading and with the panel's edge
+       controls across the window. */
+    color: var(--header-tint-secondary);
+    cursor: pointer;
+}
+
+/* The expanded control belongs at the sidebar's inner/right edge. Its collapsed
+   counterpart still moves beside the traffic lights because the sidebar edge no
+   longer exists while hidden. */
+.happy-desktop-app-shell[data-window-controls] .happy-desktop-app-shell__sidebar-collapse {
+    top: 6px;
+}
+
+.happy-desktop-app-shell__sidebar-collapse:hover {
+    background: var(--happy-hover-fill);
+    color: var(--text);
+}
+
+.happy-desktop-app-shell__sidebar-collapse:focus-visible {
+    outline: 2px solid var(--surface-selected);
+    outline-offset: 1px;
+}
+
+/* Slim lane shown when the sidebar is collapsed, carrying the reveal control.
+   Its top inset is the collapse overlay's own `top`, so the glyph keeps its
+   line as the sidebar is hidden and shown rather than hopping by 2px. */
+.happy-desktop-app-shell__reveal {
+    box-sizing: border-box;
+    display: flex;
+    align-items: flex-start;
+    justify-content: center;
+    flex: none;
+    width: 48px;
+    min-height: 0;
+    padding-top: 14px;
+    background: var(--groupped-background);
+    border-right: 1px solid var(--divider);
+}
+
+/* Desktop: the collapsed sidebar leaves no lane behind. The toggle floats at
+   the spot it occupied while expanded, as a bare control over the workspace's
+   own drag lane — exactly the arrangement the expanded toggle already uses. */
+.happy-desktop-app-shell__reveal-button[data-floating] {
+    position: absolute;
+    z-index: 4;
+    top: 6px;
+    left: var(--happy-desktop-app-shell-chrome-inset, 84px);
+    -webkit-app-region: no-drag;
+    app-region: no-drag;
+}
+
+.happy-desktop-app-shell__reveal-button {
+    box-sizing: border-box;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    width: 28px;
+    height: 28px;
+    padding: 0;
+    border: 0;
+    border-radius: var(--happy-hover-radius);
+    background: transparent;
+    color: var(--header-tint-secondary);
+    cursor: pointer;
+}
+
+.happy-desktop-app-shell__reveal-button:not([data-floating]) {
+    position: relative;
+}
+
+.happy-desktop-app-shell__reveal-button:hover {
+    background: var(--happy-hover-fill);
+    color: var(--text);
+}
+
+.happy-desktop-app-shell__reveal-button:focus-visible {
+    outline: 2px solid var(--surface-selected);
+    outline-offset: 1px;
+}
+
+/* Vertical drag divider: its 8px hit lane overlays the owning surface edge so
+   structural hairlines meet continuously instead of leaving an 8px gutter. */
+.happy-desktop-app-shell__resize-handle {
+    position: absolute;
+    z-index: 3;
+    top: 0;
+    bottom: 0;
+    box-sizing: border-box;
+    width: 8px;
+    padding: 0;
+    background: transparent;
+    cursor: col-resize;
+    touch-action: none;
+}
+
+/* The sidebar and inspector own their splitters, so the hit lanes can overlap
+   their shared border without changing either column's layout width. */
+.happy-desktop-app-shell__resize-handle[data-edge="right"] {
+    right: -4px;
+}
+
+.happy-desktop-app-shell__resize-handle[data-edge="left"] {
+    left: -4px;
+}
+
+.happy-desktop-app-shell__resize-handle:focus-visible {
+    outline: none;
+}
+
+.happy-desktop-app-shell__resize-line {
+    position: absolute;
+    top: 0;
+    bottom: 0;
+    left: 4px;
+    width: 1px;
+    background: var(--divider);
+}
+
+.happy-desktop-app-shell__resize-handle:hover .happy-desktop-app-shell__resize-line,
+.happy-desktop-app-shell__resize-handle:focus-visible .happy-desktop-app-shell__resize-line {
+    width: 2px;
+    background: var(--surface-selected);
+}
+
+.happy-desktop-app-shell__workspace {
+    /* Positioning context for a workspace that has no chrome of its own and
+       supplies its own `WindowDragRegion` as the window's drag lane. */
+    position: relative;
+    box-sizing: border-box;
+    display: flex;
+    flex: 1 1 0%;
+    flex-direction: column;
+    /* At the desktop minimum, both side lanes leave 140px here. */
+    min-width: var(--happy-desktop-app-shell-workspace-min);
+    min-height: 0;
+}
+
+.happy-desktop-app-shell__panel {
+    position: relative;
+    box-sizing: border-box;
+    display: flex;
+    flex: 0 1 auto;
+    flex-direction: column;
+    min-width: var(--happy-desktop-app-shell-lane-min);
+    min-height: 0;
+    width: clamp(250px, 30vw, 360px);
+    background: var(--surface);
+    border: 0;
+    border-left: 1px solid var(--divider);
+    border-radius: 0;
+    overflow: hidden;
+}
+
+/* Too narrow for two readable panes: the panel lies over the workspace, which
+   keeps its own layout underneath until the panel is closed. */
+.happy-desktop-app-shell__content[data-panel-takeover] > .happy-desktop-app-shell__main {
+    /* Chat overlays stay below the pane taking over this region. */
+    isolation: isolate;
+}
+
+.happy-desktop-app-shell__content[data-panel-takeover] > .happy-desktop-app-shell__panel {
+    position: absolute;
+    z-index: 2;
+    top: 0;
+    right: 0;
+    bottom: 0;
+    width: auto;
+    min-width: 0;
+    max-width: none;
+}
+
+.happy-desktop-app-shell__content[data-panel-takeover]
+    > .happy-desktop-app-shell__panel
+    > [data-happy-desktop-ui="app-shell-resize-handle"] {
+    display: none;
+}
+
+/* A selected tab is always legible, while AppShell's one focus owner says which
+   pane the keyboard acts on. Pointer-down joins DOM focus because a file canvas
+   or transcript is often not itself focusable; clicking it still owns Cmd-W. */
+.happy-desktop-app-shell__panel .happy-tabs__tab-underline {
+    opacity: 0.5;
+}
+
+.happy-desktop-app-shell[data-focused-pane="panel"]
+    .happy-desktop-app-shell__content
+    > .happy-desktop-app-shell__main
+    > .happy-desktop-app-shell__workspace
+    .happy-tabs__tab-underline {
+    opacity: 0.5;
+}
+
+.happy-desktop-app-shell[data-focused-pane="panel"]
+    .happy-desktop-app-shell__content
+    > .happy-desktop-app-shell__panel
+    .happy-tabs__tab-underline {
+    opacity: 1;
+}
+
+/* Both integrated strips retain a solid selection mark across pane focus. */
+.happy-desktop-app-shell[data-navigation-chrome="integrated"]
+    .happy-tabbed-pane[data-tab-sizing="content"]
+    .happy-tabs__tab[data-active]
+    .happy-tabs__tab-underline {
+    opacity: 1;
+}
+
+/* Resizable panels take the divider line from the drag handle to their left. */
+.happy-desktop-app-shell__panel[data-resizable] {
+    border-left: 0;
+}
+
+/* Panel body fills above an optional pinned footer; both stay in the flex column. */
+.happy-desktop-app-shell__panel-content {
+    box-sizing: border-box;
+    display: flex;
+    flex: 1 1 0%;
+    flex-direction: column;
+    min-height: 0;
+}
+
+/* This panel is against the right edge of the window, so with nothing docked
+   under it its scrollport finishes in the window's bottom-right corner — where
+   macOS rounds the frame and would slice the end off a bar running the full
+   height. The shell is the only thing here that knows the panel meets the
+   window, so the shell is what says how far to hold the bar off that end; the
+   scrollport only reads the number (see styles/scrollbar.css).
+
+   Sixteen is where the frame begins to curve. macOS 26
+   rounds a window far more than the ten points that held from Big Sur through
+   Sequoia: a plain window like this one — hidden title bar, no toolbar — is
+   16pt, and one with a toolbar is 26pt. Measured off a screen capture of this
+   window, its right edge runs perfectly straight down to 29 device pixels above
+   the bottom and curves in below that. In CSS pixels that start lands anywhere
+   from 16 to 19.2 depending on the page's zoom, since the frame is drawn in
+   points and this is stated in pixels; sixteen lets the bar run four pixels
+   lower while keeping it out of the visible arc at the reference zoom.
+   The track's end is the ink's end here, because a vertical thumb wears its
+   inset on the right alone and has no bottom border to stand on.
+
+   `:last-child` is the condition: with a footer docked beneath it, the content
+   no longer reaches the corner and holding the bar off the end would be a gap
+   for nothing. */
+.happy-desktop-app-shell__panel-content:last-child {
+    --happy-scrollbar-end-inset: 16px;
+}
+
+.happy-desktop-app-shell__panel-footer {
+    box-sizing: border-box;
+    display: flex;
+    flex: none;
+    flex-direction: column;
+    min-height: 0;
+}
+
+/* Floating: the footer is an overlay on the panel body rather than a row under
+   it, so the body keeps its full height while the dock is on screen. */
+.happy-desktop-app-shell__panel-footer[data-floating] {
+    position: absolute;
+    z-index: 2;
+    right: 0;
+    bottom: 0;
+    left: 0;
+}

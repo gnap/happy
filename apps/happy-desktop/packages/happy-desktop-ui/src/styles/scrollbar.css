@@ -1,0 +1,127 @@
+/*
+ * The one scrollbar rule. Every scrollport keeps the browser's own scrollbar —
+ * its dragging, paging, momentum, and hit testing — and this sheet only paints
+ * it: a thin rounded thumb on a transparent track. No script measures, moves,
+ * or toggles any part of it. Pierre's shadow roots inline this same file, so
+ * code columns wear the identical bar.
+ *
+ * `scrollbar-width` and `scrollbar-color` are deliberately absent for engines
+ * that draw `::-webkit-scrollbar`: Chromium stops honouring the pseudo-elements
+ * on any element that sets either. Only an engine without them gets the
+ * standard properties, below.
+ *
+ * Automatic bars are hidden at rest and appear while the pointer is over their
+ * scrollport or it has keyboard focus; the thumb itself darkens under the
+ * pointer and while it is dragged. Always-visible bars keep a quiet thumb at
+ * rest. Geometry never changes between the two.
+ */
+
+[data-scrollbar-visibility="automatic"] {
+    --happy-scrollbar-rest-color: transparent;
+    --happy-scrollbar-surface-color: var(--happy-scrollbar-active-color);
+}
+
+[data-scrollbar-visibility="always"] {
+    --happy-scrollbar-rest-color: var(--happy-scrollbar-quiet-color);
+    --happy-scrollbar-surface-color: var(--happy-scrollbar-active-color);
+}
+
+/* Explicit surface exceptions keep their overflowing thumb visible in Automatic mode. */
+[data-scrollbar-always] {
+    --happy-scrollbar-rest-color: var(--happy-scrollbar-quiet-color);
+}
+
+::-webkit-scrollbar {
+    width: var(--happy-scrollbar-track);
+    height: var(--happy-scrollbar-track);
+    background: transparent;
+}
+
+::-webkit-scrollbar-track,
+::-webkit-scrollbar-corner {
+    background: transparent;
+}
+
+/* The window's rounded corner: a panel can hold its bar off the end. */
+::-webkit-scrollbar-track:vertical {
+    margin-bottom: var(--happy-scrollbar-end-inset, 0px);
+}
+
+::-webkit-scrollbar-button {
+    display: none;
+    width: 0;
+    height: 0;
+}
+
+/* The ink is the padding box; the transparent border is the clear space between
+   it and the scrollport's outer edge, so the track is ink plus edge inset. */
+::-webkit-scrollbar-thumb {
+    --happy-scrollbar-cap: calc(var(--happy-scrollbar-ink) / 2);
+    --happy-scrollbar-outer-cap: calc(
+        var(--happy-scrollbar-cap) + var(--happy-scrollbar-edge-inset)
+    );
+    background-color: var(--happy-scrollbar-rest-color, transparent);
+    background-clip: padding-box;
+    border: 0 solid transparent;
+}
+
+::-webkit-scrollbar-thumb:vertical {
+    min-height: 24px;
+    border-right-width: var(--happy-scrollbar-edge-inset);
+    border-radius: var(--happy-scrollbar-cap) var(--happy-scrollbar-outer-cap)
+        var(--happy-scrollbar-outer-cap) var(--happy-scrollbar-cap) / var(--happy-scrollbar-cap);
+}
+
+::-webkit-scrollbar-thumb:horizontal {
+    min-width: 24px;
+    border-bottom-width: var(--happy-scrollbar-edge-inset);
+    border-radius: var(--happy-scrollbar-cap) / var(--happy-scrollbar-cap)
+        var(--happy-scrollbar-cap) var(--happy-scrollbar-outer-cap) var(--happy-scrollbar-outer-cap);
+}
+
+:hover::-webkit-scrollbar-thumb,
+:focus-visible::-webkit-scrollbar-thumb {
+    background-color: var(--happy-scrollbar-surface-color, transparent);
+}
+
+::-webkit-scrollbar-thumb:hover,
+::-webkit-scrollbar-thumb:active {
+    background-color: var(--happy-scrollbar-interaction-color);
+}
+
+@supports not selector(::-webkit-scrollbar) {
+    * {
+        scrollbar-color: var(--happy-scrollbar-rest-color, transparent) transparent;
+        scrollbar-width: thin;
+    }
+
+    :hover,
+    :focus-visible {
+        scrollbar-color: var(--happy-scrollbar-surface-color, transparent) transparent;
+    }
+}
+
+/* A vertical scrollport keeps its gutter before it overflows, so content never
+   rewraps when the bar arrives or leaves. Weightless, so a scrollport that is
+   clipped in some state, rather than scrolled, can give the lane back. */
+:where([data-scrollbar-viewport][data-scrollbar-axes="vertical"]),
+:where([data-scrollbar-viewport][data-scrollbar-axes="both"]) {
+    scrollbar-gutter: stable;
+}
+
+/* Two selectors' weight, as the grid this replaced had, so a scrollport's own
+   class cannot undo the column its viewport fills. */
+.happy-scroll-area[data-scrollbar-host] {
+    display: flex;
+    position: relative;
+    flex-direction: column;
+    min-width: 0;
+    min-height: 0;
+    overflow: hidden;
+}
+
+.happy-scroll-area[data-scrollbar-host] > [data-scrollbar-viewport] {
+    flex: 1 1 auto;
+    min-width: 0;
+    min-height: 0;
+}
