@@ -520,6 +520,16 @@ class Sync {
      * — the daemon serves it, and after a reboot the daemon is the only thing up.
      */
     private lastSessionWakeAt = new Map<string, number>();
+    /**
+     * How long after a wake the session is treated as coming up, not as dead.
+     *
+     * A restart is accepted before the new process has authenticated and registered. A message
+     * written in that gap is answered "no process" — and the old rule failed it on the second
+     * such answer, so a session that was starting perfectly well produced a failed message. In
+     * this window the queue keeps retrying instead: the message stays the user's, and the first
+     * write the process can read settles it.
+     */
+    private wakingUntil = new Map<string, number>();
     /** How many times a single outgoing message has been answered with "no process". One retry. */
     private deliveryWakeAttempts = new Map<string, number>();
     /** Gap intervals already asked the server for, by session and bounds. */
@@ -548,6 +558,15 @@ class Sync {
     private readonly staleRosterAnswers = new Map<string, number>();
     private static readonly ROSTER_STALE_ANSWER_LIMIT = 3;
     private static readonly SESSION_WAKE_WINDOW_MS = 20_000;
+    /**
+     * How long a wake is allowed to take before a message aimed at it may be failed.
+     *
+     * The daemon answers a wake at acceptance; booting the CLI, authenticating and registering
+     * the new process takes several seconds after that. The window is long enough for that and
+     * short enough that a machine which accepted the wake and then never came up still ends with
+     * the message failed rather than queued forever.
+     */
+    private static readonly WAKE_SETTLE_MS = 30_000;
 
     /** How long a LAN send waits for the session's verdict before it is treated as lost. */
     private static readonly LAN_DELIVERY_TIMEOUT_MS = 15_000;
@@ -3236,6 +3255,13 @@ class Sync {
         // Starting the process is the daemon's own call, so it works when this is the only session
         // and it is down — which is the state a reboot leaves every session in.
         if (this.sessionReportedDown(sessionId)) {
+            // A wake that is still coming up is not a dead session: look again once the new
+            // process has had time to register. Writing now is the gap that turns "starting"
+            // into "the session could not read this message".
+            if (this.isWaking(sessionId)) {
+                this.scheduleSendRetry(sessionId);
+                return;
+            }
             const wake = await this.wakeSession(sessionId);
             if (wake === 'failed') {
                 for (const msg of batch) {
@@ -3250,6 +3276,10 @@ class Sync {
                 }
                 return;
             }
+            // The daemon accepted the wake before the process registered; keep the batch queued
+            // and try again rather than writing into the gap.
+            this.scheduleSendRetry(sessionId);
+            return;
         }
 
         // The walk itself lives in `channels/ops.ts`, where its order and what each rung's answer
@@ -8096,9 +8126,19 @@ class Sync {
         // fact; when that read lagged or failed, a message the session had actually taken sat on
         // the orange clock with nothing left watching it.
         if (result.delivered) {
+            // The session is up: the next time it dies, a wake must be allowed again, and this
+            // message no longer needs its one retry.
+            this.wakingUntil.delete(result.sessionId);
+            this.deliveryWakeAttempts.delete(result.localId);
             storage.getState().markOutboxMessageDelivered(result.localId);
             this.pruneSettledOutbox(result.sessionId);
             this.afterOutboxSettlement();
+            return;
+        }
+        // The process may simply not be registered yet. A wake was accepted moments ago; failing
+        // the message here is how a healthy restart produced "could not read" on the second try.
+        if (this.isWaking(result.sessionId)) {
+            this.scheduleSendRetry(result.sessionId);
             return;
         }
         // "No process" is not a failed message. The daemon is up — it is who answered — and starting
@@ -8117,6 +8157,7 @@ class Sync {
             [result.localId],
             'The session could not read this message.',
         );
+        this.deliveryWakeAttempts.delete(result.localId);
         this.pruneSettledOutbox(result.sessionId);
         this.afterOutboxSettlement();
     }
@@ -8162,13 +8203,30 @@ class Sync {
             return 'failed';
         }
         this.lastSessionWakeAt.set(sessionId, Date.now());
-        const verdict = await this.restartSession(sessionId, machineId);
+        // Wait for the machine to take responsibility, not for the new process to finish booting:
+        // the full spawn takes seconds, and a caller that waits for it is the caller that times
+        // out and reports a restart that did happen as failed.
+        const verdict = await this.restartSession(sessionId, machineId, { expectAccepted: true });
         if (verdict?.success) {
+            // The first look after a wake should be soon, not at the tail of a backoff that was
+            // already running when the session was found dead.
+            this.clearSendRetry(sessionId);
+            this.wakingUntil.set(sessionId, Date.now() + Sync.WAKE_SETTLE_MS);
             log.log(`🔄 wake ${sessionId}: the machine is starting its process`);
             return 'woken';
         }
         log.log(`🔄 wake ${sessionId}: ${verdict?.error ?? 'no channel could start it'}`);
         return 'failed';
+    }
+
+    /** Whether a wake the machine accepted is still within the window where its process may boot. */
+    private isWaking(sessionId: string): boolean {
+        const until = this.wakingUntil.get(sessionId) ?? 0;
+        if (until <= Date.now()) {
+            this.wakingUntil.delete(sessionId);
+            return false;
+        }
+        return true;
     }
 
     /** A connection came up: the sessions on that machine no longer need their polling fallback. */
