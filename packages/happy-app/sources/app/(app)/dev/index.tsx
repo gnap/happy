@@ -366,12 +366,20 @@ export default function DevScreen() {
                     subtitle="Run tests in the app environment"
                     icon={<Ionicons name="flask-outline" size={28} color="#34C759" />}
                     onPress={() => router.push('/dev/tests')}
+                    testID="dev-unit-tests"
                 />
                 <Item
                     title="Timeline Clustering"
                     subtitle="Debug task timeline clustering logic"
                     icon={<Ionicons name="git-branch-outline" size={28} color="#007AFF" />}
                     onPress={() => router.push('/dev/timeline-demo')}
+                />
+                <Item
+                    title="Activity Rail Fixture"
+                    subtitle="Populated goal, scheduled work, tasks and sub-agents"
+                    icon={<Ionicons name="albums-outline" size={28} color="#FF9500" />}
+                    onPress={() => router.push('/dev/activity-rail-demo')}
+                    testID="dev-activity-rail-fixture"
                 />
                 <Item
                     title="Unistyles Demo"

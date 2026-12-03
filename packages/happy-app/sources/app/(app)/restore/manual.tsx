@@ -116,6 +116,7 @@ export default function Restore() {
                     </Text>
 
                     <TextInput
+                        testID="restore-secret-input"
                         style={styles.textInput}
                         placeholder="XXXXX-XXXXX-XXXXX..."
                         placeholderTextColor={theme.colors.input.placeholder}

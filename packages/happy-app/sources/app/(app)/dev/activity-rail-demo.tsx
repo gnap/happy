@@ -1,0 +1,103 @@
+import * as React from 'react';
+import { View } from 'react-native';
+import { useUnistyles } from 'react-native-unistyles';
+import { Text } from '@/components/StyledText';
+import { SessionActivityRail } from '@/components/SessionActivityRail';
+
+/**
+ * A fixed, populated activity rail.
+ *
+ * The real rail is normally empty or changes as work starts; this page keeps one of each section
+ * on screen so the ordering, type scale and card spacing can be inspected without a model or a
+ * running task. It is a development page, not a product surface.
+ */
+export default function ActivityRailDemo() {
+    const { theme } = useUnistyles();
+    const now = Date.now();
+
+    const tasks = [
+        {
+            id: 'demo-shell',
+            type: 'shell',
+            status: 'running',
+            description: 'Bake the vendor kernels',
+            command: './v79vend.sh --bake',
+            startedAt: now - 120_000,
+            deadlineAt: now + 300_000,
+        },
+        {
+            id: 'demo-monitor',
+            type: 'monitor',
+            status: 'running',
+            description: 'Watch the CI build',
+            server: 'github',
+            tool: 'ci',
+            startedAt: now - 60_000,
+        },
+        {
+            id: 'demo-wakeup',
+            type: 'wakeup',
+            status: 'running',
+            description: 'Nightly benchmark check',
+            startedAt: now - 10_000,
+        },
+    ];
+
+    const subagents = [
+        {
+            id: 'demo-agent-1',
+            status: 'running' as const,
+            description: 'Audit the V79 profile',
+            agentType: 'Explore',
+            startedAt: now - 90_000,
+            updatedAt: now - 1_000,
+        },
+        {
+            id: 'demo-agent-2',
+            status: 'running' as const,
+            description: 'Check the attention fallback',
+            agentType: 'general-purpose',
+            startedAt: now - 45_000,
+            updatedAt: now - 1_000,
+        },
+    ];
+
+    const goal = {
+        condition: 'Ship a vendor-only V79 graph that runs at 16K and 32K',
+        status: 'pending' as const,
+        reason: 'Waiting on the final profile pass',
+        iterations: 2,
+    };
+
+    const crons = {
+        nightly: {
+            schedule: '0 2 * * *',
+            recurring: true,
+            nextFireAt: now + 6 * 60 * 60 * 1000,
+            prompt: 'Run the nightly benchmark',
+        },
+    };
+
+    return (
+        <View style={{ flex: 1, flexDirection: 'row', backgroundColor: theme.colors.surface }}>
+            <View style={{ flex: 1, padding: 24 }}>
+                <Text style={{ color: theme.colors.text, fontSize: 20, fontWeight: '600' }}>
+                    Activity rail fixture
+                </Text>
+                <Text style={{ color: theme.colors.textSecondary, marginTop: 8, fontSize: 14, lineHeight: 20 }}>
+                    Populated goal, scheduled work, background tasks and sub-agents.
+                </Text>
+                <Text style={{ color: theme.colors.textSecondary, marginTop: 24, fontSize: 13 }}>
+                    Goal first, then scheduled work, then volatile sections. Long-press the
+                    composer badges on a phone to open the same rail as a drawer.
+                </Text>
+            </View>
+            <SessionActivityRail
+                tasks={tasks}
+                subagents={subagents}
+                goal={goal}
+                crons={crons}
+            />
+        </View>
+    );
+}

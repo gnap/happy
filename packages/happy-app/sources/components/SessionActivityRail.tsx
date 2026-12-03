@@ -62,6 +62,7 @@ export const SessionActivityRail = React.memo(function SessionActivityRail({
 
     return (
         <ScrollView
+            testID="session-activity-rail"
             style={[styles.rail, fillHeight ? styles.railFill : null]}
             contentContainerStyle={[styles.content, topInset > 0 ? { paddingTop: 16 + topInset } : null]}
             showsVerticalScrollIndicator={false}
