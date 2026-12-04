@@ -48,7 +48,7 @@ const stylesheet = StyleSheet.create((theme) => ({
         backgroundColor: theme.colors.groupped.background,
     },
     containerSidebar: {
-        backgroundColor: theme.colors.surface,
+        backgroundColor: 'transparent',
     },
     contentContainer: {
         flex: 1,
@@ -65,7 +65,7 @@ const stylesheet = StyleSheet.create((theme) => ({
         paddingHorizontal: 16,
     },
     headerSectionSidebar: {
-        backgroundColor: theme.colors.surface,
+        backgroundColor: 'transparent',
     },
     headerText: {
         fontSize: 11,
@@ -87,7 +87,7 @@ const stylesheet = StyleSheet.create((theme) => ({
         backgroundColor: theme.colors.groupped.background,
     },
     projectGroupSidebar: {
-        backgroundColor: theme.colors.surface,
+        backgroundColor: 'transparent',
         paddingHorizontal: 16,
         paddingTop: 12,
         paddingBottom: 4,
@@ -105,7 +105,7 @@ const stylesheet = StyleSheet.create((theme) => ({
         lineHeight: 16,
         letterSpacing: 0.7,
         textTransform: 'uppercase',
-        color: theme.colors.textSecondary,
+        color: theme.dark ? '#CAC4D0' : '#49454F',
         ...Typography.mono('semiBold'),
     },
     projectGroupSubtitle: {
@@ -129,7 +129,7 @@ const stylesheet = StyleSheet.create((theme) => ({
         justifyContent: 'flex-start',
     },
     hostGroupSidebar: {
-        backgroundColor: theme.colors.surface,
+        backgroundColor: 'transparent',
     },
     hostGroupText: {
         fontSize: 10,
@@ -228,7 +228,11 @@ const stylesheet = StyleSheet.create((theme) => ({
         fontSize: 13,
         lineHeight: 18,
         fontWeight: '500',
+        color: theme.dark ? '#CAC4D0' : '#49454F',
         ...Typography.ui('medium'),
+    },
+    sessionItemSelectedSidebar: {
+        backgroundColor: theme.dark ? '#2C2C2E' : '#EAEAEA',
     },
     sessionTitleConnected: {
         color: theme.colors.text,
@@ -679,6 +683,7 @@ const SessionItem = React.memo(({ session, selected, isFirst, isLast, carded, si
                 carded && styles.sessionItemCarded,
                 sidebar && styles.sessionItemSidebar,
                 selected && styles.sessionItemSelected,
+                sidebar && selected && styles.sessionItemSelectedSidebar,
             ]}
             testID={`session-row-${session.id}`}
             onPressIn={() => {
@@ -710,8 +715,8 @@ const SessionItem = React.memo(({ session, selected, isFirst, isLast, carded, si
                     <Text style={[
                         styles.sessionTitle,
                         carded && styles.sessionTitleCarded,
-                        sidebar && styles.sessionTitleSidebar,
                         sessionStatus.isLive ? styles.sessionTitleConnected : styles.sessionTitleDisconnected,
+                        sidebar && styles.sessionTitleSidebar,
                         isWorktree && { fontSize: 13 }
                     ]} numberOfLines={1}>
                         {sessionName}

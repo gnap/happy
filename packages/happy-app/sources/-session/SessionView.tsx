@@ -39,7 +39,7 @@ import { useEffect } from 'react';
 import { useRouter, useFocusEffect } from 'expo-router';
 import * as React from 'react';
 import { useMemo } from 'react';
-import { ActivityIndicator, Platform, Pressable, Text, View } from 'react-native';
+import { ActivityIndicator, Platform, Pressable, Text, View, PanResponder } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useUnistyles } from 'react-native-unistyles';
 import { sessionIsRestarting } from '@/utils/sessionRestart';
@@ -92,6 +92,18 @@ export const SessionView = React.memo((props: { id: string }) => {
     const showActivityRail = useActivityRailVisible();
     const [activityRailOpen, setActivityRailOpen] = React.useState(true);
     const activityRailShown = showActivityRail && activityRailOpen;
+    const [railWidth, setRailWidth] = React.useState(layout.activityRailWidth);
+    const railDragStart = React.useRef(layout.activityRailWidth);
+    const railResize = React.useMemo(() => PanResponder.create({
+        onStartShouldSetPanResponder: () => true,
+        onMoveShouldSetPanResponder: (_, gesture) => Math.abs(gesture.dx) > 2,
+        onPanResponderGrant: () => {
+            railDragStart.current = railWidth;
+        },
+        onPanResponderMove: (_, gesture) => {
+            setRailWidth(Math.min(360, Math.max(200, Math.round(railDragStart.current - gesture.dx))));
+        },
+    }), [railWidth]);
     /**
      * On iOS the rail is not permanent: it slides in over the conversation from the right edge,
      * dimming the messages behind it. The wide-layout rail above stays a real column.
@@ -263,6 +275,7 @@ export const SessionView = React.memo((props: { id: string }) => {
 
     const renderActivityRail = (fillHeight: boolean) => session ? (
         <SessionActivityRail
+            width={fillHeight ? layout.activityRailWidth : railWidth}
             tasks={session.agentState?.backgroundTasks ?? null}
             subagents={session.agentState?.subagents ?? null}
             goal={getActiveGoal(session)}
@@ -280,6 +293,11 @@ export const SessionView = React.memo((props: { id: string }) => {
     const sessionBody = activityRailShown && session ? (
         <View style={{ flex: 1, flexDirection: 'row' }}>
             {conversationColumn}
+            <View
+                testID="activity-rail-resize"
+                style={{ width: 10, alignSelf: 'stretch', zIndex: 10 }}
+                {...railResize.panHandlers}
+            />
             {renderActivityRail(false)}
         </View>
     ) : activityDrawerAvailable && session ? (
@@ -672,7 +690,7 @@ function SessionViewLoaded({ sessionId, session, activityInRail, onOpenActivity 
             {/* Main content area - no padding since header is overlay. The message list and the
                 composer center themselves in the conversation column; the rail lives outside it. */}
             <View style={{ flexBasis: 0, flexGrow: 1, alignItems: 'center', paddingBottom: safeArea.bottom + ((isRunningOnMac() || Platform.OS === 'web') ? 32 : 0) }}>
-                <View style={{ flex: 1, width: '100%', maxWidth: layout.maxWidth }}>
+                <View style={{ flex: 1, width: '100%', maxWidth: hasSidebar ? undefined : layout.maxWidth }}>
                     <AgentContentView
                         content={content}
                         input={input}

@@ -1,7 +1,8 @@
 import { ChannelIcons } from '@/components/ChannelIcons';
-import { useSocketStatus, useProfile } from '@/sync/storage';
+import { useProfile } from '@/sync/storage';
 import * as React from 'react';
-import { Text, View, Pressable, useWindowDimensions } from 'react-native';
+import { Text, View, Pressable, Platform, useWindowDimensions } from 'react-native';
+import { Image } from 'expo-image';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useRouter } from 'expo-router';
 import { Typography } from '@/constants/Typography';
@@ -9,12 +10,14 @@ import { MainView } from './MainView';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { t } from '@/text';
 import { getDisplayName } from '@/sync/profile';
+import { Gesture, GestureDetector } from 'react-native-gesture-handler';
+import { useSidebar } from './SidebarContext';
 import { Ionicons } from '@expo/vector-icons';
 
 const stylesheet = StyleSheet.create((theme, runtime) => ({
     container: {
         flex: 1,
-        backgroundColor: theme.colors.surface,
+        backgroundColor: theme.dark ? '#1E1E1E' : '#F5F5F5',
         borderWidth: StyleSheet.hairlineWidth,
         borderColor: theme.colors.divider,
     },
@@ -38,6 +41,16 @@ const stylesheet = StyleSheet.create((theme, runtime) => ({
         alignItems: 'center',
         justifyContent: 'center',
     },
+    resizeHandle: {
+        position: 'absolute',
+        top: 0,
+        right: 0,
+        bottom: 0,
+        width: 32,
+        zIndex: 20,
+        alignItems: 'flex-end',
+        justifyContent: 'center',
+    },
     accountButton: {
         flexDirection: 'row',
         alignItems: 'center',
@@ -45,6 +58,11 @@ const stylesheet = StyleSheet.create((theme, runtime) => ({
         height: 28,
         gap: 6,
         maxWidth: '100%',
+    },
+    accountIcon: {
+        width: 24,
+        height: 24,
+        borderRadius: 12,
     },
     accountName: {
         fontSize: 15,
@@ -59,11 +77,6 @@ const stylesheet = StyleSheet.create((theme, runtime) => ({
         alignItems: 'center',
         gap: 4,
         height: 16,
-    },
-    statusText: {
-        fontSize: 11,
-        lineHeight: 14,
-        ...Typography.ui('medium'),
     },
     body: {
         flex: 1,
@@ -80,35 +93,80 @@ export const SidebarView = React.memo(() => {
     const { width, height } = useWindowDimensions();
     const landscape = width > height;
     const router = useRouter();
-    const socketStatus = useSocketStatus();
     const profile = useProfile();
+    const sidebar = useSidebar();
     const accountName = getDisplayName(profile) ?? t('sidebar.sessionsTitle');
+    const headerTint = theme.dark ? '#8E8E93' : '#666666';
+    const widthRef = React.useRef(0);
+    const dragStart = React.useRef(0);
+    const webHandleRef = React.useRef<View>(null);
+    const sidebarRef = React.useRef(sidebar);
+    sidebarRef.current = sidebar;
+    const resize = React.useMemo(() => Gesture.Pan()
+        .runOnJS(true)
+        .minDistance(2)
+        .shouldCancelWhenOutside(false)
+        .onStart(() => {
+            dragStart.current = widthRef.current;
+        })
+        .onUpdate((event) => {
+            if (!sidebar) return;
+            sidebar.setWidth(Math.min(360, Math.max(250, Math.round(dragStart.current + event.translationX))));
+        }), [sidebar]);
+    /**
+     * The desktop webview takes a pointer drag more reliably than RNW's
+     * responder system. The window listeners keep the drag while the pointer
+     * leaves the handle, which is what resizing a column needs.
+     */
+    React.useEffect(() => {
+        if (Platform.OS !== 'web') return;
+        const node = webHandleRef.current as unknown as HTMLElement | null;
+        if (!node) return;
+        let active = false;
+        let startX = 0;
+        let startWidth = 0;
+        const move = (event: PointerEvent) => {
+            if (!active) return;
+            const width = Math.min(360, Math.max(250, Math.round(startWidth + event.clientX - startX)));
+            sidebarRef.current?.setWidth(width);
+        };
+        const up = () => {
+            if (!active) return;
+            active = false;
+            document.body.style.cursor = '';
+            window.removeEventListener('pointermove', move);
+            window.removeEventListener('pointerup', up);
+        };
+        const down = (event: PointerEvent) => {
+            if (event.button !== 0) return;
+            event.preventDefault();
+            event.stopPropagation();
+            active = true;
+            startX = event.clientX;
+            startWidth = widthRef.current;
+            document.body.style.cursor = 'col-resize';
+            window.addEventListener('pointermove', move);
+            window.addEventListener('pointerup', up);
+        };
+        node.addEventListener('pointerdown', down);
+        return () => {
+            node.removeEventListener('pointerdown', down);
+            up();
+        };
+    }, []);
 
-    const connectionStatus = (() => {
-        const { status } = socketStatus;
-        switch (status) {
-            case 'connected':
-                return { color: theme.colors.status.connected, text: t('status.connected') };
-            case 'connecting':
-                return { color: theme.colors.status.connecting, text: t('status.connecting') };
-            case 'disconnected':
-                return { color: theme.colors.status.disconnected, text: t('status.disconnected') };
-            case 'error':
-                return { color: theme.colors.status.error, text: t('status.error') };
-            case 'auth_error':
-                return { color: theme.colors.status.error, text: t('status.auth_error') };
-            default:
-                return { color: theme.colors.status.default, text: '' };
-        }
-    })();
 
     return (
-        <View style={[styles.container, {
-            paddingTop: landscape ? 0 : safeArea.top,
-            paddingLeft: safeArea.left,
-            paddingRight: safeArea.right,
-            paddingBottom: landscape ? 0 : safeArea.bottom,
-        }]}>
+        <View
+            testID="sidebar"
+            onLayout={(event) => { widthRef.current = event.nativeEvent.layout.width; }}
+            style={[styles.container, {
+                paddingTop: landscape ? 0 : safeArea.top,
+                paddingLeft: safeArea.left,
+                paddingRight: safeArea.right,
+                paddingBottom: landscape ? 0 : safeArea.bottom,
+            }]}
+        >
             <View style={styles.header}>
                 <View style={styles.headerText}>
                     <Pressable
@@ -117,17 +175,17 @@ export const SidebarView = React.memo(() => {
                         accessibilityRole="button"
                         accessibilityLabel={t('tabs.settings')}
                     >
-                        <Text style={styles.accountName} numberOfLines={1}>{accountName}</Text>
+                        <Image
+                            source={require('@/assets/images/icon-mac.png')}
+                            contentFit="cover"
+                            style={styles.accountIcon}
+                        />
+                        <Text style={[styles.accountName, { color: headerTint }]} numberOfLines={1}>{accountName}</Text>
                         <Ionicons name="chevron-down" size={12} color={theme.colors.textSecondary} />
                     </Pressable>
-                    {connectionStatus.text ? (
-                        <View style={styles.statusRow}>
-                            <ChannelIcons />
-                            <Text style={[styles.statusText, { color: connectionStatus.color }]} numberOfLines={1}>
-                                {connectionStatus.text}
-                            </Text>
-                        </View>
-                    ) : null}
+                    <View style={styles.statusRow}>
+                        <ChannelIcons />
+                    </View>
                 </View>
                 <Pressable
                     testID="sidebar-new-chat"
@@ -136,7 +194,7 @@ export const SidebarView = React.memo(() => {
                     accessibilityRole="button"
                     accessibilityLabel={t('newSession.title')}
                 >
-                    <Ionicons name="create-outline" size={18} color={theme.colors.text} />
+                    <Ionicons name="create-outline" size={18} color={headerTint} />
                 </Pressable>
             </View>
 
@@ -146,6 +204,17 @@ export const SidebarView = React.memo(() => {
                 </View>
             </View>
 
+            {Platform.OS === 'web' ? (
+                <View
+                    ref={webHandleRef}
+                    testID="sidebar-resize"
+                    style={[styles.resizeHandle, { cursor: 'col-resize' } as any]}
+                />
+            ) : (
+                <GestureDetector gesture={resize}>
+                    <View testID="sidebar-resize" style={styles.resizeHandle} />
+                </GestureDetector>
+            )}
         </View>
     );
 });

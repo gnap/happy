@@ -1,22 +1,22 @@
 import * as React from 'react';
-import { View, Text, Pressable, Platform } from 'react-native';
+import { View, Text, Pressable } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
+import { Image } from 'expo-image';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useRouter } from 'expo-router';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
-import { Avatar } from './Avatar';
 import { SessionsListWrapper } from './SessionsListWrapper';
 import { Typography } from '@/constants/Typography';
 import { layout } from './layout';
 import { useProfile } from '@/sync/storage';
-import { getAvatarUrl, getDisplayName } from '@/sync/profile';
+import { getDisplayName } from '@/sync/profile';
 import { t } from '@/text';
 
 /**
  * The native client's phone home chrome: the account as a pill at the left,
- * the inbox and settings as one pill at the right, and compose floating
- * over the list. There is no bottom tab bar; a tab bar would sit where the
- * conversations and the floating compose want to be.
+ * settings as a pill at the right, and compose floating over the list. There
+ * is no bottom tab bar; a tab bar would sit where the conversations and the
+ * floating compose want to be.
  */
 export const IosHome = React.memo(() => {
     const styles = stylesheet;
@@ -36,10 +36,10 @@ export const IosHome = React.memo(() => {
                     accessibilityRole="button"
                     accessibilityLabel={t('settings.account')}
                 >
-                    <Avatar
-                        id={profile.id || 'happy-account'}
-                        size={28}
-                        imageUrl={getAvatarUrl(profile)}
+                    <Image
+                        source={require('@/assets/images/icon-mac.png')}
+                        contentFit="cover"
+                        style={styles.accountIcon}
                     />
                     <Text style={styles.accountName} numberOfLines={1}>
                         {accountName}
@@ -104,6 +104,11 @@ const stylesheet = StyleSheet.create((theme) => ({
         borderWidth: StyleSheet.hairlineWidth,
         borderColor: theme.colors.divider,
         backgroundColor: theme.colors.surface,
+    },
+    accountIcon: {
+        width: 28,
+        height: 28,
+        borderRadius: 14,
     },
     accountName: {
         flexShrink: 1,
