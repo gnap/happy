@@ -1,6 +1,8 @@
 # Upstream UI study and port plan
 
-Status: study only; no product code changed.
+Status: study and port strategy. Execution status, decisions and deferred items now live in
+`docs/upstream-port-assessment.md`. Project/Workspace grouping and the memory graph are
+deferred indefinitely; no server or runtime change was made.
 Upstream reference worktree: `/Users/gnap/Worktrees/happy-upstream-main` on
 `wip/upstream-main-study` (official `slopus/happy` `main`, `d57625f3`, 2026-12-02).
 

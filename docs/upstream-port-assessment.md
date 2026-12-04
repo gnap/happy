@@ -1,0 +1,244 @@
+# Upstream client port — assessment and plan
+
+Status: review draft. No code changes in this document.
+Date: 2026-12-04.
+
+This consolidates the work that started from the architecture study of the
+official Desktop client and the upstream native iOS client. It replaces the
+scattered status lines in `desktop-ui-style-port.md` and the older phase notes
+in `upstream-ui-port.md` as the review document.
+
+Summary:
+
+- the visual/interaction port is largely executed and verified;
+- **only** Project/Workspace/Worktree grouping and the memory graph are
+  indefinitely deferred; they are out of the plan;
+- every other item below is an active workstream. Each one is reviewed and
+  refined first, then implemented in small batches with dev-loop verification;
+- no item is silently closed as "optional" or "done enough".
+
+## 1. Scope and sources
+
+Sources inspected:
+
+- `apps/happy-desktop` — official Electron/React Desktop client
+  (`slopus/happy-desktop` `e00522d6`), separate product and runtime;
+- upstream `packages/happy-ios` — UIKit iOS app and AppKit `HappyMac` target
+  (`slopus/happy` `d57625f3`);
+- the last React Native client before upstream removed it
+  (`slopus/happy` `e46a907d2^`), used only as the visual source.
+
+Target:
+
+- our React Native/Expo App (`packages/happy-app`);
+- Tauri for Mac;
+- the existing CLI, daemon, protocol and release path.
+
+Non-goals of this port line:
+
+- bridging the Electron Desktop runtime into our app;
+- adopting the Swift/UIKit client;
+- moving the daemon or server to the Happy Agent protocol;
+- changing server schemas or message ordering/merge.
+
+## 2. Decisions
+
+1. **Keep the React Native client and absorb the visual/interaction layer.**
+   The official clients are references, not runtimes. No Swift or Electron code
+   is embedded.
+2. **Do not start a native client migration now.** The native performance and
+   channel documents remain assessments; no product code was written.
+3. **Do not pursue the Happy Agent memory graph now.** It is a server-side,
+   team-scoped knowledge graph, not a UI feature. It needs a graph store, an
+   agent write path and prompt injection before a client can do anything useful.
+   This item is indefinitely deferred.
+4. **Shelve Project/Workspace/Worktree migration indefinitely.** Keep our
+   session-centric grouping. The comparison below explains why this is not a
+   UI-only port.
+5. **Keep the desktop workspace as a reference for now.** It is imported and
+   runnable independently; it is not connected to our CLI/daemon/channels.
+   Whether to bridge it is a future review item, not a decision to close now.
+6. **Everything else remains in scope.** The remaining page surfaces,
+   attachments, visual foundations, native-client migration and desktop
+   integration are active review workstreams; each is refined into batches
+   before implementation.
+
+## 3. What has been executed
+
+### 3.1 Visual and interaction surface
+
+Done:
+
+- phone home without a TabBar: account/settings pills, floating compose,
+  inset session cards;
+- desktop split: resizable navigation sidebar, conversation, resizable
+  activity rail; sidebar palette, Figtree typography, flat rows;
+- chat surface: full-width column, user bubble geometry, assistant 16/24,
+  smart message times, Telegram-style delivery marks in the user bubble;
+- tool calls as one flat activity row; long history runs keep height for
+  paging, the running turn clips;
+- per-turn closing line: Completed / Steered / live activity summary;
+- turn-start harness icon, time, trace toggle; settled turns hide traces by
+  default;
+- long-press Copy card for user and assistant blocks;
+- composer: full width, focus frame, anchored glass menus, Profile/Model/Effort,
+  attach menu, Stop long-press;
+- flat settings groups; dark mode follows the system and is verified on web
+  and iOS.
+
+Partial or intentionally different:
+
+- glass token family / `GlassSurface` was not abstracted; glass is local to
+  `FloatingOverlay`;
+- tool bodies open the message detail instead of expanding inline cards;
+- the custom header and split layout are kept rather than adopting the native
+  glass header capsule;
+- diff palette and remaining file/diff pages are not absorbed;
+- the official attachment panel (gallery/camera/selection count) is not ported;
+- Project/Worktree grouping semantics are deliberately not ported.
+
+### 3.2 Architecture work
+
+- Desktop workspace imported and validated as a standalone pnpm workspace,
+  including a local Happy Agent + DeepSeek session run; not bridged.
+- Native performance migration and native channel port remain assessments with
+  no product code.
+- No protocol or server changes were needed for the visual port. Two
+  client-side data flow additions support the turn UI: `meta.steering` and
+  hidden `turn-end` boundary rows in the reducer.
+
+## 4. Core design comparison
+
+### 4.1 Entity ownership
+
+- Ours: the session is the only entity. Project and worktree are derived views
+  from session metadata (`projectPath`, `isWorktree`, `branchName`, `host`).
+- Official native project mode: machine → project → checkout (primary plus
+  worktrees), with chats behind a checkout.
+- Official Desktop: projects and worktrees are durable daemon-owned entities
+  with ids, names, avatars, order keys, lifecycle and write refusal; sessions
+  are filed under them.
+
+The short version: we group chats by path; they own work locations and attach
+chats to them.
+
+### 4.2 Capability consequence
+
+The gap is not agent intelligence. All clients drive the same harnesses
+(Claude Code, Codex, Cursor, Gemini). The differences are platform/runtime
+capabilities built around them:
+
+- persistent memory and instructions;
+- durable projects/worktrees with lifecycle and write boundaries;
+- first-class artifacts;
+- task/subtask and delegation graphs;
+- cross-session collaboration and inboxes.
+
+These require an owning layer above sessions. They cannot be obtained by
+re-grouping the session list.
+
+## 5. Indefinitely deferred (out of plan)
+
+Only these two items are closed. Everything not listed in this section is an
+active workstream.
+
+### 5.1 Project / Workspace / Worktree grouping — indefinitely deferred
+
+Reasons:
+
+- our product is session-first; every chat is a row with its own status,
+  draft and actions;
+- the official model needs durable project/worktree ownership, empty
+  projects, lifecycle and write refusal; a UI-only projection would be a
+  facade with no shared truth;
+- a derived projection is still possible later as an optional view, but it
+  would not provide the runtime capabilities and is not worth the churn now.
+
+Revisit only if we decide to build a persistent project/worktree layer in the
+CLI/daemon, or connect to Happy Agent.
+
+### 5.2 Memory graph — not pursued
+
+It is a team-scoped knowledge graph with typed entities, predicates and
+retractable assertions, evidence, revisioned reads and server-side writes. It
+is not chat history or a vector index, and the client is read-only. Porting it
+requires server, agent write path and prompt injection work, not a UI port.
+
+## 6. Active workstreams — review, refine, implement in batches
+
+Plan rule: no workstream goes straight to code. Each starts with a short
+review that states the parity target, what we keep from our product, the gaps,
+risks and acceptance criteria. That review is refined into an implementation
+plan, then executed in small batches, each verified in the dev loop.
+
+### Batch A — Remaining page surfaces
+
+Review new-session, session settings/info, file viewer and diff detail pages
+against the official clients and our own features. Decide per page what is
+absorbed, what is adapted, and what is deliberately different. Then implement
+page by page with web geometry assertions and an iOS flow for the native paths.
+
+### Batch B — Attachments
+
+Review the official attachment panel (gallery, camera, selection count,
+caption) against our current Photos/Files menu. Decide whether full parity is
+required or a compact menu remains the product choice; then implement the
+agreed surface.
+
+### Batch C — Visual foundations and header
+
+Review and then implement:
+
+- the glass token family / `GlassSurface` abstraction;
+- the official diff palette with the diff pages;
+- the icon audit (Ionicons/Octicons vocabulary);
+- the header/chrome decision: keep our custom header and split, or adopt the
+  official glass capsule. The review states the layout consequences first.
+
+### Batch D — Native client migration (go/no-go)
+
+Review the performance assessment and the native channel design as a go/no-go
+decision. If approved, refine the phases (pure resolver, HTTP routing, sockets,
+local-first aliases, UI) into independently shippable batches. If not
+approved, record the decision and close the workstream explicitly — it stays
+in scope until then.
+
+### Batch E — Desktop workspace integration review
+
+Review whether the imported Desktop workspace remains a visual reference or
+gets a functional bridge to our CLI/daemon/channel layer. Compare an adapter
+against moving the daemon to the Happy Agent protocol; pick one only after the
+review. No bridge code before that decision.
+
+### Batch F — Verification, performance and release
+
+Keep the web Maestro suites green for every batch; investigate cold-start
+message-cache jank and large-session scrolling separately; keep this document
+as the single status source. Do not add CHANGELOG entries in this repository.
+
+The two items in section 5 are the only current non-goals. Artifacts,
+project-level permissions, task graphs and Happy Agent integration follow from
+the shelved Project/Workspace and memory-graph work; they are not started
+independently.
+
+## 7. Verification
+
+- `yarn typecheck` passes.
+- Web dev-loop: 15 tests pass.
+- Maestro: `chat-surface.yml`, `chat-turns.yml`, `message-copy.yml` pass.
+- Full unit suite still reports five failures. Two reducer failures reproduce
+  on the unmodified HEAD; the other three (accountProof collection, apiGithub
+  and a typesRaw case) are pre-existing failures outside this line. The count
+  of passing tests moves as tests are added, so it is not pinned here.
+
+## 8. Questions for review
+
+1. Confirm that **only** Project/Workspace/Worktree grouping and the memory
+   graph are indefinitely deferred, and everything else in section 6 is active.
+2. What order should the batches take, and which batch is first?
+3. Is native-client migration a review item now (Batch D), or should that
+   review wait for a specific trigger?
+4. Should desktop integration (Batch E) be reviewed as reference-only vs
+   bridge, or left as reference-only without a review?
+5. Is full attachment-panel parity required, or is the compact menu a
+   legitimate product choice to record in Batch B?
