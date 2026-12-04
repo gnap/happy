@@ -36,7 +36,7 @@ const stylesheet = StyleSheet.create((theme, runtime) => ({
         paddingTop: 8,
     },
     containerSidebar: {
-        backgroundColor: theme.colors.surface,
+        backgroundColor: 'transparent',
     },
     projectCard: {
         overflow: 'hidden',
@@ -89,7 +89,7 @@ const stylesheet = StyleSheet.create((theme, runtime) => ({
         lineHeight: 16,
         letterSpacing: 0.7,
         textTransform: 'uppercase',
-        color: theme.colors.textSecondary,
+        color: theme.dark ? '#CAC4D0' : '#49454F',
         ...Typography.mono('semiBold'),
     },
     sectionHeaderMachine: {
@@ -161,7 +161,11 @@ const stylesheet = StyleSheet.create((theme, runtime) => ({
         fontSize: 13,
         lineHeight: 18,
         fontWeight: '500',
+        color: theme.dark ? '#CAC4D0' : '#49454F',
         ...Typography.ui('medium'),
+    },
+    sessionRowSelectedSidebar: {
+        backgroundColor: theme.dark ? '#2C2C2E' : '#EAEAEA',
     },
     sessionTitleConnected: {
         color: theme.colors.text,
@@ -485,7 +489,8 @@ const CompactSessionRow = React.memo(({ session, selected, showBorder, carded, s
                 carded && styles.sessionRowCarded,
                 sidebar && styles.sessionRowSidebar,
                 showBorder && styles.sessionRowWithBorder,
-                selected && styles.sessionRowSelected
+                selected && styles.sessionRowSelected,
+                sidebar && selected && styles.sessionRowSelectedSidebar
             ]}
             testID={`session-row-${session.id}`}
             onPressIn={() => {
@@ -514,8 +519,8 @@ const CompactSessionRow = React.memo(({ session, selected, showBorder, carded, s
                         style={[
                             styles.sessionTitle,
                             carded && styles.sessionTitleCarded,
-                            sidebar && styles.sessionTitleSidebar,
-                            sessionStatus.isLive ? styles.sessionTitleConnected : styles.sessionTitleDisconnected
+                            sessionStatus.isLive ? styles.sessionTitleConnected : styles.sessionTitleDisconnected,
+                            sidebar && styles.sessionTitleSidebar
                         ]}
                         numberOfLines={1}
                     >

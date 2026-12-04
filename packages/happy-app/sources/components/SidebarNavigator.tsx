@@ -22,6 +22,7 @@ const DesktopLayout = React.memo(() => {
     const auth = useAuth();
     const sidebar = useSidebar();
     const isCollapsed = sidebar?.isCollapsed ?? false;
+    const sidebarWidth = sidebar?.width ?? DESKTOP_SIDEBAR_WIDTH;
 
     if (!auth.isAuthenticated) {
         return <Slot />;
@@ -30,7 +31,7 @@ const DesktopLayout = React.memo(() => {
     return (
         <View style={{ flex: 1, flexDirection: 'row' }}>
             {!isCollapsed && (
-                <View style={{ width: DESKTOP_SIDEBAR_WIDTH }}>
+                <View style={{ width: sidebarWidth }}>
                     <SidebarView />
                 </View>
             )}
@@ -51,13 +52,15 @@ const DrawerLayout = React.memo(() => {
     const hasSidebar = useHasSidebar();
     const sidebar = useSidebar();
     const isCollapsed = sidebar?.isCollapsed ?? false;
+    const sidebarWidth = sidebar?.width ?? DESKTOP_SIDEBAR_WIDTH;
     const showPermanentDrawer = auth.isAuthenticated && hasSidebar && !isCollapsed;
     const { width: windowWidth } = useWindowDimensions();
 
     const drawerWidth = React.useMemo(() => {
         if (!showPermanentDrawer) return 280;
+        if (sidebar?.width != null) return sidebar.width;
         return Math.min(Math.max(Math.floor(windowWidth * 0.3), 250), 360);
-    }, [windowWidth, showPermanentDrawer]);
+    }, [windowWidth, showPermanentDrawer, sidebar?.width]);
 
     const drawerNavigationOptions = React.useMemo(() => {
         if (!showPermanentDrawer) {

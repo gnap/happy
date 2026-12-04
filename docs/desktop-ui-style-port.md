@@ -234,6 +234,19 @@ Changed:
   a 22px session mark.
 - The UI face is Figtree throughout, as Desktop's `--happy-font-ui`; the mono
   face stays IBM Plex Mono.
+- The sidebar uses Desktop's quiet palette: header `#666`, row text and
+  section labels `#49454F`, selected row `#EAEAEA`, on the grouped
+  `#F5F5F5` ground (dark: `#8E8E93`, `#CAC4D0`, `#2C2C2E`, `#1E1E1E`). The
+  conversation beside it stays white.
+- The account mark is the Mac icon asset (`icon-mac.png`), not a generated
+  avatar; the black `icon.png` stays the store icon. The status row is the
+  channel glyphs alone; the `connected` word is gone.
+- Both columns are resizable by dragging their divider: the navigation
+  sidebar clamps to 250–360pt and the activity rail to 200–360pt. The chosen
+  sidebar width lives in `SidebarContext`; the rail width lives in the session
+  screen. The rail keeps its own single left hairline; the drag target is an
+  invisible lane, so there is no second line. With a sidebar present the
+  conversation fills its pane instead of centring at `layout.maxWidth`.
 - The sidebar respects the landscape safe areas on both edges. Its list keeps
   the flat desktop rows on the sidebar's surface; the phone's portrait cards
   are not used there.

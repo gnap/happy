@@ -32,7 +32,7 @@ const stylesheet = StyleSheet.create((theme, runtime) => ({
         paddingTop: 8,
     },
     containerSidebar: {
-        backgroundColor: theme.colors.surface,
+        backgroundColor: 'transparent',
     },
     projectCard: {
         overflow: 'hidden',

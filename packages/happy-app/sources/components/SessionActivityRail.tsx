@@ -40,6 +40,7 @@ export const SessionActivityRail = React.memo(function SessionActivityRail({
     onOpenChanges,
     topInset = 0,
     fillHeight = false,
+    width = layout.activityRailWidth,
 }: {
     tasks?: ActivityTask[] | null;
     subagents?: AgentState['subagents'] | null;
@@ -53,6 +54,8 @@ export const SessionActivityRail = React.memo(function SessionActivityRail({
     topInset?: number;
     /** Fill the drawer's height instead of the fixed row height (the iOS swipe-over panel). */
     fillHeight?: boolean;
+    /** The reader's width in the wide layout; the drawer keeps its own width. */
+    width?: number;
 }) {
     const styles = stylesheet;
     const { theme } = useUnistyles();
@@ -76,7 +79,7 @@ export const SessionActivityRail = React.memo(function SessionActivityRail({
     return (
         <ScrollView
             testID="session-activity-rail"
-            style={[styles.rail, fillHeight ? styles.railFill : null]}
+            style={[styles.rail, { width, flexBasis: width }, fillHeight ? styles.railFill : null]}
             contentContainerStyle={[styles.content, topInset > 0 ? { paddingTop: 16 + topInset } : null]}
             showsVerticalScrollIndicator={false}
         >

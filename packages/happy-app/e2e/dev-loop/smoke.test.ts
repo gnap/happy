@@ -21,7 +21,7 @@ test('the isolated account boots the App shell', async ({ context, page }) => {
     // The isolated account may hold sessions (the dev daemon lane creates one), so this asserts
     // the authenticated shell and server connection rather than an empty list.
     await expect(page.getByText('Happy').first()).toBeVisible({ timeout: 60_000 });
-    await expect(page.getByText('connected').first()).toBeVisible();
+    await expect(page.getByTestId('sidebar')).toBeVisible();
     await screenshot(page, 'home');
 
     expect(pageErrors).toEqual([]);
@@ -54,6 +54,49 @@ test('the sidebar session row keeps the desktop rhythm', async ({ context, page 
     ).toBe('13px');
 
     await screenshot(page, 'home-flat');
+});
+
+test('the desktop sidebars are resizable', async ({ context, page }) => {
+    await page.setViewportSize({ width: 1400, height: 900 });
+    await seedIsolatedAuth(context);
+    await page.goto('/');
+
+    const sidebar = page.getByTestId('sidebar');
+    await expect(sidebar).toBeVisible({ timeout: 60_000 });
+    const sidebarBefore = await sidebar.boundingBox();
+    expect(sidebarBefore).not.toBeNull();
+
+    const sidebarHandle = page.getByTestId('sidebar-resize');
+    const sidebarHandleBox = await sidebarHandle.boundingBox();
+    expect(sidebarHandleBox).not.toBeNull();
+    const sx = sidebarHandleBox!.x + sidebarHandleBox!.width / 2;
+    const sy = sidebarHandleBox!.y + 200;
+    await page.mouse.move(sx, sy);
+    await page.mouse.down();
+    await page.mouse.move(sx + 100, sy, { steps: 8 });
+    await page.mouse.up();
+    await expect.poll(async () => (await sidebar.boundingBox())?.width ?? 0).toBeGreaterThan(sidebarBefore!.width + 10);
+
+    await page.getByTestId('sessions-list').locator('[data-testid^="session-row-"]').first().click();
+    await expect(page.getByPlaceholder('Type a message ...')).toBeVisible({ timeout: 60_000 });
+
+    const rail = page.getByTestId('session-activity-rail');
+    await expect(rail).toBeVisible();
+    const railBefore = await rail.boundingBox();
+    expect(railBefore).not.toBeNull();
+
+    const railHandle = page.getByTestId('activity-rail-resize');
+    const railHandleBox = await railHandle.boundingBox();
+    expect(railHandleBox).not.toBeNull();
+    const rx = railHandleBox!.x + railHandleBox!.width / 2;
+    const ry = railHandleBox!.y + 200;
+    await page.mouse.move(rx, ry);
+    await page.mouse.down();
+    await page.mouse.move(rx - 100, ry, { steps: 8 });
+    await page.mouse.up();
+    await expect.poll(async () => (await rail.boundingBox())?.width ?? 0).toBeGreaterThan(railBefore!.width + 10);
+
+    await screenshot(page, 'resizable-sidebars');
 });
 
 test('the chat surface keeps the flat transcript rhythm', async ({ context, page }) => {
