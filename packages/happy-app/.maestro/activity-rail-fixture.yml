@@ -1,0 +1,49 @@
+appId: com.slopus.happy.dev.personal
+---
+# Opens the populated activity rail fixture on the dev-loop simulator.
+# Run with the isolated Metro (8083) serving this worktree:
+#   maestro --device <ios-sim-udid> test .maestro/activity-rail-fixture.yml
+# Always restart so the flow cannot inherit JS from a previous launch.
+- stopApp
+- launchApp:
+    stopApp: true
+- extendedWaitUntil:
+    visible: "Terminals"
+    timeout: 120000
+- tapOn: "Settings"
+- waitForAnimationToEnd
+- scrollUntilVisible:
+    element:
+      id: "settings-developer-tools"
+    direction: DOWN
+    timeout: 30000
+- tapOn:
+    id: "settings-developer-tools"
+- waitForAnimationToEnd
+# The in-app test page shares Item/ItemList layout with the rest of the dev screen; open it once
+# so its native layout is part of the same pass.
+- scrollUntilVisible:
+    element:
+      id: "dev-unit-tests"
+    direction: DOWN
+    timeout: 30000
+- tapOn:
+    id: "dev-unit-tests"
+- extendedWaitUntil:
+    visible:
+      id: "dev-tests-screen"
+    timeout: 30000
+- takeScreenshot: "dev-tests"
+- tapOn: "Back"
+- waitForAnimationToEnd
+- scrollUntilVisible:
+    element:
+      id: "dev-activity-rail-fixture"
+    direction: DOWN
+    timeout: 30000
+- tapOn:
+    id: "dev-activity-rail-fixture"
+- extendedWaitUntil:
+    visible: "Activity rail fixture"
+    timeout: 30000
+- takeScreenshot: "activity-rail-fixture"

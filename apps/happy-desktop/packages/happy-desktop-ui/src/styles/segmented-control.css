@@ -1,0 +1,153 @@
+/*
+ * C-022 SegmentedControl — inline exclusive choice group.
+ *
+ * Equal 1fr columns keep every segment as wide as the widest label. There is
+ * deliberately no outer track: inactive choices sit directly on the owning
+ * surface and the active choice alone uses the same fill as a selected row.
+ */
+
+.happy-segmented-control {
+    box-sizing: border-box;
+    /* eslint-disable-next-line happy-layout/use-flex-layout -- equal 1fr segment tracks must each be as wide as the widest label; flexbox cannot size auto-width columns equally */
+    display: inline-grid;
+    grid-auto-rows: 1fr;
+    align-items: stretch;
+    gap: 2px;
+    font-family: var(--happy-font-ui);
+    font-synthesis: none;
+}
+
+.happy-segmented-control[data-full-width] {
+    /* eslint-disable-next-line happy-layout/use-flex-layout -- keeps the same equal 1fr segment-track model as the auto-width control, now stretched to full width */
+    display: grid;
+    width: 100%;
+}
+
+.happy-segmented-control[data-size="compact"] {
+    height: var(--happy-subheader-control-height);
+}
+
+.happy-segmented-control[data-size="small"] {
+    height: 28px;
+}
+
+.happy-segmented-control[data-size="medium"] {
+    height: 36px;
+}
+
+.happy-segmented-control[data-size="large"] {
+    height: 44px;
+}
+
+/* Each segment keeps a transparent border so selection never changes geometry. */
+.happy-segmented-control__segment {
+    box-sizing: border-box;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    position: relative;
+    gap: 6px;
+    min-width: 0;
+    height: 100%;
+    margin: 0;
+    padding: 0 12px;
+    border: 1px solid transparent;
+    border-radius: var(--happy-radius-sm);
+    background: transparent;
+    color: var(--text-secondary);
+    font-family: var(--happy-font-ui);
+    font-synthesis: none;
+    font-weight: 600;
+    letter-spacing: 0.01em;
+    white-space: nowrap;
+    cursor: pointer;
+    transition:
+        background 120ms ease,
+        border-color 120ms ease,
+        color 120ms ease;
+}
+
+.happy-segmented-control[data-size="compact"] .happy-segmented-control__segment,
+.happy-segmented-control[data-size="small"] .happy-segmented-control__segment {
+    font-size: 12px;
+    line-height: 16px;
+}
+
+.happy-segmented-control[data-size="compact"] .happy-segmented-control__segment {
+    padding: 0 6px;
+}
+
+.happy-segmented-control[data-size="medium"] .happy-segmented-control__segment {
+    font-size: 13px;
+    line-height: 18px;
+}
+
+.happy-segmented-control[data-size="large"] .happy-segmented-control__segment {
+    font-size: 14px;
+    line-height: 20px;
+}
+
+.happy-segmented-control__segment[data-active] {
+    border-color: var(--surface-selected);
+    background: var(--surface-selected);
+    color: var(--text);
+}
+
+.happy-segmented-control__segment:not([data-active]):hover:not(:disabled) {
+    color: var(--text);
+}
+
+.happy-segmented-control__segment:disabled {
+    cursor: not-allowed;
+    opacity: 0.48;
+}
+
+.happy-segmented-control__segment:focus-visible {
+    outline: 2px solid var(--radio-active);
+    outline-offset: -1px;
+}
+
+.happy-segmented-control__icon {
+    display: flex;
+    flex: none;
+}
+
+/*
+ * The tag is a badge that leaves the flow: pinned to its segment's top-right
+ * corner and overlapping it, so it takes no room and never moves a label.
+ */
+.happy-segmented-control__tag {
+    position: absolute;
+    top: -9px;
+    right: 0;
+    z-index: 1;
+    display: flex;
+    align-items: center;
+    box-sizing: border-box;
+    height: 16px;
+    padding: 0 5px;
+    border: 1px solid var(--divider);
+    border-radius: var(--happy-radius-pill);
+    background: var(--surface);
+    color: var(--text-secondary);
+    font-size: 10px;
+    font-weight: 600;
+    line-height: 14px;
+    letter-spacing: 0.01em;
+    white-space: nowrap;
+}
+
+.happy-segmented-control__label {
+    display: block;
+    flex: none;
+}
+
+.happy-segmented-control[data-disabled] {
+    cursor: not-allowed;
+    opacity: 0.48;
+}
+
+.happy-segmented-control[data-disabled] .happy-segmented-control__segment {
+    cursor: not-allowed;
+    opacity: 1;
+}

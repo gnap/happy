@@ -1,0 +1,106 @@
+/*
+ * C-029 FormRow — settings row: label + description + trailing control slot.
+ *
+ * Geometry is on the 4px grid: 16px vertical padding, a 4px label→description
+ * gap, a 24px text→control gutter inline and a 12px stack gap. A single 1px
+ * hairline bottom divider lets rows tile into a settings list. Colors and type
+ * come only from --* tokens.
+ */
+
+.happy-form-row {
+    box-sizing: border-box;
+    display: flex;
+    padding: 16px 0;
+    border-bottom: 1px solid var(--divider);
+    color: var(--text);
+    font-family: var(--happy-font-ui);
+}
+
+/* Half the vertical padding, same type and gaps: a settings row among others. */
+.happy-form-row[data-density="compact"] {
+    padding: 8px 0;
+}
+
+.happy-form-row[data-layout="inline"] {
+    flex-direction: row;
+    gap: 24px;
+}
+
+/* Stacked rows read as a form field: left-aligned text with a full-width
+   control below it. `align` only tunes inline vertical centering, so it is
+   deliberately ignored here (a centered label + narrow control looks broken). */
+.happy-form-row[data-layout="stacked"] {
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 12px;
+}
+
+.happy-form-row[data-layout="stacked"] .happy-form-row__control {
+    align-self: stretch;
+    min-width: 0;
+    width: 100%;
+}
+
+.happy-form-row[data-layout="stacked"] .happy-form-row__control > * {
+    flex: 1 1 0;
+    min-width: 0;
+}
+
+.happy-form-row[data-layout="inline"][data-align="center"] {
+    align-items: center;
+}
+
+.happy-form-row[data-layout="inline"][data-align="start"] {
+    align-items: flex-start;
+}
+
+/* An inline row's mark and words: the mark centred on the words, 12px apart,
+   the pair taking the room the words would. */
+.happy-form-row__lead {
+    display: flex;
+    flex: 1 1 auto;
+    align-items: center;
+    gap: 12px;
+    min-width: 0;
+}
+
+.happy-form-row__icon {
+    display: flex;
+    flex: none;
+}
+
+.happy-form-row__text {
+    display: flex;
+    flex: 1 1 auto;
+    flex-direction: column;
+    gap: 4px;
+    min-width: 0;
+}
+
+.happy-form-row__label {
+    display: block;
+    margin: 0;
+    color: var(--text);
+    font-family: var(--happy-font-ui);
+    font-size: 13px;
+    font-synthesis: none;
+    font-weight: 600;
+    line-height: 20px;
+}
+
+.happy-form-row__description {
+    display: block;
+    margin: 0;
+    color: var(--text-secondary);
+    font-family: var(--happy-font-ui);
+    font-size: 12px;
+    font-synthesis: none;
+    font-weight: 400;
+    line-height: 16px;
+}
+
+.happy-form-row__control {
+    display: flex;
+    flex: none;
+    align-items: center;
+}

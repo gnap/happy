@@ -39,6 +39,7 @@ export interface ItemProps {
     dividerInset?: number;
     pressableStyle?: StyleProp<ViewStyle>;
     copy?: boolean | string;
+    testID?: string;
 }
 
 const stylesheet = StyleSheet.create((theme, runtime) => ({
@@ -56,8 +57,8 @@ const stylesheet = StyleSheet.create((theme, runtime) => ({
     },
     iconContainer: {
         marginRight: 12,
-        width: Platform.select({ ios: 29, default: 32 }),
-        height: Platform.select({ ios: 29, default: 32 }),
+        width: Platform.select({ ios: 28, default: 30 }),
+        height: Platform.select({ ios: 28, default: 30 }),
         alignItems: 'center',
         justifyContent: 'center',
     },
@@ -67,9 +68,9 @@ const stylesheet = StyleSheet.create((theme, runtime) => ({
     },
     title: {
         ...Typography.default('regular'),
-        fontSize: Platform.select({ ios: 17, default: 16 }),
-        lineHeight: Platform.select({ ios: 22, default: 24 }),
-        letterSpacing: Platform.select({ ios: -0.41, default: 0.15 }),
+        fontSize: 16,
+        lineHeight: 21,
+        letterSpacing: -0.15,
     },
     titleNormal: {
         color: theme.colors.text,
@@ -83,10 +84,10 @@ const stylesheet = StyleSheet.create((theme, runtime) => ({
     subtitle: {
         ...Typography.default('regular'),
         color: theme.colors.textSecondary,
-        fontSize: Platform.select({ ios: 15, default: 14 }),
-        lineHeight: 20,
-        letterSpacing: Platform.select({ ios: -0.24, default: 0.1 }),
-        marginTop: Platform.select({ ios: 2, default: 0 }),
+        fontSize: 13,
+        lineHeight: 18,
+        letterSpacing: 0,
+        marginTop: 2,
     },
     rightSection: {
         flexDirection: 'row',
@@ -96,11 +97,11 @@ const stylesheet = StyleSheet.create((theme, runtime) => ({
     detail: {
         ...Typography.default('regular'),
         color: theme.colors.textSecondary,
-        fontSize: 17,
-        letterSpacing: -0.41,
+        fontSize: 15,
+        letterSpacing: -0.1,
     },
     divider: {
-        height: Platform.select({ ios: 0.33, default: 0 }),
+        height: StyleSheet.hairlineWidth,
         backgroundColor: theme.colors.divider,
     },
     pressablePressed: {
@@ -142,7 +143,8 @@ export const Item = React.memo<ItemProps>((props) => {
         showDivider = true,
         dividerInset = isIOS ? 15 : 16,
         pressableStyle,
-        copy
+        copy,
+        testID
     } = props;
 
     // Handle copy functionality
@@ -288,6 +290,7 @@ export const Item = React.memo<ItemProps>((props) => {
     if (isInteractive) {
         return (
             <Pressable
+                testID={testID}
                 onPress={handlePress}
                 onLongPress={onLongPress}
                 onPressIn={handlePressIn}
@@ -311,5 +314,5 @@ export const Item = React.memo<ItemProps>((props) => {
         );
     }
 
-    return <View style={[{ opacity: disabled ? 0.5 : 1 }, pressableStyle]}>{content}</View>;
+    return <View testID={testID} style={[{ opacity: disabled ? 0.5 : 1 }, pressableStyle]}>{content}</View>;
 });

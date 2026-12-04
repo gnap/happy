@@ -1,7 +1,8 @@
 import * as React from 'react';
-import { Platform } from 'react-native';
+import { Platform, StyleSheet as RNStyleSheet } from 'react-native';
 import Animated from 'react-native-reanimated';
-import { StyleSheet } from 'react-native-unistyles';
+import { BlurView } from 'expo-blur';
+import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 
 const stylesheet = StyleSheet.create((theme, runtime) => ({
     container: {
@@ -16,6 +17,14 @@ const stylesheet = StyleSheet.create((theme, runtime) => ({
         shadowOpacity: theme.colors.shadow.opacity,
         elevation: 5,
     },
+    glassContainer: {
+        borderRadius: 24,
+        backgroundColor: Platform.OS === 'ios' ? 'transparent' : theme.colors.surface,
+        shadowOffset: { width: 0, height: 8 },
+        shadowRadius: 24,
+        shadowOpacity: 0.18,
+        elevation: 12,
+    },
 }));
 
 interface FloatingOverlayProps {
@@ -23,21 +32,35 @@ interface FloatingOverlayProps {
     maxHeight?: number;
     showScrollIndicator?: boolean;
     keyboardShouldPersistTaps?: boolean | 'always' | 'never' | 'handled';
+    /** Menus use the system's translucent material; sheets keep the opaque surface. */
+    variant?: 'surface' | 'glass';
 }
 
 export const FloatingOverlay = React.memo((props: FloatingOverlayProps) => {
     const styles = stylesheet;
+    const { theme } = useUnistyles();
     const { 
         children, 
         maxHeight = 240, 
         showScrollIndicator = false, 
-        keyboardShouldPersistTaps = 'handled' 
+        keyboardShouldPersistTaps = 'handled',
+        variant = 'surface',
     } = props;
+    const glass = variant === 'glass';
 
     return (
-        <Animated.View style={[styles.container, { maxHeight }]}>
+        <Animated.View style={[styles.container, glass && styles.glassContainer, { maxHeight }]}>
+            {glass && Platform.OS === 'ios' && (
+                <BlurView
+                    tint={theme.dark ? 'systemUltraThinMaterialDark' : 'systemUltraThinMaterialLight'}
+                    intensity={75}
+                    style={RNStyleSheet.absoluteFill}
+                    pointerEvents="none"
+                />
+            )}
             <Animated.ScrollView
                 style={{ maxHeight }}
+                contentContainerStyle={glass ? { paddingVertical: 8 } : undefined}
                 keyboardShouldPersistTaps={keyboardShouldPersistTaps}
                 showsVerticalScrollIndicator={showScrollIndicator}
             >

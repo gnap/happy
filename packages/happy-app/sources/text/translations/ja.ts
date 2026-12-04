@@ -381,6 +381,8 @@ export const ja: TranslationStructure = {
         backgroundTasks: 'バックグラウンドタスク',
         activityScheduled: 'スケジュール',
         activityEmpty: '進行中の作業はありません',
+        activityChanges: '変更',
+        sessionSettings: 'セッション設定',
         activityPanel: 'アクティビティパネル',
         activityOnce: '1回',
         activityAgents: 'エージェント',
@@ -553,6 +555,14 @@ export const ja: TranslationStructure = {
             none: 'プロファイルなし',
             manage: 'プロファイルを管理…',
         },
+        profileLabel: 'プロフィール',
+        stopHold: '長押しで停止',
+        modelLabel: 'モデル',
+        effortLabel: '思考の強度',
+        attach: '添付',
+        attachPhotos: '写真',
+        attachFiles: 'ファイル',
+        thinkingEffort: '思考の強度',
         codexPermissionMode: {
             title: 'CODEX権限モード',
             default: 'CLI設定',
@@ -627,6 +637,7 @@ export const ja: TranslationStructure = {
 
     sidebar: {
         sessionsTitle: 'Happy',
+        newChat: '新しいチャット',
         toggle: 'サイドバーを切り替え',
     },
 

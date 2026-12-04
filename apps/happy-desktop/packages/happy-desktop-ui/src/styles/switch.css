@@ -1,0 +1,143 @@
+/*
+ * C-020 Switch — Happy toggle. Track and thumb are integer boxes on the 4px
+ * grid: medium is a 36×20 track with a 16px thumb (16px travel), small is a
+ * 28×16 track with a 12px thumb (12px travel). Off tracks are an inset well
+ * with a hairline ring; on tracks fill with the system accent. Tokens only.
+ */
+
+.happy-switch {
+    display: inline-flex;
+    align-items: flex-start;
+    box-sizing: border-box;
+    margin: 0;
+    border: 0;
+    padding: 0;
+    background: transparent;
+    font-family: var(--happy-font-ui);
+    font-synthesis: none;
+    text-align: left;
+    cursor: pointer;
+}
+
+.happy-switch[data-size="medium"] {
+    gap: 10px;
+}
+
+.happy-switch[data-size="small"] {
+    gap: 8px;
+}
+
+.happy-switch[data-disabled] {
+    cursor: not-allowed;
+    opacity: 0.48;
+}
+
+.happy-switch:focus-visible {
+    outline: 2px solid var(--radio-active);
+    outline-offset: 2px;
+    /* The focus edge meets the track at zero inset, so their curves match. */
+    border-radius: 10px;
+}
+
+.happy-switch[data-size="small"]:focus-visible {
+    border-radius: 8px;
+}
+
+/* Track — the pill that carries the thumb and the on/off fill. */
+.happy-switch__track {
+    position: relative;
+    flex: none;
+    box-sizing: border-box;
+    border-radius: var(--happy-radius-pill);
+    background: var(--switch-track-inactive);
+    box-shadow: inset 0 0 0 1px var(--divider);
+    transition: background-color 140ms ease;
+}
+
+.happy-switch[data-checked] .happy-switch__track {
+    background: var(--switch-track-active);
+    box-shadow: none;
+}
+
+.happy-switch[data-size="medium"] .happy-switch__track {
+    width: 36px;
+    height: 20px;
+}
+
+.happy-switch[data-size="small"] .happy-switch__track {
+    width: 28px;
+    height: 16px;
+}
+
+/*
+ * Thumb — a solid circle inset 2px from the track on every edge for both
+ * sizes ((20-16)/2 and (16-12)/2 are both 2). It travels by the exact free
+ * space (track − 2×inset − thumb) so its center lands on an integer.
+ */
+.happy-switch__thumb {
+    position: absolute;
+    top: 2px;
+    left: 2px;
+    box-sizing: border-box;
+    border-radius: var(--happy-radius-pill);
+    background: var(--switch-thumb-active);
+    transition: transform 140ms ease;
+}
+
+.happy-switch[data-size="medium"] .happy-switch__thumb {
+    width: 16px;
+    height: 16px;
+}
+
+.happy-switch[data-size="small"] .happy-switch__thumb {
+    width: 12px;
+    height: 12px;
+}
+
+.happy-switch[data-size="medium"][data-checked] .happy-switch__thumb {
+    transform: translateX(16px);
+}
+
+.happy-switch[data-size="small"][data-checked] .happy-switch__thumb {
+    transform: translateX(12px);
+}
+
+/* Text column — label over an optional muted description. */
+.happy-switch__text {
+    display: flex;
+    min-width: 0;
+    flex-direction: column;
+    gap: 2px;
+}
+
+.happy-switch__label {
+    display: block;
+    color: var(--text);
+    font-weight: 500;
+}
+
+.happy-switch__description {
+    display: block;
+    color: var(--text-secondary);
+    font-weight: 400;
+}
+
+.happy-switch[data-size="medium"] .happy-switch__label {
+    font-size: 13px;
+    line-height: 20px;
+}
+
+.happy-switch[data-size="medium"] .happy-switch__description {
+    font-size: 12px;
+    line-height: 16px;
+}
+
+.happy-switch[data-size="small"] .happy-switch__label {
+    font-size: 12px;
+    line-height: 16px;
+}
+
+.happy-switch[data-size="small"] .happy-switch__description {
+    font-size: 11px;
+    line-height: 16px;
+}

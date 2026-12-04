@@ -1,0 +1,37 @@
+{
+    "name": "happy-desktop-state",
+    "version": "0.0.0",
+    "private": true,
+    "type": "module",
+    "exports": {
+        ".": "./src/index.ts",
+        "./customTheme": "./src/appearance/customTheme.ts",
+        "./testing": "./src/testing/index.ts"
+    },
+    "scripts": {
+        "benchmark": "node --import tsx benchmarks/object-update.bench.ts",
+        "benchmark:message-check": "node --import tsx benchmarks/message-check.bench.ts",
+        "build": "tsc --project tsconfig.json",
+        "test": "vitest run",
+        "test:watch": "vitest",
+        "typecheck": "tsc --project tsconfig.json",
+        "format": "oxfmt --write .",
+        "format:check": "oxfmt --check .",
+        "lint": "oxlint . && node --import tsx scripts/messageCheckGenerate.mts --check",
+        "architecture:check": "node --import tsx scripts/architecture-check.mts",
+        "message-check:generate": "node --import tsx scripts/messageCheckGenerate.mts",
+        "clean": "rm -rf coverage"
+    },
+    "dependencies": {
+        "@sinclair/typebox": "^0.34.49",
+        "@slopus/happy-agent-client": "0.0.188",
+        "picomatch": "4.0.5",
+        "yjs": "^13.6.31",
+        "zustand": "5.0.14"
+    },
+    "devDependencies": {
+        "oxc-parser": "^0.140.0",
+        "typescript": "^7.0.2",
+        "vitest": "^4.1.10"
+    }
+}

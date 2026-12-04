@@ -1,0 +1,220 @@
+/*
+ * C-006 DiffSnippet — code-well diff block.
+ *
+ * A diff-context well with a hairline border: optional 28px header
+ * (mono file name, optional tag, right-aligned +N/−N stats), then 20px mono diff
+ * lines with a 24px +/− gutter, optional 32px line-number gutter, and
+ * add/del/context/meta treatments. Long lines scroll horizontally
+ * inside the well; they never wrap — unless the well is asked to wrap
+ * them, which a column too narrow to scroll one block at a time does.
+ */
+
+.happy-diff-snippet {
+    display: block;
+    box-sizing: border-box;
+    overflow: hidden;
+    background: var(--diff-context-bg);
+    border: 1px solid var(--diff-outline);
+    border-radius: 8px;
+    font-family: var(--happy-font-ui);
+    font-synthesis: none;
+    /*
+     * Measured optical corrections (see DiffSnippet.test.tsx; alpha-weighted
+     * ink centroids per engine at 2x). Blink rasterizes the 12px/20px mono
+     * line above the row center, so the base (Blink) rule drops text and
+     * number ink half a pixel. The +/− gutter glyphs ride the font's math
+     * axis and need separate offsets. WebKit's quarter-pixel offsets keep
+     * the painted result centered on both macOS and Linux rasterizers.
+     */
+    --happy-diff-text-optical-y: 0.5px;
+    --happy-diff-gutter-optical-y: 0px;
+}
+
+.happy-diff-snippet__header {
+    box-sizing: border-box;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    height: 28px;
+    /*
+     * The 1px padding-bottom reserves the border-bottom hairline row so the
+     * 16px text line centers on integer geometry (26px content area) and the
+     * ink centroid lands in the middle of the 27px inset field — without it,
+     * children sit at a half-pixel offset that engines rasterize differently.
+     */
+    padding: 0 12px 1px;
+    background: var(--groupped-background);
+    border-bottom: 1px solid var(--diff-outline);
+    font-family: var(--happy-font-mono);
+    font-size: 11px;
+    font-weight: 600;
+    line-height: 16px;
+}
+
+.happy-diff-snippet__file {
+    box-sizing: border-box;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    color: var(--text-secondary);
+}
+
+/* What happened to the whole file, in the Git colour the file tree gives a new
+   file, on a faint wash of it so it reads as a mark rather than as the path. */
+.happy-diff-snippet__tag {
+    box-sizing: border-box;
+    flex: none;
+    padding: 0 6px;
+    border-radius: 4px;
+    background: color-mix(in srgb, var(--git-status-new) 14%, transparent);
+    color: var(--git-status-new);
+}
+
+.happy-diff-snippet__stats {
+    box-sizing: border-box;
+    display: flex;
+    flex: none;
+    gap: 8px;
+    margin-left: auto;
+}
+
+.happy-diff-snippet__added {
+    box-sizing: border-box;
+    color: var(--diff-success);
+}
+
+.happy-diff-snippet__removed {
+    box-sizing: border-box;
+    color: var(--diff-error);
+}
+
+.happy-diff-snippet__scroll {
+    box-sizing: border-box;
+}
+
+.happy-diff-snippet__scroll-viewport {
+    overflow-x: auto;
+    overflow-y: hidden;
+}
+
+.happy-diff-snippet__code {
+    box-sizing: border-box;
+    min-width: 100%;
+    width: max-content;
+    padding: 8px 0;
+    font-family: var(--happy-font-mono);
+    font-size: 12px;
+    font-weight: 400;
+    line-height: 20px;
+}
+
+.happy-diff-snippet__line {
+    box-sizing: border-box;
+    display: flex;
+    height: 20px;
+    padding: 0 12px 0 0;
+    white-space: pre;
+}
+
+.happy-diff-snippet__line[data-kind="add"] {
+    background: var(--diff-added-bg);
+    color: var(--diff-added-text);
+}
+
+.happy-diff-snippet__line[data-kind="del"] {
+    background: var(--diff-removed-bg);
+    color: var(--diff-removed-text);
+}
+
+.happy-diff-snippet__line[data-kind="context"] {
+    color: var(--text-secondary);
+}
+
+.happy-diff-snippet__line[data-kind="meta"] {
+    color: var(--diff-context-text);
+}
+
+.happy-diff-snippet__number {
+    box-sizing: border-box;
+    flex: none;
+    width: 32px;
+    padding-right: 6px;
+    text-align: right;
+    color: var(--diff-line-number-text);
+    transform: translateY(var(--happy-diff-text-optical-y));
+}
+
+.happy-diff-snippet__gutter {
+    box-sizing: border-box;
+    flex: none;
+    width: 24px;
+    text-align: center;
+    transform: translateY(var(--happy-diff-gutter-optical-y));
+}
+
+.happy-diff-snippet__line[data-kind="context"] .happy-diff-snippet__gutter {
+    color: var(--diff-context-text);
+}
+
+.happy-diff-snippet__text {
+    box-sizing: border-box;
+    flex: none;
+    transform: translateY(var(--happy-diff-text-optical-y));
+}
+
+/*
+ * Wrapped: the code column stops being wider than the well, so nothing scrolls
+ * sideways and a long line continues on the next row. The row loses its fixed
+ * height and keeps it as a minimum; the gutters stay on the first row of the
+ * line they mark, which is where the reader looks for them.
+ */
+.happy-diff-snippet[data-wrap] .happy-diff-snippet__scroll-viewport {
+    overflow-x: hidden;
+}
+
+.happy-diff-snippet[data-wrap] .happy-diff-snippet__code {
+    width: auto;
+}
+
+.happy-diff-snippet[data-wrap] .happy-diff-snippet__line {
+    height: auto;
+    min-height: 20px;
+    align-items: flex-start;
+}
+
+.happy-diff-snippet[data-wrap] .happy-diff-snippet__text {
+    flex: 1 1 auto;
+    min-width: 0;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+}
+
+/*
+ * Firefox — Gecko is the only engine that parses -moz-appearance.
+ * (@-moz-document is stripped by the CSS pipeline, and Blink on macOS
+ * matches @supports (font: -apple-system-body), so those two classic
+ * scopes cannot be used here.)
+ */
+@supports (-moz-appearance: none) {
+    .happy-diff-snippet {
+        --happy-diff-text-optical-y: 0px;
+        --happy-diff-gutter-optical-y: -0.5px;
+    }
+}
+
+/* WebKit — only WebKit parses -webkit-named-image(). */
+@supports (background: -webkit-named-image(i)) {
+    .happy-diff-snippet {
+        --happy-diff-text-optical-y: 0.25px;
+        --happy-diff-gutter-optical-y: -0.25px;
+    }
+}
+
+/* A created file read as a file: the shared highlighted code surface, on the
+   well's own background and with the same vertical inset as diff lines. */
+.happy-diff-snippet .happy-diff-snippet__source {
+    --diffs-gap-block: 8px;
+    --diffs-light-bg: var(--diff-context-bg);
+    --diffs-dark-bg: var(--diff-context-bg);
+}

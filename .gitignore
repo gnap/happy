@@ -2,6 +2,8 @@
 
 # Happy runtime data
 .happy/
+# Isolated dev-loop server, account and artifacts
+.dev-loop/
 
 # dependencies
 node_modules/

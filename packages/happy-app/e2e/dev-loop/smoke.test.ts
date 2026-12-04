@@ -1,0 +1,283 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import { expect, test, type Page } from '@playwright/test';
+import { seedIsolatedAuth } from './auth';
+
+test.describe.configure({ mode: 'serial' });
+
+async function screenshot(page: Page, name: string): Promise<void> {
+    const dir = process.env.HAPPY_DEV_LOOP_ARTIFACTS ?? 'test-results';
+    fs.mkdirSync(dir, { recursive: true });
+    await page.screenshot({ path: path.join(dir, `${name}.png`), fullPage: true });
+}
+
+test('the isolated account boots the App shell', async ({ context, page }) => {
+    const pageErrors: string[] = [];
+    page.on('pageerror', (error) => pageErrors.push(error.message));
+
+    await seedIsolatedAuth(context);
+    await page.goto('/');
+
+    // The isolated account may hold sessions (the dev daemon lane creates one), so this asserts
+    // the authenticated shell and server connection rather than an empty list.
+    await expect(page.getByText('Happy').first()).toBeVisible({ timeout: 60_000 });
+    await expect(page.getByText('connected').first()).toBeVisible();
+    await screenshot(page, 'home');
+
+    expect(pageErrors).toEqual([]);
+});
+
+test('the sidebar session row keeps the desktop rhythm', async ({ context, page }) => {
+    await seedIsolatedAuth(context);
+    await page.goto('/');
+
+    const list = page.getByTestId('sessions-list');
+    const row = list.locator('[data-testid^="session-row-"]').first();
+    await expect(row).toBeVisible({ timeout: 60_000 });
+
+    const listBox = await list.boundingBox();
+    const rowBox = await row.boundingBox();
+    expect(listBox).not.toBeNull();
+    expect(rowBox).not.toBeNull();
+    // The desktop sidebar insets its rows 8px; the row is compact, not a card.
+    expect(Math.round(rowBox!.x - listBox!.x)).toBe(8);
+    expect(Math.round(rowBox!.width)).toBeGreaterThanOrEqual(Math.round(listBox!.width) - 17);
+
+    const title = row.getByText('happy-dev-session', { exact: true });
+    await expect(title).toBeVisible();
+    const titleBox = await title.boundingBox();
+    expect(titleBox).not.toBeNull();
+    // 10px row padding + 22px avatar + 8px gap, inside the 8px row inset.
+    expect(Math.round(titleBox!.x - rowBox!.x)).toBe(40);
+    expect(
+        await title.evaluate((element) => getComputedStyle(element).fontSize),
+    ).toBe('13px');
+
+    await screenshot(page, 'home-flat');
+});
+
+test('the chat surface keeps the flat transcript rhythm', async ({ context, page }) => {
+    await page.setViewportSize({ width: 1400, height: 900 });
+    await seedIsolatedAuth(context);
+    await page.goto('/');
+
+    const list = page.getByTestId('sessions-list');
+    await list.locator('[data-testid^="session-row-"]').first().click();
+    const composer = page.getByPlaceholder('Type a message ...');
+    await expect(composer).toBeVisible({ timeout: 60_000 });
+
+    const panel = page.getByTestId('composer-panel');
+    const restingBorder = await panel.evaluate(
+        (element) => getComputedStyle(element).borderTopColor,
+    );
+    await composer.click();
+    await page.waitForTimeout(100);
+    const focusedBorder = await panel.evaluate(
+        (element) => getComputedStyle(element).borderTopColor,
+    );
+    // The composer wears a real frame only while it is the thing being written in.
+    expect(restingBorder).toBe('rgba(0, 0, 0, 0)');
+    expect(focusedBorder).not.toBe(restingBorder);
+
+    // One composer selector carries the model and the thinking effort; permission
+    // and profile live in Session info instead.
+    const modelSelector = page.getByTestId('composer-model-selector');
+    await expect(modelSelector).toBeVisible();
+    await expect(modelSelector).toContainText('Default');
+    // Default defers to the CLI, so it has no effort to show.
+    await expect(modelSelector).not.toContainText('Auto');
+    await expect(page.getByTestId('composer-attach')).toBeVisible();
+    await expect(page.getByTestId('composer-profile')).toHaveCount(0);
+    await page.getByTestId('composer-attach').click();
+    await expect(page.getByTestId('attach-photos')).toBeVisible();
+    await expect(page.getByTestId('attach-files')).toBeVisible();
+    await page.mouse.click(8, 8);
+
+    // One control opens a two-level menu: Model and (only for a model that
+    // supports it) Effort. Permission is not part of either level.
+    await modelSelector.click();
+    await expect(page.getByTestId('model-menu-profile')).toBeVisible();
+    await expect(page.getByTestId('model-menu-model')).toBeVisible();
+    await expect(page.getByTestId('model-menu-effort')).toHaveCount(0);
+    await expect(page.getByText('PERMISSION MODE', { exact: true })).toHaveCount(0);
+    // The profile list is a leaf of the same menu, with the current profile
+    // checked rather than repeated in the first-level row.
+    await page.getByTestId('model-menu-profile').click();
+    await expect(page.getByTestId('profile-option-none')).toContainText('No Profile');
+    await expect(page.getByTestId('profile-manage')).toBeVisible();
+    await page.mouse.click(8, 8);
+    await expect(page.getByTestId('model-menu-model')).toBeVisible();
+    await page.getByTestId('model-menu-model').click();
+    await page.getByTestId('model-option-opus').click();
+    await modelSelector.click();
+    await expect(page.getByTestId('model-menu-effort')).toBeVisible();
+    await expect(modelSelector).toContainText('Opus');
+    await expect(modelSelector).not.toContainText('Auto');
+    await page.getByTestId('model-menu-model').click();
+    await page.getByTestId('model-option-default').click();
+    await expect(modelSelector).toContainText('Default');
+
+    const bubble = page.locator('[data-testid^="user-message-bubble-"]').first();
+    await expect(bubble).toBeVisible();
+    const bubbleStyle = await bubble.evaluate((element) => {
+        const style = getComputedStyle(element);
+        return {
+            borderRadius: style.borderRadius,
+            paddingLeft: style.paddingLeft,
+            paddingTop: style.paddingTop,
+        };
+    });
+    expect(bubbleStyle).toEqual({
+        borderRadius: '10px',
+        paddingLeft: '12px',
+        paddingTop: '10px',
+    });
+
+    const divider = page.getByTestId('chat-time-divider').first();
+    await expect(divider).toBeVisible();
+    const dividerStyle = await divider.evaluate((element) => {
+        const style = getComputedStyle(element);
+        return { backgroundColor: style.backgroundColor, fontSize: style.fontSize };
+    });
+    // The time is quiet transcript text, not a pill.
+    expect(dividerStyle.backgroundColor).toBe('rgba(0, 0, 0, 0)');
+    expect(dividerStyle.fontSize).toBe('11px');
+
+    await screenshot(page, 'chat-flat');
+});
+
+test('session info owns profile, permission and sandbox', async ({ context, page }) => {
+    await seedIsolatedAuth(context);
+    await page.goto('/');
+    await page.getByTestId('sessions-list').locator('[data-testid^="session-row-"]').first().click();
+    await expect(page.getByPlaceholder('Type a message ...')).toBeVisible({ timeout: 60_000 });
+
+    const sessionId = new URL(page.url()).pathname.split('/')[2];
+    await page.goto(`/session/${sessionId}/info`);
+    await expect(page.getByText(/session settings/i).first()).toBeVisible({ timeout: 30_000 });
+    await expect(page.getByText('No Profile', { exact: true })).toBeVisible();
+    await expect(page.getByText('Default', { exact: true }).first()).toBeVisible();
+    await expect(page.getByText('Sandbox Isolation', { exact: true })).toBeVisible();
+
+    await screenshot(page, 'session-info');
+});
+
+test('the stop control is neutral, rounded, and long-press only', async ({ context, page }) => {
+    await seedIsolatedAuth(context);
+    await page.goto('/dev/composer-stop');
+
+    const stop = page.getByTestId('composer-stop-glyph');
+    await expect(stop).toBeVisible({ timeout: 30_000 });
+    const glyph = await stop.evaluate((element) => {
+        const style = getComputedStyle(element);
+        return {
+            width: style.width,
+            height: style.height,
+            borderRadius: style.borderRadius,
+            backgroundColor: style.backgroundColor,
+        };
+    });
+    expect(glyph).toMatchObject({ width: '14px', height: '14px', borderRadius: '4px' });
+    expect(glyph.backgroundColor).not.toBe('rgba(0, 0, 0, 0)');
+
+    const action = page.getByTestId('composer-primary-action');
+    const circle = await action.evaluate((element) => getComputedStyle(element.parentElement!).backgroundColor);
+    // Stop keeps send's neutral surface; it is not the black send fill.
+    expect(circle).not.toBe('rgb(0, 0, 0)');
+    await screenshot(page, 'composer-stop-rest');
+
+    // A short tap does nothing; the same control stops only when held.
+    await action.click();
+    await expect(page.getByText('Stopped', { exact: true })).toHaveCount(0);
+    const box = await action.boundingBox();
+    expect(box).not.toBeNull();
+    await page.mouse.move(box!.x + box!.width / 2, box!.y + box!.height / 2);
+    await page.mouse.down();
+    await page.waitForTimeout(650);
+    await page.mouse.up();
+    await expect(page.getByText('Stopped', { exact: true })).toBeVisible();
+
+    await screenshot(page, 'composer-stop');
+});
+
+test('settings groups use the flat item rhythm', async ({ context, page }) => {
+    await seedIsolatedAuth(context);
+    await page.goto('/settings');
+
+    await expect(page.getByText('Settings').first()).toBeVisible({ timeout: 60_000 });
+    const group = page.getByTestId('item-group').first();
+    await expect(group).toBeVisible();
+
+    const groupStyle = await group.evaluate((element) => {
+        const style = getComputedStyle(element);
+        return {
+            borderRadius: style.borderRadius,
+            boxShadow: style.boxShadow,
+            marginLeft: style.marginLeft,
+        };
+    });
+    // A group is a flat band in the content column, not a floating card.
+    expect(groupStyle).toEqual({
+        borderRadius: '0px',
+        boxShadow: 'none',
+        marginLeft: '0px',
+    });
+
+    await screenshot(page, 'settings-flat');
+});
+
+test('the isolated context can open a dev page', async ({ context, page }) => {
+    await seedIsolatedAuth(context);
+    await page.goto('/dev/timeline-demo');
+    await expect(page.getByTestId('task-list-view')).toBeVisible({ timeout: 60_000 });
+    await screenshot(page, 'timeline-demo');
+});
+
+test('the activity rail fixture keeps its sections in order', async ({ context, page }) => {
+    await page.setViewportSize({ width: 1400, height: 1000 });
+    await seedIsolatedAuth(context);
+    await page.goto('/dev/activity-rail-demo');
+
+    await expect(page.getByText('Activity rail fixture')).toBeVisible({ timeout: 60_000 });
+    const changes = page.getByTestId('session-activity-changes');
+    const goal = page.getByText('Ship a vendor-only V79 graph', { exact: false });
+    const task = page.getByText('Bake the vendor kernels', { exact: false });
+    const subagent = page.getByText('Audit the V79 profile', { exact: false });
+    await expect(changes).toBeVisible();
+    await expect(goal).toBeVisible();
+    await expect(task).toBeVisible();
+    await expect(subagent).toBeVisible();
+
+    const changesBox = await changes.boundingBox();
+    const goalBox = await goal.boundingBox();
+    const taskBox = await task.boundingBox();
+    const subagentBox = await subagent.boundingBox();
+    expect(changesBox).not.toBeNull();
+    expect(goalBox).not.toBeNull();
+    expect(taskBox).not.toBeNull();
+    expect(subagentBox).not.toBeNull();
+    expect(changesBox!.y).toBeLessThan(goalBox!.y);
+    expect(goalBox!.y).toBeLessThan(taskBox!.y);
+    expect(taskBox!.y).toBeLessThan(subagentBox!.y);
+
+    // The rail is a sidebar: fixed width, pinned to the right edge, independent of the centred
+    // conversation column. This is the layout contract the fixture exists to protect.
+    const rail = page.getByTestId('session-activity-rail');
+    const railBox = await rail.boundingBox();
+    expect(railBox).not.toBeNull();
+    expect(Math.round(railBox!.width)).toBe(240);
+    expect(Math.round(railBox!.x + railBox!.width)).toBe(1400);
+
+    await screenshot(page, 'activity-rail-fixture');
+});
+
+test('the in-app test page keeps its layout', async ({ context, page }) => {
+    await seedIsolatedAuth(context);
+    await page.goto('/dev/tests');
+
+    await expect(page.getByTestId('dev-tests-screen')).toBeVisible({ timeout: 60_000 });
+    await expect(page.getByText('Run All Tests')).toBeVisible();
+    await expect(page.getByText('Test Suites', { exact: true })).toBeVisible();
+
+    await screenshot(page, 'dev-tests');
+});

@@ -1,0 +1,698 @@
+/*
+ * AgentActivityRow: one glanceable row per tool call, reasoning block, shell
+ * run, or message from another agent, expanding into its detail. Layout is
+ * flexbox throughout; colors and type come only from theme roles.
+ */
+
+.happy-agent-activity-row {
+    box-sizing: border-box;
+    display: flex;
+    flex-direction: column;
+    width: 100%;
+}
+
+.happy-agent-activity-row .happy-agent-activity {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    width: 100%;
+    min-width: 0;
+    font-family: var(--happy-font-ui);
+}
+
+/* The header and its copy action share one row; only the header stretches. */
+.happy-agent-activity__line {
+    display: flex;
+    flex-direction: row;
+    align-items: center;
+    gap: 6px;
+    width: 100%;
+    min-width: 0;
+}
+
+.happy-agent-activity__line .happy-agent-activity__header {
+    flex: 1 1 auto;
+    min-width: 0;
+}
+
+.happy-agent-activity-row:hover .happy-copy-button,
+.happy-agent-activity-row:focus-within .happy-copy-button {
+    opacity: 1;
+}
+
+/* Opening the file the tool worked on: the same quiet, hover-revealed action
+   as the copy beside it, so the row keeps one trailing control group. */
+.happy-agent-activity__open {
+    display: flex;
+    flex: none;
+    align-items: center;
+    justify-content: center;
+    width: 20px;
+    height: 20px;
+    margin: 0;
+    padding: 0;
+    border: 0;
+    border-radius: var(--happy-radius-sm);
+    background: transparent;
+    color: var(--text-secondary);
+    appearance: none;
+    cursor: pointer;
+    opacity: 0;
+    transition: opacity 100ms ease;
+}
+
+.happy-agent-activity__open:hover {
+    background: var(--surface-pressed);
+    color: var(--text);
+}
+
+.happy-agent-activity__open:focus-visible {
+    opacity: 1;
+    outline: 2px solid var(--radio-active);
+    outline-offset: 1px;
+}
+
+.happy-agent-activity-row:hover .happy-agent-activity__open,
+.happy-agent-activity-row:focus-within .happy-agent-activity__open {
+    opacity: 1;
+}
+
+.happy-agent-activity__header {
+    display: flex;
+    flex-direction: row;
+    align-items: center;
+    gap: 8px;
+    width: 100%;
+    padding: 2px 0;
+    border: none;
+    background: transparent;
+    text-align: left;
+    cursor: pointer;
+    color: var(--text);
+    /* The header is a button, and a button does not inherit the page's font:
+       left alone it falls back to the UA's own, which is how a row's verb came
+       out in Arial while every label beside it was the house face. The inner
+       label spans each set a font of their own, so this was invisible until a
+       row rendered a word without one. */
+    font-family: var(--happy-font-ui);
+    font-size: 14px;
+    line-height: 20px;
+}
+
+.happy-agent-activity__header:disabled {
+    cursor: default;
+}
+
+.happy-agent-activity__dot {
+    flex: none;
+    width: 8px;
+    height: 8px;
+    border-radius: var(--happy-radius-pill);
+}
+
+.happy-agent-activity__dot[data-tone="success"] {
+    background: var(--success);
+}
+
+.happy-agent-activity__dot[data-tone="warning"] {
+    background: var(--box-warning-text);
+}
+
+.happy-agent-activity__dot[data-tone="error"] {
+    background: var(--status-error);
+}
+
+.happy-agent-activity__dot[data-tone="neutral"] {
+    background: var(--text-secondary);
+}
+
+/* Grey, and quieter than the verb it sits beside: the glyph is a scanning aid
+   down the left of a long transcript, not a second thing competing to be read
+   first. Fixed square so every row's verb starts on the same column. */
+.happy-agent-activity__glyph {
+    flex: none;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    width: 14px;
+    height: 14px;
+    color: var(--text-secondary);
+}
+
+/* The name of what the agent did. It is a label, not a link, and it is the
+   first word of the row: weight carries it, so it reads at full contrast
+   instead of in the interactive colour it never responded to. */
+.happy-agent-activity__verb {
+    flex: none;
+    font-weight: 600;
+    color: var(--text);
+}
+
+/* A call told in its own words alone has no verb, and leaves no gap for one. */
+.happy-agent-activity__verb[data-empty] {
+    display: none;
+}
+
+/* A command or path longer than the row scrolls sideways (see ScrollingText)
+   rather than losing its tail, so nothing an agent did is unreadable. */
+.happy-agent-activity__text {
+    min-width: 0;
+    flex: 1 1 auto;
+    font-family: var(--happy-font-ui);
+    font-size: 14px;
+    line-height: 20px;
+    color: var(--text);
+}
+
+/* Every tool row's label and subject read as words, in the transcript's own
+   type, whatever the tool: a run of rows never switches face from one call to
+   the next. The label inside, typed or still, sets its own monospace, so the
+   row overrides it. The raw call keeps the monospace in the row's body. */
+.happy-agent-activity__verb .happy-typed-text,
+.happy-agent-activity__verb .happy-agent-activity__still-text,
+.happy-agent-activity__text .happy-typed-text,
+.happy-agent-activity__text .happy-agent-activity__still-text {
+    font-family: var(--happy-font-ui);
+}
+
+/* An agent a spawn made is named, then told what it was asked. */
+.happy-agent-activity[data-spawned] .happy-agent-activity__text {
+    color: var(--text-secondary);
+}
+
+.happy-agent-activity__file-summary {
+    min-width: 0;
+    flex: 1 1 auto;
+    display: flex;
+    flex-direction: row;
+    align-items: center;
+    gap: 8px;
+}
+
+.happy-agent-activity__file-summary .happy-agent-activity__text {
+    flex: 0 1 auto;
+    font-weight: 600;
+}
+
+.happy-agent-activity__stats {
+    flex: none;
+    display: flex;
+    flex-direction: row;
+    gap: 6px;
+    font-family: var(--happy-font-mono);
+    font-size: 12px;
+}
+
+.happy-agent-activity__added {
+    color: var(--git-added-text);
+}
+
+.happy-agent-activity__deleted {
+    color: var(--git-removed-text);
+}
+
+.happy-agent-activity__chevron {
+    flex: none;
+    display: inline-flex;
+    color: var(--text-secondary);
+}
+
+.happy-agent-activity__time {
+    flex: none;
+    font-family: var(--happy-font-mono);
+    font-size: 11px;
+    font-weight: 500;
+    line-height: 16px;
+    color: var(--text-secondary);
+    font-variant-numeric: tabular-nums;
+    opacity: 0;
+    transition: opacity 100ms ease;
+}
+
+.happy-agent-activity-row:hover .happy-agent-activity__time,
+.happy-agent-activity-row:focus-within .happy-agent-activity__time,
+.happy-tool-section:hover .happy-tool-section__line > .happy-agent-activity__time,
+.happy-tool-section:focus-within .happy-tool-section__line > .happy-agent-activity__time {
+    opacity: 1;
+}
+
+.happy-agent-activity__child,
+.happy-agent-activity__review {
+    display: flex;
+    flex-direction: row;
+    gap: 6px;
+    padding-left: 16px;
+    font-size: 13px;
+    line-height: 18px;
+    color: var(--text-secondary);
+}
+
+.happy-agent-activity__child-marker {
+    flex: none;
+    color: var(--divider);
+}
+
+.happy-agent-activity__child-text {
+    min-width: 0;
+    white-space: pre-wrap;
+    word-break: break-word;
+}
+
+.happy-agent-activity__child[data-one-line] .happy-agent-activity__child-text {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.happy-agent-activity__child[data-tone="error"] {
+    color: var(--status-error);
+}
+
+.happy-agent-activity__source {
+    color: var(--text-link);
+    text-decoration: none;
+}
+
+.happy-agent-activity__source:hover,
+.happy-agent-activity__source:focus-visible {
+    text-decoration: underline;
+}
+
+.happy-agent-activity__review-body {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    min-width: 0;
+}
+
+.happy-agent-activity__review-title {
+    font-weight: 600;
+    color: var(--review-accent);
+}
+
+.happy-agent-activity__review-risk[data-risk="high"] {
+    color: var(--status-error);
+}
+
+.happy-agent-activity__body {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    padding-left: 16px;
+}
+
+.happy-agent-activity__diff {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+}
+
+.happy-agent-activity__output {
+    margin: 0;
+    padding: 8px 10px;
+    background: var(--diff-context-bg);
+    border-radius: var(--happy-radius-sm);
+    font-family: var(--happy-font-mono);
+    font-size: 12px;
+    line-height: 18px;
+    color: var(--text-secondary);
+    white-space: pre-wrap;
+    word-break: break-word;
+}
+
+.happy-agent-activity__output-elide {
+    color: var(--text-secondary);
+    opacity: 0.7;
+}
+
+.happy-agent-activity__args {
+    margin: 0;
+    padding: 8px 10px;
+    background: var(--diff-context-bg);
+    border-radius: var(--happy-radius-sm);
+    font-family: var(--happy-font-mono);
+    font-size: 12px;
+    line-height: 18px;
+    color: var(--text-secondary);
+    white-space: pre-wrap;
+    word-break: break-word;
+}
+
+.happy-agent-activity__terminal {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+}
+
+.happy-agent-activity__status {
+    flex: 0 0 auto;
+    font-family: var(--happy-font-mono);
+    font-size: 11px;
+    color: var(--text-secondary);
+}
+
+.happy-agent-activity__status[data-failed="true"] {
+    color: var(--text-destructive);
+}
+
+/* Compact prose bodies: the model's own thinking, and a message another agent
+   sent it. Both read as quiet secondary text under their one-line summary. */
+.happy-agent-activity__reasoning,
+.happy-agent-activity__message {
+    gap: 0;
+    font-size: 12px;
+    line-height: 18px;
+    color: var(--text-secondary);
+}
+
+/*
+ * Transcript layout. Every activity row — reasoning, shell run, tool call, or a
+ * step a server already labeled — shares the agent message measure and its block
+ * spacing, so thinking reads as one more block of the reply rather than
+ * something pinned to the pane edge. The contract lives with the component.
+ */
+.happy-agent-activity-row {
+    flex: none;
+    /* The subject ellipsizes, so it is the one line that always reaches its
+       boundary: it stops short of where prose wraps, or a truncated command
+       reads as running off the surface. */
+    padding: 8px 96px 8px 30px;
+}
+
+/* Tool calls remain compact single lines, but each owns 6px above and below so
+ * a run scans as distinct actions rather than one dense paragraph. */
+.happy-agent-activity-row[data-kind="tool"],
+.happy-agent-activity-row[data-kind="labeled"],
+.happy-agent-activity-row[data-kind="agentMessage"] {
+    padding-top: 6px;
+    padding-bottom: 6px;
+}
+
+/* A tool-first turn puts its first row inside the Message that owns the agent
+ * identity line. Message already supplies the transcript inset, so applying
+ * the activity inset again would double-indent the tool. */
+.happy-message--activity-lead .happy-agent-activity-row {
+    padding-right: 0;
+    padding-left: 0;
+}
+
+.happy-agent-activity-row[data-kind="tool"] .happy-agent-activity,
+.happy-agent-activity-row[data-kind="labeled"] .happy-agent-activity {
+    gap: 0;
+}
+
+/* A call whose result is something to look at — files it presented, the
+   artifact it published, or the page it showed — shows it 8px beneath its
+   line, in the row's own flow. `conversationRowHeight` reserves the same gap. */
+.happy-agent-activity-row[data-kind="tool"] .happy-agent-activity[data-presentation="media"],
+.happy-agent-activity-row[data-kind="tool"] .happy-agent-activity[data-presentation="artifact"],
+.happy-agent-activity-row[data-kind="tool"] .happy-agent-activity[data-presentation="page"] {
+    gap: 8px;
+}
+
+.happy-agent-activity-row[data-kind="tool"] .happy-agent-activity__header,
+.happy-agent-activity-row[data-kind="labeled"] .happy-agent-activity__header,
+.happy-agent-activity-row[data-kind="agentMessage"] .happy-agent-activity__header {
+    flex-wrap: nowrap;
+    gap: 6px;
+    padding: 0;
+    cursor: default;
+}
+
+/*
+ * A message from another agent is one step of the turn, so its resting line is
+ * a tool row's: same rhythm, same quiet verb, same measure. What differs is its
+ * subject, which is a name rather than a command — so it is set in the UI face
+ * and takes only the width the name needs. The disclosure then sits with the
+ * name instead of at the row's trailing edge, which is the one position that
+ * moves: a row leading its turn is inset by the Message around it, and a plain
+ * row by its own padding, and the two put a trailing chevron 30px apart.
+ */
+/* With an explanation the verb is the sender's name, which can be as long as a
+   subagent's task. It gives way before the explanation does. */
+.happy-agent-activity[data-presentation="agent-message"] .happy-agent-activity__verb {
+    flex: 0 1 auto;
+    min-width: 0;
+    max-width: 45%;
+    overflow: hidden;
+    font-weight: 500;
+    color: var(--text-secondary);
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.happy-agent-activity[data-presentation="agent-message"] .happy-agent-activity__text {
+    flex: 0 1 auto;
+    font-family: var(--happy-font-ui);
+    font-size: 14px;
+    font-weight: 400;
+    color: var(--text);
+}
+
+.happy-agent-activity[data-presentation="agent-message"] .happy-agent-activity__header {
+    cursor: pointer;
+}
+
+.happy-agent-activity[data-presentation="agent-message"] .happy-agent-activity__header:disabled {
+    cursor: default;
+}
+
+.happy-agent-activity[data-single-line] .happy-agent-activity__verb {
+    flex: none;
+    font-weight: 500;
+    color: var(--text-secondary);
+}
+
+.happy-agent-activity[data-single-line] .happy-agent-activity__text {
+    flex: 1 1 auto;
+    min-width: 0;
+    font-family: var(--happy-font-ui);
+    font-size: 14px;
+    font-weight: 400;
+    color: var(--warning);
+}
+
+/* A step its producer marked as code keeps the monospace. */
+.happy-agent-activity[data-single-line][data-mono] .happy-agent-activity__text,
+.happy-agent-activity[data-single-line][data-mono] .happy-agent-activity__text .happy-typed-text,
+.happy-agent-activity[data-single-line][data-mono]
+    .happy-agent-activity__text
+    .happy-agent-activity__still-text {
+    font-family: var(--happy-font-mono);
+    font-size: 13px;
+}
+
+/* An agent a message names: its name, marked as something to open only under
+   the pointer, since a run of these rows would otherwise be a run of links. */
+.happy-agent-activity__agent-reference {
+    cursor: pointer;
+}
+
+.happy-agent-activity__agent-reference:hover {
+    text-decoration: underline;
+    text-underline-offset: 2px;
+}
+
+/* The edited file is a subject like an explored path or a command — same
+   monospace, same weight — so the row's only bold word stays the verb. It
+   shrinks to fit rather than flexing wide, keeping the diff stats beside the
+   name instead of pushed to the row's far edge. */
+.happy-agent-activity[data-single-line][data-presentation="fileDiff"]
+    .happy-agent-activity__file-summary
+    .happy-agent-activity__text {
+    flex: 0 1 auto;
+}
+
+/* How a row says what happened to it, in colour alone. The three treatments
+   live together and after the variant rules above, because each one overrides
+   an ink colour those rules set. Loudest last: a failure outranks elevation,
+   and elevation outranks a plain review.
+
+   A call that went through a permission review turns its glyph and verb amber
+   — worth spotting in a scan down the transcript, and no further, because the
+   subject is the command itself and a long amber command reads as a warning
+   about its content rather than a fact about its approval. */
+.happy-agent-activity[data-review]:not([data-failed]) .happy-agent-activity__glyph,
+.happy-agent-activity[data-review]:not([data-failed]) .happy-agent-activity__verb {
+    color: var(--review-accent);
+}
+
+/* A call granted temporary Full access ran outside the sandbox, and there the
+   subject is exactly the point: the tint is a warning about this command. So
+   the whole line turns, glyph through subject — and because a whole line is
+   far louder than a two-word mark, it turns a shade off the text ink instead
+   of the accent above. */
+.happy-agent-activity[data-elevated]:not([data-failed]) .happy-agent-activity__glyph,
+.happy-agent-activity[data-elevated]:not([data-failed]) .happy-agent-activity__verb,
+.happy-agent-activity[data-elevated]:not([data-failed]) .happy-agent-activity__text {
+    color: var(--activity-elevated-line);
+}
+
+/* A failure is the loudest fact a row carries, and the whole line is what
+   failed — the verb and its subject together. It outranks both marks above,
+   and like elevation it stays near the text ink: the row's dot is already
+   full-strength red, so the line only has to say which row is the failed one. */
+.happy-agent-activity[data-failed] .happy-agent-activity__glyph,
+.happy-agent-activity[data-failed] .happy-agent-activity__verb,
+.happy-agent-activity[data-failed] .happy-agent-activity__text,
+.happy-agent-activity[data-presentation="shell"][data-tone="error"] .happy-agent-activity__glyph,
+.happy-agent-activity[data-presentation="shell"][data-tone="error"] .happy-agent-activity__verb,
+.happy-agent-activity[data-presentation="shell"][data-tone="error"] .happy-agent-activity__text {
+    color: var(--activity-failed-line);
+}
+
+/* Focused conversation rows spend their resting width on the tool subject.
+   Their start time overlays the trailing edge on hover, so it takes no width
+   from the subject before or after it appears — and because it rides that
+   edge, the row's trailing inset is also the time's, so it matches the 30px
+   leading inset and the line reads as evenly framed. */
+.happy-agent-activity-row[data-treatment="focused"] {
+    padding-right: 30px;
+}
+
+.happy-agent-activity-row[data-treatment="focused"][data-kind="tool"] .happy-agent-activity__header,
+.happy-agent-activity-row[data-treatment="focused"][data-kind="agentMessage"]
+    .happy-agent-activity__header {
+    position: relative;
+}
+
+/*
+ * This timestamp leaves the flex flow on purpose: it is hover metadata over
+ * the row, not another column. Its surface veil turns the would-be "|" into a
+ * soft fade while the subject and every sibling keep exactly the same box.
+ */
+.happy-agent-activity-row[data-treatment="focused"][data-kind="tool"] .happy-agent-activity__time,
+.happy-agent-activity-row[data-treatment="focused"][data-kind="agentMessage"]
+    .happy-agent-activity__time,
+.happy-tool-section__line > .happy-agent-activity__time {
+    position: absolute;
+    top: 0;
+    right: 0;
+    box-sizing: border-box;
+    display: flex;
+    align-items: center;
+    justify-content: flex-end;
+    width: 92px;
+    height: 20px;
+    padding-left: 32px;
+    background: linear-gradient(90deg, transparent 0, var(--surface) 35%);
+    transition: none;
+}
+
+/* A still label in the slot TypedText otherwise owns. It must occupy the exact
+   inline box TypedText occupies, or a row whose motion profile happens to
+   render one rather than the other sits a pixel off its neighbours: an inline
+   span is sized by the font's own ascent and descent, while an inline-block
+   aligned to the line's bottom takes the line box's full height and puts its
+   baseline where the row's other labels put theirs. Everything here but the
+   width animation therefore comes from typed-text.css. */
+.happy-agent-activity__still-text {
+    /* eslint-disable-next-line happy-layout/use-flex-layout -- matches TypedText exactly: one inline text run occupying the same inline box as the label it stands in for, which a flex box would not */
+    display: inline-block;
+    overflow: hidden;
+    vertical-align: bottom;
+    white-space: nowrap;
+    font-family: var(--happy-font-mono);
+}
+
+/*
+ * What one agent handed another: its short text, line by line, on the column
+ * the row's verb starts on (the 14px glyph and its 6px gap). When it was sent
+ * and "Show full message" overlay the end of its last line on hover, behind
+ * the same surface veil a focused row's time uses, so they take no line of
+ * their own and revealing them moves nothing. `conversationRowHeight` lays
+ * out the same lines: 4px above, 13/18 text, and the open message 4px under.
+ */
+.happy-agent-activity__brief {
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+    padding-left: 20px;
+    font-family: var(--happy-font-ui);
+    font-size: 13px;
+    line-height: 18px;
+    color: var(--text-secondary);
+}
+
+/* A tool row stacks its parts with no gap; a message row with 4px already. */
+.happy-agent-activity-row[data-kind="tool"] .happy-agent-activity__brief {
+    margin-top: 4px;
+}
+
+.happy-agent-activity__brief-lines {
+    position: relative;
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+}
+
+.happy-agent-activity__brief-line {
+    max-width: 100%;
+    white-space: normal;
+    overflow-wrap: break-word;
+}
+
+.happy-agent-activity__brief-actions {
+    position: absolute;
+    right: 0;
+    bottom: 0;
+    display: flex;
+    flex-direction: row;
+    align-items: center;
+    gap: 8px;
+    height: 18px;
+    padding-left: 32px;
+    background: linear-gradient(90deg, transparent 0, var(--surface) 32px);
+    opacity: 0;
+    transition: opacity 100ms ease;
+}
+
+.happy-agent-activity-row:hover .happy-agent-activity__brief-actions,
+.happy-agent-activity-row:focus-within .happy-agent-activity__brief-actions,
+.happy-agent-activity__brief[data-expanded] .happy-agent-activity__brief-actions {
+    opacity: 1;
+}
+
+/* Its time sits in the group, not over the header as a focused row's does. */
+.happy-agent-activity-row[data-treatment]
+    .happy-agent-activity__brief-actions
+    .happy-agent-activity__time {
+    position: static;
+    width: auto;
+    height: auto;
+    padding: 0;
+    background: none;
+    opacity: 1;
+}
+
+.happy-agent-activity__brief-toggle {
+    display: flex;
+    flex-direction: row;
+    align-items: center;
+    gap: 2px;
+    height: 18px;
+    margin: 0;
+    padding: 0;
+    border: 0;
+    background: transparent;
+    font-family: var(--happy-font-ui);
+    font-size: 13px;
+    line-height: 18px;
+    color: var(--text-secondary);
+    appearance: none;
+    cursor: pointer;
+}
+
+.happy-agent-activity__brief-toggle:hover {
+    color: var(--text);
+}
+
+.happy-agent-activity__brief-toggle:focus-visible {
+    border-radius: var(--happy-radius-sm);
+    outline: 2px solid var(--radio-active);
+    outline-offset: 1px;
+}
+
+.happy-agent-activity__brief-body {
+    margin-top: 4px;
+}

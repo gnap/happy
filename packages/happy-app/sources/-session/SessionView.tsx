@@ -20,15 +20,16 @@ import { useActivityRailVisible } from '@/hooks/useActivityRail';
 import { Modal } from '@/modal';
 import { gitStatusSync } from '@/sync/gitStatusSync';
 import { sessionAbort } from '@/sync/ops';
-import { storage, useIsDataReady, useLocalSetting, useRealtimeStatus, useSessionDesktop, useSessionMessages, useSessionOnline, useSessionRuntimeEntry, useSessionUsage, useSetting } from '@/sync/storage';
+import { storage, useIsDataReady, useLocalSetting, useRealtimeStatus, useSessionDesktop, useSessionGitStatus, useSessionMessages, useSessionOnline, useSessionProjectGitStatus, useSessionRuntimeEntry, useSessionUsage, useSetting } from '@/sync/storage';
 import { useSession } from '@/sync/storage';
 import { Session } from '@/sync/storageTypes';
 import { sync } from '@/sync/sync';
 import { t } from '@/text';
-import { useImagePicker, PickedImage } from '@/hooks/useImagePicker';
+import { useImagePicker } from '@/hooks/useImagePicker';
+import { useFilePicker } from '@/hooks/useFilePicker';
 import { tracking, trackMessageSent } from '@/track';
 import { isRunningOnMac } from '@/utils/platform';
-import { useDeviceType, useHeaderHeight, useIsLandscape, useIsTablet } from '@/utils/responsive';
+import { useDeviceType, useHasSidebar, useHeaderHeight, useIsLandscape, useIsTablet } from '@/utils/responsive';
 import { useSessionChannel } from '@/hooks/useSessionChannel';
 import { formatPathRelativeToHome, getSessionAvatarId, getSessionName, useSessionStatus } from '@/utils/sessionUtils';
 import { getActiveGoal } from '@/utils/goalUtils';
@@ -45,6 +46,15 @@ import { sessionIsRestarting } from '@/utils/sessionRestart';
 import { log } from '@/log';
 import type { ModelMode, PermissionMode } from '@/components/PermissionModeSelector';
 
+type ComposerAttachment = {
+    data: string;
+    mimeType: string;
+    width?: number;
+    height?: number;
+    name: string;
+    size: number;
+};
+
 export const SessionView = React.memo((props: { id: string }) => {
     const sessionId = props.id;
     const router = useRouter();
@@ -52,6 +62,12 @@ export const SessionView = React.memo((props: { id: string }) => {
     // Message-derived usage (reducer latestUsage). Declared before the header memo because the
     // header's model subtitle reads the real provider-reported model from it.
     const sessionUsage = useSessionUsage(sessionId);
+    // The activity rail is where working-tree changes belong: the composer already carries the
+    // controls that belong to writing a message.
+    const projectGitStatus = useSessionProjectGitStatus(sessionId);
+    const sessionGitStatus = useSessionGitStatus(sessionId);
+    const gitStatus = projectGitStatus || sessionGitStatus;
+    const experiments = useSetting('experiments');
     const isDataReady = useIsDataReady();
     /**
      * Whether this screen has to wait for the initial sync at all.
@@ -68,6 +84,8 @@ export const SessionView = React.memo((props: { id: string }) => {
     const safeArea = useSafeAreaInsets();
     const isLandscape = useIsLandscape();
     const deviceType = useDeviceType();
+    const hasSidebar = useHasSidebar();
+    const hideHeader = isLandscape && deviceType === 'phone' && !hasSidebar && Platform.OS !== 'web';
     const headerHeight = useHeaderHeight();
     const realtimeStatus = useRealtimeStatus();
     const isTablet = useIsTablet();
@@ -169,7 +187,7 @@ export const SessionView = React.memo((props: { id: string }) => {
     const conversationColumn = (
         <View style={{ flex: 1, minWidth: 0 }}>
             {/* Header - always shown on desktop/Mac, hidden in landscape mode only on actual phones */}
-            {!(isLandscape && deviceType === 'phone' && Platform.OS !== 'web') && (
+            {!hideHeader && (
                 <View style={{
                     position: 'absolute',
                     top: 0,
@@ -216,7 +234,7 @@ export const SessionView = React.memo((props: { id: string }) => {
             )}
 
             {/* Content based on state */}
-            <View style={{ flex: 1, paddingTop: !(isLandscape && deviceType === 'phone' && Platform.OS !== 'web') ? safeArea.top + headerHeight + (!isTablet && realtimeStatus !== 'disconnected' ? 48 : 0) : 0 }}>
+            <View style={{ flex: 1, paddingTop: !hideHeader ? (isLandscape ? 0 : safeArea.top) + headerHeight + (!isTablet && realtimeStatus !== 'disconnected' ? 48 : 0) : 0 }}>
                 {waitingForFirstData ? (
                     // Loading state
                     <View style={{ flex: 1, justifyContent: 'center', alignItems: 'center' }}>
@@ -249,9 +267,11 @@ export const SessionView = React.memo((props: { id: string }) => {
             subagents={session.agentState?.subagents ?? null}
             goal={getActiveGoal(session)}
             crons={isSessionOnline ? (session.agentState?.crons ?? null) : null}
-            topInset={safeArea.top}
+            changes={gitStatus}
+            topInset={isLandscape ? 0 : safeArea.top}
             fillHeight={fillHeight}
             onOpenSubagent={(id) => router.push(`/session/${sessionId}/agent/${id}`)}
+            onOpenChanges={experiments ? () => router.push(`/session/${sessionId}/files`) : undefined}
         />
     ) : null;
 
@@ -284,7 +304,7 @@ export const SessionView = React.memo((props: { id: string }) => {
     return (
         <>
             {/* Status bar shadow for landscape mode */}
-            {isLandscape && deviceType === 'phone' && (
+            {isLandscape && deviceType === 'phone' && !hasSidebar && (
                 <View style={{
                     position: 'absolute',
                     top: 0,
@@ -320,9 +340,11 @@ function SessionViewLoaded({ sessionId, session, activityInRail, onOpenActivity 
     const safeArea = useSafeAreaInsets();
     const isLandscape = useIsLandscape();
     const deviceType = useDeviceType();
+    const hasSidebar = useHasSidebar();
     const [message, setMessage] = React.useState('');
-    const [attachments, setAttachments] = React.useState<PickedImage[]>([]);
+    const [attachments, setAttachments] = React.useState<ComposerAttachment[]>([]);
     const { pickImage } = useImagePicker();
+    const { pickFile } = useFilePicker();
     const realtimeStatus = useRealtimeStatus();
     const { messages, isLoaded, isFetching } = useSessionMessages(sessionId);
     const acknowledgedCliVersions = useLocalSetting('acknowledgedCliVersions');
@@ -394,7 +416,6 @@ function SessionViewLoaded({ sessionId, session, activityInRail, onOpenActivity 
         session.metadata?.models,
     ]);
     const alwaysShowContextSize = useSetting('alwaysShowContextSize');
-    const experiments = useSetting('experiments');
 
     // Use draft hook for auto-saving message drafts
     const { clearDraft } = useDraft(sessionId, message, setMessage);
@@ -579,11 +600,14 @@ function SessionViewLoaded({ sessionId, session, activityInRail, onOpenActivity 
                 const img = await pickImage();
                 if (img) setAttachments(prev => [...prev, img]);
             }}
+            onAttachFile={async () => {
+                const file = await pickFile();
+                if (file) setAttachments(prev => [...prev, file]);
+            }}
             attachments={attachments}
             onRemoveAttachment={(i) => setAttachments(prev => prev.filter((_, idx) => idx !== i))}
             onAbort={() => sessionAbort(sessionId)}
-            showAbortButton={sessionStatus.state === 'thinking' || sessionStatus.state === 'waiting'}
-            onFileViewerPress={experiments ? () => router.push(`/session/${sessionId}/files`) : undefined}
+            showAbortButton={sessionStatus.state === 'thinking'}
             // Autocomplete configuration
             autocompletePrefixes={['@', '/']}
             autocompleteSuggestions={(query) => getSuggestions(sessionId, query)}
@@ -612,7 +636,7 @@ function SessionViewLoaded({ sessionId, session, activityInRail, onOpenActivity 
     return (
         <>
             {/* CLI Version Warning Overlay - Subtle centered pill */}
-            {shouldShowCliWarning && !(isLandscape && deviceType === 'phone') && (
+            {shouldShowCliWarning && !(isLandscape && deviceType === 'phone' && !hasSidebar) && (
                 <Pressable
                     onPress={handleDismissCliWarning}
                     style={{
@@ -659,7 +683,7 @@ function SessionViewLoaded({ sessionId, session, activityInRail, onOpenActivity 
 
             {/* Back button for landscape phone mode when header is hidden */}
             {
-                isLandscape && deviceType === 'phone' && (
+                isLandscape && deviceType === 'phone' && !hasSidebar && (
                     <Pressable
                         onPress={() => router.back()}
                         style={{

@@ -1,0 +1,307 @@
+import { useState, useSyncExternalStore, type ReactNode } from "react";
+import { APP_SHELL_SIDEBAR_DEFAULT_WIDTH, AppShell } from "../../AppShell";
+import { Box } from "../../Box";
+import { Icon, type IconName } from "../../Icon";
+import { IconTile, type IconTileTone } from "../../IconTile";
+import { PanelHeader } from "../../PanelHeader";
+import { ScrollArea } from "../../Scrollbar";
+import { Sidebar, type SidebarSection } from "../../Sidebar";
+
+export interface HappyAgentSettingsCategory {
+    readonly id: string;
+    readonly label: string;
+    readonly icon: IconName;
+    /** The hue of the tile the category's glyph sits on, in the column and the header. */
+    readonly tone: IconTileTone;
+    /**
+     * The heading of the block this category is listed in. Consecutive
+     * categories with the same group share one block; absent lists the category
+     * in an unheaded block, as the window's first, everyday categories are.
+     */
+    readonly group?: string;
+}
+
+export type HappyAgentSettingsShellProps = {
+    activeCategoryId: string;
+    categories: readonly HappyAgentSettingsCategory[];
+    children: ReactNode;
+    /** The open category's own subtitle, shown under its title. */
+    description?: string;
+    /**
+     * `fill` gives the category the whole lane under the header, unscrolled,
+     * for a page that is two-dimensional rather than read down the content
+     * column, such as a canvas. Absent reads down the column.
+     */
+    body?: "column" | "fill";
+    onCategorySelect: (id: string) => void;
+    /** Leaves settings and returns to the workspace. */
+    onClose: () => void;
+    /**
+     * Present on a page opened from inside the category: the header leads with
+     * a back control that returns to the category instead of with its icon.
+     */
+    onBack?: () => void;
+    title: string;
+    /**
+     * `single` shows one pane at a time, as a phone does: the open category's
+     * page, whose header leads back to the list of categories, or that list.
+     * `auto`, the default, is `single` on a page narrower than 600px without
+     * native window controls, as a phone's browser shows it, and the two panes
+     * side by side otherwise. The desktop window keeps both panes at any zoom,
+     * since its traffic lights need the column's lane.
+     */
+    panes?: "auto" | "single";
+    /** In a single pane, whether the list of categories shows first. */
+    defaultCategoriesShown?: boolean;
+    /** Native macOS window chrome, matching the workspace shell it replaces. */
+    windowControls?: boolean;
+    windowFullScreen?: boolean;
+    windowTrafficLights?: boolean;
+    /** A connection rail holds the window's left edge; see `AppShell`. */
+    connectionRail?: boolean;
+    /** The workspace sidebar's width, so opening Settings does not move the column. */
+    sidebarWidth?: number;
+};
+
+/**
+ * The local workspace's settings window: a permanent category column beside one
+ * category's body.
+ *
+ * The column is not the workspace sidebar and does not collapse — settings is a
+ * two-pane place with nothing to gain from hiding half of it — so the control at
+ * the top of that column is the way back out rather than a collapse toggle. It is
+ * the `Sidebar` drill-down heading, which puts the back control on the same line
+ * as the workspace's own toggle and clear of the native traffic lights.
+ */
+export function HappyAgentSettingsShell(props: HappyAgentSettingsShellProps) {
+    const narrow = useSyncExternalStore(narrowSubscribe, narrowRead, narrowServer);
+    const single = props.panes === "single" || (narrow && props.windowControls !== true);
+    const [categoriesShown, setCategoriesShown] = useState(props.defaultCategoriesShown ?? false);
+    // A single pane leads back to the categories from a category's own page.
+    const back = props.onBack ?? (single ? (): void => setCategoriesShown(true) : undefined);
+    const backLabel = props.onBack ? `Back to ${categoryLabel(props)}` : "Back to settings";
+    const sidebar = (
+        <Sidebar
+            activeItemId={props.activeCategoryId}
+            onBack={props.onClose}
+            onItemSelect={(id) => {
+                setCategoriesShown(false);
+                props.onCategorySelect(id);
+            }}
+            sections={categorySections(props.categories)}
+            title="Settings"
+        />
+    );
+    const page = (
+        <>
+            <PanelHeader className="happy-agent-settings__header">
+                {back ? (
+                    <button
+                        aria-label={backLabel}
+                        className="happy-agent-settings__back"
+                        data-happy-desktop-ui="happy-agent-settings-back"
+                        onClick={back}
+                        type="button"
+                    >
+                        <Icon name="chevron-right" size={16} />
+                    </button>
+                ) : null}
+                <Box className="happy-agent-settings__heading">
+                    {back ? null : (
+                        <IconTile
+                            className="happy-agent-settings__heading-tile"
+                            icon={activeCategory(props)?.icon ?? "settings"}
+                            size="small"
+                            tone={activeCategory(props)?.tone ?? "gray"}
+                        />
+                    )}
+                    <span
+                        className="happy-agent-settings__heading-title"
+                        data-happy-desktop-ui="happy-agent-settings-heading-title"
+                    >
+                        {props.title}
+                    </span>
+                    {props.description ? (
+                        <span
+                            className="happy-agent-settings__heading-description"
+                            data-happy-desktop-ui="happy-agent-settings-heading-description"
+                        >
+                            {props.description}
+                        </span>
+                    ) : null}
+                </Box>
+            </PanelHeader>
+            {props.body === "fill" ? (
+                <Box
+                    className="happy-agent-settings__body happy-agent-settings__body--fill"
+                    data-happy-desktop-ui="happy-agent-settings-body"
+                >
+                    {props.children}
+                </Box>
+            ) : (
+                <ScrollArea
+                    className="happy-agent-settings__body"
+                    data-happy-desktop-ui="happy-agent-settings-body"
+                    viewportClassName="happy-agent-settings__body-viewport"
+                >
+                    <Box className="happy-agent-settings__content">{props.children}</Box>
+                </ScrollArea>
+            )}
+        </>
+    );
+    if (single)
+        return (
+            <Box
+                className="happy-agent-settings__page"
+                data-happy-desktop-ui="happy-agent-settings-page"
+                data-pane={categoriesShown ? "categories" : "page"}
+            >
+                {categoriesShown ? sidebar : page}
+            </Box>
+        );
+    return (
+        <AppShell
+            windowControls={props.windowControls}
+            windowFullScreen={props.windowFullScreen}
+            windowTrafficLights={props.windowTrafficLights}
+            connectionRail={props.connectionRail}
+            sidebarDefaultWidth={props.sidebarWidth ?? APP_SHELL_SIDEBAR_DEFAULT_WIDTH}
+            sidebar={sidebar}
+        >
+            {page}
+        </AppShell>
+    );
+}
+
+/** A page as narrow as a phone, where settings shows one pane at a time. */
+const NARROW_QUERY = "(max-width: 599px)";
+
+function narrowSubscribe(changed: () => void): () => void {
+    const query = window.matchMedia(NARROW_QUERY);
+    query.addEventListener("change", changed);
+    return () => query.removeEventListener("change", changed);
+}
+
+function narrowRead(): boolean {
+    return window.matchMedia(NARROW_QUERY).matches;
+}
+
+function narrowServer(): boolean {
+    return false;
+}
+
+/**
+ * The column's blocks: each run of consecutive categories that share a group
+ * becomes one section under that group's heading, in the order given.
+ */
+function categorySections(categories: readonly HappyAgentSettingsCategory[]): SidebarSection[] {
+    const sections: SidebarSection[] = [];
+    for (const category of categories) {
+        const item = {
+            icon: category.icon,
+            id: category.id,
+            kind: "view" as const,
+            label: category.label,
+            tile: category.tone,
+        };
+        const last = sections.at(-1);
+        if (last !== undefined && last.label === category.group) last.items.push(item);
+        else
+            sections.push({
+                // Named by its group, so filtering categories never renames a
+                // block; a group listed apart twice numbers its second block.
+                id: `categories:${category.group ?? ""}:${String(
+                    sections.filter((section) => section.label === category.group).length,
+                )}`,
+                items: [item],
+                ...(category.group === undefined ? {} : { label: category.group }),
+            });
+    }
+    return sections;
+}
+
+function activeCategory(
+    props: HappyAgentSettingsShellProps,
+): HappyAgentSettingsCategory | undefined {
+    return props.categories.find((category) => category.id === props.activeCategoryId);
+}
+
+function categoryLabel(props: HappyAgentSettingsShellProps): string {
+    return activeCategory(props)?.label ?? "Settings";
+}
+
+export interface HappyAgentSettingsSectionProps {
+    children: ReactNode;
+    description?: string;
+    /**
+     * `form` puts the children in one inset group, as rows split by hairlines.
+     * `cards` stacks free-standing blocks with a gap instead — notices, editors,
+     * and `HappyAgentSettingsGroup`s the section composes itself.
+     */
+    rows?: "form" | "cards";
+    /**
+     * Omitted when the category's own header already names the block — the
+     * first section of a one-subject category would otherwise repeat the title
+     * printed directly above it.
+     */
+    title?: string;
+}
+
+/** One block of settings rows inside a category body, titled or not: a heading over its group. */
+export function HappyAgentSettingsSection(props: HappyAgentSettingsSectionProps) {
+    return (
+        <section
+            className="happy-agent-settings__section"
+            data-happy-desktop-ui="happy-agent-settings-section"
+        >
+            {props.title === undefined && props.description === undefined ? null : (
+                <Box className="happy-agent-settings__section-heading">
+                    {props.title === undefined ? null : (
+                        <h2
+                            className="happy-agent-settings__section-title"
+                            data-happy-desktop-ui="happy-agent-settings-section-title"
+                        >
+                            {props.title}
+                        </h2>
+                    )}
+                    {props.description ? (
+                        <p
+                            className="happy-agent-settings__section-description"
+                            data-happy-desktop-ui="happy-agent-settings-section-description"
+                        >
+                            {props.description}
+                        </p>
+                    ) : null}
+                </Box>
+            )}
+            {props.rows === "cards" ? (
+                <Box className="happy-agent-settings__section-rows" data-rows="cards">
+                    {props.children}
+                </Box>
+            ) : (
+                <HappyAgentSettingsGroup>{props.children}</HappyAgentSettingsGroup>
+            )}
+        </section>
+    );
+}
+
+export interface HappyAgentSettingsGroupProps {
+    children: ReactNode;
+}
+
+/**
+ * The inset group settings rows sit in, as the native clients draw theirs: one
+ * rounded card on the grouped background, its rows split by hairlines. A row
+ * owns its hairline, and the group hides the last one so the card's own edge
+ * closes it.
+ */
+export function HappyAgentSettingsGroup(props: HappyAgentSettingsGroupProps) {
+    return (
+        <Box
+            className="happy-agent-settings__group"
+            data-happy-desktop-ui="happy-agent-settings-group"
+        >
+            {props.children}
+        </Box>
+    );
+}

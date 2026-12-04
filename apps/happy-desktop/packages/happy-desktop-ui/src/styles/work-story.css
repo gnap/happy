@@ -1,0 +1,120 @@
+.happy-work-coordination {
+    display: flex;
+    flex-direction: column;
+    align-self: flex-start;
+    gap: 16px;
+    max-width: 600px;
+    padding: 20px;
+    border: 1px solid var(--divider);
+    border-radius: 8px;
+    background: var(--surface);
+}
+
+.happy-work-coordination__heading {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+}
+
+.happy-work-coordination__heading h3 {
+    margin: 0;
+    font-size: 16px;
+    font-weight: 600;
+    line-height: 24px;
+}
+
+.happy-work-coordination p {
+    margin: 0;
+    font-size: 14px;
+    line-height: 24px;
+}
+
+.happy-work-coordination__links {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+}
+
+.happy-conversation-summary__toggle {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 8px;
+    border: 0;
+    background: transparent;
+    color: var(--text-secondary);
+    font-family: var(--happy-font-ui);
+    font-size: 12px;
+    line-height: 20px;
+    text-align: left;
+    cursor: pointer;
+}
+
+.happy-conversation-summary {
+    display: flex;
+    flex-direction: column;
+    padding: 4px 0 4px 28px;
+}
+
+.happy-conversation-summary__details {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    padding: 8px 16px 16px 32px;
+    margin: 0;
+    color: var(--text-secondary);
+    font-size: 12px;
+    line-height: 20px;
+}
+
+.happy-conversation-summary__document {
+    display: flex;
+    min-height: 0;
+    min-width: 0;
+    max-height: 480px;
+    padding: 8px 16px 16px 36px;
+}
+
+.happy-tabs__tab-icon:has(> .happy-tabs__image-mark) {
+    width: 20px;
+    height: 20px;
+}
+
+/* A changed file's diff fills its tab: the tab names the file, so the diff starts at once. */
+.happy-file-change-diff {
+    flex: 1 1 0%;
+    min-width: 0;
+    min-height: 0;
+}
+
+.happy-file-change-diff__viewport {
+    padding: 12px;
+}
+
+/* A sidebar batch in Happy's chat: the note on one line, the moves one click away. */
+.happy-conversation-summary[data-kind="batch"] {
+    padding: 0;
+}
+
+.happy-conversation-summary[data-kind="batch"] .happy-conversation-summary__details {
+    padding: 0 8px 8px 30px;
+    gap: 2px;
+}
+
+/* A note in the transcript keeps the conversation's content inset, and opens in place. */
+.happy-conversation-summary-entry {
+    padding: 0 20px 0 22px;
+}
+
+/* A batch reads as one line however narrow the chat; its moves are one click away. */
+.happy-conversation-summary[data-kind="batch"] .happy-conversation-summary__toggle {
+    max-width: 100%;
+    min-width: 0;
+}
+
+.happy-conversation-summary[data-kind="batch"] .happy-conversation-summary__toggle > span {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}

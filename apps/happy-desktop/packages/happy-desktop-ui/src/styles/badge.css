@@ -1,0 +1,351 @@
+/*
+ * Badge family — Badge (status pill), CountBadge (unread count),
+ * ReactionChip (emoji reaction), KeyCap (shortcut hint).
+ *
+ * Contract heights: Badge 18, CountBadge 18 (min-width 18), ReactionChip 24,
+ * KeyCap 18. KeyCap is every shortcut the app shows: sidebar rows, menus,
+ * buttons, the palette, tooltips and the search field all draw this one. Badge and KeyCap use the mono uppercase treatment; CountBadge
+ * uses mono lining/tabular figures so arbitrary counts share one figure band.
+ */
+
+.happy-badge,
+.happy-badge *,
+.happy-count-badge,
+.happy-count-badge *,
+.happy-reaction-chip,
+.happy-reaction-chip *,
+.happy-key-cap,
+.happy-key-cap * {
+    box-sizing: border-box;
+}
+
+/* ---- Badge ---------------------------------------------------------- */
+
+.happy-badge {
+    display: inline-flex;
+    align-items: center;
+    flex: none;
+    gap: 4px;
+    height: 18px;
+    padding: 0 6px;
+    border-radius: 4px;
+    font-family: var(--happy-font-mono);
+    font-size: 10px;
+    font-weight: 700;
+    line-height: 18px;
+    letter-spacing: 0.06em;
+    text-transform: uppercase;
+    font-synthesis: none;
+    white-space: nowrap;
+}
+
+.happy-badge__label {
+    display: block;
+    /*
+     * letter-spacing also trails the last glyph, so the advance box the flex
+     * centering centers is 0.06em wider than the ink. Trimming that trailing
+     * space here recenters the ink structurally (no translate needed on x).
+     */
+    margin-right: -0.06em;
+    transform: translate(var(--happy-badge-label-x, 0px), var(--happy-badge-label-y, 0px));
+}
+
+.happy-badge__icon {
+    display: flex;
+    flex: none;
+    /*
+     * The 12px spark glyph rasterizes with its ink centroid ~0.45px right of
+     * its box in every engine (Badge.test.tsx); the path lives in Icon.tsx,
+     * which the badge cannot edit, so compensate at the slot.
+     */
+    transform: translateX(var(--happy-badge-icon-x, 0px));
+}
+
+.happy-badge[data-variant="neutral"] {
+    background: var(--input-background);
+    color: var(--text-secondary);
+}
+
+.happy-badge[data-variant="accent"] {
+    background: var(--surface-selected);
+    color: var(--text-link);
+}
+
+.happy-badge[data-variant="success"] {
+    background: var(--surface-high);
+    color: var(--success);
+}
+
+.happy-badge[data-variant="warning"] {
+    background: var(--box-warning-background);
+    color: var(--box-warning-text);
+}
+
+.happy-badge[data-variant="danger"] {
+    background: var(--box-error-background);
+    color: var(--box-error-text);
+}
+
+.happy-badge[data-variant="info"] {
+    background: var(--surface-high);
+    color: var(--radio-active);
+}
+
+.happy-badge[data-variant="outline"] {
+    background: transparent;
+    border: 1px solid var(--divider);
+    padding: 0 5px; /* keeps label 6px from the visual edge */
+    color: var(--text-secondary);
+}
+
+/* ---- CountBadge ------------------------------------------------------ */
+
+.happy-count-badge {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    flex: none;
+    height: 18px;
+    min-width: 18px;
+    padding: 0 5px;
+    border-radius: var(--happy-radius-pill);
+    font-family: var(--happy-font-mono);
+    font-size: 10.8px;
+    font-weight: 700;
+    line-height: 18px;
+    font-variant-numeric: lining-nums tabular-nums;
+    font-synthesis: none;
+    white-space: nowrap;
+}
+
+.happy-count-badge__label {
+    display: block;
+}
+
+/* A count that wants to be noticed. What it counts is the information; the
+   hue never was, and system blue made a ten-pixel number the loudest thing in
+   the sidebar while reading at 4:1 against its own fill. Ink on paper is
+   louder still and legible in both appearances. */
+.happy-count-badge[data-tone="accent"] {
+    background: var(--text);
+    color: var(--surface);
+}
+
+.happy-count-badge[data-tone="neutral"] {
+    background: var(--input-background);
+    color: var(--text-secondary);
+}
+
+/* ---- ReactionChip ---------------------------------------------------- */
+
+.happy-reaction-chip {
+    display: inline-flex;
+    align-items: center;
+    flex: none;
+    gap: 5px;
+    height: 24px;
+    margin: 0;
+    padding: 0 8px;
+    background: var(--input-background);
+    border: 1px solid var(--divider);
+    border-radius: var(--happy-radius-pill);
+    font-family: var(--happy-font-ui);
+    font-synthesis: none;
+    appearance: none;
+    cursor: pointer;
+    transition:
+        border-color 120ms ease,
+        background-color 120ms ease;
+}
+
+.happy-reaction-chip:hover {
+    border-color: var(--divider);
+}
+
+.happy-reaction-chip:focus-visible {
+    outline: 2px solid var(--radio-active);
+    outline-offset: 2px;
+}
+
+.happy-reaction-chip__emoji {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    flex: none;
+    width: 18px;
+    height: 18px;
+    font-family: var(--happy-font-emoji);
+    font-size: 13px;
+    line-height: 18px;
+}
+
+.happy-reaction-chip__emoji-glyph {
+    display: block;
+    line-height: 18px;
+    transform: translate(var(--happy-chip-emoji-x, 0px), var(--happy-chip-emoji-y, 0px));
+}
+
+.happy-reaction-chip__count {
+    display: block;
+    font-family: var(--happy-font-mono);
+    font-size: 11px;
+    font-weight: 700;
+    line-height: 22px;
+    font-variant-numeric: lining-nums tabular-nums;
+    color: var(--text-secondary);
+}
+
+.happy-reaction-chip[data-active] {
+    background: var(--surface-selected);
+    border-color: var(--text-link);
+}
+
+.happy-reaction-chip[data-active] .happy-reaction-chip__count {
+    color: var(--text-link);
+}
+
+/* ---- KeyCap ---------------------------------------------------------- */
+
+.happy-key-cap {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    flex: none;
+    height: 18px;
+    padding: 0 4px;
+    background: var(--input-background);
+    border-radius: 4px;
+    font-family: var(--happy-font-mono);
+    font-size: 10.8px;
+    font-weight: 500;
+    line-height: 18px;
+    color: var(--text-secondary);
+    font-synthesis: none;
+    white-space: nowrap;
+}
+
+.happy-shortcut-hint--floating {
+    position: absolute;
+    z-index: 4;
+    /* Hidden hints stay inside their owner so they add no phantom scroll range. */
+    top: 50%;
+    left: 50%;
+    display: inline-flex;
+    opacity: 0;
+    transform: translate(-50%, -50%);
+    visibility: hidden;
+    pointer-events: none;
+    /* No fade: a hint is there or it is not. The zero-length transition only
+       carries the hover delay below. */
+    transition:
+        opacity 0s,
+        visibility 0s,
+        top 0s,
+        transform 0s;
+}
+
+[data-shortcut-hint]:hover > .happy-shortcut-hint--floating {
+    top: calc(100% + 4px);
+    opacity: 1;
+    transform: translateX(-50%);
+    visibility: visible;
+    transition-delay: 500ms;
+}
+
+[data-shortcut-hint]:focus-visible > .happy-shortcut-hint--floating {
+    top: calc(100% + 4px);
+    opacity: 1;
+    transform: translateX(-50%);
+    visibility: visible;
+    transition-delay: 0ms;
+}
+
+/* Every key stands on one baseline: the modifiers and the letters are text in
+   one line, so whatever position the cap lands on, they snap together. */
+.happy-key-cap__label {
+    display: flex;
+    align-items: baseline;
+    gap: 0;
+    height: 10px;
+}
+
+.happy-key-cap__key {
+    display: block;
+    flex: none;
+    height: 10px;
+    text-align: center;
+}
+
+.happy-key-cap__key[data-kind="text"] {
+    width: 6.5px;
+}
+
+.happy-key-cap__key[data-kind="symbol"] {
+    width: 10px;
+}
+
+.happy-key-cap__text,
+.happy-key-cap__symbol {
+    display: block;
+    line-height: 10px;
+}
+
+/* The mono face has no modifier symbols, so they come from the system's own
+   face, which is where macOS draws them in its menus. Sized so their ink spans
+   the capitals' height from baseline to cap line. */
+.happy-key-cap__symbol {
+    font-family: -apple-system, BlinkMacSystemFont, system-ui, sans-serif;
+    font-size: 11px;
+    font-weight: 500;
+}
+
+/*
+ * ---- Optical corrections (measured; see Badge.test.tsx) ---------------
+ *
+ * Engine-measured ink-centroid corrections, tuned against alpha-weighted
+ * visible-pixel captures at 2x in all three engines (raw drift measured with
+ * every value below zeroed first). One correction per part must serve every
+ * content case; the residual is inherent glyph-ink asymmetry, not box
+ * misalignment. Engines snap glyph runs to device-pixel steps, so the
+ * response to a translate is non-linear; re-measure, never extrapolate.
+ * Base values are the Chromium measurements; Gecko and WebKit override below.
+ */
+.happy-badge {
+    --happy-badge-icon-x: -0.2px;
+    --happy-badge-label-x: 0.2px;
+    --happy-badge-label-y: 0.7px;
+}
+
+.happy-reaction-chip {
+    --happy-chip-emoji-x: 0.95px;
+    --happy-chip-emoji-y: 0px;
+}
+
+/*
+ * Firefox — Gecko is the only engine that parses -moz-appearance.
+ * (@-moz-document is stripped by the CSS pipeline, and Blink on macOS
+ * matches @supports (font: -apple-system-body), so those two classic
+ * scopes cannot be used here.)
+ */
+@supports (-moz-appearance: none) {
+    .happy-badge {
+        --happy-badge-label-y: -0.5px;
+    }
+
+    .happy-reaction-chip {
+        --happy-chip-emoji-x: 1.5px;
+        --happy-chip-emoji-y: 0.9px;
+    }
+}
+
+/* WebKit — Blink and Gecko do not parse -webkit-named-image(). */
+@supports (background: -webkit-named-image(i)) {
+    .happy-badge {
+        --happy-badge-label-y: 0.3px;
+    }
+
+    .happy-reaction-chip {
+        --happy-chip-emoji-x: 0px;
+        --happy-chip-emoji-y: -0.9px;
+    }
+}

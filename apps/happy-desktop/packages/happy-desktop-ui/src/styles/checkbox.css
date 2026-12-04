@@ -1,0 +1,94 @@
+/*
+ * C-021 Checkbox — 18px control box on the 4px grid (crisp at 2× DPR), reused
+ * Icon check glyph, symmetric indeterminate bar, accent fill when active. The
+ * native input is visually hidden but focusable and overlays the box; the ring
+ * is driven by :focus-within so it survives keyboard and programmatic focus.
+ */
+
+.happy-checkbox {
+    position: relative;
+    display: inline-flex;
+    flex: none;
+    box-sizing: border-box;
+    align-items: center;
+    gap: 8px;
+    margin: 0;
+    color: var(--text);
+    font-family: var(--happy-font-ui);
+    font-synthesis: none;
+    cursor: pointer;
+}
+
+.happy-checkbox[data-disabled] {
+    cursor: not-allowed;
+    opacity: 0.48;
+}
+
+/*
+ * The real control: sized to the box and stacked over it so a direct box click
+ * hits the input, but painted away. It stays in the focus order (opacity, not
+ * display/visibility) so :focus-within lights the ring.
+ */
+.happy-checkbox__control {
+    position: absolute;
+    top: 0;
+    left: 0;
+    width: 18px;
+    height: 18px;
+    margin: 0;
+    padding: 0;
+    opacity: 0;
+    cursor: inherit;
+}
+
+.happy-checkbox__box {
+    display: flex;
+    flex: none;
+    box-sizing: border-box;
+    align-items: center;
+    justify-content: center;
+    width: 18px;
+    height: 18px;
+    border: 1px solid var(--radio-inactive);
+    border-radius: var(--happy-radius-sm);
+    background-color: var(--input-background);
+    color: var(--button-primary-tint);
+    transition:
+        background-color 120ms ease,
+        border-color 120ms ease;
+}
+
+.happy-checkbox:not([data-checked]):not([data-indeterminate]):hover:not([data-disabled])
+    .happy-checkbox__box {
+    border-color: var(--radio-inactive);
+}
+
+.happy-checkbox[data-checked] .happy-checkbox__box,
+.happy-checkbox[data-indeterminate] .happy-checkbox__box {
+    border-color: var(--radio-active);
+    background-color: var(--radio-active);
+}
+
+.happy-checkbox:focus-within .happy-checkbox__box {
+    outline: 2px solid var(--radio-active);
+    outline-offset: 2px;
+}
+
+/* Indeterminate bar: bilaterally symmetric, so its centroid is trivially the
+ * box center. Pill caps echo the round-capped check stroke. */
+.happy-checkbox__dash {
+    display: block;
+    flex: none;
+    width: 8px;
+    height: 2px;
+    border-radius: var(--happy-radius-pill);
+    background-color: currentColor;
+}
+
+.happy-checkbox__label {
+    color: var(--text);
+    font-size: 13px;
+    font-weight: 500;
+    line-height: 20px;
+    user-select: none;
+}

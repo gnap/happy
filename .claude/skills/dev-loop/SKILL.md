@@ -1,0 +1,179 @@
+---
+name: dev-loop
+description: Verify UI and interaction changes in this repository with the isolated dev loop (Playwright on web, Maestro on a dedicated iOS simulator, screenshots and layout assertions). Use whenever a change touches layout, gestures, headers, safe areas, the composer, lists, the activity rail/sidebar, dev pages, or anything else the user can see or touch; also use it before claiming such a change is verified.
+---
+
+# Dev loop verification
+
+This repository has an isolated dev loop: a local happy-server + account, a web App driven by
+Playwright with the machine's Chrome, and a dedicated iOS simulator driven by Maestro. Neither lane
+needs Screen Recording, Accessibility, the user's `~/.happy`, the stable daemon, or the production
+relay. The full setup, ports and limitations live in `docs/dev-loop.md`; this skill is the working
+discipline.
+
+## When this is mandatory
+
+Use the loop before reporting any of these as done:
+
+- layout, spacing, widths, centering, headers, safe areas, sidebars/rails, drawers;
+- gestures, long-press, swipe, navigation, keyboard/composer behaviour;
+- list rendering, ordering, empty states, fixtures, dev pages (`/dev`, `/dev/tests`, `/dev/*`);
+- platform-specific rendering, fonts, icons, or anything that can differ between web, iOS and
+  Android.
+
+If a lane genuinely cannot run (missing runtime, simulator failure), say exactly which lane did not
+run and what remains unverified. Do not substitute "it typechecks" for UI verification.
+
+## Isolation rules
+
+- Everything the loop owns is under the gitignored `.dev-loop/`: server data, isolated CLI home,
+  account, logs, screenshots, simulator build.
+- The isolated account is `.dev-loop/account.json`. Never copy `~/.happy/access.key` into the
+  isolated home, and never print the token or secret.
+- Web tests seed `channelPriority: ['server']` so they cannot reach the production relay or the
+  user's LAN daemons.
+- Leave the stable daemon (`55672`/`55673`) and the stable Metro (`8081`) alone. The loop uses
+  server `3305`, web `8082`, iOS Metro `8083`, dev daemon `55682`/`55683`.
+- Do not commit `.dev-loop/`, generated `ios/`, or build artifacts.
+
+## Lanes
+
+### Web (default, cheapest)
+
+```bash
+# isolated server + account + Expo web + Playwright, then tear down
+node scripts/dev-loop.mjs
+
+# keep server and web running for manual/Playwright work
+node scripts/dev-loop.mjs --keep
+```
+
+With the web App already running on `8082` and the account present:
+
+```bash
+cd packages/happy-app
+HAPPY_DEV_LOOP_ACCOUNT=../../.dev-loop/account.json \
+HAPPY_DEV_LOOP_ARTIFACTS=../../.dev-loop/artifacts \
+yarn test:e2e:dev-loop
+```
+
+Playwright uses `channel: 'chrome'`; no browser download. Screenshots go to
+`.dev-loop/artifacts/` (or the configured `HAPPY_DEV_LOOP_ARTIFACTS`).
+
+### iOS (native-only paths)
+
+Build once (see `docs/dev-loop.md` for the `expo run:ios` command), then:
+
+```bash
+node scripts/dev-loop.mjs --server-only   # isolated server + account
+node scripts/ios-sim-loop.mjs             # boot simulator, install, Metro 8083, restore account
+```
+
+Run a flow against the dedicated simulator:
+
+```bash
+JAVA_HOME="/Applications/Android Studio.app/Contents/jbr/Contents/Home" \
+PATH="$JAVA_HOME/bin:$PATH" \
+.dev-loop/tools/maestro/bin/maestro --device <UDID> \
+  test packages/happy-app/.maestro/<flow>.yml
+```
+
+Capture native screenshots with `xcrun simctl io <UDID> screenshot <path>` (no TCC permission).
+Existing flows: `.maestro/restore-dev-account.yml`, `.maestro/activity-rail-fixture.yml`.
+
+### Real session
+
+The fixture pages cover stable layout. When a change needs a live session (message list, composer,
+rail with real work), follow "Dev daemon + a real session" in `docs/dev-loop.md`. The CLI pairing is
+still manual.
+
+## What to add for a UI change
+
+1. **Reach the state.** If the state is hard to produce (running sub-agents, background tasks, a
+   goal), add a dev-only fixture page under `sources/app/(app)/dev/` and an entry in `dev/index.tsx`.
+   Keep it clearly a development surface.
+2. **Add a stable anchor.** Prefer `testID` over text. `Item` accepts `testID` and forwards it to
+   its `Pressable`; `ItemList`/`ScrollView` already accept it. Maestro cannot reliably read the
+   `Item` text, so ids are required for native flows.
+3. **Web test.** In `packages/happy-app/e2e/dev-loop/`, assert what the change is about:
+   - ordering/visibility of sections;
+   - `boundingBox()` geometry for real layout contracts (width, right edge, centering);
+   - a screenshot via the existing helper.
+4. **iOS flow.** Extend an existing `.maestro/*.yml` or add one. Always `stopApp` and
+   `launchApp: { stopApp: true }`; use `id` selectors; use `extendedWaitUntil` for the target
+   screen; `takeScreenshot` at the point being verified.
+5. **Artifacts.** Copy final native screenshots to `.dev-loop/artifacts/`; keep web screenshots
+   there via `HAPPY_DEV_LOOP_ARTIFACTS`.
+
+## Choosing the test level (feasibility and cost)
+
+| Level | Tools | Catches | Cost / limits |
+|---|---|---|---|
+| Pure logic | Vitest (`yarn workspace happy-app test`) | ordering helpers, parsing, state derivation | cheap; no layout |
+| Component structure | `react-test-renderer` | wrong props/tree, missing sections | Yoga geometry is not computed, so it cannot prove layout; use only for structural contracts |
+| Web layout contract | Playwright dev-loop | real geometry: widths, centering, right edge, ordering | best cost/benefit for layout; RN Web is not iOS |
+| Native interaction/layout | Maestro + simulator | gestures, drawers, long-press, safe area, native fonts | slower and flakier; reserve for native-only paths |
+| Pixel diffs | not enabled | visual regressions | high maintenance; do not add by default |
+
+Guidance:
+
+- Prefer a web `boundingBox()` assertion for geometry, as the activity rail fixture does (width
+  240, right edge at the viewport edge, section order).
+- Use Vitest for extracted logic (for example `activityTasks`, ordering helpers) when a layout
+  decision can be expressed as data.
+- Do not build a broad component-render test suite just to "cover UI": without layout it mostly
+  duplicates typechecking, and it will not catch the centering/width class of bug this loop exists
+  for.
+- Reserve Maestro for interactions and native rendering that the web lane cannot represent. One
+  flow per feature area is enough; do not assert every pixel.
+- Only claim native verification when the Maestro flow actually ran on the simulator.
+
+## Acceptance checklist
+
+Run and report:
+
+```bash
+cd packages/happy-app && yarn typecheck
+# if logic changed:
+cd packages/happy-app && yarn test run
+# web UI:
+node scripts/dev-loop.mjs --keep    # if not already up
+cd packages/happy-app && HAPPY_DEV_LOOP_ACCOUNT=../../.dev-loop/account.json \
+  HAPPY_DEV_LOOP_ARTIFACTS=../../.dev-loop/artifacts yarn test:e2e:dev-loop
+# native UI:
+node scripts/ios-sim-loop.mjs       # if not already up
+# .maestro flow(s), then simctl screenshot
+```
+
+Before saying a UI change is done:
+
+- typecheck passes (from `packages/happy-app`);
+- targeted web test passes, or the full dev-loop suite passes;
+- if native behaviour changed, the Maestro flow passes and a screenshot path is given;
+- the report names the exact commands and paths, and says plainly if something was not run.
+
+## Pitfalls learned the hard way
+
+- **Never start Metro with `CI` set.** Expo disables Metro's file watcher (`watch: !env.CI`), so
+  edits after startup are never bundled and the app keeps loading stale Hermes bytecode. The loop
+  script deletes an inherited `CI`; if you start Metro by hand, do the same.
+- **`launchApp` can foreground stale JS.** Use `stopApp` + `launchApp: { stopApp: true }` in Maestro,
+  or `simctl terminate` + `simctl launch` after restarting Metro. The manifest uses `hot=false`, so
+  assume edits need a relaunch.
+- **Metro 8083 must advertise a host the simulator can reach.** The loop starts it with
+  `--host lan` and `REACT_NATIVE_PACKAGER_HOSTNAME=127.0.0.1`.
+- **Maestro cannot see `Item` text.** Use `testID`s. `scrollUntilVisible` with an id works; plain
+  coordinate swipes are a fallback, not the default.
+- **The iOS build has two one-time manual steps** (dev-client URL, dev menu onboarding) and needs
+  the RevenueCat pod patch (`node scripts/patch-ios-pods.mjs`) after `pod install`.
+- **PGlite byte fields** are patched by `patches/pglite-prisma-adapter+0.7.2.patch`; do not undo it.
+- **Debug from logs, not by asking the user.** Metro, Expo, Maestro and `simctl` logs plus bundle
+  string checks (`strings` on the Hermes bundle) identify most "it did not update" failures.
+
+## Current fixtures and tests
+
+- `/dev/activity-rail-demo` — populated rail (goal, scheduled, background tasks, sub-agents).
+- Web: `e2e/dev-loop/smoke.test.ts` — authenticated shell, dev page, rail order + 240 px right
+  sidebar, in-app test page layout.
+- iOS: `.maestro/activity-rail-fixture.yml` — Settings → Developer Tools → Unit Tests → Activity
+  Rail Fixture, with screenshots.

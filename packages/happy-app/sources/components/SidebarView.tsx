@@ -1,130 +1,75 @@
 import { ChannelIcons } from '@/components/ChannelIcons';
-import { useSocketStatus, useFriendRequests, useSettings } from '@/sync/storage';
+import { useSocketStatus, useProfile } from '@/sync/storage';
 import * as React from 'react';
 import { Text, View, Pressable, useWindowDimensions } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useRouter } from 'expo-router';
-import { useHeaderHeight } from '@/utils/responsive';
 import { Typography } from '@/constants/Typography';
-import { VoiceAssistantStatusBar } from './VoiceAssistantStatusBar';
-import { useRealtimeStatus } from '@/sync/storage';
 import { MainView } from './MainView';
-import { Image } from 'expo-image';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { t } from '@/text';
-import { useInboxHasContent } from '@/hooks/useInboxHasContent';
+import { getDisplayName } from '@/sync/profile';
 import { Ionicons } from '@expo/vector-icons';
 
 const stylesheet = StyleSheet.create((theme, runtime) => ({
     container: {
         flex: 1,
-        borderStyle: 'solid',
-        backgroundColor: theme.colors.groupped.background,
+        backgroundColor: theme.colors.surface,
         borderWidth: StyleSheet.hairlineWidth,
         borderColor: theme.colors.divider,
     },
     header: {
+        height: 56,
         flexDirection: 'row',
         alignItems: 'center',
+        justifyContent: 'space-between',
         paddingHorizontal: 16,
-        backgroundColor: theme.colors.groupped.background,
-        position: 'relative',
+        gap: 8,
     },
-    logoContainer: {
-        width: 32,
-    },
-    logo: {
-        height: 24,
-        width: 24,
-    },
-    titleContainer: {
-        position: 'absolute',
-        left: 0,
-        right: 0,
-        flexDirection: 'column',
-        alignItems: 'center',
-        pointerEvents: 'none',
-    },
-    titleContainerLeft: {
+    headerText: {
         flex: 1,
-        flexDirection: 'column',
-        alignItems: 'flex-start',
-        marginLeft: 8,
+        minWidth: 0,
         justifyContent: 'center',
     },
-    titleText: {
-        fontSize: 17,
-        fontWeight: '600',
-        color: theme.colors.header.tint,
-        ...Typography.default('semiBold'),
+    composeButton: {
+        width: 32,
+        height: 32,
+        borderRadius: 16,
+        alignItems: 'center',
+        justifyContent: 'center',
     },
-    statusContainer: {
+    accountButton: {
         flexDirection: 'row',
         alignItems: 'center',
-        marginTop: -2,
+        alignSelf: 'flex-start',
+        height: 28,
+        gap: 6,
+        maxWidth: '100%',
     },
-    statusDot: {
-        marginRight: 4,
+    accountName: {
+        fontSize: 15,
+        lineHeight: 20,
+        letterSpacing: -0.15,
+        color: theme.colors.text,
+        flexShrink: 1,
+        ...Typography.ui('extraBold'),
+    },
+    statusRow: {
+        flexDirection: 'row',
+        alignItems: 'center',
+        gap: 4,
+        height: 16,
     },
     statusText: {
         fontSize: 11,
-        fontWeight: '500',
-        lineHeight: 16,
-        ...Typography.default(),
+        lineHeight: 14,
+        ...Typography.ui('medium'),
     },
-    rightContainer: {
-        marginLeft: 'auto',
-        alignItems: 'flex-end',
-        flexDirection: 'row',
-        gap: 8,
+    body: {
+        flex: 1,
     },
-    settingsButton: {
-        color: theme.colors.header.tint,
-    },
-    notificationButton: {
-        position: 'relative',
-    },
-    badge: {
-        position: 'absolute',
-        top: -4,
-        right: -4,
-        backgroundColor: theme.colors.status.error,
-        borderRadius: 8,
-        minWidth: 16,
-        height: 16,
-        paddingHorizontal: 4,
-        justifyContent: 'center',
-        alignItems: 'center',
-    },
-    badgeText: {
-        color: '#FFFFFF',
-        fontSize: 10,
-        ...Typography.default('semiBold'),
-    },
-    // Status colors
-    statusConnected: {
-        color: theme.colors.status.connected,
-    },
-    statusConnecting: {
-        color: theme.colors.status.connecting,
-    },
-    statusDisconnected: {
-        color: theme.colors.status.disconnected,
-    },
-    statusError: {
-        color: theme.colors.status.error,
-    },
-    statusDefault: {
-        color: theme.colors.status.default,
-    },
-    indicatorDot: {
-        position: 'absolute',
-        top: 0,
-        right: -2,
-        width: 6,
-        height: 6,
-        borderRadius: 3,
-        backgroundColor: theme.colors.text,
+    list: {
+        flex: 1,
     },
 }));
 
@@ -132,164 +77,75 @@ export const SidebarView = React.memo(() => {
     const styles = stylesheet;
     const { theme } = useUnistyles();
     const safeArea = useSafeAreaInsets();
+    const { width, height } = useWindowDimensions();
+    const landscape = width > height;
     const router = useRouter();
-    const headerHeight = useHeaderHeight();
     const socketStatus = useSocketStatus();
-    const realtimeStatus = useRealtimeStatus();
-    const friendRequests = useFriendRequests();
-    const inboxHasContent = useInboxHasContent();
-    const settings = useSettings();
-    // Compute connection status once per render (theme-reactive, no stale memoization)
+    const profile = useProfile();
+    const accountName = getDisplayName(profile) ?? t('sidebar.sessionsTitle');
+
     const connectionStatus = (() => {
         const { status } = socketStatus;
         switch (status) {
             case 'connected':
-                return {
-                    color: styles.statusConnected.color,
-                    isPulsing: false,
-                    text: t('status.connected'),
-                    textColor: styles.statusConnected.color
-                };
+                return { color: theme.colors.status.connected, text: t('status.connected') };
             case 'connecting':
-                return {
-                    color: styles.statusConnecting.color,
-                    isPulsing: true,
-                    text: t('status.connecting'),
-                    textColor: styles.statusConnecting.color
-                };
+                return { color: theme.colors.status.connecting, text: t('status.connecting') };
             case 'disconnected':
-                return {
-                    color: styles.statusDisconnected.color,
-                    isPulsing: false,
-                    text: t('status.disconnected'),
-                    textColor: styles.statusDisconnected.color
-                };
+                return { color: theme.colors.status.disconnected, text: t('status.disconnected') };
             case 'error':
-                return {
-                    color: styles.statusError.color,
-                    isPulsing: false,
-                    text: t('status.error'),
-                    textColor: styles.statusError.color
-                };
+                return { color: theme.colors.status.error, text: t('status.error') };
             case 'auth_error':
-                return {
-                    color: styles.statusError.color,
-                    isPulsing: false,
-                    text: t('status.auth_error'),
-                    textColor: styles.statusError.color
-                };
+                return { color: theme.colors.status.error, text: t('status.auth_error') };
             default:
-                return {
-                    color: styles.statusDefault.color,
-                    isPulsing: false,
-                    text: '',
-                    textColor: styles.statusDefault.color
-                };
+                return { color: theme.colors.status.default, text: '' };
         }
     })();
 
-    // Calculate sidebar width and determine title positioning
-    // Uses same formula as SidebarNavigator.tsx:18 for consistency
-    const { width: windowWidth } = useWindowDimensions();
-    const sidebarWidth = Math.min(Math.max(Math.floor(windowWidth * 0.3), 250), 360);
-    // With experiments: 4 icons (148px total), threshold 408px > max 360px → always left-justify
-    // Without experiments: 3 icons (108px total), threshold 328px → left-justify below ~340px
-    const shouldLeftJustify = settings.experiments || sidebarWidth < 340;
-
-    const handleNewSession = React.useCallback(() => {
-        router.push('/new');
-    }, [router]);
-
-    // Title content used in both centered and left-justified modes (DRY)
-    const titleContent = (
-        <>
-            <Text style={styles.titleText}>{t('sidebar.sessionsTitle')}</Text>
-            {connectionStatus.text && (
-                <View style={styles.statusContainer}>
-                    <ChannelIcons />
-                    <Text style={[styles.statusText, { color: connectionStatus.textColor }]}>
-                        {connectionStatus.text}
-                    </Text>
-                </View>
-            )}
-        </>
-    );
-
     return (
-        <>
-            <View style={[styles.container, { paddingTop: safeArea.top }]}>
-                <View style={[styles.header, { height: headerHeight }]}>
-                    {/* Logo - always first */}
-                    <View style={styles.logoContainer}>
-                        <Image
-                            source={theme.dark ? require('@/assets/images/logo-white.png') : require('@/assets/images/logo-black.png')}
-                            contentFit="contain"
-                            style={[styles.logo, { height: 24, width: 24 }]}
-                        />
-                    </View>
-
-                    {/* Left-justified title - in document flow, prevents overlap */}
-                    {shouldLeftJustify && (
-                        <View style={styles.titleContainerLeft}>
-                            {titleContent}
+        <View style={[styles.container, {
+            paddingTop: landscape ? 0 : safeArea.top,
+            paddingLeft: safeArea.left,
+            paddingRight: safeArea.right,
+            paddingBottom: landscape ? 0 : safeArea.bottom,
+        }]}>
+            <View style={styles.header}>
+                <View style={styles.headerText}>
+                    <Pressable
+                        onPress={() => router.push('/settings')}
+                        style={({ pressed }) => [styles.accountButton, { opacity: pressed ? 0.6 : 1 }]}
+                        accessibilityRole="button"
+                        accessibilityLabel={t('tabs.settings')}
+                    >
+                        <Text style={styles.accountName} numberOfLines={1}>{accountName}</Text>
+                        <Ionicons name="chevron-down" size={12} color={theme.colors.textSecondary} />
+                    </Pressable>
+                    {connectionStatus.text ? (
+                        <View style={styles.statusRow}>
+                            <ChannelIcons />
+                            <Text style={[styles.statusText, { color: connectionStatus.color }]} numberOfLines={1}>
+                                {connectionStatus.text}
+                            </Text>
                         </View>
-                    )}
-
-                    {/* Navigation icons */}
-                    <View style={styles.rightContainer}>
-                        <Pressable
-                            onPress={() => router.push('/(app)/inbox')}
-                            hitSlop={15}
-                            style={styles.notificationButton}
-                        >
-                            <Image
-                                source={require('@/assets/images/brutalist/Brutalism 27.png')}
-                                contentFit="contain"
-                                style={[{ width: 32, height: 32 }]}
-                                tintColor={theme.colors.header.tint}
-                            />
-                            {friendRequests.length > 0 && (
-                                <View style={styles.badge}>
-                                    <Text style={styles.badgeText}>
-                                        {friendRequests.length > 99 ? '99+' : friendRequests.length}
-                                    </Text>
-                                </View>
-                            )}
-                            {inboxHasContent && friendRequests.length === 0 && (
-                                <View style={styles.indicatorDot} />
-                            )}
-                        </Pressable>
-                        <Pressable
-                            onPress={() => router.push('/settings')}
-                            hitSlop={15}
-                        >
-                            <Image
-                                source={require('@/assets/images/brutalist/Brutalism 9.png')}
-                                contentFit="contain"
-                                style={[{ width: 32, height: 32 }]}
-                                tintColor={theme.colors.header.tint}
-                            />
-                        </Pressable>
-                        <Pressable
-                            onPress={handleNewSession}
-                            hitSlop={15}
-                        >
-                            <Ionicons name="add-outline" size={28} color={theme.colors.header.tint} />
-                        </Pressable>
-                    </View>
-
-                    {/* Centered title - absolute positioned over full header */}
-                    {!shouldLeftJustify && (
-                        <View style={styles.titleContainer}>
-                            {titleContent}
-                        </View>
-                    )}
+                    ) : null}
                 </View>
-                {realtimeStatus !== 'disconnected' && (
-                    <VoiceAssistantStatusBar variant="sidebar" />
-                )}
-                <MainView variant="sidebar" />
+                <Pressable
+                    testID="sidebar-new-chat"
+                    onPress={() => router.push('/new')}
+                    style={({ pressed }) => [styles.composeButton, { opacity: pressed ? 0.6 : 1 }]}
+                    accessibilityRole="button"
+                    accessibilityLabel={t('newSession.title')}
+                >
+                    <Ionicons name="create-outline" size={18} color={theme.colors.text} />
+                </Pressable>
             </View>
-        </>
-    )
+
+            <View style={styles.body}>
+                <View style={styles.list}>
+                    <MainView variant="sidebar" />
+                </View>
+            </View>
+
+        </View>
+    );
 });

@@ -338,6 +338,8 @@ export const en: TranslationStructure = {
         backgroundTasks: 'Background tasks',
         activityScheduled: 'Scheduled',
         activityEmpty: 'No active work',
+        activityChanges: 'Changes',
+        sessionSettings: 'Session settings',
         activityPanel: 'Activity panel',
         activityOnce: 'once',
         activityAgents: 'Agents',
@@ -510,6 +512,14 @@ export const en: TranslationStructure = {
             none: 'No Profile',
             manage: 'Manage profiles…',
         },
+        profileLabel: 'Profile',
+        stopHold: 'Hold to stop',
+        modelLabel: 'Model',
+        effortLabel: 'Effort',
+        attach: 'Attach',
+        attachPhotos: 'Photos',
+        attachFiles: 'Files',
+        thinkingEffort: 'Thinking effort',
         codexPermissionMode: {
             title: 'CODEX PERMISSION MODE',
             default: 'CLI Settings',
@@ -584,6 +594,7 @@ export const en: TranslationStructure = {
 
     sidebar: {
         sessionsTitle: 'Happy',
+        newChat: 'New chat',
         toggle: 'Toggle sidebar',
     },
 

@@ -1,0 +1,326 @@
+/*
+ * C-276 WelcomeDeck — the slide deck itself: art, title, slogan, dots. It was
+ * the middle of C-250 WelcomeScreen until a second surface needed the same
+ * thing, and it is one component rather than two so a deck explaining Happy
+ * Social and the deck introducing the product cannot drift apart.
+ *
+ * The two measurements that matter are the ones that keep everything still
+ * while the deck advances. The art stage sits in a fixed 160px square, so a
+ * logo slide and a Lottie slide start their words at the same y. The words are
+ * stacked in a single cell (see `__panels`), so the block is as tall as the
+ * longest copy in the deck rather than as tall as whichever slide is showing —
+ * which is what stops the dots, and whatever the host puts under them, from
+ * walking up and down under the pointer.
+ *
+ * `data-tint="sky"` is the native-scene presentation: palette-matched words and
+ * position control, for a deck sitting on the grain gradient rather than
+ * on a themed surface. Every dimension is on the 4px grid.
+ */
+
+.happy-welcome-deck,
+.happy-welcome-deck__stage,
+.happy-welcome-deck__mark,
+.happy-welcome-deck__panels,
+.happy-welcome-deck__panel,
+.happy-welcome-deck__dots,
+.happy-welcome-deck__dot,
+.happy-welcome-deck__dot-mark {
+    box-sizing: border-box;
+}
+
+.happy-welcome-deck {
+    display: flex;
+    flex: none;
+    flex-direction: column;
+    align-items: center;
+    gap: 32px;
+    width: 100%;
+}
+
+/* ---- Art -------------------------------------------------------------- */
+
+/*
+ * Fixed on both axes and the same box for both slide kinds. The height is the
+ * load-bearing half: the moment a scene box and a logo box differ, every slide
+ * change moves the title, the dots, and the button. 160 here is the same number
+ * as `ART_SIZE` in the component, which is what the Lottie renderer rasterises
+ * into.
+ */
+.happy-welcome-deck__stage {
+    display: flex;
+    flex: none;
+    align-items: center;
+    justify-content: center;
+    width: 160px;
+    height: 160px;
+}
+
+/*
+ * The mark at full strength, unlike the splash screen's grayscale one: this is
+ * the screen that introduces the product, not the one that admits it is still
+ * starting.
+ */
+.happy-welcome-deck__mark {
+    display: block;
+    width: 120px;
+    height: 120px;
+    object-fit: contain;
+}
+
+/* ---- Slide words ------------------------------------------------------ */
+
+/*
+ * The one-cell stack. Every slide's words occupy the same cell, so this block
+ * measures the tallest slide in the deck and keeps that height whichever slide
+ * is on screen: a two-line slogan following a one-line slogan cannot push the
+ * dots and the button down, and a pointer already resting on the action never
+ * has it move away. Flexbox lays siblings out in sequence and has no way to say
+ * "these all share one box, size it to the biggest".
+ */
+.happy-welcome-deck__panels {
+    /* eslint-disable-next-line happy-layout/use-flex-layout -- one-cell stack: every slide shares grid-area 1/1 so the block is as tall as the tallest slide and the dots and action below it never move */
+    display: grid;
+    flex: none;
+    width: 100%;
+}
+
+/*
+ * Stacked, top-aligned, and crossfading. Top-aligned because the title should
+ * sit directly under the art on every slide rather than drift with its own
+ * copy's length. `visibility` rather than opacity alone: faded-out words are
+ * still read aloud, and a deck that says all four slogans at once is worse than
+ * one with no animation. It flips at the end of the fade out and at the start
+ * of the fade in, so the outgoing slide is hidden exactly when it stops being
+ * visible.
+ */
+.happy-welcome-deck__panel {
+    grid-area: 1 / 1;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: flex-start;
+    gap: 12px;
+    width: 100%;
+    opacity: 0;
+    visibility: hidden;
+    transition:
+        opacity 200ms ease,
+        visibility 0s linear 200ms;
+}
+
+.happy-welcome-deck__panel[data-active] {
+    opacity: 1;
+    visibility: visible;
+    transition:
+        opacity 200ms ease,
+        visibility 0s;
+}
+
+/* The panel takes a tab stop because it holds no control of its own; its ring
+   is painted on the words rather than on the full-width cell. */
+.happy-welcome-deck__panel:focus-visible {
+    outline: 2px solid var(--radio-active);
+    outline-offset: 4px;
+    border-radius: var(--happy-radius-md);
+}
+
+.happy-welcome-deck__title {
+    margin: 0;
+    color: var(--text);
+    font-size: 32px;
+    font-weight: 700;
+    line-height: 40px;
+    letter-spacing: -0.03em;
+    text-align: center;
+}
+
+/*
+ * A welcome tag on a slide's title: the outline Badge hung off the end of the
+ * last word, raised like a superscript. It takes no width, so the words stay
+ * centred on themselves. Everything is measured in the words' own em, so a
+ * tag on small text is drawn small in proportion; the badge only stops
+ * shrinking where its letters would stop reading.
+ */
+.happy-welcome-tag {
+    position: relative;
+    top: -0.6em;
+    left: 0.2em;
+    display: inline-flex;
+    width: 0;
+    height: 0;
+}
+
+.happy-welcome-tag > .happy-badge {
+    position: absolute;
+    top: 0;
+    left: 0;
+    height: 1.8em;
+    padding: 0 0.5em;
+    border-radius: 0.4em;
+    font-size: max(6.5px, 0.3125em);
+    line-height: 1.8em;
+    transform: translateY(-50%);
+    /*
+     * The badge's own nudges are pixels measured for its 18px size. Here the
+     * caps' ink sits 0.05em right of centre at every size (the B's side
+     * bearing outweighs the A's), measured at 3x on both tags.
+     */
+    --happy-badge-label-x: -0.05em;
+    --happy-badge-label-y: 0px;
+}
+
+/*
+ * On an action the tag is part of the button: it takes its width after the
+ * label, centred on the label's line, so the hover and press fill cover it.
+ * The badge is far shorter than the button, which keeps its own height.
+ */
+.happy-button .happy-welcome-tag {
+    top: 0;
+    left: 0;
+    align-items: center;
+    width: auto;
+    height: 1lh;
+    margin-left: 0.5em;
+    vertical-align: top;
+}
+
+.happy-button .happy-welcome-tag > .happy-badge {
+    position: static;
+    transform: none;
+}
+
+/*
+ * The caps are centred on their own ink: the line is trimmed to the cap
+ * height and the baseline, so the pill centres the letters rather than the
+ * font's line box.
+ */
+.happy-welcome-tag .happy-badge__label {
+    line-height: 1;
+    text-box: trim-both cap alphabetic;
+}
+
+/*
+ * Narrow on purpose. Centred text is only readable in short lines, and the
+ * reference this screen is drawn from puts the slogan on two of them; 400px at
+ * 16px is about fifty characters a line.
+ */
+.happy-welcome-deck__copy {
+    max-width: 400px;
+    margin: 0;
+    color: var(--text-secondary);
+    font-size: 16px;
+    font-weight: 400;
+    line-height: 24px;
+    text-align: center;
+}
+
+/* The native palette carries light ink in dark mode and dark ink in light mode. */
+.happy-welcome-deck[data-tint="sky"] .happy-welcome-deck__title,
+.happy-welcome-deck[data-tint="sky"] .happy-welcome-deck__copy {
+    color: var(--onboarding-foreground);
+}
+
+/* A welcome tag over the native palette, on the title or on an action. */
+.happy-welcome-deck[data-tint="sky"] .happy-welcome-tag > .happy-badge,
+.happy-welcome-screen[data-backdrop="sky"] .happy-welcome-tag > .happy-badge {
+    border-color: color-mix(in srgb, var(--onboarding-foreground) 40%, transparent);
+    color: color-mix(in srgb, var(--onboarding-foreground) 78%, transparent);
+}
+
+/* ---- Dots ------------------------------------------------------------- */
+
+/*
+ * No gap: the hit boxes tile so there is no dead pixel between two targets, and
+ * the rhythm the reader sees is the 8px mark inside each 20px box — 12px of
+ * surface between marks. A gap here would buy nothing visually and cost the
+ * clickable area between the dots.
+ */
+.happy-welcome-deck__dots {
+    display: flex;
+    flex: none;
+    align-items: center;
+    justify-content: center;
+}
+
+.happy-welcome-deck__dot {
+    display: flex;
+    flex: none;
+    align-items: center;
+    justify-content: center;
+    width: 20px;
+    height: 20px;
+    margin: 0;
+    padding: 0;
+    border: 0;
+    border-radius: var(--happy-radius-pill);
+    background: transparent;
+    appearance: none;
+    cursor: pointer;
+}
+
+.happy-welcome-deck__dot:focus-visible {
+    outline: 2px solid var(--radio-active);
+    outline-offset: -2px;
+}
+
+/*
+ * The unselected control colour rather than the hairline: a dot the reader
+ * cannot see is not a position indicator. The selected one is plain ink — the
+ * deck carries position, not accent.
+ */
+.happy-welcome-deck__dot-mark {
+    flex: none;
+    width: 8px;
+    height: 8px;
+    border-radius: var(--happy-radius-pill);
+    background: var(--radio-inactive);
+    transition: background-color 200ms ease;
+}
+
+.happy-welcome-deck__dot[data-active] .happy-welcome-deck__dot-mark {
+    background: var(--text);
+}
+
+/* On the native gradient, position reads as one quiet ink control instead of
+   a row of theme-coloured beads. Every tab keeps the same 28px hit box while
+   the selected mark stretches inside it, so advancing never moves its siblings. */
+.happy-welcome-deck[data-tint="sky"] .happy-welcome-deck__dot {
+    width: 28px;
+}
+
+.happy-welcome-deck[data-tint="sky"] .happy-welcome-deck__dot:focus-visible {
+    outline-color: var(--onboarding-foreground);
+}
+
+.happy-welcome-deck[data-tint="sky"] .happy-welcome-deck__dot-mark {
+    width: 6px;
+    height: 6px;
+    background: color-mix(in srgb, var(--onboarding-foreground) 44%, transparent);
+    transition:
+        width 200ms ease,
+        background-color 200ms ease;
+}
+
+.happy-welcome-deck[data-tint="sky"] .happy-welcome-deck__dot:hover .happy-welcome-deck__dot-mark {
+    background: color-mix(in srgb, var(--onboarding-foreground) 72%, transparent);
+}
+
+.happy-welcome-deck[data-tint="sky"]
+    .happy-welcome-deck__dot[data-active]
+    .happy-welcome-deck__dot-mark {
+    width: 20px;
+    background: var(--onboarding-foreground);
+}
+
+/*
+ * Reduced motion turns off the crossfade as well as the auto-advance the
+ * component holds back: a reader who asked for less movement and then chose a
+ * dot should get the slide, not a dissolve into it.
+ */
+@media (prefers-reduced-motion: reduce) {
+    .happy-welcome-deck__panel,
+    .happy-welcome-deck__panel[data-active],
+    .happy-welcome-deck__dot-mark {
+        transition: none;
+    }
+}

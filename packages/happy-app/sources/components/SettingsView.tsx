@@ -400,6 +400,7 @@ export const SettingsView = React.memo(function SettingsView() {
                         title={t('settings.developerTools')}
                         icon={<Ionicons name="construct-outline" size={29} color="#5856D6" />}
                         onPress={() => router.push('/dev')}
+                        testID="settings-developer-tools"
                     />
                 </ItemGroup>
             )}

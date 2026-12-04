@@ -158,6 +158,14 @@ async function loadFonts() {
                 // Bricolage Grotesque  
                 'BricolageGrotesque-Bold': require('@/assets/fonts/BricolageGrotesque-Bold.ttf'),
 
+                // Figtree: the desktop UI face
+                'Figtree-Regular': require('@/assets/fonts/Figtree-Regular.ttf'),
+                'Figtree-Italic': require('@/assets/fonts/Figtree-Italic.ttf'),
+                'Figtree-Medium': require('@/assets/fonts/Figtree-Medium.ttf'),
+                'Figtree-SemiBold': require('@/assets/fonts/Figtree-SemiBold.ttf'),
+                'Figtree-Bold': require('@/assets/fonts/Figtree-Bold.ttf'),
+                'Figtree-ExtraBold': require('@/assets/fonts/Figtree-ExtraBold.ttf'),
+
                 ...FontAwesome.font,
             });
         } else {
@@ -181,6 +189,14 @@ async function loadFonts() {
 
                         // Bricolage Grotesque  
                         'BricolageGrotesque-Bold': require('@/assets/fonts/BricolageGrotesque-Bold.ttf'),
+
+                        // Figtree: the desktop UI face
+                        'Figtree-Regular': require('@/assets/fonts/Figtree-Regular.ttf'),
+                        'Figtree-Italic': require('@/assets/fonts/Figtree-Italic.ttf'),
+                        'Figtree-Medium': require('@/assets/fonts/Figtree-Medium.ttf'),
+                        'Figtree-SemiBold': require('@/assets/fonts/Figtree-SemiBold.ttf'),
+                        'Figtree-Bold': require('@/assets/fonts/Figtree-Bold.ttf'),
+                        'Figtree-ExtraBold': require('@/assets/fonts/Figtree-ExtraBold.ttf'),
 
                         ...FontAwesome.font,
                     });

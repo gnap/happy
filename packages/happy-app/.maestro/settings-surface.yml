@@ -1,0 +1,25 @@
+appId: com.slopus.happy.dev.personal
+---
+# Captures the flat settings groups after the ItemGroup/Item pass.
+- stopApp
+- launchApp:
+    stopApp: true
+- runFlow:
+    when:
+      visible: "Enter URL manually"
+    commands:
+      - tapOn: "Enter URL manually"
+      - tapOn: "http://"
+      - inputText: "http://localhost:8083"
+      - tapOn: "Connect"
+- runFlow:
+    when:
+      visible: "Enjoying the app?"
+    commands:
+      - tapOn: "Not really"
+- extendedWaitUntil:
+    visible: "Terminals"
+    timeout: 120000
+- tapOn: "Settings"
+- waitForAnimationToEnd
+- takeScreenshot: "settings-surface"

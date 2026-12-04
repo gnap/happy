@@ -20,7 +20,30 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ### Testing
 - `yarn test` - Run tests in watch mode (Vitest)
-- No existing tests in the codebase yet
+- `yarn test:e2e:dev-loop` - Playwright against the isolated dev-loop web App
+- UI changes require dev-loop verification; see "UI verification" below
+
+### UI verification (required for UI changes)
+
+Any change that affects layout, spacing, gestures, navigation, headers, safe areas, the composer,
+lists, the activity rail/sidebar, or dev pages must be verified with the repository's isolated dev
+loop before it is reported as done. Typecheck alone is not verification, and do not ask the user to
+check something the loop can check.
+
+- **Web:** `node scripts/dev-loop.mjs --keep`, then `yarn test:e2e:dev-loop`. Playwright uses the
+  isolated account and Chrome; screenshots land in `.dev-loop/artifacts/`.
+- **iOS:** `node scripts/ios-sim-loop.mjs`, then run the relevant `.maestro/*.yml` flow on the
+  dedicated simulator and capture with `xcrun simctl io <UDID> screenshot`.
+- **Anchors:** prefer `testID` over text; `Item` forwards `testID` to its pressable. Maestro cannot
+  reliably read `Item` text.
+- **Layout:** assert geometry (`boundingBox`) where the contract matters (rail width, right edge,
+  centering). Add a dev fixture page when the state is hard to reach.
+- **Metro:** never set `CI` when starting Expo/Metro; it disables the file watcher and serves stale
+  bundles.
+
+The full discipline, isolation rules, ports, cost/benefit guidance for unit versus web versus
+Maestro coverage, and known pitfalls are in `.claude/skills/dev-loop/SKILL.md` and
+`docs/dev-loop.md`.
 
 ### Production
 - `yarn ota` - Deploy over-the-air updates via EAS Update to production branch

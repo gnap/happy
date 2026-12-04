@@ -13,7 +13,7 @@ import {
     subagentActivityTasks,
     type ActivityTask,
 } from '@/utils/activityTasks';
-import type { AgentState } from '@/sync/storageTypes';
+import type { AgentState, GitStatus } from '@/sync/storageTypes';
 import { useCountdown, formatCountdown } from '@/hooks/useCountdown';
 
 type ActivityGoal = { condition: string; status: GoalStatus; reason?: string; iterations?: number };
@@ -35,7 +35,9 @@ export const SessionActivityRail = React.memo(function SessionActivityRail({
     subagents,
     goal,
     crons,
+    changes,
     onOpenSubagent,
+    onOpenChanges,
     topInset = 0,
     fillHeight = false,
 }: {
@@ -43,7 +45,10 @@ export const SessionActivityRail = React.memo(function SessionActivityRail({
     subagents?: AgentState['subagents'] | null;
     goal?: ActivityGoal | null;
     crons?: Record<string, Cron> | null;
+    /** The session's current working tree, if it has one worth showing. */
+    changes?: GitStatus | null;
     onOpenSubagent?: (id: string) => void;
+    onOpenChanges?: () => void;
     /** The window's top safe area; the rail spans the full height, beside the header. */
     topInset?: number;
     /** Fill the drawer's height instead of the fixed row height (the iOS swipe-over panel). */
@@ -58,14 +63,29 @@ export const SessionActivityRail = React.memo(function SessionActivityRail({
     const groups = groupActivityTasks(liveTasks);
     const subagentTasks = subagentActivityTasks(subagents);
     const cronList = Object.values(crons ?? {});
-    const empty = groups.length === 0 && subagentTasks.length === 0 && !goal && cronList.length === 0;
+    const changedFiles = changes
+        ? changes.modifiedCount + changes.untrackedCount + changes.stagedCount
+        : 0;
+    const hasChanges = Boolean(
+        changes
+        && changes.lastUpdatedAt > 0
+        && (changedFiles > 0 || changes.linesAdded > 0 || changes.linesRemoved > 0)
+    );
+    const empty = groups.length === 0 && subagentTasks.length === 0 && !goal && cronList.length === 0 && !hasChanges;
 
     return (
         <ScrollView
+            testID="session-activity-rail"
             style={[styles.rail, fillHeight ? styles.railFill : null]}
             contentContainerStyle={[styles.content, topInset > 0 ? { paddingTop: 16 + topInset } : null]}
             showsVerticalScrollIndicator={false}
         >
+            {hasChanges && changes ? (
+                <Section label={t('session.activityChanges')}>
+                    <ChangesRow changes={changes} onPress={onOpenChanges} />
+                </Section>
+            ) : null}
+
             {/* Stable sections first: a goal outlives the work around it, so putting it at the top
                 keeps it from being pushed down (and back up) every time a task starts or ends. */}
             {goal ? (
@@ -125,6 +145,52 @@ function Section({ label, children }: { label: string; children: React.ReactNode
             <Text style={stylesheet.sectionLabel}>{label}</Text>
             {children}
         </View>
+    );
+}
+
+function ChangesRow({ changes, onPress }: { changes: GitStatus; onPress?: () => void }) {
+    const { theme } = useUnistyles();
+    const added = changes.linesAdded;
+    const removed = changes.linesRemoved;
+    const body = (
+        <>
+            <Ionicons name="git-branch-outline" size={15} color={theme.colors.textSecondary} />
+            <View style={stylesheet.rowBody}>
+                <Text style={stylesheet.rowTitle} numberOfLines={1}>
+                    {changes.branch || t('session.activityChanges')}
+                </Text>
+                {added > 0 || removed > 0 ? (
+                    <View style={stylesheet.changeStats}>
+                        {added > 0 ? (
+                            <Text style={[stylesheet.rowDetail, { color: theme.colors.gitAddedText }]}>
+                                +{added}
+                            </Text>
+                        ) : null}
+                        {removed > 0 ? (
+                            <Text style={[stylesheet.rowDetail, { color: theme.colors.gitRemovedText }]}>
+                                -{removed}
+                            </Text>
+                        ) : null}
+                    </View>
+                ) : (
+                    <Text style={stylesheet.rowDetail} numberOfLines={1}>
+                        {t('files.summary', {
+                            staged: changes.stagedCount,
+                            unstaged: changes.modifiedCount + changes.untrackedCount,
+                        })}
+                    </Text>
+                )}
+            </View>
+            {onPress ? <Ionicons name="chevron-forward" size={13} color={theme.colors.textSecondary} /> : null}
+        </>
+    );
+    if (!onPress) {
+        return <View style={stylesheet.row}>{body}</View>;
+    }
+    return (
+        <Pressable testID="session-activity-changes" onPress={onPress} style={stylesheet.row} hitSlop={4}>
+            {body}
+        </Pressable>
     );
 }
 
@@ -274,6 +340,11 @@ const stylesheet = StyleSheet.create((theme) => ({
         lineHeight: 16,
         color: theme.colors.textSecondary,
         ...Typography.default('semiBold'),
+    },
+    changeStats: {
+        flexDirection: 'row',
+        alignItems: 'center',
+        gap: 6,
     },
     empty: {
         alignItems: 'center',

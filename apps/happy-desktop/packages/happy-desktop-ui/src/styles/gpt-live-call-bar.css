@@ -1,0 +1,111 @@
+/*
+ * C-352 GptLiveCallBar — what the voice call is doing, at the status bar's left.
+ *
+ * Contract: it takes the status bar's free space (flex 1 1 0) and clips
+ * whatever does not fit, so nothing it shows can push the row's buttons. Its
+ * content runs from the leading edge, 4px apart: 13 × 16 bars and the call's
+ * length or "Connecting…", or an alert mark, the reason and a 28px close. The
+ * bars stand 7px in from the bar's edge, where a glyph in a 28px slot puts its
+ * ink, so they line up with the marks that share the row.
+ */
+.happy-gpt-live-call {
+    container: gpt-live-call / inline-size;
+    display: flex;
+    flex: 1 1 0;
+    align-items: center;
+    gap: 4px;
+    box-sizing: border-box;
+    min-width: 0;
+    height: 28px;
+    overflow: hidden;
+    padding-inline-start: 7px;
+}
+
+/* A calm, neutral ink: the same grey as the glyphs beside it on the row.
+   Three 3px bars 2px apart, 16px tall at most and 6px at rest. */
+.happy-gpt-live-call__bars {
+    display: flex;
+    flex: none;
+    gap: 2px;
+    width: 13px;
+    height: 16px;
+    color: var(--button-secondary-tint);
+}
+
+.happy-gpt-live-call__bar {
+    display: flex;
+    flex: none;
+    flex-direction: column;
+    width: 3px;
+}
+
+/* Each half of a bar clips a whole pill slid in from that end (gptLiveCallMotion.ts). */
+.happy-gpt-live-call__half {
+    display: flex;
+    flex: none;
+    flex-direction: column;
+    height: 8px;
+    overflow: hidden;
+}
+
+.happy-gpt-live-call__half[data-end] {
+    justify-content: flex-end;
+}
+
+.happy-gpt-live-call__pill {
+    flex: none;
+    width: 3px;
+    height: 16px;
+    border-radius: var(--happy-radius-pill);
+    background: currentColor;
+    will-change: transform;
+}
+
+.happy-gpt-live-call__text {
+    color: var(--text-secondary);
+    font-family: var(--happy-font-ui);
+    font-size: 12px;
+    font-synthesis: none;
+    font-variant-numeric: tabular-nums;
+    font-weight: 500;
+    line-height: 16px;
+    white-space: nowrap;
+}
+
+.happy-gpt-live-call__time {
+    flex: none;
+}
+
+/* "Connecting…" gives way to an ellipsis where the bar is short of room. */
+.happy-gpt-live-call__connecting {
+    flex: 0 1 auto;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+/* The call's length is shown whole or not at all, as is a stub of
+   "Connecting…" too short to read. */
+@container gpt-live-call (width < 51px) {
+    .happy-gpt-live-call__time,
+    .happy-gpt-live-call__connecting {
+        display: none;
+    }
+}
+
+.happy-gpt-live-call__mark {
+    display: flex;
+    flex: none;
+    color: var(--text-destructive);
+}
+
+.happy-gpt-live-call__reason-tip {
+    display: flex;
+    min-width: 0;
+}
+
+.happy-gpt-live-call__reason {
+    overflow: hidden;
+    color: var(--text);
+    text-overflow: ellipsis;
+}

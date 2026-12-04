@@ -1,0 +1,440 @@
+import type { ReactNode } from "react";
+import {
+    CloudOnboardingScreen,
+    type CloudOnboardingScreenProps,
+    type CloudOnboardingStep,
+} from "../../src/CloudOnboardingScreen";
+import { ThemeScope, type ThemeMode } from "../../src/ThemeScope";
+import { ComponentPage, FullScreenSpecimen } from "../kit";
+
+/** The component plan this page documents. */
+export const componentNumber = "P-046";
+
+const WINDOWS = [
+    { height: 760, width: 1100 },
+    { height: 640, width: 720 },
+] as const;
+const noop = () => undefined;
+const photoUrl = new URL("../assets/profile-photo.webp", import.meta.url).href;
+/** The ThumbHash of `profile-photo.webp`, drawn while a suggested photo's bytes are read. */
+const photoThumbhash = "HfkJRw53iVdwioiHeYZot3iIiAK3CHIJ";
+
+const STEPS = [
+    { id: "profile", label: "Profile" },
+    { id: "inference", label: "AI" },
+    { id: "plugins", label: "Plugins" },
+    { id: "teammates", label: "Team" },
+    { id: "mobileApp", label: "Phone" },
+    { id: "paymentMethod", label: "Payment" },
+];
+
+/** The bar for someone walking forward: every step before `current` is finished. */
+function stepsBefore(current: string): readonly CloudOnboardingStep[] {
+    const index = STEPS.findIndex((step) => step.id === current);
+    return STEPS.map((step, position) => ({ ...step, done: position < index }));
+}
+const APP_STORE = "https://apps.apple.com/us/app/happy-claude-code-client/id6748571505";
+const PLAY_STORE = "https://play.google.com/store/apps/details?id=com.ex3ndr.happy";
+
+type Screen = {
+    readonly id: string;
+    readonly label: string;
+    readonly props: Omit<CloudOnboardingScreenProps, "appearance" | "steps">;
+    /** A dialog open over the gate. */
+    readonly dialog?: ReactNode;
+};
+
+const screens: readonly Screen[] = [
+    {
+        id: "profile",
+        label: "Profile",
+        props: {
+            currentStep: "profile",
+            serverLabel: "Acme",
+            action: { label: "Continue", onSelect: noop },
+            view: {
+                kind: "profile",
+                busy: false,
+                name: "Steve Korshakov",
+                placeholderSeed: "acme",
+                onNameChange: noop,
+                onSubmit: noop,
+                onPhotoChoose: noop,
+                onPhotoCropCancel: noop,
+                onPhotoCropConfirm: noop,
+            },
+        },
+    },
+    {
+        id: "profile-suggested",
+        label: "Profile · suggested photo",
+        props: {
+            currentStep: "profile",
+            serverLabel: "Acme",
+            action: { label: "Continue", onSelect: noop },
+            view: {
+                kind: "profile",
+                busy: false,
+                name: "Steve Korshakov",
+                photoUrl,
+                photoThumbhash,
+                placeholderSeed: "acme",
+                onNameChange: noop,
+                onSubmit: noop,
+                onPhotoChoose: noop,
+                onPhotoRemove: noop,
+                onPhotoCropCancel: noop,
+                onPhotoCropConfirm: noop,
+            },
+        },
+    },
+    {
+        id: "profile-suggested-loading",
+        label: "Profile · suggested photo loading",
+        props: {
+            currentStep: "profile",
+            serverLabel: "Acme",
+            action: { label: "Continue", onSelect: noop },
+            view: {
+                kind: "profile",
+                busy: false,
+                name: "Steve Korshakov",
+                photoThumbhash,
+                placeholderSeed: "acme",
+                onNameChange: noop,
+                onSubmit: noop,
+                onPhotoChoose: noop,
+                onPhotoRemove: noop,
+                onPhotoCropCancel: noop,
+                onPhotoCropConfirm: noop,
+            },
+        },
+    },
+    {
+        id: "inference",
+        label: "AI",
+        props: {
+            currentStep: "inference",
+            serverLabel: "Acme",
+            action: { label: "Continue", onSelect: noop },
+            skip: { onSelect: noop },
+            view: {
+                kind: "inference",
+                rows: [
+                    { id: "chatgpt", accounts: 0, onOpen: noop },
+                    { id: "claude", accounts: 1, onOpen: noop },
+                    { id: "xai", accounts: 0, onOpen: noop },
+                    { id: "bedrock", accounts: 0, onOpen: noop },
+                    { id: "custom", accounts: 0, onOpen: noop },
+                ],
+            },
+        },
+    },
+    {
+        id: "plugins",
+        label: "Plugins",
+        props: {
+            currentStep: "plugins",
+            serverLabel: "Acme",
+            action: { label: "Continue", disabled: true, onSelect: noop },
+            footnote: "Connect GitHub to continue.",
+            view: {
+                kind: "plugins",
+                github: { image: null, connected: false, app: true, onConnect: noop },
+                jobs: [
+                    {
+                        id: "ship",
+                        title: "Ship",
+                        kind: "job",
+                        tools: [
+                            {
+                                id: "vercel",
+                                name: "Vercel",
+                                image: null,
+                                summary: "Deployments, logs and domains",
+                                needs: "Access token",
+                                connected: false,
+                            },
+                        ],
+                        onOpen: noop,
+                    },
+                    {
+                        id: "rest",
+                        title: "",
+                        kind: "rest",
+                        tools: [
+                            {
+                                id: "linear",
+                                name: "Linear",
+                                image: null,
+                                summary: "",
+                                needs: "",
+                                connected: true,
+                            },
+                        ],
+                        onOpen: noop,
+                    },
+                ],
+            },
+        },
+    },
+    {
+        id: "teammates",
+        label: "Team",
+        props: {
+            currentStep: "teammates",
+            serverLabel: "Acme",
+            action: { label: "Continue", onSelect: noop },
+            skip: { onSelect: noop },
+            view: {
+                kind: "teammates",
+                email: "kirill@acme.dev",
+                busy: false,
+                invites: [
+                    { id: "i2", email: "anna@acme.dev", delivery: "sent" },
+                    { id: "i1", email: "lee@acme.dev", delivery: "failed" },
+                ],
+                onEmailChange: noop,
+                onInvite: noop,
+                onLinkCreate: noop,
+            },
+        },
+    },
+    {
+        id: "teammates-many",
+        label: "Team · a link and more invites than the room holds",
+        props: {
+            currentStep: "teammates",
+            serverLabel: "Acme",
+            action: { label: "Continue", onSelect: noop },
+            view: {
+                kind: "teammates",
+                email: "",
+                busy: false,
+                invites: [
+                    { id: "i6", email: "sam@acme.dev", delivery: "sent" },
+                    { id: "i5", email: "mira@acme.dev", delivery: "sent" },
+                    { id: "i4", email: "olga@acme.dev", delivery: "sent" },
+                    { id: "i3", email: "kirill@acme.dev", delivery: "sent" },
+                    { id: "i2", email: "anna@acme.dev", delivery: "sent" },
+                    { id: "i1", email: "lee@acme.dev", delivery: "failed" },
+                ],
+                link: "https://happybases.com/join#7Hq2mZpX4tB9cLw0KdYs3FvNe6RgUj1ToAi5MhQx_-8",
+                onEmailChange: noop,
+                onInvite: noop,
+                onLinkCreate: noop,
+            },
+        },
+    },
+    {
+        id: "teammates-link",
+        label: "Team · email unavailable",
+        props: {
+            currentStep: "teammates",
+            serverLabel: "Acme",
+            action: { label: "Continue", onSelect: noop },
+            view: {
+                kind: "teammates",
+                email: "",
+                busy: false,
+                invites: [],
+                link: "https://happybases.com/join#7Hq2mZpX4tB9cLw0KdYs3FvNe6RgUj1ToAi5MhQx_-8",
+                error: "This server can't send email. Share this link instead.",
+                onEmailChange: noop,
+                onInvite: noop,
+            },
+        },
+    },
+    {
+        id: "mobile",
+        label: "Phone",
+        props: {
+            currentStep: "mobileApp",
+            serverLabel: "Acme",
+            action: { label: "Continue", disabled: true, onSelect: noop },
+            skip: { onSelect: noop },
+            view: {
+                kind: "mobileApp",
+                appStoreUrl: APP_STORE,
+                playStoreUrl: PLAY_STORE,
+                registered: false,
+            },
+        },
+    },
+    {
+        id: "opening-conversation",
+        label: "Phone · opening conversation",
+        props: {
+            currentStep: "mobileApp",
+            serverLabel: "Acme",
+            action: { label: "Continue", busy: true, onSelect: noop },
+            completionStatus: "Opening your conversation…",
+            view: {
+                kind: "mobileApp",
+                appStoreUrl: APP_STORE,
+                playStoreUrl: PLAY_STORE,
+                registered: true,
+            },
+        },
+    },
+    {
+        id: "opening-conversation-failed",
+        label: "Phone · couldn’t open conversation",
+        props: {
+            currentStep: "mobileApp",
+            serverLabel: "Acme",
+            action: { label: "Try again", onSelect: noop },
+            completionStatus: "Happy couldn’t open your conversation.",
+            completionExit: { label: "Continue without chat", onSelect: noop },
+            view: {
+                kind: "mobileApp",
+                appStoreUrl: APP_STORE,
+                playStoreUrl: PLAY_STORE,
+                registered: true,
+            },
+        },
+    },
+    {
+        id: "payment-method",
+        label: "Payment method",
+        props: {
+            currentStep: "paymentMethod",
+            serverLabel: "Acme",
+            action: { label: "Add a card", onSelect: noop },
+            view: {
+                kind: "payment",
+                ask: "method",
+                method: null,
+                balance: null,
+                detail: "With it on file, adding credit later takes one step.",
+                testMode: true,
+                waiting: false,
+            },
+        },
+    },
+    {
+        id: "payment-credit",
+        label: "Credit",
+        props: {
+            currentStep: "paymentMethod",
+            serverLabel: "Acme",
+            action: { label: "Add $25", busy: true, onSelect: noop },
+            view: {
+                kind: "payment",
+                ask: "credit",
+                method: "Visa •••• 4242",
+                balance: "$0.00",
+                detail: "Owners can cap what agents spend each month in Settings.",
+                testMode: false,
+                amounts: [
+                    { id: "1000", label: "$10" },
+                    { id: "2500", label: "$25" },
+                    { id: "5000", label: "$50" },
+                    { id: "10000", label: "$100" },
+                ],
+                amount: "2500",
+                onAmountSelect: noop,
+                waiting: true,
+            },
+        },
+    },
+    {
+        id: "wait-for-admin",
+        label: "Waiting for your admin",
+        props: {
+            currentStep: "plugins",
+            serverLabel: "Acme",
+            view: {
+                kind: "notice",
+                reason: "waitForAdmin",
+                step: "Plugins",
+                owners: ["Olga Petrova"],
+            },
+        },
+    },
+    {
+        id: "update",
+        label: "Update Happy",
+        props: {
+            currentStep: "plugins",
+            serverLabel: "Acme",
+            view: { kind: "notice", reason: "update", step: "Plugins" },
+        },
+    },
+    {
+        id: "unavailable",
+        label: "Not checkable yet",
+        props: {
+            currentStep: "paymentMethod",
+            serverLabel: "Acme",
+            view: { kind: "notice", reason: "unavailable", step: "Payment" },
+        },
+    },
+];
+
+/** Contains the fixed page and any dialog inside the window-sized viewport. */
+function frame(children: ReactNode) {
+    return (
+        <div
+            style={{
+                height: "100%",
+                overflow: "hidden",
+                position: "relative",
+                transform: "translateZ(0)",
+                width: "100%",
+            }}
+        >
+            {children}
+        </div>
+    );
+}
+
+export function CloudOnboardingFlowPage() {
+    const modes: readonly ThemeMode[] = ["light", "dark"];
+    return (
+        <ComponentPage
+            contract="Props only"
+            number={componentNumber}
+            summary="A Happy Cloud server's onboarding gates, one page each in the server's order, with the step bar across the top."
+            title="Cloud onboarding"
+        >
+            {modes.flatMap((mode) =>
+                WINDOWS.flatMap((window) =>
+                    screens.map((screen, index) => {
+                        const number = String(index + 1).padStart(2, "0");
+                        const size = `${String(window.width)}x${String(window.height)}`;
+                        return (
+                            <FullScreenSpecimen
+                                detail={`${mode} · ${size}`}
+                                key={`${mode}-${size}-${screen.id}`}
+                                label={`${screen.label} · ${mode}`}
+                                number={number}
+                                screen={`${mode}-${number}-${screen.id}-${size}`}
+                                window={window}
+                            >
+                                {frame(
+                                    <ThemeScope mode={mode}>
+                                        <CloudOnboardingScreen
+                                            appearance={mode}
+                                            steps={stepsBefore(screen.props.currentStep)}
+                                            {...(screen.id.startsWith("opening-conversation")
+                                                ? {}
+                                                : {
+                                                      exit: { onSelect: noop },
+                                                      ...(screen.props.currentStep === STEPS[0].id
+                                                          ? {}
+                                                          : { back: { onSelect: noop } }),
+                                                  })}
+                                            {...screen.props}
+                                        />
+                                        {screen.dialog}
+                                    </ThemeScope>,
+                                )}
+                            </FullScreenSpecimen>
+                        );
+                    }),
+                ),
+            )}
+        </ComponentPage>
+    );
+}

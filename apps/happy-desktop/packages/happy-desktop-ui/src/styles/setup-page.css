@@ -1,0 +1,957 @@
+/*
+ * C-252 SetupPage — one step of setup as one centred column.
+ *
+ * The column is capped at a readable measure and centred in the window on both
+ * axes, so a page carrying only a title looks deliberate rather than stranded
+ * at the top of an empty screen. It paints the same surface the welcome screen
+ * and the splash paint, so moving between them changes the words rather than
+ * the scenery.
+ *
+ * The body scrolls when a page is taller than the window — the install terminal
+ * is — and centres while it fits, using `safe center` so a tall page never has
+ * its head clipped above the scroll origin.
+ *
+ * The drag lane is an absolutely positioned overlay outside the flow: the column
+ * is laid out as if it were not there, and it stays pinned to the window's top
+ * rather than scrolling away with the content. Every dimension is on the 4px
+ * grid.
+ */
+
+.happy-setup-page,
+.happy-setup-page__body,
+.happy-setup-page__stage,
+.happy-setup-page__title,
+.happy-setup-page__copy,
+.happy-setup-page__header,
+.happy-setup-page__core,
+.happy-setup-page__core-content,
+.happy-setup-page__footer,
+.happy-setup-page__progress,
+.happy-setup-page__progress-track,
+.happy-setup-page__progress-fill,
+.happy-setup-page__progress-line,
+.happy-setup-page__slot,
+.happy-local-onboarding__machine-assistants {
+    box-sizing: border-box;
+}
+
+.happy-setup-handoff,
+.happy-setup-handoff__content {
+    display: flex;
+    flex: 1 1 auto;
+    flex-direction: column;
+    min-width: 0;
+    min-height: 0;
+    width: 100%;
+}
+
+.happy-setup-handoff {
+    height: 100%;
+    background: var(--surface);
+}
+
+.happy-setup-page {
+    position: relative;
+    display: flex;
+    flex-direction: column;
+    width: 100%;
+    height: 100%;
+    margin: 0;
+    overflow: hidden;
+    background: var(--surface);
+    color: var(--text);
+    font-family: var(--happy-font-ui);
+    font-synthesis: none;
+    /* The anchor line is measured on the window, not on whatever is above it. */
+    container-type: size;
+    /* Where the title's bottom edge sits: the window's centre line. */
+    --happy-setup-line: 50cqh;
+    /* What hangs under the line is budgeted against the room left below it. */
+    --happy-setup-below: calc(100cqh - var(--happy-setup-line));
+    /*
+     * A pairing code is the tallest thing that hangs under the line: the lead
+     * (subtitle and status, 76px with the core's padding and gap), the code,
+     * 8px, its 28px copy link, and both footer slots (120px). Full size while
+     * that fits; a shorter window shrinks the code rather than move the line.
+     */
+    --happy-setup-pairing-qr-size: clamp(88px, var(--happy-setup-below) - 232px, 136px);
+    /*
+     * The pairing code has its copy link and countdown under it, so it also
+     * takes the room the footer leaves free: 132px at the minimum window,
+     * without moving the footer.
+     */
+    --happy-setup-pairing-single-qr-size: clamp(112px, var(--happy-setup-below) - 188px, 184px);
+}
+
+/* Fixed to the window from the cover lane, which no connection contains.
+   One step under `--happy-z-overlay`: above the rail, whose tiles and marks
+   stack on small z-indexes of their own, and below a modal-class overlay hung
+   from the same lane. */
+.happy-setup-cover {
+    position: fixed;
+    inset: 0;
+    z-index: calc(var(--happy-z-overlay) - 1);
+    display: flex;
+}
+
+.happy-setup-page > .happy-window-drag-region {
+    z-index: 2;
+}
+
+.happy-setup-page__scroll {
+    position: relative;
+    z-index: 1;
+    flex: 1 1 auto;
+    width: 100%;
+    min-height: 0;
+}
+
+.happy-setup-page__scroll-viewport {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    overflow: auto;
+    /* A lane on both edges, so the centred page stays on the window's centre line. */
+    scrollbar-gutter: stable both-edges;
+}
+
+/*
+ * Every setup page is the same three places:
+ *
+ *   header   scene and title — the title's bottom edge sits on the anchor line
+ *   core     subtitle, status, then what the page is for, hanging from it
+ *   footer   primary action and a reserved slot for a way out, at the bottom
+ *
+ * The header grows upward from the line and the core grows downward from it,
+ * so neither moves the other, and the footer is pinned to the foot.
+ *
+ * The line is `--happy-setup-line`, the same share of the window at every
+ * window size. What hangs below it is budgeted for the smallest window
+ * (640px): a QR code scales with the window rather than pushing the line up.
+ */
+.happy-setup-page__body {
+    display: flex;
+    flex: 1 0 auto;
+    flex-direction: column;
+    align-items: center;
+    width: 100%;
+    max-width: 560px;
+    min-height: 100%;
+    padding: 0 40px;
+}
+
+.happy-setup-page__header {
+    display: flex;
+    flex: none;
+    flex-direction: column;
+    align-items: center;
+    justify-content: flex-end;
+    gap: 8px;
+    width: 100%;
+    min-height: var(--happy-setup-line);
+    /* Clear of the step bar overlaid across the top of the window. */
+    padding-top: 96px;
+}
+
+.happy-setup-page__core,
+.happy-setup-page__footer,
+.happy-setup-page__lead {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    width: 100%;
+}
+
+.happy-setup-page__core {
+    flex: 1 0 auto;
+    gap: 16px;
+    padding-top: 8px;
+}
+
+/* A centred page drops the centre line. Its content (the slot) sits in the
+   middle of the room between the step bar and the footer: the header band
+   above it and the balance band below it share that room equally. The words
+   centre inside the header band, so they sit halfway between the step bar
+   and the content. The body starts at the step bar's bottom edge (the
+   controls band, 16px, and the bar's 24px), so nothing rides up under it. */
+.happy-setup-page[data-placement="centered"] .happy-setup-page__body {
+    padding-top: calc(var(--happy-window-controls-height) + 40px);
+}
+
+.happy-setup-page[data-placement="centered"] .happy-setup-page__header {
+    flex: 1 1 0;
+    justify-content: center;
+    min-height: auto;
+    padding: 16px 0;
+}
+
+.happy-setup-page[data-placement="centered"] .happy-setup-page__core {
+    flex: none;
+    padding-top: 0;
+}
+
+.happy-setup-page__balance {
+    flex: 1 1 0;
+    min-height: 16px;
+}
+
+/*
+ * A top page is a frame that holds still while a sequence of unequal bodies
+ * passes through it:
+ *
+ *   header   title and the subtitle's one line, at a fixed distance from the
+ *            top of the window
+ *   core     a scrollport of its own, from 16px under the subtitle to the
+ *            footer; the body hangs from its top and grows downward
+ *   footer   pinned, as on every setup page
+ *
+ * The title's top edge follows the window's height at half speed, so a taller
+ * window shares its extra room between the space above the words and the body
+ * under them: 112px in the 640px minimum window, where the body keeps 280px,
+ * and 172px in the 760px window Happy opens at, where it keeps 340px. Above
+ * 976px the title stops descending and the body takes the rest.
+ */
+.happy-setup-page[data-placement="top"] {
+    --happy-setup-title-top: clamp(112px, 50cqh - 208px, 280px);
+}
+
+/* The bands own the page's 40px side inset here, so the scrollport between
+   them can run the column's full width and keep its bar clear of the body. */
+.happy-setup-page[data-placement="top"] .happy-setup-page__body {
+    padding: 0;
+}
+
+.happy-setup-page[data-placement="top"] .happy-setup-page__header {
+    justify-content: flex-start;
+    min-height: auto;
+    padding: var(--happy-setup-title-top) 40px 16px;
+}
+
+/* The words' boxes are the same on every page, so only what is written in
+   them changes: the title spans the column, and the subtitle is its one line
+   whatever it says. Copy too long for the body's measure gets up to 640px
+   before it wraps, centred over the column, and a second line hangs into the
+   32px between the words and the body instead of pushing the body down. */
+.happy-setup-page[data-placement="top"] .happy-setup-page__title {
+    align-self: stretch;
+}
+
+.happy-setup-page[data-placement="top"] .happy-setup-page__copy {
+    flex: none;
+    width: min(640px, 100cqw - 80px);
+    height: 24px;
+}
+
+/* A top page with a picture of its own: the picture, then the title and a
+   subtitle of up to two lines, the group centred between the step bar and the
+   action, at the same heights on every such page. The subtitle wraps in a
+   narrower measure, centred, and keeps both lines whatever it says. */
+.happy-setup-page[data-placement="top"][data-art] .happy-setup-page__header {
+    padding-top: clamp(120px, 50cqh - 184px, 272px);
+}
+
+.happy-setup-page[data-placement="top"][data-art] .happy-setup-page__copy {
+    width: min(520px, 100cqw - 80px);
+    height: 48px;
+}
+
+/* One height for every picture here, the tallest picker's (picture, button
+   and the line under it), so a picker without that line puts its title where
+   the others do. */
+.happy-setup-page__art {
+    position: relative;
+    display: flex;
+    flex: none;
+    align-items: flex-start;
+    justify-content: center;
+    height: 150px;
+    margin-bottom: 8px;
+}
+
+.happy-setup-page__art > .happy-setup-page__swap {
+    display: flex;
+    justify-content: center;
+}
+
+.happy-setup-page[data-placement="top"] .happy-setup-page__core {
+    flex: 1 1 0;
+    align-items: stretch;
+    gap: 0;
+    min-height: 120px;
+    padding-top: 0;
+}
+
+/* Content fades out through 16px at each end of the scrollport rather than
+   being cut by an edge the sky does not have, and is gone 8px short of the
+   action under it. The content's own padding keeps a body at rest clear of
+   both fades. */
+.happy-setup-page__core-viewport {
+    overflow: auto;
+    scrollbar-gutter: stable both-edges;
+    -webkit-mask-image: linear-gradient(
+        to bottom,
+        transparent,
+        black 16px,
+        black calc(100% - 24px),
+        transparent calc(100% - 8px)
+    );
+    mask-image: linear-gradient(
+        to bottom,
+        transparent,
+        black 16px,
+        black calc(100% - 24px),
+        transparent calc(100% - 8px)
+    );
+}
+
+/* 32px beside the 8px lanes makes the page's 40px inset, so the body is the
+   same 480px measure as the words above it. */
+.happy-setup-page__core-content {
+    position: relative;
+    display: flex;
+    flex: none;
+    flex-direction: column;
+    align-items: center;
+    gap: 16px;
+    min-height: 100%;
+    padding: 16px 32px 24px;
+}
+
+/* The body's box is all of its area, so a body can give what is left under
+   its own content to something that grows, such as a list. */
+.happy-setup-page__core-content > .happy-setup-page__slot {
+    flex: 1 0 auto;
+}
+
+/*
+ * A swapped part: the new one fades in where the old one's picture fades out.
+ * The old words are gone before the new ones are half there, so two titles
+ * are never legible on top of each other. Opacity only: nothing is laid out
+ * again while it runs.
+ */
+.happy-setup-page[data-placement="top"] .happy-setup-page__title,
+.happy-setup-page[data-placement="top"] .happy-setup-page__copy {
+    position: relative;
+}
+
+.happy-setup-page__title > .happy-setup-page__swap,
+.happy-setup-page__copy > .happy-setup-page__swap {
+    display: block;
+}
+
+.happy-setup-page[data-transition] .happy-setup-page__swap {
+    animation: happy-setup-page-crossfade-in 220ms ease 60ms both;
+}
+
+/* Out of the flow and over the part's parent, which is positioned for it. An
+   empty layer has no box worth hitting and never takes the pointer. */
+.happy-setup-page__swap-ghosts {
+    position: absolute;
+    inset: 0;
+    display: block;
+    pointer-events: none;
+}
+
+/* A body that was taller than the one replacing it must not stretch the
+   scrollport while its picture fades. */
+.happy-setup-page__core-content > .happy-setup-page__swap-ghosts {
+    overflow: hidden;
+}
+
+.happy-setup-page__swap-ghosts:empty {
+    display: none;
+}
+
+.happy-setup-page[data-transition] .happy-setup-page__swap.happy-setup-page__swap-ghost {
+    position: absolute;
+    margin: 0;
+    animation: happy-setup-page-crossfade-out 120ms ease-out both;
+}
+
+/* The picture holds still while it fades: nothing copied into it replays an
+   arrival of its own, whatever rule gave it one. */
+.happy-setup-page__swap-ghost * {
+    animation: none !important;
+}
+
+@keyframes happy-setup-page-crossfade-out {
+    from {
+        opacity: 1;
+    }
+
+    to {
+        opacity: 0;
+    }
+}
+
+/* The subtitle and the live line read as one sentence and its state. */
+.happy-setup-page__lead {
+    flex: none;
+    gap: 8px;
+}
+
+/* 24px at the foot keeps the second slot level with the help button. */
+.happy-setup-page__footer {
+    flex: none;
+    gap: 8px;
+    padding-bottom: 24px;
+}
+
+/* Both slots hold a full-size button, so a page that needs a way out never
+   moves its primary action to make room for one. */
+.happy-setup-page__footer-primary,
+.happy-setup-page__footer-secondary {
+    display: flex;
+    flex: none;
+    align-items: center;
+    justify-content: center;
+    height: 44px;
+}
+
+/* Reachable from every step, and never in the way of one: pinned to the
+   window's own corner, level with the footer's second slot. */
+.happy-setup-page__help {
+    position: absolute;
+    right: 24px;
+    bottom: 24px;
+    z-index: 2;
+}
+
+/* The step before this one, in the opposite corner at the same height and in
+   the same quiet button as help. It arrives with the page that first has a
+   step behind it, on that page's own dissolve. */
+.happy-setup-page__back {
+    position: absolute;
+    bottom: 24px;
+    left: 24px;
+    z-index: 2;
+    display: flex;
+    animation: happy-setup-page-crossfade-in 320ms ease both;
+}
+
+/* Leaving the sequence, once: the same quiet button as Back and help, in the
+   top corner and 12px from both edges, as the sheet that leads here. Its close
+   mark is on the side nearest the window edge, so here the words come first.
+   Above the drag lane, so a press leaves instead of moving the window. */
+.happy-setup-page__close {
+    position: absolute;
+    top: 12px;
+    right: 12px;
+    z-index: 3;
+    display: flex;
+    -webkit-app-region: no-drag;
+    app-region: no-drag;
+}
+
+.happy-setup-page__close .happy-button__content {
+    flex-direction: row-reverse;
+}
+
+/* Where the caption buttons own the top-right corner, as on Windows, the
+   control takes the corner they leave free, centred in the 40px title band
+   beside them, and the close mark leads: two close glyphs side by side would
+   mean two different things. */
+.happy-setup-page[data-caption="trailing"] .happy-setup-page__close {
+    top: calc((var(--happy-window-controls-height) - 36px) / 2);
+    right: auto;
+    left: 12px;
+}
+
+.happy-setup-page[data-caption="trailing"] .happy-setup-page__close .happy-button__content {
+    flex-direction: row;
+}
+
+/* Whose setup this is, standing exactly where the connection rail's first
+   tile stands once setup hands over (connections.css): under the
+   window-controls band, 8px below it and 14px from the left edge, clear of
+   the macOS traffic lights. Only the tile is drawn, not the rail. */
+.happy-setup-page__identity {
+    position: absolute;
+    top: calc(var(--happy-window-controls-height) + 8px);
+    left: 14px;
+    z-index: 2;
+    display: flex;
+}
+
+/* Overlaid rather than in the flow, so the anchor line is measured from the
+   top of the window whether or not a page shows the step bar. It starts below
+   the window-controls band, clear of the macOS traffic lights and of the
+   caption buttons Windows draws over the top-right corner. */
+.happy-setup-page__steps {
+    position: absolute;
+    top: 0;
+    right: 0;
+    left: 0;
+    z-index: 2;
+    display: flex;
+    justify-content: center;
+    padding: calc(var(--happy-window-controls-height) + 16px) 32px 8px;
+}
+
+/* Beside the identity tile the bar keeps at least 16px from it, on both sides
+   so it stays centred: a narrow window shortens the bar instead of running it
+   under the picture. 68px covers the 14px inset, 36px tile, and the gap. */
+.happy-setup-page[data-identity] .happy-setup-page__steps {
+    padding-inline: 68px;
+}
+
+/* The sky remains one stable full-window layer while a stage changes. Only the
+   content remounts and dissolves into place, so a background shared by two
+   adjacent setup states never flashes or moves. */
+.happy-setup-page[data-transition] .happy-setup-page__body {
+    animation: happy-setup-page-crossfade-in 320ms ease both;
+}
+
+@keyframes happy-setup-page-crossfade-in {
+    from {
+        opacity: 0;
+    }
+
+    to {
+        opacity: 1;
+    }
+}
+
+/* The native backdrop pairs white ink with dark blue/violet, and dark ink
+   with pale lavender. Inputs retain their own themed surfaces. */
+.happy-setup-page[data-backdrop="sky"] .happy-setup-page__status[data-tone],
+.happy-setup-page[data-backdrop="sky"] .happy-setup-page__status .happy-spinner {
+    color: var(--onboarding-foreground);
+}
+
+.happy-setup-page[data-backdrop="sky"] .happy-setup-page__title,
+.happy-setup-page[data-backdrop="sky"] .happy-setup-page__copy,
+.happy-setup-page[data-backdrop="sky"]
+    .happy-setup-page__progress[data-tone]
+    .happy-setup-page__progress-line,
+.happy-setup-page[data-backdrop="sky"]
+    .happy-setup-page__progress[data-tone]
+    .happy-setup-page__progress-label,
+.happy-setup-page[data-backdrop="sky"]
+    .happy-setup-page__progress[data-tone]
+    .happy-setup-page__progress-detail,
+.happy-setup-page[data-backdrop="sky"] .happy-setup-assistants__mark,
+.happy-setup-page[data-backdrop="sky"] .happy-setup-assistants__name,
+.happy-setup-page[data-backdrop="sky"] .happy-setup-assistants__done,
+.happy-setup-page[data-backdrop="sky"] .happy-setup-assistants__detail,
+.happy-setup-page[data-backdrop="sky"] .happy-setup-assistants__note,
+.happy-setup-page[data-backdrop="sky"] .happy-setup-assistants__reason,
+.happy-setup-page[data-backdrop="sky"] .happy-setup-assistants__provider-name,
+.happy-setup-page[data-backdrop="sky"] .happy-setup-assistants__provider-detail,
+.happy-setup-page[data-backdrop="sky"] .happy-setup-assistants__link,
+.happy-setup-page[data-backdrop="sky"] .happy-copy-button[data-captioned],
+.happy-setup-page[data-backdrop="sky"] .happy-local-onboarding__facts,
+.happy-setup-page[data-backdrop="sky"] .happy-text-field__label {
+    color: var(--onboarding-foreground);
+}
+
+/* A column that is not ready yet steps back less on the gradient than on a
+   plain surface, where the grain would otherwise swallow it. The mark and the
+   name keep full strength here too: the button says where the assistant stands. */
+.happy-setup-page[data-backdrop="sky"]
+    .happy-setup-assistants__item:not([data-status="found"])
+    .happy-setup-assistants__detail {
+    opacity: 0.64;
+}
+
+/* Status details use the same native-palette ink as the surrounding copy. */
+.happy-setup-page[data-backdrop="sky"]
+    .happy-setup-assistants__item[data-status]
+    .happy-setup-assistants__detail {
+    color: var(--onboarding-foreground);
+}
+
+/* Commands retain their glass treatment over the native background. */
+.happy-setup-page[data-backdrop="sky"] .happy-setup-command {
+    border-color: color-mix(in srgb, var(--onboarding-foreground) 28%, transparent);
+    background: color-mix(in srgb, var(--onboarding-foreground) 14%, transparent);
+    -webkit-backdrop-filter: blur(12px);
+    backdrop-filter: blur(12px);
+    color: var(--onboarding-foreground);
+}
+
+.happy-setup-page[data-backdrop="sky"] .happy-setup-command__prompt {
+    color: color-mix(in srgb, var(--onboarding-foreground) 64%, transparent);
+}
+
+.happy-setup-page[data-backdrop="sky"] .happy-setup-command__copy {
+    color: color-mix(in srgb, var(--onboarding-foreground) 78%, transparent);
+}
+
+.happy-setup-page[data-backdrop="sky"] .happy-setup-command__copy:hover,
+.happy-setup-page[data-backdrop="sky"] .happy-setup-command__copy:focus-visible {
+    color: var(--onboarding-foreground);
+    background: color-mix(in srgb, var(--onboarding-foreground) 14%, transparent);
+}
+
+/* Quiet controls share the backdrop ink and translucent hover. */
+.happy-setup-page[data-backdrop="sky"] .happy-copy-button[data-captioned]:hover {
+    color: var(--onboarding-foreground);
+    background: color-mix(in srgb, var(--onboarding-foreground) 12%, transparent);
+}
+
+/* What the machine turned out to hold, reported rather than acted on. */
+.happy-local-onboarding__facts {
+    display: flex;
+    flex: none;
+    /* The row may be stretched to the column's width; its facts stay on the
+       page's centre line with the title above them. */
+    justify-content: center;
+    gap: 16px;
+    color: var(--text-secondary);
+    font-family: var(--happy-font-mono);
+    font-size: 12px;
+    line-height: 16px;
+}
+
+.happy-setup-page[data-backdrop="sky"]
+    .happy-setup-page__progress[data-tone]
+    .happy-setup-page__progress-track {
+    background: color-mix(in srgb, var(--onboarding-foreground) 28%, transparent);
+}
+
+.happy-setup-page[data-backdrop="sky"]
+    .happy-setup-page__progress[data-tone]
+    .happy-setup-page__progress-fill,
+.happy-setup-page[data-backdrop="sky"]
+    .happy-setup-page__progress[data-state="waiting"]
+    .happy-setup-page__progress-track::after {
+    background: var(--onboarding-foreground);
+}
+
+/* The same progress mark can sit directly on a dark photographic surface
+   without inheriting the page shell that normally supplies this treatment. */
+.happy-setup-page__progress[data-tone="inverse"] .happy-setup-page__progress-line,
+.happy-setup-page__progress[data-tone="inverse"] .happy-setup-page__progress-label,
+.happy-setup-page__progress[data-tone="inverse"] .happy-setup-page__progress-detail {
+    color: var(--button-primary-tint);
+}
+
+.happy-setup-page__progress[data-tone="inverse"] .happy-setup-page__progress-track {
+    background: color-mix(in srgb, var(--button-primary-tint) 28%, transparent);
+}
+
+.happy-setup-page__progress[data-tone="inverse"] .happy-setup-page__progress-fill,
+.happy-setup-page__progress[data-tone="inverse"][data-state="waiting"]
+    .happy-setup-page__progress-track::after {
+    background: var(--button-primary-tint);
+}
+
+.happy-setup-page[data-backdrop="sky"] .happy-button[data-variant="primary"] {
+    background: var(--onboarding-foreground);
+    color: var(--onboarding-action-label);
+}
+
+/* The busy mark is drawn in the label's ink: the button's own inverse tint is
+   the colour this backdrop gives the button itself. */
+.happy-setup-page[data-backdrop="sky"] .happy-button[data-variant="primary"] .happy-spinner {
+    color: var(--onboarding-action-label);
+}
+
+.happy-setup-page[data-backdrop="sky"] .happy-button[data-variant="ghost"] {
+    color: color-mix(in srgb, var(--onboarding-foreground) 78%, transparent);
+}
+
+/* The way out under the primary action hovers in the primary's own pill, so
+   the two read as one pair of buttons rather than a pill over a tile. */
+.happy-setup-page__footnote {
+    margin: 0;
+    color: var(--text-secondary);
+    font-family: var(--happy-font-ui);
+    font-size: 13px;
+    line-height: 16px;
+    text-align: center;
+}
+
+.happy-setup-page[data-backdrop="sky"] .happy-setup-page__footnote {
+    color: color-mix(in srgb, var(--onboarding-foreground) 64%, transparent);
+}
+
+.happy-setup-page__footer-secondary > .happy-button[data-variant="ghost"] {
+    border-radius: var(--happy-radius-pill);
+}
+
+.happy-setup-page[data-backdrop="sky"] .happy-button[data-variant="ghost"]:hover:not(:disabled) {
+    background: color-mix(in srgb, var(--onboarding-foreground) 12%, transparent);
+    color: var(--onboarding-foreground);
+}
+
+.happy-setup-page[data-backdrop="sky"] .happy-button[data-variant="primary"]:hover:not(:disabled) {
+    background: color-mix(in srgb, var(--onboarding-action-label) 8%, var(--onboarding-foreground));
+}
+
+/* Fixed square whether the art arrives or not: the scene renders nothing until
+   its worker runtime loads, and never in an engine that cannot have one, so
+   reserving the box here is what stops the title jumping when it appears. */
+.happy-setup-page__stage {
+    display: flex;
+    flex: none;
+    align-items: center;
+    justify-content: center;
+    width: 80px;
+    height: 80px;
+    margin-bottom: 8px;
+}
+
+/* As a status the bar is not a stand-in for a button: wide enough for its
+   label and count on one line, with the line centred under the words. */
+.happy-setup-page__lead > .happy-setup-page__progress {
+    width: 360px;
+    margin-top: 4px;
+}
+
+.happy-setup-page__lead > .happy-setup-page__progress .happy-setup-page__progress-line {
+    justify-content: center;
+}
+
+.happy-setup-page__status {
+    display: flex;
+    flex: none;
+    align-items: center;
+    justify-content: center;
+    gap: 8px;
+    min-height: 20px;
+    margin: 0;
+    color: var(--text-secondary);
+    font-size: 13px;
+    font-weight: 500;
+    line-height: 20px;
+    text-align: center;
+}
+
+.happy-setup-page__status[data-tone="inverse"] {
+    color: color-mix(in srgb, var(--button-primary-tint) 78%, transparent);
+}
+
+/* Recovery messages may wrap or scroll, but never move the prompt below them. */
+.happy-setup-page__status-slot {
+    display: flex;
+    flex: none;
+    flex-direction: column;
+    align-items: center;
+    justify-content: safe center;
+    width: 100%;
+    height: 60px;
+    overflow: auto;
+    overflow-wrap: anywhere;
+}
+
+.happy-setup-page__title {
+    margin: 0;
+    color: var(--text);
+    font-size: 32px;
+    font-weight: 700;
+    line-height: 40px;
+    letter-spacing: -0.03em;
+    text-align: center;
+}
+
+/* One line by contract: the copy is written short. The line is held even when
+   a page has no subtitle, so the title stays at its height. */
+.happy-setup-page__copy {
+    min-height: 24px;
+    margin: 0;
+    color: var(--text-secondary);
+    font-size: 16px;
+    font-weight: 400;
+    line-height: 24px;
+    text-align: center;
+}
+
+/* The page's own body takes the full measure: a fork, a terminal, or a notice
+   is a block, and shrink-wrapping it to its content would leave it ragged
+   against the centred words above. */
+.happy-setup-page__slot {
+    display: flex;
+    flex: none;
+    flex-direction: column;
+    gap: 12px;
+    width: 100%;
+}
+
+/* Download, launch, discovery, and verification rewrite one retained frame. */
+.happy-local-onboarding__machine-setup .happy-setup-page__title {
+    white-space: nowrap;
+}
+
+/* Three columns that may each carry a command well need more measure than a
+   paragraph does, so this one page is wider than the setup default and a long
+   install command keeps as much of itself in view as the window allows. */
+.happy-local-onboarding__machine-setup .happy-setup-page__body {
+    max-width: 960px;
+}
+
+.happy-local-onboarding__machine-assistants {
+    display: flex;
+    flex: none;
+    flex-direction: column;
+    align-items: center;
+    gap: 24px;
+    width: 100%;
+}
+
+/*
+ * The action's progress, standing exactly where the action stood.
+ *
+ * 36px is the height of the medium button it replaces, so pressing that button
+ * swaps what the page says without moving a single line of it. The measure is
+ * narrower than the copy above on purpose: a bar as wide as a paragraph reads as
+ * a divider, and one this length is read as a quantity.
+ */
+.happy-setup-page__progress {
+    display: flex;
+    flex: none;
+    flex-direction: column;
+    gap: 10px;
+    justify-content: center;
+    width: 280px;
+    min-height: 36px;
+    animation: happy-setup-page-progress-in 160ms ease-out both;
+}
+
+@keyframes happy-setup-page-progress-in {
+    from {
+        transform: translateY(4px);
+        opacity: 0;
+    }
+    to {
+        transform: translateY(0);
+        opacity: 1;
+    }
+}
+
+.happy-setup-page__progress-track {
+    position: relative;
+    display: block;
+    overflow: hidden;
+    width: 100%;
+    height: 4px;
+    border-radius: var(--happy-radius-pill);
+    background: var(--surface-selected);
+}
+
+/*
+ * The unmeasured sweep, on the track rather than on the fill.
+ *
+ * It used to be the fill itself, widened to a travelling segment, and that made
+ * the first real number a lie in the wrong direction: the fill's computed width
+ * was the segment's, so the moment bytes were counted the bar animated from
+ * whatever the sweep happened to be to the true fraction — visibly shrinking on
+ * any download whose first report was under a third. Kept apart, the fill leaves
+ * zero exactly once, in the direction a download actually goes.
+ */
+.happy-setup-page__progress[data-state="waiting"] .happy-setup-page__progress-track::after {
+    content: "";
+    position: absolute;
+    inset-block: 0;
+    width: 35%;
+    border-radius: inherit;
+    background: var(--text);
+    animation: happy-setup-page-progress-sweep 1.15s ease-in-out infinite;
+}
+
+/*
+ * The fill is the full ink of the page rather than an accent: this bar is the
+ * only thing moving on the screen while it is up, and it means the same thing
+ * the primary button meant a moment ago.
+ *
+ * The width is eased because the bytes arrive in bursts. Reported honestly and
+ * drawn honestly, a fast archive would step the bar in visible jumps; a short
+ * ease turns the same truthful numbers into one continuous movement without
+ * ever showing a position the download has not reached.
+ */
+.happy-setup-page__progress-fill {
+    display: block;
+    width: 100%;
+    height: 100%;
+    border-radius: inherit;
+    background: var(--text);
+    /* The track's full width, slid in from the left by the share not yet
+       down and clipped by the track: a compositor move that keeps the fill's
+       rounded leading end, as a widening fill would. */
+    transform: translateX(calc((var(--happy-progress, 0) - 1) * 100%));
+    transition: transform 260ms ease-out;
+}
+
+/* Grows from empty even when its first paint already carries a number — an
+   archive small enough to be part-way down before the bar exists still starts
+   at zero, because a bar that appears half full reads as a bar that lost the
+   beginning. */
+@starting-style {
+    .happy-setup-page__progress-fill {
+        transform: translateX(-100%);
+    }
+}
+
+/* Nothing is measured yet, so nothing is claimed: the fill stays at zero and
+   the track's own sweep says "running" without asserting a position. */
+.happy-setup-page__progress[data-state="waiting"] .happy-setup-page__progress-fill {
+    transform: translateX(-100%);
+}
+
+@keyframes happy-setup-page-progress-sweep {
+    from {
+        transform: translateX(-100%);
+    }
+    to {
+        transform: translateX(286%);
+    }
+}
+
+.happy-setup-page__progress-line {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 12px;
+    min-width: 0;
+    color: var(--text-secondary);
+    font-size: 13px;
+    line-height: 16px;
+}
+
+.happy-setup-page__progress-label {
+    flex: none;
+    color: var(--text);
+    font-weight: 500;
+}
+
+/* Tabular figures so a count that changes several times a second changes its
+   digits rather than its width. */
+.happy-setup-page__progress-detail {
+    overflow: hidden;
+    min-width: 0;
+    color: var(--text-secondary);
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+    text-overflow: ellipsis;
+}
+
+/*
+ * Reduced motion keeps every fact and drops every movement: the bar still fills
+ * to the fraction it has reached, and the unmeasured state becomes a dimmed
+ * full track — visibly not a finished download, and visibly not stalled at zero.
+ */
+@media (prefers-reduced-motion: reduce) {
+    .happy-setup-page[data-transition] .happy-setup-page__body,
+    .happy-setup-page[data-transition] .happy-setup-page__swap {
+        animation-duration: 1ms;
+        animation-delay: 0s;
+    }
+
+    .happy-setup-page__progress {
+        animation: none;
+    }
+
+    .happy-setup-page__progress-fill {
+        transition: none;
+    }
+
+    .happy-setup-page__progress[data-state="waiting"] .happy-setup-page__progress-fill {
+        transform: none;
+        opacity: 0.4;
+    }
+
+    .happy-setup-page__progress[data-state="waiting"] .happy-setup-page__progress-track::after {
+        content: none;
+    }
+}

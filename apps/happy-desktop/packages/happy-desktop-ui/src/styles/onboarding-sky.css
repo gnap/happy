@@ -1,0 +1,53 @@
+/* Shared native scenery stays outside layout and underneath every control. */
+.happy-onboarding-sky {
+    position: absolute;
+    z-index: 0;
+    inset: 0;
+    overflow: hidden;
+    pointer-events: none;
+    /*
+     * Wherever the canvas has not drawn — no WebGL at all, or a lost context —
+     * the shader's own frame 0 shows instead, baked for a 1920×1200 window at
+     * 1× and 2×. It is exact at that size and only ever drawn smaller below
+     * it, so its grain stays sharp. Stretched like the shader, its corner
+     * fields stay on the corners. Its average colour stands in while it
+     * decodes.
+     */
+    background-color: var(--onboarding-grain-still-average);
+    background-image: var(--onboarding-grain-still);
+    background-position: center;
+    background-repeat: no-repeat;
+    background-size: 100% 100%;
+}
+
+.happy-onboarding-sky__canvas {
+    display: block;
+    width: 100%;
+    height: 100%;
+}
+
+/* A calm field under the words. The grain keeps its corners, and the centre
+   column and the step bar above it never sit on its densest noise. */
+.happy-onboarding-sky::after {
+    content: "";
+    position: absolute;
+    inset: 0;
+    background:
+        radial-gradient(
+            ellipse 44% 52% at 50% 52%,
+            color-mix(in srgb, var(--onboarding-grain-back) 72%, transparent),
+            color-mix(in srgb, var(--onboarding-grain-back) 40%, transparent) 60%,
+            transparent
+        ),
+        linear-gradient(
+            to bottom,
+            color-mix(in srgb, var(--onboarding-grain-back) 56%, transparent),
+            transparent 128px
+        );
+}
+
+/* Mirrored as one picture, the still with the canvas, so the dense corners
+   move off the caption buttons' corner. */
+.happy-onboarding-sky[data-mirrored] {
+    transform: scaleX(-1);
+}

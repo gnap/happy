@@ -1,0 +1,225 @@
+/*
+ * ConversationFailureCard — a failed turn the client writes from its kind.
+ *
+ * It is a card of its own after the turn's footer, framed like the question
+ * card: a neutral hairline that stands out from the text column by the shared
+ * chat frame outset, while the icon, the message and the buttons keep that
+ * column. The warning icon's tint is its only colour. Every constant here is
+ * mirrored in `conversationRowHeight.ts`, which models this card without
+ * mounting it.
+ */
+
+/* The row keeps 6px above and below its frame, and lets the frame stand out
+   from the agent's text column on both sides. */
+.happy-conversation-error-card.happy-conversation-failure-card {
+    padding: 6px calc(64px - var(--happy-chat-frame-outset)) 6px
+        calc(30px - var(--happy-chat-frame-outset));
+}
+
+/* A failure the turn retried past can open that turn, inside the Message that
+   carries the agent's identity line and already supplies the text column. */
+.happy-message--activity-lead .happy-conversation-error-card.happy-conversation-failure-card {
+    width: auto;
+    margin-right: calc(-1 * var(--happy-chat-frame-outset));
+    margin-left: calc(-1 * var(--happy-chat-frame-outset));
+    padding-right: 0;
+    padding-left: 0;
+}
+
+/* The warning mark is the card's one colour, in the plain warning token. */
+.happy-conversation-error-card.happy-conversation-failure-card
+    .happy-conversation-error-card__icon {
+    color: var(--box-warning-text);
+}
+
+/* The frame: the question card's hairline, radius and insets. Its sections
+   stack on the text column's edge — the warning icon, the first button and
+   the resolution's icon all start there. */
+.happy-conversation-failure-card__body {
+    display: flex;
+    flex: 1 1 auto;
+    flex-direction: column;
+    row-gap: 12px;
+    min-width: 0;
+    padding: calc(var(--happy-chat-frame-text-inset) - 1px)
+        calc(var(--happy-chat-frame-outset) - 1px);
+    border: 1px solid var(--divider);
+    border-radius: 12px;
+}
+
+/* The record of what was done reads as a second line of the message. */
+.happy-conversation-failure-card__body[data-resolved] {
+    row-gap: 6px;
+}
+
+.happy-conversation-failure-card__content {
+    display: flex;
+    flex: 1 1 auto;
+    flex-direction: column;
+    gap: 12px;
+    min-width: 0;
+}
+
+.happy-conversation-failure-card__message {
+    min-width: 0;
+    min-height: 20px;
+    overflow-wrap: anywhere;
+    color: var(--text);
+    font-size: 14px;
+    font-weight: 400;
+    line-height: 20px;
+}
+
+/* One row of small buttons under the message, as the question card sets its
+   Submit: from the content edge, with the footer's 4px under them. They never
+   wrap; in a card narrower than the three, the switch's account name gives
+   way and the other two keep their words. */
+.happy-conversation-failure-card__actions {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    min-width: 0;
+    padding-bottom: 4px;
+}
+
+.happy-conversation-failure-card__actions > .happy-button {
+    flex: none;
+}
+
+/* A command with its copy button is one unbreakable box on the 20px line. */
+.happy-conversation-failure-card__code {
+    display: inline-flex;
+    align-items: center;
+    gap: 2px;
+    height: 20px;
+    vertical-align: top;
+    white-space: nowrap;
+}
+
+.happy-conversation-failure-card__code-text {
+    padding: 0 5px;
+    border-radius: 4px;
+    background: var(--input-background);
+    font-family: var(--happy-font-mono);
+    font-size: 13px;
+    line-height: 20px;
+}
+
+/* A command in an error card is the remedy, so its copy button is always shown. */
+.happy-conversation-failure-card__copy.happy-copy-button {
+    opacity: 1;
+}
+
+.happy-conversation-failure-card__detail {
+    min-width: 0;
+    min-height: 20px;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+    color: var(--text-secondary);
+    font-size: 14px;
+    line-height: 20px;
+}
+
+.happy-conversation-failure-card__resolution {
+    display: flex;
+    align-items: flex-start;
+    gap: 8px;
+    min-width: 0;
+    color: var(--text-secondary);
+    font-size: 14px;
+    line-height: 20px;
+}
+
+.happy-conversation-failure-card__resolution-icon {
+    display: flex;
+    flex: none;
+    align-items: center;
+    justify-content: center;
+    width: 14px;
+    height: 20px;
+}
+
+.happy-conversation-failure-card__resolution-text {
+    min-width: 0;
+    overflow-wrap: anywhere;
+}
+
+/* The switch split button: one outlined button in two segments, the chevron
+   behind a hairline. The main segment gives way first, ending its account
+   name in an ellipsis. */
+.happy-conversation-switch {
+    display: inline-flex;
+    flex: 0 1 auto;
+    min-width: 0;
+    max-width: 100%;
+}
+
+.happy-conversation-switch .happy-conversation-switch__main {
+    flex: 0 1 auto;
+    min-width: 0;
+    border-right: 0;
+    border-top-right-radius: 0;
+    border-bottom-right-radius: 0;
+}
+
+.happy-conversation-switch__main .happy-button__content,
+.happy-conversation-switch__main .happy-button__label {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+.happy-conversation-switch__main .happy-button__content {
+    flex: 0 1 auto;
+}
+
+.happy-conversation-switch .happy-conversation-switch__menu {
+    width: 28px;
+    padding: 0;
+    border-top-left-radius: 0;
+    border-bottom-left-radius: 0;
+}
+
+/* Open: the chevron segment keeps the hover's face while its list is out. */
+.happy-conversation-switch .happy-conversation-switch__menu[data-open] {
+    background-image: linear-gradient(var(--surface-ripple), var(--surface-ripple));
+}
+
+/* Covers the window while the list is open, so a click outside closes it and
+   nothing under it scrolls away from the button the list hangs from. */
+.happy-conversation-switch__backdrop {
+    position: fixed;
+    inset: 0;
+    z-index: calc(var(--happy-z-overlay) - 1);
+    margin: 0;
+    padding: 0;
+    border: 0;
+    background: transparent;
+    cursor: default;
+}
+
+/* Placed beside the button by the component once the list has a size: its
+   trailing edge on the button's, 4px above or below it. The inline offsets it
+   writes are the whole position. */
+.happy-conversation-switch__anchor {
+    position: fixed;
+    z-index: var(--happy-z-overlay);
+    color: var(--text);
+    font-family: var(--happy-font-ui);
+    font-synthesis: none;
+}
+
+/* The model picker's own popup, laid out in the anchor rather than beside the pill. */
+.happy-conversation-switch__anchor .happy-conversation-switch__popup {
+    position: static;
+    width: 300px;
+    box-shadow: 0 2px 8px var(--shadow-color);
+}
+
+/* The accounts, which scroll when the window is too short for the whole list;
+   the usage under them stays in view. */
+.happy-conversation-switch__list-content {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+}

@@ -1,0 +1,98 @@
+appId: com.slopus.happy.dev.personal
+---
+# Opens the isolated dev-loop session so the chat surface (bubbles, time
+# dividers, composer) is captured with the same account and Metro build.
+- stopApp
+- launchApp:
+    stopApp: true
+# A development build's first launch shows the dev-client URL screen; later
+# launches remember it, so this is conditional like the restore flow.
+- runFlow:
+    when:
+      visible: "Enter URL manually"
+    commands:
+      - tapOn: "Enter URL manually"
+      - tapOn: "http://"
+      - inputText: "http://localhost:8083"
+      - tapOn: "Connect"
+- runFlow:
+    when:
+      visible: "Enjoying the app?"
+    commands:
+      - tapOn: "Not really"
+- extendedWaitUntil:
+    visible: "Terminals"
+    timeout: 120000
+- extendedWaitUntil:
+    visible:
+      id: "session-row-.*"
+    timeout: 120000
+- tapOn:
+    id: "session-row-.*"
+- extendedWaitUntil:
+    visible: "Type a message ..."
+    timeout: 60000
+- waitForAnimationToEnd
+- takeScreenshot: "chat-surface"
+- tapOn: "Type a message ..."
+- waitForAnimationToEnd
+- takeScreenshot: "chat-composer-focused"
+- tapOn:
+    id: "composer-attach"
+- waitForAnimationToEnd
+- takeScreenshot: "chat-attach-menu"
+# The anchored menu dismisses by tapping outside; it has no Cancel row.
+- tapOn:
+    point: "50%,50%"
+- waitForAnimationToEnd
+- tapOn:
+    id: "composer-model-selector"
+- waitForAnimationToEnd
+- takeScreenshot: "chat-model-menu"
+# The second level is an anchored glass list, not a sheet.
+- tapOn:
+    id: "model-menu-model"
+- waitForAnimationToEnd
+- takeScreenshot: "chat-model-submenu"
+- tapOn:
+    id: "model-option-default"
+# A concrete model adds the Effort submenu; verify it and put the dev
+# session back on Default afterwards.
+- tapOn:
+    id: "composer-model-selector"
+- waitForAnimationToEnd
+- tapOn:
+    id: "model-menu-model"
+- waitForAnimationToEnd
+- tapOn:
+    id: "model-option-opus"
+- waitForAnimationToEnd
+- tapOn:
+    id: "composer-model-selector"
+- waitForAnimationToEnd
+- takeScreenshot: "chat-model-menu-opus"
+- tapOn:
+    id: "model-menu-effort"
+- waitForAnimationToEnd
+- takeScreenshot: "chat-effort-submenu"
+- tapOn:
+    id: "effort-option-auto"
+- waitForAnimationToEnd
+- tapOn:
+    id: "composer-model-selector"
+- waitForAnimationToEnd
+- tapOn:
+    id: "model-menu-model"
+- waitForAnimationToEnd
+- tapOn:
+    id: "model-option-default"
+# Profile is a submenu even before any profiles are configured.
+- tapOn:
+    id: "composer-model-selector"
+- waitForAnimationToEnd
+- tapOn:
+    id: "model-menu-profile"
+- waitForAnimationToEnd
+- takeScreenshot: "chat-profile-submenu"
+- tapOn:
+    id: "profile-option-none"

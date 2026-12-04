@@ -7,11 +7,14 @@ import { Item } from '@/components/Item';
 import { ItemGroup } from '@/components/ItemGroup';
 import { ItemList } from '@/components/ItemList';
 import { Avatar } from '@/components/Avatar';
-import { useDaemonVersions, useSession, useIsDataReady, useSessionMessages, useMachine, useSessionDesktop, useSessionRuntimeEntry } from '@/sync/storage';
+import { storage, useDaemonVersions, useSession, useIsDataReady, useSessionMessages, useMachine, useSessionDesktop, useSessionRuntimeEntry, useSetting } from '@/sync/storage';
 import { sync, type ChannelReason } from '@/sync/sync';
 import { useSessionChannel } from '@/hooks/useSessionChannel';
 import { CHANNEL_ICONS } from '@/sync/machinePresence';
 import { getSessionName, useSessionStatus, formatOSPlatform, formatPathRelativeToHome, getSessionAvatarId, sessionRuntimeStatusText } from '@/utils/sessionUtils';
+import { getAvailablePermissionModes, resolveCurrentOption } from '@/components/modelModeOptions';
+import { getBuiltInProfile, getProfilesForAgent } from '@/sync/profileUtils';
+import { SANDBOX_ISOLATION_LABELS, type SandboxIsolationLevel } from '@/components/AgentInput';
 import { sessionRuntimeDisplay } from '@/utils/sessionRuntimeStatus';
 import { sessionIsRestarting } from '@/utils/sessionRestart';
 import * as Clipboard from 'expo-clipboard';
@@ -205,6 +208,62 @@ function SessionInfoContent({ session }: { session: Session }) {
     const channelSubtitle = channel.pinned
         ? t('sessionInfo.channelPinned')
         : `${t('sessionInfo.channelAuto')} · ${channelReasonText(channel.reason)}`;
+    // Session-level choices live here, where the composer no longer has room for them.
+    const customProfiles = useSetting('profiles');
+    const flavor = session.metadata?.flavor;
+    const agentType = flavor === 'codex' ? 'codex'
+        : flavor === 'gemini' ? 'gemini'
+            : flavor === 'cursor' || flavor === 'cursor-acp' ? flavor
+                : flavor === 'claude' ? 'claude'
+                    : undefined;
+    const availableProfiles = getProfilesForAgent(customProfiles, agentType);
+    const currentProfile = session.profileId
+        ? availableProfiles.find((profile) => profile.id === session.profileId)
+            ?? getBuiltInProfile(session.profileId)
+        : null;
+    const availablePermissionModes = getAvailablePermissionModes(flavor, session.metadata, t);
+    const currentPermissionMode = resolveCurrentOption(availablePermissionModes, [
+        session.permissionMode,
+        session.metadata?.currentOperatingModeCode,
+    ]);
+    const handleChooseProfile = useCallback(() => {
+        Modal.alert(t('agentInput.profile.title'), undefined, [
+            ...availableProfiles.map((profile) => ({
+                text: profile.name,
+                onPress: () => {
+                    storage.getState().updateSessionProfileId(session.id, profile.id);
+                    sync.applySettings({ lastUsedProfile: profile.id });
+                },
+            })),
+            {
+                text: t('agentInput.profile.none'),
+                onPress: () => {
+                    storage.getState().updateSessionProfileId(session.id, null);
+                    sync.applySettings({ lastUsedProfile: null });
+                },
+            },
+            { text: t('common.cancel'), style: 'cancel' as const },
+        ]);
+    }, [availableProfiles, session.id]);
+    const handleChoosePermissionMode = useCallback(() => {
+        Modal.alert(t('agentInput.permissionMode.title'), undefined, [
+            ...availablePermissionModes.map((mode) => ({
+                text: mode.name,
+                onPress: () => storage.getState().updateSessionPermissionMode(session.id, mode.key),
+            })),
+            { text: t('common.cancel'), style: 'cancel' as const },
+        ]);
+    }, [availablePermissionModes, session.id]);
+    const currentSandboxIsolation = (session.sandboxIsolation ?? 'off') as SandboxIsolationLevel;
+    const handleChooseSandboxIsolation = useCallback(() => {
+        Modal.alert(t('sandbox.isolationTitle'), undefined, [
+            ...(Object.entries(SANDBOX_ISOLATION_LABELS) as [SandboxIsolationLevel, string][]).map(([level, label]) => ({
+                text: label,
+                onPress: () => storage.getState().updateSessionSandboxIsolation(session.id, level),
+            })),
+            { text: t('common.cancel'), style: 'cancel' as const },
+        ]);
+    }, [session.id]);
     const handleChooseChannel = useCallback(() => {
         const current = channel.pinned ? channel.channel : null;
         const mark = (value: SessionChannel | null, label: string) => (current === value ? `✓ ${label}` : label);
@@ -525,6 +584,28 @@ function SessionInfoContent({ session }: { session: Session }) {
                         />
                     </ItemGroup>
                 )}
+
+                <ItemGroup title={t('session.sessionSettings')}>
+                    <Item
+                        title={currentProfile?.name ?? t('agentInput.profile.none')}
+                        subtitle={t('agentInput.profileLabel')}
+                        icon={<Ionicons name="person-outline" size={29} color="#007AFF" />}
+                        onPress={handleChooseProfile}
+                    />
+                    <Item
+                        title={currentPermissionMode?.name ?? t('agentInput.permissionMode.default')}
+                        subtitle={currentPermissionMode?.description ?? t('agentInput.permissionMode.title')}
+                        icon={<Ionicons name="shield-checkmark-outline" size={29} color="#007AFF" />}
+                        onPress={handleChoosePermissionMode}
+                    />
+                    <Item
+                        title={SANDBOX_ISOLATION_LABELS[currentSandboxIsolation]}
+                        subtitle={t('sandbox.isolationTitle')}
+                        icon={<Ionicons name="cube-outline" size={29} color="#007AFF" />}
+                        onPress={handleChooseSandboxIsolation}
+                        showDivider={false}
+                    />
+                </ItemGroup>
 
                 {/* Session Details */}
                 <ItemGroup>

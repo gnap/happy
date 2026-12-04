@@ -1,0 +1,31 @@
+appId: com.slopus.happy.dev.personal
+---
+# Home in the phone's portrait shape: the inset session cards. Turned on
+# its side, the same screen uses the desktop split: session sidebar beside
+# the conversation.
+- stopApp
+- launchApp:
+    stopApp: true
+- setOrientation: PORTRAIT
+- extendedWaitUntil:
+    visible:
+      id: "home-account-pill"
+    timeout: 120000
+- extendedWaitUntil:
+    visible:
+      id: "session-row-.*"
+    timeout: 120000
+- waitForAnimationToEnd
+- takeScreenshot: "home-portrait"
+- setOrientation: LANDSCAPE_LEFT
+- waitForAnimationToEnd
+- takeScreenshot: "home-landscape"
+- tapOn:
+    id: "session-row-.*"
+- extendedWaitUntil:
+    visible: "Type a message ..."
+    timeout: 60000
+- waitForAnimationToEnd
+- takeScreenshot: "home-landscape-session"
+- setOrientation: PORTRAIT
+- waitForAnimationToEnd

@@ -1,0 +1,928 @@
+/*
+ * P-032 Happy Agent Vault: one shared vault Surface, browsed as the phone
+ * browses it.
+ *
+ * The page is the shared Surface header over the grouped background, and
+ * under it the content column every page of the main lane reads down: a bar
+ * that says where you are and goes back, once you are anywhere but the root,
+ * then the folder as one inset grouped card with its uploads under it, or the
+ * file or app that is open, in the folder's place. The card is the feed's:
+ * rows of one fixed height, a 36px tile, a rule under every row but the last
+ * from where the text starts.
+ *
+ * Rows, bars, and dialogs are flexbox. Only the rows of the virtualized card
+ * leave the flow, each such rule says why. A drop target is marked by an
+ * outline inside its own box, which moves nothing.
+ *
+ * Colors, radii, and type come only from theme roles; a tile's hue is the
+ * phone's, from the --happy-tile-* roles.
+ */
+
+.happy-vault,
+.happy-vault * {
+    box-sizing: border-box;
+}
+
+.happy-vault {
+    --happy-agent-surface-column: var(--happy-content-measure);
+    --happy-agent-surface-column-inset: var(--happy-content-gutter);
+    display: flex;
+    flex: 1 1 0%;
+    flex-direction: column;
+    min-width: 0;
+    min-height: 0;
+    width: 100%;
+    background: var(--groupped-background);
+    color: var(--text);
+    font-family: var(--happy-font-ui);
+    font-synthesis: none;
+}
+
+.happy-vault__file-input {
+    display: none;
+}
+
+/* Pressed while its view is shown, as a hovered ghost button looks. */
+.happy-vault__toggle[aria-pressed="true"] {
+    background: var(--surface-ripple);
+    color: var(--text);
+}
+
+/* ---- Body --------------------------------------------------------------- */
+
+.happy-vault__body {
+    display: flex;
+    flex: 1 1 0%;
+    flex-direction: column;
+    min-width: 0;
+    min-height: 0;
+}
+
+/* ---- Where you are ------------------------------------------------------ */
+
+/* On the column's edges, as the header's title is. Back docks 4px nearer the
+   edge than the crumbs, so its glyph rather than its hover box is on the
+   gutter, as the feed's back does. */
+.happy-vault__bar {
+    display: flex;
+    flex: none;
+    align-items: center;
+    gap: 4px;
+    width: 100%;
+    max-width: var(--happy-agent-surface-column);
+    height: 40px;
+    margin-inline: auto;
+    padding: 0 var(--happy-agent-surface-column-inset) 0
+        calc(var(--happy-agent-surface-column-inset) - 4px);
+}
+
+.happy-vault__back {
+    flex: none;
+}
+
+/* The breadcrumb takes the free space; a long path gives way from its middle
+   crumbs, each ending in an ellipsis inside its own width. */
+.happy-vault__crumbs {
+    display: flex;
+    flex: 1 1 0%;
+    align-items: center;
+    gap: 2px;
+    min-width: 0;
+    overflow: hidden;
+}
+
+.happy-vault__crumb-step {
+    display: flex;
+    flex: 0 1 auto;
+    align-items: center;
+    gap: 2px;
+    min-width: 0;
+}
+
+.happy-vault__crumb-step:last-child {
+    flex-shrink: 0;
+    max-width: 50%;
+}
+
+.happy-vault__crumb-separator {
+    display: flex;
+    flex: none;
+    align-items: center;
+    justify-content: center;
+    width: 12px;
+    color: var(--text-secondary);
+}
+
+.happy-vault__crumb {
+    flex: 0 1 auto;
+    min-width: 0;
+    height: 28px;
+    padding: 0 6px;
+    overflow: hidden;
+    border: 0;
+    border-radius: var(--happy-radius-sm);
+    background: transparent;
+    color: var(--text-secondary);
+    font: inherit;
+    font-size: 13px;
+    line-height: 28px;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    cursor: pointer;
+}
+
+.happy-vault__crumb:hover {
+    background: var(--surface-ripple);
+    color: var(--text);
+}
+
+.happy-vault__crumb[aria-current] {
+    color: var(--text);
+    font-weight: 600;
+}
+
+.happy-vault__crumb[data-static] {
+    cursor: default;
+}
+
+.happy-vault__crumb[data-static]:hover {
+    background: transparent;
+}
+
+.happy-vault__crumb:focus-visible {
+    outline: 2px solid var(--radio-active);
+    outline-offset: -2px;
+}
+
+.happy-vault__crumb[data-vault-drop-over] {
+    background: var(--surface-selected);
+    outline: 2px solid var(--radio-active);
+    outline-offset: -2px;
+}
+
+.happy-vault__notices {
+    display: flex;
+    flex: none;
+    flex-direction: column;
+    gap: 8px;
+}
+
+.happy-vault__trash-note,
+.happy-vault__folder-note {
+    flex: none;
+    margin: 0;
+    padding: 0 16px;
+    color: var(--groupped-section-title);
+    font-size: 13px;
+    line-height: 18px;
+}
+
+/* A quiet word beside a name: the default policy, the newest or a pinned version. */
+.happy-vault-tag {
+    flex: none;
+    padding: 0 6px;
+    border: 1px solid var(--radio-inactive);
+    border-radius: var(--happy-radius-pill);
+    color: var(--text-secondary);
+    font-size: 11px;
+    font-weight: 500;
+    line-height: 16px;
+}
+
+/* ---- Tile -------------------------------------------------------------- */
+
+/* An item's mark in a card row: its glyph in its hue on the same hue very
+   light, the shape of an agent's avatar, as the feed's tiles are. */
+.happy-vault-tile {
+    display: flex;
+    flex: none;
+    align-items: center;
+    justify-content: center;
+    width: 36px;
+    height: 36px;
+    overflow: hidden;
+    border-radius: 9px;
+    background: var(--surface-ripple);
+    color: var(--text-secondary);
+}
+
+.happy-vault-tile[data-tint="blue"] {
+    background: var(--happy-tile-blue-fill);
+    color: var(--happy-tile-blue);
+}
+
+.happy-vault-tile[data-tint="teal"] {
+    background: var(--happy-tile-teal-fill);
+    color: var(--happy-tile-teal);
+}
+
+.happy-vault-tile[data-tint="purple"] {
+    background: var(--happy-tile-purple-fill);
+    color: var(--happy-tile-purple);
+}
+
+.happy-vault-tile[data-tint="red"] {
+    background: var(--happy-tile-red-fill);
+    color: var(--happy-tile-red);
+}
+
+.happy-vault-tile[data-tint="orange"] {
+    background: var(--happy-tile-orange-fill);
+    color: var(--happy-tile-orange);
+}
+
+.happy-vault-tile[data-tint="indigo"] {
+    background: var(--happy-tile-indigo-fill);
+    color: var(--happy-tile-indigo);
+}
+
+.happy-vault-tile[data-tint="green"] {
+    background: var(--happy-tile-green-fill);
+    color: var(--happy-tile-green);
+}
+
+.happy-vault-tile__thumbnail {
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+}
+
+/* ---- Listing ------------------------------------------------------------ */
+
+.happy-vault-list {
+    position: relative;
+    display: flex;
+    flex: 1 1 0%;
+    flex-direction: column;
+    min-width: 0;
+    min-height: 0;
+}
+
+.happy-vault-list__viewport {
+    display: flex;
+    flex-direction: column;
+    overflow-x: hidden;
+    overflow-y: auto;
+}
+
+.happy-vault-list__viewport:focus-visible {
+    outline: none;
+}
+
+/* The column: the notices, then the card, 12px apart. */
+.happy-vault-list__content {
+    display: flex;
+    flex: 1 0 auto;
+    flex-direction: column;
+    gap: 12px;
+    width: 100%;
+    max-width: var(--happy-agent-surface-column);
+    margin-inline: auto;
+    padding: 8px var(--happy-agent-surface-column-inset) 48px;
+}
+
+/* The listing's own space takes a drop for the folder it shows; the outline
+   is drawn over the column rather than around it. */
+.happy-vault-list[data-vault-drop-over]::after {
+    content: "";
+    /* Absolute: an outline laid over the whole listing, above the rows that are themselves out of flow. */
+    position: absolute;
+    inset: 4px;
+    z-index: 3;
+    border: 2px solid var(--radio-active);
+    border-radius: var(--happy-radius-md);
+    pointer-events: none;
+}
+
+.happy-vault-list__empty {
+    display: flex;
+    flex: 1 1 auto;
+    flex-direction: column;
+}
+
+/* The card: as tall as all its rows, of which only the drawn ones exist. */
+.happy-vault-list__card {
+    position: relative;
+    flex: none;
+    width: 100%;
+}
+
+/* Positioned rather than flowed: a virtualized slot sits at its own computed
+   offset in a column of thousands, and only the drawn slots exist, so no flex
+   flow can place them. */
+.happy-vault-list__slot {
+    position: absolute;
+    top: 0;
+    left: 0;
+    display: flex;
+    width: 100%;
+    min-width: 0;
+}
+
+/* ---- Card row ----------------------------------------------------------- */
+
+/* One row of the card. The card is its rows: the first rounds its top, the
+   last its bottom, and every row but the last draws a rule under its text.
+   Its 64px is `ROW_HEIGHT` in VaultItemList.tsx. */
+.happy-vault-card-row {
+    position: relative;
+    display: flex;
+    flex: 1 1 auto;
+    align-items: center;
+    gap: 12px;
+    min-width: 0;
+    height: 100%;
+    padding: 0 12px 0 16px;
+    background: var(--surface);
+    color: var(--text);
+    cursor: pointer;
+    user-select: none;
+}
+
+.happy-vault-card-row[data-first] {
+    border-top-left-radius: var(--happy-radius-md);
+    border-top-right-radius: var(--happy-radius-md);
+}
+
+.happy-vault-card-row[data-last] {
+    border-bottom-left-radius: var(--happy-radius-md);
+    border-bottom-right-radius: var(--happy-radius-md);
+}
+
+.happy-vault-card-row:hover {
+    background: var(--surface-pressed);
+}
+
+.happy-vault-card-row[data-selected] {
+    background: var(--surface-selected);
+}
+
+.happy-vault-card-row[data-vault-drop-over] {
+    background: var(--surface-selected);
+    outline: 2px solid var(--radio-active);
+    outline-offset: -2px;
+}
+
+/* The rule is drawn over the row's foot rather than taking a line of the
+   column, so every row stays the one fixed height the card is laid out by;
+   it starts where the text does, past the tile, and runs to the card's edge. */
+.happy-vault-card-row:not([data-last])::after {
+    position: absolute;
+    right: 0;
+    bottom: 0;
+    left: 64px;
+    height: 1px;
+    background: var(--divider);
+    content: "";
+    pointer-events: none;
+}
+
+.happy-vault-card-row__text {
+    display: flex;
+    flex: 1 1 auto;
+    flex-direction: column;
+    gap: 2px;
+    min-width: 0;
+}
+
+/* The name, then a role badge when the folder has one; the line stays one row tall. */
+.happy-vault-card-row__title {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    min-width: 0;
+}
+
+.happy-vault-card-row__badge {
+    flex: none;
+}
+
+.happy-vault-card-row__name {
+    min-width: 0;
+    overflow: hidden;
+    color: var(--text);
+    font-size: 14px;
+    font-weight: 500;
+    line-height: 20px;
+    letter-spacing: -0.01em;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.happy-vault-card-row__detail {
+    min-width: 0;
+    overflow: hidden;
+    color: var(--text-secondary);
+    font-size: 13px;
+    line-height: 18px;
+    font-variant-numeric: tabular-nums lining-nums;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+/* ---- Uploads in their rows ---------------------------------------------- */
+
+/* A file still being sent stands in the row its item will take, dimmed until
+   it lands; the dimming fades out rather than snapping as the item takes the row
+   over. Only the tile and the name dim: the progress line reads at full strength. */
+.happy-vault-card-row .happy-vault-tile,
+.happy-vault-card-row__name {
+    transition: opacity 200ms ease-out;
+}
+
+.happy-vault-card-row[data-pending] {
+    cursor: default;
+}
+
+.happy-vault-card-row[data-pending]:hover {
+    background: var(--surface);
+}
+
+.happy-vault-card-row[data-pending] .happy-vault-tile,
+.happy-vault-card-row[data-pending] .happy-vault-card-row__name {
+    opacity: 0.5;
+}
+
+/* The detail line with a bar: the bar on one fixed width, then the words. It
+   keeps the line's one height, so a row with progress is as tall as any. */
+.happy-vault-card-row__detail[data-progress] {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+}
+
+.happy-vault-card-row__detail[data-failed] {
+    color: var(--text-destructive);
+}
+
+.happy-vault-card-row__bar {
+    display: flex;
+    flex: none;
+    width: 96px;
+    height: 4px;
+    overflow: hidden;
+    border-radius: var(--happy-radius-pill);
+    background: var(--surface-highest);
+}
+
+/* Grows by transform from its leading edge, so progress never relays out the row. */
+.happy-vault-card-row__fill {
+    flex: 1 1 0%;
+    background: var(--radio-active);
+    transform-origin: left center;
+    transition: transform 160ms linear;
+}
+
+.happy-vault-card-row[data-upload="failed"] .happy-vault-card-row__fill {
+    background: var(--text-destructive);
+}
+
+.happy-vault-card-row__status {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.happy-vault-card-row__actions {
+    display: flex;
+    flex: none;
+    align-items: center;
+    gap: 4px;
+}
+
+/* ---- Preview ------------------------------------------------------------ */
+
+/* The file or app open in its folder's place, on the column: notices over a
+   card that holds the pane. */
+.happy-vault__preview {
+    display: flex;
+    flex: 1 1 0%;
+    flex-direction: column;
+    gap: 12px;
+    width: 100%;
+    max-width: var(--happy-agent-surface-column);
+    min-height: 0;
+    margin-inline: auto;
+    padding: 0 var(--happy-agent-surface-column-inset) 16px;
+}
+
+.happy-vault-preview {
+    display: flex;
+    flex: 1 1 0%;
+    flex-direction: column;
+    min-width: 0;
+    min-height: 0;
+    overflow: hidden;
+    border-radius: var(--happy-radius-md);
+    background: var(--surface);
+}
+
+.happy-vault-preview__bar {
+    display: flex;
+    flex: none;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    height: 40px;
+    padding: 0 8px 0 16px;
+}
+
+.happy-vault-preview__notices {
+    display: flex;
+    flex: none;
+    flex-direction: column;
+    gap: 8px;
+    padding: 0 16px 8px;
+}
+
+.happy-vault-preview__file {
+    flex: 1 1 0%;
+    height: auto;
+}
+
+/* A Gen UI app scrolls inside the preview, its document on the reading column. */
+.happy-vault-preview__gen-ui {
+    flex: 1 1 0%;
+    min-width: 0;
+    min-height: 0;
+}
+
+.happy-vault-preview__gen-ui-viewport {
+    display: flex;
+    flex-direction: column;
+    overflow: auto;
+}
+
+.happy-vault-preview__gen-ui-column {
+    display: flex;
+    flex-direction: column;
+    box-sizing: border-box;
+    width: 100%;
+    max-width: var(--happy-content-measure);
+    margin-inline: auto;
+    padding: 16px calc(16px + var(--happy-chat-frame-outset));
+}
+
+/* ---- History ------------------------------------------------------------ */
+
+.happy-vault-history {
+    flex: 1 1 0%;
+    width: 100%;
+    min-height: 0;
+}
+
+.happy-vault-history__viewport {
+    overflow-x: hidden;
+    overflow-y: auto;
+}
+
+.happy-vault-history__content {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 16px;
+    padding: 8px 8px 16px;
+}
+
+.happy-vault-history__section {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    width: 100%;
+}
+
+.happy-vault-history__heading {
+    padding: 0 8px;
+}
+
+.happy-vault-history__note {
+    margin: 0;
+    padding: 16px;
+    color: var(--text-secondary);
+    font-size: 13px;
+    line-height: 20px;
+}
+
+.happy-vault-history__version-item {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    padding-right: 4px;
+    border-radius: var(--happy-radius-sm);
+}
+
+.happy-vault-history__version-item:hover {
+    background: var(--surface-ripple);
+}
+
+.happy-vault-history__version-item:has(> [aria-current]) {
+    background: var(--surface-selected);
+}
+
+.happy-vault-history__version {
+    display: flex;
+    flex: 1 1 0%;
+    flex-direction: column;
+    gap: 2px;
+    min-width: 0;
+    padding: 8px;
+    border: 0;
+    border-radius: var(--happy-radius-sm);
+    background: transparent;
+    color: var(--text);
+    font: inherit;
+    text-align: left;
+    cursor: pointer;
+}
+
+.happy-vault-history__version:focus-visible {
+    outline: 2px solid var(--radio-active);
+    outline-offset: -2px;
+}
+
+.happy-vault-history__line {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+}
+
+.happy-vault-history__title {
+    font-size: 13px;
+    font-weight: 600;
+    line-height: 20px;
+}
+
+.happy-vault-history__meta {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    min-width: 0;
+    color: var(--text-secondary);
+    font-size: 12px;
+    line-height: 16px;
+}
+
+.happy-vault-history__meta-text {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.happy-vault-history__actor-mark {
+    display: flex;
+    flex: none;
+    align-items: center;
+    justify-content: center;
+    width: 12px;
+    height: 16px;
+    color: var(--text-secondary);
+}
+
+.happy-vault-history__actions {
+    display: flex;
+    flex: none;
+    align-items: center;
+    gap: 4px;
+}
+
+.happy-vault-history__activity {
+    display: flex;
+    align-items: flex-start;
+    gap: 8px;
+    padding: 6px 8px;
+    font-size: 13px;
+    line-height: 20px;
+}
+
+.happy-vault-history__activity > .happy-vault-history__actor-mark {
+    height: 20px;
+}
+
+.happy-vault-history__activity-text {
+    display: flex;
+    flex: 1 1 0%;
+    flex-direction: column;
+    min-width: 0;
+    overflow-wrap: anywhere;
+}
+
+.happy-vault-history__time {
+    color: var(--text-secondary);
+    font-size: 12px;
+    line-height: 16px;
+}
+
+/* ---- Dialogs ------------------------------------------------------------ */
+
+.happy-vault-dialog {
+    display: flex;
+    flex-direction: column;
+    gap: 16px;
+}
+
+.happy-vault-dialog__note {
+    margin: 0;
+    color: var(--groupped-section-title);
+    font-size: 13px;
+    line-height: 18px;
+}
+
+/* The folder picker: the vault's folders as one indented column, the picked
+   one filled the way a selected sidebar row is. */
+.happy-vault-move {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    max-height: 320px;
+    overflow-y: auto;
+}
+
+.happy-vault-move__row {
+    display: flex;
+    flex: none;
+    align-items: center;
+    gap: 8px;
+    height: 32px;
+    padding-right: 10px;
+    border: 0;
+    border-radius: var(--happy-radius-sm);
+    background: transparent;
+    color: var(--text);
+    font: inherit;
+    font-size: 13px;
+    text-align: left;
+    cursor: pointer;
+}
+
+.happy-vault-move__row:hover {
+    background: var(--surface-ripple);
+}
+
+.happy-vault-move__row[data-selected] {
+    background: var(--surface-selected);
+}
+
+.happy-vault-move__row[aria-disabled="true"] {
+    color: var(--text-secondary);
+    cursor: default;
+}
+
+.happy-vault-move__row[aria-disabled="true"]:hover {
+    background: transparent;
+}
+
+.happy-vault-move__row:focus-visible {
+    outline: 2px solid var(--radio-active);
+    outline-offset: -2px;
+}
+
+.happy-vault-move__glyph {
+    flex: none;
+    color: var(--happy-tile-blue, var(--text-secondary));
+}
+
+.happy-vault-move__name {
+    flex: 1 1 auto;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.happy-vault-move__note {
+    flex: none;
+    color: var(--text-secondary);
+    font-size: 12px;
+}
+
+.happy-vault-settings__section {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+}
+
+.happy-vault-settings__presets {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+}
+
+.happy-vault-settings__preset {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    width: 100%;
+    padding: 8px;
+    border: 0;
+    border-radius: var(--happy-radius-sm);
+    background: transparent;
+    color: var(--text);
+    font: inherit;
+    text-align: left;
+    cursor: pointer;
+}
+
+.happy-vault-settings__preset:hover {
+    background: var(--surface-ripple);
+}
+
+.happy-vault-settings__preset[aria-checked="true"] {
+    background: var(--surface-selected);
+}
+
+.happy-vault-settings__preset:focus-visible {
+    outline: 2px solid var(--radio-active);
+    outline-offset: -2px;
+}
+
+/* The radio's ring is the same box chosen or not; only its dot is filled in. */
+.happy-vault-settings__radio {
+    display: flex;
+    flex: none;
+    align-items: center;
+    justify-content: center;
+    width: 16px;
+    height: 16px;
+    border: 1px solid var(--radio-inactive);
+    border-radius: var(--happy-radius-pill);
+}
+
+.happy-vault-settings__radio::after {
+    content: "";
+    width: 8px;
+    height: 8px;
+    border-radius: var(--happy-radius-pill);
+    background: transparent;
+}
+
+.happy-vault-settings__preset[aria-checked="true"] .happy-vault-settings__radio {
+    border-color: var(--radio-active);
+}
+
+.happy-vault-settings__preset[aria-checked="true"] .happy-vault-settings__radio::after {
+    background: var(--radio-active);
+}
+
+.happy-vault-settings__preset-text {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    min-width: 0;
+}
+
+.happy-vault-settings__preset-line {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+}
+
+.happy-vault-settings__preset-label {
+    font-size: 13px;
+    font-weight: 600;
+    line-height: 20px;
+}
+
+.happy-vault-settings__preset-description {
+    color: var(--text-secondary);
+    font-size: 12px;
+    line-height: 16px;
+}
+
+.happy-vault-settings__custom {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    padding: 8px 8px 8px 34px;
+}
+
+.happy-vault-settings__sentence {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px;
+    min-height: 28px;
+    color: var(--text);
+    font-size: 13px;
+    line-height: 20px;
+}
+
+.happy-vault-settings__number {
+    flex: none;
+    width: 72px;
+}
+
+.happy-vault-settings__note {
+    margin: 0;
+    color: var(--text-secondary);
+    font-size: 12px;
+    line-height: 16px;
+}
+
+.happy-vault-settings__problem {
+    margin: 0;
+    color: var(--text-destructive);
+    font-size: 12px;
+    line-height: 16px;
+}

@@ -1,0 +1,59 @@
+/*
+ * CopyButton — a 20px clipboard action beside a line of transcript text.
+ *
+ * It is invisible until its row is hovered or holds focus, the way the row's
+ * timestamp is, so a long transcript keeps one column of verbs and subjects
+ * rather than a rail of repeated icons.
+ */
+
+.happy-copy-button {
+    display: flex;
+    flex: none;
+    align-items: center;
+    justify-content: center;
+    width: 20px;
+    height: 20px;
+    margin: 0;
+    padding: 0;
+    border: 0;
+    border-radius: var(--happy-radius-sm);
+    background: transparent;
+    color: var(--text-secondary);
+    appearance: none;
+    cursor: pointer;
+    opacity: 0;
+    transition: opacity 100ms ease;
+}
+
+.happy-copy-button:hover {
+    background: var(--surface-pressed);
+    color: var(--text);
+}
+
+.happy-copy-button:focus-visible {
+    opacity: 1;
+    outline: 2px solid var(--radio-active);
+    outline-offset: 1px;
+}
+
+.happy-copy-button[data-copied] {
+    opacity: 1;
+    color: var(--success);
+}
+
+/*
+ * The same action standing on its own rather than beside a row that already
+ * says what it holds: it names itself, so it is always visible and sized to
+ * its own words.
+ */
+.happy-copy-button[data-captioned] {
+    gap: 6px;
+    width: auto;
+    height: 28px;
+    padding: 0 10px;
+    font-family: var(--happy-font-ui);
+    font-size: 13px;
+    font-weight: 500;
+    line-height: 20px;
+    opacity: 1;
+}

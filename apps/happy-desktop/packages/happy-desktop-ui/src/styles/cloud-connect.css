@@ -1,0 +1,424 @@
+/*
+ * CloudConnectScreen — the sidebar "+" to Happy Cloud, full window on the
+ * onboarding sky. Every state is a SetupPage except Happy Cloud's welcome,
+ * which is the first launch's WelcomeScreen; this file only draws what sits
+ * in their slots: the server rows, the handle field, the links and the hero.
+ */
+
+.happy-cloud-connect__window {
+    position: fixed;
+    inset: 0;
+    z-index: 1000;
+    display: flex;
+    background: var(--groupped-background);
+}
+
+/* What the sheet opens, such as a picture's crop, over the whole sheet. */
+.happy-cloud-connect__overlays {
+    display: contents;
+}
+
+.happy-cloud-connect__window > .happy-setup-page,
+.happy-cloud-connect__window > .happy-welcome-screen {
+    flex: 1 1 auto;
+    min-width: 0;
+}
+
+/* The welcome dissolves in like every setup page beside it. */
+.happy-cloud-connect--welcome .happy-welcome-screen__body {
+    animation: happy-cloud-connect-dissolve 180ms ease both;
+}
+
+@keyframes happy-cloud-connect-dissolve {
+    from {
+        opacity: 0;
+    }
+
+    to {
+        opacity: 1;
+    }
+}
+
+/*
+ * The sheet rises from the window's bottom edge and sinks back into it, by
+ * transform alone so the compositor carries it and nothing inside relays out.
+ * Rising decelerates hard into place, the way a sheet settles; sinking starts
+ * at speed and is over in well under half the time, so leaving never waits.
+ */
+.happy-cloud-connect__window {
+    /* Backwards only: once risen it keeps no transform, which would otherwise
+       become the containing block of everything fixed inside it. */
+    animation: happy-cloud-connect-rise 520ms cubic-bezier(0.32, 0.72, 0, 1) backwards;
+}
+
+.happy-cloud-connect__window[data-closing] {
+    /* Gone at once: moving from the first frame, off the window in 180ms. */
+    animation: happy-cloud-connect-sink 180ms cubic-bezier(0.3, 0.3, 0.7, 1) both;
+    pointer-events: none;
+}
+
+/*
+ * Opened from the start page, the screen shares its sky, which already shows
+ * the same moment (OnboardingSky): it takes the page's place by dissolving,
+ * so only the words change, and leaves the same way.
+ */
+.happy-cloud-connect__window[data-start] {
+    animation: happy-cloud-connect-dissolve 180ms ease backwards;
+}
+
+.happy-cloud-connect__window[data-start][data-closing] {
+    animation: happy-cloud-connect-dissolve-out 180ms ease both;
+}
+
+@keyframes happy-cloud-connect-dissolve-out {
+    from {
+        opacity: 1;
+    }
+
+    to {
+        opacity: 0;
+    }
+}
+
+@keyframes happy-cloud-connect-rise {
+    from {
+        transform: translate3d(0, 100%, 0);
+    }
+
+    to {
+        transform: none;
+    }
+}
+
+@keyframes happy-cloud-connect-sink {
+    from {
+        transform: translate3d(0, 0, 0);
+    }
+
+    to {
+        transform: translate3d(0, 100%, 0);
+    }
+}
+
+/* Still ends, so closing still reaches the caller. */
+@media (prefers-reduced-motion: reduce) {
+    .happy-cloud-connect__window,
+    .happy-cloud-connect__window[data-closing],
+    .happy-cloud-connect--welcome .happy-welcome-screen__body {
+        animation-duration: 1ms;
+    }
+}
+
+/*
+ * Top right, its mark exactly where setup's "Save and exit" holds its own
+ * (setup-page.css: a 36px button 12px from the top and right, its 16px mark
+ * inside 14px of padding), so the mark stays put when the sheet gives way to
+ * the server's setup. A plain ghost button, round: the window and the class
+ * together outrank the shared ghost shape, so the hover stays a circle rather
+ * than a rounded square.
+ */
+.happy-cloud-connect__window > .happy-cloud-connect__close.happy-button {
+    position: absolute;
+    top: 12px;
+    right: 16px;
+    z-index: 3;
+    border-radius: var(--happy-radius-pill);
+    color: color-mix(in srgb, var(--onboarding-foreground) 78%, transparent);
+    -webkit-app-region: no-drag;
+    app-region: no-drag;
+}
+
+.happy-cloud-connect__window > .happy-cloud-connect__close.happy-button:hover:not(:disabled) {
+    background: color-mix(in srgb, var(--onboarding-foreground) 12%, transparent);
+    color: var(--onboarding-foreground);
+}
+
+/* Steps change quickly here; the dissolve stays under 200ms. */
+.happy-cloud-connect.happy-setup-page[data-transition] .happy-setup-page__body {
+    animation-duration: 180ms;
+}
+
+.happy-cloud-connect__column {
+    display: flex;
+    flex-direction: column;
+    align-items: stretch;
+    gap: 12px;
+    width: 100%;
+    max-width: 400px;
+    align-self: center;
+}
+
+/* Who is signed in, with the way to another account right under it. */
+.happy-cloud-connect__account {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+}
+
+/*
+ * Your servers is one column, its words included, centred in the window as a
+ * block: no step bar above it, so its own layout rather than the centred
+ * page's, which centres the words in a band of their own above the content.
+ * Equal free room above the words and under the column (auto margins), with
+ * the footer's 68px (Continue's reserved slot and its 24px foot; the page
+ * offers no second way out, so that slot is dropped) matched by as much at
+ * the top, so the block sits in the middle of the window.
+ */
+.happy-setup-page.happy-cloud-connect--servers[data-placement="centered"] .happy-setup-page__body {
+    padding-top: 68px;
+}
+
+.happy-setup-page.happy-cloud-connect--servers[data-placement="centered"]
+    .happy-setup-page__header {
+    flex: none;
+    margin-top: auto;
+    padding: 0 0 24px;
+}
+
+.happy-setup-page.happy-cloud-connect--servers[data-placement="centered"]
+    .happy-setup-page__balance {
+    flex: none;
+    min-height: 0;
+    margin-top: auto;
+}
+
+.happy-setup-page.happy-cloud-connect--servers .happy-setup-page__footer-secondary {
+    display: none;
+}
+
+/* Many servers scroll here, in the bar every scrollport keeps, while
+   everything else in the column stays where it is. The room is the page's
+   own height (the setup page is the size container), less the top and footer
+   bands (136px), the rest of the column with its account row (316px), and
+   30px more so a row cut at the edge shows there is more to scroll. */
+.happy-cloud-connect__servers {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    max-height: max(144px, calc(100cqh - 482px));
+    overflow-y: auto;
+}
+
+.happy-cloud-connect__server {
+    display: flex;
+    align-items: center;
+    gap: 14px;
+    min-height: 68px;
+    padding: 12px 16px;
+    border: 1px solid color-mix(in srgb, var(--onboarding-foreground) 22%, transparent);
+    border-radius: 14px;
+    background: color-mix(in srgb, var(--onboarding-foreground) 8%, transparent);
+    color: var(--onboarding-foreground);
+    text-align: left;
+}
+
+/* Every Happy Cloud page is as wide as first-run setup's machine pages
+   (960px), so its words keep the same measure and the subtitle one line. */
+.happy-cloud-connect .happy-setup-page__body {
+    max-width: 960px;
+}
+
+.happy-cloud-connect__server-text {
+    display: flex;
+    flex: 1 1 auto;
+    flex-direction: column;
+    min-width: 0;
+}
+
+.happy-cloud-connect__server-name,
+.happy-cloud-connect__server-detail {
+    overflow: hidden;
+    font-family: var(--happy-font-ui);
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.happy-cloud-connect__server-name {
+    font-size: 15px;
+    font-weight: 600;
+    line-height: 20px;
+}
+
+.happy-cloud-connect__server-detail {
+    font-size: 13px;
+    line-height: 18px;
+    opacity: 0.72;
+}
+
+.happy-cloud-connect__image {
+    flex: none;
+    object-fit: cover;
+    background-size: cover;
+}
+
+.happy-cloud-connect__image[data-size="44"] {
+    width: 44px;
+    height: 44px;
+    border-radius: 10px;
+}
+
+.happy-cloud-connect__image[data-size="72"] {
+    width: 72px;
+    height: 72px;
+    border-radius: 18px;
+}
+
+.happy-cloud-connect__links {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: center;
+    gap: 4px;
+}
+
+.happy-setup-page[data-backdrop="sky"]
+    .happy-cloud-connect__links
+    .happy-button[data-variant="ghost"],
+.happy-welcome-screen[data-backdrop="sky"]
+    .happy-cloud-connect__links
+    .happy-button[data-variant="ghost"] {
+    color: color-mix(in srgb, var(--onboarding-foreground) 78%, transparent);
+}
+
+/* The address a code went to: whole, however long, in the page's copy. */
+.happy-cloud-connect__email {
+    font-weight: 600;
+    overflow-wrap: anywhere;
+}
+
+/* A code reads as one spaced-out token. */
+.happy-cloud-connect__code
+    .happy-text-field__control[data-size="large"]
+    input.happy-text-field__input:not(:placeholder-shown) {
+    letter-spacing: 0.2em;
+    font-variant-numeric: tabular-nums;
+}
+
+.happy-cloud-connect__hero {
+    display: flex;
+    justify-content: center;
+}
+
+/* The one field a create or join step is about: larger than a form field. */
+.happy-cloud-connect__handle .happy-text-field__control[data-size="large"] {
+    height: 56px;
+    border-radius: 12px;
+    padding: 0 18px;
+}
+
+.happy-cloud-connect__handle
+    .happy-text-field__control[data-size="large"]
+    input.happy-text-field__input,
+.happy-cloud-connect__handle
+    .happy-text-field__control[data-size="large"]
+    .happy-text-field__leading-text {
+    font-size: 20px;
+}
+
+.happy-cloud-connect__hint {
+    min-height: 32px;
+    margin: -4px 0 0;
+    color: color-mix(in srgb, var(--onboarding-foreground) 72%, transparent);
+    font-family: var(--happy-font-ui);
+    font-size: 13px;
+    line-height: 16px;
+    text-align: center;
+}
+
+.happy-cloud-connect__hint[data-tone="attention"] {
+    color: var(--onboarding-foreground);
+    font-weight: 600;
+}
+
+/*
+ * The welcome's ways to sign in: one pill each, 280 wide, the marks in one
+ * column and the words starting at one x, the lot centred on the widest
+ * label ("Continue with email"). Sign in with Apple is white with black
+ * words in both appearances, as Apple asks of its button.
+ */
+.happy-cloud-connect__way {
+    position: relative;
+    display: flex;
+    flex: none;
+}
+
+.happy-cloud-connect__way-button.happy-button[data-size="large"] {
+    justify-content: flex-start;
+    width: 280px;
+    padding-left: 56px;
+}
+
+.happy-cloud-connect__way-button .happy-button__label {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+}
+
+.happy-cloud-connect__way-mark {
+    display: flex;
+    flex: none;
+    justify-content: center;
+    width: 18px;
+}
+
+.happy-welcome-screen[data-backdrop="sky"] .happy-cloud-connect__way-button {
+    border-color: color-mix(in srgb, var(--onboarding-foreground) 16%, transparent);
+    background: color-mix(in srgb, var(--onboarding-foreground) 6%, transparent);
+    color: var(--onboarding-foreground);
+}
+
+.happy-welcome-screen[data-backdrop="sky"] .happy-cloud-connect__way-button:hover:not(:disabled) {
+    background: color-mix(in srgb, var(--onboarding-foreground) 12%, transparent);
+}
+
+.happy-welcome-screen[data-backdrop="sky"] .happy-cloud-connect__way-button[data-method="apple"] {
+    border-color: color-mix(in srgb, #000 12%, transparent);
+    background: #fff;
+    color: #000;
+}
+
+.happy-welcome-screen[data-backdrop="sky"]
+    .happy-cloud-connect__way-button[data-method="apple"]:hover:not(:disabled) {
+    background: #f2f2f2;
+}
+
+/* Last used: a small capsule over the pill's top edge, toward its end; it takes no room. */
+.happy-cloud-connect__last-used {
+    position: absolute;
+    top: -8px;
+    right: 20px;
+    padding: 0 8px;
+    border-radius: var(--happy-radius-pill);
+    background: var(--onboarding-foreground);
+    color: var(--onboarding-action-label);
+    font-family: var(--happy-font-ui);
+    font-size: 11px;
+    font-weight: 700;
+    line-height: 16px;
+    pointer-events: none;
+}
+
+/* The last sign-in's email and Forget: its line is kept when empty, so Forget moves nothing. */
+.happy-cloud-connect__remembered {
+    display: flex;
+    flex: none;
+    align-items: center;
+    justify-content: center;
+    gap: 4px;
+    width: 280px;
+    height: 28px;
+}
+
+.happy-cloud-connect__remembered-email {
+    overflow: hidden;
+    min-width: 0;
+    color: color-mix(in srgb, var(--onboarding-foreground) 64%, transparent);
+    font-family: var(--happy-font-ui);
+    font-size: 13px;
+    line-height: 18px;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.happy-cloud-connect__remembered .happy-button[data-variant="ghost"] {
+    color: var(--onboarding-foreground);
+}

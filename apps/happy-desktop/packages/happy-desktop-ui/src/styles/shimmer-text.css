@@ -1,0 +1,388 @@
+/*
+ * C-254 ShimmerText — a band of light travelling through a line of text.
+ *
+ * Every frame of the loop belongs to the compositor. The shimmer is shown
+ * exactly while something is working, which is exactly when the main thread is
+ * busiest — at launch above all — so an animation that has to be painted, such
+ * as a `background-position` sweep, stalls precisely when it is looked at. Only
+ * `transform` and `opacity` move here, on layers that are rasterised once.
+ *
+ * The run masks itself, and everything in it, to its own glyphs with a text
+ * mask clip, and a ramp — resting colour, highlight, resting colour — slides
+ * behind those glyphs as a box of its own, so it shows only through the letters
+ * at their own antialiased coverage. The glyphs and the mask never move; the
+ * compositor moves the ramp's layer. The letters therefore never shift, never
+ * reflow, and stay readable at every moment of the loop.
+ *
+ * The ramp is three times the run's own width and slides by two widths per
+ * cycle, so the highlight enters from beyond one end and leaves beyond the other
+ * instead of appearing mid-word. One sweep therefore crosses the whole line
+ * whatever its length: a label of two words and a label of ten are read at the
+ * same speed.
+ *
+ * A run that wraps like prose cannot carry one sliding box: an absolutely
+ * placed box inside a split inline has no width to slide across. Its words can.
+ * Each word is an inline of its own, which wraps exactly as the bare text
+ * would, and carries a band laid over it: a second copy of the word's glyphs,
+ * drawn from generated content so it is neither text nor selectable, masking a
+ * ramp that slides on the compositor as the single-line one does. Every word's
+ * ramp is the whole run's ramp, offset by where the word starts in the run, so
+ * the words show one band between them and it travels through the run in
+ * reading order, off the end of one line and onto the start of the next.
+ *
+ * The band is laid over the word, not behind it, and is clear everywhere but at
+ * the highlight. The word itself is ordinary text and paints as ordinary text,
+ * so a selection highlights it exactly as it highlights the words around it; a
+ * mask on the word would cut its highlight away with everything else it paints.
+ *
+ * An engine without a text mask clip cannot hide a box behind glyphs, and a run
+ * that is not plain text has no words to split. Both of those breathe instead:
+ * the run's opacity eases between its resting strength and the band's, which is
+ * the same move toward the page and back, still on the compositor.
+ *
+ * Every colour the sweep paints is mixed against `--surface` rather than toward
+ * transparency, so it is solid and a rendering test can assert an exact `rgb()`
+ * in every engine. Tone picks the one text role the whole ramp is built from,
+ * and sweep decides which end of that role the letters rest at.
+ */
+
+.happy-shimmer-text {
+    --happy-shimmer-duration: 1600ms;
+    --happy-shimmer-offset: 0;
+    /* The text role this whole effect is built from. It is always the element's
+       own colour; tone is what decides that colour, and `inherit` is simply the
+       tone that leaves it to the surface around it. */
+    --happy-shimmer-color: currentColor;
+    /* How far the resting letters sit below the passing highlight. */
+    --happy-shimmer-rest: color-mix(in srgb, var(--happy-shimmer-color) 38%, var(--surface));
+    --happy-shimmer-highlight: var(--happy-shimmer-color);
+    /* The breathing form of the same two ends, as the run's opacity over the
+       surface: the same mix the ramp paints, made by the compositor. */
+    --happy-shimmer-breathe-rest: 0.38;
+    --happy-shimmer-breathe-highlight: 1;
+
+    /* eslint-disable-next-line happy-layout/use-flex-layout -- one text run whose glyphs mask a sliding ramp: the sweep must cross the whole run, and as a flex box each word would become an anonymous item */
+    display: inline-block;
+    animation-name: happy-shimmer-text-breathe;
+    animation-duration: var(--happy-shimmer-duration);
+    animation-timing-function: ease-in-out;
+    animation-iteration-count: infinite;
+    /* Parks the loop at the requested fraction of one cycle. */
+    animation-delay: calc(-1 * var(--happy-shimmer-offset) * var(--happy-shimmer-duration));
+}
+
+.happy-shimmer-text__ramp {
+    display: none;
+}
+
+/*
+ * The compositor sweep. Chromium masks by glyphs only through the prefixed
+ * `-webkit-mask-clip: text`; the unprefixed `mask-clip` does not take `text`
+ * there, so the prefixed test is the one that decides it in Electron.
+ */
+@supports (mask-clip: text) or (-webkit-mask-clip: text) {
+    .happy-shimmer-text[data-layered] {
+        position: relative;
+        /* The glyphs paint at the resting colour beneath the ramp, so a sliver
+           the ramp does not reach still reads as resting text. */
+        -webkit-text-fill-color: var(--happy-shimmer-rest);
+        animation-name: none;
+        -webkit-mask-image: linear-gradient(black, black);
+        mask-image: linear-gradient(black, black);
+        -webkit-mask-clip: text;
+        mask-clip: text;
+    }
+
+    .happy-shimmer-text[data-layered] > .happy-shimmer-text__ramp {
+        position: absolute;
+        /*
+         * A pixel short of every edge of the run. A run that sits on a
+         * fractional device pixel has a partly covered outer row and column,
+         * and the glyph mask is cut at the run's rounded edge, so whatever the
+         * ramp paints there shows unmasked: a line along the run's top, bottom
+         * or ends in the resting colour. A smaller inset, or none at the ends,
+         * leaves that line at some scales. No glyph reaches that far out at an
+         * ordinary line height, and one that did would still show the resting
+         * colour the glyphs paint beneath the ramp.
+         */
+        inset: 1px;
+        display: block;
+        /* The ramp overhangs the run by two widths; it must not widen a scroll
+           container, and nothing outside the run was ever painted. */
+        overflow: clip;
+        pointer-events: none;
+    }
+
+    .happy-shimmer-text[data-layered] > .happy-shimmer-text__ramp::before {
+        content: "";
+        position: absolute;
+        top: 0;
+        bottom: 0;
+        /* A pixel of resting colour past each end, so neither end of the ramp
+           ever stops on a glyph that sits on a fractional pixel: the ramp
+           repeats under its clear borders, and both its ends are at rest. */
+        left: -1px;
+        box-sizing: content-box;
+        width: 300%;
+        border-inline: 1px solid transparent;
+        background-image: linear-gradient(
+            90deg,
+            var(--happy-shimmer-rest) 0%,
+            var(--happy-shimmer-rest) 40%,
+            var(--happy-shimmer-highlight) 50%,
+            var(--happy-shimmer-rest) 60%,
+            var(--happy-shimmer-rest) 100%
+        );
+        /* Its own layer from the first frame, so starting the loop never
+           waits on a repaint to promote it. */
+        will-change: transform;
+        animation-name: happy-shimmer-text-slide;
+        animation-duration: var(--happy-shimmer-duration);
+        animation-timing-function: linear;
+        animation-iteration-count: infinite;
+        animation-delay: calc(-1 * var(--happy-shimmer-offset) * var(--happy-shimmer-duration));
+    }
+
+    .happy-shimmer-text[data-paused] > .happy-shimmer-text__ramp::before {
+        animation-play-state: paused;
+    }
+}
+
+/* Two run widths of travel across a ramp three runs wide: two thirds of the
+   ramp's own width, less the two thirds of its two end pixels that the
+   percentage counts. The band sits mid-ramp, so the run is crossed over the
+   middle half of the loop and is clear at both ends of it. */
+@keyframes happy-shimmer-text-slide {
+    from {
+        transform: translateX(calc(-200% / 3 + 4px / 3));
+    }
+
+    to {
+        transform: translateX(0);
+    }
+}
+
+/* The band is mid-loop at the middle of the cycle, and clear at both ends of
+   it, exactly as the slide is. */
+@keyframes happy-shimmer-text-breathe {
+    from,
+    to {
+        opacity: var(--happy-shimmer-breathe-rest);
+    }
+
+    50% {
+        opacity: var(--happy-shimmer-breathe-highlight);
+    }
+}
+
+/* An inline run breaks wherever the words around it would, so turning the
+   shimmer on and off never reflows the text or the row it is in. */
+.happy-shimmer-text[data-inline] {
+    display: inline;
+}
+
+.happy-shimmer-text__band {
+    display: none;
+}
+
+/*
+ * The wrapping sweep: one band per word, all of them windows onto one ramp.
+ */
+@media (prefers-reduced-motion: no-preference) {
+    @supports (mask-clip: text) or (-webkit-mask-clip: text) {
+        .happy-shimmer-text[data-words] {
+            /* The words rest at the resting colour and the band paints the
+               highlight over them. A selected word takes the selection's own
+               colour instead, as any text does. */
+            -webkit-text-fill-color: var(--happy-shimmer-rest);
+            animation-name: none;
+            /* Gives the run boxes of its own, one per line, so measuring it or
+               the link around it still reports lines and not words. */
+            position: relative;
+        }
+
+        /* Still an inline, so it takes no part in where the lines break. It is
+           only the box its band is placed against. */
+        .happy-shimmer-text__word {
+            position: relative;
+        }
+
+        /*
+         * The band's box: the word's own, which is its font's ascent and
+         * descent. It paints nothing itself. An absolutely placed box is a
+         * block, and `innerText` starts a new line at every block it can see,
+         * so the box is hidden and only the copy inside it is visible.
+         */
+        .happy-shimmer-text__band {
+            position: absolute;
+            inset: 0;
+            /* Its height is what the copy's line is made as tall as, and what
+               the last rule here asks about. */
+            container: happy-shimmer-band / size;
+            display: block;
+            overflow: clip;
+            line-height: 0;
+            pointer-events: none;
+            user-select: none;
+            visibility: hidden;
+        }
+
+        /*
+         * The copy of the word's glyphs, drawn from generated content so it is
+         * neither text nor selectable, and the mask the ramp shows through. Its
+         * line is exactly as tall as the word's box, which centres it there and
+         * puts both baselines on the same pixel whatever the line height is.
+         */
+        .happy-shimmer-text__glyphs {
+            line-height: 100cqh;
+            white-space: pre;
+            visibility: visible;
+            -webkit-text-fill-color: transparent;
+            /*
+             * A fraction of a pixel fatter than the word's own glyphs. Cut to
+             * exactly the same coverage, the band would leave the word's
+             * antialiased edge showing through its own, and the letters inside
+             * the band would read as outlined.
+             */
+            -webkit-text-stroke: 0.75px transparent;
+            -webkit-mask-image: linear-gradient(black, black);
+            mask-image: linear-gradient(black, black);
+            -webkit-mask-clip: text;
+            mask-clip: text;
+        }
+
+        .happy-shimmer-text__glyphs::after {
+            content: attr(data-text);
+        }
+
+        /*
+         * The ramp, placed against the band's box: three run lengths wide and
+         * sliding by two, as the single-line one is. It is measured in this
+         * word's own width: the run is `run-length / word-length` words wide,
+         * and this word starts `word-start / word-length` word widths into it.
+         * Lengths are counted in characters, which is close enough to widths
+         * that the band lines up from one word to the next.
+         */
+        .happy-shimmer-text__glyphs::before {
+            content: "";
+            position: absolute;
+            top: 0.5px;
+            bottom: 0.5px;
+            left: calc(-100% * var(--happy-shimmer-word-start) / var(--happy-shimmer-word-length));
+            width: calc(300% * var(--happy-shimmer-run-length) / var(--happy-shimmer-word-length));
+            background-image: linear-gradient(
+                90deg,
+                transparent 40%,
+                var(--happy-shimmer-highlight) 50%,
+                transparent 60%
+            );
+            will-change: transform;
+            animation-name: happy-shimmer-text-pass;
+            animation-duration: var(--happy-shimmer-duration);
+            animation-timing-function: linear;
+            animation-iteration-count: infinite;
+            animation-delay: calc(-1 * var(--happy-shimmer-offset) * var(--happy-shimmer-duration));
+        }
+
+        .happy-shimmer-text[data-paused] .happy-shimmer-text__glyphs::before {
+            animation-play-state: paused;
+        }
+
+        /*
+         * A word too long for its line breaks inside itself, and then it has no
+         * one box either: its band would be the rectangle from its first piece
+         * to its last, with the copy drawn across the middle of it. Such a band
+         * is more than a line tall, and draws nothing. That word rests until it
+         * fits on a line again; the words around it go on sweeping.
+         */
+        @container happy-shimmer-band (min-height: 2em) {
+            .happy-shimmer-text__glyphs {
+                display: none;
+            }
+        }
+    }
+}
+
+/* Two run lengths of travel across a ramp three long: the band sits mid-ramp,
+   so the run is crossed over the middle half of the loop and is clear at both
+   ends of it. */
+@keyframes happy-shimmer-text-pass {
+    from {
+        transform: translateX(calc(-200% / 3));
+    }
+
+    to {
+        transform: translateX(0);
+    }
+}
+
+.happy-shimmer-text[data-paused] {
+    animation-play-state: paused;
+}
+
+/*
+ * Tone names the text role, and the ramp follows from it through
+ * `currentColor`. It is also what keeps the reduced-motion text and any
+ * inherited decoration on the same colour as the sweep.
+ *
+ * `inherit` is the absence of a rule here: no tone claims the colour, so the
+ * element keeps whatever the surface around it decided. Paired with `sheen` the
+ * shimmer then costs the text nothing when the band is elsewhere — a sidebar row
+ * that is secondary at rest and full strength when unread stays exactly that,
+ * and the only difference from its neighbours is the band crossing it.
+ */
+.happy-shimmer-text[data-tone="default"] {
+    color: var(--text);
+}
+
+.happy-shimmer-text[data-tone="muted"] {
+    color: var(--text-secondary);
+}
+
+.happy-shimmer-text[data-tone="accent"] {
+    color: var(--text-link);
+}
+
+/*
+ * `sheen` is the other way round: the letters rest at full strength and the band
+ * is the pale one, a light wipe passing over text that is already at its normal
+ * colour. On a light theme that band is whiteish; on a dark one it is the dark
+ * surface, since both are the same move — briefly toward the page and back.
+ *
+ * Use it wherever the text is load-bearing and has to stay exactly as legible as
+ * its unshimmering neighbours, and `lift` where the dimmed resting state is
+ * itself the message that something is not finished.
+ */
+.happy-shimmer-text[data-sweep="sheen"] {
+    --happy-shimmer-rest: var(--happy-shimmer-color);
+    /* Nearly the page itself. The band has to be read against text that is
+       already secondary grey, and a half-strength wipe on grey is the one thing
+       this must not be: it reads as a smudge rather than as light moving. */
+    --happy-shimmer-highlight: color-mix(in srgb, var(--happy-shimmer-color) 15%, var(--surface));
+    /* A whole run fading that far would vanish for a moment rather than read
+       as light passing over it, so the breathing form stops well short. */
+    --happy-shimmer-breathe-rest: 1;
+    --happy-shimmer-breathe-highlight: 0.45;
+}
+
+/*
+ * The sweep is decoration over text that is already legible, so a reader who
+ * asked for less motion simply gets the text, at exactly the colour its sweep
+ * was built out of — and `inherit` at the colour it would have had if the
+ * shimmer had never been swapped in.
+ */
+@media (prefers-reduced-motion: reduce) {
+    .happy-shimmer-text {
+        animation: none;
+    }
+
+    .happy-shimmer-text[data-layered] {
+        -webkit-text-fill-color: currentColor;
+        -webkit-mask-image: none;
+        mask-image: none;
+    }
+
+    .happy-shimmer-text[data-layered] > .happy-shimmer-text__ramp {
+        display: none;
+    }
+}

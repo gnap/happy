@@ -143,7 +143,10 @@ function UserTextBlock(props: {
             <Ionicons name="alert-circle" size={18} color="#FF3B30" />
           </Pressable>
         )}
-        <View style={[styles.userMessageBubble, isSending && styles.userMessageBubbleSending, (isAcked || isDelivered) && styles.userMessageBubbleAcked]}>
+        <View
+          testID={`user-message-bubble-${props.message.id}`}
+          style={[styles.userMessageBubble, isSending && styles.userMessageBubbleSending, (isAcked || isDelivered) && styles.userMessageBubbleAcked]}
+        >
           {props.message.meta?.origin === 'peer' && (
             <Text style={styles.peerMessageLabel}>{t('session.peerMessage')}</Text>
           )}
@@ -310,19 +313,20 @@ const styles = StyleSheet.create((theme) => ({
     maxWidth: '100%',
     alignItems: 'flex-end',
     paddingHorizontal: 16,
-    marginBottom: 12,
+    marginBottom: 14,
   },
   userMessageRow: {
     flexDirection: 'row',
     alignItems: 'center',
-    maxWidth: '100%',
+    maxWidth: '76%',
     gap: 6,
   },
   userMessageBubble: {
     backgroundColor: theme.colors.userMessageBackground,
+    maxWidth: '100%',
     paddingHorizontal: 12,
-    paddingVertical: 4,
-    borderRadius: 12,
+    paddingVertical: 10,
+    borderRadius: 10,
     flexShrink: 1,
   },
   peerMessageLabel: {

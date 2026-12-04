@@ -1,0 +1,743 @@
+/*
+ * P-019 Happy Agent Surfaces: the header every Surface shares, the todo list,
+ * the state for a type this build cannot show, and the create dialog.
+ *
+ * A todo list is one centred column of cards, on the content column every
+ * page of the main lane reads down (`--happy-content-measure`), laid over the
+ * list's picture under a one-line header. A todo is a fixed 40px card on 4px
+ * gaps, because the reordering list places its rows by slot.
+ *
+ * Layout is flexbox throughout; colors, radii, and type come only from theme
+ * roles.
+ */
+
+/* ---- Picture and faces ------------------------------------------------- */
+
+.happy-surface-avatar {
+    display: flex;
+    flex: none;
+    align-items: center;
+    justify-content: center;
+    box-sizing: border-box;
+    overflow: hidden;
+    background-color: var(--surface-ripple);
+    background-position: center;
+    background-size: cover;
+    color: var(--text-secondary);
+}
+
+.happy-surface-avatar[data-size="xs"] {
+    width: 20px;
+    height: 20px;
+    border-radius: 6px;
+}
+
+.happy-surface-avatar[data-size="sm"] {
+    width: 28px;
+    height: 28px;
+    border-radius: 7px;
+}
+
+.happy-surface-avatar__image {
+    display: block;
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+}
+
+.happy-surface-members {
+    display: flex;
+    flex: none;
+    align-items: center;
+    gap: 4px;
+}
+
+.happy-surface-members__more {
+    color: var(--text-secondary);
+    font-size: 12px;
+    font-weight: 500;
+    line-height: 16px;
+    font-variant-numeric: tabular-nums;
+}
+
+/* ---- Header band --------------------------------------------------------
+   The band itself is the shared PanelHeader, so its height, inset, and drag
+   contract are a chat header's. These rules only lay out what it carries. */
+
+/* Measured so a narrow band can drop who made the Surface. Its name and its
+   controls stand on the edges of the page's text: the column the page states,
+   centred in the band, less how far into it the text starts. A page that states
+   none is on the content column every page of the main lane shares; one drawn
+   across the whole pane states `100%`. */
+.happy-agent-surface-header {
+    --happy-agent-surface-header-inline: calc(
+        max(0px, (100% - var(--happy-agent-surface-column, var(--happy-content-measure))) / 2) +
+            var(--happy-agent-surface-column-inset, var(--happy-content-gutter))
+    );
+    container-type: inline-size;
+    padding-inline: var(--happy-agent-surface-header-inline);
+}
+
+/* The name and who made it share one lane, which takes the band's free space
+   and pushes the faces to its far edge. */
+.happy-agent-surface-header__lead {
+    display: flex;
+    flex: 1 1 0%;
+    align-items: center;
+    gap: 8px;
+    min-width: 0;
+}
+
+.happy-agent-surface-header__marker {
+    flex: none;
+}
+
+.happy-agent-surface-header__title {
+    flex: 0 1 auto;
+    min-width: 0;
+    margin: 0;
+    overflow: hidden;
+    color: var(--text);
+    font-size: 15px;
+    font-weight: 600;
+    line-height: 20px;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.happy-agent-surface-header__dot {
+    flex: none;
+    width: 3px;
+    height: 3px;
+    border-radius: var(--happy-radius-pill);
+    background: var(--text-secondary);
+}
+
+/* Secondary to the name, so it gives up its width first. */
+.happy-agent-surface-header__creator {
+    flex: 0 4 auto;
+    min-width: 0;
+    overflow: hidden;
+    color: var(--text-secondary);
+    font-size: 12px;
+    font-weight: 400;
+    line-height: 16px;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+/* What the Surface's own page offers, before the faces. */
+.happy-agent-surface-header__actions {
+    display: flex;
+    flex: none;
+    align-items: center;
+    gap: 8px;
+}
+
+/* Pressed while the chat is open beside the Surface, as a hovered ghost button looks. */
+.happy-agent-surface-header__width[aria-pressed="true"],
+.happy-agent-surface-header__chat[aria-pressed="true"] {
+    background: var(--surface-ripple);
+    color: var(--text);
+}
+
+@container (max-width: 479px) {
+    .happy-agent-surface-header__dot,
+    .happy-agent-surface-header__creator {
+        display: none;
+    }
+}
+
+/* ---- Todo list page ---------------------------------------------------- */
+
+.happy-agent-todo-surface,
+.happy-agent-document-surface,
+.happy-agent-messages-surface,
+.happy-agent-surface-not-made,
+.happy-agent-surface-reference,
+.happy-agent-surface-unsupported {
+    display: flex;
+    flex: 1 1 0%;
+    flex-direction: column;
+    min-width: 0;
+    min-height: 0;
+    width: 100%;
+    background: var(--surface);
+    color: var(--text);
+    font-family: var(--happy-font-ui);
+    font-synthesis: none;
+}
+
+/* The picture stays put behind the column while it scrolls. */
+.happy-agent-todo-surface__scroll {
+    flex: 1 1 auto;
+    min-height: 0;
+    width: 100%;
+    background-color: var(--surface);
+    background-image: var(--happy-todo-backdrop-source);
+    background-position: center;
+    background-size: cover;
+}
+
+.happy-agent-todo-surface__scroll-viewport {
+    display: flex;
+    flex-direction: column;
+    overflow-y: auto;
+}
+
+/* The cards' column, which the header lines up with. */
+.happy-agent-todo-surface {
+    --happy-agent-surface-column: var(--happy-content-measure);
+    --happy-agent-surface-column-inset: var(--happy-content-gutter);
+}
+
+.happy-agent-todo-surface__content {
+    display: flex;
+    flex: 1 0 auto;
+    flex-direction: column;
+    align-self: center;
+    gap: 12px;
+    box-sizing: border-box;
+    width: 100%;
+    max-width: var(--happy-agent-surface-column);
+    padding: 24px var(--happy-agent-surface-column-inset) 48px;
+}
+
+/* Everything in the column is a card, so it reads over any part of the picture. */
+.happy-agent-todo-surface__empty {
+    border-radius: var(--happy-radius-md);
+    background: var(--surface);
+    box-shadow: 0 1px 3px var(--shadow-color);
+}
+
+.happy-agent-todo-surface__empty {
+    margin: 0;
+    padding: 10px 16px;
+    color: var(--text-secondary);
+    font-size: 13px;
+    line-height: 20px;
+}
+
+/* The add field is a card of its own, the same surface as the todos below it. */
+.happy-agent-todo-surface__add .happy-text-field__control {
+    border-color: transparent;
+    border-radius: var(--happy-radius-md);
+    background: var(--surface);
+    box-shadow: 0 1px 3px var(--shadow-color);
+}
+
+/* The rows, then the completed section below them. */
+.happy-agent-todo-surface__list {
+    gap: 16px;
+}
+
+.happy-agent-todo-surface__completed {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+}
+
+.happy-agent-todo-surface__completed-toggle {
+    display: flex;
+    align-self: flex-start;
+    align-items: center;
+    gap: 6px;
+    height: 28px;
+    margin: 0;
+    padding: 0 12px 0 10px;
+    border: 0;
+    border-radius: var(--happy-radius-pill);
+    background: var(--surface);
+    box-shadow: 0 1px 3px var(--shadow-color);
+    color: var(--text-secondary);
+    font: inherit;
+    font-size: 13px;
+    font-weight: 500;
+    line-height: 20px;
+    cursor: pointer;
+}
+
+.happy-agent-todo-surface__completed-toggle:hover {
+    background: var(--surface-pressed);
+    color: var(--text);
+}
+
+.happy-agent-todo-surface__completed-toggle:focus-visible {
+    outline: 2px solid var(--text-link);
+    outline-offset: -2px;
+}
+
+/* ---- Todo row ---------------------------------------------------------- */
+
+.happy-agent-todo-row {
+    display: flex;
+    flex: 1 1 auto;
+    align-items: center;
+    gap: 8px;
+    box-sizing: border-box;
+    min-width: 0;
+    padding: 0 6px 0 12px;
+    border-radius: var(--happy-radius-md);
+    background: var(--surface);
+    box-shadow: 0 1px 3px var(--shadow-color);
+}
+
+.happy-agent-todo-row:hover,
+.happy-agent-todo-row:focus-within {
+    background: var(--surface-high);
+}
+
+.happy-agent-todo-row__check {
+    display: flex;
+    flex: none;
+    align-items: center;
+}
+
+.happy-agent-todo-row__text {
+    flex: 1 1 auto;
+    min-width: 0;
+    height: 28px;
+    margin: 0;
+    padding: 0 4px;
+    overflow: hidden;
+    border: 0;
+    border-radius: var(--happy-radius-sm);
+    background: transparent;
+    color: var(--text);
+    font: inherit;
+    font-size: 14px;
+    line-height: 28px;
+    text-align: left;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    cursor: inherit;
+}
+
+.happy-agent-todo-row__text:focus-visible {
+    outline: 2px solid var(--text-link);
+    outline-offset: -2px;
+}
+
+.happy-agent-todo-row[data-completed] .happy-agent-todo-row__text {
+    color: var(--text-secondary);
+    text-decoration: line-through;
+}
+
+.happy-agent-todo-row__field {
+    flex: 1 1 auto;
+    min-width: 0;
+    height: 28px;
+    margin: 0;
+    padding: 0 4px;
+    box-sizing: border-box;
+    border: 0;
+    border-radius: var(--happy-radius-sm);
+    outline: 2px solid var(--text-link);
+    outline-offset: -2px;
+    background: var(--input-background);
+    color: var(--text);
+    font: inherit;
+    font-size: 14px;
+    line-height: 20px;
+}
+
+.happy-agent-todo-row__author {
+    flex: none;
+}
+
+/*
+ * A heading heads the cards below it rather than being one of them: the row is
+ * bare over the list's picture, with its label set on the row's floor so it
+ * sits with the section it names. It keeps the row's 40px slot, so a drag
+ * places it like any todo. While it is edited it is a card again, so the field
+ * reads against the surface it is typed on.
+ */
+.happy-agent-todo-row[data-kind="heading"]:not([data-editing]) {
+    align-items: flex-end;
+    padding-bottom: 6px;
+    padding-left: 4px;
+    background: transparent;
+    box-shadow: none;
+}
+
+.happy-agent-todo-row__heading {
+    display: flex;
+    flex: 1 1 auto;
+    min-width: 0;
+    margin: 0;
+    font: inherit;
+}
+
+.happy-agent-todo-row__heading-label {
+    flex: 0 1 auto;
+    min-width: 0;
+    height: 20px;
+    margin: 0;
+    padding: 0;
+    overflow: hidden;
+    border: 0;
+    border-radius: var(--happy-radius-sm);
+    background: transparent;
+    color: var(--text);
+    font: inherit;
+    font-size: 15px;
+    font-weight: 600;
+    line-height: 20px;
+    text-align: left;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    cursor: inherit;
+}
+
+.happy-agent-todo-row__heading-label:focus-visible {
+    outline: 2px solid var(--text-link);
+    outline-offset: 2px;
+}
+
+/* A heading in the completed section is history, not a section of the list. */
+.happy-agent-todo-row[data-completed] .happy-agent-todo-row__heading-label {
+    color: var(--text-secondary);
+    font-weight: 500;
+}
+
+/* The delete control keeps its lane and appears with the row's hover or focus. */
+.happy-agent-todo-row__delete {
+    flex: none;
+    opacity: 0;
+}
+
+.happy-agent-todo-row:hover .happy-agent-todo-row__delete,
+.happy-agent-todo-row:focus-within .happy-agent-todo-row__delete {
+    opacity: 1;
+}
+
+/* ---- Document page -----------------------------------------------------
+   The editor stands on the reading column under the shared scrollbar, or
+   across the whole pane; a document only to be read is the shared Markdown
+   reader, on the same column. The column's 64px insets are the editor's
+   gutters, wide enough for the side menu beside each block, so the text and
+   the header's name start on one line. The column is the content column
+   widened by what those gutters take beyond its own, so the text stands where
+   every other page's content does and the side menu hangs out past it. */
+
+.happy-agent-document-surface {
+    --happy-agent-surface-column-inset: 64px;
+    --happy-agent-surface-column: calc(
+        var(--happy-content-measure) + 2 *
+            (var(--happy-agent-surface-column-inset) - var(--happy-content-gutter))
+    );
+}
+
+.happy-agent-messages-surface[data-width="expanded"] {
+    --happy-agent-surface-column: 100%;
+}
+
+.happy-agent-document-surface .happy-document-editor .bn-editor {
+    max-width: var(--happy-agent-surface-column);
+    padding-inline: var(--happy-agent-surface-column-inset);
+}
+
+.happy-agent-document-surface .happy-markdown-document__body {
+    max-width: var(--happy-agent-surface-column);
+    padding-inline: var(--happy-agent-surface-column-inset);
+}
+
+.happy-agent-document-surface__reading {
+    display: flex;
+    flex: 1 1 0%;
+    flex-direction: column;
+    min-width: 0;
+    min-height: 0;
+}
+
+.happy-agent-document-surface__scroll {
+    flex: 1 1 0%;
+    min-height: 0;
+    width: 100%;
+}
+
+.happy-agent-document-surface__scroll-viewport {
+    display: flex;
+    flex-direction: column;
+    overflow-y: auto;
+}
+
+.happy-agent-document-surface__save {
+    color: var(--text-secondary);
+    font-size: 12px;
+    line-height: 16px;
+    white-space: nowrap;
+}
+
+/* The page has no band of its own to say it in, so it sits at the page's top
+   corner, over the margin, and moves nothing as it comes and goes. */
+.happy-agent-document-surface {
+    position: relative;
+}
+
+.happy-agent-document-surface > .happy-agent-document-surface__save {
+    position: absolute;
+    top: 8px;
+    right: 16px;
+    z-index: 1;
+}
+
+/* One quiet line on the text's own edges, above the text it is about. */
+.happy-agent-document-surface__notice {
+    display: flex;
+    flex: none;
+    align-items: center;
+    align-self: center;
+    box-sizing: border-box;
+    width: calc(100% - 2 * var(--happy-agent-surface-column-inset));
+    max-width: calc(
+        var(--happy-agent-surface-column) - 2 * var(--happy-agent-surface-column-inset)
+    );
+    min-height: 32px;
+    margin: 8px 0 0;
+    padding: 7px 12px;
+    border-radius: var(--happy-radius-md);
+    background: var(--surface-ripple);
+    color: var(--text-secondary);
+    font-size: 13px;
+    line-height: 18px;
+}
+
+.happy-agent-document-surface__missing {
+    display: flex;
+    flex: 1 1 auto;
+    align-items: center;
+    justify-content: center;
+    min-height: 0;
+    padding: 24px;
+}
+
+/* ---- Chat page --------------------------------------------------------- */
+
+/*
+ * The conversation and its composer are centred on the content column, as a
+ * conversation with an agent is, or across the whole pane; the scrollport
+ * stays full-bleed and only its content column is capped. The header's name
+ * starts over the faces, 20px into the column as every message is. The
+ * column is `CONTENT_MEASURE`, which the rows are laid out against.
+ */
+.happy-agent-messages-surface {
+    --happy-agent-surface-column: var(--happy-content-measure);
+    --happy-agent-surface-column-inset: 20px;
+}
+
+/* Across the whole pane, the composer goes with the transcript. */
+.happy-agent-messages-surface[data-width="expanded"] {
+    --happy-content-measure: 100%;
+}
+
+.happy-agent-messages-surface .happy-message-list__content {
+    width: 100%;
+    max-width: var(--happy-agent-surface-column);
+    margin-inline: auto;
+}
+
+.happy-agent-messages-surface__empty {
+    display: flex;
+    flex: 1 1 auto;
+    align-items: center;
+    justify-content: center;
+    min-height: 0;
+    padding: 24px;
+}
+
+.happy-agent-messages-surface__row {
+    position: relative;
+}
+
+/* The message being edited in the composer is marked where it stands. */
+.happy-agent-messages-surface__row[data-editing] .happy-message {
+    background: var(--surface-pressed);
+}
+
+/*
+ * A floating toolbar over the reader's own message. It leaves the flow on
+ * purpose: rows are laid out from their text alone, so controls that came and
+ * went with the pointer may not move anything. It straddles the row's top
+ * edge, over the padding between messages rather than over the text.
+ */
+.happy-agent-messages-surface__actions {
+    position: absolute;
+    top: -14px;
+    right: 20px;
+    z-index: 1;
+    display: flex;
+    gap: 2px;
+    padding: 2px;
+    border: 1px solid var(--divider);
+    /* Parallel to the small buttons' corners, 3px inside it. */
+    border-radius: calc(var(--happy-radius-sm) + 3px);
+    background: var(--surface);
+    box-shadow: 0 1px 3px var(--shadow-color);
+    opacity: 0;
+    pointer-events: none;
+}
+
+.happy-agent-messages-surface__row:hover .happy-agent-messages-surface__actions,
+.happy-agent-messages-surface__actions:focus-within {
+    opacity: 1;
+    pointer-events: auto;
+}
+
+.happy-agent-messages-surface__above-composer {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+}
+
+.happy-agent-messages-surface__editing {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    padding-left: 12px;
+    color: var(--text-secondary);
+    font-size: 13px;
+    line-height: 20px;
+}
+
+.happy-agent-messages-surface__confirm {
+    margin: 0;
+    color: var(--text-secondary);
+    font-size: 14px;
+    line-height: 20px;
+}
+
+/* ---- Unsupported type -------------------------------------------------- */
+
+.happy-agent-surface-not-made__body,
+.happy-agent-surface-reference__body,
+.happy-agent-surface-unsupported__body {
+    display: flex;
+    flex: 1 1 auto;
+    align-items: center;
+    justify-content: center;
+    min-height: 0;
+    padding: 24px;
+}
+
+/* ---- Create dialog ----------------------------------------------------- */
+
+.happy-agent-surface-create-dialog {
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+    min-width: 0;
+    color: var(--text);
+    font-family: var(--happy-font-ui);
+    font-synthesis: none;
+}
+
+.happy-agent-surface-create-dialog__picture {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    min-width: 0;
+}
+
+.happy-agent-surface-create-dialog__preview {
+    display: flex;
+    flex: none;
+    align-items: center;
+    justify-content: center;
+    width: 44px;
+    height: 44px;
+    overflow: hidden;
+    border-radius: 10px;
+    background: var(--surface-ripple);
+    color: var(--text-secondary);
+}
+
+.happy-agent-surface-create-dialog__preview img {
+    display: block;
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+}
+
+.happy-agent-surface-create-dialog__picture-text {
+    display: flex;
+    flex: 1 1 auto;
+    flex-direction: column;
+    min-width: 0;
+}
+
+.happy-agent-surface-create-dialog__picture-label {
+    font-size: 13px;
+    font-weight: 500;
+    line-height: 20px;
+}
+
+.happy-agent-surface-create-dialog__picture-hint {
+    color: var(--text-secondary);
+    font-size: 12px;
+    line-height: 16px;
+}
+
+.happy-agent-surface-create-dialog__picture-hint[data-invalid] {
+    color: var(--text-destructive);
+}
+
+/* ---- Shared chat panel ---------------------------------------------------
+   The column beside a Surface. Its header band is a PanelHeader, level with
+   the Surface's own; the conversation under it fills what is left. */
+
+.happy-agent-surface-chat {
+    display: flex;
+    flex: 1 1 0%;
+    flex-direction: column;
+    min-width: 0;
+    min-height: 0;
+    height: 100%;
+    background: var(--surface);
+    color: var(--text);
+    font-family: var(--happy-font-ui);
+    font-synthesis: none;
+}
+
+.happy-agent-surface-chat__lead {
+    display: flex;
+    flex: 1 1 0%;
+    align-items: baseline;
+    gap: 8px;
+    min-width: 0;
+}
+
+.happy-agent-surface-chat__title {
+    flex: none;
+    margin: 0;
+    color: var(--text);
+    font-size: 15px;
+    font-weight: 600;
+    line-height: 20px;
+}
+
+/* Secondary to the title, so it gives up its width first. */
+.happy-agent-surface-chat__scope {
+    flex: 0 1 auto;
+    min-width: 0;
+    overflow: hidden;
+    color: var(--text-secondary);
+    font-size: 12px;
+    line-height: 16px;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.happy-agent-surface-chat__body {
+    display: flex;
+    flex: 1 1 auto;
+    flex-direction: column;
+    align-items: stretch;
+    justify-content: center;
+    min-height: 0;
+}
+
+.happy-agent-surface-chat[data-phase="open"] .happy-agent-surface-chat__body {
+    justify-content: flex-start;
+}

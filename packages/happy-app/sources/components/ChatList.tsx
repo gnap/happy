@@ -38,8 +38,8 @@ const TimeDivider = React.memo(({ kind, at }: { kind: DividerKind; at: number })
             ? `${formatDividerDate(at, Date.now())} ${formatClock(at)}`
             : formatClock(at);
     return (
-        <View style={styles.dividerRow}>
-            <Text style={[styles.dividerText, { color: theme.colors.textSecondary, backgroundColor: theme.colors.surfaceHigh }]}>{label}</Text>
+        <View style={styles.dividerRow} testID="chat-time-divider-row">
+            <Text testID="chat-time-divider" style={[styles.dividerText, { color: theme.colors.textSecondary }]}>{label}</Text>
         </View>
     );
 });
@@ -258,13 +258,11 @@ const ChatListInternal = React.memo((props: {
 const styles = StyleSheet.create({
     dividerRow: {
         alignItems: 'center',
-        paddingVertical: 10,
+        paddingVertical: 12,
     },
     dividerText: {
-        fontSize: 12,
-        paddingHorizontal: 8,
-        paddingVertical: 2,
-        borderRadius: 10,
-        overflow: 'hidden',
+        fontSize: 11,
+        fontWeight: '500',
+        letterSpacing: 0.2,
     },
 });

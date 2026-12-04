@@ -1,0 +1,131 @@
+/*
+ * C-238 HappyAgentCreateBotPage — what is decided about a bot before it exists,
+ * standing in the body of the conversation it is about to become.
+ *
+ * The panel is the empty content of a conversation view: one centred column,
+ * the title and lede over the name, with Create beside the name. The column
+ * is the vertical middle of the body. The well, radius and placeholder are
+ * TextField's and Button's own; the name's focus follows the composer's
+ * rather than TextField's, so the two inputs on the page answer focus the
+ * same way. It is the task page's layout, because a bot is made the same way.
+ */
+
+.happy-agent-create-bot,
+.happy-agent-create-bot * {
+    box-sizing: border-box;
+}
+
+.happy-agent-create-bot {
+    display: flex;
+    flex: 1 0 auto;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 24px;
+    margin: 0 auto;
+    padding: 32px 24px;
+    width: 100%;
+    max-width: var(--happy-content-measure);
+    color: var(--text);
+    font-family: var(--happy-font-ui);
+    font-synthesis: none;
+}
+
+.happy-agent-create-bot__header {
+    display: flex;
+    flex: none;
+    flex-direction: column;
+    align-items: center;
+    gap: 8px;
+    text-align: center;
+}
+
+/* The scene over the title, at the size and spacing a setup page gives its
+   own. The square is reserved whether the art arrives or not: the scene draws
+   nothing until its worker runtime loads, and never in an engine that cannot
+   have one, so the box is what keeps the title from moving when it appears. */
+.happy-agent-create-bot__stage {
+    display: flex;
+    flex: none;
+    align-items: center;
+    justify-content: center;
+    width: 80px;
+    height: 80px;
+    margin-bottom: 8px;
+}
+
+.happy-agent-create-bot__title {
+    margin: 0;
+    color: var(--text);
+    font-family: var(--happy-font-ui);
+    font-size: 24px;
+    font-weight: 600;
+    line-height: 32px;
+    letter-spacing: -0.2px;
+}
+
+/* Two sentences in the reading size, held to a measure a sentence can be
+   read across without the eye losing the line. */
+.happy-agent-create-bot__lede {
+    margin: 0;
+    max-width: 440px;
+    color: var(--text-secondary);
+    font-family: var(--happy-font-ui);
+    font-size: 14px;
+    font-weight: 400;
+    line-height: 20px;
+    letter-spacing: 0;
+}
+
+/* The name and Create, and what is said about them, 8px apart. */
+.happy-agent-create-bot__below {
+    display: flex;
+    flex: none;
+    flex-direction: column;
+    align-items: stretch;
+    gap: 8px;
+    width: 100%;
+    max-width: 360px;
+}
+
+.happy-agent-create-bot__row {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+}
+
+.happy-agent-create-bot__name {
+    flex: 1 1 auto;
+    min-width: 0;
+}
+
+/*
+ * The name takes focus the way the composer under it does: no hairline at
+ * rest, the quiet divider hairline while typing, and no ring. Both are the
+ * same well on the same page, and the one the reader types into first must
+ * not light up harder than the one it hands off to.
+ */
+.happy-agent-create-bot__name .happy-text-field__control {
+    border-color: transparent;
+}
+
+.happy-agent-create-bot__name .happy-text-field__control:focus-within {
+    border-color: var(--divider);
+    outline: none;
+}
+
+.happy-agent-create-bot__create {
+    flex: none;
+}
+
+/* Why the bot cannot be made right now, in the quiet size, directly under the
+   control it disables. */
+.happy-agent-create-bot__reason {
+    margin: 0;
+    color: var(--text-secondary);
+    font-family: var(--happy-font-ui);
+    font-size: 12px;
+    font-weight: 400;
+    line-height: 18px;
+    text-align: center;
+}

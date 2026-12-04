@@ -1,0 +1,207 @@
+/*
+ * AgentToolSection: one run of tool calls as a single grey transcript line.
+ * AnsweredQuestionLine is the same line for a question the reader answered.
+ * Live, the line is the run's latest call; ended, it says what the run was
+ * made of and how long it took. One replaces another letter by letter. Both
+ * are one 32px row, so a call arriving and a section ending move nothing
+ * around them. Layout is flexbox throughout; colors and type come only from
+ * theme roles.
+ *
+ * `conversationRowHeight` mirrors the 32px line. A change to it must be made
+ * there too.
+ */
+
+.happy-tool-section {
+    box-sizing: border-box;
+    display: flex;
+    flex: none;
+    flex-direction: column;
+    width: 100%;
+    min-width: 0;
+    /* The transcript's own 30px inset on both sides, and 4px around the 24px
+       line: the 32px a tool row has always taken. */
+    padding: 4px 30px;
+    font-family: var(--happy-font-ui);
+}
+
+/* A tool-first turn puts its first section inside the Message that owns the
+   agent identity line. Message already supplies the transcript inset. */
+.happy-message--activity-lead .happy-tool-section {
+    padding-right: 0;
+    padding-left: 0;
+}
+
+.happy-tool-section__line {
+    /* The line a leaving call is laid over while it goes. */
+    position: relative;
+    display: flex;
+    flex-direction: row;
+    align-items: center;
+    width: 100%;
+    min-width: 0;
+    height: 24px;
+}
+
+/* Whatever the line shows: the latest call, or the run summed up.
+   All of it is one grey sentence, a size under the prose around it. */
+.happy-tool-section__item {
+    display: flex;
+    flex: 0 1 auto;
+    flex-direction: row;
+    align-items: center;
+    gap: 6px;
+    min-width: 0;
+    max-width: 100%;
+    height: 24px;
+    font-size: 14px;
+    line-height: 20px;
+    color: var(--warning);
+    white-space: nowrap;
+}
+
+/* A line arrives the way a reply does in the mobile app: a character at a
+   time (see ArrivingText). Its glyph is the first of them, and comes in the
+   same way. */
+.happy-tool-section__item[data-arrives] .happy-agent-activity__glyph,
+.happy-tool-section__item[data-arrives] .happy-tool-section__glyph {
+    animation: happy-arriving-text-glyph 200ms ease-in-out both;
+}
+
+/* The line it replaces is laid under it as an overlay, so the arriving line
+   already has the row, and goes letter by letter on the same clock: each
+   character leaves as the one taking its place arrives, and what is left past
+   the new line's end goes on leaving in the same order. Its glyph goes first.
+   Once the last character is out the line is taken away whole, so nothing a
+   call draws that is not a character can stay behind. */
+.happy-tool-section__item[data-state="leaving"] {
+    position: absolute;
+    top: 0;
+    left: 0;
+    visibility: hidden;
+    transition: visibility 0s linear 700ms;
+    pointer-events: none;
+}
+
+.happy-tool-section__item[data-state="leaving"] .happy-agent-activity__glyph {
+    animation:
+        happy-arriving-text-glyph 200ms ease-in-out both,
+        happy-arriving-text-leave 160ms ease-in-out forwards;
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .happy-tool-section__item[data-arrives] .happy-agent-activity__glyph,
+    .happy-tool-section__item[data-arrives] .happy-tool-section__glyph,
+    .happy-tool-section__item[data-state="leaving"] .happy-agent-activity__glyph {
+        animation: none;
+    }
+
+    .happy-tool-section__item[data-state="leaving"] {
+        transition: none;
+    }
+}
+
+/* The call itself is the activity row's own mark, verb, and subject. The
+   row's transcript insets belong to the section here, so it hugs its words. */
+.happy-tool-section .happy-tool-section__call.happy-agent-activity-row {
+    flex: 0 1 auto;
+    width: auto;
+    min-width: 0;
+    padding: 0;
+}
+
+.happy-tool-section .happy-tool-section__call .happy-agent-activity,
+.happy-tool-section .happy-tool-section__call .happy-agent-activity__line,
+.happy-tool-section .happy-tool-section__call .happy-agent-activity__header {
+    width: auto;
+    min-width: 0;
+    max-width: 100%;
+}
+
+.happy-tool-section .happy-tool-section__call .happy-agent-activity__text {
+    flex: 0 1 auto;
+}
+
+.happy-tool-section .happy-tool-section__call button.happy-agent-activity__header {
+    cursor: pointer;
+}
+
+/* What an edit added and removed is part of the same grey sentence. */
+.happy-tool-section .happy-tool-section__call .happy-agent-activity__added,
+.happy-tool-section .happy-tool-section__call .happy-agent-activity__deleted {
+    color: var(--warning);
+}
+
+/* The same fixed square a tool row's glyph takes, on the same column. */
+.happy-tool-section__glyph {
+    display: flex;
+    flex: none;
+    align-items: center;
+    justify-content: center;
+    width: 14px;
+    height: 14px;
+    color: var(--text-secondary);
+}
+
+/* What the run was made of, then how long it took. Where the row is too
+   narrow for all of it, the kinds end in an ellipsis and the duration stays. */
+.happy-tool-section__facts {
+    display: flex;
+    flex: 0 1 auto;
+    flex-direction: row;
+    align-items: center;
+    min-width: 0;
+    font-variant-numeric: tabular-nums;
+}
+
+.happy-tool-section__kinds,
+.happy-answered-question__text {
+    flex: 0 1 auto;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+/* Its separator opens it, and keeps its space at the start of the box. */
+.happy-tool-section__duration {
+    flex: none;
+    white-space: pre;
+}
+
+.happy-tool-section .happy-tool-section__line > .happy-agent-activity__time {
+    top: 2px;
+}
+
+/* Arriving, the kinds' characters are the run itself, so the same ellipsis
+   takes the ones that do not fit: as one inline-block, the whole summary
+   would be cut as a single box. */
+.happy-tool-section__kinds .happy-arriving-text {
+    display: inline;
+}
+
+/* AnsweredQuestionLine: what a question was called reads as a tool row's verb
+   does, and the answer beside it in the line's grey. */
+.happy-answered-question__header {
+    font-weight: 500;
+    color: var(--text-secondary);
+}
+
+/* How a call ended is not this line's news. A failed call keeps its own verb
+   and glyph, in the grey every other call on the line is drawn in. */
+.happy-tool-section
+    .happy-tool-section__call
+    .happy-agent-activity[data-failed]
+    .happy-agent-activity__glyph,
+.happy-tool-section
+    .happy-tool-section__call
+    .happy-agent-activity[data-failed]
+    .happy-agent-activity__verb {
+    color: var(--text-secondary);
+}
+
+.happy-tool-section
+    .happy-tool-section__call
+    .happy-agent-activity[data-failed]
+    .happy-agent-activity__text {
+    color: var(--warning);
+}

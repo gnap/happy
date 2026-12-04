@@ -1,0 +1,263 @@
+/*
+ * C-271 SegmentedProgress — one track per step, laid side by side.
+ *
+ * The tracks are the same width and the same 4px height as every other bar in
+ * the system, so the only things that differ between steps are how much ink is
+ * in each one and which label is lit. Nothing here resizes between states: a
+ * step becoming live must change the drawing, not the layout, because these are
+ * watched while they advance on their own.
+ */
+.happy-segmented-progress {
+    display: flex;
+    flex: none;
+    align-items: flex-start;
+    gap: 8px;
+    width: 100%;
+}
+
+.happy-segmented-progress__segment {
+    appearance: none;
+    padding: 0;
+    border: 0;
+    background: none;
+    text-align: left;
+    display: flex;
+    /* Equal tracks: the steps take wildly different times and are not
+       comparable, so a bar weighted by any of them would be a schedule. */
+    flex: 1 1 0;
+    flex-direction: column;
+    gap: 8px;
+    min-width: 0;
+}
+
+.happy-segmented-progress__track {
+    position: relative;
+    display: flex;
+    overflow: hidden;
+    width: 100%;
+    height: 4px;
+    border-radius: var(--happy-radius-pill);
+    background: var(--surface-selected);
+}
+
+/* Where the sequence stopped. The track itself carries the mark rather than the
+   fill, because a filled bar says the step completed. */
+.happy-segmented-progress__segment[data-state="failed"] .happy-segmented-progress__track {
+    background: var(--text-destructive);
+}
+
+/*
+ * The empty sweep, on the track rather than on the fill, so a step that starts
+ * counting part-way through leaves zero exactly once and only ever travels
+ * forwards.
+ *
+ * It runs whenever a live step has nothing in it yet, whether or not the step
+ * can count itself. A measured step still at zero has the same amount to show
+ * as an unmeasured one — nothing — and an empty bar holding still is read as a
+ * bar that has died, which is precisely the wrong thing to say at the moment
+ * the work has only just started. The sweep asserts no position; it says the
+ * step is alive, which is the one thing actually known.
+ */
+.happy-segmented-progress__segment[data-empty="true"][data-state="running"]
+    .happy-segmented-progress__track::after {
+    content: "";
+    position: absolute;
+    inset-block: 0;
+    width: 40%;
+    border-radius: inherit;
+    background: var(--text);
+    animation: happy-segmented-progress-sweep 1.15s ease-in-out infinite;
+}
+
+@keyframes happy-segmented-progress-sweep {
+    from {
+        transform: translateX(-100%);
+    }
+    to {
+        transform: translateX(250%);
+    }
+}
+
+/* Nothing to animate, and nothing to imply: the segment keeps its empty track,
+   which is the same thing the sweep was saying without the movement. */
+@media (prefers-reduced-motion: reduce) {
+    .happy-segmented-progress__segment[data-empty="true"][data-state="running"]
+        .happy-segmented-progress__track::after {
+        animation: none;
+    }
+}
+
+/*
+ * A measured-progress fill is the page's full ink rather than an accent: this
+ * is usually the only thing moving on the surface it sits on, and it means what
+ * the primary action beside it means. User-paced steps refine that ink below.
+ * The width is eased because the counts behind it arrive in bursts; the ease
+ * never shows a position the step has not reached.
+ *
+ * The fill is the track's full width, slid in from the left by the share it
+ * has not reached and clipped by the track, so it moves on the compositor
+ * while keeping its own rounded leading end, as a widening fill would.
+ */
+.happy-segmented-progress__fill {
+    display: block;
+    flex: none;
+    width: 100%;
+    height: 100%;
+    border-radius: inherit;
+    background: var(--text);
+    transform: translateX(calc((var(--happy-progress, 0) - 1) * 100%));
+    transition: transform 260ms ease-out;
+}
+
+/*
+ * An empty segment paints no fill at all. Slid a full width to the left, the
+ * fill's trailing edge shares a device pixel with the track's rounded clip
+ * wherever the track starts between pixels, and the two partial coverages
+ * multiply into a sliver of full ink at the left of a track that should be
+ * bare. Equal tracks across a window seldom start on a whole pixel, so the
+ * fill is taken out of paint instead of trusted to be clipped. It leaves only
+ * once it has finished sliding out, and returns the moment it has a share to
+ * show.
+ */
+.happy-segmented-progress__segment[data-empty="true"] .happy-segmented-progress__fill {
+    visibility: hidden;
+    transition:
+        transform 260ms ease-out,
+        visibility 0s linear 260ms;
+}
+
+/* Grows from empty even when its first paint already carries a number: a bar
+   that appears part full reads as one that lost its beginning. A row of steps
+   is not a measurement filling up: it appears where it stands, and glides only
+   when the step changes. */
+@starting-style {
+    .happy-segmented-progress:not([data-mode="steps"]) .happy-segmented-progress__fill {
+        transform: translateX(-100%);
+    }
+}
+
+.happy-segmented-progress__label {
+    overflow: hidden;
+    color: var(--text-secondary);
+    font-family: var(--happy-font-ui);
+    font-size: 11px;
+    font-weight: 500;
+    line-height: 16px;
+    letter-spacing: 0;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+/* A step that has not begun is legible but plainly not the subject; the live
+   step is. Weight stays put in every state so no label reflows as it lights. */
+.happy-segmented-progress__segment[data-state="pending"] .happy-segmented-progress__label {
+    opacity: 0.5;
+}
+
+.happy-segmented-progress__segment[data-state="running"] .happy-segmented-progress__label {
+    color: var(--text);
+}
+
+.happy-segmented-progress__segment[data-state="failed"] .happy-segmented-progress__label {
+    color: var(--text-destructive);
+}
+
+/* The same restart tracks, presented as a user-paced step indicator. */
+.happy-segmented-progress[data-mode="steps"] .happy-segmented-progress__segment {
+    gap: 4px;
+}
+
+.happy-segmented-progress[data-mode="steps"] .happy-segmented-progress__track::after {
+    display: none;
+}
+
+/* A step you can return to says so by responding to the pointer, not by
+   carrying a second control beside its label. */
+.happy-segmented-progress__segment[data-selectable] {
+    cursor: pointer;
+}
+
+.happy-segmented-progress__segment[data-selectable]:hover .happy-segmented-progress__label {
+    color: var(--text);
+    opacity: 1;
+}
+
+.happy-segmented-progress__segment[data-selectable]:focus-visible {
+    outline: 2px solid var(--text);
+    outline-offset: 4px;
+    border-radius: var(--happy-radius-sm);
+}
+
+/* Inverse ink follows the primary tint or the foreground of its backdrop. */
+.happy-segmented-progress[data-tone="inverse"] {
+    color: var(--button-primary-tint);
+}
+
+.happy-segmented-progress[data-tone="inverse"] .happy-segmented-progress__segment {
+    color: inherit;
+}
+
+.happy-segmented-progress[data-tone="inverse"] .happy-segmented-progress__track {
+    background: color-mix(in srgb, currentColor 20%, transparent);
+}
+
+.happy-segmented-progress[data-tone="inverse"] .happy-segmented-progress__fill {
+    background: currentColor;
+}
+
+/* A user-paced current step occupies the whole track, but its rendered ink
+   strength sits exactly midway between an untouched 20% track and a completed
+   100% fill. The 50% fill paints over the 20% track beneath it, producing 60%
+   effective ink: the midpoint between those two endpoint states. */
+.happy-segmented-progress[data-mode="steps"][data-tone="inverse"]
+    .happy-segmented-progress__segment[data-state="running"]
+    .happy-segmented-progress__fill {
+    background: color-mix(in srgb, currentColor 50%, transparent);
+}
+
+.happy-segmented-progress[data-tone="inverse"] .happy-segmented-progress__track::after {
+    background: currentColor;
+}
+
+.happy-segmented-progress[data-tone="inverse"] .happy-segmented-progress__label {
+    color: inherit;
+}
+
+.happy-segmented-progress[data-tone="inverse"]
+    .happy-segmented-progress__segment[data-selectable]:hover
+    .happy-segmented-progress__label {
+    color: inherit;
+}
+
+.happy-segmented-progress[data-tone="inverse"]
+    .happy-segmented-progress__segment[data-selectable]:focus-visible {
+    outline-color: currentColor;
+}
+
+.happy-segmented-progress[data-tone="inverse"]
+    .happy-segmented-progress__segment[data-state="failed"]
+    .happy-segmented-progress__track {
+    background: var(--text-destructive);
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .happy-segmented-progress[data-mode="steps"] .happy-segmented-progress__fill,
+    .happy-segmented-progress[data-mode="steps"]
+        .happy-segmented-progress__segment[data-empty="true"]
+        .happy-segmented-progress__fill {
+        transition: none;
+    }
+}
+
+/* A host that names the live step itself keeps only the tracks. */
+.happy-segmented-progress[data-labels="hidden"] {
+    gap: 6px;
+}
+
+.happy-segmented-progress[data-labels="hidden"] .happy-segmented-progress__segment {
+    gap: 0;
+}
+
+.happy-segmented-progress[data-labels="hidden"] .happy-segmented-progress__label {
+    display: none;
+}

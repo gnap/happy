@@ -1,0 +1,357 @@
+/*
+ * C-171 MarkdownDocument — a Markdown file read as a document.
+ *
+ * A full-bleed scrollport with no spacing of its own; the inner article carries
+ * the reading measure, the gutters, and the block rhythm. The type ramp is the
+ * document one — larger than a chat body, with headings that separate sections
+ * by size and space rather than by rules. Every color and radius is a token.
+ */
+
+.happy-markdown-document,
+.happy-markdown-document * {
+    box-sizing: border-box;
+}
+
+.happy-markdown-document {
+    flex: 1 1 0%;
+    min-width: 0;
+    min-height: 0;
+    background: var(--surface);
+    font-family: var(--happy-font-ui);
+    font-synthesis: none;
+    color: var(--text);
+}
+
+.happy-markdown-document__viewport {
+    display: flex;
+    flex-direction: column;
+    overflow: auto;
+}
+
+.happy-markdown-document__body {
+    display: flex;
+    flex: 0 0 auto;
+    flex-direction: column;
+    width: 100%;
+    max-width: var(--happy-document-measure);
+    margin: 0 auto;
+    padding: var(--happy-document-inset);
+    padding-bottom: 64px;
+    font-size: 15px;
+    line-height: 24px;
+}
+
+/* Block children stack on one rhythm rather than on their intrinsic margins,
+   so a document made of paragraphs and one made of lists read the same. */
+.happy-markdown-document__body > * {
+    margin: 0;
+    min-width: 0;
+}
+
+.happy-markdown-document__body > * + * {
+    margin-top: 16px;
+}
+
+/* ---- Headings --------------------------------------------------------- */
+
+.happy-markdown-document__body h1,
+.happy-markdown-document__body h2,
+.happy-markdown-document__body h3,
+.happy-markdown-document__body h4,
+.happy-markdown-document__body h5,
+.happy-markdown-document__body h6 {
+    color: var(--text);
+    font-weight: 600;
+    letter-spacing: -0.01em;
+}
+
+/* A heading opens a section, so it takes more air above it than the rhythm
+   between siblings gives. The first block in the document is not opening
+   anything and keeps the article's own top gutter. */
+.happy-markdown-document__body > h1 + *,
+.happy-markdown-document__body > h2 + *,
+.happy-markdown-document__body > h3 + *,
+.happy-markdown-document__body > h4 + *,
+.happy-markdown-document__body > h5 + *,
+.happy-markdown-document__body > h6 + * {
+    margin-top: 8px;
+}
+
+.happy-markdown-document__body > * + h1,
+.happy-markdown-document__body > * + h2 {
+    margin-top: 32px;
+}
+
+.happy-markdown-document__body > * + h3,
+.happy-markdown-document__body > * + h4,
+.happy-markdown-document__body > * + h5,
+.happy-markdown-document__body > * + h6 {
+    margin-top: 24px;
+}
+
+.happy-markdown-document__body h1 {
+    font-size: 28px;
+    font-weight: 700;
+    line-height: 36px;
+}
+
+.happy-markdown-document__body h2 {
+    font-size: 21px;
+    line-height: 28px;
+}
+
+.happy-markdown-document__body h3 {
+    font-size: 17px;
+    line-height: 24px;
+}
+
+.happy-markdown-document__body h4,
+.happy-markdown-document__body h5,
+.happy-markdown-document__body h6 {
+    font-size: 15px;
+    line-height: 24px;
+}
+
+.happy-markdown-document__body h5,
+.happy-markdown-document__body h6 {
+    color: var(--text-secondary);
+}
+
+/* ---- Inline ----------------------------------------------------------- */
+
+.happy-markdown-document__body strong {
+    font-weight: 700;
+}
+
+.happy-markdown-document__body em {
+    font-style: italic;
+}
+
+.happy-markdown-document__body del {
+    color: var(--text-secondary);
+}
+
+.happy-markdown-document__link {
+    color: var(--text-link);
+    text-decoration: underline;
+    text-underline-offset: 2px;
+    overflow-wrap: anywhere;
+}
+
+.happy-markdown-document__link--file {
+    display: inline;
+    margin: 0;
+    padding: 0;
+    border: 0;
+    background: none;
+    font: inherit;
+    text-align: left;
+    cursor: pointer;
+}
+
+.happy-markdown-document__link:hover {
+    opacity: 0.8;
+}
+
+.happy-markdown-document__image {
+    color: var(--text-secondary);
+    font-style: italic;
+}
+
+/* A picture that is part of the document's own bundle, set inside the reading
+   measure and never wider than it. */
+.happy-markdown-document__picture {
+    display: block;
+    max-width: 100%;
+    height: auto;
+    border-radius: var(--happy-radius-md);
+}
+
+/* A picture opens full screen on a click, the way one in the chat does. */
+.happy-markdown-document__picture-open {
+    display: block;
+    max-width: 100%;
+    margin: 0;
+    padding: 0;
+    border: 0;
+    border-radius: var(--happy-radius-md);
+    background: none;
+    cursor: zoom-in;
+}
+
+.happy-markdown-document__picture-open:focus-visible {
+    outline: 2px solid var(--radio-active);
+    outline-offset: 2px;
+}
+
+/* ---- Lists ------------------------------------------------------------ */
+
+.happy-markdown-document__body ul,
+.happy-markdown-document__body ol {
+    padding-left: 24px;
+}
+
+.happy-markdown-document__body ul {
+    list-style: disc outside;
+}
+
+.happy-markdown-document__body ol {
+    list-style: decimal outside;
+}
+
+.happy-markdown-document__body li::marker {
+    color: var(--text-secondary);
+}
+
+.happy-markdown-document__body li + li {
+    margin-top: 4px;
+}
+
+.happy-markdown-document__body li > ul,
+.happy-markdown-document__body li > ol {
+    margin-top: 4px;
+}
+
+/* A task list carries its own checkbox in place of a marker. */
+.happy-markdown-document__body li:has(> input[type="checkbox"]) {
+    list-style: none;
+    margin-left: -20px;
+}
+
+.happy-markdown-document__body input[type="checkbox"] {
+    width: 13px;
+    height: 13px;
+    margin: 0 7px 0 0;
+    accent-color: var(--radio-active);
+    vertical-align: baseline;
+}
+
+/* ---- Code ------------------------------------------------------------- */
+
+.happy-markdown-document__body code {
+    padding: 1px 5px;
+    border-radius: 4px;
+    background: var(--surface-pressed);
+    color: var(--text);
+    font-family: var(--happy-font-mono);
+    font-size: 13px;
+}
+
+.happy-markdown-document__plain-code {
+    max-width: 100%;
+    border-radius: var(--happy-radius-sm);
+    background: var(--surface-pressed);
+}
+
+.happy-markdown-document__plain-code-viewport {
+    overflow-x: auto;
+    overflow-y: hidden;
+}
+
+.happy-markdown-document__body pre {
+    max-width: 100%;
+    margin: 0;
+}
+
+/* A fenced block is the shared code renderer, sunk into the page on the same
+   inset material the plain <pre> fallback above uses. It scrolls itself, so a
+   long line moves inside the block rather than widening the document. */
+.happy-markdown-document__code .happy-code-block {
+    overflow: hidden;
+    border-radius: var(--happy-radius-sm);
+    --diffs-light-bg: var(--surface-pressed);
+    --diffs-dark-bg: var(--surface-pressed);
+    --diffs-font-size: 12.5px;
+    --diffs-gap-inline: 16px;
+}
+
+/* The <pre> is the scrollport, so the inset lives on the <code> inside it and
+   survives horizontal scrolling instead of being clipped at the right edge. */
+.happy-markdown-document__body pre code {
+    display: block;
+    padding: 14px 16px;
+    border-radius: 0;
+    background: transparent;
+    font-size: 12.5px;
+    line-height: 20px;
+    tab-size: 4;
+    white-space: pre;
+}
+
+/* ---- Tables, quotes, rules -------------------------------------------- */
+
+.happy-markdown-document__body table {
+    border-collapse: collapse;
+    font-size: 14px;
+    line-height: 22px;
+}
+
+.happy-markdown-document__table-scroll {
+    max-width: 100%;
+}
+
+.happy-markdown-document__table-scroll-viewport {
+    overflow-x: auto;
+    overflow-y: hidden;
+}
+
+/* The browser lays these tables out automatically, so a cell's narrowest
+   unbreakable run sets its column's minimum. A short cell keeps its line
+   (`--line`). A longer one takes a readable floor and breaks anywhere
+   (`--wraps`), so a long word, path, or identifier never holds its column
+   open and leaves the prose beside it a strip of single words. Short code
+   keeps its line (`markdownTableCodeKeepsLine`). A table whose floors are
+   wider than the measure scrolls. */
+.happy-markdown-document__body th,
+.happy-markdown-document__body td {
+    padding: 7px 12px;
+    border: 1px solid var(--divider);
+    text-align: left;
+    vertical-align: top;
+}
+
+.happy-markdown-document__body .happy-markdown-document__cell--line {
+    white-space: nowrap;
+}
+
+.happy-markdown-document__body .happy-markdown-document__cell--wraps {
+    box-sizing: border-box;
+    min-width: 128px;
+    overflow-wrap: anywhere;
+}
+
+.happy-markdown-document__body .happy-markdown-document__table-code-line {
+    white-space: nowrap;
+}
+
+.happy-markdown-document__body th {
+    background: var(--input-background);
+    color: var(--text);
+    font-weight: 600;
+}
+
+.happy-markdown-document__body blockquote {
+    padding-left: 14px;
+    border-left: 2px solid var(--divider);
+    color: var(--text-secondary);
+}
+
+.happy-markdown-document__body hr {
+    height: 1px;
+    border: 0;
+    background: var(--divider);
+}
+
+/* ---- Laid inline --------------------------------------------------------- */
+
+/* A document laid into a reply reads on the reply's own surface, at its full
+   height, lined up with the text around it. */
+.happy-markdown-document[data-flow="inline"] {
+    background: transparent;
+}
+
+.happy-markdown-document[data-flow="inline"] > .happy-markdown-document__body {
+    max-width: none;
+    margin: 0;
+    padding: 0;
+}

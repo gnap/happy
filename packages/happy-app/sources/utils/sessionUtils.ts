@@ -7,6 +7,13 @@ import { t } from '@/text';
 
 export type SessionState = 'disconnected' | 'restarting' | 'applying' | 'blocked' | 'thinking' | 'waiting' | 'permission_required';
 
+/**
+ * A durable turn-end normally closes thinking, and the session-alive grace only
+ * covers a late heartbeat. If both are lost, a turn that has produced nothing
+ * for half an hour is treated as idle rather than leaving Stop on forever.
+ */
+const THINKING_STALE_MS = 30 * 60_000;
+
 export interface SessionStatus {
     state: SessionState;
     isConnected: boolean;
@@ -129,7 +136,9 @@ export function useSessionStatus(session: Session): SessionStatus {
         };
     }
 
-    if (session.thinking === true) {
+    const thinkingIsFresh = session.thinking === true
+        && Date.now() - Math.max(session.thinkingAt ?? 0, session.updatedAt ?? 0) < THINKING_STALE_MS;
+    if (thinkingIsFresh) {
         return {
             state: 'thinking',
             isConnected: true,

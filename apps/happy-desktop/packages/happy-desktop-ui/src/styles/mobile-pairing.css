@@ -1,0 +1,656 @@
+/*
+ * Phone pairing: the parts both methods share (MobilePairingParts), C-298
+ * MobileDirectPairingPanel and MobileDirectConnectionSection, and C-299
+ * MobilePairingOptions, which sets the direct code on its page.
+ */
+
+.happy-mobile-pairing__code,
+.happy-mobile-pairing__note,
+.happy-mobile-pairing__result,
+.happy-mobile-pairing__actions,
+.happy-mobile-direct-pairing,
+.happy-mobile-direct-pairing__connected,
+.happy-mobile-direct-pairing__verify,
+.happy-mobile-direct-pairing__device,
+.happy-mobile-direct-pairing__progress,
+.happy-mobile-direct-emoji,
+.happy-mobile-direct-section,
+.happy-mobile-direct-device,
+.happy-mobile-pairing-options,
+.happy-mobile-pairing-options__slot,
+.happy-mobile-pairing-options__slots {
+    box-sizing: border-box;
+}
+
+/* A code with its copy link and countdown beside it: the code on the left,
+   and on its right one column, top-aligned with the code and left-aligned,
+   the copy link over the countdown. */
+.happy-mobile-pairing__code {
+    display: flex;
+    flex-direction: row;
+    align-items: flex-start;
+    gap: 16px;
+}
+
+.happy-mobile-pairing__code-side {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 4px;
+    min-width: 0;
+}
+
+/* The link's icon, not its hover face, lines up with the countdown's words. */
+.happy-mobile-pairing__code-side > .happy-copy-button[data-captioned] {
+    margin-inline-start: -10px;
+}
+
+/* The code's place while it is on its way keeps its note below it. */
+.happy-mobile-pairing__code-footer {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 12px;
+    min-height: 28px;
+}
+
+.happy-mobile-pairing__code:has(> .happy-mobile-pairing__placeholder) {
+    flex-direction: column;
+    align-items: center;
+    gap: 8px;
+}
+
+.happy-mobile-pairing__expiry {
+    color: var(--text-secondary);
+    font-size: 12px;
+    font-variant-numeric: tabular-nums;
+    line-height: 16px;
+}
+
+/* The code's place while it is on its way: the code's own card, empty. */
+.happy-mobile-pairing__placeholder {
+    display: flex;
+    flex: none;
+    align-items: center;
+    justify-content: center;
+    box-sizing: border-box;
+    border: 1px solid var(--qr-code-border);
+    border-radius: var(--happy-radius-shell);
+    background: var(--page-canvas);
+    box-shadow: var(--qr-code-shadow);
+    color: var(--text-secondary);
+}
+
+/* The card is the code's white in either theme, so its spinner takes the
+   code's own ink rather than the page's, which is light in the dark. */
+.happy-mobile-pairing__placeholder > .happy-spinner {
+    color: var(--qr-code-module);
+}
+
+.happy-mobile-pairing__note,
+.happy-mobile-pairing__result {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 8px;
+    max-width: 320px;
+    text-align: center;
+}
+
+.happy-mobile-pairing__note-title {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    color: var(--text);
+    font-size: 14px;
+    font-weight: 600;
+    line-height: 20px;
+}
+
+.happy-mobile-pairing__note-detail {
+    color: var(--text-secondary);
+    font-size: 13px;
+    line-height: 18px;
+}
+
+.happy-mobile-pairing__title {
+    margin: 0;
+    color: var(--text);
+    font-size: 15px;
+    font-weight: 600;
+    line-height: 20px;
+}
+
+.happy-mobile-pairing__result-icon {
+    display: flex;
+    color: var(--text-secondary);
+}
+
+.happy-mobile-pairing__result[data-tone="success"] .happy-mobile-pairing__result-icon {
+    color: var(--success);
+}
+
+.happy-mobile-pairing__result[data-tone="danger"] .happy-mobile-pairing__result-icon {
+    color: var(--text-destructive);
+}
+
+.happy-mobile-pairing__actions {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: center;
+    gap: 8px;
+}
+
+/* C-298 MobileDirectPairingPanel */
+
+.happy-mobile-direct-pairing {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 12px;
+    width: 100%;
+}
+
+/* A compact pairing that finished: one line in the reply's own type. */
+.happy-mobile-direct-pairing__paired {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    color: var(--text);
+}
+
+.happy-mobile-direct-pairing__paired > .happy-vector-icon {
+    flex: none;
+    color: var(--success);
+}
+
+.happy-mobile-direct-pairing__paired-title {
+    font-weight: 600;
+}
+
+.happy-mobile-direct-pairing__paired-detail {
+    color: var(--text-secondary);
+}
+
+.happy-mobile-direct-pairing__connected {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 12px;
+}
+
+.happy-mobile-direct-pairing__waiting {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    color: var(--text);
+    font-size: 14px;
+    font-weight: 600;
+    line-height: 20px;
+}
+
+.happy-mobile-direct-pairing__verify {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 12px;
+    max-width: 440px;
+    text-align: center;
+}
+
+.happy-mobile-direct-pairing__verify[data-density="compact"] {
+    gap: 8px;
+}
+
+/* The answer given, kept in place: drawn as chosen, not as unavailable. */
+.happy-mobile-direct-pairing__chosen.happy-button:disabled {
+    background-color: var(--button-primary-background);
+    opacity: 1;
+    cursor: default;
+}
+
+.happy-mobile-direct-pairing__verify[data-density="compact"]
+    .happy-mobile-direct-pairing__instruction {
+    color: var(--text);
+    font-size: 14px;
+    line-height: 20px;
+}
+
+/* Focused on arrival for assistive technology, not as a visible control. */
+.happy-mobile-direct-pairing__verify:focus {
+    outline: none;
+}
+
+.happy-mobile-direct-pairing__instruction {
+    margin: 0;
+    color: var(--text-secondary);
+    font-size: 13px;
+    line-height: 18px;
+}
+
+/* What the phone says about itself, so it reads as a claim. */
+.happy-mobile-direct-pairing__device {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    min-width: 0;
+    max-width: 100%;
+}
+
+.happy-mobile-direct-pairing__device-icon {
+    display: flex;
+    flex: none;
+    color: var(--text-secondary);
+}
+
+.happy-mobile-direct-pairing__device-text {
+    display: flex;
+    align-items: baseline;
+    gap: 6px;
+    min-width: 0;
+    font-size: 13px;
+    line-height: 18px;
+}
+
+/* A phone names itself; the name is unbounded user content. */
+.happy-mobile-direct-pairing__device-name {
+    overflow: hidden;
+    color: var(--text);
+    font-weight: 600;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.happy-mobile-direct-pairing__device-claim {
+    flex: none;
+    color: var(--text-secondary);
+}
+
+.happy-mobile-direct-pairing__progress {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: center;
+    gap: 8px;
+}
+
+.happy-mobile-direct-pairing__mark {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    color: var(--text-secondary);
+    font-size: 12px;
+    line-height: 16px;
+}
+
+.happy-mobile-direct-pairing__mark[data-confirmed] {
+    color: var(--text);
+}
+
+.happy-mobile-direct-pairing__mark[data-confirmed] .happy-vector-icon {
+    color: var(--success);
+}
+
+.happy-mobile-direct-pairing__progress-note {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    color: var(--text-secondary);
+    font-size: 12px;
+    line-height: 16px;
+}
+
+/*
+ * Four fixed 64px slots: colour-emoji artwork differs in width and mass at one
+ * font size, so each glyph is centred in its own box rather than set as a run.
+ */
+.happy-mobile-direct-emoji {
+    display: flex;
+    gap: 8px;
+    margin: 0;
+    padding: 0;
+    list-style: none;
+}
+
+.happy-mobile-direct-emoji__slot {
+    display: flex;
+    flex: none;
+    align-items: center;
+    justify-content: center;
+    width: 64px;
+    height: 64px;
+    border-radius: var(--happy-radius-shell);
+    background: var(--surface);
+    border: 1px solid var(--divider);
+    box-sizing: border-box;
+    font-family: var(--happy-font-emoji);
+    font-size: 40px;
+    line-height: 1;
+}
+
+.happy-mobile-direct-emoji[data-size="48"] .happy-mobile-direct-emoji__slot {
+    width: 48px;
+    height: 48px;
+    font-size: 30px;
+}
+
+/* C-298b MobileDirectConnectionSection */
+
+.happy-mobile-direct-section {
+    display: flex;
+    flex-direction: column;
+}
+
+.happy-mobile-direct-section__status-control {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+}
+
+.happy-mobile-direct-section__empty {
+    padding: 16px 0;
+    color: var(--text-secondary);
+    font-size: 13px;
+    line-height: 20px;
+}
+
+.happy-mobile-direct-section__devices {
+    display: flex;
+    flex-direction: column;
+    margin: 0;
+    padding: 0;
+    list-style: none;
+}
+
+.happy-mobile-direct-device {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    padding: 12px 0;
+    border-bottom: 1px solid var(--divider);
+}
+
+.happy-mobile-direct-device__text {
+    display: flex;
+    flex: 1 1 0;
+    flex-direction: column;
+    gap: 2px;
+    min-width: 0;
+}
+
+.happy-mobile-direct-device__name {
+    overflow: hidden;
+    color: var(--text);
+    font-size: 13px;
+    font-weight: 600;
+    line-height: 18px;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.happy-mobile-direct-device__detail {
+    color: var(--text-secondary);
+    font-size: 12px;
+    line-height: 16px;
+}
+
+.happy-mobile-direct-remove__actions {
+    display: flex;
+    align-items: center;
+    justify-content: flex-end;
+    gap: 8px;
+}
+
+.happy-mobile-direct-remove__body {
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+}
+
+.happy-mobile-direct-remove__lead {
+    margin: 0;
+    color: var(--text);
+}
+
+/* C-299 MobilePairingOptions */
+
+.happy-mobile-pairing-options {
+    display: flex;
+    flex-direction: column;
+    gap: 16px;
+    width: 100%;
+}
+
+/* One surface: each method's slot sits straight on this card, with no box of its own. */
+.happy-mobile-pairing-options[data-layout="settings"] {
+    container: happy-mobile-pairing-options / inline-size;
+    padding: 16px;
+    background: var(--surface-high);
+    border: 1px solid var(--divider);
+    border-radius: 10px;
+}
+
+.happy-mobile-pairing-options__header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+}
+
+.happy-mobile-pairing-options__heading {
+    color: var(--text);
+    font-size: 14px;
+    font-weight: 600;
+    line-height: 20px;
+}
+
+.happy-mobile-pairing-options__slots {
+    display: flex;
+    align-items: stretch;
+    gap: 16px;
+    width: 100%;
+}
+
+/* The code's side column keeps one width, so its copy link never moves the code. */
+.happy-mobile-pairing-options[data-method] .happy-mobile-pairing__code-side {
+    width: 128px;
+}
+
+.happy-mobile-pairing-options__slot {
+    display: flex;
+    flex: 1 1 0;
+    flex-direction: column;
+    align-items: center;
+    gap: 16px;
+    min-width: 0;
+}
+
+/* In a dialog the dialog is the only box: the methods sit straight on it. */
+.happy-mobile-pairing-options[data-layout="dialog"] {
+    container: happy-mobile-pairing-options / inline-size;
+}
+
+/*
+ * In a dialog the code stands centred, with its copy link, countdown and the
+ * one line of how to scan it centred under it.
+ */
+.happy-mobile-pairing-options[data-layout="dialog"] .happy-mobile-pairing__code {
+    flex-direction: column;
+    align-items: center;
+    gap: 12px;
+}
+
+.happy-mobile-pairing-options[data-layout="dialog"] .happy-mobile-pairing__code-side {
+    align-items: center;
+    width: auto;
+    text-align: center;
+}
+
+.happy-mobile-pairing-options[data-layout="dialog"]
+    .happy-mobile-pairing__code-side
+    > .happy-copy-button[data-captioned] {
+    margin-inline-start: 0;
+}
+
+/*
+ * The dialog keeps one size from the moment it opens: the code's place while
+ * it is on its way, the code, the emoji step, and every result. The slots hold
+ * the tallest of them, the direct code with its copy link, countdown and
+ * how-to line (224 + 12 + 84); shorter
+ * steps sit centred in that room, while a code or its placeholder stays at
+ * the top so it lands exactly where its placeholder was. Anything taller, such
+ * as the "Happy Agent unavailable" warning standing above the code, or an
+ * error banner, scrolls inside rather than growing the dialog.
+ */
+.happy-mobile-pairing-options[data-layout="dialog"][data-method]
+    .happy-mobile-pairing-options__slots {
+    flex: none;
+    flex-direction: column;
+    height: 320px;
+    overflow-y: auto;
+}
+
+.happy-mobile-pairing-options[data-layout="dialog"][data-method]
+    .happy-mobile-pairing-options__slot-body:has(.happy-mobile-pairing__code) {
+    justify-content: flex-start;
+}
+
+.happy-mobile-pairing-options__hint {
+    margin-top: 8px;
+    color: var(--text);
+    font-size: 13px;
+    line-height: 18px;
+}
+
+/* Pairing codes sit flat on their page, in setup, Settings and the dialog alike. */
+.happy-mobile-pairing-options .happy-qr-code,
+.happy-mobile-pairing-options .happy-mobile-pairing__placeholder {
+    box-shadow: none;
+}
+
+/* A narrow Settings column stacks the slots, so each code keeps its full size. */
+@container happy-mobile-pairing-options (width < 600px) {
+    .happy-mobile-pairing-options__slots {
+        flex-direction: column;
+    }
+}
+
+.happy-mobile-pairing-options__slot-body {
+    display: flex;
+    flex: 1 1 auto;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    width: 100%;
+}
+
+/*
+ * In setup each heading sits beside its code, with the countdown under the
+ * heading, so two codes hang under the title line in the height of one: the
+ * code, 8px, and its 28px copy link (the single code's own budget).
+ */
+.happy-mobile-pairing-options[data-layout="setup"] {
+    --happy-qr-code-size: var(--happy-setup-pairing-qr-size, 136px);
+}
+
+/* One method's code has its copy link beside it, so it takes that height too. */
+.happy-mobile-pairing-options[data-layout="setup"][data-method] {
+    --happy-qr-code-size: var(--happy-setup-pairing-single-qr-size, 168px);
+}
+
+.happy-mobile-pairing-options[data-layout="setup"] .happy-mobile-pairing-options__slots {
+    justify-content: center;
+    gap: 24px;
+}
+
+.happy-mobile-pairing-options[data-layout="setup"] .happy-mobile-pairing-options__slot {
+    flex: 0 1 auto;
+    flex-direction: row-reverse;
+    gap: 16px;
+}
+
+.happy-mobile-pairing-options[data-layout="setup"] .happy-mobile-pairing-options__slot-body {
+    flex: none;
+    width: 160px;
+}
+
+.happy-mobile-pairing-options[data-layout="setup"] .happy-mobile-pairing__note,
+.happy-mobile-pairing-options[data-layout="setup"] .happy-mobile-pairing__result {
+    max-width: 100%;
+}
+
+/* The emoji step, alone, takes the row; so does one method shown on its own. */
+.happy-mobile-pairing-options[data-layout="setup"][data-engaged]
+    .happy-mobile-pairing-options__slot,
+.happy-mobile-pairing-options[data-layout="setup"][data-engaged]
+    .happy-mobile-pairing-options__slot-body,
+.happy-mobile-pairing-options[data-layout="setup"][data-method] .happy-mobile-pairing-options__slot,
+.happy-mobile-pairing-options[data-layout="setup"][data-method]
+    .happy-mobile-pairing-options__slot-body {
+    flex: 1 1 auto;
+    width: auto;
+}
+
+/*
+ * One method's code on a setup page stands alone on the axis, like the
+ * download code before it: a flat white card with its copy link and countdown
+ * centred under it, never hanging off one side.
+ */
+.happy-mobile-pairing-options[data-layout="setup"][data-method] .happy-mobile-pairing__code {
+    flex-direction: column;
+    align-items: center;
+    gap: 12px;
+}
+
+.happy-mobile-pairing-options[data-layout="setup"][data-method] .happy-mobile-pairing__code-side {
+    align-items: center;
+    width: auto;
+    text-align: center;
+}
+
+.happy-mobile-pairing-options[data-layout="setup"][data-method]
+    .happy-mobile-pairing__code-side
+    > .happy-copy-button[data-captioned] {
+    margin-inline-start: 0;
+}
+
+/*
+ * One method on a setup page holds the code's height in every step (the code,
+ * 12px, and its 48px link and countdown), so the emoji step, the result and a
+ * failure never move the title or the control above them.
+ */
+.happy-mobile-pairing-options[data-layout="setup"][data-method]
+    .happy-mobile-pairing-options__slots {
+    height: calc(var(--happy-qr-code-size) + 60px);
+}
+
+/* While the code is on its way its place holds the copy link and countdown's
+   height too (a 28px link, 4px, a 16px line), so nothing moves when they
+   arrive: "Getting a code…" stands on the link's line. */
+.happy-mobile-pairing-options[data-layout="setup"][data-method]
+    .happy-mobile-pairing__code:has(> .happy-mobile-pairing__placeholder) {
+    gap: 12px;
+}
+
+.happy-mobile-pairing-options[data-layout="setup"][data-method] .happy-mobile-pairing__code-footer {
+    align-items: flex-start;
+    height: 48px;
+}
+
+.happy-mobile-pairing-options[data-layout="setup"][data-method]
+    .happy-mobile-pairing__code-footer
+    > .happy-mobile-pairing__expiry {
+    line-height: 28px;
+}
+
+.happy-mobile-pairing-options[data-layout="setup"][data-method] .happy-qr-code,
+.happy-mobile-pairing-options[data-layout="setup"][data-method] .happy-mobile-pairing__placeholder {
+    box-shadow: none;
+}
+
+/* Setup's body is wider for two codes than for one. */
+.happy-desktop-mobile-setup--options .happy-setup-page__body,
+.happy-local-onboarding__mobile-options .happy-setup-page__body {
+    max-width: 720px;
+}

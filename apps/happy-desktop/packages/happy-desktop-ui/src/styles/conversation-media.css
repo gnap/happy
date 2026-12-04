@@ -1,0 +1,619 @@
+/*
+ * C-292–C-294, C-303, C-304 — the files a tool call presented, beneath its
+ * transcript line. Every box here is the one `conversationRowHeight` reserves;
+ * change both.
+ */
+
+.happy-conversation-media {
+    box-sizing: border-box;
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 8px;
+    width: 100%;
+    min-width: 0;
+}
+
+.happy-conversation-media > .happy-media-flow {
+    align-self: stretch;
+}
+
+.happy-conversation-media > .happy-result-card {
+    align-self: stretch;
+    width: auto;
+}
+
+/* ---- MediaFlow -------------------------------------------------------- */
+
+/* Rows of pictures at their own shapes. `MediaFlow` sizes each tile with
+   inline flex and aspect-ratio values from its plan, and
+   `mediaFlowGeometry` runs the same arithmetic for the row model. */
+.happy-media-flow {
+    box-sizing: border-box;
+    display: flex;
+    flex: none;
+    flex-direction: column;
+    gap: 8px;
+    width: 100%;
+    min-width: 0;
+}
+
+.happy-media-flow__row {
+    display: flex;
+    flex-direction: row;
+    align-items: flex-start;
+    gap: 8px;
+    min-width: 0;
+}
+
+.happy-media-flow[data-align="end"] > .happy-media-flow__row {
+    justify-content: flex-end;
+}
+
+/* A cell is one column: its width is fixed by its basis, so the columns of
+   every row line up whatever the pictures in them. */
+.happy-media-flow__cell {
+    display: flex;
+    flex-grow: 0;
+    flex-shrink: 0;
+    align-items: flex-start;
+    min-width: 0;
+}
+
+.happy-media-flow[data-align="end"] .happy-media-flow__cell {
+    justify-content: flex-end;
+}
+
+.happy-media-flow__row > *,
+.happy-media-flow__cell > * {
+    min-width: 0;
+}
+
+.happy-media-flow__cell > * {
+    flex: none;
+}
+
+/* ---- MediaTree -------------------------------------------------------- */
+
+/* A layout the agent wrote. It is contained: it cannot paint outside its
+   box, reach the transcript's stacking, or grow past the transcript's width.
+   It is never capped in height — the chat shows all of it, at the height the
+   row model measured. Its element defaults are reset to plain blocks and
+   inline runs, so only the typed style fields it carries shape it. */
+.happy-media-tree {
+    box-sizing: border-box;
+    display: block;
+    flex: none;
+    align-self: stretch;
+    width: 100%;
+    max-width: 100%;
+    overflow: hidden;
+    contain: layout paint;
+    isolation: isolate;
+    font-family: var(--happy-font-ui);
+    font-size: 14px;
+    font-weight: 400;
+    font-style: normal;
+    line-height: 20px;
+    letter-spacing: normal;
+    word-spacing: normal;
+    text-transform: none;
+    font-synthesis: none;
+    color: var(--text);
+    white-space: normal;
+    overflow-wrap: anywhere;
+    text-align: left;
+}
+
+.happy-media-tree :where(div, section, figure, figcaption, p) {
+    box-sizing: border-box;
+    display: block;
+    min-width: 0;
+    margin: 0;
+    padding: 0;
+}
+
+.happy-media-tree :where(span, strong, em, code) {
+    margin: 0;
+    padding: 0;
+}
+
+.happy-media-tree strong {
+    font-weight: 700;
+}
+
+.happy-media-tree em {
+    font-style: italic;
+}
+
+.happy-media-tree code {
+    font-family: var(--happy-font-mono);
+    font-size: 0.9em;
+}
+
+.happy-media-tree [data-font-size="small"] {
+    font-size: 12px;
+    line-height: 16px;
+}
+
+.happy-media-tree [data-font-size="normal"] {
+    font-size: 14px;
+    line-height: 20px;
+}
+
+.happy-media-tree [data-font-size="large"] {
+    font-size: 16px;
+    line-height: 24px;
+}
+
+.happy-media-tree [data-font-size="title"] {
+    font-size: 20px;
+    font-weight: 600;
+    line-height: 28px;
+}
+
+.happy-media-tree [data-tone="default"] {
+    color: var(--text);
+}
+
+.happy-media-tree [data-tone="muted"] {
+    color: var(--text-secondary);
+}
+
+.happy-media-tree [data-tone="accent"] {
+    color: var(--text-link);
+}
+
+/* A picture or recording sets its own width inline (`MediaTree`: its natural
+   point size unless the layout sized it); a card fills its container. No
+   item is drawn taller than the cap unless the layout gave it a height. Keep
+   the cap in step with `MEDIA_TREE_ITEM_MAX_HEIGHT`. */
+.happy-media-tree .happy-media-tree__item {
+    box-sizing: border-box;
+    flex: 0 1 auto;
+    width: 100%;
+    min-width: 0;
+    max-width: 100%;
+    max-height: 640px;
+}
+
+.happy-media-tree .happy-media-tree__card {
+    display: flex;
+    flex-direction: column;
+    max-height: none;
+}
+
+/* ---- MediaImageTile --------------------------------------------------- */
+
+.happy-media-image-tile {
+    position: relative;
+    box-sizing: border-box;
+    display: flex;
+    flex: none;
+    overflow: hidden;
+    margin: 0;
+    padding: 0;
+    background: var(--surface-pressed);
+    border: 0;
+    border-radius: var(--happy-radius-window);
+    appearance: none;
+}
+
+/* The hairline is drawn over the picture, not around it: a border would
+   shrink the picture's box by two pixels on each axis, which for a 7:1
+   strip is enough to letterbox it visibly. */
+.happy-media-image-tile::after {
+    /* Absolute: the hairline is an overlay of the tile's own box. */
+    position: absolute;
+    inset: 0;
+    border: 1px solid var(--divider);
+    border-radius: inherit;
+    pointer-events: none;
+    content: "";
+    transition: border-color 120ms ease;
+}
+
+button.happy-media-image-tile {
+    cursor: zoom-in;
+}
+
+button.happy-media-image-tile:hover::after {
+    border-color: var(--surface-selected);
+}
+
+button.happy-media-image-tile:focus-visible {
+    outline: 2px solid var(--radio-active);
+    outline-offset: 2px;
+}
+
+/* The placeholder and the picture are two layers of one box, not two items
+   in a row: the picture must cover the placeholder exactly as it fades in. */
+.happy-media-image-tile__placeholder,
+.happy-media-image-tile__image {
+    /* Absolute: the placeholder and the decoded picture stack in one box,
+       which flex cannot do with two children. */
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+}
+
+/* Contained, not covered: the tile is drawn at the picture's own shape, so
+   the two agree, and a tile capped shorter than its picture letterboxes it
+   rather than cutting it. Only a layout that asks for `cover` crops. */
+.happy-media-image-tile__placeholder {
+    background-position: center;
+    background-repeat: no-repeat;
+    background-size: contain;
+}
+
+.happy-media-image-tile[data-fit="cover"] .happy-media-image-tile__placeholder {
+    background-size: cover;
+}
+
+.happy-media-image-tile__image {
+    display: block;
+    object-fit: contain;
+    opacity: 0;
+    transition: opacity 160ms ease;
+    -webkit-user-drag: none;
+    -webkit-user-select: none;
+    user-select: none;
+}
+
+.happy-media-image-tile[data-fit="cover"] .happy-media-image-tile__image {
+    object-fit: cover;
+}
+
+.happy-media-image-tile[data-fit="fill"] .happy-media-image-tile__placeholder {
+    background-size: 100% 100%;
+}
+
+.happy-media-image-tile[data-fit="fill"] .happy-media-image-tile__image {
+    object-fit: fill;
+}
+
+/* The placeholder is a few pixels wide, so drawn at its own size it would be
+   a speck; it stays contained while the picture itself is not scaled. */
+.happy-media-image-tile[data-fit="none"] .happy-media-image-tile__image {
+    object-fit: none;
+}
+
+.happy-media-image-tile[data-fit="scale-down"] .happy-media-image-tile__image {
+    object-fit: scale-down;
+}
+
+.happy-media-image-tile[data-state="loaded"] .happy-media-image-tile__image {
+    opacity: 1;
+}
+
+/* A still tile shows its canvas, which holds the picture's first frame; the
+   image it was read through is never painted, so it never moves. */
+.happy-media-image-tile[data-still] img.happy-media-image-tile__image {
+    visibility: hidden;
+}
+
+/* Once the picture has faded in, the placeholder goes. It is drawn whole in
+   the box, so it would otherwise show around a picture drawn smaller than
+   that (`scale-down`, `none`), behind a transparent one, and as a fringe at
+   a contained picture's edges. */
+.happy-media-image-tile[data-state="loaded"] .happy-media-image-tile__placeholder {
+    opacity: 0;
+    transition: opacity 0s linear 160ms;
+}
+
+.happy-media-image-tile__failure {
+    /* Absolute: the failure mark is laid over the placeholder it explains. */
+    position: absolute;
+    inset: 0;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    color: var(--text-secondary);
+}
+
+/* ---- MediaVideoTile --------------------------------------------------- */
+
+/* The recording at its own shape, with a picture's corners and hairline. Every
+   part inside is an overlay of this one box, so the box is exactly the one the
+   layout reserved (and the one `mediaTreeHeight` measures with no children),
+   and nothing in it moves as the chrome comes and goes. */
+.happy-media-video-tile {
+    position: relative;
+    box-sizing: border-box;
+    display: flex;
+    flex: none;
+    overflow: hidden;
+    background: var(--surface-pressed);
+    border-radius: var(--happy-radius-window);
+    /* Both axes: a short, wide recording keeps fewer controls. The box is
+       always sized from outside (a layout's width and the recording's
+       shape), never by what is drawn over it. */
+    container-type: size;
+    /* Played fraction, painted per frame by the component. */
+    --happy-media-video-tile-progress: 0;
+}
+
+/* Over the picture, not around it, exactly as a picture's hairline. */
+.happy-media-video-tile::after {
+    /* Absolute: the hairline is an overlay of the tile's own box. */
+    position: absolute;
+    inset: 0;
+    border: 1px solid var(--divider);
+    border-radius: inherit;
+    pointer-events: none;
+    content: "";
+}
+
+.happy-media-video-tile[data-resting] {
+    cursor: none;
+}
+
+.happy-media-video-tile:has(.happy-media-video-tile__surface:focus-visible) {
+    outline: 2px solid var(--radio-active);
+    outline-offset: 2px;
+}
+
+.happy-media-video-tile__video,
+.happy-media-video-tile__surface {
+    /* Absolute: the recording and the surface that plays it are two layers
+       of one box, which flex cannot stack. */
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+}
+
+.happy-media-video-tile__video {
+    display: block;
+    object-fit: contain;
+    background: transparent;
+}
+
+.happy-media-video-tile__surface {
+    margin: 0;
+    padding: 0;
+    border: 0;
+    background: none;
+    outline: none;
+    cursor: pointer;
+}
+
+/* The controls' layer: a column of the corner row, the centre, and the
+   timeline, inset 8px. The corner row and the timeline are both 28px, so the
+   centre button sits on the frame's true middle. The layer itself lets every
+   click through to the surface; only a control takes one. */
+.happy-media-video-tile__chrome {
+    /* Absolute: an overlay of the frame, never a box beside it. */
+    position: absolute;
+    inset: 0;
+    box-sizing: border-box;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    padding: 8px;
+    pointer-events: none;
+}
+
+.happy-media-video-tile__corners {
+    display: flex;
+    flex: none;
+    flex-direction: row;
+    align-items: center;
+    justify-content: space-between;
+    height: 28px;
+}
+
+.happy-media-video-tile__corner {
+    display: flex;
+    flex-direction: row;
+    gap: 8px;
+}
+
+.happy-media-video-tile__middle {
+    display: flex;
+    flex: 1 1 0%;
+    align-items: center;
+    justify-content: center;
+    min-height: 0;
+}
+
+/* The system's translucent media material: dark glass whatever the theme,
+   with the primary action's white ink, because it sits on a recording rather
+   than on one of Happy's surfaces. */
+.happy-media-video-tile__center,
+.happy-media-video-tile__control,
+.happy-media-video-tile__bar {
+    background: var(--overlay-panel);
+    color: var(--button-primary-tint);
+    -webkit-backdrop-filter: blur(16px) saturate(180%);
+    backdrop-filter: blur(16px) saturate(180%);
+}
+
+.happy-media-video-tile__center {
+    display: flex;
+    flex: none;
+    align-items: center;
+    justify-content: center;
+    width: 48px;
+    height: 48px;
+    border-radius: var(--happy-radius-pill);
+}
+
+.happy-media-video-tile__control {
+    display: flex;
+    flex: none;
+    align-items: center;
+    justify-content: center;
+    width: 28px;
+    height: 28px;
+    margin: 0;
+    padding: 0;
+    border: 0;
+    border-radius: var(--happy-radius-pill);
+    appearance: none;
+    cursor: pointer;
+}
+
+.happy-media-video-tile__control:focus-visible,
+.happy-media-video-tile__timeline:focus-visible {
+    outline: 2px solid var(--radio-active);
+    outline-offset: 2px;
+}
+
+.happy-media-video-tile__bar {
+    display: flex;
+    flex: none;
+    flex-direction: row;
+    align-items: center;
+    gap: 8px;
+    height: 28px;
+    padding: 0 12px;
+    border-radius: var(--happy-radius-pill);
+}
+
+/* Tabular digits, so the readout never shuffles its own width. */
+.happy-media-video-tile__time {
+    flex: none;
+    font-family: var(--happy-font-mono);
+    font-size: 11px;
+    font-weight: 500;
+    font-variant-numeric: tabular-nums lining-nums;
+    line-height: 16px;
+}
+
+/* A 16px band to aim at, holding a 4px track. */
+.happy-media-video-tile__timeline {
+    display: flex;
+    flex: 1 1 0%;
+    align-items: center;
+    min-width: 0;
+    height: 16px;
+    border-radius: var(--happy-radius-pill);
+    cursor: pointer;
+    touch-action: none;
+}
+
+.happy-media-video-tile__track {
+    position: relative;
+    display: flex;
+    flex: 1 1 0%;
+    height: 4px;
+    overflow: hidden;
+    border-radius: var(--happy-radius-pill);
+    background: color-mix(in srgb, var(--button-primary-tint) 32%, transparent);
+}
+
+/* The thin line a playing recording keeps along its bottom edge while the
+   chrome is away. The tile's corners clip it into their curve. */
+.happy-media-video-tile__line {
+    /* Absolute: the line is an overlay of the frame's bottom edge. */
+    position: absolute;
+    right: 0;
+    bottom: 0;
+    left: 0;
+    display: flex;
+    height: 3px;
+    background: color-mix(in srgb, var(--button-primary-tint) 24%, transparent);
+    pointer-events: none;
+}
+
+/* What has been played, scaled from the left edge by the painted fraction:
+   a transform, so a frame of progress is a compositor change, not a layout. */
+.happy-media-video-tile__played {
+    /* Absolute: the fill is laid over its track from the left edge. */
+    position: absolute;
+    inset: 0;
+    background: var(--button-primary-tint);
+    transform: scaleX(var(--happy-media-video-tile-progress));
+    transform-origin: left center;
+}
+
+/* ---- What shows when ----
+
+   Not playing — before the first play, paused, or ended: the play button and
+   the timeline always, so the tile reads as a recording and its length and
+   position are in view; the pointer adds the corners. Playing: everything
+   while the pointer moves over it, resting after a moment of stillness;
+   otherwise only the thin line. Keyboard focus inside brings everything, so
+   a control is never operated unseen. Hidden controls take no clicks. */
+.happy-media-video-tile__center,
+.happy-media-video-tile__corners,
+.happy-media-video-tile__bar,
+.happy-media-video-tile__line {
+    opacity: 0;
+    transition: opacity 160ms ease;
+}
+
+.happy-media-video-tile__control,
+.happy-media-video-tile__bar {
+    pointer-events: none;
+}
+
+.happy-media-video-tile:not([data-playback="playing"])
+    :is(.happy-media-video-tile__center, .happy-media-video-tile__bar),
+.happy-media-video-tile:hover:not([data-resting])
+    :is(
+        .happy-media-video-tile__center,
+        .happy-media-video-tile__corners,
+        .happy-media-video-tile__bar
+    ),
+.happy-media-video-tile:has(:focus-visible)
+    :is(
+        .happy-media-video-tile__center,
+        .happy-media-video-tile__corners,
+        .happy-media-video-tile__bar
+    ) {
+    opacity: 1;
+}
+
+.happy-media-video-tile:not([data-playback="playing"]) .happy-media-video-tile__bar,
+.happy-media-video-tile:hover:not([data-resting])
+    :is(.happy-media-video-tile__control, .happy-media-video-tile__bar),
+.happy-media-video-tile:has(:focus-visible)
+    :is(.happy-media-video-tile__control, .happy-media-video-tile__bar) {
+    pointer-events: auto;
+}
+
+.happy-media-video-tile[data-playback="playing"] .happy-media-video-tile__line {
+    opacity: 1;
+}
+
+.happy-media-video-tile[data-playback="playing"]:hover:not([data-resting])
+    .happy-media-video-tile__line,
+.happy-media-video-tile[data-playback="playing"]:has(:focus-visible) .happy-media-video-tile__line {
+    opacity: 0;
+}
+
+/* A tile this narrow keeps the timeline and lets the readouts go. */
+@container (max-width: 159px) {
+    .happy-media-video-tile__time {
+        display: none;
+    }
+}
+
+/* Too short for the play button between the corners and the timeline (two
+   28px rows, their 8px gaps and inset, and 48px between): the timeline
+   stays, and a click on the frame still plays. */
+@container (max-height: 135px) {
+    .happy-media-video-tile__center {
+        display: none;
+    }
+}
+
+/* Too short for the corners above the timeline: the expand and mute
+   controls go, and opening and muting remain in the full viewer. */
+@container (max-height: 79px) {
+    .happy-media-video-tile__corners {
+        display: none;
+    }
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .happy-media-video-tile__center,
+    .happy-media-video-tile__corners,
+    .happy-media-video-tile__bar,
+    .happy-media-video-tile__line {
+        transition: none;
+    }
+}

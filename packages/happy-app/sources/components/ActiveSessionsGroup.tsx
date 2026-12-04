@@ -1,5 +1,5 @@
 import React from 'react';
-import { View, Pressable, Platform, ActivityIndicator } from 'react-native';
+import { View, Pressable, Platform } from 'react-native';
 import { Swipeable } from 'react-native-gesture-handler';
 import { Text } from '@/components/StyledText';
 import { useRouter } from 'expo-router';
@@ -20,7 +20,7 @@ import { CompactGitStatus } from './CompactGitStatus';
 import { ProjectGitStatus } from './ProjectGitStatus';
 import { t } from '@/text';
 import { useNavigateToSession } from '@/hooks/useNavigateToSession';
-import { useIsTablet } from '@/utils/responsive';
+import { useHasSidebar } from '@/utils/responsive';
 import { useHappyAction } from '@/hooks/useHappyAction';
 import { HappyError } from '@/utils/errors';
 import { SessionRowStatusIndicators } from './SessionRowStatusIndicators';
@@ -28,27 +28,41 @@ import { SessionRowStatusIndicators } from './SessionRowStatusIndicators';
 const stylesheet = StyleSheet.create((theme, runtime) => ({
     container: {
         backgroundColor: theme.colors.groupped.background,
+        paddingTop: 4,
+    },
+    /** The phone's home: cards on the page, as the new iOS client draws them. */
+    containerCarded: {
+        backgroundColor: theme.colors.groupped.background,
         paddingTop: 8,
     },
-    projectCard: {
+    containerSidebar: {
         backgroundColor: theme.colors.surface,
-        marginBottom: 8,
-        marginHorizontal: Platform.select({ ios: 16, default: 12 }),
-        borderRadius: Platform.select({ ios: 10, default: 16 }),
+    },
+    projectCard: {
         overflow: 'hidden',
-        shadowColor: theme.colors.shadow.color,
-        shadowOffset: { width: 0, height: 0.33 },
-        shadowOpacity: theme.colors.shadow.opacity,
-        shadowRadius: 0,
-        elevation: 1,
+        backgroundColor: theme.colors.surface,
+    },
+    projectCardCarded: {
+        marginHorizontal: 16,
+        borderRadius: 26,
+        backgroundColor: theme.colors.surface,
     },
     sectionHeader: {
-        paddingTop: 12,
-        paddingBottom: Platform.select({ ios: 6, default: 8 }),
-        paddingHorizontal: Platform.select({ ios: 32, default: 24 }),
+        paddingTop: 16,
+        paddingBottom: 7,
+        paddingHorizontal: 20,
         flexDirection: 'row',
         justifyContent: 'space-between',
         alignItems: 'center',
+    },
+    sectionHeaderCarded: {
+        paddingTop: 18,
+        paddingHorizontal: 16,
+    },
+    sectionHeaderSidebar: {
+        paddingTop: 12,
+        paddingBottom: 4,
+        paddingHorizontal: 16,
     },
     sectionHeaderLeft: {
         flexDirection: 'row',
@@ -63,29 +77,54 @@ const stylesheet = StyleSheet.create((theme, runtime) => ({
         gap: 8,
     },
     sectionHeaderPath: {
-        ...Typography.default('regular'),
-        color: theme.colors.groupped.sectionTitle,
-        fontSize: Platform.select({ ios: 13, default: 14 }),
-        lineHeight: Platform.select({ ios: 18, default: 20 }),
-        letterSpacing: Platform.select({ ios: -0.08, default: 0.1 }),
-        fontWeight: Platform.select({ ios: 'normal', default: '500' }),
+        ...Typography.default('semiBold'),
+        color: theme.colors.text,
+        fontSize: 13,
+        lineHeight: 18,
+        letterSpacing: -0.05,
+        fontWeight: '600',
+    },
+    sectionHeaderPathSidebar: {
+        fontSize: 11,
+        lineHeight: 16,
+        letterSpacing: 0.7,
+        textTransform: 'uppercase',
+        color: theme.colors.textSecondary,
+        ...Typography.mono('semiBold'),
     },
     sectionHeaderMachine: {
         ...Typography.default('regular'),
-        color: theme.colors.groupped.sectionTitle,
-        fontSize: Platform.select({ ios: 13, default: 14 }),
-        lineHeight: Platform.select({ ios: 18, default: 20 }),
-        letterSpacing: Platform.select({ ios: -0.08, default: 0.1 }),
-        fontWeight: Platform.select({ ios: 'normal', default: '500' }),
+        color: theme.colors.textSecondary,
+        fontSize: 11,
+        lineHeight: 16,
+        fontWeight: '400',
         maxWidth: 150,
         textAlign: 'right',
     },
     sessionRow: {
-        height: 88,
+        minHeight: 64,
         flexDirection: 'row',
         alignItems: 'center',
-        paddingHorizontal: 16,
+        paddingHorizontal: 20,
+        paddingVertical: 11,
         backgroundColor: theme.colors.surface,
+    },
+    sessionRowCarded: {
+        minHeight: 68,
+        paddingHorizontal: 16,
+        backgroundColor: 'transparent',
+    },
+    sessionRowSidebar: {
+        minHeight: 32,
+        marginHorizontal: 8,
+        paddingHorizontal: 10,
+        borderRadius: 8,
+        backgroundColor: 'transparent',
+    },
+    cardDivider: {
+        height: StyleSheet.hairlineWidth,
+        marginLeft: 68,
+        backgroundColor: theme.colors.divider,
     },
     sessionRowWithBorder: {
         borderBottomWidth: StyleSheet.hairlineWidth,
@@ -96,18 +135,33 @@ const stylesheet = StyleSheet.create((theme, runtime) => ({
     },
     sessionContent: {
         flex: 1,
-        marginLeft: 16,
+        marginLeft: 14,
         justifyContent: 'center',
+    },
+    sessionContentSidebar: {
+        marginLeft: 8,
     },
     sessionTitleRow: {
         flexDirection: 'row',
         alignItems: 'center',
-        marginBottom: 4,
+        marginBottom: 2,
     },
     sessionTitle: {
-        fontSize: 15,
-        fontWeight: '500',
+        fontSize: 16,
+        lineHeight: 21,
+        fontWeight: '600',
+        letterSpacing: -0.15,
         ...Typography.default('semiBold'),
+    },
+    sessionTitleCarded: {
+        fontSize: 17,
+        lineHeight: 22,
+    },
+    sessionTitleSidebar: {
+        fontSize: 13,
+        lineHeight: 18,
+        fontWeight: '500',
+        ...Typography.ui('medium'),
     },
     sessionTitleConnected: {
         color: theme.colors.text,
@@ -118,13 +172,13 @@ const stylesheet = StyleSheet.create((theme, runtime) => ({
     statusRow: {
         flexDirection: 'row',
         alignItems: 'center',
-        justifyContent: 'space-between'
+        justifyContent: 'space-between',
+        marginTop: 3,
     },
     statusDotContainer: {
         alignItems: 'center',
         justifyContent: 'center',
         height: 16,
-        marginTop: 2,
         marginRight: 4,
     },
     statusText: {
@@ -135,8 +189,24 @@ const stylesheet = StyleSheet.create((theme, runtime) => ({
     },
     avatarContainer: {
         position: 'relative',
-        width: 48,
-        height: 48,
+        width: 42,
+        height: 42,
+    },
+    avatarContainerSidebar: {
+        width: 22,
+        height: 22,
+    },
+    draftIconContainer: {
+        position: 'absolute',
+        bottom: -2,
+        right: -2,
+        width: 17,
+        height: 17,
+        alignItems: 'center',
+        justifyContent: 'center',
+    },
+    draftIconOverlay: {
+        color: theme.colors.textSecondary,
     },
     newSessionButton: {
         flexDirection: 'row',
@@ -171,20 +241,6 @@ const stylesheet = StyleSheet.create((theme, runtime) => ({
     newSessionButtonTextDisabled: {
         color: theme.colors.textSecondary,
     },
-    taskStatusContainer: {
-        flexDirection: 'row',
-        alignItems: 'center',
-        backgroundColor: theme.colors.surfaceHighest,
-        paddingHorizontal: 4,
-        height: 16,
-        borderRadius: 4,
-    },
-    taskStatusText: {
-        fontSize: 10,
-        fontWeight: '500',
-        color: theme.colors.textSecondary,
-        ...Typography.default(),
-    },
     swipeAction: {
         width: 112,
         height: '100%',
@@ -209,6 +265,8 @@ interface ActiveSessionsGroupProps {
 
 export function ActiveSessionsGroup({ sessions, selectedSessionId }: ActiveSessionsGroupProps) {
     const styles = stylesheet;
+    const hasSidebar = useHasSidebar();
+    const carded = Platform.OS === 'ios' && !hasSidebar;
     // Unfiltered on purpose: `useAllMachines` drops server-inactive machines, but a machine that
     // is currently server-inactive may still be sitting on the LAN — and it still needs its real
     // name in the group header rather than a bare machineId.
@@ -281,7 +339,7 @@ export function ActiveSessionsGroup({ sessions, selectedSessionId }: ActiveSessi
     }, [projectGroups]);
 
     return (
-        <View style={styles.container}>
+        <View style={[styles.container, carded && styles.containerCarded, hasSidebar && styles.containerSidebar]}>
             {sortedProjectGroups.map(([projectPath, projectGroup]) => {
                 // Get the first machine name from this project's machines
                 const firstMachine = Array.from(projectGroup.machines.values())[0];
@@ -297,16 +355,16 @@ export function ActiveSessionsGroup({ sessions, selectedSessionId }: ActiveSessi
                 return (
                     <View key={projectPath}>
                         {/* Section header on grouped background */}
-                        <View style={styles.sectionHeader}>
+                        <View style={[styles.sectionHeader, carded && styles.sectionHeaderCarded, hasSidebar && styles.sectionHeaderSidebar]}>
                             <View style={styles.sectionHeaderLeft}>
-                                <Text style={styles.sectionHeaderPath}>
+                                <Text style={[styles.sectionHeaderPath, hasSidebar && styles.sectionHeaderPathSidebar]}>
                                     {projectGroup.displayPath}
                                 </Text>
                             </View>
                             {/* Right side: git status (or machine name) plus how the machine is
                                 reachable. The badge sits outside that either/or so it stays
                                 visible even when git status takes the slot. */}
-                            <View style={styles.sectionHeaderRight}>
+                            {!hasSidebar && <View style={styles.sectionHeaderRight}>
                                 {(() => {
                                     // Get the first session from any machine in this project
                                     const firstSession = Array.from(projectGroup.machines.values())[0]?.sessions[0];
@@ -327,25 +385,32 @@ export function ActiveSessionsGroup({ sessions, selectedSessionId }: ActiveSessi
                                         // and neither counted a socket this App was holding.
                                     />
                                 ) : null}
-                            </View>
+                            </View>}
                         </View>
 
                         {/* Card with just the sessions */}
-                        <View style={styles.projectCard}>
+                        <View style={[styles.projectCard, carded && styles.projectCardCarded]}>
                             {/* Sessions grouped by machine within the card */}
                             {Array.from(projectGroup.machines.entries())
                                 .sort(([, machineA], [, machineB]) => machineA.machineName.localeCompare(machineB.machineName))
                                 .map(([machineId, machineGroup]) => (
                                     <View key={`${projectPath}-${machineId}`}>
-                                        {machineGroup.sessions.map((session, index) => (
-                                            <CompactSessionRow
-                                                key={session.id}
-                                                session={session}
-                                                selected={selectedSessionId === session.id}
-                                                showBorder={index < machineGroup.sessions.length - 1 ||
-                                                    Array.from(projectGroup.machines.keys()).indexOf(machineId) < projectGroup.machines.size - 1}
-                                            />
-                                        ))}
+                                        {machineGroup.sessions.map((session, index) => {
+                                            const showBorder = index < machineGroup.sessions.length - 1 ||
+                                                Array.from(projectGroup.machines.keys()).indexOf(machineId) < projectGroup.machines.size - 1;
+                                            return (
+                                                <React.Fragment key={session.id}>
+                                                    <CompactSessionRow
+                                                        session={session}
+                                                        selected={selectedSessionId === session.id}
+                                                        carded={carded}
+                                                        sidebar={hasSidebar}
+                                                        showBorder={!carded && !hasSidebar && showBorder}
+                                                    />
+                                                    {carded && showBorder && <View style={styles.cardDivider} />}
+                                                </React.Fragment>
+                                            );
+                                        })}
                                     </View>
                                 ))}
                         </View>
@@ -369,14 +434,14 @@ const MachineBadge = React.memo(({ machineId }: { machineId: string }) => {
 });
 
 // Compact session row component with status line
-const CompactSessionRow = React.memo(({ session, selected, showBorder }: { session: Session; selected?: boolean; showBorder?: boolean }) => {
+const CompactSessionRow = React.memo(({ session, selected, showBorder, carded, sidebar }: { session: Session; selected?: boolean; showBorder?: boolean; carded?: boolean; sidebar?: boolean }) => {
     const styles = stylesheet;
     // The mark is asked here, from the machine, so a machine status update does not rebuild the group.
     const needsRestart = useSessionNeedsRestart(session);
     const sessionStatus = useSessionStatus(session);
     const sessionName = getSessionName(session);
     const navigateToSession = useNavigateToSession();
-    const isTablet = useIsTablet();
+    const hasSidebar = useHasSidebar();
     const swipeableRef = React.useRef<Swipeable | null>(null);
     const swipeEnabled = Platform.OS !== 'web';
 
@@ -417,40 +482,52 @@ const CompactSessionRow = React.memo(({ session, selected, showBorder }: { sessi
         <Pressable
             style={[
                 styles.sessionRow,
+                carded && styles.sessionRowCarded,
+                sidebar && styles.sessionRowSidebar,
                 showBorder && styles.sessionRowWithBorder,
                 selected && styles.sessionRowSelected
             ]}
+            testID={`session-row-${session.id}`}
             onPressIn={() => {
-                if (isTablet) {
+                if (hasSidebar) {
                     navigateToSession(session.id);
                 }
             }}
             onPress={() => {
-                if (!isTablet) {
+                if (!hasSidebar) {
                     navigateToSession(session.id);
                 }
             }}
         >
-            <View style={styles.avatarContainer}>
-                <Avatar id={avatarId} size={48} monochrome={!sessionStatus.isLive} flavor={session.metadata?.flavor} />
+            <View style={[styles.avatarContainer, sidebar && styles.avatarContainerSidebar]}>
+                <Avatar id={avatarId} size={carded ? 40 : sidebar ? 22 : 42} monochrome={!sessionStatus.isLive} flavor={session.metadata?.flavor} />
+                {session.draft && (
+                    <View style={styles.draftIconContainer}>
+                        <Ionicons name="create-outline" size={12} style={styles.draftIconOverlay} />
+                    </View>
+                )}
             </View>
-            <View style={styles.sessionContent}>
+            <View style={[styles.sessionContent, sidebar && styles.sessionContentSidebar]}>
                 {/* Title line */}
                 <View style={styles.sessionTitleRow}>
                     <Text
                         style={[
                             styles.sessionTitle,
+                            carded && styles.sessionTitleCarded,
+                            sidebar && styles.sessionTitleSidebar,
                             sessionStatus.isLive ? styles.sessionTitleConnected : styles.sessionTitleDisconnected
                         ]}
-                        numberOfLines={2}
+                        numberOfLines={1}
                     >
                         {sessionName}
                     </Text>
+                    <SessionRowStatusIndicators session={session} needsRestart={needsRestart} />
                 </View>
 
-                {/* Status line with dot */}
-                <View style={styles.statusRow}>
-                    <View style={{ flexDirection: 'row', alignItems: 'center' }}>
+                {/* A healthy resting session says so through its avatar and title;
+                    a state worth naming gets the line. */}
+                {!sidebar && sessionStatus.shouldShowStatus && (
+                    <View style={styles.statusRow}>
                         <View style={styles.statusDotContainer}>
                             <SessionStatusDot sessionId={session.id} color={sessionStatus.statusDotColor} isPulsing={sessionStatus.isPulsing} />
                         </View>
@@ -461,25 +538,7 @@ const CompactSessionRow = React.memo(({ session, selected, showBorder }: { sessi
                             {sessionStatus.statusText}
                         </Text>
                     </View>
-
-                    {/* Status indicators on the right side */}
-                    <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6, transform: [{ translateY: 1 }] }}>
-                        {/* Draft status indicator */}
-                        {session.draft && (
-                            <View style={styles.taskStatusContainer}>
-                                <Ionicons
-                                    name="create-outline"
-                                    size={10}
-                                    color={styles.taskStatusText.color}
-                                />
-                            </View>
-                        )}
-
-                        {/* No longer showing git status per item - it's in the header */}
-
-                        <SessionRowStatusIndicators session={session} needsRestart={needsRestart} />
-                    </View>
-                </View>
+                )}
             </View>
         </Pressable>
     );

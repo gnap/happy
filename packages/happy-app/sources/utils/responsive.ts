@@ -77,7 +77,11 @@ export function useIsTablet(): boolean {
 // since window resizing does not change the "device type" meaningfully.
 export function useHasSidebar(): boolean {
     const isTablet = useIsTablet();
-    return isTablet || Platform.OS === 'web';
+    const { width, height } = useWindowDimensions();
+    // A phone on its side has the room for the desktop split: the session
+    // sidebar and the conversation beside it, as the web window does.
+    const wideLandscape = Platform.OS === 'ios' && width > height && width >= 640;
+    return isTablet || Platform.OS === 'web' || wideLandscape;
 }
 
 // Hook to detect landscape orientation

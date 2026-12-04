@@ -449,6 +449,8 @@ export const ru: TranslationStructure = {
         backgroundTasks: 'Фоновые задачи',
         activityScheduled: 'Запланировано',
         activityEmpty: 'Нет активной работы',
+        activityChanges: 'Изменения',
+        sessionSettings: 'Настройки сессии',
         activityPanel: 'Панель активности',
         activityOnce: 'однократно',
         activityAgents: 'Агенты',
@@ -505,6 +507,14 @@ export const ru: TranslationStructure = {
             none: 'Без Профиля',
             manage: 'Управление профилями…',
         },
+        profileLabel: 'Профиль',
+        stopHold: 'Удерживайте, чтобы остановить',
+        modelLabel: 'Модель',
+        effortLabel: 'Усилие',
+        attach: 'Прикрепить',
+        attachPhotos: 'Фото',
+        attachFiles: 'Файлы',
+        thinkingEffort: 'Усилие мышления',
         codexPermissionMode: {
             title: 'РЕЖИМ РАЗРЕШЕНИЙ CODEX',
             default: 'Настройки CLI',
@@ -579,6 +589,7 @@ export const ru: TranslationStructure = {
 
     sidebar: {
         sessionsTitle: 'Happy',
+        newChat: 'Новый чат',
         toggle: 'Переключить боковую панель',
     },
 

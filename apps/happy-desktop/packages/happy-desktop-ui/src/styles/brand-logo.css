@@ -1,0 +1,11 @@
+/* The black file is the HTML fallback. Replacing its rendered content through
+ * the inherited theme value also respects explicit nested ThemeScope overrides,
+ * which a prefers-color-scheme source on a picture element cannot do. */
+.happy-brand-logo {
+    content: var(--happy-brand-logo-source);
+}
+
+/* The Happy Engineering wordmark, swapped for the dark file the same way. */
+.happy-wordmark {
+    content: var(--happy-wordmark-source);
+}

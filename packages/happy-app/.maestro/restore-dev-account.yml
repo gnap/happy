@@ -1,0 +1,42 @@
+appId: com.slopus.happy.dev.personal
+---
+# Restores the isolated dev-loop account into the development build.
+# Usage: maestro test -e BACKUP_KEY=XXXXX-... .maestro/restore-dev-account.yml
+- launchApp:
+    clearState: false
+# First launch of a development build shows the dev-client launcher. Point it at the isolated
+# Metro server; later launches remember the URL.
+- runFlow:
+    when:
+      visible: "Enter URL manually"
+    commands:
+      - tapOn: "Enter URL manually"
+      - tapOn: "http://"
+      - inputText: "http://localhost:8083"
+      - tapOn: "Connect"
+# A fresh account gets the one-time App Store review prompt over the home screen.
+- runFlow:
+    when:
+      visible: "Enjoying the app?"
+    commands:
+      - tapOn: "Not really"
+- runFlow:
+    when:
+      visible: "Link or restore account"
+    commands:
+      - tapOn: "Link or restore account"
+      - tapOn: "Restore with Secret Key Instead"
+      - tapOn:
+          id: "restore-secret-input"
+      - inputText: ${BACKUP_KEY}
+      - tapOn: "Restore Account"
+      # Manual restore pops back to the QR screen; one more back lands on the authenticated home.
+      - extendedWaitUntil:
+          visible: "Link New Device"
+          timeout: 120000
+      - tapOn: "Back"
+# The authenticated home is the Terminals list; this holds whether it is empty or has sessions.
+- extendedWaitUntil:
+    visible: "Terminals"
+    timeout: 120000
+- takeScreenshot: "dev-loop-home"

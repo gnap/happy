@@ -1,0 +1,228 @@
+/*
+ * C-028 Modal — dialog card (header / body / footer) on a raised surface.
+ *
+ * The root .happy-modal is a transparent centering layer (no scrim / no fixed
+ * positioning) so the dialog renders as a screenshot-safe specimen; a consuming
+ * app portals it over its own backdrop. The inner .happy-modal__dialog is the
+ * measured card: three fixed widths (360 / 480 / 640), a 14px shell radius, a
+ * 1px modal hairline, the high surface background, and an elevated drop
+ * shadow (the same black-on-dark elevation used by the composer picker).
+ *
+ * Geometry contract (border-box): header is a fixed 60px control row (28px
+ * chip / close square + 16px top+bottom padding); the footer action row is
+ * 16px top+bottom padding + a 1px top hairline. Header/body/footer share a
+ * 20px content inset (the close square hugs the 16px right gutter).
+ */
+
+.happy-modal,
+.happy-modal__dialog,
+.happy-modal__header,
+.happy-modal__subheader,
+.happy-modal__icon,
+.happy-modal__title,
+.happy-modal__body,
+.happy-modal__footer {
+    box-sizing: border-box;
+}
+
+.happy-modal {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    margin: 0;
+    color: var(--text);
+    font-family: var(--happy-font-ui);
+    font-synthesis: none;
+}
+
+.happy-modal__dialog {
+    display: flex;
+    flex: none;
+    flex-direction: column;
+    overflow: hidden;
+    background: var(--surface-high);
+    border: 1px solid var(--modal-border);
+    border-radius: var(--happy-radius-shell);
+    box-shadow: 0 24px 64px var(--shadow-elevated);
+}
+
+.happy-modal__dialog[data-size="small"] {
+    width: 360px;
+}
+
+.happy-modal__dialog[data-size="medium"] {
+    width: 480px;
+}
+
+.happy-modal__dialog[data-size="large"] {
+    width: 640px;
+}
+
+/* A sheet is one frame, as an iPad form sheet is: it keeps its size whatever
+   it shows and however that changes, clamped to the window with a margin, and
+   only its body scrolls. Its insets are roomier than a dialog's. */
+.happy-modal__dialog[data-size="sheet"] {
+    width: min(640px, calc(100vw - 48px));
+    height: min(720px, calc(100vh - 48px));
+}
+
+.happy-modal-overlay > .happy-modal > .happy-modal__dialog[data-size="sheet"] {
+    max-height: none;
+}
+
+.happy-modal__dialog[data-size="sheet"] .happy-modal__header {
+    padding: 20px 20px 12px 28px;
+}
+
+.happy-modal__dialog[data-size="sheet"] .happy-modal__body {
+    min-height: 0;
+}
+
+.happy-modal__dialog[data-size="sheet"] .happy-modal__body-content {
+    padding: 20px 28px 28px;
+}
+
+.happy-modal__dialog[data-size="sheet"] .happy-modal__footer {
+    padding: 16px 28px;
+}
+
+/*
+ * Frames. A framed card is placed by its frame, never by its own height: the
+ * root becomes the frame's box, which the overlay centres, and the card hangs
+ * from its top. An `anchored` card is as tall as its content, so only its
+ * bottom edge moves. One frame per width, the large one being the sheet's own
+ * 640 × 720.
+ */
+.happy-modal[data-frame] {
+    align-items: flex-start;
+    height: var(--happy-modal-frame-height);
+    max-height: 100%;
+}
+
+.happy-modal[data-frame-size="small"] {
+    --happy-modal-frame-height: 280px;
+}
+
+.happy-modal[data-frame-size="medium"] {
+    --happy-modal-frame-height: 560px;
+}
+
+.happy-modal[data-frame-size="large"] {
+    --happy-modal-frame-height: 720px;
+}
+
+.happy-modal[data-frame] > .happy-modal__dialog {
+    max-height: 100%;
+}
+
+.happy-modal[data-frame] .happy-modal__body {
+    min-height: 0;
+}
+
+/* One box for the short labels a flow's primary takes in turn (Add, Connect,
+   Continue, Done), with room for the spinner `loading` puts beside them, so the
+   button is the same button on every step and while it works. */
+.happy-modal[data-frame] .happy-modal__footer > .happy-button:not([data-icon-only]) {
+    min-width: 112px;
+}
+
+.happy-modal__leading {
+    display: flex;
+    flex: none;
+    align-items: center;
+    justify-content: center;
+    width: 28px;
+    height: 28px;
+}
+
+.happy-modal__subheader {
+    flex: none;
+    padding: 0 28px 16px;
+    border-bottom: 1px solid var(--divider);
+}
+
+/* ---- Header ---------------------------------------------------------- */
+
+.happy-modal__header {
+    display: flex;
+    flex: none;
+    align-items: center;
+    gap: 12px;
+    min-height: 60px;
+    padding: 16px 16px 16px 20px;
+}
+
+.happy-modal__icon {
+    display: flex;
+    flex: none;
+    align-items: center;
+    justify-content: center;
+    width: 28px;
+    height: 28px;
+    background: var(--surface-selected);
+    /* The 28px IconTile's own corner and 18px glyph, so the chip and a tile
+       passed as `leading` are one build. */
+    border-radius: 7px;
+    /* Neutral: a dialog's glyph names its subject rather than offering a link,
+       and colour in this shell is kept for the destructive tone below. */
+    color: var(--text);
+}
+
+.happy-modal__dialog[data-tone="danger"] .happy-modal__icon {
+    background: var(--box-error-background);
+    color: var(--text-destructive);
+}
+
+.happy-modal__title {
+    flex: 1 1 auto;
+    min-width: 0;
+    margin: 0;
+    overflow: hidden;
+    color: var(--text);
+    font-size: 16px;
+    font-weight: 700;
+    line-height: 24px;
+    letter-spacing: -0.01em;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+/* Close reuses the ghost icon Button (28px square, glyph optically centered);
+ * the title's flex-grow pins it against the 16px right gutter. */
+.happy-modal__close {
+    flex: none;
+}
+
+/* ---- Body ------------------------------------------------------------ */
+
+/* Scrollport: edge-to-edge, no padding of its own. */
+.happy-modal__body {
+    flex: 1 1 auto;
+    color: var(--text-secondary);
+    font-size: 13px;
+    font-weight: 400;
+    line-height: 20px;
+}
+
+.happy-modal__body-viewport {
+    overflow: auto;
+}
+
+/* Inner content wrapper carries the 4/20/20 body inset; block flow so arbitrary
+   modal content lays out exactly as before. */
+.happy-modal__body-content {
+    display: block;
+    padding: 4px 20px 20px;
+}
+
+/* ---- Footer ---------------------------------------------------------- */
+
+.happy-modal__footer {
+    display: flex;
+    flex: none;
+    align-items: center;
+    justify-content: flex-end;
+    gap: 8px;
+    padding: 16px 20px;
+    border-top: 1px solid var(--divider);
+}
