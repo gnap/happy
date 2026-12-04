@@ -1,6 +1,8 @@
 # Desktop UI style port into the RN app
 
-Status: Phase 1 in progress. No protocol, daemon or data-model changes.
+Status: Slices 1–9 executed. The current assessment, remaining plan and deferred
+Project/Workspace work live in `docs/upstream-port-assessment.md`. No protocol,
+daemon or server changes.
 Source: `apps/happy-desktop` (upstream `slopus/happy-desktop` `e00522d6`)
 and the native client `packages/happy-ios` (upstream `slopus/happy`).
 
