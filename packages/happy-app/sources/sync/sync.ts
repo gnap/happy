@@ -1822,6 +1822,7 @@ class Sync {
             },
             meta: {
                 sentFrom,
+                ...(session.thinking ? { steering: true } : {}),
                 permissionMode,
                 model,
                 fallbackModel,

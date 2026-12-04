@@ -374,6 +374,11 @@ export const ja: TranslationStructure = {
     session: {
         inputPlaceholder: 'メッセージを入力...',
         peerMessage: '別の Claude セッションから',
+        thinking: '思考中',
+        working: '作業中',
+        callingTools: 'ツールを呼び出し中',
+        hideTraces: 'トレースを隠す',
+        viewTraces: 'トレースを表示',
         subagents: "サブエージェント",
         subagentStream: "サブエージェント",
         noSubagents: "サブエージェントはまだありません",
@@ -391,6 +396,12 @@ export const ja: TranslationStructure = {
         activityShell: 'バックグラウンドコマンド',
         activityWorkflows: 'ワークフロー',
         activityWakeups: 'ウェイクアップ',
+        turnCompletedIn: ({ duration }: { duration: string }) => `${duration}で完了`,
+        turnSteeredAfter: ({ duration }: { duration: string }) => `${duration} 後にステア`,
+        turnCompleted: '完了',
+        turnSteered: 'ステア済み',
+        earlierToolCalls: ({ count }: { count: number }) => `以前の呼び出し ${count} 件`,
+        showLess: '表示を減らす',
     },
 
     commandPalette: {

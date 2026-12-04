@@ -1,20 +1,25 @@
 import * as React from "react";
-import { View, Text, ActivityIndicator, Pressable } from "react-native";
-import { StyleSheet } from 'react-native-unistyles';
+import { View, Text, ActivityIndicator, Pressable, Platform } from "react-native";
+import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { Image } from 'expo-image';
 import { MarkdownView } from "./markdown/MarkdownView";
 import { t } from '@/text';
+import { Typography } from '@/constants/Typography';
 import { Message, UserTextMessage, AgentTextMessage, ToolCallMessage, MessageFile } from "@/sync/typesMessage";
 import { Metadata } from "@/sync/storageTypes";
 import { layout } from "./layout";
 import { ToolView } from "./tools/ToolView";
 import { AgentEvent } from "@/sync/typesRaw";
 import { sync } from '@/sync/sync';
+import * as Clipboard from 'expo-clipboard';
 import { Option } from './markdown/MarkdownView';
 import { useSetting, useOutboxEntry, storage } from "@/sync/storage";
 import { Ionicons } from '@expo/vector-icons';
 import { useRouter } from 'expo-router';
 import { encodeFilePathParam } from '@/utils/filePathParam';
+import { formatClock } from '@/sync/messageDividers';
+import { MessageCopyMenu, CopyMenuAnchor } from './MessageCopyMenu';
+import { hapticsLight } from './haptics';
 
 /**
  * What pressing a file path in a message does: open the file viewer for this session.
@@ -41,6 +46,23 @@ export const MessageView = React.memo(function MessageView(props: {
   sessionId: string;
   getMessageById?: (id: string) => Message | null;
 }) {
+  const [hovered, setHovered] = React.useState(false);
+  const [copyMenu, setCopyMenu] = React.useState<{ text: string; anchor: CopyMenuAnchor } | null>(null);
+  const showTime = Platform.OS !== 'web' || hovered;
+  const hoverProps = Platform.OS === 'web'
+    ? ({
+        onPointerEnter: () => setHovered(true),
+        onPointerLeave: () => setHovered(false),
+      } as any)
+    : undefined;
+  const onLongPressCopy = React.useCallback((text: string, event: any) => {
+    if (!text) return;
+    hapticsLight();
+    setCopyMenu({
+      text,
+      anchor: { x: event.nativeEvent.pageX, y: event.nativeEvent.pageY },
+    });
+  }, []);
   if (props.message.kind === 'tool-call') {
     const name = (props.message as any).tool?.name;
     if (name === 'TaskCreate' || name === 'TaskUpdate' || name === 'TaskGet' || name === 'TaskList') {
@@ -48,15 +70,23 @@ export const MessageView = React.memo(function MessageView(props: {
     }
   }
   return (
-    <View style={styles.messageContainer} renderToHardwareTextureAndroid={true}>
+    <View style={styles.messageContainer} renderToHardwareTextureAndroid={true} {...hoverProps}>
       <View style={styles.messageContent}>
         <RenderBlock
           message={props.message}
           metadata={props.metadata}
           sessionId={props.sessionId}
           getMessageById={props.getMessageById}
+          showTime={showTime}
+          onLongPressCopy={onLongPressCopy}
         />
       </View>
+      <MessageCopyMenu
+        visible={copyMenu !== null}
+        text={copyMenu?.text ?? ''}
+        anchor={copyMenu?.anchor ?? { x: 0, y: 0 }}
+        onClose={() => setCopyMenu(null)}
+      />
     </View>
   );
 });
@@ -67,13 +97,15 @@ function RenderBlock(props: {
   metadata: Metadata | null;
   sessionId: string;
   getMessageById?: (id: string) => Message | null;
+  showTime: boolean;
+  onLongPressCopy: (text: string, event: any) => void;
 }): React.ReactElement {
   switch (props.message.kind) {
     case 'user-text':
-      return <UserTextBlock message={props.message} sessionId={props.sessionId} />;
+      return <UserTextBlock message={props.message} sessionId={props.sessionId} onLongPressCopy={props.onLongPressCopy} />;
 
     case 'agent-text':
-      return <AgentTextBlock message={props.message} sessionId={props.sessionId} />;
+      return <AgentTextBlock message={props.message} sessionId={props.sessionId} showTime={props.showTime} onLongPressCopy={props.onLongPressCopy} />;
 
     case 'tool-call':
       return <ToolCallBlock
@@ -97,9 +129,12 @@ function RenderBlock(props: {
 function UserTextBlock(props: {
   message: UserTextMessage;
   sessionId: string;
+  onLongPressCopy: (text: string, event: any) => void;
 }) {
+  const { theme } = useUnistyles();
   const outbox = useOutboxEntry(props.message.localId);
   const onFilePress = useFilePress(props.sessionId);
+  const copyText = props.message.displayText || props.message.text || '';
   const isSending = outbox?.status === 'sending';
   const isAcked = outbox?.status === 'acked';
   const isDelivered = outbox?.status === 'delivered';
@@ -128,24 +163,11 @@ function UserTextBlock(props: {
   return (
     <View style={styles.userMessageContainer}>
       <View style={styles.userMessageRow}>
-        {/* Status indicator to the left of the bubble */}
-        {isSending && (
-          <ActivityIndicator size="small" color="#8E8E93" style={styles.sendingSpinner} />
-        )}
-        {isAcked && (
-          <Ionicons name="time-outline" size={14} color="#FF9500" style={styles.ackedIcon} />
-        )}
-        {isDelivered && (
-          <Ionicons name="checkmark-circle" size={14} color="#34C759" style={styles.ackedIcon} />
-        )}
-        {isFailed && (
-          <Pressable onPress={handleRetry} style={styles.retryButton} hitSlop={8}>
-            <Ionicons name="alert-circle" size={18} color="#FF3B30" />
-          </Pressable>
-        )}
-        <View
+        <Pressable
           testID={`user-message-bubble-${props.message.id}`}
-          style={[styles.userMessageBubble, isSending && styles.userMessageBubbleSending, (isAcked || isDelivered) && styles.userMessageBubbleAcked]}
+          onLongPress={(event) => props.onLongPressCopy(copyText, event)}
+          delayLongPress={450}
+          style={[styles.userMessageBubble, isSending && styles.userMessageBubbleSending]}
         >
           {props.message.meta?.origin === 'peer' && (
             <Text style={styles.peerMessageLabel}>{t('session.peerMessage')}</Text>
@@ -163,11 +185,34 @@ function UserTextBlock(props: {
             </View>
           )}
           <MarkdownView
-            markdown={props.message.displayText || props.message.text || ''}
+            markdown={copyText}
             onOptionPress={handleOptionPress}
             onFilePress={onFilePress}
+            selectable={false}
           />
-        </View>
+          {/* Telegram's own-bubble foot: the clock, time and delivery mark
+              stay inside the bubble, after the words. */}
+          <View style={styles.userFoot}>
+            <Text style={styles.userFootTime}>{formatClock(props.message.createdAt)}</Text>
+            {isFailed ? (
+              <Pressable onPress={handleRetry} hitSlop={8} style={styles.userDeliveryMark}>
+                <Ionicons name="alert-circle" size={13} color={theme.colors.textDestructive} />
+              </Pressable>
+            ) : isSending ? (
+              <View style={styles.userDeliveryMark}>
+                <Ionicons name="time-outline" size={12} color={theme.colors.textSecondary} />
+              </View>
+            ) : isAcked ? (
+              <View style={styles.userDeliveryMark}>
+                <Ionicons name="checkmark" size={13} color={theme.colors.textSecondary} />
+              </View>
+            ) : (
+              <View style={styles.userDeliveryMark}>
+                <Ionicons name="checkmark-done" size={15} color={theme.colors.textSecondary} />
+              </View>
+            )}
+          </View>
+        </Pressable>
       </View>
     </View>
   );
@@ -197,7 +242,10 @@ function isHiddenSystemToolResultText(text: string): boolean {
 function AgentTextBlock(props: {
   message: AgentTextMessage;
   sessionId: string;
+  showTime: boolean;
+  onLongPressCopy: (text: string, event: any) => void;
 }) {
+  const { theme } = useUnistyles();
   const experiments = useSetting('experiments');
   const onFilePress = useFilePress(props.sessionId);
   const handleOptionPress = React.useCallback((option: Option) => {
@@ -223,9 +271,33 @@ function AgentTextBlock(props: {
   }
 
   return (
-    <View style={[styles.agentMessageContainer, props.message.isThinking && { opacity: 0.3 }]}>
-      <MarkdownView markdown={props.message.text} onOptionPress={handleOptionPress} onFilePress={onFilePress} />
-    </View>
+    <Pressable
+      testID={`agent-message-block-${props.message.id}`}
+      onLongPress={(event) => props.onLongPressCopy(props.message.text, event)}
+      delayLongPress={450}
+      style={[styles.agentMessageContainer, props.message.isThinking && { opacity: 0.3 }]}
+    >
+      <MarkdownView
+        markdown={props.message.text}
+        onOptionPress={handleOptionPress}
+        onFilePress={onFilePress}
+        selectable={false}
+      />
+      <View style={styles.agentMetaRow}>
+        <Pressable
+          onPress={() => { void Clipboard.setStringAsync(props.message.text); }}
+          hitSlop={10}
+          style={({ pressed }) => [styles.copyButton, { opacity: pressed ? 0.5 : 0.55 }]}
+          accessibilityRole="button"
+          accessibilityLabel={t('common.copy')}
+        >
+          <Ionicons name="copy-outline" size={16} color={theme.colors.text} />
+        </Pressable>
+        {Platform.OS === 'web' && props.showTime && (
+          <Text style={styles.asideTime}>{formatClock(props.message.createdAt)}</Text>
+        )}
+      </View>
+    </Pressable>
   );
 }
 
@@ -307,7 +379,6 @@ const styles = StyleSheet.create((theme) => ({
     flexDirection: 'column',
     flexGrow: 1,
     flexBasis: 0,
-    maxWidth: layout.maxWidth,
   },
   userMessageContainer: {
     maxWidth: '100%',
@@ -318,15 +389,15 @@ const styles = StyleSheet.create((theme) => ({
   userMessageRow: {
     flexDirection: 'row',
     alignItems: 'center',
-    maxWidth: '76%',
+    maxWidth: '100%',
     gap: 6,
   },
   userMessageBubble: {
     backgroundColor: theme.colors.userMessageBackground,
     maxWidth: '100%',
     paddingHorizontal: 12,
-    paddingVertical: 10,
-    borderRadius: 10,
+    paddingVertical: 4,
+    borderRadius: 12,
     flexShrink: 1,
   },
   peerMessageLabel: {
@@ -339,22 +410,29 @@ const styles = StyleSheet.create((theme) => ({
   userMessageBubbleSending: {
     opacity: 0.55,
   },
-  userMessageBubbleAcked: {
-    backgroundColor: 'rgba(52, 199, 89, 0.10)',
-    borderLeftWidth: 3,
-    borderLeftColor: '#34C759',
+  userFoot: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    alignSelf: 'flex-end',
+    gap: 5,
+    height: 14,
+    marginTop: 1,
   },
-  ackedIcon: {
-    marginRight: 4,
+  userFootTime: {
+    fontSize: 11,
+    lineHeight: 14,
+    color: theme.colors.textSecondary,
+    ...Typography.mono('regular'),
   },
-  sendingSpinner: {},
-  retryButton: {
+  userDeliveryMark: {
+    width: 14,
+    height: 14,
     alignItems: 'center',
     justifyContent: 'center',
   },
   agentMessageContainer: {
     marginHorizontal: 16,
-    marginBottom: 12,
+    marginBottom: 10,
     borderRadius: 16,
     // The full width of the feed, not the width of the widest thing inside.
     //
@@ -364,6 +442,24 @@ const styles = StyleSheet.create((theme) => ({
     // resolved against that content width. That is why a table was much narrower than the body
     // text beside it, and why its cells wrapped in a sliver.
     alignSelf: 'stretch',
+  },
+  agentMetaRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    marginTop: 4,
+  },
+  copyButton: {
+    width: 20,
+    height: 20,
+    alignItems: 'flex-start',
+    justifyContent: 'center',
+  },
+  asideTime: {
+    fontSize: 11,
+    lineHeight: 22,
+    color: theme.colors.textSecondary,
+    ...Typography.mono('regular'),
   },
   agentEventContainer: {
     marginHorizontal: 8,

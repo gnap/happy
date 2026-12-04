@@ -48,11 +48,17 @@ Screenshots:
 
 Changed:
 
-- `MessageView`: user bubbles cap at 76% of the transcript column, use 12px
-  horizontal / 10px vertical padding and a 10px radius (the desktop bubble
-  geometry).
+- `MessageView`: the message column fills its pane; there is no second
+  `layout.maxWidth` cap. User bubbles hug their text up to the full column,
+  use 12px horizontal / 4px vertical padding and a 12px radius (the native
+  client's `UserMessageLayout`). The temporary green "acked" bubble is gone.
+- Agent text keeps the native client's 16px side / 10px bottom margins, sets
+  the body at Figtree 16/24, and carries a small copy glyph under the words.
 - `ChatList`: time dividers are 11px secondary text with no fill, radius or
   inline padding; spacing is 12px above and below.
+- Presentation only: `applyMessages`, message identity, ordering and the
+  server/LAN merge path are untouched. The native client's work-group stream
+  is not adopted; our per-message model stays the source.
 
 Screenshots:
 
@@ -262,6 +268,88 @@ Screenshots:
 - `.dev-loop/artifacts/ios-home-landscape.png` (sidebar + main)
 - `.dev-loop/artifacts/ios-home-landscape-session.png` (sidebar + chat + activity rail)
 
+## Slice 9 — Tool rows, turn lines, copy menu
+
+Changed:
+
+- `ToolView` draws every reporting tool as one flat activity row, as Desktop's
+  transcript and the native client's compact form do: a 20px glyph box, a
+  15/20 secondary label, the running clock, and the status glyph, on a
+  transparent 28px row with 2px above and below. Read, Edit, Write, Bash,
+  Task and MCP calls now share the shell row's rhythm. The request form, an
+  attachment, and a pending approval keep their own surfaces because the
+  reader is deciding, not scanning. A card's header keeps 14/20 medium type,
+  13/18 description and a 24px glyph box.
+- A run of consecutive tool calls from the **running** turn clips to its
+  newest calls behind one `N earlier calls` / `Show less` control. History
+  runs keep their full height: clipping them collapsed the loaded page while
+  the reader was scrolled up, leaving blank space and stalling paging. It
+  never nests a vertical scroll inside the conversation. A single call is
+  just its row.
+- `ChatList` closes every settled turn where that turn ended, not only the
+  newest one. The line carries its duration and nothing else; copying is the
+  assistant message's own action, so the closing line does not grow a second
+  copy control.
+- Every turn opens with Desktop's identity line: the harness mark (Claude,
+  Codex, Cursor, Gemini; a generic terminal glyph otherwise), its name in
+  14/20 semibold, and — after it, separated by a dot — **Hide traces** /
+  **View traces** and the turn's clock in 11/16 mono. Desktop reveals that
+  meta on hover; a phone keeps it visible. The trace toggle lives here, at the
+  turn's start, and settled turns hide their tool rows by default; showing
+  them is the per-conversation exception.
+- Turn boundaries are every prompt except one sent with `meta.steering`
+  **while the turn was still open**. A durable turn-end before that prompt
+  means the flag was stale, and the prompt opens a normal turn; only a marked
+  prompt with no boundary before it steers. The send path marks a steer while
+  the session is thinking, and the steered turn
+  keeps one summary reading **Steered after …** with the steer's bubble inside
+  it. The reducer keeps each `turn-end` as a hidden `ready` row for duration
+  and settlement, but a missing marker never folds later prompts into an
+  earlier turn — that made normal turns lose their closing lines.
+- Liveness is the session's thinking flag **or** running background tasks /
+  subagents, not the visible status state. A finished turn closes even when a
+  tool row was left in `running` by a missed end event or when its prompt is
+  older than the loaded window; in the latter case the line reads **Completed**
+  without an invented duration. Delegated work keeps the live line until it
+  settles.
+- A running turn takes the same slot with `LiveTurnSummary`: a loader, the
+  turn's clock, and Thinking / Calling tools / Working as the newest activity
+  changes. It is derived from the newest prompt and the messages that answered
+  it, so the reducer, ordering and merge path are untouched.
+- The turn's liveness comes from `session.thinking` (freshness-guarded) rather
+  than the visible status state: a permission request or an apply wins the
+  status row but is not the end of the turn, and the old derivation showed
+  **Completed** while the agent was still working.
+- With the live/completed line carrying the time context, the centred time
+  dividers between turns are removed. Message times remain on the user bubble
+  and on hover in the Tauri build.
+- The composer keeps its channel glyph and **online** state during a turn; the
+  blue activity text it used to repeat is replaced by the transcript's live
+  line. Being reachable is still shown.
+- The user's own bubble follows the native client's Telegram-style foot: the
+  time and delivery mark live inside the bubble after the words. The mark is a
+  clock while sending, one check once the machine has the message, two checks
+  once the agent took it, and a red retry mark when refused. Restored history
+  shows the two-check settled state.
+- Long-pressing a user or assistant block opens the native client's
+  `ChatCopyMenu`: a 132×44 Copy card at the finger over a tap-anywhere
+  backdrop, with a light haptic. It is a `Modal`, not a sheet or the system
+  edit menu; the block's markdown is not separately selectable in the chat so
+  the two menus never fight.
+
+Screenshots:
+
+- `.dev-loop/artifacts/tool-views.png` (web, flat tool rows)
+- `.dev-loop/artifacts/chat-turns.png` (web, two historical summaries)
+- `.dev-loop/artifacts/chat-turns-traces.png` (web, traces hidden)
+- `.dev-loop/artifacts/chat-turns-live.png` (web, live line)
+- `.dev-loop/artifacts/copy-menu-user.png` (web, user Copy card)
+- `.dev-loop/artifacts/copy-menu-agent-demo.png` (web, assistant Copy card)
+- `.maestro/message-copy.yml` (iOS, both blocks)
+- `.maestro/chat-surface.yml` (iOS, user Copy card)
+- `.dev-loop/artifacts/ios-chat-turns.png` (iOS, identity line, hidden traces, Steered)
+- `.dev-loop/artifacts/ios-copy-menu-user.png` / `ios-copy-menu-agent.png` (iOS, Copy card)
+
 ## Verification
 
 ```bash
@@ -270,20 +358,25 @@ cd packages/happy-app && HAPPY_DEV_LOOP_ACCOUNT=../../.dev-loop/account.json \
   HAPPY_DEV_LOOP_ARTIFACTS=../../.dev-loop/artifacts yarn test:e2e:dev-loop
 ```
 
-Web assertions added to `e2e/dev-loop/smoke.test.ts` (nine tests) cover the
+Web assertions added to `e2e/dev-loop/smoke.test.ts` (fourteen tests) cover the
 flat list row geometry, the chat bubble/time-divider styling, the composer's
 focus frame, the single model selector and its two-level menu (including
 effort appearing only for a model that supports it and the `No Profile` leaf),
 the Stop control's neutral circle / rounded square and its long-press guard,
 session info's Session settings group (profile, permission and sandbox), the
 activity rail's Changes section and a flat settings group.
-The `dev/composer-stop` fixture drives that Stop assertion. The iOS flows
+The `dev/chat-turns` fixture drives the per-turn summaries, the trace toggle, the clipped tool
+run with its expander, the default-hidden traces, the stuck-running-tool ending and a turn whose prompt is outside the
+loaded window, and a stale steering flag that must not mark a successful turn as Steered. The `dev/composer-stop` fixture drives that Stop assertion. The iOS flows
 `.maestro/restore-dev-account.yml`, `.maestro/chat-surface.yml` and
 `.maestro/settings-surface.yml` pass on the dedicated simulator; the chat flow
 also opens the anchored glass attach menu plus the model, effort and profile
 lists, and selects model/effort items to prove the menu callbacks are wired.
-`.maestro/home-layout.yml` captures the portrait pills/cards, the landscape
-split and a chat in that split; it runs last with the device left in portrait.
+`.maestro/chat-turns.yml` opens the same fixture on the simulator, folds a
+turn's traces and captures both states; `.maestro/message-copy.yml` long-presses
+a user and an assistant block and captures the Copy card. `.maestro/home-layout.yml`
+captures the portrait pills/cards, the landscape split and a chat in that split;
+it runs last with the device left in portrait.
 Navigation from the header pill was checked separately: `home-inbox` opens the
 inbox and `home-settings` opens settings, both with their own back navigation.
 

@@ -442,6 +442,11 @@ export const ru: TranslationStructure = {
     session: {
         inputPlaceholder: 'Введите сообщение...',
         peerMessage: 'От другой сессии Claude',
+        thinking: 'Думает',
+        working: 'Работает',
+        callingTools: 'Вызов инструментов',
+        hideTraces: 'Скрыть шаги',
+        viewTraces: 'Показать шаги',
         subagents: "Субагенты",
         subagentStream: "Субагент",
         noSubagents: "Субагентов пока нет",
@@ -459,6 +464,12 @@ export const ru: TranslationStructure = {
         activityShell: 'Фоновые команды',
         activityWorkflows: 'Рабочие процессы',
         activityWakeups: 'Пробуждения',
+        turnCompletedIn: ({ duration }: { duration: string }) => `Завершено за ${duration}`,
+        turnSteeredAfter: ({ duration }: { duration: string }) => `Скорректировано через ${duration}`,
+        turnCompleted: 'Завершено',
+        turnSteered: 'Скорректировано',
+        earlierToolCalls: ({ count }: { count: number }) => `Предыдущих вызовов: ${count}`,
+        showLess: 'Показать меньше',
     },
 
     commandPalette: {

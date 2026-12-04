@@ -316,6 +316,11 @@ export const ca: TranslationStructure = {
     session: {
         inputPlaceholder: 'Escriu un missatge...',
         peerMessage: "D'una altra sessió de Claude",
+        thinking: 'Pensant',
+        working: 'Treballant',
+        callingTools: 'Cridant eines',
+        hideTraces: 'Amaga els passos',
+        viewTraces: 'Mostra els passos',
         subagents: "Subagents",
         subagentStream: "Subagent",
         noSubagents: "Encara no hi ha subagents",
@@ -333,6 +338,12 @@ export const ca: TranslationStructure = {
         activityShell: 'Comandes en segon pla',
         activityWorkflows: 'Fluxos de treball',
         activityWakeups: 'Reactivacions',
+        turnCompletedIn: ({ duration }: { duration: string }) => `Completat en ${duration}`,
+        turnSteeredAfter: ({ duration }: { duration: string }) => `Dirigit després de ${duration}`,
+        turnCompleted: 'Completat',
+        turnSteered: 'Dirigit',
+        earlierToolCalls: ({ count }: { count: number }) => `${count} crides anteriors`,
+        showLess: 'Mostra menys',
     },
 
     commandPalette: {

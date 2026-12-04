@@ -892,10 +892,7 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
             styles.container,
             { paddingHorizontal: screenWidth > 700 ? 16 : 8 }
         ]}>
-            <View style={[
-                styles.innerContainer,
-                { maxWidth: layout.maxWidth }
-            ]}>
+            <View style={styles.innerContainer}>
                 {/* Autocomplete suggestions overlay */}
                 {suggestions.length > 0 && (
                     <View style={[

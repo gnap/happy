@@ -171,20 +171,14 @@ test('the chat surface keeps the flat transcript rhythm', async ({ context, page
         };
     });
     expect(bubbleStyle).toEqual({
-        borderRadius: '10px',
+        borderRadius: '12px',
         paddingLeft: '12px',
-        paddingTop: '10px',
+        paddingTop: '4px',
     });
 
-    const divider = page.getByTestId('chat-time-divider').first();
-    await expect(divider).toBeVisible();
-    const dividerStyle = await divider.evaluate((element) => {
-        const style = getComputedStyle(element);
-        return { backgroundColor: style.backgroundColor, fontSize: style.fontSize };
-    });
-    // The time is quiet transcript text, not a pill.
-    expect(dividerStyle.backgroundColor).toBe('rgba(0, 0, 0, 0)');
-    expect(dividerStyle.fontSize).toBe('11px');
+    // The turn's closing line now carries the time context; the old centred
+    // dividers between turns are gone.
+    await expect(page.getByTestId('chat-time-divider')).toHaveCount(0);
 
     await screenshot(page, 'chat-flat');
 });
@@ -267,6 +261,96 @@ test('settings groups use the flat item rhythm', async ({ context, page }) => {
     });
 
     await screenshot(page, 'settings-flat');
+});
+
+test('each settled turn closes with its own summary and trace toggle', async ({ context, page }) => {
+    await seedIsolatedAuth(context);
+    await page.goto('/dev/chat-turns');
+
+    // One closing line per turn, in the place that turn ended, rather than one
+    // footer derived from the newest prompt.
+    await expect(page.getByTestId('turn-summary')).toHaveCount(2, { timeout: 60_000 });
+    // The harness identity and its trace toggle open each turn.
+    await expect(page.getByTestId('agent-turn-row')).toHaveCount(2);
+    await expect(page.getByText('Claude', { exact: true })).toHaveCount(2);
+    // Settled turns hide their tool rows by default; the toggle offers them.
+    await expect(page.getByText('View traces', { exact: true })).toHaveCount(2);
+    await expect(page.getByText('Hide traces', { exact: true })).toHaveCount(0);
+    // A prompt sent into the running turn closes it as Steered, inside the
+    // same turn rather than opening another one.
+    await expect(page.getByText('Steered after 3s', { exact: true })).toBeVisible();
+    // The clock and trace action ride the identity line and reveal on hover,
+    // as desktop's message meta does.
+    const turnRow = page.getByTestId('agent-turn-row').first();
+    const turnMeta = page.getByTestId('agent-turn-meta').first();
+    expect(await turnMeta.evaluate((element) => getComputedStyle(element).opacity)).toBe('0');
+    await turnRow.hover();
+    expect(await turnMeta.evaluate((element) => getComputedStyle(element).opacity)).toBe('1');
+    await expect(page.getByText('ls /demo', { exact: true })).toBeHidden();
+    await expect(page.getByText('second.ts', { exact: true })).toBeHidden();
+
+    // Showing the newest turn's traces brings back only its rows. History
+    // keeps the run's full height; only a running turn is clipped, because
+    // collapsing history is what left the list with blank space above it.
+    await page.getByText('View traces', { exact: true }).first().click();
+    await expect(page.getByText('second.ts', { exact: true })).toBeVisible();
+    await expect(page.getByText('ls /demo', { exact: true })).toBeHidden();
+    const run = page.getByTestId('tool-run');
+    const runBox = await run.boundingBox();
+    expect(runBox).not.toBeNull();
+    expect(Math.round(runBox!.height)).toBeGreaterThan(300);
+    await expect(page.getByText('9.ts', { exact: true })).toBeVisible();
+    await expect(page.getByText('3 earlier calls', { exact: true })).toHaveCount(0);
+
+    // Folding it away again leaves the assistant text and hides its rows.
+    await page.getByText('Hide traces', { exact: true }).first().click();
+    await expect(page.getByText('second.ts', { exact: true })).toBeHidden();
+    await expect(page.getByText('The second turn is finished.', { exact: true })).toBeVisible();
+    await expect(page.getByText('View traces', { exact: true })).toHaveCount(2);
+
+    await screenshot(page, 'chat-turns-traces');
+});
+
+test('a finished turn still closes when a tool row is stuck running', async ({ context, page }) => {
+    await seedIsolatedAuth(context);
+    await page.goto('/dev/chat-turns?stale=1');
+
+    // The session is idle and the turn's tool row never saw its end event;
+    // the durable turn-end / idle session still closes the turn.
+    await expect(page.getByTestId('live-turn-summary')).toHaveCount(0, { timeout: 60_000 });
+    await expect(page.getByTestId('turn-summary')).toHaveCount(3);
+    await expect(page.getByText('Completed in 0s', { exact: true })).toBeVisible();
+    await expect(page.getByText('npm test', { exact: true })).toBeHidden();
+});
+
+test('a turn whose prompt is outside the window still closes and keeps height', async ({ context, page }) => {
+    await seedIsolatedAuth(context);
+    await page.goto('/dev/chat-turns?orphan=1');
+
+    // The prompt is older than the loaded window, so the duration is unknown
+    // — but the durable turn-end still closes the turn.
+    await expect(page.getByTestId('live-turn-summary')).toHaveCount(0, { timeout: 60_000 });
+    await expect(page.getByTestId('turn-summary')).toHaveCount(1);
+    await expect(page.getByText('Completed', { exact: true })).toBeVisible();
+
+    // A history run keeps its full height, so the list can still page; only a
+    // running turn's run is clipped.
+    const run = page.getByTestId('tool-run');
+    const runBox = await run.boundingBox();
+    expect(runBox).not.toBeNull();
+    expect(Math.round(runBox!.height)).toBeGreaterThan(500);
+    await expect(page.getByText('None earlier calls', { exact: true })).toHaveCount(0);
+});
+
+test('a stale steering flag does not turn a successful turn into Steered', async ({ context, page }) => {
+    await seedIsolatedAuth(context);
+    await page.goto('/dev/chat-turns?stale-steer=1');
+
+    // The send happened just after the first turn-end, so the flag is stale;
+    // the durable boundary wins and the second turn opens normally.
+    await expect(page.getByTestId('turn-summary')).toHaveCount(2, { timeout: 60_000 });
+    await expect(page.getByText('Steered', { exact: false })).toHaveCount(0);
+    await expect(page.getByText('Completed in 0s', { exact: true })).toHaveCount(2);
 });
 
 test('the isolated context can open a dev page', async ({ context, page }) => {

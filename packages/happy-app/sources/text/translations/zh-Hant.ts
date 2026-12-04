@@ -317,6 +317,11 @@ export const zhHant: TranslationStructure = {
     session: {
         inputPlaceholder: '輸入訊息...',
         peerMessage: '來自另一個 Claude 工作階段',
+        thinking: '思考中',
+        working: '正在工作',
+        callingTools: '正在呼叫工具',
+        hideTraces: '隱藏過程',
+        viewTraces: '檢視過程',
         subagents: "子代理",
         subagentStream: "子代理",
         noSubagents: "還沒有子代理",
@@ -334,6 +339,12 @@ export const zhHant: TranslationStructure = {
         activityShell: '後台命令',
         activityWorkflows: '工作流程',
         activityWakeups: '定時喚醒',
+        turnCompletedIn: ({ duration }: { duration: string }) => `已完成，耗時 ${duration}`,
+        turnSteeredAfter: ({ duration }: { duration: string }) => `在 ${duration} 後介入`,
+        turnCompleted: '已完成',
+        turnSteered: '已介入',
+        earlierToolCalls: ({ count }: { count: number }) => `之前的 ${count} 次呼叫`,
+        showLess: '收合',
     },
 
     commandPalette: {

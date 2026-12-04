@@ -20,8 +20,10 @@ appId: com.slopus.happy.dev.personal
       visible: "Enjoying the app?"
     commands:
       - tapOn: "Not really"
+- setOrientation: PORTRAIT
 - extendedWaitUntil:
-    visible: "Terminals"
+    visible:
+      id: "home-account-pill"
     timeout: 120000
 - extendedWaitUntil:
     visible:
@@ -96,3 +98,20 @@ appId: com.slopus.happy.dev.personal
 - takeScreenshot: "chat-profile-submenu"
 - tapOn:
     id: "profile-option-none"
+# Long-pressing a user block opens the native client's Copy card at the
+# finger. The assistant block's copy is covered by message-copy.yml.
+- tapOn:
+    point: "50%,17%"
+- waitForAnimationToEnd
+- scrollUntilVisible:
+    element:
+      id: "user-message-bubble-.*"
+    direction: DOWN
+    timeout: 30000
+- longPressOn:
+    id: "user-message-bubble-.*"
+- extendedWaitUntil:
+    visible: "Copy"
+    timeout: 15000
+- takeScreenshot: "chat-copy-menu-user"
+- tapOn: "Copy"

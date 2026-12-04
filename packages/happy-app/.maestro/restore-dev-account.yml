@@ -35,8 +35,10 @@ appId: com.slopus.happy.dev.personal
           visible: "Link New Device"
           timeout: 120000
       - tapOn: "Back"
-# The authenticated home is the Terminals list; this holds whether it is empty or has sessions.
+# The authenticated home is the account pill over the session list; this holds whether the list
+# is empty or has sessions.
 - extendedWaitUntil:
-    visible: "Terminals"
+    visible:
+      id: "home-account-pill"
     timeout: 120000
 - takeScreenshot: "dev-loop-home"
