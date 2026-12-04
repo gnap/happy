@@ -4,7 +4,7 @@ import { Ionicons } from '@expo/vector-icons';
 import { Image } from 'expo-image';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { Typography } from '@/constants/Typography';
-import { formatClock } from '@/sync/messageDividers';
+import { formatMessageTime } from '@/sync/messageDividers';
 import { t } from '@/text';
 
 /**
@@ -91,7 +91,7 @@ export const AgentTurnRow = React.memo(function AgentTurnRow(props: {
                     </Pressable>
                 )}
                 {traces && <View style={styles.dot} />}
-                <Text style={styles.metaLabel}>{formatClock(props.createdAt)}</Text>
+                <Text style={styles.metaLabel}>{formatMessageTime(props.createdAt, undefined, t('time.yesterday'))}</Text>
             </View>
         </View>
     );
