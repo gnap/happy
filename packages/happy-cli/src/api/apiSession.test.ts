@@ -8,6 +8,7 @@ const {
     mockAxiosGet,
     mockAxiosPost,
     mockReadFileSync,
+    mockWriteFileSync,
     mockBackoff,
     mockDelay
 } = vi.hoisted(() => ({
@@ -15,6 +16,7 @@ const {
     mockAxiosGet: vi.fn(),
     mockAxiosPost: vi.fn(),
     mockReadFileSync: vi.fn(),
+    mockWriteFileSync: vi.fn(),
     mockBackoff: vi.fn(async <T>(callback: () => Promise<T>) => {
         let lastError: unknown;
         for (let i = 0; i < 20; i += 1) {
@@ -34,7 +36,7 @@ vi.mock('node:fs', () => ({
     existsSync: vi.fn(() => false),
     mkdirSync: vi.fn(),
     readFileSync: mockReadFileSync,
-    writeFileSync: vi.fn(),
+    writeFileSync: mockWriteFileSync,
 }));
 
 vi.mock('socket.io-client', () => ({
@@ -1464,6 +1466,89 @@ describe('lazy tool results', () => {
         const encoded = client.maybeLazyEncodeToolResult(end('c3', result), name);
 
         expect(encoded.ev.result).toBe(result);
+    });
+
+    it('bounds a large result from a tool no map names', () => {
+        const client = makeClient();
+        const content = 'x'.repeat(20_000);
+
+        const name = client.noteToolEnvelope(start('g1', 'WebFetch').ev);
+        const encoded = client.maybeLazyEncodeToolResult(end('g1', {
+            url: 'https://example.test',
+            content,
+        }), name);
+
+        expect(encoded.ev.result._lazyResult).toBe(true);
+        expect(encoded.ev.result.content.length).toBeLessThanOrEqual(2_000);
+        expect(encoded.ev.result.url).toBe('https://example.test');
+    });
+
+    it('keeps a wrapped large result preview inside the wrapper', () => {
+        const client = makeClient();
+        const output = { stdout: 'line\n'.repeat(5_000), exitCode: 0 };
+
+        const name = client.noteToolEnvelope(start('g3', 'McpTool').ev);
+        const encoded = client.maybeLazyEncodeToolResult(end('g3', { success: output }), name);
+
+        expect(encoded.ev.result.success._lazyResult).toBe(true);
+        expect(encoded.ev.result.success.stdout.length).toBeLessThan(output.stdout.length);
+        expect(encoded.ev.result.success.exitCode).toBe(0);
+    });
+
+    it('persists the full generic result, which is what the detail view fetches', () => {
+        const client = makeClient();
+        const content = 'x'.repeat(20_000);
+
+        const name = client.noteToolEnvelope(start('g2', 'WebFetch').ev);
+        client.maybeLazyEncodeToolResult(end('g2', { content }), name);
+
+        const written = mockWriteFileSync.mock.calls.find(([path]) =>
+            String(path).endsWith('g2_result.json'));
+        expect(written).toBeDefined();
+        expect(JSON.parse(String(written![1]))).toEqual({ content });
+        expect(written![2]).toBe('utf8');
+    });
+
+    it('caps a long array in a large result', () => {
+        const client = makeClient();
+        const items = Array.from({ length: 1_000 }, (_, index) => ({ index }));
+
+        const name = client.noteToolEnvelope(start('g4', 'ListItems').ev);
+        const encoded = client.maybeLazyEncodeToolResult(end('g4', { items, total: 1_000 }), name);
+
+        expect(encoded.ev.result._lazyResult).toBe(true);
+        expect(encoded.ev.result.items).toHaveLength(100);
+        expect(encoded.ev.result.total).toBe(1_000);
+    });
+
+    it('presses a payload made of many medium strings below the bound', () => {
+        const client = makeClient();
+        const payload = Object.fromEntries(
+            Array.from({ length: 80 }, (_, index) => [`field${index}`, 'z'.repeat(300)]),
+        );
+
+        const name = client.noteToolEnvelope(start('g5', 'McpList').ev);
+        const encoded = client.maybeLazyEncodeToolResult(end('g5', payload), name);
+
+        expect(encoded.ev.result._lazyResult).toBe(true);
+        expect(JSON.stringify(encoded.ev.result).length).toBeLessThan(JSON.stringify(payload).length);
+    });
+
+    it('bounds a large argument from a tool no map names', () => {
+        const client = makeClient();
+        const content = 'y'.repeat(20_000);
+        const envelope = {
+            id: 'start-w1',
+            time: 0,
+            role: 'agent' as const,
+            ev: { t: 'tool-call-start', call: 'w1', name: 'Write', args: { file_path: '/x', content } },
+        } as any;
+
+        const encoded = client.maybeLazyEncodeEnvelope(envelope);
+
+        expect(encoded.ev.args._lazy).toBe(true);
+        expect(encoded.ev.args.content.length).toBeLessThan(content.length);
+        expect(encoded.ev.args.file_path).toBe('/x');
     });
 });
 
