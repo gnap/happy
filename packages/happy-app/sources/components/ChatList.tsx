@@ -349,7 +349,11 @@ const ChatListInternal = React.memo((props: {
                 || (!props.backgroundWork
                     && !pendingApproval
                     && (end !== undefined
-                        ? quietFor >= TURN_END_GRACE_MS
+                        // A durable turn-end can arrive between a model task and the tool it
+                        // asked for (Codex does this). It is not the user's turn ending while a
+                        // tool is still running or the agent is still thinking — otherwise the
+                        // conversation says Completed as the tool output is still coming.
+                        ? quietFor >= TURN_END_GRACE_MS && !props.thinking && !runningTool
                         : sawMarker
                             // A task-end with content after it is Codex still
                             // between tool rounds; only a long silent tail or
