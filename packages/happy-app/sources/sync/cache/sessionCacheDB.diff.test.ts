@@ -1,51 +1,45 @@
 import { describe, expect, it } from 'vitest';
 import { diffMessages } from './sessionCacheDB';
 
-const m = (id: string) => ({ id, createdAt: 1 });
+const m = (id: string, createdAt = 1) => ({ id, createdAt });
+const encode = (messages: Array<{ id: string }>) => messages.map((message) => JSON.stringify(message));
+const written = (messages: Array<{ id: string }>) => new Map(messages.map((message) => [message.id, JSON.stringify(message)]));
 
 describe('diffMessages', () => {
-    it('rewrites the session when the rows on disk are unknown', () => {
+    it('writes every message when the file holds nothing', () => {
         const messages = [m('a'), m('b')];
-        expect(diffMessages(undefined, messages)).toMatchObject({
-            inserts: messages,
-            removed: [],
-            rewrite: true,
-        });
+        const diff = diffMessages(new Map(), messages, encode(messages));
+
+        expect(diff.inserts).toEqual(messages);
+        expect(diff.insertJson).toEqual(encode(messages));
+        expect([...diff.next.keys()]).toEqual(['a', 'b']);
     });
 
-    it('writes nothing when the same objects come back', () => {
+    it('writes nothing when the content is unchanged, even from a new object', () => {
         const messages = [m('a'), m('b')];
-        const previous = new Map(messages.map((message) => [message.id, message]));
-        expect(diffMessages(previous, messages)).toMatchObject({ inserts: [], removed: [], rewrite: false });
+        const rebuilt = [m('a'), m('b')];
+
+        expect(diffMessages(written(messages), rebuilt, encode(rebuilt)).inserts).toEqual([]);
     });
 
-    it('writes only what changed, including a message replaced by a new object', () => {
-        const first = m('a');
+    it('writes only changed content and additions', () => {
+        const previous = written([m('a'), m('b')]);
+        const changed = m('a', 2);
         const unchanged = m('b');
-        const previous = new Map([['a', first], ['b', unchanged]]);
-        const changed = m('a');
         const added = m('c');
+        const messages = [changed, unchanged, added];
 
-        const diff = diffMessages(previous, [changed, unchanged, added]);
+        const diff = diffMessages(previous, messages, encode(messages));
+
         expect(diff.inserts).toEqual([changed, added]);
-        expect(diff.removed).toEqual([]);
-        expect(diff.rewrite).toBe(false);
+        expect(diff.insertJson).toEqual([JSON.stringify(changed), JSON.stringify(added)]);
     });
 
-    it('deletes the rows of messages the window no longer holds', () => {
-        const kept = m('a');
-        const dropped = m('b');
-        const previous = new Map([['a', kept], ['b', dropped]]);
+    it('carries the written signatures forward, so the next save diffs against this one', () => {
+        const messages = [m('a')];
+        const first = diffMessages(new Map(), messages, encode(messages));
+        const second = diffMessages(first.next, messages, encode(messages));
 
-        const diff = diffMessages(previous, [kept]);
-        expect(diff.inserts).toEqual([]);
-        expect(diff.removed).toEqual(['b']);
-    });
-
-    it('carries the written set forward, so the next save diffs against this one', () => {
-        const one = m('a');
-        const diff = diffMessages(undefined, [one]);
-        // The next save sees the same object and writes nothing — which is the whole point.
-        expect(diffMessages(diff.next, [one]).inserts).toEqual([]);
+        expect(second.inserts).toEqual([]);
     });
 });

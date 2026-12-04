@@ -3,14 +3,20 @@ import { View, Text, ScrollView, StyleSheet } from 'react-native';
 import { ToolCall } from '@/sync/typesMessage';
 import { Metadata } from '@/sync/storageTypes';
 import { CommandView } from '@/components/CommandView';
+import { useLazyToolInput } from './useLazyToolInput';
 
 interface CursorBashViewFullProps {
     tool: ToolCall;
     metadata: Metadata | null;
+    sessionId?: string;
+    messageId?: string;
 }
 
-export const CursorBashViewFull = React.memo<CursorBashViewFullProps>(({ tool }) => {
-    const { input, result, state } = tool;
+export const CursorBashViewFull = React.memo<CursorBashViewFullProps>(({ tool, sessionId, messageId }) => {
+    const { resolvedInput, resolvedResult } = useLazyToolInput(tool, sessionId, messageId);
+    const input = resolvedInput as any;
+    const result = resolvedResult !== undefined ? resolvedResult : tool.result;
+    const { state } = tool;
 
     const command = typeof input?.command === 'string' ? input.command : '';
 

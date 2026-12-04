@@ -144,7 +144,6 @@ export const ToolView = ((props: ToolViewProps) => {
     let isToolUseError = false;
     if (tool.state === 'error' && tool.result && parseToolUseError(tool.result).isToolUseError) {
         isToolUseError = true;
-        console.log('isToolUseError', tool.result);
     }
 
     // A question that was answered has its answer in `result.answers`, and its own view already

@@ -73,4 +73,33 @@ describe('visibleWindow', () => {
         expect(window.messages.map(m => m.id)).toEqual(['real']);
         expect(Object.keys(window.messagesMap)).toEqual(['real']);
     });
+
+    it('keeps one copy of a message re-reduced under a second display id', () => {
+        const window = visibleWindow([textMessage('copy-a', 1_000), textMessage('copy-b', 1_000)]);
+        expect(window.messages.map(m => m.id)).toEqual(['copy-a']);
+        expect(Object.keys(window.messagesMap)).toEqual(['copy-a']);
+    });
+
+    it('keeps identical text when it was sent at a different time', () => {
+        const window = visibleWindow([textMessage('first', 1_000), textMessage('second', 2_000)]);
+        expect(window.messages.map(m => m.id)).toEqual(['first', 'second']);
+    });
+
+    it('keeps different messages that share a timestamp', () => {
+        const a = textMessage('a', 1_000);
+        const b = { ...textMessage('b', 1_000), text: 'other' } as Message;
+        expect(visibleWindow([a, b]).messages.map(m => m.id)).toEqual(['a', 'b']);
+    });
+
+    it('does not merge user messages that only share text and time', () => {
+        const a = { ...textMessage('a', 1_000), kind: 'user-text', localId: 'local-a' } as Message;
+        const b = { ...textMessage('b', 1_000), kind: 'user-text', localId: 'local-b' } as Message;
+        expect(visibleWindow([a, b]).messages.map(m => m.id)).toEqual(['a', 'b']);
+    });
+
+    it('collapses a re-reduced tool call', () => {
+        const a = toolMessage('a', 1_000);
+        const b = toolMessage('b', 1_000);
+        expect(visibleWindow([a, b]).messages.map(m => m.id)).toEqual(['a']);
+    });
 });

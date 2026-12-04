@@ -74,10 +74,13 @@ export function ToolFullView({ tool, metadata, messages = [], sessionId, message
  * one — a file read's contents, an unfamiliar tool's output.
  */
 function GenericToolBody(props: { tool: ToolCall; sessionId?: string; messageId?: string }) {
-    const { loading } = useLazyToolInput(props.tool, props.sessionId, props.messageId);
     const { tool } = props;
+    const { loading, resolvedInput, resolvedResult } = useLazyToolInput(tool, props.sessionId, props.messageId);
+    // The resolved copies live for this view only; the tool in the store keeps its preview.
+    const input = resolvedInput;
+    const result = resolvedResult !== undefined ? resolvedResult : tool.result;
     // A structured result is not text: `String()` on it would print "[object Object]".
-    const errorText = tool.state === 'error' ? toolErrorMessage(tool.result) : null;
+    const errorText = tool.state === 'error' ? toolErrorMessage(result) : null;
     return (
         <>
             {loading && (
@@ -94,25 +97,25 @@ function GenericToolBody(props: { tool: ToolCall; sessionId?: string; messageId?
                 </View>
             )}
             {/* Input Parameters */}
-            {tool.input && (
+            {input && (
                 <View style={styles.section}>
                     <View style={styles.sectionHeader}>
                         <Ionicons name="log-in" size={20} color="#5856D6" />
                         <Text style={styles.sectionTitle}>{t('tools.fullView.inputParams')}</Text>
                     </View>
-                    <CodeView code={JSON.stringify(tool.input, null, 2)} />
+                    <CodeView code={JSON.stringify(input, null, 2)} />
                 </View>
             )}
 
             {/* Result/Output */}
-            {tool.state === 'completed' && tool.result && (
+            {tool.state === 'completed' && result && (
                 <View style={styles.section}>
                     <View style={styles.sectionHeader}>
                         <Ionicons name="log-out" size={20} color="#34C759" />
                         <Text style={styles.sectionTitle}>{t('tools.fullView.output')}</Text>
                     </View>
                     <CodeView
-                        code={typeof tool.result === 'string' ? tool.result : JSON.stringify(tool.result, null, 2)}
+                        code={typeof result === 'string' ? result : JSON.stringify(result, null, 2)}
                     />
                 </View>
             )}
@@ -131,7 +134,7 @@ function GenericToolBody(props: { tool: ToolCall; sessionId?: string; messageId?
             )}
 
             {/* No Output Message */}
-            {tool.state === 'completed' && !tool.result && (
+            {tool.state === 'completed' && !result && (
                 <View style={styles.section}>
                     <View style={styles.emptyOutputContainer}>
                         <Ionicons name="checkmark-circle-outline" size={48} color="#34C759" />
