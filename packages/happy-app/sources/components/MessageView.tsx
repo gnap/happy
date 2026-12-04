@@ -17,7 +17,7 @@ import { useSetting, useOutboxEntry, storage } from "@/sync/storage";
 import { Ionicons } from '@expo/vector-icons';
 import { useRouter } from 'expo-router';
 import { encodeFilePathParam } from '@/utils/filePathParam';
-import { formatClock } from '@/sync/messageDividers';
+import { formatMessageTime } from '@/sync/messageDividers';
 import { MessageCopyMenu, CopyMenuAnchor } from './MessageCopyMenu';
 import { hapticsLight } from './haptics';
 
@@ -193,7 +193,7 @@ function UserTextBlock(props: {
           {/* Telegram's own-bubble foot: the clock, time and delivery mark
               stay inside the bubble, after the words. */}
           <View style={styles.userFoot}>
-            <Text style={styles.userFootTime}>{formatClock(props.message.createdAt)}</Text>
+            <Text style={styles.userFootTime}>{formatMessageTime(props.message.createdAt, undefined, t('time.yesterday'))}</Text>
             {isFailed ? (
               <Pressable onPress={handleRetry} hitSlop={8} style={styles.userDeliveryMark}>
                 <Ionicons name="alert-circle" size={13} color={theme.colors.textDestructive} />
@@ -294,7 +294,7 @@ function AgentTextBlock(props: {
           <Ionicons name="copy-outline" size={16} color={theme.colors.text} />
         </Pressable>
         {Platform.OS === 'web' && props.showTime && (
-          <Text style={styles.asideTime}>{formatClock(props.message.createdAt)}</Text>
+          <Text style={styles.asideTime}>{formatMessageTime(props.message.createdAt, undefined, t('time.yesterday'))}</Text>
         )}
       </View>
     </Pressable>

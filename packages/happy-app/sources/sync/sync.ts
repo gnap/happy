@@ -4459,7 +4459,6 @@ class Sync {
                 const link = this.daemonLinks.get(sessionId);
                 const machineKey = link ? this.getMachineKey(link.machineId) : null;
                 if (!link || !link.hasOlder || !machineKey) {
-                    storage.getState().setLoadingOlder(sessionId, false);
                     return;
                 }
                 // Paging back stays on the route the window was read over — that is the address
@@ -4485,7 +4484,6 @@ class Sync {
                     storage.getState().candidateSucceeded(link.machineId, attempt.read.connection.route, attempt.read.connection.baseUrl);
                 }
                 if (!read) {
-                    storage.getState().setLoadingOlder(sessionId, false);
                     return;
                 }
                 this.daemonLinks.set(sessionId, { ...link, older: read.older, hasOlder: read.hasOlder });
@@ -4507,8 +4505,11 @@ class Sync {
                 log.log(`📡 fetchOlderViaDaemon: ${read.messages.length} older read for ${sessionId} (hasOlder=${read.hasOlder})`);
             } catch (error) {
                 log.log(`📡 fetchOlderViaDaemon failed for ${sessionId}: ${String(error)}`);
-                storage.getState().setLoadingOlder(sessionId, false);
             } finally {
+                // Every outcome clears the gate: a successful page used to
+                // leave it set, so the next `onEndReached` returned early and
+                // the conversation stopped paging after the first page.
+                storage.getState().setLoadingOlder(sessionId, false);
                 this.releaseMessageFetchSlot(slot);
             }
         });

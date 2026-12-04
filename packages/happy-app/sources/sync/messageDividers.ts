@@ -50,6 +50,25 @@ export function formatClock(at: number): string {
     return `${hours}:${minutes}`;
 }
 
+/**
+ * A message's own time, not a divider: the clock today, "Yesterday" plus the
+ * clock, and the locale's date plus the clock beyond that. A message never
+ * shows a bare `HH:mm` for another day, which is what made yesterday's bubble
+ * read as if it had just arrived.
+ */
+export function formatMessageTime(at: number, now: number = Date.now(), yesterdayLabel: string = 'Yesterday'): string {
+    const clock = formatClock(at);
+    const today = startOfDay(now);
+    const day = startOfDay(at);
+    if (day === today) {
+        return clock;
+    }
+    if (day === today - 24 * 60 * 60 * 1000) {
+        return `${yesterdayLabel} ${clock}`;
+    }
+    return `${formatDividerDate(at, now)} ${clock}`;
+}
+
 /** The date part of a divider older than yesterday, in the reader's locale. */
 export function formatDividerDate(at: number, now: number): string {
     const date = new Date(at);

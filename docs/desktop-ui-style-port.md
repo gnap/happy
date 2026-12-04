@@ -307,11 +307,13 @@ Changed:
   and settlement, but a missing marker never folds later prompts into an
   earlier turn — that made normal turns lose their closing lines.
 - Liveness is the session's thinking flag **or** running background tasks /
-  subagents, not the visible status state. A finished turn closes even when a
-  tool row was left in `running` by a missed end event or when its prompt is
-  older than the loaded window; in the latter case the line reads **Completed**
-  without an invented duration. Delegated work keeps the live line until it
-  settles.
+  subagents. The newest turn closes only when its newest row is a turn-end, or
+  after a short quiet window when no marker exists; a Codex task-end followed
+  by tool content stays live because it is not the newest row. A `running` tool
+  left behind by a missed end settles after a longer stale window. Delegated
+  work keeps the live line until it settles. If the prompt is older than the
+  loaded window, the closing line reads **Completed** without an invented
+  duration.
 - A running turn takes the same slot with `LiveTurnSummary`: a loader, the
   turn's clock, and Thinking / Calling tools / Working as the newest activity
   changes. It is derived from the newest prompt and the messages that answered
@@ -358,7 +360,7 @@ cd packages/happy-app && HAPPY_DEV_LOOP_ACCOUNT=../../.dev-loop/account.json \
   HAPPY_DEV_LOOP_ARTIFACTS=../../.dev-loop/artifacts yarn test:e2e:dev-loop
 ```
 
-Web assertions added to `e2e/dev-loop/smoke.test.ts` (fourteen tests) cover the
+Web assertions added to `e2e/dev-loop/smoke.test.ts` (fifteen tests) cover the
 flat list row geometry, the chat bubble/time-divider styling, the composer's
 focus frame, the single model selector and its two-level menu (including
 effort appearing only for a model that supports it and the `No Profile` leaf),
@@ -367,7 +369,8 @@ session info's Session settings group (profile, permission and sandbox), the
 activity rail's Changes section and a flat settings group.
 The `dev/chat-turns` fixture drives the per-turn summaries, the trace toggle, the clipped tool
 run with its expander, the default-hidden traces, the stuck-running-tool ending and a turn whose prompt is outside the
-loaded window, and a stale steering flag that must not mark a successful turn as Steered. The `dev/composer-stop` fixture drives that Stop assertion. The iOS flows
+loaded window, a stale steering flag that must not mark a successful turn as Steered, and a Codex
+task-end followed by tool content that must not close the user turn. The `dev/composer-stop` fixture drives that Stop assertion. The iOS flows
 `.maestro/restore-dev-account.yml`, `.maestro/chat-surface.yml` and
 `.maestro/settings-surface.yml` pass on the dedicated simulator; the chat flow
 also opens the anchored glass attach menu plus the model, effort and profile

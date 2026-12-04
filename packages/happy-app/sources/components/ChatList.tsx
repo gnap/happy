@@ -65,6 +65,20 @@ type ChatRow = { node: ChatRowNode };
 const TOOL_RUN_VISIBLE = 8;
 
 /**
+ * How long the newest turn must be quiet before it may close. Codex ends a
+ * model task between tool rounds, not the whole user turn, and the session's
+ * thinking flag drops for that gap; a short settle window keeps those pauses
+ * from drawing Completed in the middle of a running turn.
+ */
+const TURN_END_GRACE_MS = 2_500;
+
+/** A `running` tool this quiet after the turn stops is a missed end, not work. */
+const TURN_STALE_TOOL_MS = 30_000;
+
+/** A turn-end followed only by late content settles after this long. */
+const TURN_MARKER_STALE_MS = 60_000;
+
+/**
  * The run's rows, in reading order: the data is newest first, so the newest
  * call ends at the bottom, where the reader is. A run longer than a screenful
  * clips to its newest calls and folds the rest behind one line — the
@@ -189,6 +203,16 @@ const ChatListInternal = React.memo((props: {
      * It is view state: leaving the conversation forgets it.
      */
     const [shownTurns, setShownTurns] = React.useState<Set<string>>(() => new Set());
+    /** Re-evaluate a quiet newest turn once its settle window has passed. */
+    const [settleTick, setSettleTick] = React.useState(0);
+    React.useEffect(() => {
+        const newest = props.messages[0];
+        if (!newest) return;
+        const wait = TURN_END_GRACE_MS - (Date.now() - newest.createdAt);
+        if (wait <= 0) return;
+        const timer = setTimeout(() => setSettleTick((tick) => tick + 1), wait + 50);
+        return () => clearTimeout(timer);
+    }, [props.messages[0]?.id, props.messages[0]?.createdAt]);
     // Track whether the user is near the visual bottom (newest messages).
     // In an inverted FlatList, offset 0 = visual bottom.
     const isNearBottomRef = useRef(true);
@@ -299,13 +323,43 @@ const ChatListInternal = React.memo((props: {
             const start = newerUserIndex === undefined ? 0 : newerUserIndex + 1;
             if (start > userIndex - 1) continue; // the prompt has no reply yet
             const replies = clustered.slice(start, userIndex);
-            const end = replies.find(isReadyNode);
-            // A durable boundary settles the turn; without one the session's
-            // live flag is the authority. A tool row a missed end left in
-            // `running` must not keep a finished turn open. Delegated work
-            // outlives the parent turn, so the run stays live until it settles.
+            const newestReply = replies[0];
+            // Only a turn-end that is still the newest message closes the
+            // turn. Codex ends a model task between tool rounds; a later tool
+            // message means the user's turn is still running, and finding any
+            // earlier marker here was what drew Completed mid-turn.
+            const end = newestReply !== undefined && isReadyNode(newestReply)
+                ? newestReply
+                : undefined;
+            const sawMarker = replies.some(isReadyNode);
+            const runningTool = replies.some(
+                (node) => node.kind === 'tool-call' && node.tool?.state === 'running',
+            );
+            const pendingApproval = replies.some(
+                (node) => node.kind === 'tool-call' && node.tool?.permission?.status === 'pending',
+            );
+            const quietFor = newestReply === undefined
+                ? Number.POSITIVE_INFINITY
+                : Date.now() - newestReply.createdAt;
+            // A newest turn-end settles even if the thinking flag lags; with
+            // no marker, the turn must be quiet, idle and not waiting on a
+            // permission before it can close. Delegated work outlives the
+            // parent turn, so the run stays live until it settles.
             const settled = newerUserIndex !== undefined
-                || ((end !== undefined || !props.thinking) && !props.backgroundWork);
+                || (!props.backgroundWork
+                    && !pendingApproval
+                    && (end !== undefined
+                        ? quietFor >= TURN_END_GRACE_MS
+                        : sawMarker
+                            // A task-end with content after it is Codex still
+                            // between tool rounds; only a long silent tail or
+                            // a real newest turn-end closes the user turn.
+                            ? quietFor >= TURN_MARKER_STALE_MS
+                                && !props.thinking
+                                && !runningTool
+                            : quietFor >= TURN_END_GRACE_MS
+                                && !props.thinking
+                                && (!runningTool || quietFor >= TURN_STALE_TOOL_MS)));
             const steered = replies.some(
                 (node) => node.kind === 'user-text'
                     && (node.meta?.steering === true || steeringIds.has(node.id)),
@@ -326,7 +380,6 @@ const ChatListInternal = React.memo((props: {
                     : undefined,
             });
             if (!settled) continue;
-            const newestReply = end ?? replies[0];
             summariesBefore.set(start, {
                 kind: 'turn-summary',
                 id: `turn-summary-${user.id}`,
@@ -341,7 +394,18 @@ const ChatListInternal = React.memo((props: {
         // duration is unknown rather than invented.
         if (userIndices.length === 0 && clustered.length > 0) {
             const newest = clustered[0];
-            const settled = isReadyNode(newest) || (!props.thinking && !props.backgroundWork);
+            const runningTool = clustered.some(
+                (node) => node.kind === 'tool-call' && node.tool?.state === 'running',
+            );
+            const pendingApproval = clustered.some(
+                (node) => node.kind === 'tool-call' && node.tool?.permission?.status === 'pending',
+            );
+            const settled = !props.backgroundWork
+                && !pendingApproval
+                && Date.now() - newest.createdAt >= TURN_END_GRACE_MS
+                && (isReadyNode(newest)
+                    || (!props.thinking
+                        && (!runningTool || Date.now() - newest.createdAt >= TURN_STALE_TOOL_MS)));
             if (settled) {
                 summariesBefore.set(0, {
                     kind: 'turn-summary',
@@ -411,30 +475,28 @@ const ChatListInternal = React.memo((props: {
         flush();
 
         let liveTurn: { startedAt: number; label: string } | null = null;
-        if (props.thinking || props.backgroundWork) {
-            const promptIndex = userIndices[0];
-            const prompt = promptIndex === undefined ? undefined : clustered[promptIndex];
-            if (prompt && prompt.kind === 'user-text') {
-                const replies = clustered.slice(0, promptIndex);
-                const runningTool = replies.some(
-                    (message) => message.kind === 'tool-call' && message.tool?.state === 'running',
-                );
-                const hasAgentText = replies.some(
-                    (message) => message.kind === 'agent-text' && !message.isThinking,
-                );
-                liveTurn = {
-                    startedAt: prompt.createdAt,
-                    label: runningTool
-                        ? t('session.callingTools')
-                        : hasAgentText
-                            ? t('session.working')
-                            : t('session.thinking'),
-                };
-            }
+        const promptIndex = userIndices[0];
+        const prompt = promptIndex === undefined ? undefined : clustered[promptIndex];
+        if (prompt && prompt.kind === 'user-text' && !settledTurnIds.has(prompt.id)) {
+            const replies = clustered.slice(0, promptIndex);
+            const runningTool = replies.some(
+                (message) => message.kind === 'tool-call' && message.tool?.state === 'running',
+            );
+            const hasAgentText = replies.some(
+                (message) => message.kind === 'agent-text' && !message.isThinking,
+            );
+            liveTurn = {
+                startedAt: prompt.createdAt,
+                label: runningTool
+                    ? t('session.callingTools')
+                    : hasAgentText
+                        ? t('session.working')
+                        : t('session.thinking'),
+            };
         }
 
         return { rows: out, liveTurn };
-    }, [props.messages, clusterOptions, props.thinking, props.backgroundWork, shownTurns]);
+    }, [props.messages, clusterOptions, props.thinking, props.backgroundWork, shownTurns, settleTick]);
     const rows = view.rows;
     const liveTurn = view.liveTurn;
 

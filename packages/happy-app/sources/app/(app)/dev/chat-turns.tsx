@@ -87,6 +87,22 @@ const settledMessages: Message[] = [
     },
 ];
 
+/** Codex's task-end between tool rounds: content follows it, so the turn is open. */
+const midTurnMessages: Message[] = [
+    {
+        kind: 'tool-call', id: 'mid-turn-tool', localId: null, createdAt: now - 500,
+        tool: {
+            name: 'Bash', state: 'completed', input: { command: 'ls' },
+            createdAt: now - 500, startedAt: now - 500, completedAt: now - 450,
+            description: null, result: '',
+        },
+        children: [],
+    },
+    { kind: 'agent-event', id: 'mid-turn-end', createdAt: now - 1_000, event: { type: 'ready' } },
+    { kind: 'agent-text', id: 'mid-turn-text', localId: null, createdAt: now - 1_500, text: 'Checking the next step.' },
+    { kind: 'user-text', id: 'mid-turn-prompt', localId: null, createdAt: now - 2_000, text: 'Continue.' },
+];
+
 /** A normal prompt whose stale send flag must not turn the turn into a steer. */
 const staleSteerMessages: Message[] = [
     { kind: 'agent-event', id: 'stale-steer-end-2', createdAt: now - 100, event: { type: 'ready' } },
@@ -129,16 +145,16 @@ const orphanMessages: Message[] = [
 /** The live variant: a turn still running, so it closes with the live line. */
 const liveMessages: Message[] = [
     {
-        kind: 'tool-call', id: 'turn3-tool', localId: null, createdAt: now - 500,
+        kind: 'tool-call', id: 'turn3-tool', localId: null, createdAt: now - 60_000,
         tool: {
             name: 'Bash', state: 'running', input: { command: 'npm test' },
-            createdAt: now - 500, startedAt: now - 500, completedAt: null,
+            createdAt: now - 60_000, startedAt: now - 60_000, completedAt: null,
             description: 'Run the tests', result: undefined,
         },
         children: [],
     },
     {
-        kind: 'user-text', id: 'turn3-prompt', localId: null, createdAt: now - 800,
+        kind: 'user-text', id: 'turn3-prompt', localId: null, createdAt: now - 61_000,
         text: 'Run the tests while I watch.',
     },
     ...settledMessages,
@@ -146,7 +162,7 @@ const liveMessages: Message[] = [
 
 export default React.memo(function ChatTurnsDemo() {
     const { theme } = useUnistyles();
-    const { live, stale, orphan, 'stale-steer': staleSteer } = useLocalSearchParams<{ live?: string; stale?: string; orphan?: string; 'stale-steer'?: string }>();
+    const { live, stale, orphan, midturn, 'stale-steer': staleSteer } = useLocalSearchParams<{ live?: string; stale?: string; orphan?: string; midturn?: string; 'stale-steer'?: string }>();
     const isLive = live === '1';
     // `stale=1` ends the live turn's session while a tool row is still marked
     // running, the missed-end-event case the closing line must survive.
@@ -156,8 +172,10 @@ export default React.memo(function ChatTurnsDemo() {
             ? staleSteerMessages
             : orphan === '1'
                 ? orphanMessages
-                : hasRunningTurn ? liveMessages : settledMessages),
-        [staleSteer, orphan, hasRunningTurn],
+                : midturn === '1'
+                    ? midTurnMessages
+                    : hasRunningTurn ? liveMessages : settledMessages),
+        [staleSteer, orphan, midturn, hasRunningTurn],
     );
     const sessionId = useDemoMessages(messages);
 

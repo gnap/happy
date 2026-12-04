@@ -319,7 +319,7 @@ test('a finished turn still closes when a tool row is stuck running', async ({ c
     // the durable turn-end / idle session still closes the turn.
     await expect(page.getByTestId('live-turn-summary')).toHaveCount(0, { timeout: 60_000 });
     await expect(page.getByTestId('turn-summary')).toHaveCount(3);
-    await expect(page.getByText('Completed in 0s', { exact: true })).toBeVisible();
+    await expect(page.getByText('Completed in 1s', { exact: true })).toBeVisible();
     await expect(page.getByText('npm test', { exact: true })).toBeHidden();
 });
 
@@ -351,6 +351,18 @@ test('a stale steering flag does not turn a successful turn into Steered', async
     await expect(page.getByTestId('turn-summary')).toHaveCount(2, { timeout: 60_000 });
     await expect(page.getByText('Steered', { exact: false })).toHaveCount(0);
     await expect(page.getByText('Completed in 0s', { exact: true })).toHaveCount(2);
+});
+
+test('a task-end with content after it does not close the running turn', async ({ context, page }) => {
+    await seedIsolatedAuth(context);
+    await page.goto('/dev/chat-turns?midturn=1');
+
+    // Codex closes a model task before the tools it asked for run. That
+    // turn-end is not the newest row and must not produce Completed.
+    await expect(page.getByTestId('live-turn-summary')).toBeVisible({ timeout: 60_000 });
+    await page.waitForTimeout(3_500);
+    await expect(page.getByTestId('live-turn-summary')).toBeVisible();
+    await expect(page.getByTestId('turn-summary')).toHaveCount(0);
 });
 
 test('the isolated context can open a dev page', async ({ context, page }) => {
