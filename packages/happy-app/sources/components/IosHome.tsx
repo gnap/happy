@@ -1,0 +1,155 @@
+import * as React from 'react';
+import { View, Text, Pressable, Platform } from 'react-native';
+import { Ionicons } from '@expo/vector-icons';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { useRouter } from 'expo-router';
+import { StyleSheet, useUnistyles } from 'react-native-unistyles';
+import { Avatar } from './Avatar';
+import { SessionsListWrapper } from './SessionsListWrapper';
+import { Typography } from '@/constants/Typography';
+import { layout } from './layout';
+import { useProfile } from '@/sync/storage';
+import { getAvatarUrl, getDisplayName } from '@/sync/profile';
+import { t } from '@/text';
+
+/**
+ * The native client's phone home chrome: the account as a pill at the left,
+ * the inbox and settings as one pill at the right, and compose floating
+ * over the list. There is no bottom tab bar; a tab bar would sit where the
+ * conversations and the floating compose want to be.
+ */
+export const IosHome = React.memo(() => {
+    const styles = stylesheet;
+    const { theme } = useUnistyles();
+    const router = useRouter();
+    const insets = useSafeAreaInsets();
+    const profile = useProfile();
+    const accountName = getDisplayName(profile) ?? t('sidebar.sessionsTitle');
+
+    return (
+        <View style={[styles.container, { paddingTop: insets.top + 8 }]}>
+            <View style={styles.topBar}>
+                <Pressable
+                    testID="home-account-pill"
+                    onPress={() => router.push('/settings/account')}
+                    style={({ pressed }) => [styles.accountPill, { opacity: pressed ? 0.7 : 1 }]}
+                    accessibilityRole="button"
+                    accessibilityLabel={t('settings.account')}
+                >
+                    <Avatar
+                        id={profile.id || 'happy-account'}
+                        size={28}
+                        imageUrl={getAvatarUrl(profile)}
+                    />
+                    <Text style={styles.accountName} numberOfLines={1}>
+                        {accountName}
+                    </Text>
+                    <Ionicons name="chevron-down" size={12} color={theme.colors.textSecondary} />
+                </Pressable>
+
+                <View style={styles.actionsPill}>
+                    <Pressable
+                        testID="home-settings"
+                        onPress={() => router.push('/settings')}
+                        style={({ pressed }) => [styles.iconButton, { opacity: pressed ? 0.6 : 1 }]}
+                        accessibilityRole="button"
+                        accessibilityLabel={t('tabs.settings')}
+                    >
+                        <Ionicons name="settings-outline" size={22} color={theme.colors.text} />
+                    </Pressable>
+                </View>
+            </View>
+
+            <View style={styles.list}>
+                <SessionsListWrapper />
+            </View>
+
+            <Pressable
+                testID="home-compose"
+                onPress={() => router.push('/new')}
+                style={({ pressed }) => [
+                    styles.compose,
+                    { bottom: insets.bottom + 16, opacity: pressed ? 0.75 : 1 },
+                ]}
+                accessibilityRole="button"
+                accessibilityLabel={t('newSession.title')}
+            >
+                <Ionicons name="create-outline" size={24} color={theme.colors.text} />
+            </Pressable>
+        </View>
+    );
+});
+
+const stylesheet = StyleSheet.create((theme) => ({
+    container: {
+        flex: 1,
+        backgroundColor: theme.colors.groupped.background,
+    },
+    topBar: {
+        flexDirection: 'row',
+        alignItems: 'center',
+        justifyContent: 'space-between',
+        paddingHorizontal: 16,
+        gap: 12,
+    },
+    accountPill: {
+        flexDirection: 'row',
+        alignItems: 'center',
+        height: 44,
+        maxWidth: '68%',
+        paddingLeft: 7,
+        paddingRight: 14,
+        gap: 8,
+        borderRadius: 22,
+        borderWidth: StyleSheet.hairlineWidth,
+        borderColor: theme.colors.divider,
+        backgroundColor: theme.colors.surface,
+    },
+    accountName: {
+        flexShrink: 1,
+        fontSize: 17,
+        color: theme.colors.text,
+        ...Typography.ui('semiBold'),
+    },
+    actionsPill: {
+        flexDirection: 'row',
+        alignItems: 'center',
+        height: 44,
+        paddingHorizontal: 4,
+        borderRadius: 22,
+        borderWidth: StyleSheet.hairlineWidth,
+        borderColor: theme.colors.divider,
+        backgroundColor: theme.colors.surface,
+    },
+    iconButton: {
+        width: 36,
+        height: 36,
+        alignItems: 'center',
+        justifyContent: 'center',
+        borderRadius: 18,
+    },
+    list: {
+        flex: 1,
+        width: '100%',
+        maxWidth: layout.maxWidth,
+        alignSelf: 'center',
+        paddingTop: 16,
+    },
+    compose: {
+        position: 'absolute',
+        right: 16,
+        width: 52,
+        height: 52,
+        borderRadius: 26,
+        alignItems: 'center',
+        justifyContent: 'center',
+        borderWidth: StyleSheet.hairlineWidth,
+        borderColor: theme.colors.divider,
+        backgroundColor: theme.colors.surface,
+        shadowColor: theme.colors.shadow.color,
+        shadowOffset: { width: 0, height: 4 },
+        shadowOpacity: 0.12,
+        shadowRadius: 12,
+        elevation: 6,
+    },
+}));

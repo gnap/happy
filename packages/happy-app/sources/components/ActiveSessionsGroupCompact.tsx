@@ -1,5 +1,5 @@
 import React from 'react';
-import { View, Pressable, Platform, ActivityIndicator } from 'react-native';
+import { View, Pressable, Platform } from 'react-native';
 import { Swipeable } from 'react-native-gesture-handler';
 import { Text } from '@/components/StyledText';
 import { router, useRouter } from 'expo-router';
@@ -17,7 +17,7 @@ import { storage } from '@/sync/storage';
 import { Modal } from '@/modal';
 import { t } from '@/text';
 import { useNavigateToSession } from '@/hooks/useNavigateToSession';
-import { useIsTablet } from '@/utils/responsive';
+import { useHasSidebar } from '@/utils/responsive';
 import { ProjectGitStatus } from './ProjectGitStatus';
 import { useHappyAction } from '@/hooks/useHappyAction';
 import { HappyError } from '@/utils/errors';
@@ -25,27 +25,35 @@ import { HappyError } from '@/utils/errors';
 const stylesheet = StyleSheet.create((theme, runtime) => ({
     container: {
         backgroundColor: theme.colors.groupped.background,
+        paddingTop: 4,
+    },
+    containerCarded: {
+        backgroundColor: theme.colors.groupped.background,
         paddingTop: 8,
     },
-    projectCard: {
+    containerSidebar: {
         backgroundColor: theme.colors.surface,
-        marginBottom: 8,
-        marginHorizontal: Platform.select({ ios: 16, default: 12 }),
-        borderRadius: Platform.select({ ios: 10, default: 16 }),
+    },
+    projectCard: {
         overflow: 'hidden',
-        shadowColor: theme.colors.shadow.color,
-        shadowOffset: { width: 0, height: 0.33 },
-        shadowOpacity: theme.colors.shadow.opacity,
-        shadowRadius: 0,
-        elevation: 1,
+        backgroundColor: theme.colors.surface,
+    },
+    projectCardCarded: {
+        marginHorizontal: 16,
+        borderRadius: 26,
+        backgroundColor: theme.colors.surface,
     },
     sectionHeader: {
-        paddingTop: 12,
-        paddingBottom: Platform.select({ ios: 6, default: 8 }),
-        paddingHorizontal: Platform.select({ ios: 32, default: 24 }),
+        paddingTop: 16,
+        paddingBottom: 7,
+        paddingHorizontal: 20,
         flexDirection: 'row',
         justifyContent: 'space-between',
         alignItems: 'center',
+    },
+    sectionHeaderCarded: {
+        paddingTop: 24,
+        paddingHorizontal: 16,
     },
     sectionHeaderLeft: {
         flexDirection: 'row',
@@ -57,12 +65,12 @@ const stylesheet = StyleSheet.create((theme, runtime) => ({
         marginRight: 8,
     },
     sectionHeaderPath: {
-        ...Typography.default('regular'),
-        color: theme.colors.groupped.sectionTitle,
-        fontSize: Platform.select({ ios: 13, default: 14 }),
-        lineHeight: Platform.select({ ios: 18, default: 20 }),
-        letterSpacing: Platform.select({ ios: -0.08, default: 0.1 }),
-        fontWeight: Platform.select({ ios: 'normal', default: '500' }),
+        ...Typography.default('semiBold'),
+        color: theme.colors.text,
+        fontSize: 13,
+        lineHeight: 18,
+        letterSpacing: -0.05,
+        fontWeight: '600',
         flex: 1,
     },
     sessionRow: {
@@ -71,6 +79,9 @@ const stylesheet = StyleSheet.create((theme, runtime) => ({
         alignItems: 'center',
         paddingHorizontal: 16,
         backgroundColor: theme.colors.surface,
+    },
+    sessionRowCarded: {
+        backgroundColor: 'transparent',
     },
     sessionRowWithBorder: {
         borderBottomWidth: StyleSheet.hairlineWidth,
@@ -156,6 +167,8 @@ interface ActiveSessionsGroupProps {
 
 export function ActiveSessionsGroupCompact({ sessions, selectedSessionId }: ActiveSessionsGroupProps) {
     const styles = stylesheet;
+    const hasSidebar = useHasSidebar();
+    const carded = Platform.OS === 'ios' && !hasSidebar;
     const machines = useAllMachines();
 
     const machinesMap = React.useMemo(() => {
@@ -234,7 +247,7 @@ export function ActiveSessionsGroupCompact({ sessions, selectedSessionId }: Acti
     }, [projectGroups]);
 
     return (
-        <View style={styles.container}>
+        <View style={[styles.container, carded && styles.containerCarded, hasSidebar && styles.containerSidebar]}>
             {sortedProjectGroups.map(([projectPath, projectGroup]) => {
 
                 // Get the avatar ID from the first session
@@ -244,7 +257,7 @@ export function ActiveSessionsGroupCompact({ sessions, selectedSessionId }: Acti
                 return (
                     <View key={projectPath}>
                         {/* Section header on grouped background */}
-                        <View style={styles.sectionHeader}>
+                        <View style={[styles.sectionHeader, carded && styles.sectionHeaderCarded]}>
                             <View style={styles.sectionHeaderLeft}>
                                 {avatarId && (
                                     <View style={styles.sectionHeaderAvatar}>
@@ -262,7 +275,7 @@ export function ActiveSessionsGroupCompact({ sessions, selectedSessionId }: Acti
                         </View>
 
                         {/* Card with just the sessions */}
-                        <View style={styles.projectCard}>
+                        <View style={[styles.projectCard, carded && styles.projectCardCarded]}>
                             {/* Sessions grouped by machine within the card */}
                             {Array.from(projectGroup.machines.entries())
                                 .sort(([, machineA], [, machineB]) => machineA.machineName.localeCompare(machineB.machineName))
@@ -273,8 +286,9 @@ export function ActiveSessionsGroupCompact({ sessions, selectedSessionId }: Acti
                                                 key={session.id}
                                                 session={session}
                                                 selected={selectedSessionId === session.id}
-                                                showBorder={index < machineGroup.sessions.length - 1 ||
-                                                    Array.from(projectGroup.machines.keys()).indexOf(machineId) < projectGroup.machines.size - 1}
+                                                carded={carded}
+                                                showBorder={!carded && (index < machineGroup.sessions.length - 1 ||
+                                                    Array.from(projectGroup.machines.keys()).indexOf(machineId) < projectGroup.machines.size - 1)}
                                             />
                                         ))}
                                     </View>
@@ -288,13 +302,13 @@ export function ActiveSessionsGroupCompact({ sessions, selectedSessionId }: Acti
 }
 
 // Compact session row component with status line
-const CompactSessionRow = React.memo(({ session, selected, showBorder }: { session: Session; selected?: boolean; showBorder?: boolean }) => {
+const CompactSessionRow = React.memo(({ session, selected, showBorder, carded }: { session: Session; selected?: boolean; showBorder?: boolean; carded?: boolean }) => {
     const styles = stylesheet;
     const { theme } = useUnistyles();
     const sessionStatus = useSessionStatus(session);
     const sessionName = getSessionName(session);
     const navigateToSession = useNavigateToSession();
-    const isTablet = useIsTablet();
+    const hasSidebar = useHasSidebar();
     const swipeableRef = React.useRef<Swipeable | null>(null);
     const swipeEnabled = Platform.OS !== 'web';
 
@@ -331,16 +345,17 @@ const CompactSessionRow = React.memo(({ session, selected, showBorder }: { sessi
         <Pressable
             style={[
                 styles.sessionRow,
+                carded && styles.sessionRowCarded,
                 showBorder && styles.sessionRowWithBorder,
                 selected && styles.sessionRowSelected
             ]}
             onPressIn={() => {
-                if (isTablet) {
+                if (hasSidebar) {
                     navigateToSession(session.id);
                 }
             }}
             onPress={() => {
-                if (!isTablet) {
+                if (!hasSidebar) {
                     navigateToSession(session.id);
                 }
             }}

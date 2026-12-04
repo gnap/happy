@@ -1,5 +1,5 @@
 import * as React from 'react';
-import { View, Text, StyleSheet, Platform, Pressable } from 'react-native';
+import { View, Text, StyleSheet, Platform, Pressable, useWindowDimensions } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Ionicons, MaterialCommunityIcons } from '@expo/vector-icons';
 import { useRouter } from 'expo-router';
@@ -54,6 +54,8 @@ export const ChatHeaderView: React.FC<ChatHeaderViewProps> = ({
     const { theme } = useUnistyles();
     const router = useRouter();
     const insets = useSafeAreaInsets();
+    const { width, height } = useWindowDimensions();
+    const landscape = width > height;
     const headerHeight = useHeaderHeight();
     const hasSidebar = useHasSidebar();
     const sidebar = useSidebar();
@@ -152,7 +154,7 @@ export const ChatHeaderView: React.FC<ChatHeaderViewProps> = ({
     );
 
     return (
-        <View style={[styles.container, { paddingTop: insets.top, backgroundColor: theme.colors.header.background }]}>
+        <View style={[styles.container, { paddingTop: landscape ? 0 : insets.top, backgroundColor: theme.colors.header.background }]}>
             <View style={[styles.content, { height: headerHeight }]}>
                 {backControl}
                 {textBlock}

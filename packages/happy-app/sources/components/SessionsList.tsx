@@ -19,7 +19,7 @@ import { Session } from '@/sync/storageTypes';
 import { StatusDot } from './StatusDot';
 import { SessionStatusDot } from './SessionStatusDot';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
-import { useIsTablet } from '@/utils/responsive';
+import { useHasSidebar } from '@/utils/responsive';
 import { requestReview } from '@/utils/requestReview';
 import { UpdateBanner } from './UpdateBanner';
 import { layout } from './layout';
@@ -43,34 +43,70 @@ const stylesheet = StyleSheet.create((theme) => ({
         alignItems: 'stretch',
         backgroundColor: theme.colors.groupped.background,
     },
+    /** The phone's home ground is the page; the rows are cards on it. */
+    containerCarded: {
+        backgroundColor: theme.colors.groupped.background,
+    },
+    containerSidebar: {
+        backgroundColor: theme.colors.surface,
+    },
     contentContainer: {
         flex: 1,
         maxWidth: layout.maxWidth,
     },
     headerSection: {
         backgroundColor: theme.colors.groupped.background,
-        paddingHorizontal: 24,
-        paddingTop: 20,
-        paddingBottom: 8,
+        paddingHorizontal: 20,
+        paddingTop: 22,
+        paddingBottom: 7,
+    },
+    headerSectionCarded: {
+        backgroundColor: theme.colors.groupped.background,
+        paddingHorizontal: 16,
+    },
+    headerSectionSidebar: {
+        backgroundColor: theme.colors.surface,
     },
     headerText: {
-        fontSize: 14,
+        fontSize: 11,
         fontWeight: '600',
         color: theme.colors.groupped.sectionTitle,
-        letterSpacing: 0.1,
+        letterSpacing: 0.7,
+        textTransform: 'uppercase',
         ...Typography.default('semiBold'),
     },
     projectGroup: {
-        paddingLeft: 4,
-        paddingRight: 16,
-        paddingVertical: 10,
+        paddingHorizontal: 20,
+        paddingVertical: 12,
         backgroundColor: theme.colors.groupped.background,
+    },
+    projectGroupCarded: {
+        paddingHorizontal: 16,
+        paddingTop: 24,
+        paddingBottom: 7,
+        backgroundColor: theme.colors.groupped.background,
+    },
+    projectGroupSidebar: {
+        backgroundColor: theme.colors.surface,
+        paddingHorizontal: 16,
+        paddingTop: 12,
+        paddingBottom: 4,
     },
     projectGroupTitle: {
         fontSize: 13,
+        lineHeight: 18,
         fontWeight: '600',
         color: theme.colors.text,
+        letterSpacing: -0.05,
         ...Typography.default('semiBold'),
+    },
+    projectGroupTitleSidebar: {
+        fontSize: 11,
+        lineHeight: 16,
+        letterSpacing: 0.7,
+        textTransform: 'uppercase',
+        color: theme.colors.textSecondary,
+        ...Typography.mono('semiBold'),
     },
     projectGroupSubtitle: {
         fontSize: 11,
@@ -79,19 +115,33 @@ const stylesheet = StyleSheet.create((theme) => ({
         ...Typography.default(),
     },
     hostGroup: {
-        paddingHorizontal: 16,
-        paddingTop: 6,
-        paddingBottom: 2,
+        paddingHorizontal: 20,
+        paddingTop: 7,
+        paddingBottom: 3,
         backgroundColor: theme.colors.groupped.background,
         flexDirection: 'row',
         justifyContent: 'center',
         alignItems: 'center',
+    },
+    hostGroupCarded: {
+        backgroundColor: theme.colors.groupped.background,
+        paddingHorizontal: 16,
+        justifyContent: 'flex-start',
+    },
+    hostGroupSidebar: {
+        backgroundColor: theme.colors.surface,
     },
     hostGroupText: {
         fontSize: 10,
         color: theme.colors.textSecondary,
         textAlign: 'center',
         ...Typography.default('semiBold'),
+    },
+    hostGroupTextSidebar: {
+        fontSize: 10,
+        lineHeight: 14,
+        textAlign: 'left',
+        ...Typography.ui('medium'),
     },
     hostGroupCount: {
         fontSize: 9,
@@ -104,45 +154,58 @@ const stylesheet = StyleSheet.create((theme) => ({
         marginRight: 4,
     },
     sessionItem: {
-        height: 88,
+        minHeight: 64,
         flexDirection: 'row',
         alignItems: 'center',
-        paddingHorizontal: 16,
+        paddingHorizontal: 20,
+        paddingVertical: 11,
         backgroundColor: theme.colors.surface,
     },
+    sessionItemCarded: {
+        minHeight: 68,
+        paddingHorizontal: 16,
+        backgroundColor: 'transparent',
+    },
+    sessionItemSidebar: {
+        minHeight: 32,
+        paddingHorizontal: 10,
+        borderRadius: 8,
+        backgroundColor: 'transparent',
+    },
     sessionItemContainer: {
-        marginHorizontal: 16,
         overflow: 'hidden',
+        backgroundColor: theme.colors.surface,
     },
-    sessionItemFirst: {
-        borderTopLeftRadius: 12,
-        borderTopRightRadius: 12,
+    sessionItemContainerCarded: {
+        marginHorizontal: 16,
+        backgroundColor: theme.colors.surface,
     },
-    sessionItemLast: {
-        borderBottomLeftRadius: 12,
-        borderBottomRightRadius: 12,
+    sessionItemContainerSidebar: {
+        marginHorizontal: 8,
+        backgroundColor: 'transparent',
     },
-    sessionItemSingle: {
-        borderRadius: 12,
+    sessionItemFirstCarded: {
+        borderTopLeftRadius: 26,
+        borderTopRightRadius: 26,
     },
-    sessionItemContainerFirst: {
-        borderTopLeftRadius: 12,
-        borderTopRightRadius: 12,
+    sessionItemLastCarded: {
+        borderBottomLeftRadius: 26,
+        borderBottomRightRadius: 26,
     },
-    sessionItemContainerLast: {
-        borderBottomLeftRadius: 12,
-        borderBottomRightRadius: 12,
-    },
-    sessionItemContainerSingle: {
-        borderRadius: 12,
+    sessionItemDivider: {
+        borderBottomWidth: StyleSheet.hairlineWidth,
+        borderBottomColor: theme.colors.divider,
     },
     sessionItemSelected: {
         backgroundColor: theme.colors.surfaceSelected,
     },
     sessionContent: {
         flex: 1,
-        marginLeft: 16,
+        marginLeft: 14,
         justifyContent: 'center',
+    },
+    sessionContentSidebar: {
+        marginLeft: 8,
     },
     sessionTitleRow: {
         flexDirection: 'row',
@@ -150,10 +213,22 @@ const stylesheet = StyleSheet.create((theme) => ({
         marginBottom: 2,
     },
     sessionTitle: {
-        fontSize: 15,
-        fontWeight: '500',
+        fontSize: 16,
+        lineHeight: 21,
+        fontWeight: '600',
         flex: 1,
+        letterSpacing: -0.15,
         ...Typography.default('semiBold'),
+    },
+    sessionTitleCarded: {
+        fontSize: 17,
+        lineHeight: 22,
+    },
+    sessionTitleSidebar: {
+        fontSize: 13,
+        lineHeight: 18,
+        fontWeight: '500',
+        ...Typography.ui('medium'),
     },
     sessionTitleConnected: {
         color: theme.colors.text,
@@ -163,19 +238,19 @@ const stylesheet = StyleSheet.create((theme) => ({
     },
     sessionSubtitle: {
         fontSize: 13,
+        lineHeight: 17,
         color: theme.colors.textSecondary,
-        marginBottom: 4,
         ...Typography.default(),
     },
     statusRow: {
         flexDirection: 'row',
         alignItems: 'center',
+        marginTop: 3,
     },
     statusDotContainer: {
         alignItems: 'center',
         justifyContent: 'center',
         height: 16,
-        marginTop: 2,
         marginRight: 4,
     },
     statusText: {
@@ -186,17 +261,21 @@ const stylesheet = StyleSheet.create((theme) => ({
     },
     avatarContainer: {
         position: 'relative',
-        width: 48,
-        height: 48,
+        width: 42,
+        height: 42,
         alignItems: 'center',
         justifyContent: 'center',
+    },
+    avatarContainerSidebar: {
+        width: 22,
+        height: 22,
     },
     draftIconContainer: {
         position: 'absolute',
         bottom: -2,
         right: -2,
-        width: 18,
-        height: 18,
+        width: 17,
+        height: 17,
         alignItems: 'center',
         justifyContent: 'center',
     },
@@ -238,11 +317,12 @@ export function SessionsList() {
     // where a hook call per item would break the rules of hooks.
     const machinePresence = useMachinePresenceMap();
     const pathname = usePathname();
-    const isTablet = useIsTablet();
+    const hasSidebar = useHasSidebar();
+    const carded = Platform.OS === 'ios' && !hasSidebar;
     const navigateToSession = useNavigateToSession();
     const compactSessionView = useSetting('compactSessionView');
     const router = useRouter();
-    const selectable = isTablet;
+    const selectable = hasSidebar;
     const experiments = useSetting('experiments');
     // Always call useMemo unconditionally to satisfy Rules of Hooks.
     // When selectable is false the memo result is discarded in favour of raw data.
@@ -342,19 +422,21 @@ export function SessionsList() {
                 })}
                 style={({ pressed }) => [
                     styles.projectGroup,
+                    carded && styles.projectGroupCarded,
+                    hasSidebar && styles.projectGroupSidebar,
                     { flexDirection: 'row', alignItems: 'center', opacity: pressed ? 0.7 : 1 },
                 ]}
             >
-                <Ionicons name={isCollapsed ? "chevron-forward" : "chevron-down"} size={14} color="#8E8E93" style={{ marginRight: 6 }} />
-                <Ionicons name="folder-outline" size={14} color="#8E8E93" style={{ marginRight: 8 }} />
-                <Text style={styles.projectGroupTitle} numberOfLines={1}>
+                <Ionicons name={isCollapsed ? "chevron-forward" : "chevron-down"} size={hasSidebar ? 12 : 14} color="#8E8E93" style={{ marginRight: 6 }} />
+                {!hasSidebar && <Ionicons name="folder-outline" size={14} color="#8E8E93" style={{ marginRight: 8 }} />}
+                <Text style={[styles.projectGroupTitle, hasSidebar && styles.projectGroupTitleSidebar]} numberOfLines={1}>
                     {item.projectPath
                         ? formatPathRelativeToHome(item.projectPath, item.homeDir)
                         : item.branch || 'Other'}
                 </Text>
             </Pressable>
         );
-    }, [collapsedProjects, styles.projectGroup, styles.projectGroupTitle]);
+    }, [collapsedProjects, carded, hasSidebar, styles.projectGroup, styles.projectGroupTitle]);
 
         // Request review
     React.useEffect(() => {
@@ -389,7 +471,7 @@ export function SessionsList() {
         switch (item.type) {
             case 'header':
                 return (
-                    <View style={styles.headerSection}>
+                    <View style={[styles.headerSection, carded && styles.headerSectionCarded, hasSidebar && styles.headerSectionSidebar]}>
                         <Text style={styles.headerText}>
                             {item.title}
                         </Text>
@@ -399,7 +481,7 @@ export function SessionsList() {
             case 'active-sessions':
                 // Extract just the session ID from pathname (e.g., /session/abc123/file -> abc123)
                 let selectedId: string | undefined;
-                if (isTablet && pathname.startsWith('/session/')) {
+                if (hasSidebar && pathname.startsWith('/session/')) {
                     const parts = pathname.split('/');
                     selectedId = parts[2]; // parts[0] is empty, parts[1] is 'session', parts[2] is the ID
                 }
@@ -414,8 +496,8 @@ export function SessionsList() {
 
             case 'project-group':
                 return (
-                    <View style={styles.projectGroup}>
-                        <Text style={styles.projectGroupTitle}>
+                    <View style={[styles.projectGroup, carded && styles.projectGroupCarded, hasSidebar && styles.projectGroupSidebar]}>
+                        <Text style={[styles.projectGroupTitle, hasSidebar && styles.projectGroupTitleSidebar]}>
                             {item.displayPath}
                         </Text>
                         <Text style={styles.projectGroupSubtitle}>
@@ -442,6 +524,8 @@ export function SessionsList() {
                         }) : undefined}
                         style={({ pressed }) => [
                             styles.hostGroup,
+                            carded && styles.hostGroupCarded,
+                            hasSidebar && styles.hostGroupSidebar,
                             { opacity: hasOffline && pressed ? 0.7 : 1 },
                         ]}
                     >
@@ -449,7 +533,7 @@ export function SessionsList() {
                             color={MACHINE_PRESENCE_COLORS[presence]}
                             style={styles.hostGroupDot}
                         />
-                        <Text style={styles.hostGroupText} numberOfLines={1}>
+                        <Text style={[styles.hostGroupText, hasSidebar && styles.hostGroupTextSidebar]} numberOfLines={1}>
                             {item.host || 'Unknown'}{' · '}{item.onlineCount}/{item.totalCount} online{presence === 'lan' ? ` · ${t('status.lan')}` : presence === 'relay' ? ` · ${t('sessionInfo.channelRelay')}` : ''}{hasOffline ? (isHidingOffline ? ' ▸' : ' ▾') : ''}
                         </Text>
                     </Pressable>
@@ -458,13 +542,12 @@ export function SessionsList() {
 
             case 'session':
                 // Determine card styling based on position within date group
-                const prevItem = index > 0 && visibleData ? visibleData[index - 1] : null;
                 const nextItem = index < (visibleData?.length || 0) - 1 && visibleData ? visibleData[index + 1] : null;
 
                 const isGroupBoundary = (type: string) => type === 'header' || type === 'host-group' || type === 'worktree-group' || type === 'active-sessions';
-                const isFirst = prevItem ? isGroupBoundary(prevItem.type) : true;
                 const isLast = nextItem ? isGroupBoundary(nextItem.type) : true;
-                const isSingle = isFirst && isLast;
+                const previousItem = index > 0 && visibleData ? visibleData[index - 1] : null;
+                const isFirst = !previousItem || previousItem.type !== 'session';
 
                 return (
                     <SessionItem
@@ -472,14 +555,15 @@ export function SessionsList() {
                         selected={item.selected}
                         isFirst={isFirst}
                         isLast={isLast}
-                        isSingle={isSingle}
+                        carded={carded}
+                        sidebar={hasSidebar}
                     />
                 );
 
             default:
                 return null;
         }
-    }, [pathname, visibleData, compactSessionView, collapsedProjects, hiddenOfflineHosts]);
+    }, [pathname, visibleData, compactSessionView, collapsedProjects, hiddenOfflineHosts, hasSidebar, carded]);
 
 
     // Remove this section as we'll use FlatList for all items now
@@ -509,6 +593,7 @@ export function SessionsList() {
      */
     const list = React.useMemo(() => (
         <SectionList
+            testID="sessions-list"
             sections={sections}
             renderItem={renderItem}
             renderSectionHeader={renderSectionHeader}
@@ -527,7 +612,7 @@ export function SessionsList() {
     ), [sections, renderItem, renderSectionHeader, keyExtractor, HeaderComponent, isRefreshing, handleRefresh, safeArea.bottom]);
 
     return (
-        <View style={styles.container}>
+        <View style={[styles.container, carded && styles.containerCarded, hasSidebar && styles.containerSidebar]}>
             <View style={styles.contentContainer}>
                 <View style={{ flex: 1 }}>
                     {list}
@@ -538,12 +623,13 @@ export function SessionsList() {
 }
 
 // Sub-component that handles session message logic
-const SessionItem = React.memo(({ session, selected, isFirst, isLast, isSingle }: {
+const SessionItem = React.memo(({ session, selected, isFirst, isLast, carded, sidebar }: {
     session: Session;
     selected?: boolean;
     isFirst?: boolean;
     isLast?: boolean;
-    isSingle?: boolean;
+    carded?: boolean;
+    sidebar?: boolean;
 }) => {
     const styles = stylesheet;
     // The mark is asked here, from the machine, so a machine status update does not rebuild the list.
@@ -553,9 +639,9 @@ const SessionItem = React.memo(({ session, selected, isFirst, isLast, isSingle }
     const isFetching = useSessionIsFetching(session.id);
     const sessionSubtitle = getSessionSubtitle(session);
     const isWorktree = session.metadata?.isWorktree === true;
-    const avatarSize = isWorktree ? 36 : 48;
+    const avatarSize = isWorktree ? 32 : 42;
     const navigateToSession = useNavigateToSession();
-    const isTablet = useIsTablet();
+    const hasSidebar = useHasSidebar();
     const swipeableRef = React.useRef<Swipeable | null>(null);
     const swipeEnabled = Platform.OS !== 'web';
 
@@ -590,24 +676,24 @@ const SessionItem = React.memo(({ session, selected, isFirst, isLast, isSingle }
         <Pressable
             style={[
                 styles.sessionItem,
+                carded && styles.sessionItemCarded,
+                sidebar && styles.sessionItemSidebar,
                 selected && styles.sessionItemSelected,
-                isSingle ? styles.sessionItemSingle :
-                    isFirst ? styles.sessionItemFirst :
-                        isLast ? styles.sessionItemLast : {}
             ]}
+            testID={`session-row-${session.id}`}
             onPressIn={() => {
-                if (isTablet) {
+                if (hasSidebar) {
                     navigateToSession(session.id);
                 }
             }}
             onPress={() => {
-                if (!isTablet) {
+                if (!hasSidebar) {
                     navigateToSession(session.id);
                 }
             }}
         >
-            <View style={styles.avatarContainer}>
-                <Avatar id={avatarId} size={avatarSize} monochrome={!sessionStatus.isLive} flavor={session.metadata?.flavor} />
+            <View style={[styles.avatarContainer, sidebar && styles.avatarContainerSidebar]}>
+                <Avatar id={avatarId} size={carded ? 40 : sidebar ? 22 : avatarSize} monochrome={!sessionStatus.isLive} flavor={session.metadata?.flavor} />
                 {session.draft && (
                     <View style={styles.draftIconContainer}>
                         <Ionicons
@@ -618,11 +704,13 @@ const SessionItem = React.memo(({ session, selected, isFirst, isLast, isSingle }
                     </View>
                 )}
             </View>
-            <View style={styles.sessionContent}>
+            <View style={[styles.sessionContent, sidebar && styles.sessionContentSidebar]}>
                 {/* Title line */}
                 <View style={styles.sessionTitleRow}>
                     <Text style={[
                         styles.sessionTitle,
+                        carded && styles.sessionTitleCarded,
+                        sidebar && styles.sessionTitleSidebar,
                         sessionStatus.isLive ? styles.sessionTitleConnected : styles.sessionTitleDisconnected,
                         isWorktree && { fontSize: 13 }
                     ]} numberOfLines={1}>
@@ -635,31 +723,38 @@ const SessionItem = React.memo(({ session, selected, isFirst, isLast, isSingle }
                 </View>
 
                 {/* Subtitle line */}
-                <Text style={[styles.sessionSubtitle, isWorktree && { fontSize: 11 }]} numberOfLines={1}>
-                    {sessionSubtitle}
-                </Text>
-
-                {/* Status line with dot */}
-                <View style={styles.statusRow}>
-                    <View style={styles.statusDotContainer}>
-                        <SessionStatusDot sessionId={session.id} color={sessionStatus.statusDotColor} isPulsing={sessionStatus.isPulsing} />
-                    </View>
-                    <Text style={[
-                        styles.statusText,
-                        { color: sessionStatus.statusColor }
-                    ]}>
-                        {sessionStatus.statusText}
+                {!sidebar && (
+                    <Text style={[styles.sessionSubtitle, isWorktree && { fontSize: 11 }]} numberOfLines={1}>
+                        {sessionSubtitle}
                     </Text>
-                </View>
+                )}
+
+                {/* A resting, healthy session already says so through its avatar and
+                    title; the status line is only for a state worth naming. */}
+                {!sidebar && sessionStatus.shouldShowStatus && (
+                    <View style={styles.statusRow}>
+                        <View style={styles.statusDotContainer}>
+                            <SessionStatusDot sessionId={session.id} color={sessionStatus.statusDotColor} isPulsing={sessionStatus.isPulsing} />
+                        </View>
+                        <Text style={[
+                            styles.statusText,
+                            { color: sessionStatus.statusColor }
+                        ]}>
+                            {sessionStatus.statusText}
+                        </Text>
+                    </View>
+                )}
             </View>
         </Pressable>
     );
 
     const containerStyles = [
         styles.sessionItemContainer,
-        isSingle ? styles.sessionItemContainerSingle :
-            isFirst ? styles.sessionItemContainerFirst :
-                isLast ? styles.sessionItemContainerLast : {}
+        carded && styles.sessionItemContainerCarded,
+        carded && isFirst && styles.sessionItemFirstCarded,
+        carded && isLast && styles.sessionItemLastCarded,
+        sidebar && styles.sessionItemContainerSidebar,
+        !isLast && !sidebar && styles.sessionItemDivider,
     ];
 
     if (!swipeEnabled) {

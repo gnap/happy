@@ -1,10 +1,10 @@
 import { ChannelIcons } from '@/components/ChannelIcons';
 import * as React from 'react';
-import { View, ActivityIndicator, Text, Pressable } from 'react-native';
+import { View, ActivityIndicator, Text, Pressable, Platform } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { useFriendRequests, useSocketStatus, useRealtimeStatus } from '@/sync/storage';
 import { useVisibleSessionListViewData } from '@/hooks/useVisibleSessionListViewData';
-import { useIsTablet, useHasSidebar } from '@/utils/responsive';
+import { useHasSidebar } from '@/utils/responsive';
 import { useRouter } from 'expo-router';
 import { EmptySessionsTablet } from './EmptySessionsTablet';
 import { SessionsList } from './SessionsList';
@@ -13,6 +13,7 @@ import { TabBar, TabType } from './TabBar';
 import { InboxView } from './InboxView';
 import { SettingsViewWrapper } from './SettingsViewWrapper';
 import { SessionsListWrapper } from './SessionsListWrapper';
+import { IosHome } from './IosHome';
 import { Header } from './navigation/Header';
 import { HeaderLogo } from './HeaderLogo';
 import { VoiceAssistantStatusBar } from './VoiceAssistantStatusBar';
@@ -71,7 +72,7 @@ const styles = StyleSheet.create((theme) => ({
     },
     titleContainer: {
         flex: 1,
-        alignItems: 'center',
+        alignItems: 'flex-start',
     },
     titleText: {
         fontSize: 17,
@@ -227,7 +228,6 @@ const HeaderRight = React.memo(({ activeTab }: { activeTab: ActiveTabType }) => 
 export const MainView = React.memo(({ variant }: MainViewProps) => {
     const { theme } = useUnistyles();
     const sessionListViewData = useVisibleSessionListViewData();
-    const isTablet = useIsTablet();
     const hasSidebar = useHasSidebar();
     const router = useRouter();
     const friendRequests = useFriendRequests();
@@ -296,6 +296,12 @@ export const MainView = React.memo(({ variant }: MainViewProps) => {
         // Just show an empty view on tablets for the index view
         // The sessions list is shown in the sidebar, so the main area should be blank
         return <View style={styles.emptyStateContentContainer} />;
+    }
+
+    // The native client's phone home has no bottom tabs: its account,
+    // inbox/settings and compose live around the list instead.
+    if (Platform.OS === 'ios') {
+        return <IosHome />;
     }
 
     // Regular phone mode with tabs

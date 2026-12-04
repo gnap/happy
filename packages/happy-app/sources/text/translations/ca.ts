@@ -323,6 +323,8 @@ export const ca: TranslationStructure = {
         backgroundTasks: 'Tasques en segon pla',
         activityScheduled: 'Programat',
         activityEmpty: 'No hi ha feina activa',
+        activityChanges: 'Canvis',
+        sessionSettings: 'Configuració de la sessió',
         activityPanel: 'Panell d’activitat',
         activityOnce: 'una vegada',
         activityAgents: 'Agents',
@@ -495,6 +497,14 @@ export const ca: TranslationStructure = {
             none: 'Cap perfil',
             manage: 'Gestiona els perfils…',
         },
+        profileLabel: 'Perfil',
+        stopHold: 'Mantén per aturar',
+        modelLabel: 'Model',
+        effortLabel: 'Esforç',
+        attach: 'Adjuntar',
+        attachPhotos: 'Fotos',
+        attachFiles: 'Fitxers',
+        thinkingEffort: 'Esforç de pensament',
         codexPermissionMode: {
             title: 'MODE DE PERMISOS CODEX',
             default: 'Configuració del CLI',
@@ -569,6 +579,7 @@ export const ca: TranslationStructure = {
 
     sidebar: {
         sessionsTitle: 'Happy',
+        newChat: 'Xat nou',
         toggle: 'Alterna la barra lateral',
     },
 

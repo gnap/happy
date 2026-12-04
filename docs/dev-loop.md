@@ -93,6 +93,13 @@ node scripts/ios-sim-loop.mjs
 
 It boots a dedicated `Happy Dev Loop` simulator, installs the app, starts Metro on `8083` if needed (bound with `--host lan` so the simulator's `127.0.0.1` works), restores the isolated account with `.maestro/restore-dev-account.yml`, and writes `.dev-loop/artifacts/ios-home.png`. The authenticated home's empty state is **"Ready to code?"**.
 
+The home layout flow captures the phone home in portrait cards, then turns the
+simulator on its side for the desktop split and opens a session in that split:
+
+```bash
+maestro --device <ios-sim-udid> test .maestro/home-layout.yml
+```
+
 The populated activity rail fixture has its own flow:
 
 ```bash

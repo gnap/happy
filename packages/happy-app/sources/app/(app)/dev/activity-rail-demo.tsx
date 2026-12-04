@@ -78,6 +78,22 @@ export default function ActivityRailDemo() {
         },
     };
 
+    const changes = {
+        branch: 'worktree/v79-graph',
+        isDirty: true,
+        modifiedCount: 4,
+        untrackedCount: 2,
+        stagedCount: 1,
+        lastUpdatedAt: now,
+        stagedLinesAdded: 12,
+        stagedLinesRemoved: 2,
+        unstagedLinesAdded: 30,
+        unstagedLinesRemoved: 5,
+        linesAdded: 42,
+        linesRemoved: 7,
+        linesChanged: 49,
+    };
+
     return (
         <View style={{ flex: 1, flexDirection: 'row', backgroundColor: theme.colors.surface }}>
             <View style={{ flex: 1, padding: 24 }}>
@@ -85,11 +101,11 @@ export default function ActivityRailDemo() {
                     Activity rail fixture
                 </Text>
                 <Text style={{ color: theme.colors.textSecondary, marginTop: 8, fontSize: 14, lineHeight: 20 }}>
-                    Populated goal, scheduled work, background tasks and sub-agents.
+                    Populated working tree, goal, scheduled work, background tasks and sub-agents.
                 </Text>
                 <Text style={{ color: theme.colors.textSecondary, marginTop: 24, fontSize: 13 }}>
-                    Goal first, then scheduled work, then volatile sections. Long-press the
-                    composer badges on a phone to open the same rail as a drawer.
+                    Changes first, then the goal, scheduled work and volatile sections. Long-press
+                    the composer badges on a phone to open the same rail as a drawer.
                 </Text>
             </View>
             <SessionActivityRail
@@ -97,6 +113,8 @@ export default function ActivityRailDemo() {
                 subagents={subagents}
                 goal={goal}
                 crons={crons}
+                changes={changes}
+                onOpenChanges={() => undefined}
             />
         </View>
     );

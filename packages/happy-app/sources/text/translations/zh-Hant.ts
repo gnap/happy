@@ -324,6 +324,8 @@ export const zhHant: TranslationStructure = {
         backgroundTasks: '後台任務',
         activityScheduled: '定時任務',
         activityEmpty: '暫無進行中的工作',
+        activityChanges: '變更',
+        sessionSettings: '工作階段設定',
         activityPanel: '活動面板',
         activityOnce: '一次',
         activityAgents: '代理',
@@ -496,6 +498,14 @@ export const zhHant: TranslationStructure = {
             none: '無設定檔',
             manage: '管理設定檔…',
         },
+        profileLabel: '環境設定',
+        stopHold: '長按停止',
+        modelLabel: '模型',
+        effortLabel: '思考強度',
+        attach: '附件',
+        attachPhotos: '照片',
+        attachFiles: '檔案',
+        thinkingEffort: '思考強度',
         codexPermissionMode: {
             title: 'CODEX 權限模式',
             default: 'CLI 設定',
@@ -570,6 +580,7 @@ export const zhHant: TranslationStructure = {
 
     sidebar: {
         sessionsTitle: 'Happy',
+        newChat: '新對話',
         toggle: '切換側邊欄',
     },
 
