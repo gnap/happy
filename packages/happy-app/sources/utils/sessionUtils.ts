@@ -14,6 +14,17 @@ export type SessionState = 'disconnected' | 'restarting' | 'applying' | 'blocked
  */
 const THINKING_STALE_MS = 30 * 60_000;
 
+/**
+ * Whether the session has a turn running. The state machine below can report
+ * a permission request or an apply while that turn is still going, so the
+ * transcript's live line must ask this question directly rather than infer it
+ * from which status won the row.
+ */
+export function sessionThinkingIsFresh(session: Session): boolean {
+    return session.thinking === true
+        && Date.now() - Math.max(session.thinkingAt ?? 0, session.updatedAt ?? 0) < THINKING_STALE_MS;
+}
+
 export interface SessionStatus {
     state: SessionState;
     isConnected: boolean;
@@ -136,9 +147,7 @@ export function useSessionStatus(session: Session): SessionStatus {
         };
     }
 
-    const thinkingIsFresh = session.thinking === true
-        && Date.now() - Math.max(session.thinkingAt ?? 0, session.updatedAt ?? 0) < THINKING_STALE_MS;
-    if (thinkingIsFresh) {
+    if (sessionThinkingIsFresh(session)) {
         return {
             state: 'thinking',
             isConnected: true,

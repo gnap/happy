@@ -371,6 +371,11 @@ export const it: TranslationStructure = {
     session: {
         inputPlaceholder: 'Scrivi un messaggio ...',
         peerMessage: "Da un'altra sessione di Claude",
+        thinking: 'Pensando',
+        working: 'Al lavoro',
+        callingTools: 'Chiamata degli strumenti',
+        hideTraces: 'Nascondi passaggi',
+        viewTraces: 'Mostra passaggi',
         subagents: "Subagenti",
         subagentStream: "Subagente",
         noSubagents: "Ancora nessun subagente",
@@ -388,6 +393,12 @@ export const it: TranslationStructure = {
         activityShell: 'Comandi in background',
         activityWorkflows: 'Workflow',
         activityWakeups: 'Risvegli',
+        turnCompletedIn: ({ duration }: { duration: string }) => `Completato in ${duration}`,
+        turnSteeredAfter: ({ duration }: { duration: string }) => `Guidato dopo ${duration}`,
+        turnCompleted: 'Completato',
+        turnSteered: 'Guidato',
+        earlierToolCalls: ({ count }: { count: number }) => `${count} chiamate precedenti`,
+        showLess: 'Mostra meno',
     },
 
     commandPalette: {

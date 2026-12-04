@@ -324,6 +324,14 @@ export default function DevScreen() {
                     subtitle="Various message types and components"
                     icon={<Ionicons name="chatbubbles-outline" size={28} color="#007AFF" />}
                     onPress={() => router.push('/dev/messages-demo')}
+                    testID="dev-message-demos"
+                />
+                <Item
+                    title="Chat Turns"
+                    subtitle="Settled summaries, trace folding and capped tool runs"
+                    icon={<Ionicons name="layers-outline" size={28} color="#007AFF" />}
+                    onPress={() => router.push('/dev/chat-turns')}
+                    testID="dev-chat-turns"
                 />
                 <Item
                     title="Inverted List Test"

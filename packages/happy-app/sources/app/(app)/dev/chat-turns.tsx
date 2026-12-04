@@ -1,0 +1,185 @@
+import * as React from 'react';
+import { View } from 'react-native';
+import { useUnistyles } from 'react-native-unistyles';
+import { useLocalSearchParams } from 'expo-router';
+import { ChatList } from '@/components/ChatList';
+import { useDemoMessages } from '@/hooks/useDemoMessages';
+import type { Message } from '@/sync/typesMessage';
+import type { Session } from '@/sync/storageTypes';
+
+const now = Date.now();
+
+/**
+ * Two settled turns with tool calls, for the closing line and its trace
+ * toggle. A development page, not a product surface.
+ */
+/** Ten more calls in the same turn, so the run exceeds its capped height. */
+const turn2Tools: Message[] = Array.from({ length: 10 }, (_, index) => ({
+    kind: 'tool-call' as const,
+    id: `turn2-tool-extra-${index}`,
+    localId: null,
+    createdAt: now - 2_100 - index * 10,
+    tool: {
+        name: index % 2 === 0 ? 'Bash' : 'Read',
+        state: 'completed' as const,
+        input: index % 2 === 0 ? { command: `echo ${index}` } : { file_path: `/demo/${index}.ts` },
+        createdAt: now - 2_100 - index * 10,
+        startedAt: now - 2_100 - index * 10,
+        completedAt: now - 2_050 - index * 10,
+        description: null,
+        result: '',
+    },
+    children: [],
+}));
+
+const settledMessages: Message[] = [
+    {
+        kind: 'agent-event', id: 'turn2-end', createdAt: now - 900,
+        event: { type: 'ready' },
+    },
+    {
+        kind: 'agent-text', id: 'turn2-final', localId: null, createdAt: now - 1_000,
+        text: 'The second turn is finished.',
+    },
+    {
+        kind: 'tool-call', id: 'turn2-tool', localId: null, createdAt: now - 2_000,
+        tool: {
+            name: 'Read', state: 'completed', input: { file_path: '/demo/second.ts' },
+            createdAt: now - 2_000, startedAt: now - 2_000, completedAt: now - 1_500,
+            description: null, result: 'contents',
+        },
+        children: [],
+    },
+    ...turn2Tools,
+    {
+        kind: 'user-text', id: 'turn2-steer', localId: null, createdAt: now - 2_900,
+        text: 'Also check the tests.',
+        meta: { steering: true },
+    },
+    {
+        kind: 'agent-text', id: 'turn2-start', localId: null, createdAt: now - 3_200,
+        text: 'Looking at the second file first.',
+    },
+    {
+        kind: 'user-text', id: 'turn2-prompt', localId: null, createdAt: now - 4_000,
+        text: 'Check the second file.',
+    },
+    {
+        kind: 'agent-event', id: 'turn1-end', createdAt: now - 7_500,
+        event: { type: 'ready' },
+    },
+    {
+        kind: 'agent-text', id: 'turn1-final', localId: null, createdAt: now - 8_000,
+        text: 'The first turn is finished.',
+    },
+    {
+        kind: 'tool-call', id: 'turn1-tool', localId: null, createdAt: now - 9_000,
+        tool: {
+            name: 'Bash', state: 'completed', input: { command: 'ls /demo' },
+            createdAt: now - 9_000, startedAt: now - 9_000, completedAt: now - 8_500,
+            description: 'List demo files', result: 'first.ts\nsecond.ts',
+        },
+        children: [],
+    },
+    {
+        kind: 'user-text', id: 'turn1-prompt', localId: null, createdAt: now - 10_000,
+        text: 'List the demo files.',
+    },
+];
+
+/** A normal prompt whose stale send flag must not turn the turn into a steer. */
+const staleSteerMessages: Message[] = [
+    { kind: 'agent-event', id: 'stale-steer-end-2', createdAt: now - 100, event: { type: 'ready' } },
+    { kind: 'agent-text', id: 'stale-steer-a2', localId: null, createdAt: now - 200, text: 'The second turn succeeded.' },
+    {
+        kind: 'user-text', id: 'stale-steer-u2', localId: null, createdAt: now - 300,
+        text: 'Start the second turn.',
+        meta: { steering: true },
+    },
+    { kind: 'agent-event', id: 'stale-steer-end-1', createdAt: now - 400, event: { type: 'ready' } },
+    { kind: 'agent-text', id: 'stale-steer-a1', localId: null, createdAt: now - 500, text: 'The first turn succeeded.' },
+    { kind: 'user-text', id: 'stale-steer-u1', localId: null, createdAt: now - 600, text: 'Start the first turn.' },
+];
+
+/** A long turn whose prompt is older than the loaded window. */
+const orphanMessages: Message[] = [
+    {
+        kind: 'agent-event', id: 'orphan-end', createdAt: now - 1_000,
+        event: { type: 'ready' },
+    },
+    ...Array.from({ length: 24 }, (_, index) => ({
+        kind: 'tool-call' as const,
+        id: `orphan-tool-${index}`,
+        localId: null,
+        createdAt: now - 2_000 - index * 10,
+        tool: {
+            name: 'Bash',
+            state: 'completed' as const,
+            input: { command: `echo orphan ${index}` },
+            createdAt: now - 2_000 - index * 10,
+            startedAt: now - 2_000 - index * 10,
+            completedAt: now - 1_900 - index * 10,
+            description: null,
+            result: '',
+        },
+        children: [],
+    })),
+];
+
+/** The live variant: a turn still running, so it closes with the live line. */
+const liveMessages: Message[] = [
+    {
+        kind: 'tool-call', id: 'turn3-tool', localId: null, createdAt: now - 500,
+        tool: {
+            name: 'Bash', state: 'running', input: { command: 'npm test' },
+            createdAt: now - 500, startedAt: now - 500, completedAt: null,
+            description: 'Run the tests', result: undefined,
+        },
+        children: [],
+    },
+    {
+        kind: 'user-text', id: 'turn3-prompt', localId: null, createdAt: now - 800,
+        text: 'Run the tests while I watch.',
+    },
+    ...settledMessages,
+];
+
+export default React.memo(function ChatTurnsDemo() {
+    const { theme } = useUnistyles();
+    const { live, stale, orphan, 'stale-steer': staleSteer } = useLocalSearchParams<{ live?: string; stale?: string; orphan?: string; 'stale-steer'?: string }>();
+    const isLive = live === '1';
+    // `stale=1` ends the live turn's session while a tool row is still marked
+    // running, the missed-end-event case the closing line must survive.
+    const hasRunningTurn = isLive || stale === '1';
+    const messages = React.useMemo(
+        () => (staleSteer === '1'
+            ? staleSteerMessages
+            : orphan === '1'
+                ? orphanMessages
+                : hasRunningTurn ? liveMessages : settledMessages),
+        [staleSteer, orphan, hasRunningTurn],
+    );
+    const sessionId = useDemoMessages(messages);
+
+    const session = React.useMemo<Session>(() => ({
+        id: sessionId,
+        seq: messages.length,
+        createdAt: now - 10_000,
+        updatedAt: now,
+        active: true,
+        activeAt: now,
+        metadata: { path: '/demo', host: 'demo', flavor: 'claude' } as Session['metadata'],
+        metadataVersion: 0,
+        agentState: null,
+        agentStateVersion: 0,
+        thinking: isLive,
+        thinkingAt: isLive ? now : 0,
+        presence: 'online',
+    }), [sessionId, isLive]);
+
+    return (
+        <View style={{ flex: 1, backgroundColor: theme.colors.surface }}>
+            <ChatList session={session} />
+        </View>
+    );
+});

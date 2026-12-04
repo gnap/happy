@@ -53,6 +53,12 @@ export const MarkdownView = React.memo((props: {
     onOptionPress?: (option: Option) => void;
     /** Called for an inline-code span that names a file, when the caller can open one. */
     onFilePress?: (path: string) => void;
+    /**
+     * The native client turns the user's own bubble into one long-press copy
+     * target, so its words are not separately selectable; agent text keeps
+     * paragraph selection.
+     */
+    selectable?: boolean;
 }) => {
     const { theme } = useUnistyles();
     // Inject KaTeX CSS+fonts once on web (runs on first render, before useEffect)
@@ -73,7 +79,7 @@ export const MarkdownView = React.memo((props: {
     // will be handled by a wrapper Pressable. If we don't disable the selectable property, then you will see
     // the native copy modal come up at the same time as the long press handler is fired.
     const markdownCopyV2 = useLocalSetting('markdownCopyV2');
-    const selectable = Platform.OS === 'web' || !markdownCopyV2;
+    const selectable = props.selectable === false ? false : (Platform.OS === 'web' || !markdownCopyV2);
     const router = useRouter();
 
     const handleLongPress = React.useCallback(() => {
@@ -156,10 +162,10 @@ export const MarkdownView = React.memo((props: {
         );
     }
 
-    if (!markdownCopyV2) {
+    if (!markdownCopyV2 || props.selectable === false) {
         return renderContent();
     }
-    
+
     if (Platform.OS === 'web') {
         return renderContent();
     }

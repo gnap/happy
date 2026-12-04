@@ -404,12 +404,27 @@ export function reducer(state: ReducerState, messages: NormalizedMessage[], agen
             continue;
         }
 
-        // Filter out ready events completely - they should not create any message
+        // Turn-end keeps its place in the stream: the chat draws nothing for it,
+        // but turn grouping needs the durable boundary (a user prompt after it
+        // opens a new turn; one before it steers the open turn). It is stored
+        // directly, so it never runs through the tool/text phases.
         if (msg.role === 'event' && msg.content.type === 'ready') {
-            // Mark as processed to prevent duplication but don't add to messages
-            state.messageIds.set(msg.id, msg.id);
+            const mid = allocateId();
+            state.messages.set(mid, {
+                id: mid,
+                realID: msg.id,
+                ...(msg.writer ? { writer: msg.writer } : {}),
+                ...(msg.seq !== undefined ? { seq: msg.seq } : {}),
+                role: 'agent',
+                createdAt: msg.createdAt,
+                event: msg.content,
+                tool: null,
+                text: null,
+                meta: msg.meta,
+            });
+            state.messageIds.set(msg.id, mid);
+            changed.add(mid);
             hasReadyEvent = true;
-            // Turn-end carries usage + contextUsage; update latestUsage so they're available in App
             if (msg.usage) {
                 processUsageData(state, msg.usage, msg.createdAt);
             }

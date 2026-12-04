@@ -1,0 +1,54 @@
+appId: com.slopus.happy.dev.personal
+---
+# Long-pressing a user or assistant block opens the native client's Copy card
+# at the finger: not the system edit menu, not a sheet, and not a modal.
+- stopApp
+- launchApp:
+    stopApp: true
+- runFlow:
+    when:
+      visible: "Enter URL manually"
+    commands:
+      - tapOn: "Enter URL manually"
+      - tapOn: "http://"
+      - inputText: "http://localhost:8083"
+      - tapOn: "Connect"
+- extendedWaitUntil:
+    visible:
+      id: "home-settings"
+    timeout: 120000
+- tapOn:
+    id: "home-settings"
+- scrollUntilVisible:
+    element:
+      id: "settings-developer-tools"
+    direction: DOWN
+    timeout: 60000
+- tapOn:
+    id: "settings-developer-tools"
+- scrollUntilVisible:
+    element:
+      id: "dev-message-demos"
+    direction: DOWN
+    timeout: 60000
+- tapOn:
+    id: "dev-message-demos"
+- extendedWaitUntil:
+    visible: "Can you help me debug my application.*"
+    timeout: 60000
+- waitForAnimationToEnd
+# The person's own block.
+- longPressOn: "Can you help me debug my application.*"
+- extendedWaitUntil:
+    visible: "Copy"
+    timeout: 15000
+- takeScreenshot: "copy-menu-user"
+- tapOn: "Copy"
+- waitForAnimationToEnd
+# The assistant's prose under it.
+- longPressOn: "I'll help you debug.*"
+- extendedWaitUntil:
+    visible: "Copy"
+    timeout: 15000
+- takeScreenshot: "copy-menu-agent"
+- tapOn: "Copy"

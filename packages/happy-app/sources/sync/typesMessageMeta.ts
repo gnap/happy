@@ -19,6 +19,8 @@ export const MessageMetaSchema = z.object({
     displayText: z.string().optional(), // Optional text to display in UI instead of actual message text
     echoedMessageId: z.string().optional(), // CLI pop echo: localId of the app message to clear from outbox
     appMessageId: z.string().optional(), // App→CLI: carried through for O(1) dedup and pop echo
+    /** Sent while the session was already mid-turn, so it steers that turn rather than opening one. */
+    steering: z.boolean().optional(),
 }).passthrough();
 
 export type MessageMeta = z.infer<typeof MessageMetaSchema>;

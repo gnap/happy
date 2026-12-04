@@ -93,7 +93,46 @@ export const SessionView = React.memo((props: { id: string }) => {
     const [activityRailOpen, setActivityRailOpen] = React.useState(true);
     const activityRailShown = showActivityRail && activityRailOpen;
     const [railWidth, setRailWidth] = React.useState(layout.activityRailWidth);
+    const railWidthRef = React.useRef(railWidth);
+    railWidthRef.current = railWidth;
+    const railHandleRef = React.useRef<View>(null);
     const railDragStart = React.useRef(layout.activityRailWidth);
+    React.useEffect(() => {
+        if (Platform.OS !== 'web') return;
+        const node = railHandleRef.current as unknown as HTMLElement | null;
+        if (!node) return;
+        let active = false;
+        let startX = 0;
+        let startWidth = 0;
+        const move = (event: PointerEvent) => {
+            if (!active) return;
+            const width = Math.min(360, Math.max(200, Math.round(startWidth - (event.clientX - startX))));
+            setRailWidth(width);
+        };
+        const up = () => {
+            if (!active) return;
+            active = false;
+            document.body.style.cursor = '';
+            window.removeEventListener('pointermove', move);
+            window.removeEventListener('pointerup', up);
+        };
+        const down = (event: PointerEvent) => {
+            if (event.button !== 0) return;
+            event.preventDefault();
+            event.stopPropagation();
+            active = true;
+            startX = event.clientX;
+            startWidth = railWidthRef.current;
+            document.body.style.cursor = 'col-resize';
+            window.addEventListener('pointermove', move);
+            window.addEventListener('pointerup', up);
+        };
+        node.addEventListener('pointerdown', down);
+        return () => {
+            node.removeEventListener('pointerdown', down);
+            up();
+        };
+    }, []);
     const railResize = React.useMemo(() => PanResponder.create({
         onStartShouldSetPanResponder: () => true,
         onMoveShouldSetPanResponder: (_, gesture) => Math.abs(gesture.dx) > 2,
@@ -293,11 +332,19 @@ export const SessionView = React.memo((props: { id: string }) => {
     const sessionBody = activityRailShown && session ? (
         <View style={{ flex: 1, flexDirection: 'row' }}>
             {conversationColumn}
-            <View
-                testID="activity-rail-resize"
-                style={{ width: 10, alignSelf: 'stretch', zIndex: 10 }}
-                {...railResize.panHandlers}
-            />
+            {Platform.OS === 'web' ? (
+                <View
+                    ref={railHandleRef}
+                    testID="activity-rail-resize"
+                    style={{ width: 10, alignSelf: 'stretch', zIndex: 10, cursor: 'col-resize' } as any}
+                />
+            ) : (
+                <View
+                    testID="activity-rail-resize"
+                    style={{ width: 10, alignSelf: 'stretch', zIndex: 10 }}
+                    {...railResize.panHandlers}
+                />
+            )}
             {renderActivityRail(false)}
         </View>
     ) : activityDrawerAvailable && session ? (
@@ -586,11 +633,16 @@ function SessionViewLoaded({ sessionId, session, activityInRail, onOpenActivity 
                         crons: activityCrons,
                     };
                 }
+                // The live line in the transcript now says what the turn is
+                // doing, so during a turn the composer keeps the channel and
+                // the online state instead of repeating the blue activity
+                // text. Being reachable is still worth knowing.
+                const thinking = sessionStatus.state === 'thinking';
                 return {
-                    text: sessionStatus.statusText,
-                    color: sessionStatus.statusColor,
-                    dotColor: sessionStatus.statusDotColor,
-                    isPulsing: sessionStatus.isPulsing,
+                    text: thinking ? t('status.online') : sessionStatus.statusText,
+                    color: thinking ? '#34C759' : sessionStatus.statusColor,
+                    dotColor: thinking ? '#34C759' : sessionStatus.statusDotColor,
+                    isPulsing: thinking ? false : sessionStatus.isPulsing,
                     channel,
                     goal: activityGoal,
                     backgroundTasks: activityBackgroundTasks,

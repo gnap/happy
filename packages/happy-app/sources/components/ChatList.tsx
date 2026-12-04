@@ -1,7 +1,7 @@
 import * as React from 'react';
-import { useSession, useSessionMessages } from "@/sync/storage";
+import { useSessionMessages } from "@/sync/storage";
 import { log } from "@/log";
-import { ActivityIndicator, FlatList, Keyboard, NativeScrollEvent, NativeSyntheticEvent, Platform, StyleSheet, Text, View } from 'react-native';
+import { ActivityIndicator, FlatList, Keyboard, NativeScrollEvent, NativeSyntheticEvent, Platform, Pressable, Text, View } from 'react-native';
 import { useCallback, useEffect, useMemo, useRef } from 'react';
 import { useHeaderHeight } from '@/utils/responsive';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
@@ -13,50 +13,110 @@ import { layout } from './layout';
 import { ChatFooter } from './ChatFooter';
 import { Message } from '@/sync/typesMessage';
 import { sync } from '@/sync/sync';
-import { useUnistyles } from 'react-native-unistyles';
-import { dividerKindFor, formatClock, formatDividerDate, type DividerKind } from '@/sync/messageDividers';
+import { StyleSheet, useUnistyles } from 'react-native-unistyles';
+import { sessionThinkingIsFresh } from '@/utils/sessionUtils';
+import { TurnSummary } from './TurnSummary';
+import { LiveTurnSummary } from './LiveTurnSummary';
+import { AgentTurnRow } from './AgentTurnRow';
 import { t } from '@/text';
+import { Typography } from '@/constants/Typography';
+
+/** One row of the list: a message, a tool run, or a turn's closing line. */
+/**
+ * The closing line of one settled turn. It is a row rather than a fixed
+ * header so history keeps one per turn, each with its own trace toggle, in
+ * the place where that turn ended.
+ */
+type TurnSummaryRow = {
+    kind: 'turn-summary';
+    id: string;
+    createdAt: number;
+    durationMs?: number;
+    /** A prompt was sent into the turn before it finished. */
+    steered: boolean;
+};
+
+/** The harness identity at the start of one turn, and its trace toggle. */
+type AgentTurnRowNode = {
+    kind: 'agent-turn';
+    id: string;
+    createdAt: number;
+    flavor: string | null | undefined;
+    traces?: { hidden: boolean; onToggle: () => void };
+};
 
 /**
- * One row of the list: the thing to draw, and the divider that belongs to it. A row's divider is
- * drawn above it, except for the newest message — whose time belongs *below* it, at the end of the
- * content, where it reads as the end of the conversation rather than as a heading for the message
- * that happens to be last.
+ * A run of consecutive tool calls. Past a screen's worth of rows it scrolls
+ * inside itself, so a long run never pushes the conversation out of view.
  */
-type ChatRow = { node: Message | TaskClusterMessage; divider: DividerKind; dividerBelow: boolean };
+type ToolRunRow = {
+    kind: 'tool-run';
+    id: string;
+    createdAt: number;
+    messages: Array<Extract<Message, { kind: 'tool-call' }>>;
+    /** Only the running turn clips; history keeps its height so paging works. */
+    clipped: boolean;
+};
+
+type ChatRowNode = Message | TaskClusterMessage | TurnSummaryRow | ToolRunRow | AgentTurnRowNode;
+type ChatRow = { node: ChatRowNode };
+
+/** How many calls a capped run shows before folding the rest behind a control. */
+const TOOL_RUN_VISIBLE = 8;
 
 /**
- * A time divider above a group of messages, the way a chat app marks "when" without repeating a
- * clock on every bubble. Sits inside the row it belongs to, which on an inverted list is the row
- * above the message it labels.
+ * The run's rows, in reading order: the data is newest first, so the newest
+ * call ends at the bottom, where the reader is. A run longer than a screenful
+ * clips to its newest calls and folds the rest behind one line — the
+ * conversation itself still owns the vertical gesture, which a nested
+ * scroll view inside the list would take away.
  */
-const TimeDivider = React.memo(({ kind, at }: { kind: DividerKind; at: number }) => {
-    const { theme } = useUnistyles();
-    const label = kind === 'yesterday'
-        ? `${t('time.yesterday')} ${formatClock(at)}`
-        : kind === 'date'
-            ? `${formatDividerDate(at, Date.now())} ${formatClock(at)}`
-            : formatClock(at);
+const ToolRun = React.memo(function ToolRun(props: {
+    messages: Array<Extract<Message, { kind: 'tool-call' }>>;
+    metadata: Metadata | null;
+    sessionId: string;
+    clipped: boolean;
+}) {
+    const [expanded, setExpanded] = React.useState(false);
+    const ordered = React.useMemo(() => [...props.messages].reverse(), [props.messages]);
+    const visible = props.clipped && !expanded ? ordered.slice(-TOOL_RUN_VISIBLE) : ordered;
+    const earlier = ordered.length - visible.length;
+
     return (
-        <View style={styles.dividerRow} testID="chat-time-divider-row">
-            <Text testID="chat-time-divider" style={[styles.dividerText, { color: theme.colors.textSecondary }]}>{label}</Text>
+        <View testID="tool-run">
+            {earlier > 0 ? (
+                <Pressable
+                    testID="tool-run-expand"
+                    onPress={() => setExpanded(true)}
+                    hitSlop={6}
+                    style={styles.toolRunExpand}
+                    accessibilityRole="button"
+                >
+                    <Text style={styles.toolRunExpandLabel}>
+                        {t('session.earlierToolCalls', { count: earlier })}
+                    </Text>
+                </Pressable>
+            ) : expanded && ordered.length > TOOL_RUN_VISIBLE ? (
+                <Pressable
+                    testID="tool-run-collapse"
+                    onPress={() => setExpanded(false)}
+                    hitSlop={6}
+                    style={styles.toolRunExpand}
+                    accessibilityRole="button"
+                >
+                    <Text style={styles.toolRunExpandLabel}>{t('session.showLess')}</Text>
+                </Pressable>
+            ) : null}
+            {visible.map((message) => (
+                <MessageView
+                    key={message.id}
+                    message={message}
+                    metadata={props.metadata}
+                    sessionId={props.sessionId}
+                />
+            ))}
         </View>
     );
-});
-
-export const ChatList = React.memo((props: { session: Session }) => {
-    const { messages, hasOlderMessages, isLoadingOlder, isFetching } = useSessionMessages(props.session.id);
-    return (
-        <ChatListInternal
-            metadata={props.session.metadata}
-            sessionId={props.session.id}
-            messages={messages}
-            hasOlderMessages={hasOlderMessages}
-            isLoadingOlder={isLoadingOlder}
-            isFetching={isFetching}
-            tasks={props.session.tasks}
-        />
-    )
 });
 
 const ListHeader = React.memo(() => {
@@ -65,11 +125,8 @@ const ListHeader = React.memo(() => {
     return <View style={{ flexDirection: 'row', alignItems: 'center', height: headerHeight + safeArea.top + 32 }} />;
 });
 
-const ListFooter = React.memo((props: { sessionId: string }) => {
-    const session = useSession(props.sessionId)!;
-    return (
-        <ChatFooter controlledByUser={session.agentState?.controlledByUser || false} />
-    )
+const ListFooter = React.memo((props: { controlledByUser: boolean }) => {
+    return <ChatFooter controlledByUser={props.controlledByUser} />;
 });
 
 /** Shown at the visual top of the inverted list while older messages are loading. */
@@ -92,6 +149,27 @@ const NewerMessagesLoader = React.memo(() => {
     );
 });
 
+export const ChatList = React.memo((props: { session: Session }) => {
+    const { messages, hasOlderMessages, isLoadingOlder, isFetching } = useSessionMessages(props.session.id);
+    return (
+        <ChatListInternal
+            metadata={props.session.metadata}
+            sessionId={props.session.id}
+            messages={messages}
+            hasOlderMessages={hasOlderMessages}
+            isLoadingOlder={isLoadingOlder}
+            isFetching={isFetching}
+            tasks={props.session.tasks}
+            controlledByUser={props.session.agentState?.controlledByUser || false}
+            thinking={sessionThinkingIsFresh(props.session)}
+            backgroundWork={
+                (props.session.agentState?.backgroundTasks ?? []).some((task) => task.status === 'running')
+                || (props.session.agentState?.subagents ?? []).some((agent) => agent.status === 'running')
+            }
+        />
+    );
+});
+
 const ChatListInternal = React.memo((props: {
     metadata: Metadata | null,
     sessionId: string,
@@ -100,8 +178,17 @@ const ChatListInternal = React.memo((props: {
     isLoadingOlder: boolean,
     isFetching: boolean,
     tasks: Session['tasks'],
+    controlledByUser: boolean,
+    thinking: boolean,
+    backgroundWork: boolean,
 }) => {
     const flatListRef = useRef<FlatList<ChatRow>>(null);
+    /**
+     * Settled turns whose traces the reader chose to show. Settled turns hide
+     * their tool rows by default, as desktop does; this set is the exception.
+     * It is view state: leaving the conversation forgets it.
+     */
+    const [shownTurns, setShownTurns] = React.useState<Set<string>>(() => new Set());
     // Track whether the user is near the visual bottom (newest messages).
     // In an inverted FlatList, offset 0 = visual bottom.
     const isNearBottomRef = useRef(true);
@@ -127,51 +214,263 @@ const ChatListInternal = React.memo((props: {
         return m.size > 0 ? { taskContentMap: m } : undefined;
     }, [props.tasks]);
 
-    // Each row carries the divider that belongs above it. The list renders newest first and is
-    // inverted, so the row *below* a message in the data is the older one — which is the neighbour
-    // the divider is decided against.
-    const rows = useMemo<ChatRow[]>(() => {
+    /**
+     * Rows newest first: the messages, the tool rows the reader folded away,
+     * and one closing line per settled turn. A turn runs from its prompt to
+     * the message just before the next prompt; its summary sits where that
+     * turn's newest reply did, which is how history keeps one per turn rather
+     * than deriving only the latest from the list header.
+     */
+    const view = useMemo<{
+        rows: ChatRow[];
+        liveTurn: { startedAt: number; label: string } | null;
+    }>(() => {
         const clustered = computeMessageClusters(props.messages, clusterOptions);
-        const now = Date.now();
-        return clustered.map((node, index) => {
-            // Both ends of the loaded window always carry a divider, for the same reason in opposite
-            // directions: the top is where the conversation continues past what this device holds,
-            // and the bottom is the time of the latest thing said — the first thing a reader looks
-            // for, and exactly what the pace rule hides while a conversation is moving.
-            const newest = index === 0;
-            const older = newest || index + 1 >= clustered.length
-                ? null
-                : clustered[index + 1].createdAt;
-            return { node, divider: dividerKindFor(node.createdAt, older, now), dividerBelow: newest };
+
+        const isReadyNode = (node: ChatRowNode): boolean =>
+            node.kind === 'agent-event' && node.event.type === 'ready';
+        const rawUserIndices = clustered
+            .map((node, index) => (node.kind === 'user-text' ? index : -1))
+            .filter((index) => index >= 0);
+        /**
+         * A prompt marked by the send path is a steer only while the turn is
+         * still open. A durable turn-end before it means the flag was stale —
+         * the session was still reporting `thinking` after the agent had
+         * finished — and the prompt opens a normal turn instead. Without any
+         * markers, the send-time mark is all there is.
+         */
+        const hasReadyMarkers = clustered.some(isReadyNode);
+        const steeringIds = new Set<string>();
+        if (hasReadyMarkers) {
+            let turnOpen = false;
+            for (let i = clustered.length - 1; i >= 0; i--) {
+                const node = clustered[i];
+                if (isReadyNode(node)) {
+                    turnOpen = false;
+                    continue;
+                }
+                if (node.kind !== 'user-text') continue;
+                if (node.meta?.steering === true && turnOpen) {
+                    steeringIds.add(node.id);
+                    continue;
+                }
+                turnOpen = true;
+            }
+        } else {
+            for (const index of rawUserIndices) {
+                const node = clustered[index];
+                if (node.kind === 'user-text' && node.meta?.steering === true) {
+                    steeringIds.add(node.id);
+                }
+            }
+        }
+        /** Prompts that open a turn, newest first. */
+        const userIndices = rawUserIndices.filter((index) => {
+            const node = clustered[index];
+            return node.kind === 'user-text' && !steeringIds.has(node.id);
         });
-    }, [props.messages, clusterOptions]);
+
+        const turnForIndex = (index: number) => {
+            const owner = userIndices.find((userIndex) => userIndex >= index);
+            if (owner === undefined) return undefined;
+            const node = clustered[owner];
+            return node.kind === 'user-text' ? node : undefined;
+        };
+
+        const settledTurnIds = new Set<string>();
+        const toggleTraces = (userId: string) => {
+            setShownTurns((previous) => {
+                const next = new Set(previous);
+                if (next.has(userId)) {
+                    next.delete(userId);
+                } else {
+                    next.add(userId);
+                }
+                return next;
+            });
+        };
+
+        const summariesBefore = new Map<number, TurnSummaryRow>();
+        const agentTurnBefore = new Map<number, AgentTurnRowNode>();
+        for (const userIndex of userIndices) {
+            const user = clustered[userIndex];
+            if (user.kind !== 'user-text') continue;
+            const newerUserIndex = userIndices.filter((index) => index < userIndex).pop();
+            const start = newerUserIndex === undefined ? 0 : newerUserIndex + 1;
+            if (start > userIndex - 1) continue; // the prompt has no reply yet
+            const replies = clustered.slice(start, userIndex);
+            const end = replies.find(isReadyNode);
+            // A durable boundary settles the turn; without one the session's
+            // live flag is the authority. A tool row a missed end left in
+            // `running` must not keep a finished turn open. Delegated work
+            // outlives the parent turn, so the run stays live until it settles.
+            const settled = newerUserIndex !== undefined
+                || ((end !== undefined || !props.thinking) && !props.backgroundWork);
+            const steered = replies.some(
+                (node) => node.kind === 'user-text'
+                    && (node.meta?.steering === true || steeringIds.has(node.id)),
+            );
+            const hasTraces = replies.some(
+                (node) => node.kind === 'tool-call' || node.kind === 'task-cluster',
+            );
+            if (settled) {
+                settledTurnIds.add(user.id);
+            }
+            agentTurnBefore.set(userIndex, {
+                kind: 'agent-turn',
+                id: `agent-turn-${user.id}`,
+                createdAt: user.createdAt,
+                flavor: props.metadata?.flavor,
+                traces: settled && hasTraces
+                    ? { hidden: !shownTurns.has(user.id), onToggle: () => toggleTraces(user.id) }
+                    : undefined,
+            });
+            if (!settled) continue;
+            const newestReply = end ?? replies[0];
+            summariesBefore.set(start, {
+                kind: 'turn-summary',
+                id: `turn-summary-${user.id}`,
+                createdAt: user.createdAt,
+                durationMs: Math.max(0, newestReply.createdAt - user.createdAt),
+                steered,
+            });
+        }
+
+        // A long turn can start before the loaded window. Its prompt is then
+        // absent, but the durable turn-end still closes it at the bottom; the
+        // duration is unknown rather than invented.
+        if (userIndices.length === 0 && clustered.length > 0) {
+            const newest = clustered[0];
+            const settled = isReadyNode(newest) || (!props.thinking && !props.backgroundWork);
+            if (settled) {
+                summariesBefore.set(0, {
+                    kind: 'turn-summary',
+                    id: 'turn-summary-orphan',
+                    createdAt: newest.createdAt,
+                    steered: false,
+                });
+            }
+        }
+
+        const ordered: ChatRow[] = [];
+        const clippedToolIds = new Set<string>();
+        clustered.forEach((node, index) => {
+            const summary = summariesBefore.get(index);
+            if (summary) {
+                ordered.push({ node: summary });
+            }
+            const agentTurn = agentTurnBefore.get(index);
+            if (agentTurn) {
+                ordered.push({ node: agentTurn });
+            }
+            // The turn-end row is a boundary, not content.
+            if (isReadyNode(node)) {
+                return;
+            }
+            const turn = turnForIndex(index);
+            if (turn
+                && settledTurnIds.has(turn.id)
+                && !shownTurns.has(turn.id)
+                && (node.kind === 'tool-call' || node.kind === 'task-cluster')) {
+                return;
+            }
+            if (node.kind === 'tool-call' && turn && !settledTurnIds.has(turn.id)) {
+                clippedToolIds.add(node.id);
+            }
+            ordered.push({ node });
+        });
+
+        // Consecutive tool calls become one capped, internally scrolling run.
+        const out: ChatRow[] = [];
+        let run: Array<Extract<Message, { kind: 'tool-call' }>> = [];
+        const flush = () => {
+            if (run.length === 0) return;
+            if (run.length === 1) {
+                out.push({ node: run[0] });
+            } else {
+                out.push({
+                    node: {
+                        kind: 'tool-run',
+                        id: `tool-run-${run[run.length - 1].id}`,
+                        createdAt: run[0].createdAt,
+                        messages: run,
+                        clipped: run.some((message) => clippedToolIds.has(message.id)),
+                    },
+                });
+            }
+            run = [];
+        };
+        for (const row of ordered) {
+            if (row.node.kind === 'tool-call') {
+                run.push(row.node);
+                continue;
+            }
+            flush();
+            out.push(row);
+        }
+        flush();
+
+        let liveTurn: { startedAt: number; label: string } | null = null;
+        if (props.thinking || props.backgroundWork) {
+            const promptIndex = userIndices[0];
+            const prompt = promptIndex === undefined ? undefined : clustered[promptIndex];
+            if (prompt && prompt.kind === 'user-text') {
+                const replies = clustered.slice(0, promptIndex);
+                const runningTool = replies.some(
+                    (message) => message.kind === 'tool-call' && message.tool?.state === 'running',
+                );
+                const hasAgentText = replies.some(
+                    (message) => message.kind === 'agent-text' && !message.isThinking,
+                );
+                liveTurn = {
+                    startedAt: prompt.createdAt,
+                    label: runningTool
+                        ? t('session.callingTools')
+                        : hasAgentText
+                            ? t('session.working')
+                            : t('session.thinking'),
+                };
+            }
+        }
+
+        return { rows: out, liveTurn };
+    }, [props.messages, clusterOptions, props.thinking, props.backgroundWork, shownTurns]);
+    const rows = view.rows;
+    const liveTurn = view.liveTurn;
 
     const keyExtractor = useCallback((row: ChatRow) => row.node.id, []);
     const renderItem = useCallback(({ item: row }: { item: ChatRow }) => {
         const item = row.node;
-        const divider = row.divider !== 'none' ? <TimeDivider kind={row.divider} at={item.createdAt} /> : null;
-        if (item.kind === 'task-cluster') {
+        if (item.kind === 'turn-summary') {
             return (
-                <>
-                    {!row.dividerBelow && divider}
-                    <View style={{ flexDirection: 'row', justifyContent: 'center' }}>
-                        <View style={{ flexDirection: 'column', flexGrow: 1, flexBasis: 0, maxWidth: layout.maxWidth }}>
-                            <View style={{ marginHorizontal: 8, marginBottom: 12 }}>
-                                <TaskListView tasks={item.tasks} />
-                            </View>
-                        </View>
-                    </View>
-                {row.dividerBelow && divider}
-                </>
+                <TurnSummary durationMs={item.durationMs} steered={item.steered} />
             );
         }
-        return (
-            <>
-                {!row.dividerBelow && divider}
-                <MessageView message={item} metadata={props.metadata} sessionId={props.sessionId} />
-                {row.dividerBelow && divider}
-            </>
-        );
+        if (item.kind === 'tool-run') {
+            return (
+                <ToolRun
+                    messages={item.messages}
+                    metadata={props.metadata}
+                    sessionId={props.sessionId}
+                    clipped={item.clipped}
+                />
+            );
+        }
+        if (item.kind === 'agent-turn') {
+            return <AgentTurnRow flavor={item.flavor} createdAt={item.createdAt} traces={item.traces} />;
+        }
+        if (item.kind === 'task-cluster') {
+            return (
+                <View style={{ flexDirection: 'row', justifyContent: 'center' }}>
+                    <View style={{ flexDirection: 'column', flexGrow: 1, flexBasis: 0, maxWidth: layout.maxWidth }}>
+                        <View style={{ marginHorizontal: 8, marginBottom: 12 }}>
+                            <TaskListView tasks={item.tasks} />
+                        </View>
+                    </View>
+                </View>
+            );
+        }
+        return <MessageView message={item} metadata={props.metadata} sessionId={props.sessionId} />;
     }, [props.metadata, props.sessionId]);
 
     const handleEndReached = useCallback(() => {
@@ -200,6 +499,8 @@ const ChatListInternal = React.memo((props: {
         }
     }, [rows]);
 
+
+
     // In an inverted FlatList:
     //   ListHeaderComponent → visual bottom (below newest message, above input)
     //   ListFooterComponent → visual top (above oldest message)
@@ -208,9 +509,12 @@ const ChatListInternal = React.memo((props: {
     const listHeader = useMemo(() => (
         <>
             {props.isFetching && <NewerMessagesLoader />}
-            <ListFooter sessionId={props.sessionId} />
+            {liveTurn && (
+                <LiveTurnSummary startedAt={liveTurn.startedAt} label={liveTurn.label} />
+            )}
+            <ListFooter controlledByUser={props.controlledByUser} />
         </>
-    ), [props.isFetching, props.sessionId]);
+    ), [props.isFetching, props.controlledByUser, liveTurn]);
 
     const listFooter = useMemo(() => (
         props.isLoadingOlder
@@ -255,14 +559,15 @@ const ChatListInternal = React.memo((props: {
     )
 });
 
-const styles = StyleSheet.create({
-    dividerRow: {
-        alignItems: 'center',
-        paddingVertical: 12,
+const styles = StyleSheet.create((theme) => ({
+    toolRunExpand: {
+        marginHorizontal: 16,
+        paddingVertical: 2,
     },
-    dividerText: {
-        fontSize: 11,
-        fontWeight: '500',
-        letterSpacing: 0.2,
+    toolRunExpandLabel: {
+        fontSize: 13,
+        lineHeight: 18,
+        color: theme.colors.textSecondary,
+        ...Typography.ui('medium'),
     },
-});
+}));

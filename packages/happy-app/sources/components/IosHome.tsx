@@ -1,6 +1,7 @@
 import * as React from 'react';
 import { View, Text, Pressable } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
+import { ChannelIcons } from '@/components/ChannelIcons';
 import { Image } from 'expo-image';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useRouter } from 'expo-router';
@@ -44,6 +45,7 @@ export const IosHome = React.memo(() => {
                     <Text style={styles.accountName} numberOfLines={1}>
                         {accountName}
                     </Text>
+                    <ChannelIcons />
                     <Ionicons name="chevron-down" size={12} color={theme.colors.textSecondary} />
                 </Pressable>
 

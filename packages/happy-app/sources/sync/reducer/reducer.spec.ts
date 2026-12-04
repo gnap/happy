@@ -3037,7 +3037,7 @@ describe('reducer', () => {
     });
 
     describe('session protocol lifecycle and subagent sidechains', () => {
-        it('sets hasReadyEvent for ready events without creating visible messages', () => {
+        it('keeps the turn-end as a hidden boundary row', () => {
             const state = createReducer();
             const result = reducer(state, [{
                 id: 'ready-1',
@@ -3048,7 +3048,13 @@ describe('reducer', () => {
                 isSidechain: false
             }]);
 
-            expect(result.messages).toHaveLength(0);
+            // The row draws nothing, but turn grouping reads it as the
+            // durable boundary between turns.
+            expect(result.messages).toHaveLength(1);
+            expect(result.messages[0].kind).toBe('agent-event');
+            if (result.messages[0].kind === 'agent-event') {
+                expect(result.messages[0].event.type).toBe('ready');
+            }
             expect(result.hasReadyEvent).toBe(true);
         });
 
