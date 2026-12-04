@@ -8,12 +8,13 @@ import { unwrapToolResult } from './toolResult';
 
 export const CursorWriteViewFull = React.memo<ToolViewProps>(({ tool, sessionId, messageId }) => {
     // Fetches full args and/or full result via RPC when either tool.lazyContent or
-    // result.success._lazyResult is set; resolves both in the store before re-rendering.
-    const { loading } = useLazyToolInput(tool, sessionId, messageId);
+    // result.success._lazyResult is set. Resolved copies stay in this view, not in the store.
+    const { loading, resolvedInput, resolvedResult } = useLazyToolInput(tool, sessionId, messageId);
 
-    // Prefer afterFullFileContent from result (populated after RPC resolves the lazy result).
-    // Fall back to input fields for in-progress tools.
-    const { input, result } = tool;
+    // Prefer afterFullFileContent from the resolved result. Fall back to input fields for
+    // in-progress tools.
+    const input = resolvedInput as any;
+    const result = (resolvedResult !== undefined ? resolvedResult : tool.result) as any;
     const successResult = unwrapToolResult(result);
     const contents = typeof successResult?.afterFullFileContent === 'string'
         ? successResult.afterFullFileContent

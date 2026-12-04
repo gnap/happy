@@ -1,12 +1,14 @@
 import { useEffect, useRef, useState, useCallback } from 'react';
-import { useLocalSetting, storage } from '@/sync/storage';
+import { useLocalSetting } from '@/sync/storage';
 import { sync } from '@/sync/sync';
 import { ToolCall } from '@/sync/typesMessage';
 import { hasLazyResultMarker } from './toolResult';
 
 export type LazyToolInputState = {
-    /** Resolved input: full content once loaded, truncated input while loading / on error */
+    /** Full args once loaded, the compact copy while loading / on error. */
     resolvedInput: Record<string, unknown>;
+    /** Full result once loaded; undefined means the tool's compact result is all there is. */
+    resolvedResult: unknown;
     loading: boolean;
     error: string | null;
     retry: () => void;
@@ -19,16 +21,18 @@ function hasLazyResult(tool: ToolCall): boolean {
 /**
  * Hook for lazy-loading full tool content (input args and/or result) via RPC.
  *
- * When the CLI is started with HAPPY_LAZY_TOOL_CONTENT=1:
- * - Large input fields (streamContent, old_string, new_string, content) are truncated;
- *   tool.lazyContent is set to true.
- * - Large result fields (beforeFullFileContent, afterFullFileContent) are truncated;
- *   the lazy marker is set on the result payload for the App to fetch full content.
- *
- * A single RPC call fetches both full args and full result; each is written back into
- * the Zustand store and persisted to SQLite so subsequent opens skip the round-trip.
+ * The CLI keeps large tool inputs and results out of the message stream: it persists them beside
+ * the session's working tree, leaves a compact preview in the envelope and marks it. Opening the
+ * detail view is the one moment the rest is fetched, and it stays here — in the view that asked
+ * for it. Writing it back into the message store (and from there into the message cache) would put
+ * the payload back into every page, cold load and render the truncation just removed it from; the
+ * next open fetches again, which is cheap next to carrying it forever.
  */
-export function useLazyToolInput(tool: ToolCall, sessionId?: string, messageId?: string): LazyToolInputState {
+export function useLazyToolInput(
+    tool: ToolCall,
+    sessionId?: string,
+    _messageId?: string,
+): LazyToolInputState {
     const lazyEnabled = useLocalSetting('lazyLoadToolContent');
     const isLazyInput = tool.lazyContent === true;
     const isLazyResult = hasLazyResult(tool);
@@ -37,6 +41,7 @@ export function useLazyToolInput(tool: ToolCall, sessionId?: string, messageId?:
 
     const [loading, setLoading] = useState(shouldFetch);
     const [error, setError] = useState<string | null>(null);
+    const [loaded, setLoaded] = useState<{ input?: Record<string, unknown>; result?: unknown } | null>(null);
     const fetchedRef = useRef(false);
 
     const fetch = useCallback(async () => {
@@ -48,21 +53,10 @@ export function useLazyToolInput(tool: ToolCall, sessionId?: string, messageId?:
             // when the server is the channel that is missing.
             const rpcResult = await sync.getToolCallFullContent(sessionId!, callId!);
             if (rpcResult.success && (rpcResult.args || rpcResult.result !== undefined)) {
-                if (messageId) {
-                    let didUpdate = false;
-                    if (rpcResult.args) {
-                        const updated = storage.getState().resolveToolCallLazyContent(sessionId!, messageId, rpcResult.args);
-                        if (updated) didUpdate = true;
-                    }
-                    if (rpcResult.result !== undefined) {
-                        const updated = storage.getState().resolveToolCallLazyResult(sessionId!, messageId, rpcResult.result);
-                        if (updated) didUpdate = true;
-                    }
-                    if (didUpdate) {
-                        void sync.saveSessionCache(sessionId!);
-                    }
-                }
-                setError(null);
+                setLoaded({
+                    ...(rpcResult.args ? { input: rpcResult.args } : {}),
+                    ...(rpcResult.result !== undefined ? { result: rpcResult.result } : {}),
+                });
             } else {
                 setError(rpcResult.error ?? 'Failed to load full content');
             }
@@ -71,7 +65,7 @@ export function useLazyToolInput(tool: ToolCall, sessionId?: string, messageId?:
         } finally {
             setLoading(false);
         }
-    }, [shouldFetch, sessionId, callId, messageId]);
+    }, [shouldFetch, sessionId, callId]);
 
     useEffect(() => {
         if (shouldFetch && !fetchedRef.current) {
@@ -81,8 +75,10 @@ export function useLazyToolInput(tool: ToolCall, sessionId?: string, messageId?:
     }, [shouldFetch, fetch]);
 
     return {
-        // Once the store is updated, tool.input / tool.result already have full content.
-        resolvedInput: tool.input as Record<string, unknown>,
+        resolvedInput: loaded?.input ?? (tool.input as Record<string, unknown>),
+        resolvedResult: loaded && Object.prototype.hasOwnProperty.call(loaded, 'result')
+            ? loaded.result
+            : undefined,
         loading,
         error,
         retry: fetch,

@@ -11,10 +11,12 @@ import { unwrapToolResult } from './toolResult';
 
 export const CursorEditViewFull = React.memo<ToolViewProps>(({ tool, sessionId, messageId }) => {
     // Fetches full args and/or full result via RPC when either tool.lazyContent or
-    // result.success._lazyResult is set; resolves both in the store before re-rendering.
-    const { loading } = useLazyToolInput(tool, sessionId, messageId);
+    // result.success._lazyResult is set. The resolved copies stay in this view; the message in the
+    // store keeps the compact one, so the cache and the transcript do not grow back.
+    const { loading, resolvedInput, resolvedResult } = useLazyToolInput(tool, sessionId, messageId);
 
-    const { input, result } = tool;
+    const input = resolvedInput as any;
+    const result = (resolvedResult !== undefined ? resolvedResult : tool.result) as any;
     const successResult = unwrapToolResult(result);
 
     // Prefer Cursor's pre-computed diffString — small payload, always present before RPC resolves,
