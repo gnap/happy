@@ -117,6 +117,37 @@ const staleSteerMessages: Message[] = [
     { kind: 'user-text', id: 'stale-steer-u1', localId: null, createdAt: now - 600, text: 'Start the first turn.' },
 ];
 
+/** A prompt accepted while the first turn is still running, with no turn of its own. */
+const queuedMessages: Message[] = [
+    { kind: 'agent-event', id: 'queued-count', createdAt: now - 50, event: { type: 'queue', size: 2 } },
+    { kind: 'agent-event', id: 'queued-state', createdAt: now - 150, event: { type: 'prompt-state', prompt: 'queued-prompt', state: 'queued' } },
+    { kind: 'agent-text', id: 'queued-a1', localId: null, createdAt: now - 100, text: 'Working on the first turn.' },
+    {
+        kind: 'user-text', id: 'queued-prompt', localId: 'queued-prompt', createdAt: now - 200,
+        text: 'Also check the tests.',
+        meta: { delivery: 'pending' },
+    },
+    { kind: 'user-text', id: 'queued-turn-1', localId: null, createdAt: now - 300, text: 'Start the first turn.' },
+];
+
+/** The same queued prompt after its own turn starts from it. */
+const promotedQueuedMessages: Message[] = [
+    { kind: 'agent-event', id: 'promoted-end-2', createdAt: now - 100, event: { type: 'ready' } },
+    { kind: 'agent-text', id: 'promoted-a2', localId: null, createdAt: now - 150, text: 'The queued prompt finished.' },
+    {
+        kind: 'agent-event', id: 'promoted-start-2', createdAt: now - 200,
+        event: { type: 'turn-start', turn: 'turn-2', prompt: 'queued-prompt' },
+    },
+    {
+        kind: 'user-text', id: 'queued-prompt', localId: 'queued-prompt', createdAt: now - 250,
+        text: 'Also check the tests.',
+        meta: { delivery: 'pending' },
+    },
+    { kind: 'agent-event', id: 'promoted-end-1', createdAt: now - 400, event: { type: 'ready' } },
+    { kind: 'agent-text', id: 'promoted-a1', localId: null, createdAt: now - 450, text: 'The first turn finished.' },
+    { kind: 'user-text', id: 'promoted-turn-1', localId: null, createdAt: now - 500, text: 'Start the first turn.' },
+];
+
 /** A long turn whose prompt is older than the loaded window. */
 const orphanMessages: Message[] = [
     {
@@ -162,20 +193,25 @@ const liveMessages: Message[] = [
 
 export default React.memo(function ChatTurnsDemo() {
     const { theme } = useUnistyles();
-    const { live, stale, orphan, midturn, 'stale-steer': staleSteer } = useLocalSearchParams<{ live?: string; stale?: string; orphan?: string; midturn?: string; 'stale-steer'?: string }>();
+    const { live, stale, orphan, midturn, 'stale-steer': staleSteer, queued, 'queued-promoted': queuedPromoted } = useLocalSearchParams<{ live?: string; stale?: string; orphan?: string; midturn?: string; 'stale-steer'?: string; queued?: string; 'queued-promoted'?: string }>();
     const isLive = live === '1';
+    const isQueued = queued === '1';
     // `stale=1` ends the live turn's session while a tool row is still marked
     // running, the missed-end-event case the closing line must survive.
     const hasRunningTurn = isLive || stale === '1';
     const messages = React.useMemo(
-        () => (staleSteer === '1'
+        () => (queuedPromoted === '1'
+            ? promotedQueuedMessages
+            : isQueued
+            ? queuedMessages
+            : staleSteer === '1'
             ? staleSteerMessages
             : orphan === '1'
                 ? orphanMessages
                 : midturn === '1'
                     ? midTurnMessages
                     : hasRunningTurn ? liveMessages : settledMessages),
-        [staleSteer, orphan, midturn, hasRunningTurn],
+        [staleSteer, orphan, midturn, hasRunningTurn, isQueued, queuedPromoted],
     );
     const sessionId = useDemoMessages(messages);
 
@@ -190,10 +226,10 @@ export default React.memo(function ChatTurnsDemo() {
         metadataVersion: 0,
         agentState: null,
         agentStateVersion: 0,
-        thinking: isLive,
-        thinkingAt: isLive ? now : 0,
+        thinking: isLive || isQueued,
+        thinkingAt: (isLive || isQueued) ? now : 0,
         presence: 'online',
-    }), [sessionId, isLive]);
+    }), [sessionId, isLive, isQueued]);
 
     return (
         <View style={{ flex: 1, backgroundColor: theme.colors.surface }}>

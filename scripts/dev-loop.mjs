@@ -338,6 +338,94 @@ async function seedDevSession(account) {
     log('seeded the happy-dev-session fixture');
 }
 
+/**
+ * A session with enough history to exercise cache hydration and scrollback.
+ *
+ * The single-message layout fixture proves the row and the bubble rhythm; it cannot prove that
+ * reopening a conversation reaches the rows on disk, or that paging back has somewhere to go.
+ * These sessions are deliberately long and stable: the localId of every message is derived from
+ * its position, so a re-run is a no-op rather than a second copy.
+ */
+async function seedCacheSession(account, { tag, flavor, count }) {
+    const secret = Buffer.from(account.secret, 'base64url');
+    const metadata = {
+        path: `/tmp/${tag}`,
+        host: 'dev-loop',
+        version: 'dev-loop',
+        os: 'darwin',
+        machineId: '00000000-0000-4000-8000-000000000000',
+        flavor,
+        startedFromDaemon: false,
+        sandbox: null,
+        dangerouslySkipPermissions: false,
+    };
+    const nonce = randomBytes(nacl.secretbox.nonceLength);
+    const ciphertext = nacl.secretbox(Buffer.from(JSON.stringify(metadata)), nonce, secret);
+    const response = await fetch(`${serverUrl}/v1/sessions`, {
+        method: 'POST',
+        headers: {
+            authorization: `Bearer ${account.token}`,
+            'content-type': 'application/json',
+        },
+        body: JSON.stringify({
+            tag,
+            metadata: Buffer.concat([nonce, Buffer.from(ciphertext)]).toString('base64'),
+            agentState: null,
+        }),
+    });
+    if (!response.ok) {
+        fail(`${tag} fixture creation failed: ${response.status} ${await response.text()}`);
+    }
+    const sessionId = (await response.json())?.session?.id;
+    if (typeof sessionId !== 'string') {
+        fail(`${tag} fixture creation returned no session id`);
+    }
+
+    const baseTime = Date.UTC(2026, 0, 1);
+    const messages = Array.from({ length: count }, (_, i) => {
+        const localId = `${tag}-${String(i).padStart(4, '0')}`;
+        const envelope = {
+            role: 'session',
+            content: {
+                id: localId,
+                time: baseTime + i,
+                role: i % 2 === 0 ? 'user' : 'agent',
+                ev: { t: 'text', text: `${tag} message ${String(i).padStart(4, '0')}` },
+            },
+            meta: { sentFrom: 'cli' },
+        };
+        const messageNonce = randomBytes(nacl.secretbox.nonceLength);
+        const messageCiphertext = nacl.secretbox(
+            Buffer.from(JSON.stringify(envelope)),
+            messageNonce,
+            secret,
+        );
+        return {
+            content: Buffer.concat([messageNonce, Buffer.from(messageCiphertext)]).toString('base64'),
+            localId,
+        };
+    });
+
+    for (let at = 0; at < messages.length; at += 100) {
+        const batch = messages.slice(at, at + 100);
+        const messageResponse = await fetch(`${serverUrl}/v3/sessions/${encodeURIComponent(sessionId)}/messages`, {
+            method: 'POST',
+            headers: {
+                authorization: `Bearer ${account.token}`,
+                'content-type': 'application/json',
+            },
+            body: JSON.stringify({ messages: batch }),
+        });
+        if (!messageResponse.ok) {
+            const text = await messageResponse.text();
+            if (!text.includes('duplicate') && !text.includes('already')) {
+                fail(`${tag} fixture messages failed: ${messageResponse.status} ${text}`);
+            }
+        }
+    }
+    log(`seeded ${tag} (${count} messages, flavor ${flavor})`);
+}
+
 async function ensureWeb() {
     const status = await fetchStatus(webUrl);
     if (status === 200) {
@@ -392,6 +480,8 @@ async function main() {
     const server = await ensureServer(secret);
     const account = await ensureAccount();
     await seedDevSession(account);
+    await seedCacheSession(account, { tag: 'happy-dev-cache-claude', flavor: 'claude', count: 260 });
+    await seedCacheSession(account, { tag: 'happy-dev-cache-codex', flavor: 'codex', count: 160 });
 
     if (serverOnly) {
         log(`server kept running at ${serverUrl}`);

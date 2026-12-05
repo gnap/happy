@@ -8,7 +8,7 @@
 
 import { mergeForCache, newestMessages } from './messageMerge';
 import type { Message } from '../typesMessage';
-import { collapseDuplicateMessages } from '../messageIdentity';
+import { collapseDuplicateMessages, messageIdentityKey } from '../messageIdentity';
 import { log } from '@/log';
 
 // ---------------------------------------------------------------------------
@@ -25,7 +25,11 @@ export interface CachedSessionRow {
     schemaVersion: number;
     cachedAt: number;
     reducerStateJson: string;
+    coverageOldestCreatedAt?: number;
+    coverageOldestMessageId?: string;
 }
+
+export type MessageOrderCursor = { createdAt: number; messageId: string };
 
 export interface CachedMessageRow {
     sessionId: string;
@@ -43,7 +47,13 @@ export interface CachedSessionListRow {
 export interface ISessionCacheDB {
     initialize(): Promise<void>;
     getSessionCache(sessionId: string): Promise<CachedSessionRow | null>;
-    getSessionMessages(sessionId: string): Promise<Message[]>;
+    getSessionMessages(sessionId: string, limit?: number): Promise<Message[]>;
+    getSessionMessagesBefore(
+        sessionId: string,
+        before: MessageOrderCursor,
+        floor: MessageOrderCursor,
+        limit: number,
+    ): Promise<Message[]>;
     /** Drops rows that are the same message under a second delivery id. Returns rows removed. */
     dedupeSessionMessages(sessionId: string): Promise<number>;
     saveSessionCache(row: CachedSessionRow, messages: Message[]): Promise<void>;
@@ -69,8 +79,29 @@ export class MemorySessionCacheDB implements ISessionCacheDB {
         return this.sessions.get(sessionId) ?? null;
     }
 
-    async getSessionMessages(sessionId: string): Promise<Message[]> {
-        return this.messages.get(sessionId) ?? [];
+    async getSessionMessages(sessionId: string, limit?: number): Promise<Message[]> {
+        const held = [...(this.messages.get(sessionId) ?? [])]
+            .sort((a, b) => a.createdAt - b.createdAt || messageIdentityKey(a).localeCompare(messageIdentityKey(b)));
+        return limit === undefined ? held : held.slice(-limit);
+    }
+
+    async getSessionMessagesBefore(
+        sessionId: string,
+        before: MessageOrderCursor,
+        floor: MessageOrderCursor,
+        limit: number,
+    ): Promise<Message[]> {
+        const held = this.messages.get(sessionId) ?? [];
+        return held
+            .filter((message) => {
+                const afterFloor = message.createdAt > floor.createdAt
+                    || (message.createdAt === floor.createdAt && messageIdentityKey(message) >= floor.messageId);
+                const beforeCursor = message.createdAt < before.createdAt
+                    || (message.createdAt === before.createdAt && messageIdentityKey(message) < before.messageId);
+                return afterFloor && beforeCursor;
+            })
+            .sort((a, b) => a.createdAt - b.createdAt || messageIdentityKey(a).localeCompare(messageIdentityKey(b)))
+            .slice(-limit);
     }
 
     async dedupeSessionMessages(sessionId: string): Promise<number> {
@@ -188,6 +219,8 @@ export class IndexedDBSessionCacheDB implements ISessionCacheDB {
                     schemaVersion: number;
                     cachedAt: number;
                     reducerState: string;
+                    coverageOldestCreatedAt?: number;
+                    coverageOldestMessageId?: string;
                 } | undefined;
                 if (!row) {
                     resolve(null);
@@ -201,6 +234,8 @@ export class IndexedDBSessionCacheDB implements ISessionCacheDB {
                     schemaVersion: row.schemaVersion,
                     cachedAt: row.cachedAt,
                     reducerStateJson: row.reducerState,
+                    coverageOldestCreatedAt: row.coverageOldestCreatedAt ?? 0,
+                    coverageOldestMessageId: row.coverageOldestMessageId ?? '',
                 });
             };
             req.onerror = () => reject(req.error);
@@ -232,6 +267,24 @@ export class IndexedDBSessionCacheDB implements ISessionCacheDB {
             };
             req.onerror = () => reject(req.error);
         });
+    }
+
+    async getSessionMessagesBefore(
+        sessionId: string,
+        before: MessageOrderCursor,
+        floor: MessageOrderCursor,
+        limit: number,
+    ): Promise<Message[]> {
+        const held = await this.getSessionMessages(sessionId);
+        return held
+            .filter((message) => {
+                const afterFloor = message.createdAt > floor.createdAt
+                    || (message.createdAt === floor.createdAt && messageIdentityKey(message) >= floor.messageId);
+                const beforeCursor = message.createdAt < before.createdAt
+                    || (message.createdAt === before.createdAt && messageIdentityKey(message) < before.messageId);
+                return afterFloor && beforeCursor;
+            })
+            .slice(-limit);
     }
 
     async dedupeSessionMessages(sessionId: string): Promise<number> {
@@ -280,6 +333,8 @@ export class IndexedDBSessionCacheDB implements ISessionCacheDB {
                 schemaVersion: row.schemaVersion,
                 cachedAt: row.cachedAt,
                 reducerState: row.reducerStateJson,
+                coverageOldestCreatedAt: row.coverageOldestCreatedAt ?? 0,
+                coverageOldestMessageId: row.coverageOldestMessageId ?? '',
             });
             // Merged with what the record already holds, not written over it: the window is what is
             // on screen, and it can be narrower than what was cached — an open on a narrow window, a

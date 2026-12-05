@@ -475,6 +475,7 @@ export const ru: TranslationStructure = {
         turnSteeredAfter: ({ duration }: { duration: string }) => `Скорректировано через ${duration}`,
         turnCompleted: 'Завершено',
         turnSteered: 'Скорректировано',
+        queuedPrompt: 'В очереди',
         earlierToolCalls: ({ count }: { count: number }) => `Предыдущих вызовов: ${count}`,
         showLess: 'Показать меньше',
     },
