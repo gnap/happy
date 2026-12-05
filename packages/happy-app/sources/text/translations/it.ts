@@ -134,6 +134,7 @@ export const it: TranslationStructure = {
         error: 'errore',
         auth_error: 'accedi di nuovo',
         online: 'online',
+        backgroundTasks: 'attività in background',
         lan: 'LAN',
         offline: 'offline',
         lastSeen: ({ time }: { time: string }) => `visto l'ultima volta ${time}`,

@@ -79,6 +79,7 @@ export const pt: TranslationStructure = {
         error: 'erro',
         auth_error: 'inicie sessão novamente',
         online: 'online',
+        backgroundTasks: 'tarefas em segundo plano',
         lan: 'LAN',
         offline: 'offline',
         lastSeen: ({ time }: { time: string }) => `visto por último ${time}`,

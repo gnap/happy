@@ -90,6 +90,7 @@ export const pl: TranslationStructure = {
         error: 'błąd',
         auth_error: 'zaloguj się ponownie',
         online: 'online',
+        backgroundTasks: 'zadania w tle',
         lan: 'LAN',
         offline: 'offline',
         lastSeen: ({ time }: { time: string }) => `ostatnio widziano ${time}`,

@@ -137,6 +137,7 @@ export const ja: TranslationStructure = {
         error: 'エラー',
         auth_error: '再度サインインしてください',
         online: 'オンライン',
+        backgroundTasks: 'バックグラウンドタスク実行中',
         lan: 'LAN',
         offline: 'オフライン',
         lastSeen: ({ time }: { time: string }) => `最終アクセス: ${time}`,
