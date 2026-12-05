@@ -400,7 +400,6 @@ export const ja: TranslationStructure = {
         turnSteeredAfter: ({ duration }: { duration: string }) => `${duration} 後にステア`,
         turnCompleted: '完了',
         turnSteered: 'ステア済み',
-        queuedPrompt: 'キュー待ち',
         earlierToolCalls: ({ count }: { count: number }) => `以前の呼び出し ${count} 件`,
         showLess: '表示を減らす',
     },

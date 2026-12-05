@@ -78,17 +78,6 @@ const agentEventSchema = z.discriminatedUnion('type', [z.object({
 }), z.object({
     type: z.literal('ready'),
 }), z.object({
-    type: z.literal('queue'),
-    size: z.number().int().nonnegative(),
-}), z.object({
-    type: z.literal('prompt-state'),
-    prompt: z.string(),
-    state: z.enum(['queued', 'steered', 'started']),
-}), z.object({
-    type: z.literal('turn-start'),
-    turn: z.string(),
-    prompt: z.string().optional(),
-}), z.object({
     type: z.literal('permission-result'),
     call: z.string(),
     status: z.enum(['approved', 'denied', 'canceled']),
@@ -151,7 +140,6 @@ const sessionFileEventSchema = z.object({
 
 const sessionTurnStartEventSchema = z.object({
     t: z.literal('turn-start'),
-    prompt: z.string().min(1).optional(),
 });
 
 const sessionStartEventSchema = z.object({
@@ -191,7 +179,6 @@ const sessionUsagePayloadSchema = z.object({
 const sessionTurnEndEventSchema = z.object({
     t: z.literal('turn-end'),
     status: z.enum(['completed', 'failed', 'cancelled']),
-    reason: z.enum(['completed', 'steering', 'aborted', 'error', 'compaction']).optional(),
     usage: sessionUsagePayloadSchema.optional(),
     // /context snapshot from backgroundContextFetcher — authoritative context usage
     contextUsage: z.object({
@@ -213,12 +200,6 @@ const sessionTurnEndEventSchema = z.object({
 
 const sessionStopEventSchema = z.object({
     t: z.literal('stop'),
-});
-
-const sessionPromptStateEventSchema = z.object({
-    t: z.literal('prompt-state'),
-    prompt: z.string().min(1),
-    state: z.enum(['queued', 'steered', 'started']),
 });
 
 /** Permission result event — embeds permission decisions into the replayable message stream. */
@@ -275,7 +256,6 @@ const sessionEventSchema = z.discriminatedUnion('t', [
     sessionStartEventSchema,
     sessionTurnEndEventSchema,
     sessionStopEventSchema,
-    sessionPromptStateEventSchema,
     sessionPermissionResultEventSchema,
     sessionPermissionRequestEventSchema,
     sessionGoalStatusEventSchema,
@@ -286,8 +266,6 @@ const sessionEnvelopeSchema = z.object({
     time: z.number(),
     role: z.enum(['user', 'agent']),
     turn: z.string().optional(),
-    /** How a user prompt was consumed: injected into the running turn, or queued. */
-    delivery: z.enum(['steer', 'queue']).optional(),
     subagent: z.string().refine((value) => isCuid(value), {
         message: 'subagent must be a cuid2 value',
     }).optional(),
@@ -868,35 +846,7 @@ function normalizeSessionEnvelopeContent(
     const contentUUID = envelope.id;
 
     if (envelope.ev.t === 'turn-start') {
-        return {
-            id: messageId,
-            localId,
-            createdAt: messageCreatedAt,
-            role: 'event',
-            isSidechain: false,
-            content: {
-                type: 'turn-start',
-                turn: envelope.turn ?? '',
-                ...(envelope.ev.prompt ? { prompt: envelope.ev.prompt } : {}),
-            },
-            meta,
-        } satisfies NormalizedMessage;
-    }
-
-    if (envelope.ev.t === 'prompt-state') {
-        return {
-            id: messageId,
-            localId,
-            createdAt: messageCreatedAt,
-            role: 'event',
-            isSidechain: false,
-            content: {
-                type: 'prompt-state',
-                prompt: envelope.ev.prompt,
-                state: envelope.ev.state,
-            },
-            meta,
-        } satisfies NormalizedMessage;
+        return null;
     }
 
     if (envelope.ev.t === 'start' || envelope.ev.t === 'stop') {
@@ -938,11 +888,7 @@ function normalizeSessionEnvelopeContent(
             role: 'event',
             isSidechain: false,
             content: { type: 'ready' },
-            meta: {
-                ...(meta ?? {}),
-                ...(envelope.turn ? { turn: envelope.turn } : {}),
-                ...(envelope.ev.reason ? { turnReason: envelope.ev.reason } : {}),
-            },
+            meta,
             ...(normalizedUsage ? { usage: normalizedUsage } : {}),
             ...(envelope.ev.contextUsage ? { contextUsage: envelope.ev.contextUsage } : {}),
         } satisfies NormalizedMessage;
@@ -990,19 +936,13 @@ function normalizeSessionEnvelopeContent(
             if (!isPeer && !isSessionProtocolSendEnabled()) {
                 return null;
             }
-            const userMeta = (meta === undefined && !envelope.turn && !envelope.delivery && !isPeer)
-                ? undefined
-                : {
+            const userMeta = isPeer
+                ? {
                     ...(meta ?? {}),
-                    ...(envelope.turn ? { turn: envelope.turn } : {}),
-                    ...(envelope.delivery ? { delivery: envelope.delivery } : {}),
-                    ...(isPeer
-                        ? {
-                            origin: 'peer' as const,
-                            ...(envelope.peerFrom ? { peerFrom: envelope.peerFrom } : {}),
-                        }
-                        : {}),
-                };
+                    origin: 'peer' as const,
+                    ...(envelope.peerFrom ? { peerFrom: envelope.peerFrom } : {}),
+                }
+                : meta;
             return {
                 id: messageId,
                 localId,

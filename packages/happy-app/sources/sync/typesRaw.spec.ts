@@ -1998,7 +1998,7 @@ describe('Zod Transform - WOLOG Content Normalization', () => {
             ]);
         });
 
-        it('keeps turn-start as a boundary and carries the prompt it started from', () => {
+        it('maps turn-end to ready event and drops turn-start', () => {
             const turnStart = normalizeRawMessage('db-5', null, 1, {
                 ...base,
                 content: {
@@ -2008,15 +2008,11 @@ describe('Zod Transform - WOLOG Content Normalization', () => {
                         time: 1,
                         role: 'agent',
                         turn: 'turn-5',
-                        ev: { t: 'turn-start', prompt: 'app-message-5' }
+                        ev: { t: 'turn-start' }
                     }
                 }
             });
-            expect(turnStart).toMatchObject({
-                id: 'env-5',
-                role: 'event',
-                content: { type: 'turn-start', turn: 'turn-5', prompt: 'app-message-5' },
-            });
+            expect(turnStart).toBeNull();
 
             const turnEnd = normalizeRawMessage('db-6', null, 1, {
                 ...base,
@@ -2027,59 +2023,14 @@ describe('Zod Transform - WOLOG Content Normalization', () => {
                         time: 1,
                         role: 'agent',
                         turn: 'turn-5',
-                        ev: { t: 'turn-end', status: 'completed', reason: 'steering' }
+                        ev: { t: 'turn-end', status: 'completed' }
                     }
                 }
             });
             expect(turnEnd).toMatchObject({
                 id: 'env-6',
                 role: 'event',
-                content: { type: 'ready' },
-                meta: { turn: 'turn-5', turnReason: 'steering' },
-            });
-        });
-
-        it('normalizes a prompt-state update without repeating the user text', () => {
-            const state = normalizeRawMessage('db-8', null, 1, {
-                role: 'session',
-                content: {
-                    type: 'session',
-                    data: {
-                        id: 'env-8',
-                        time: 1,
-                        role: 'agent',
-                        ev: { t: 'prompt-state', prompt: 'app-message-8', state: 'steered' },
-                    },
-                },
-                meta: { echoedMessageId: 'app-message-8' },
-            } as any);
-
-            expect(state).toMatchObject({
-                role: 'event',
-                content: { type: 'prompt-state', prompt: 'app-message-8', state: 'steered' },
-                meta: { echoedMessageId: 'app-message-8' },
-            });
-        });
-
-        it('carries how a user prompt was consumed', () => {
-            process.env.ENABLE_SESSION_PROTOCOL_SEND = 'true';
-            const queued = normalizeRawMessage('db-7', null, 1, {
-                role: 'session',
-                content: {
-                    type: 'session',
-                    data: {
-                        id: 'env-7',
-                        time: 1,
-                        role: 'user',
-                        turn: 'turn-5',
-                        delivery: 'steer',
-                        ev: { t: 'text', text: 'adjust the plan' },
-                    },
-                },
-            });
-            expect(queued).toMatchObject({
-                role: 'user',
-                meta: { turn: 'turn-5', delivery: 'steer' },
+                content: { type: 'ready' }
             });
         });
 

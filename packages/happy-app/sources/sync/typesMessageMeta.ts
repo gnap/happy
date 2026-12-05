@@ -19,17 +19,8 @@ export const MessageMetaSchema = z.object({
     displayText: z.string().optional(), // Optional text to display in UI instead of actual message text
     echoedMessageId: z.string().optional(), // CLI pop echo: localId of the app message to clear from outbox
     appMessageId: z.string().optional(), // App→CLI: carried through for O(1) dedup and pop echo
-    /** Legacy steer mark; new producers use `delivery`. */
+    /** Sent while the session was already mid-turn, so it steers that turn rather than opening one. */
     steering: z.boolean().optional(),
-    /**
-     * How this prompt was consumed. `pending` is the App's optimistic send-while-working state;
-     * `queue` means accepted for a later turn; `steer` means injected into the running turn.
-     */
-    delivery: z.enum(['pending', 'queue', 'steer']).optional(),
-    /** The protocol turn this message belongs to, when the producer named one. */
-    turn: z.string().optional(),
-    /** Why the turn ended, on the ready boundary a turn-end produces. */
-    turnReason: z.enum(['completed', 'steering', 'aborted', 'error', 'compaction']).optional(),
 }).passthrough();
 
 export type MessageMeta = z.infer<typeof MessageMetaSchema>;

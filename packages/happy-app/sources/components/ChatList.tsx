@@ -153,34 +153,6 @@ const OlderMessagesLoader = React.memo(() => {
     );
 });
 
-/** Marks a prompt the agent has accepted but not yet turned into its own turn. */
-const QueuedPromptLabel = React.memo((props: { count?: number }) => {
-    const suffix = props.count !== undefined && props.count > 1 ? ` · ${props.count}` : '';
-    return (
-        <View style={styles.queuedPrompt}>
-            <Text style={styles.queuedPromptText}>{t('session.queuedPrompt')}{suffix}</Text>
-        </View>
-    );
-});
-
-/** The prompts waiting behind the running turn, in the order they will be taken. */
-const QueuedPrompts = React.memo((props: { messages: Message[]; count: number }) => {
-    if (props.count === 0 && props.messages.length === 0) return null;
-    const count = Math.max(props.count, props.messages.length);
-    return (
-        <View style={styles.queuedPrompts}>
-            <QueuedPromptLabel count={count} />
-            {props.messages.map((message) => message.kind === 'user-text' ? (
-                <View key={message.id} style={styles.queuedPromptItem}>
-                    <Text style={styles.queuedPromptBody}>
-                        {message.displayText ?? message.text}
-                    </Text>
-                </View>
-            ) : null)}
-        </View>
-    );
-});
-
 /** Shown at the visual bottom of the inverted list while a fetchMessages call is in flight. */
 const NewerMessagesLoader = React.memo(() => {
     const { theme } = useUnistyles();
@@ -276,9 +248,6 @@ const ChatListInternal = React.memo((props: {
     const view = useMemo<{
         rows: ChatRow[];
         liveTurn: { startedAt: number; label: string } | null;
-        queuedPromptIds: Set<string>;
-        queuedPrompts: Message[];
-        queuedCount: number;
     }>(() => {
         const clustered = computeMessageClusters(props.messages, clusterOptions);
 
@@ -288,54 +257,14 @@ const ChatListInternal = React.memo((props: {
             .map((node, index) => (node.kind === 'user-text' ? index : -1))
             .filter((index) => index >= 0);
         /**
-         * The protocol now says what the send-time flag could only guess: a prompt is `steer`
-         * when the harness injected it into the running turn, and `pending`/`queue` until a
-         * turn-start names it as the next turn's opener. The old `steering` flag remains for
-         * older producers, but is only trusted while a turn is actually open.
+         * A prompt marked by the send path is a steer only while the turn is
+         * still open. A durable turn-end before it means the flag was stale —
+         * the session was still reporting `thinking` after the agent had
+         * finished — and the prompt opens a normal turn instead. Without any
+         * markers, the send-time mark is all there is.
          */
         const hasReadyMarkers = clustered.some(isReadyNode);
-        const turnStartPrompts = new Set<string>();
-        const turnByPrompt = new Map<string, string>();
-        const turnEndReasons = new Map<string, string>();
-        const promptStates = new Map<string, 'queued' | 'steered' | 'started'>();
-        let reportedQueueSize: number | null = null;
-        for (let i = clustered.length - 1; i >= 0; i -= 1) {
-            const node = clustered[i];
-            if (node.kind === 'agent-event' && node.event.type === 'queue') {
-                reportedQueueSize = node.event.size;
-            }
-            if (node.kind === 'agent-event' && node.event.type === 'prompt-state') {
-                promptStates.set(node.event.prompt, node.event.state);
-            }
-            if (node.kind === 'agent-event' && node.event.type === 'turn-start' && node.event.prompt) {
-                turnStartPrompts.add(node.event.prompt);
-                turnByPrompt.set(node.event.prompt, node.event.turn);
-            }
-            if (node.kind === 'agent-event' && node.event.type === 'ready'
-                && node.meta?.turn && node.meta.turnReason) {
-                turnEndReasons.set(node.meta.turn, node.meta.turnReason);
-            }
-        }
-        const prompted = (node: Extract<ChatRowNode, { kind: 'user-text' }>): boolean =>
-            turnStartPrompts.has(node.id)
-            || (node.localId !== null && node.localId !== undefined && turnStartPrompts.has(node.localId));
-
         const steeringIds = new Set<string>();
-        const pendingIds = new Set<string>();
-        const classifyUser = (node: Extract<ChatRowNode, { kind: 'user-text' }>, turnOpen: boolean): 'steer' | 'pending' | 'turn' => {
-            const state = promptStates.get(node.localId ?? '') ?? promptStates.get(node.id);
-            if (state === 'steered') return 'steer';
-            if (state === 'queued') return 'pending';
-            if (state === 'started') return 'turn';
-            const delivery = node.meta?.delivery;
-            if (delivery === 'steer' || (delivery === undefined && node.meta?.steering === true && turnOpen)) {
-                return 'steer';
-            }
-            if ((delivery === 'pending' || delivery === 'queue') && !prompted(node)) {
-                return 'pending';
-            }
-            return 'turn';
-        };
         if (hasReadyMarkers) {
             let turnOpen = false;
             for (let i = clustered.length - 1; i >= 0; i--) {
@@ -345,13 +274,8 @@ const ChatListInternal = React.memo((props: {
                     continue;
                 }
                 if (node.kind !== 'user-text') continue;
-                const role = classifyUser(node, turnOpen);
-                if (role === 'steer') {
+                if (node.meta?.steering === true && turnOpen) {
                     steeringIds.add(node.id);
-                    continue;
-                }
-                if (role === 'pending') {
-                    pendingIds.add(node.id);
                     continue;
                 }
                 turnOpen = true;
@@ -359,23 +283,15 @@ const ChatListInternal = React.memo((props: {
         } else {
             for (const index of rawUserIndices) {
                 const node = clustered[index];
-                if (node.kind !== 'user-text') continue;
-                const role = classifyUser(node, false);
-                if (role === 'steer') steeringIds.add(node.id);
-                if (role === 'pending') pendingIds.add(node.id);
+                if (node.kind === 'user-text' && node.meta?.steering === true) {
+                    steeringIds.add(node.id);
+                }
             }
         }
-        /** Waiting prompts, oldest first: the order the agent will take them. */
-        const queuedPrompts = clustered
-            .filter((node): node is Extract<ChatRowNode, { kind: 'user-text' }> =>
-                node.kind === 'user-text' && pendingIds.has(node.id))
-            .reverse();
-        /** Prompts that open a turn, newest first. Queued and steered prompts do not. */
+        /** Prompts that open a turn, newest first. */
         const userIndices = rawUserIndices.filter((index) => {
             const node = clustered[index];
-            return node.kind === 'user-text'
-                && !steeringIds.has(node.id)
-                && !pendingIds.has(node.id);
+            return node.kind === 'user-text' && !steeringIds.has(node.id);
         });
 
         const turnForIndex = (index: number) => {
@@ -450,15 +366,8 @@ const ChatListInternal = React.memo((props: {
                                 && (!runningTool || quietFor >= TURN_STALE_TOOL_MS)));
             const steered = replies.some(
                 (node) => node.kind === 'user-text'
-                    && (node.meta?.delivery === 'steer'
-                        || node.meta?.steering === true
-                        || steeringIds.has(node.id)),
-            ) || (() => {
-                const turn = user.meta?.turn
-                    ?? turnByPrompt.get(user.localId ?? '')
-                    ?? turnByPrompt.get(user.id);
-                return turn !== undefined && turnEndReasons.get(turn) === 'steering';
-            })();
+                    && (node.meta?.steering === true || steeringIds.has(node.id)),
+            );
             const hasTraces = replies.some(
                 (node) => node.kind === 'tool-call' || node.kind === 'task-cluster',
             );
@@ -590,12 +499,7 @@ const ChatListInternal = React.memo((props: {
             };
         }
 
-        const visibleRows = out.filter((row) =>
-            !(row.node.kind === 'user-text' && pendingIds.has(row.node.id)));
-        // The producer's queue count is authoritative and immediate; the local pending
-        // messages cover the gap between sending and the producer accepting them.
-        const queuedCount = Math.max(reportedQueueSize ?? 0, pendingIds.size);
-        return { rows: visibleRows, liveTurn, queuedPromptIds: pendingIds, queuedPrompts, queuedCount };
+        return { rows: out, liveTurn };
     }, [props.messages, clusterOptions, props.thinking, props.backgroundWork, shownTurns, settleTick]);
     const rows = view.rows;
     const liveTurn = view.liveTurn;
@@ -633,7 +537,7 @@ const ChatListInternal = React.memo((props: {
             );
         }
         return <MessageView message={item} metadata={props.metadata} sessionId={props.sessionId} />;
-    }, [props.metadata, props.sessionId, view.queuedPromptIds]);
+    }, [props.metadata, props.sessionId]);
 
     const handleEndReached = useCallback(() => {
         if (props.hasOlderMessages && !props.isLoadingOlder) {
@@ -674,10 +578,9 @@ const ChatListInternal = React.memo((props: {
             {liveTurn && (
                 <LiveTurnSummary startedAt={liveTurn.startedAt} label={liveTurn.label} />
             )}
-            <QueuedPrompts messages={view.queuedPrompts} count={view.queuedCount} />
             <ListFooter controlledByUser={props.controlledByUser} />
         </>
-    ), [props.isFetching, props.controlledByUser, liveTurn, view.queuedPrompts, view.queuedCount]);
+    ), [props.isFetching, props.controlledByUser, liveTurn]);
 
     const listFooter = useMemo(() => (
         props.isLoadingOlder
@@ -688,7 +591,6 @@ const ChatListInternal = React.memo((props: {
     return (
         <FlatList<ChatRow>
             ref={flatListRef}
-            testID="chat-list"
             data={rows}
             inverted={true}
             keyExtractor={keyExtractor}
@@ -724,38 +626,6 @@ const ChatListInternal = React.memo((props: {
 });
 
 const styles = StyleSheet.create((theme) => ({
-    queuedPrompt: {
-        alignItems: 'center',
-        paddingTop: 4,
-        paddingBottom: 2,
-    },
-    queuedPromptText: {
-        fontSize: 11,
-        lineHeight: 16,
-        color: theme.colors.textSecondary,
-        ...Typography.ui('medium'),
-        textTransform: 'uppercase',
-        letterSpacing: 0.4,
-    },
-    queuedPrompts: {
-        marginHorizontal: 16,
-        marginTop: 8,
-        marginBottom: 12,
-        gap: 8,
-    },
-    queuedPromptItem: {
-        alignItems: 'flex-end',
-    },
-    queuedPromptBody: {
-        maxWidth: '85%',
-        borderRadius: 16,
-        paddingHorizontal: 14,
-        paddingVertical: 8,
-        backgroundColor: theme.colors.surfaceHigh,
-        color: theme.colors.agentEventText,
-        fontSize: 15,
-        lineHeight: 21,
-    },
     toolRunExpand: {
         marginHorizontal: 16,
         paddingVertical: 2,

@@ -305,8 +305,8 @@ function AgentEventBlock(props: {
   event: AgentEvent;
   metadata: Metadata | null;
 }) {
-  // Turn boundaries are grouping data, not rows of their own.
-  if (props.event.type === 'ready' || props.event.type === 'turn-start' || props.event.type === 'queue' || props.event.type === 'prompt-state') {
+  // Session protocol turn-end maps to ready; reducer filters it but guard here so nothing is rendered if it ever appears
+  if (props.event.type === 'ready') {
     return null;
   }
   if (props.event.type === 'switch') {

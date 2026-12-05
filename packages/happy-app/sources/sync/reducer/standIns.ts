@@ -37,10 +37,7 @@ export function dropStandInsOutsideWindow(messages: Message[]): Message[] {
         }
     }
     if (oldestReal === null) {
-        // Nothing real is loaded yet. A finished stand-in is a trace of a conversation that was
-        // not loaded, not content: showing it alone is the empty session whose only bubble is an
-        // already-answered AskUserQuestion. Pending stand-ins are the question itself and stay.
-        return messages.filter(message => !isPermissionStandIn(message));
+        return messages;
     }
     return messages.filter(message => !isPermissionStandIn(message) || message.createdAt >= oldestReal);
 }

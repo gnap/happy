@@ -24,17 +24,6 @@ type Identified = {
     createdAt?: number;
 };
 
-/**
- * The identity the cache pages and coverage edges are keyed by.
- *
- * It is the producer's local id where there is one — the same value every channel carries —
- * and the display id only for records that predate it. A server row id or a display id is not
- * a stable order across a channel switch; this is ours.
- */
-export function messageIdentityKey(message: { id: string; localId?: string | null }): string {
-    return message.localId ?? message.id;
-}
-
 /** Whether this copy of a message is the one the server assigned an id to. */
 function carriesServerId(message: Identified, localId: string): boolean {
     return message.id !== localId;
