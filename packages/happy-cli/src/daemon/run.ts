@@ -3054,11 +3054,16 @@ export async function startDaemon(): Promise<void> {
         stoppedRecord?.generation ?? 0,
         trackedGeneration ?? 0,
       );
+      const desiredGeneration = specFor(
+        sessionId,
+        restartRecord?.sessionTag ?? stoppedRecord?.sessionTag,
+      )?.generation ?? 0;
 
       const finished = lastRestartFinishedAt.get(sessionId);
       const decision = restartDecision({
         expectGeneration,
         currentGeneration,
+        desiredGeneration,
         inFlight: restartingStartedAt.has(sessionId),
         ...(finished !== undefined ? { finishedAt: finished } : {}),
         now: Date.now(),
