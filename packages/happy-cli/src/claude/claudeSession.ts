@@ -1022,10 +1022,23 @@ export class ClaudeSession {
                         logger.debug(`[claudeRemote] ASSISTANT blocks: ${names}`);
                     }
                 }
+                if (message.type === 'assistant') {
+                    // The model's answer is here; if it asked for a tool, the machine is now
+                    // executing locally, not waiting on the remote model.
+                    const stopReason = (message as any).message?.stop_reason;
+                    if (stopReason === 'tool_use') {
+                        updateThinking(false);
+                    }
+                }
                 logger.debugLargeJson(`[claudeRemote] Message ${message.type}`, message);
                 if (message.type === 'user') {
                     const content = (message as any).message?.content;
                     if (Array.isArray(content)) {
+                        // A tool result is being handed back to the model: the next wait is on the
+                        // remote model, not on the local tool.
+                        if (content.some((block: any) => block?.type === 'tool_result')) {
+                            updateThinking(true);
+                        }
                         for (const block of content) {
                             if (block?.type !== 'tool_result' || typeof block.tool_use_id !== 'string') {
                                 continue;
