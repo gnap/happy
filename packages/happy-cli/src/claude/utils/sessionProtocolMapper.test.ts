@@ -402,6 +402,40 @@ describe('mapClaudeLogMessageToSessionEnvelopes', () => {
         expect(state.taskCallBySubagent?.get(sessionSubagent!)).toBe('task-create-call-1');
     });
 
+    it('marks a turn opened by a synthetic tool round', () => {
+        const result = mapClaudeLogMessageToSessionEnvelopes({
+            type: 'user',
+            uuid: 'synthetic-tool-1',
+            isSynthetic: true,
+            message: {
+                role: 'user',
+                content: [
+                    { type: 'tool_result', tool_use_id: 'call-1', content: 'ok' },
+                ],
+            },
+        } as any, { currentTurnId: null });
+
+        const start = result.envelopes.find((envelope) => envelope.ev.t === 'turn-start');
+        expect(start?.ev).toMatchObject({ t: 'turn-start', origin: 'tool' });
+    });
+
+    it('marks a task-completion wake-up turn as a background task', () => {
+        const result = mapClaudeLogMessageToSessionEnvelopes({
+            type: 'user',
+            uuid: 'task-notification-1',
+            origin: { kind: 'task-notification' },
+            message: {
+                role: 'user',
+                content: [
+                    { type: 'tool_result', tool_use_id: 'call-1', content: 'done' },
+                ],
+            },
+        } as any, { currentTurnId: null });
+
+        const start = result.envelopes.find((envelope) => envelope.ev.t === 'turn-start');
+        expect(start?.ev).toMatchObject({ t: 'turn-start', origin: 'background-task' });
+    });
+
     it('skips isMeta user messages (skill content injection)', () => {
         const result = mapClaudeLogMessageToSessionEnvelopes({
             type: 'user',

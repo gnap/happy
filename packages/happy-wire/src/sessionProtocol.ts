@@ -60,6 +60,13 @@ export const sessionTurnStartEventSchema = z.object({
    * prompt became the turn's opener.
    */
   prompt: z.string().min(1).optional(),
+  /**
+   * Why this turn began when no user typed it: `tool` for a synthetic tool round, `cron` for an
+   * auto-continuation, `background-task` for a task-completion wake-up, `peer` for another
+   * session's message, `meta` for an internal prompt. A reader draws the turn separately but
+   * marks it with the origin's icon; absent means an ordinary user turn.
+   */
+  origin: z.string().min(1).optional(),
 });
 
 export const sessionStartEventSchema = z.object({
