@@ -447,16 +447,17 @@ test('a finished turn closes while a background task is still running', async ({
     await expect(page.getByTestId('live-turn-summary')).toHaveCount(0);
 });
 
-test('an internal promptless round stays inside the user turn', async ({ context, page }) => {
+test('an injected cron turn is drawn separately with its origin mark', async ({ context, page }) => {
     await seedIsolatedAuth(context);
     await page.goto('/dev/chat-turns?promptless-turn=1');
 
-    // A background wake-up is an internal round, not a turn the reader opened. It belongs to
-    // the user's turn; drawing it separately produced zero-second Claude turns between prompts.
-    await expect(page.getByTestId('turn-summary')).toHaveCount(1, { timeout: 60_000 });
+    // The cron wake-up is its own turn, and the mark says what started it. The user's turn
+    // before it still closes on its own boundary.
+    await expect(page.getByTestId('turn-summary')).toHaveCount(2, { timeout: 60_000 });
+    await expect(page.getByTestId('agent-turn-row')).toHaveCount(2);
+    await expect(page.getByTestId('agent-turn-origin-cron')).toHaveCount(1);
     await expect(page.getByText('The background task finished.', { exact: true })).toBeVisible();
     await expect(page.getByText('The user turn finished.', { exact: true })).toBeVisible();
-    await expect(page.getByTestId('agent-turn-row')).toHaveCount(1);
     await expect(page.getByTestId('live-turn-summary')).toHaveCount(0);
 });
 

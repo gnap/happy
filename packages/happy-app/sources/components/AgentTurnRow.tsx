@@ -35,6 +35,37 @@ export function agentPresentation(flavor: string | null | undefined): {
     }
 }
 
+type IoniconName = React.ComponentProps<typeof Ionicons>['name'];
+
+/**
+ * The glyph for a turn nobody typed.
+ *
+ * A tool round, a cron continuation and a background-task wake-up are real turns, but they are
+ * not conversation turns a person started. Their origin rides on the turn-start; the mark says
+ * which kind, so a short injected round is not read as an unexplained Claude answer.
+ */
+function originMark(origin: string | undefined): { name: IoniconName; label: string } | null {
+    switch (origin) {
+        case 'cron':
+        case 'auto-continuation':
+            return { name: 'alarm-outline', label: t('session.activityScheduled') };
+        case 'background-task':
+        case 'background':
+            return { name: 'timer-outline', label: t('session.backgroundTasks') };
+        case 'tool':
+        case 'synthetic':
+            return { name: 'construct-outline', label: t('session.callingTools') };
+        case 'peer':
+            return { name: 'people-outline', label: t('session.peerMessage') };
+        case 'subagent':
+            return { name: 'git-branch-outline', label: t('session.subagents') };
+        case 'meta':
+            return { name: 'information-circle-outline', label: t('session.backgroundTasks') };
+        default:
+            return null;
+    }
+}
+
 /**
  * Desktop's turn-start identity line: the harness mark and name, and — for a
  * settled turn that has tool rows — the trace toggle. The toggle lives here,
@@ -43,11 +74,15 @@ export function agentPresentation(flavor: string | null | undefined): {
 export const AgentTurnRow = React.memo(function AgentTurnRow(props: {
     flavor: string | null | undefined;
     createdAt: number;
+    /** Present for an injected turn; absent for a turn a user prompt opened. */
+    origin?: string;
     traces?: { hidden: boolean; onToggle: () => void };
 }) {
     const styles = stylesheet;
     const { theme } = useUnistyles();
     const agent = agentPresentation(props.flavor);
+    const origin = originMark(props.origin);
+    const originName = props.origin;
     const [hovered, setHovered] = React.useState(false);
     // Desktop reveals the trace toggle and the turn's clock together after the
     // author. A phone has no hover, so both stay in place.
@@ -75,6 +110,17 @@ export const AgentTurnRow = React.memo(function AgentTurnRow(props: {
                 )}
             </View>
             <Text style={styles.name} numberOfLines={1}>{agent.name}</Text>
+            {origin && (
+                <View testID={`agent-turn-origin-${originName}`} style={styles.origin}>
+                    <Ionicons
+                        name={origin.name}
+                        size={12}
+                        color={theme.colors.textSecondary}
+                        accessibilityRole="image"
+                        accessibilityLabel={origin.label}
+                    />
+                </View>
+            )}
             <View testID="agent-turn-meta" style={[styles.meta, { opacity: showMeta ? 1 : 0 }]}>
                 {traces && (
                     <Pressable
@@ -119,6 +165,12 @@ const stylesheet = StyleSheet.create((theme) => ({
         lineHeight: 20,
         color: theme.colors.text,
         ...Typography.ui('semiBold'),
+    },
+    origin: {
+        width: 16,
+        height: 16,
+        alignItems: 'center',
+        justifyContent: 'center',
     },
     meta: {
         flexDirection: 'row',
