@@ -577,7 +577,11 @@ const ChatListInternal = React.memo((props: {
             !(row.node.kind === 'user-text' && pendingIds.has(row.node.id)));
         // The producer's queue count is authoritative and immediate; the local pending
         // messages cover the gap between sending and the producer accepting them.
-        const queuedCount = Math.max(turnState.reportedQueueSize ?? 0, pendingIds.size);
+        // A queue event is runtime state. If the session is not working and no prompt-state
+        // names a queued prompt, a cached depth from a previous run is stale.
+        const queuedCount = (props.thinking || pendingIds.size > 0)
+            ? Math.max(turnState.reportedQueueSize ?? 0, pendingIds.size)
+            : 0;
         return { rows: visibleRows, liveTurn, queuedPromptIds: pendingIds, queuedPrompts, queuedCount };
     }, [props.messages, clusterOptions, props.thinking, props.backgroundWork, shownTurns, settleTick]);
     const rows = view.rows;
