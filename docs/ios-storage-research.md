@@ -146,7 +146,12 @@ guidance, or keep the JSONL/Git journal where Git is the persistence boundary.
 Performance is not the memory bottleneck; entity resolution, scope and
 injection are.
 
-## 7. Sources
+## 7. See also
+
+`docs/ios-message-merge-research.md` covers the upstream message merge, paging
+and local cache rules.
+
+## 8. Sources
 
 - [GRDB.swift](https://github.com/groue/GRDB.swift)
 - [GRDB Performance](https://github.com/groue/GRDB.swift/wiki/Performance)
