@@ -333,6 +333,7 @@ export const en = {
         turnCompleted: 'Completed',
         turnSteered: 'Steered',
         queuedPrompt: 'Queued',
+        loadOlder: 'Load older messages',
         earlierToolCalls: ({ count }: { count: number }) => `${count} earlier calls`,
         showLess: 'Show less',
         sessionSettings: 'Session settings',

@@ -15,6 +15,7 @@ import { Message } from '@/sync/typesMessage';
 import { sync } from '@/sync/sync';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { sessionThinkingIsFresh } from '@/utils/sessionUtils';
+import { deriveTurnState } from '@/sync/turnState';
 import { TurnSummary } from './TurnSummary';
 import { LiveTurnSummary } from './LiveTurnSummary';
 import { AgentTurnRow } from './AgentTurnRow';
@@ -181,6 +182,19 @@ const QueuedPrompts = React.memo((props: { messages: Message[]; count: number })
     );
 });
 
+/** Retry / Load more at the visual top when auto-paging stopped. */
+const OlderPagingFooter = React.memo((props: { error: string | null; onPress: () => void }) => {
+    return (
+        <View style={styles.olderPaging}>
+            <Pressable testID="older-paging" onPress={props.onPress} style={styles.olderPagingButton}>
+                <Text style={styles.olderPagingLabel}>
+                    {props.error ? t('common.retry') : t('session.loadOlder')}
+                </Text>
+            </Pressable>
+        </View>
+    );
+});
+
 /** Shown at the visual bottom of the inverted list while a fetchMessages call is in flight. */
 const NewerMessagesLoader = React.memo(() => {
     const { theme } = useUnistyles();
@@ -192,7 +206,7 @@ const NewerMessagesLoader = React.memo(() => {
 });
 
 export const ChatList = React.memo((props: { session: Session }) => {
-    const { messages, hasOlderMessages, isLoadingOlder, isFetching } = useSessionMessages(props.session.id);
+    const { messages, hasOlderMessages, isLoadingOlder, isFetching, olderError, olderPaused } = useSessionMessages(props.session.id);
     return (
         <ChatListInternal
             metadata={props.session.metadata}
@@ -201,6 +215,8 @@ export const ChatList = React.memo((props: { session: Session }) => {
             hasOlderMessages={hasOlderMessages}
             isLoadingOlder={isLoadingOlder}
             isFetching={isFetching}
+            olderError={olderError}
+            olderPaused={olderPaused}
             tasks={props.session.tasks}
             controlledByUser={props.session.agentState?.controlledByUser || false}
             thinking={sessionThinkingIsFresh(props.session)}
@@ -219,6 +235,8 @@ const ChatListInternal = React.memo((props: {
     hasOlderMessages: boolean,
     isLoadingOlder: boolean,
     isFetching: boolean,
+    olderError: string | null,
+    olderPaused: boolean,
     tasks: Session['tasks'],
     controlledByUser: boolean,
     thinking: boolean,
@@ -294,48 +312,13 @@ const ChatListInternal = React.memo((props: {
          * older producers, but is only trusted while a turn is actually open.
          */
         const hasReadyMarkers = clustered.some(isReadyNode);
-        const turnStartPrompts = new Set<string>();
-        const turnByPrompt = new Map<string, string>();
-        const turnEndReasons = new Map<string, string>();
-        const promptStates = new Map<string, 'queued' | 'steered' | 'started'>();
-        let reportedQueueSize: number | null = null;
-        for (let i = clustered.length - 1; i >= 0; i -= 1) {
-            const node = clustered[i];
-            if (node.kind === 'agent-event' && node.event.type === 'queue') {
-                reportedQueueSize = node.event.size;
-            }
-            if (node.kind === 'agent-event' && node.event.type === 'prompt-state') {
-                promptStates.set(node.event.prompt, node.event.state);
-            }
-            if (node.kind === 'agent-event' && node.event.type === 'turn-start' && node.event.prompt) {
-                turnStartPrompts.add(node.event.prompt);
-                turnByPrompt.set(node.event.prompt, node.event.turn);
-            }
-            if (node.kind === 'agent-event' && node.event.type === 'ready'
-                && node.meta?.turn && node.meta.turnReason) {
-                turnEndReasons.set(node.meta.turn, node.meta.turnReason);
-            }
-        }
-        const prompted = (node: Extract<ChatRowNode, { kind: 'user-text' }>): boolean =>
-            turnStartPrompts.has(node.id)
-            || (node.localId !== null && node.localId !== undefined && turnStartPrompts.has(node.localId));
-
+        // The classification lives with the message log, not in this component: the same
+        // prompt-state/turn-start events are what every device and every cache restore sees.
+        const turnState = deriveTurnState(props.messages);
         const steeringIds = new Set<string>();
         const pendingIds = new Set<string>();
-        const classifyUser = (node: Extract<ChatRowNode, { kind: 'user-text' }>, turnOpen: boolean): 'steer' | 'pending' | 'turn' => {
-            const state = promptStates.get(node.localId ?? '') ?? promptStates.get(node.id);
-            if (state === 'steered') return 'steer';
-            if (state === 'queued') return 'pending';
-            if (state === 'started') return 'turn';
-            const delivery = node.meta?.delivery;
-            if (delivery === 'steer' || (delivery === undefined && node.meta?.steering === true && turnOpen)) {
-                return 'steer';
-            }
-            if ((delivery === 'pending' || delivery === 'queue') && !prompted(node)) {
-                return 'pending';
-            }
-            return 'turn';
-        };
+        const classifyUser = (node: Extract<ChatRowNode, { kind: 'user-text' }>, turnOpen: boolean) =>
+            turnState.dispositionFor(node, turnOpen);
         if (hasReadyMarkers) {
             let turnOpen = false;
             for (let i = clustered.length - 1; i >= 0; i--) {
@@ -455,9 +438,9 @@ const ChatListInternal = React.memo((props: {
                         || steeringIds.has(node.id)),
             ) || (() => {
                 const turn = user.meta?.turn
-                    ?? turnByPrompt.get(user.localId ?? '')
-                    ?? turnByPrompt.get(user.id);
-                return turn !== undefined && turnEndReasons.get(turn) === 'steering';
+                    ?? turnState.turnByPrompt.get(user.localId ?? '')
+                    ?? turnState.turnByPrompt.get(user.id);
+                return turn !== undefined && turnState.turnEndReasons.get(turn) === 'steering';
             })();
             const hasTraces = replies.some(
                 (node) => node.kind === 'tool-call' || node.kind === 'task-cluster',
@@ -594,7 +577,7 @@ const ChatListInternal = React.memo((props: {
             !(row.node.kind === 'user-text' && pendingIds.has(row.node.id)));
         // The producer's queue count is authoritative and immediate; the local pending
         // messages cover the gap between sending and the producer accepting them.
-        const queuedCount = Math.max(reportedQueueSize ?? 0, pendingIds.size);
+        const queuedCount = Math.max(turnState.reportedQueueSize ?? 0, pendingIds.size);
         return { rows: visibleRows, liveTurn, queuedPromptIds: pendingIds, queuedPrompts, queuedCount };
     }, [props.messages, clusterOptions, props.thinking, props.backgroundWork, shownTurns, settleTick]);
     const rows = view.rows;
@@ -636,8 +619,14 @@ const ChatListInternal = React.memo((props: {
     }, [props.metadata, props.sessionId, view.queuedPromptIds]);
 
     const handleEndReached = useCallback(() => {
-        if (props.hasOlderMessages && !props.isLoadingOlder) {
+        if (props.hasOlderMessages && !props.isLoadingOlder && !props.olderPaused) {
             sync.fetchOlderMessages(props.sessionId);
+        }
+    }, [props.hasOlderMessages, props.isLoadingOlder, props.olderPaused, props.sessionId]);
+
+    const handleLoadOlder = useCallback(() => {
+        if (props.hasOlderMessages && !props.isLoadingOlder) {
+            sync.fetchOlderMessages(props.sessionId, { force: true });
         }
     }, [props.hasOlderMessages, props.isLoadingOlder, props.sessionId]);
 
@@ -682,8 +671,10 @@ const ChatListInternal = React.memo((props: {
     const listFooter = useMemo(() => (
         props.isLoadingOlder
             ? <><OlderMessagesLoader /><ListHeader /></>
-            : <ListHeader />
-    ), [props.isLoadingOlder]);
+            : (props.olderError || props.olderPaused)
+                ? <><OlderPagingFooter error={props.olderError} onPress={handleLoadOlder} /><ListHeader /></>
+                : <ListHeader />
+    ), [props.isLoadingOlder, props.olderError, props.olderPaused, handleLoadOlder]);
 
     return (
         <FlatList<ChatRow>
@@ -724,6 +715,20 @@ const ChatListInternal = React.memo((props: {
 });
 
 const styles = StyleSheet.create((theme) => ({
+    olderPaging: {
+        alignItems: 'center',
+        paddingVertical: 12,
+    },
+    olderPagingButton: {
+        paddingHorizontal: 14,
+        paddingVertical: 8,
+    },
+    olderPagingLabel: {
+        fontSize: 13,
+        lineHeight: 18,
+        color: theme.colors.textLink,
+        ...Typography.ui('medium'),
+    },
     queuedPrompt: {
         alignItems: 'center',
         paddingTop: 4,

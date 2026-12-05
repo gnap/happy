@@ -345,6 +345,7 @@ export const zhHans: TranslationStructure = {
         turnCompleted: '已完成',
         turnSteered: '已介入',
         queuedPrompt: '排队中',
+        loadOlder: '加载更早的消息',
         earlierToolCalls: ({ count }: { count: number }) => `之前的 ${count} 次调用`,
         showLess: '收起',
     },
