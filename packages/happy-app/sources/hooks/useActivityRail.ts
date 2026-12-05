@@ -24,8 +24,13 @@ export function useActivityRailVisible(): boolean {
     if (!isLandscape) return false;
     if (deviceType === 'phone') {
         // The phone's landscape split is already the desktop shape; the rail
-        // is its right column. Below this the three columns stop being usable.
-        return supportsNavigationSidebar && width >= 820;
+        // is its right column. A 874-point iPhone with a 288-point navigation
+        // sidebar leaves 298 for the chat when the rail is also 288, which is
+        // not a readable column — the rail stays in the header's drawer there.
+        return supportsNavigationSidebar && width >= 1000;
     }
-    return width >= (navigationSidebarOpen ? 1180 : 900);
+    // On a tablet the navigation sidebar is permanent, so the rail needs the
+    // chat's column plus both panels: 1050 leaves about 470 for the chat at the
+    // 1050–1100 widths common to 10.2- and 10.9-inch iPads in landscape.
+    return width >= (navigationSidebarOpen ? 1050 : 860);
 }

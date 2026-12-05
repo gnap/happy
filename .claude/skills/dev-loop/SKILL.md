@@ -72,9 +72,10 @@ node scripts/ios-sim-loop.mjs             # boot simulator, install, Metro 8083,
 Run a flow against the dedicated simulator:
 
 ```bash
-JAVA_HOME="/Applications/Android Studio.app/Contents/jbr/Contents/Home" \
+APP_ID=$(plutil -extract CFBundleIdentifier raw .dev-loop/ios-build/Happydev.app/Info.plist)
+JAVA_HOME="/opt/homebrew/opt/openjdk@21/libexec/openjdk.jdk/Contents/Home" \
 PATH="$JAVA_HOME/bin:$PATH" \
-.dev-loop/tools/maestro/bin/maestro --device <UDID> \
+.dev-loop/tools/maestro/bin/maestro --device <UDID> -e APP_ID="$APP_ID" \
   test packages/happy-app/.maestro/<flow>.yml
 ```
 
@@ -118,7 +119,7 @@ still manual.
 Guidance:
 
 - Prefer a web `boundingBox()` assertion for geometry, as the activity rail fixture does (width
-  240, right edge at the viewport edge, section order).
+  288, right edge at the viewport edge, section order).
 - Use Vitest for extracted logic (for example `activityTasks`, ordering helpers) when a layout
   decision can be expressed as data.
 - Do not build a broad component-render test suite just to "cover UI": without layout it mostly
@@ -164,16 +165,35 @@ Before saying a UI change is done:
   `--host lan` and `REACT_NATIVE_PACKAGER_HOSTNAME=127.0.0.1`.
 - **Maestro cannot see `Item` text.** Use `testID`s. `scrollUntilVisible` with an id works; plain
   coordinate swipes are a fallback, not the default.
-- **The iOS build has two one-time manual steps** (dev-client URL, dev menu onboarding) and needs
-  the RevenueCat pod patch (`node scripts/patch-ios-pods.mjs`) after `pod install`.
+- **The simulator can be in Chinese.** The App's composer placeholder is `输入消息...`, not
+  `Type a message ...`, and the header back is `返回`. Assert `composer-input` and tap
+  `Back|返回` rather than English copy; the same applies to any placeholder-based selector.
+- **The iOS build has two first-launch steps that the restore flow now handles** (dev-client URL,
+  dev menu onboarding) and needs the RevenueCat pod patch (`node scripts/patch-ios-pods.mjs`) after
+  `pod install`.
+- **Maestro flows take `APP_ID` from the build** (`plutil -extract CFBundleIdentifier raw
+  .dev-loop/ios-build/Happydev.app/Info.plist`); the generated project can be `dev` or
+  `dev-testflight`. The welcome/restore controls are localized, so the flow uses test ids.
+- **Dismiss the keyboard before tapping a submit button after `inputText`**; the first tap while
+  the keyboard is up is consumed by the dismissal, not the button.
+- **Turn off the Expo dev-client "Tools button" on the loop simulator** (dev menu → Tools button):
+  its floating gear covers the app's own `home-settings` control, so a flow that taps settings
+  opens the dev menu instead.
 - **PGlite byte fields** are patched by `patches/pglite-prisma-adapter+0.7.2.patch`; do not undo it.
 - **Debug from logs, not by asking the user.** Metro, Expo, Maestro and `simctl` logs plus bundle
   string checks (`strings` on the Hermes bundle) identify most "it did not update" failures.
 
 ## Current fixtures and tests
 
+- `happy-dev-session` — seeded by `scripts/dev-loop.mjs` through the isolated server: one
+  encrypted session row plus a session-protocol user message. Stable tag/local id, so it is
+  idempotent. The web suite's sidebar, chat, composer, turn and settings tests run against it
+  without a paired daemon.
 - `/dev/activity-rail-demo` — populated rail (goal, scheduled, background tasks, sub-agents).
-- Web: `e2e/dev-loop/smoke.test.ts` — authenticated shell, dev page, rail order + 240 px right
-  sidebar, in-app test page layout.
+- Web: `e2e/dev-loop/smoke.test.ts` — 17 tests: authenticated shell, sidebar row rhythm,
+  resizable sidebars, chat/composer surface, session info, stop control, settings, settled-turn
+  summaries, stuck-tool and out-of-window turns, steering, task-end, dev pages, rail order and the tabbed session inspector.
 - iOS: `.maestro/activity-rail-fixture.yml` — Settings → Developer Tools → Unit Tests → Activity
   Rail Fixture, with screenshots.
+- iOS: `.maestro/inspector-fixture.yml` — the tabbed inspector fixture: Files list → tap a
+  changed file → Diff, with a screenshot.

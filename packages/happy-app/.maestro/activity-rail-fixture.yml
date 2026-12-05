@@ -1,4 +1,4 @@
-appId: com.slopus.happy.dev.personal
+appId: ${APP_ID}
 ---
 # Opens the populated activity rail fixture on the dev-loop simulator.
 # Run with the isolated Metro (8083) serving this worktree:
@@ -8,9 +8,11 @@ appId: com.slopus.happy.dev.personal
 - launchApp:
     stopApp: true
 - extendedWaitUntil:
-    visible: "Terminals"
+    visible:
+      id: "home-account-pill"
     timeout: 120000
-- tapOn: "Settings"
+- tapOn:
+    id: "home-settings"
 - waitForAnimationToEnd
 - scrollUntilVisible:
     element:
@@ -34,7 +36,7 @@ appId: com.slopus.happy.dev.personal
       id: "dev-tests-screen"
     timeout: 30000
 - takeScreenshot: "dev-tests"
-- tapOn: "Back"
+- tapOn: "Back|返回"
 - waitForAnimationToEnd
 - scrollUntilVisible:
     element:

@@ -1,4 +1,4 @@
-appId: com.slopus.happy.dev.personal
+appId: ${APP_ID}
 ---
 # Home in the phone's portrait shape: the inset session cards. Turned on
 # its side, the same screen uses the desktop split: session sidebar beside
@@ -23,7 +23,8 @@ appId: com.slopus.happy.dev.personal
 - tapOn:
     id: "session-row-.*"
 - extendedWaitUntil:
-    visible: "Type a message ..."
+    visible:
+      id: "composer-input"
     timeout: 60000
 - waitForAnimationToEnd
 - takeScreenshot: "home-landscape-session"

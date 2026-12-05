@@ -1592,6 +1592,7 @@ describe('Zod Transform - WOLOG Content Normalization', () => {
                     turn: 'turn-1',
                     usage: {
                         input_tokens: 142,
+                        output_tokens: 0,
                         cache_read_input_tokens: 128_384,
                         cache_creation_input_tokens: 0,
                         model: 'glm-5.3',
@@ -1697,7 +1698,7 @@ describe('Zod Transform - WOLOG Content Normalization', () => {
             }
         });
 
-        it('drops legacy user text envelopes when send flag is enabled', () => {
+        it('renders legacy user text envelopes when send flag is enabled', () => {
             process.env.ENABLE_SESSION_PROTOCOL_SEND = 'true';
 
             const normalized = normalizeRawMessage('db-user-legacy-flag-on', null, 1, {
@@ -1708,7 +1709,16 @@ describe('Zod Transform - WOLOG Content Normalization', () => {
                 }
             } as any);
 
-            expect(normalized).toBeNull();
+            // The user text is the person's own message. The send flag suppresses duplicate
+            // agent streams, not the user record itself.
+            expect(normalized).toBeTruthy();
+            expect(normalized?.role).toBe('user');
+            if (normalized && normalized.role === 'user') {
+                expect(normalized.content).toEqual({
+                    type: 'text',
+                    text: 'legacy user protocol'
+                });
+            }
         });
 
         it('normalizes service events to visible agent text', () => {
@@ -1814,6 +1824,92 @@ describe('Zod Transform - WOLOG Content Normalization', () => {
                     tool_use_id: 'call-1',
                     content: null,
                     is_error: false
+                });
+            }
+        });
+
+        it('parses a JSON-encoded tool result back into its structured value', () => {
+            const structured = { stdout: 'file.txt', exitCode: 0 };
+
+            const objectResult = normalizeRawMessage('db-tool-result-object', null, 1, {
+                ...base,
+                content: {
+                    type: 'session',
+                    data: {
+                        id: 'env-tool-result-object',
+                        time: 1,
+                        role: 'agent',
+                        turn: 'turn-1',
+                        ev: {
+                            t: 'tool-call-end',
+                            call: 'call-object',
+                            result: structured,
+                        },
+                    },
+                },
+            });
+            expect(objectResult).toBeTruthy();
+            if (objectResult && objectResult.role === 'agent') {
+                expect(objectResult.content[0]).toMatchObject({
+                    type: 'tool-result',
+                    tool_use_id: 'call-object',
+                    content: structured,
+                });
+            }
+
+            const encodedResult = normalizeRawMessage('db-tool-result-json', null, 1, {
+                ...base,
+                content: {
+                    type: 'session',
+                    data: {
+                        id: 'env-tool-result-json',
+                        time: 1,
+                        role: 'agent',
+                        turn: 'turn-1',
+                        ev: {
+                            t: 'tool-call-end',
+                            call: 'call-json',
+                            result: JSON.stringify(structured),
+                            resultEncoding: 'json',
+                        },
+                    },
+                },
+            });
+            expect(encodedResult).toBeTruthy();
+            if (encodedResult && encodedResult.role === 'agent') {
+                expect(encodedResult.content[0]).toMatchObject({
+                    type: 'tool-result',
+                    tool_use_id: 'call-json',
+                    content: structured,
+                });
+            }
+        });
+
+        it('keeps a string result when the JSON marker cannot parse', () => {
+            const normalized = normalizeRawMessage('db-tool-result-invalid-json', null, 1, {
+                ...base,
+                content: {
+                    type: 'session',
+                    data: {
+                        id: 'env-tool-result-invalid-json',
+                        time: 1,
+                        role: 'agent',
+                        turn: 'turn-1',
+                        ev: {
+                            t: 'tool-call-end',
+                            call: 'call-invalid',
+                            result: 'not json',
+                            resultEncoding: 'json',
+                        },
+                    },
+                },
+            });
+            expect(normalized).toBeTruthy();
+            if (normalized && normalized.role === 'agent') {
+                expect(normalized.content[0]).toMatchObject({
+                    type: 'tool-result',
+                    tool_use_id: 'call-invalid',
+                    content: 'not json',
                 });
             }
         });

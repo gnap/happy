@@ -118,6 +118,11 @@ const sessionToolCallEndEventSchema = z.object({
     t: z.literal('tool-call-end'),
     call: z.string(),
     result: z.union([z.string(), z.record(z.string(), z.unknown()), z.array(z.unknown())]).optional(),
+    /**
+     * Set by a producer that had to send a structured result as a string for a
+     * string-only reader. The mark keeps a plain string result unambiguous.
+     */
+    resultEncoding: z.literal('json').optional(),
 });
 
 const sessionFileEventSchema = z.object({
@@ -125,6 +130,7 @@ const sessionFileEventSchema = z.object({
     ref: z.string(),
     name: z.string(),
     size: z.number(),
+    mimeType: z.string().optional(),
     image: z.object({
         width: z.number(),
         height: z.number(),
@@ -264,6 +270,9 @@ const sessionEnvelopeSchema = z.object({
         message: 'subagent must be a cuid2 value',
     }).optional(),
     taskCall: z.string().optional(),
+    /** Underlying provider message id, used by native readers for fork points. */
+    claudeUuid: z.string().optional(),
+    codexItemId: z.string().optional(),
     /**
      * Usage of the API call that produced this envelope. Sent only on the first envelope of a
      * main-thread inference; turn-end later carries the authoritative rollup.
@@ -788,7 +797,10 @@ function toEnvelopeUsage(raw: z.infer<typeof sessionUsagePayloadSchema>): UsageD
     const outputTokens = raw.output_tokens ?? raw.outputTokens;
     return {
         input_tokens: inputTokens ?? 0,
-        ...(outputTokens !== undefined ? { output_tokens: outputTokens } : {}),
+        // A live inference envelope reports 0 output for every content block. The
+        // CLI now fills that field for string-only readers; keep it out of the App's
+        // usage update so the last known output survives until the turn-end rollup.
+        ...(typeof outputTokens === 'number' && outputTokens > 0 ? { output_tokens: outputTokens } : {}),
         cache_creation_input_tokens: cacheCreation,
         cache_read_input_tokens: cacheRead,
         contextSize: raw.contextSize ?? raw.context_size,
@@ -999,6 +1011,18 @@ function normalizeSessionEnvelopeContent(
     }
 
     if (envelope.ev.t === 'tool-call-end') {
+        // A producer may JSON-encode a structured result for a string-only reader
+        // (the native client). The mark is what keeps a real string result—one that
+        // happens to look like JSON—from being parsed by mistake.
+        let result: unknown = envelope.ev.result ?? null;
+        if (envelope.ev.resultEncoding === 'json' && typeof result === 'string') {
+            try {
+                result = JSON.parse(result);
+            } catch {
+                // Keep the original string; an older or partial producer may have
+                // marked a value it did not actually JSON-encode.
+            }
+        }
         return {
             id: messageId,
             localId,
@@ -1008,7 +1032,7 @@ function normalizeSessionEnvelopeContent(
             content: [{
                 type: 'tool-result',
                 tool_use_id: envelope.ev.call,
-                content: envelope.ev.result ?? null,
+                content: result,
                 is_error: false,
                 uuid: contentUUID,
                 parentUUID

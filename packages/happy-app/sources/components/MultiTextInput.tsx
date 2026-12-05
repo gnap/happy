@@ -39,6 +39,8 @@ interface MultiTextInputProps {
     onSelectionChange?: (selection: { start: number; end: number }) => void;
     onStateChange?: (state: TextInputState) => void;
     onFocusChange?: (focused: boolean) => void;
+    /** Stable anchor for native UI flows; the placeholder is localized. */
+    testID?: string;
 }
 
 export const MultiTextInput = React.forwardRef<MultiTextInputHandle, MultiTextInputProps>((props, ref) => {
@@ -62,7 +64,8 @@ export const MultiTextInput = React.forwardRef<MultiTextInputHandle, MultiTextIn
         onKeyPress,
         onSelectionChange,
         onStateChange,
-        onFocusChange
+        onFocusChange,
+        testID
     } = props;
 
     const { theme } = useUnistyles();
@@ -194,6 +197,7 @@ export const MultiTextInput = React.forwardRef<MultiTextInputHandle, MultiTextIn
         <View style={{ width: '100%' }}>
             <TextInput
                 ref={inputRef}
+                testID={testID}
                 style={{
                     width: '100%',
                     fontSize: 16,

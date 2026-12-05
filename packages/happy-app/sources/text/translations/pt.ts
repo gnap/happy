@@ -368,6 +368,13 @@ export const pt: TranslationStructure = {
         advancedFeatureFooter: 'Este é um recurso avançado. Altere o servidor apenas se souber o que está fazendo. Você precisará sair e entrar novamente após alterar servidores.'
     },
 
+    inspector: {
+        activity: 'Atividade',
+        session: 'Sessão',
+        files: 'Arquivos',
+        diff: 'Diferenças',
+        selectFile: 'Selecione um arquivo alterado para ver o diff',
+    },
     sessionInfo: {
         // Used by Session Info screen (app/(app)/session/[id]/info.tsx)
         killSession: 'Encerrar sessão',

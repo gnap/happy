@@ -94,6 +94,7 @@ function NotAuthenticated() {
                         <RoundButton
                             size="normal"
                             title={t('welcome.linkOrRestoreAccount')}
+                            testID="welcome-link-or-restore"
                             onPress={() => {
                                 trackAccountRestored();
                                 router.push('/restore');
@@ -154,6 +155,7 @@ function NotAuthenticated() {
                                 <RoundButton
                                     size="normal"
                                     title={t('welcome.linkOrRestoreAccount')}
+                                    testID="welcome-link-or-restore"
                                     onPress={() => {
                                         trackAccountRestored();
                                         router.push('/restore');

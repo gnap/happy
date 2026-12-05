@@ -11,6 +11,20 @@ async function screenshot(page: Page, name: string): Promise<void> {
     await page.screenshot({ path: path.join(dir, `${name}.png`), fullPage: true });
 }
 
+/**
+ * The seeded layout fixture, not simply the newest row.
+ *
+ * The isolated account may accumulate live sessions from the dev daemon lane; a test that
+ * clicks the first row then asserts the fixture's path or summary fails as soon as one exists.
+ */
+function devSessionRow(page: Page) {
+    return page
+        .getByTestId('sessions-list')
+        .locator('[data-testid^="session-row-"]')
+        .filter({ hasText: 'happy-dev-session' })
+        .first();
+}
+
 test('the isolated account boots the App shell', async ({ context, page }) => {
     const pageErrors: string[] = [];
     page.on('pageerror', (error) => pageErrors.push(error.message));
@@ -32,7 +46,7 @@ test('the sidebar session row keeps the desktop rhythm', async ({ context, page 
     await page.goto('/');
 
     const list = page.getByTestId('sessions-list');
-    const row = list.locator('[data-testid^="session-row-"]').first();
+    const row = devSessionRow(page);
     await expect(row).toBeVisible({ timeout: 60_000 });
 
     const listBox = await list.boundingBox();
@@ -77,7 +91,7 @@ test('the desktop sidebars are resizable', async ({ context, page }) => {
     await page.mouse.up();
     await expect.poll(async () => (await sidebar.boundingBox())?.width ?? 0).toBeGreaterThan(sidebarBefore!.width + 10);
 
-    await page.getByTestId('sessions-list').locator('[data-testid^="session-row-"]').first().click();
+    await devSessionRow(page).click();
     await expect(page.getByPlaceholder('Type a message ...')).toBeVisible({ timeout: 60_000 });
 
     const rail = page.getByTestId('session-activity-rail');
@@ -105,7 +119,7 @@ test('the chat surface keeps the flat transcript rhythm', async ({ context, page
     await page.goto('/');
 
     const list = page.getByTestId('sessions-list');
-    await list.locator('[data-testid^="session-row-"]').first().click();
+    await devSessionRow(page).click();
     const composer = page.getByPlaceholder('Type a message ...');
     await expect(composer).toBeVisible({ timeout: 60_000 });
 
@@ -186,7 +200,7 @@ test('the chat surface keeps the flat transcript rhythm', async ({ context, page
 test('session info owns profile, permission and sandbox', async ({ context, page }) => {
     await seedIsolatedAuth(context);
     await page.goto('/');
-    await page.getByTestId('sessions-list').locator('[data-testid^="session-row-"]').first().click();
+    await devSessionRow(page).click();
     await expect(page.getByPlaceholder('Type a message ...')).toBeVisible({ timeout: 60_000 });
 
     const sessionId = new URL(page.url()).pathname.split('/')[2];
@@ -372,6 +386,67 @@ test('the isolated context can open a dev page', async ({ context, page }) => {
     await screenshot(page, 'timeline-demo');
 });
 
+test('the right sidebar hosts the session, files and diff panes as tabs', async ({ context, page }) => {
+    await page.setViewportSize({ width: 1400, height: 900 });
+    await seedIsolatedAuth(context);
+    await page.goto('/');
+
+    await devSessionRow(page).click();
+    const inspector = page.getByTestId('session-inspector');
+    await expect(inspector).toBeVisible({ timeout: 60_000 });
+
+    for (const tab of ['activity', 'session', 'files', 'diff']) {
+        await expect(page.getByTestId(`inspector-tab-${tab}`)).toBeVisible();
+    }
+    const inspectorBox = await inspector.boundingBox();
+    expect(inspectorBox).not.toBeNull();
+    // The column ends at the viewport's right edge, like the activity rail it replaced.
+    expect(Math.round(inspectorBox!.x + inspectorBox!.width)).toBe(1400);
+
+    await page.getByTestId('inspector-tab-session').click();
+    const sessionPanel = page.getByTestId('inspector-session');
+    await expect(sessionPanel).toBeVisible();
+    await expect(sessionPanel.getByText('/tmp/happy-dev-session', { exact: true })).toBeVisible();
+
+    await page.getByTestId('inspector-tab-files').click();
+    await expect(page.getByTestId('inspector-files')).toBeVisible();
+
+    await page.getByTestId('inspector-tab-diff').click();
+    await expect(page.getByTestId('inspector-diff')).toBeVisible();
+    await expect(page.getByText('Select a changed file to see its diff')).toBeVisible();
+
+    await page.getByTestId('inspector-tab-activity').click();
+    await expect(page.getByTestId('session-activity-rail')).toBeVisible();
+
+    await screenshot(page, 'inspector-tabs');
+});
+
+test('the inspector Files and Diff panes render their fixture', async ({ context, page }) => {
+    await page.setViewportSize({ width: 1200, height: 900 });
+    await seedIsolatedAuth(context);
+    await page.goto('/dev/inspector-fixture');
+
+    await expect(page.getByText('Session inspector fixture')).toBeVisible({ timeout: 60_000 });
+    const inspector = page.getByTestId('session-inspector');
+    await expect(inspector).toBeVisible();
+    const inspectorBox = await inspector.boundingBox();
+    expect(inspectorBox).not.toBeNull();
+    expect(Math.round(inspectorBox!.width)).toBe(280);
+
+    const filesPanel = page.getByTestId('inspector-files');
+    await expect(filesPanel).toBeVisible();
+    await expect(page.getByText('fixture/inspector')).toBeVisible();
+    const changed = page.getByTestId('inspector-file-src/app.tsx');
+    await expect(changed).toBeVisible();
+    await expect(page.getByTestId('inspector-file-README.md')).toBeVisible();
+
+    await changed.click();
+    await expect(page.getByTestId('inspector-diff')).toBeVisible();
+    await expect(page.getByText('+added from the inspector fixture')).toBeVisible();
+
+    await screenshot(page, 'inspector-files-diff');
+});
+
 test('the activity rail fixture keeps its sections in order', async ({ context, page }) => {
     await page.setViewportSize({ width: 1400, height: 1000 });
     await seedIsolatedAuth(context);
@@ -404,7 +479,7 @@ test('the activity rail fixture keeps its sections in order', async ({ context, 
     const rail = page.getByTestId('session-activity-rail');
     const railBox = await rail.boundingBox();
     expect(railBox).not.toBeNull();
-    expect(Math.round(railBox!.width)).toBe(240);
+    expect(Math.round(railBox!.width)).toBe(288);
     expect(Math.round(railBox!.x + railBox!.width)).toBe(1400);
 
     await screenshot(page, 'activity-rail-fixture');

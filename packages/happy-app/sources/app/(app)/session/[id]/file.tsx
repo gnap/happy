@@ -11,6 +11,7 @@ import { useUnistyles, StyleSheet } from 'react-native-unistyles';
 import { layout } from '@/components/layout';
 import { t } from '@/text';
 import { FileIcon } from '@/components/FileIcon';
+import { DiffText } from '@/components/diff/DiffText';
 import { decodeFilePathParam } from '@/utils/filePathParam';
 import { Ionicons, Octicons } from '@expo/vector-icons';
 
@@ -92,55 +93,6 @@ async function presentFile(uri: string, fileName: string): Promise<void> {
         UTI: isPdfFile(fileName) ? 'com.adobe.pdf' : undefined,
     });
 }
-
-// Diff display component
-const DiffDisplay: React.FC<{ diffContent: string }> = ({ diffContent }) => {
-    const { theme } = useUnistyles();
-    const lines = diffContent.split('\n');
-    
-    return (
-        <View>
-            {lines.map((line, index) => {
-                const baseStyle = { ...Typography.mono(), fontSize: 14, lineHeight: 20 };
-                let lineStyle: any = baseStyle;
-                let backgroundColor = 'transparent';
-                
-                if (line.startsWith('+') && !line.startsWith('+++')) {
-                    lineStyle = { ...baseStyle, color: theme.colors.diff.addedText };
-                    backgroundColor = theme.colors.diff.addedBg;
-                } else if (line.startsWith('-') && !line.startsWith('---')) {
-                    lineStyle = { ...baseStyle, color: theme.colors.diff.removedText };
-                    backgroundColor = theme.colors.diff.removedBg;
-                } else if (line.startsWith('@@')) {
-                    lineStyle = { ...baseStyle, color: theme.colors.diff.hunkHeaderText, fontWeight: '600' };
-                    backgroundColor = theme.colors.diff.hunkHeaderBg;
-                } else if (line.startsWith('+++') || line.startsWith('---')) {
-                    lineStyle = { ...baseStyle, color: theme.colors.text, fontWeight: '600' };
-                } else {
-                    lineStyle = { ...baseStyle, color: theme.colors.diff.contextText };
-                }
-                
-                return (
-                    <View 
-                        key={index} 
-                        style={{ 
-                            backgroundColor, 
-                            paddingHorizontal: 8, 
-                            paddingVertical: 1,
-                            borderLeftWidth: line.startsWith('+') && !line.startsWith('+++') ? 3 : 
-                                           line.startsWith('-') && !line.startsWith('---') ? 3 : 0,
-                            borderLeftColor: line.startsWith('+') && !line.startsWith('+++') ? theme.colors.diff.addedBorder : theme.colors.diff.removedBorder
-                        }}
-                    >
-                        <Text style={lineStyle}>
-                            {line || ' '}
-                        </Text>
-                    </View>
-                );
-            })}
-        </View>
-    );
-};
 
 export default function FileScreen() {
 
@@ -779,7 +731,7 @@ export default function FileScreen() {
                     showsVerticalScrollIndicator={true}
                 >
                     {displayMode === 'diff' && diffContent ? (
-                        <DiffDisplay diffContent={diffContent} />
+                        <DiffText diffContent={diffContent} />
                     ) : displayMode === 'file' && fileContent?.content ? (
                         <SimpleSyntaxHighlighter
                             code={fileContent.content.length > MAX_HIGHLIGHT_CHARS

@@ -27,12 +27,14 @@ const buildDir = path.join(loopDir, 'ios-build');
 const metroPort = Number(process.env.HAPPY_DEV_LOOP_METRO_PORT ?? 8083);
 const serverPort = Number(process.env.HAPPY_DEV_LOOP_SERVER_PORT ?? 3305);
 const deviceName = 'Happy Dev Loop';
-const bundleId = 'com.slopus.happy.dev.personal';
+/** Only a fallback: the generated native project decides the actual id (dev vs dev-testflight). */
+const fallbackBundleId = 'com.slopus.happy.dev.personal';
 const isolatedMaestro = path.join(loopDir, 'tools', 'maestro', 'bin', 'maestro');
 const maestro = fs.existsSync(isolatedMaestro)
     ? isolatedMaestro
     : path.join(process.env.HOME ?? '', '.maestro', 'bin', 'maestro');
 const bundledJava = '/Applications/Android Studio.app/Contents/jbr/Contents/Home';
+const homebrewJava = '/opt/homebrew/opt/openjdk@21/libexec/openjdk.jdk/Contents/Home';
 
 const log = (message) => console.log(`[ios-loop] ${message}`);
 const run = (command, args, options = {}) => spawnSync(command, args, { encoding: 'utf8', ...options });
@@ -59,6 +61,12 @@ async function waitForHttp(url, timeoutMs) {
         await new Promise((resolve) => setTimeout(resolve, 500));
     }
     fail(`timed out waiting for ${url}`);
+}
+
+/** The id the built app actually carries; the native project may be a different dev variant. */
+function bundleIdOf(app) {
+    const read = run('plutil', ['-extract', 'CFBundleIdentifier', 'raw', path.join(app, 'Info.plist')]);
+    return read.status === 0 && read.stdout.trim() ? read.stdout.trim() : fallbackBundleId;
 }
 
 function newestIosRuntime() {
@@ -147,7 +155,8 @@ async function main() {
 
     const app = findApp();
     if (!app) fail(`no built app under ${buildDir}; build it with expo run:ios --device generic --port ${metroPort}`);
-    log(`installing ${app}`);
+    const bundleId = bundleIdOf(app);
+    log(`installing ${app} (${bundleId})`);
     const installed = run('xcrun', ['simctl', 'install', udid, app]);
     if (installed.status !== 0) fail(installed.stderr || 'install failed');
 
@@ -155,13 +164,17 @@ async function main() {
 
     if (!fs.existsSync(maestro)) fail('Maestro is not installed; install it from mobile.dev');
     log('restoring the isolated account with Maestro');
-    const flow = run(maestro, ['--device', udid, 'test', '-e', `BACKUP_KEY=${account.backupKey}`, '.maestro/restore-dev-account.yml'], {
+    const javaHome = process.env.JAVA_HOME
+        ?? (fs.existsSync(homebrewJava) ? homebrewJava
+            : fs.existsSync(bundledJava) ? bundledJava
+                : '/opt/homebrew/opt/openjdk@17');
+    const flow = run(maestro, ['--device', udid, 'test', '-e', `APP_ID=${bundleId}`, '-e', `BACKUP_KEY=${account.backupKey}`, '.maestro/restore-dev-account.yml'], {
         cwd: appDir,
         stdio: 'inherit',
         env: {
             ...process.env,
-            JAVA_HOME: process.env.JAVA_HOME ?? (fs.existsSync(bundledJava) ? bundledJava : '/opt/homebrew/opt/openjdk@17'),
-            PATH: `${process.env.JAVA_HOME ?? bundledJava}/bin:${process.env.PATH ?? ''}`,
+            JAVA_HOME: javaHome,
+            PATH: `${javaHome}/bin:${process.env.PATH ?? ''}`,
         },
     });
     if (flow.status !== 0) fail('Maestro flow failed');

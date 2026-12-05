@@ -1,4 +1,4 @@
-appId: com.slopus.happy.dev.personal
+appId: ${APP_ID}
 ---
 # Captures the flat settings groups after the ItemGroup/Item pass.
 - stopApp
@@ -18,8 +18,10 @@ appId: com.slopus.happy.dev.personal
     commands:
       - tapOn: "Not really"
 - extendedWaitUntil:
-    visible: "Terminals"
+    visible:
+      id: "home-account-pill"
     timeout: 120000
-- tapOn: "Settings"
+- tapOn:
+    id: "home-settings"
 - waitForAnimationToEnd
 - takeScreenshot: "settings-surface"

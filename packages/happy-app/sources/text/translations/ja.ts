@@ -426,6 +426,13 @@ export const ja: TranslationStructure = {
         advancedFeatureFooter: "これは高度な機能です。何をしているか理解している場合のみサーバーを変更してください。サーバー変更後は再度ログインが必要です。"
     },
 
+    inspector: {
+        activity: 'アクティビティ',
+        session: 'セッション',
+        files: 'ファイル',
+        diff: '差分',
+        selectFile: '変更されたファイルを選択して差分を表示',
+    },
     sessionInfo: {
         // Used by Session Info screen (app/(app)/session/[id]/info.tsx)
         killSession: 'セッションを終了',

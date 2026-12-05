@@ -1,4 +1,4 @@
-appId: com.slopus.happy.dev.personal
+appId: ${APP_ID}
 ---
 # Opens the isolated dev-loop session so the chat surface (bubbles, time
 # dividers, composer) is captured with the same account and Metro build.
@@ -32,11 +32,13 @@ appId: com.slopus.happy.dev.personal
 - tapOn:
     id: "session-row-.*"
 - extendedWaitUntil:
-    visible: "Type a message ..."
+    visible:
+      id: "composer-input"
     timeout: 60000
 - waitForAnimationToEnd
 - takeScreenshot: "chat-surface"
-- tapOn: "Type a message ..."
+- tapOn:
+    id: "composer-input"
 - waitForAnimationToEnd
 - takeScreenshot: "chat-composer-focused"
 - tapOn:

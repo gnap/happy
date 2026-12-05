@@ -41,6 +41,7 @@ export const SessionActivityRail = React.memo(function SessionActivityRail({
     topInset = 0,
     fillHeight = false,
     width = layout.activityRailWidth,
+    embedded = false,
 }: {
     tasks?: ActivityTask[] | null;
     subagents?: AgentState['subagents'] | null;
@@ -56,6 +57,8 @@ export const SessionActivityRail = React.memo(function SessionActivityRail({
     fillHeight?: boolean;
     /** The reader's width in the wide layout; the drawer keeps its own width. */
     width?: number;
+    /** Render as one pane of the inspector: no width of its own, no border or background. */
+    embedded?: boolean;
 }) {
     const styles = stylesheet;
     const { theme } = useUnistyles();
@@ -79,8 +82,12 @@ export const SessionActivityRail = React.memo(function SessionActivityRail({
     return (
         <ScrollView
             testID="session-activity-rail"
-            style={[styles.rail, { width, flexBasis: width }, fillHeight ? styles.railFill : null]}
-            contentContainerStyle={[styles.content, topInset > 0 ? { paddingTop: 16 + topInset } : null]}
+            style={[
+                embedded ? styles.railEmbedded : styles.rail,
+                embedded ? null : { width, flexBasis: width },
+                fillHeight ? styles.railFill : null,
+            ]}
+            contentContainerStyle={[styles.content, !embedded && topInset > 0 ? { paddingTop: 16 + topInset } : null]}
             showsVerticalScrollIndicator={false}
         >
             {hasChanges && changes ? (
@@ -292,6 +299,11 @@ const stylesheet = StyleSheet.create((theme) => ({
         borderLeftWidth: StyleSheet.hairlineWidth,
         borderLeftColor: theme.colors.divider,
         backgroundColor: theme.colors.surfaceHigh,
+    },
+    railEmbedded: {
+        flexGrow: 1,
+        flexShrink: 1,
+        backgroundColor: 'transparent',
     },
     railFill: {
         flexGrow: 1,

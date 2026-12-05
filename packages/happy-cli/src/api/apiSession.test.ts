@@ -801,7 +801,7 @@ describe('ApiSessionClient v3 messages API migration', () => {
         expect(client.getA2AInbox().messages).toHaveLength(0);
     });
 
-    it('fetchMessages records A2A trigger snapshot messages in the inbox before routing them', async () => {
+    it('fetchMessages records A2A trigger snapshot messages in the inbox without routing them', async () => {
         const client = new ApiSessionClient('fake-token', session);
         const onUserMessage = vi.fn();
         client.onUserMessage(onUserMessage);
@@ -846,7 +846,9 @@ describe('ApiSessionClient v3 messages API migration', () => {
 
         await (client as any).fetchMessages();
 
-        expect(onUserMessage).toHaveBeenCalledTimes(1);
+        // The trigger is an internal CLI notification: it fills the inbox and the
+        // inbox turn controller picks it up. It is not a user turn injected mid-run.
+        expect(onUserMessage).not.toHaveBeenCalled();
         expect(client.getA2AInbox().messages).toEqual([
             expect.objectContaining({
                 id: 'a2a-local-key-1',

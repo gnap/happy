@@ -368,6 +368,13 @@ export const ca: TranslationStructure = {
         advancedFeatureFooter: 'Aquesta és una funció avançada. Només canvia el servidor si saps el que fas. Hauràs de tancar la sessió i tornar-la a iniciar després de canviar els servidors.'
     },
 
+    inspector: {
+        activity: 'Activitat',
+        session: 'Sessió',
+        files: 'Fitxers',
+        diff: 'Diferències',
+        selectFile: 'Selecciona un fitxer modificat per veure’n el diff',
+    },
     sessionInfo: {
         // Used by Session Info screen (app/(app)/session/[id]/info.tsx)
         killSession: 'Finalitza la sessió',

@@ -65,6 +65,8 @@ localStorage['mmkv.default\\local-settings'] = JSON.stringify({ channelPriority:
 
 The second entry is what keeps the test off the production relay and off the user's LAN daemons. Screenshots land in `.dev-loop/artifacts/`.
 
+The runner also seeds one layout fixture through the server API: an encrypted session whose path ends in `happy-dev-session`, plus one user message in the session-protocol shape. The tag and message local id are stable, so re-runs load the same row instead of stacking fixtures. This is what lets the 17-test suite assert the sidebar, chat, composer and turn surfaces without a paired daemon.
+
 ## iOS lane
 
 Prerequisites (one-time):
@@ -97,27 +99,46 @@ The home layout flow captures the phone home in portrait cards, then turns the
 simulator on its side for the desktop split and opens a session in that split:
 
 ```bash
-maestro --device <ios-sim-udid> test .maestro/home-layout.yml
+APP_ID=$(plutil -extract CFBundleIdentifier raw .dev-loop/ios-build/Happydev.app/Info.plist)
+maestro --device <ios-sim-udid> test -e APP_ID="$APP_ID" .maestro/home-layout.yml
 ```
 
 The populated activity rail fixture has its own flow:
 
 ```bash
-maestro --device <ios-sim-udid> test .maestro/activity-rail-fixture.yml
+maestro --device <ios-sim-udid> test -e APP_ID="$APP_ID" .maestro/activity-rail-fixture.yml
 ```
 
-It goes Settings → Developer Tools → Unit Tests → Activity Rail Fixture by `testID`
-(`settings-developer-tools`, `dev-unit-tests`, `dev-activity-rail-fixture`), so it does not depend on
-Maestro seeing `Item` text. The Unit Tests stop verifies the in-app test page layout and produces
+The tabbed inspector fixture opens the Files list, taps a changed file and checks the Diff pane:
+
+```bash
+maestro --device <ios-sim-udid> test -e APP_ID="$APP_ID" .maestro/inspector-fixture.yml
+```
+
+It goes Settings → Developer Tools → Session Inspector Fixture by `testID`
+(`settings-developer-tools`, `dev-inspector-fixture`), so it does not depend on Maestro seeing
+`Item` text. The activity flow's Unit Tests stop verifies the in-app test page layout and produces
 `.dev-loop/artifacts/ios-dev-tests.png`; the fixture stop produces
 `.dev-loop/artifacts/ios-activity-rail-fixture.png`.
 
-First launch of a fresh simulator needs two one-time interactions:
+First launch of a fresh simulator used to need two one-time interactions; the restore flow now
+does both:
 
-1. The Expo dev-client launcher appears; choose "Enter URL manually" and connect to `http://localhost:8083` (the flow does this when it can see the launcher).
-2. Dismiss the dev menu onboarding ("Continue"). Once dismissed it is stored and later runs go straight to the app.
+1. The Expo dev-client launcher appears; the flow chooses "Enter URL manually" and connects to
+   `http://localhost:8083`.
+2. The dev-menu onboarding ("Continue") is dismissed, and the menu it opens is closed by position.
 
-Maestro is expected at `.dev-loop/tools/maestro/bin/maestro` (isolated) or `~/.maestro/bin/maestro`. If no JDK is installed, the Android Studio bundled JBR is used automatically.
+Maestro is installed at `.dev-loop/tools/maestro/bin/maestro` (2.13.0) and runs on Homebrew
+`openjdk@21`; `ios-sim-loop.mjs` falls back through `JAVA_HOME`, Homebrew openjdk@21, and the
+Android Studio JBR. The Maestro flows take the app id from the built bundle, because the generated
+native project can be a `dev` or `dev-testflight` variant:
+
+```bash
+APP_ID=$(plutil -extract CFBundleIdentifier raw .dev-loop/ios-build/Happydev.app/Info.plist)
+```
+
+The restore flow now also handles the dev-menu onboarding and the one-time review prompt (English
+and Chinese), so a fresh simulator no longer needs a human click.
 
 ## Dev daemon + a real session
 
@@ -175,10 +196,10 @@ Validated screenshots in this worktree:
 
 | File | What it shows |
 |---|---|
-| `.dev-loop/artifacts/web-session.png` | web session page with the 240 rail and its empty state |
+| `.dev-loop/artifacts/web-session.png` | web session page with the 288 inspector and its empty state |
 | `.dev-loop/artifacts/ios-session.png` | iOS session page with the rail toggle in the header |
 | `.dev-loop/artifacts/ios-session-drawer.png` | iOS right-edge swipe drawer over the messages |
-| `.dev-loop/artifacts/activity-rail-fixture.png` | web fixture: rail order and 240 px right sidebar |
+| `.dev-loop/artifacts/activity-rail-fixture.png` | web fixture: rail order and 288 px right sidebar |
 | `.dev-loop/artifacts/dev-tests.png` | web in-app test page (`/dev/tests`) |
 | `.dev-loop/artifacts/ios-activity-rail-fixture.png` | iOS populated rail: goals → scheduled → background tasks → sub-agents |
 | `.dev-loop/artifacts/ios-dev-tests.png` | iOS in-app test page layout |
@@ -190,13 +211,26 @@ back to the shape Prisma expects, so `machine` registration failed with
 `Inconsistent column data ... dataEncryptionKey`. `patches/pglite-prisma-adapter+0.7.2.patch` makes the
 adapter return a number array for byte results; `sources/storage/db.ts` keeps the `Bytes` input typed
 for Prisma. The root `postinstall` applies the patch; reinstall it with `npx patch-package` if needed.
+If `patch-package` reports "Not creating patch file ... no changes" while
+`node_modules/pglite-prisma-adapter/dist/index.cjs` still has the unpatched `parsePgBytes` body, apply
+the patch directly and restart the isolated server:
+
+```bash
+patch -p1 < patches/pglite-prisma-adapter+0.7.2.patch
+```
+
+Create a session after the restart; the server returns 500 on `/v1/sessions` until the adapter
+normalizes the stored byte fields.
 
 ## Notes and limitations
 
 - Metro for the iOS lane must run **without `CI=1`**: Expo disables Metro's file watcher when `CI` is set (`watch: !env.CI`). With it set, edits after startup never invalidate the bundle and the dev build keeps loading a stale Hermes bytecode bundle until Metro is restarted with `--clear`. If a newly added dev row or route does not appear, stop Metro, start it without `CI`, and relaunch the app (`simctl terminate` + `launch`; a plain `launchApp` may just foreground the existing process).
+- The dev simulator can be localized (the screenshots here are Chinese). Maestro flows must use
+  `testID`s for input and accept both header labels: the composer is `composer-input`, and the
+  back control is matched as `Back|返回`. Do not assert the English placeholder.
 - The stable credentials are machine credentials, not the account master secret. Never copy `~/.happy/access.key` into the isolated home.
 - `ios/` is generated by `expo prebuild` and gitignored; `pod install` recreates the RevenueCat source, so re-run `node scripts/patch-ios-pods.mjs` after a pod reinstall.
-- Both lanes verify auth, server connectivity, the App shell and (once the CLI above is paired) a real session. The terminal-link approval and session spawn are still manual steps; turning them into `dev-loop` subcommands is the remaining automation.
+- Both lanes verify auth, server connectivity, the App shell and the layout fixture. The fixture is seeded by the runner, so the web suite does not need a paired daemon. Pairing the CLI and spawning a real session for the dev-daemon lane above is still manual; turning that into `dev-loop` subcommands is the remaining automation.
 - The iOS dev-menu onboarding is a one-time manual click per fresh simulator. The dev-client launcher URL is remembered after the first connect.
 - The isolated session used for the screenshots has no model credentials: it registers and renders, but sending a prompt will fail until a real provider profile is available.
 - Playwright uses the machine's Chrome (`channel: 'chrome'`), so no Playwright browser download is required.
