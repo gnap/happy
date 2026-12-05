@@ -1097,12 +1097,12 @@ function mapClaudeLogMessageToSessionEnvelopesInternal(
             if (userText && !isKnownTaskPrompt(state, userText)) {
                 envelopes.push(createEnvelope('agent', { t: 'text', text: userText }, { turn: turnId, subagent, ...(taskCallId ? { taskCall: taskCallId } : {}) }));
             }
-        } else {
-            // Close the old turn and emit user text as a user envelope
+        } else if (userText) {
+            // A real user prompt closes the previous turn. A bare tool_result is not a prompt:
+            // it is part of the turn still running, and closing there drew a Completed line in
+            // the App after every tool round while the agent kept going.
             closeTurn(state, 'completed', envelopes);
-            if (userText) {
-                envelopes.push(createEnvelope('user', { t: 'text', text: userText }));
-            }
+            envelopes.push(createEnvelope('user', { t: 'text', text: userText }));
         }
 
         return {

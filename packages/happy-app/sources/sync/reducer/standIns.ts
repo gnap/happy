@@ -42,9 +42,50 @@ export function dropStandInsOutsideWindow(messages: Message[]): Message[] {
     return messages.filter(message => !isPermissionStandIn(message) || message.createdAt >= oldestReal);
 }
 
+/**
+ * What makes two display messages the same message rather than two messages.
+ *
+ * A redelivery is turned into a display message by the reducer, and the display id is allocated
+ * per reduction. When the persisted reducer state had lost its wire→display maps, reducing the
+ * same wire message after a cold load allocated a second id; the two bubbles differed only in
+ * `id`. Comparing everything else, at the same millisecond, is what recognises those copies —
+ * `localId` is included so two different user messages are never merged on shared text.
+ */
+function duplicateKey(message: Message): string {
+    const { id: _id, ...content } = message;
+    return JSON.stringify(content);
+}
+
+/** Drops copies of one redelivered message, after the reducer and the cache have already merged. */
+function collapseDisplayDuplicates(messages: Message[]): Message[] {
+    const perTimestamp = new Map<number, number>();
+    for (const message of messages) {
+        perTimestamp.set(message.createdAt, (perTimestamp.get(message.createdAt) ?? 0) + 1);
+    }
+    const keys = new Map<number, Set<string>>();
+    const kept: Message[] = [];
+    for (const message of messages) {
+        // Two messages with different times are different messages; only a shared millisecond can
+        // hold copies, so the (potentially expensive) content stringify runs only for those.
+        if ((perTimestamp.get(message.createdAt) ?? 0) > 1) {
+            const key = duplicateKey(message);
+            let seen = keys.get(message.createdAt);
+            if (!seen) {
+                keys.set(message.createdAt, seen = new Set());
+            }
+            if (seen.has(key)) {
+                continue;
+            }
+            seen.add(key);
+        }
+        kept.push(message);
+    }
+    return kept;
+}
+
 /** The visible window and its map, both without out-of-window stand-ins. */
 export function visibleWindow(messages: Message[]): { messages: Message[]; messagesMap: Record<string, Message> } {
-    const visible = dropStandInsOutsideWindow(messages);
+    const visible = collapseDisplayDuplicates(dropStandInsOutsideWindow(messages));
     const messagesMap: Record<string, Message> = {};
     for (const message of visible) {
         messagesMap[message.id] = message;

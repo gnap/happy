@@ -166,6 +166,19 @@ const styles = StyleSheet.create((theme) => ({
     },
 }));
 
+/** Whether two restored selection maps would render the same chosen options. */
+function selectionsEqual(a: Map<number, Set<number>>, b: Map<number, Set<number>>): boolean {
+    if (a.size !== b.size) return false;
+    for (const [question, selected] of a) {
+        const other = b.get(question);
+        if (!other || other.size !== selected.size) return false;
+        for (const option of selected) {
+            if (!other.has(option)) return false;
+        }
+    }
+    return true;
+}
+
 export const AskUserQuestionView = React.memo<ToolViewProps>(({ tool, sessionId }) => {
     const { theme } = useUnistyles();
     const [selections, setSelections] = React.useState<Map<number, Set<number>>>(() => new Map());
@@ -185,6 +198,20 @@ export const AskUserQuestionView = React.memo<ToolViewProps>(({ tool, sessionId 
 
     // When tool.result arrives after mount (e.g. from synced message stream),
     // restore selections so the submitted view shows the answer.
+    //
+    // The dependencies are content signatures, not the result/question objects: the message
+    // reducer rebuilds those on a streamed update, so object identity changes even when the
+    // answer did not — and `setSelections(new Map())` on every such change turned a busy turn
+    // into a render loop. The update is also skipped when the selections already say the same
+    // thing, which is what keeps this effect from scheduling a render of its own.
+    const questionsSignature = React.useMemo(
+        () => questions?.map((q) => `${q.header ?? ''}\u0000${q.question ?? ''}`).join('\u0001') ?? '',
+        [questions],
+    );
+    const answersSignature = React.useMemo(
+        () => JSON.stringify(askUserQuestionAnswers(tool.result) ?? null),
+        [tool.result],
+    );
     React.useEffect(() => {
         const answers = askUserQuestionAnswers(tool.result);
         if (!answers || !questions) {
@@ -202,8 +229,13 @@ export const AskUserQuestionView = React.memo<ToolViewProps>(({ tool, sessionId 
             });
             if (indices.size > 0) map.set(qIndex, indices);
         });
-        if (map.size > 0) setSelections(map);
-    }, [tool.result, questions]);
+        if (map.size === 0) {
+            return;
+        }
+        setSelections((previous) => selectionsEqual(previous, map) ? previous : map);
+        // `tool.result`/`questions` are read through their signatures; see above.
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [answersSignature, questionsSignature]);
 
     if (!questions || !Array.isArray(questions) || questions.length === 0) {
         return null;

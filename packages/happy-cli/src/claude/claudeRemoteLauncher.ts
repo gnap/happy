@@ -65,6 +65,7 @@ import { PLAN_FAKE_REJECT } from "./constants";
 import { EnhancedMode } from "./loop";
 import { RawJSONLines } from "@/claude/types";
 import { OutgoingMessageQueue } from "./utils/OutgoingMessageQueue";
+import { resultTextToForward } from "./utils/resultText";
 import { getToolName } from "./utils/getToolName";
 import { buildClaudeTurnUsagePayload, type ClaudeLastInferenceUsage } from "./utils/claudeTurnUsage";
 import { createEnvelope } from '@slopus/happy-wire';
@@ -266,6 +267,15 @@ export async function claudeRemoteLauncher(session: Session): Promise<'switch' |
     // the turn's usage payload is assembled after that message.
     let lastRealModel: string | undefined;
 
+    /**
+     * Whether this turn already sent a real assistant text block.
+     *
+     * Some providers put the whole answer in the result and stream only thinking/tool blocks.
+     * The result is then the only copy of the text, and forwarding it is what keeps the App from
+     * showing a turn with tools and a closing line but no words.
+     */
+    let turnHadMainText = false;
+
     // Usage of the last main-thread API call this turn. That call's prompt is the actual context
     // at the end of the turn. Claude emits one assistant message per content block, so consecutive
     // messages may share `message.id` and repeat the same input/cache numbers — they are the same
@@ -296,6 +306,10 @@ export async function claudeRemoteLauncher(session: Session): Promise<'switch' |
         // agent, and we don't want their model to override what the App shows for the session.
         if (message.type === 'assistant' && (message as SDKAssistantMessage).parent_tool_use_id == null) {
             const assistant = (message as SDKAssistantMessage).message;
+            const blocks = Array.isArray(assistant?.content) ? assistant.content : [];
+            if (blocks.some((block) => block?.type === 'text' && typeof block.text === 'string' && block.text.trim().length > 0)) {
+                turnHadMainText = true;
+            }
             const realModel = assistant?.model;
             if (typeof realModel === 'string' && realModel.length > 0) {
                 lastRealModel = realModel;
@@ -873,26 +887,28 @@ export async function claudeRemoteLauncher(session: Session): Promise<'switch' |
                                 : 'Claude exited with an error';
                             session.client.sendSessionEvent({ type: 'message', message: msg });
                         } else {
-                            // A local command (/usage, /cost, …) runs inside the CLI, not the model.
-                            // Its output exists in two places: a synthetic assistant message — dropped
-                            // above, because that is also how resumed history is replayed — and this
-                            // result's `result` field. Without this it reaches the App nowhere.
-                            const localCommand = (result as unknown as { local_command?: unknown }).local_command;
-                            if (
-                                typeof localCommand === 'string' && localCommand.length > 0 &&
-                                typeof result.result === 'string' && result.result.trim().length > 0
-                            ) {
+                            // A local command (/usage, /cost, …) runs inside the CLI, not the model,
+                            // and a provider may put the whole answer in the result instead of an
+                            // assistant text block. In either case the result is the only copy, so
+                            // it has to be forwarded before the turn closes.
+                            const textToForward = resultTextToForward({
+                                turnHadText: turnHadMainText,
+                                localCommand: (result as unknown as { local_command?: unknown }).local_command,
+                                result: result.result,
+                            });
+                            if (textToForward) {
                                 session.client.sendClaudeSessionMessage({
                                     type: 'assistant',
                                     uuid: randomUUID(),
                                     message: {
                                         role: 'assistant',
-                                        content: [{ type: 'text', text: result.result.trim() }],
+                                        content: [{ type: 'text', text: textToForward }],
                                     },
                                 } as RawJSONLines);
                             }
                             session.client.closeClaudeSessionTurn('completed', extras);
                         }
+                        turnHadMainText = false;
                         if (session.claudeTurnActiveRef) {
                             session.claudeTurnActiveRef.current = false;
                         }
