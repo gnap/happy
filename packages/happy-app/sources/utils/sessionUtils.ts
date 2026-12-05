@@ -3,6 +3,7 @@ import { Session } from '@/sync/storageTypes';
 import { useResolvedPermissionIds, useSessionOnline, useSessionRuntimeEntry } from '@/sync/storage';
 import { sessionIsRestarting } from '@/utils/sessionRestart';
 import { sessionRuntimeDisplay, type SessionRuntimeDisplay } from '@/utils/sessionRuntimeStatus';
+import { hasLiveBackgroundWork } from '@/utils/activityTasks';
 import { t } from '@/text';
 
 export type SessionState = 'disconnected' | 'restarting' | 'applying' | 'blocked' | 'thinking' | 'background' | 'waiting' | 'permission_required';
@@ -151,9 +152,10 @@ export function useSessionStatus(session: Session): SessionStatus {
         };
     }
 
-    const hasBackgroundWork =
-        (session.agentState?.backgroundTasks ?? []).some((task) => task.status === 'running')
-        || (session.agentState?.subagents ?? []).some((agent) => agent.status === 'running');
+    const hasBackgroundWork = hasLiveBackgroundWork(
+        session.agentState?.backgroundTasks,
+        session.agentState?.subagents,
+    );
     if (!sessionThinkingIsFresh(session) && hasBackgroundWork) {
         return {
             state: 'background',

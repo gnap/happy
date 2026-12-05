@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { activityTaskText, activityTasksForDisplay, groupActivityTasks, subagentActivityTasks, type ActivityTask } from './activityTasks';
+import { activityTaskText, activityTasksForDisplay, groupActivityTasks, hasLiveBackgroundWork, isLiveActivityTask, subagentActivityTasks, type ActivityTask } from './activityTasks';
 
 const task = (type: string, id = type): ActivityTask => ({ id, type, status: 'running', description: `${type} thing` });
 
@@ -117,5 +117,34 @@ describe('activityTasksForDisplay', () => {
         expect(tasks.map((task) => task.id)).toEqual(['shell', 'subagent:stream-1']);
         expect(tasks[0].type).toBe('shell');
         expect(tasks[1].type).toBe('subagent');
+    });
+});
+
+describe('live background work', () => {
+    const now = 10_000_000;
+    const running = (deadlineAt?: number): ActivityTask => ({
+        id: 'task-1',
+        type: 'shell',
+        status: 'running',
+        description: 'npm test',
+        ...(deadlineAt !== undefined ? { deadlineAt } : {}),
+    });
+
+    it('drops a running task once its declared deadline is comfortably past', () => {
+        expect(isLiveActivityTask(running(now - 61_000), now)).toBe(false);
+        expect(isLiveActivityTask(running(now - 30_000), now)).toBe(true);
+        expect(isLiveActivityTask(running(), now)).toBe(true);
+    });
+
+    it('reports the same background work the rail can draw', () => {
+        expect(hasLiveBackgroundWork([running(now - 61_000)], [], now)).toBe(false);
+        expect(hasLiveBackgroundWork([running(now - 30_000)], [], now)).toBe(true);
+        expect(hasLiveBackgroundWork([], [{
+            id: 'stream-1',
+            description: 'Review the auth module',
+            status: 'running',
+            startedAt: now,
+            updatedAt: now,
+        }], now)).toBe(true);
     });
 });

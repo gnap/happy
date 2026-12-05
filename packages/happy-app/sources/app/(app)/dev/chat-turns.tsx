@@ -148,6 +148,23 @@ const promotedQueuedMessages: Message[] = [
     { kind: 'user-text', id: 'promoted-turn-1', localId: null, createdAt: now - 500, text: 'Start the first turn.' },
 ];
 
+/**
+ * A background task finishes and wakes the agent in a turn with no user prompt. That turn is a
+ * boundary of its own: the user turn before it must still close, and the background turn gets its
+ * own closing line instead of extending the user's.
+ */
+const promptlessTurnMessages: Message[] = [
+    { kind: 'agent-event', id: 'background-end', createdAt: now - 10_000, event: { type: 'ready' } },
+    { kind: 'agent-text', id: 'background-text', localId: null, createdAt: now - 10_100, text: 'The background task finished.' },
+    {
+        kind: 'agent-event', id: 'background-start', createdAt: now - 10_200,
+        event: { type: 'turn-start', turn: 'background-turn' },
+    },
+    { kind: 'agent-event', id: 'user-end', createdAt: now - 20_000, event: { type: 'ready' } },
+    { kind: 'agent-text', id: 'user-text', localId: null, createdAt: now - 20_100, text: 'The user turn finished.' },
+    { kind: 'user-text', id: 'user-prompt', localId: null, createdAt: now - 20_200, text: 'Start the user turn.' },
+];
+
 /** A long turn whose prompt is older than the loaded window. */
 const orphanMessages: Message[] = [
     {
@@ -193,14 +210,16 @@ const liveMessages: Message[] = [
 
 export default React.memo(function ChatTurnsDemo() {
     const { theme } = useUnistyles();
-    const { live, stale, orphan, midturn, 'stale-steer': staleSteer, queued, 'queued-promoted': queuedPromoted } = useLocalSearchParams<{ live?: string; stale?: string; orphan?: string; midturn?: string; 'stale-steer'?: string; queued?: string; 'queued-promoted'?: string }>();
+    const { live, stale, orphan, midturn, 'stale-steer': staleSteer, queued, 'queued-promoted': queuedPromoted, 'promptless-turn': promptlessTurn, background } = useLocalSearchParams<{ live?: string; stale?: string; orphan?: string; midturn?: string; 'stale-steer'?: string; queued?: string; 'queued-promoted'?: string; 'promptless-turn'?: string; background?: string }>();
     const isLive = live === '1';
     const isQueued = queued === '1';
     // `stale=1` ends the live turn's session while a tool row is still marked
     // running, the missed-end-event case the closing line must survive.
     const hasRunningTurn = isLive || stale === '1';
     const messages = React.useMemo(
-        () => (queuedPromoted === '1'
+        () => (promptlessTurn === '1'
+            ? promptlessTurnMessages
+            : queuedPromoted === '1'
             ? promotedQueuedMessages
             : isQueued
             ? queuedMessages
@@ -211,7 +230,7 @@ export default React.memo(function ChatTurnsDemo() {
                 : midturn === '1'
                     ? midTurnMessages
                     : hasRunningTurn ? liveMessages : settledMessages),
-        [staleSteer, orphan, midturn, hasRunningTurn, isQueued, queuedPromoted],
+        [promptlessTurn, staleSteer, orphan, midturn, hasRunningTurn, isQueued, queuedPromoted],
     );
     const sessionId = useDemoMessages(messages);
 
@@ -224,12 +243,22 @@ export default React.memo(function ChatTurnsDemo() {
         activeAt: now,
         metadata: { path: '/demo', host: 'demo', flavor: 'claude' } as Session['metadata'],
         metadataVersion: 0,
-        agentState: null,
+        agentState: background === '1'
+            ? {
+                backgroundTasks: [{
+                    id: 'background-task',
+                    type: 'shell',
+                    status: 'running',
+                    description: 'npm test',
+                    startedAt: now,
+                }],
+            } as Session['agentState']
+            : null,
         agentStateVersion: 0,
         thinking: isLive || isQueued,
         thinkingAt: (isLive || isQueued) ? now : 0,
         presence: 'online',
-    }), [sessionId, isLive, isQueued]);
+    }), [sessionId, isLive, isQueued, background]);
 
     return (
         <View style={{ flex: 1, backgroundColor: theme.colors.surface }}>

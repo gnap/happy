@@ -162,6 +162,37 @@ export function activityTasksForDisplay(
     ];
 }
 
+/**
+ * How long a task may outlive the deadline the tool that started it declared.
+ *
+ * A missed completion event is not evidence that the work is still running. The activity rail
+ * has always dropped such a row; the session status read the raw list and kept saying "background
+ * tasks running" for a row the rail no longer showed. One predicate keeps the two answers equal.
+ */
+export const ACTIVITY_TASK_DEADLINE_GRACE_MS = 60_000;
+
+/** Whether a task is still evidence of running work at `now`. */
+export function isLiveActivityTask(task: ActivityTask, now: number = Date.now()): boolean {
+    return !(task.status === 'running'
+        && task.deadlineAt !== undefined
+        && task.deadlineAt + ACTIVITY_TASK_DEADLINE_GRACE_MS < now);
+}
+
+/**
+ * Whether the session has background work the UI should report.
+ *
+ * Sub-agents run until they finish, so they have no deadline to age out; background tasks with a
+ * declared deadline stop counting once that deadline is comfortably past.
+ */
+export function hasLiveBackgroundWork(
+    tasks: readonly ActivityTask[] | null | undefined,
+    subagents: readonly SubagentRecord[] | null | undefined,
+    now: number = Date.now(),
+): boolean {
+    return (tasks ?? []).some((task) => task.status === 'running' && isLiveActivityTask(task, now))
+        || (subagents ?? []).some((subagent) => subagent.status === 'running');
+}
+
 const TYPE_ORDER = ['subagent', 'monitor', 'wakeup', 'shell', 'workflow'] as const;
 
 const orderOf = (type: string): number => {

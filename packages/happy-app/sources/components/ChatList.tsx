@@ -224,10 +224,6 @@ export const ChatList = React.memo((props: { session: Session }) => {
             tasks={props.session.tasks}
             controlledByUser={props.session.agentState?.controlledByUser || false}
             thinking={sessionThinkingIsFresh(props.session) && status.state === 'thinking'}
-            backgroundWork={
-                (props.session.agentState?.backgroundTasks ?? []).some((task) => task.status === 'running')
-                || (props.session.agentState?.subagents ?? []).some((agent) => agent.status === 'running')
-            }
         />
     );
 });
@@ -244,7 +240,6 @@ const ChatListInternal = React.memo((props: {
     tasks: Session['tasks'],
     controlledByUser: boolean,
     thinking: boolean,
-    backgroundWork: boolean,
 }) => {
     const flatListRef = useRef<FlatList<ChatRow>>(null);
     /**
@@ -365,11 +360,38 @@ const ChatListInternal = React.memo((props: {
                 && !pendingIds.has(node.id);
         });
 
-        const turnForIndex = (index: number) => {
-            const owner = userIndices.find((userIndex) => userIndex >= index);
+        const promptIdsInWindow = new Set<string>();
+        for (const index of rawUserIndices) {
+            const node = clustered[index];
+            if (node.kind !== 'user-text') continue;
+            promptIdsInWindow.add(node.id);
+            if (node.localId) promptIdsInWindow.add(node.localId);
+        }
+        /**
+         * A turn can begin without a user prompt: a background task completion wakes the agent
+         * with an internal prompt, and a long turn's own prompt can be outside the loaded window.
+         * The turn-start is then the only boundary the transcript has, and it must divide turns
+         * exactly like a user prompt does. A turn-start whose prompt is in the window is skipped:
+         * that prompt is already the anchor.
+         */
+        const agentTurnIndices = clustered
+            .map((node, index) => (node.kind === 'agent-event'
+                && node.event.type === 'turn-start'
+                && (node.event.prompt === undefined || !promptIdsInWindow.has(node.event.prompt))
+                ? index : -1))
+            .filter((index) => index >= 0);
+        const anchorIndices = [...userIndices, ...agentTurnIndices].sort((a, b) => a - b);
+        const anchorKeyOf = (node: ChatRowNode, index: number): string => {
+            if (node.kind === 'user-text') return node.id;
+            if (node.kind === 'agent-event' && node.event.type === 'turn-start') {
+                return node.event.turn || node.id;
+            }
+            return `anchor-${index}`;
+        };
+        const turnForIndex = (index: number): { id: string } | undefined => {
+            const owner = anchorIndices.find((anchorIndex) => anchorIndex >= index);
             if (owner === undefined) return undefined;
-            const node = clustered[owner];
-            return node.kind === 'user-text' ? node : undefined;
+            return { id: anchorKeyOf(clustered[owner], owner) };
         };
 
         const settledTurnIds = new Set<string>();
@@ -387,13 +409,15 @@ const ChatListInternal = React.memo((props: {
 
         const summariesBefore = new Map<number, TurnSummaryRow>();
         const agentTurnBefore = new Map<number, AgentTurnRowNode>();
-        for (const userIndex of userIndices) {
-            const user = clustered[userIndex];
-            if (user.kind !== 'user-text') continue;
-            const newerUserIndex = userIndices.filter((index) => index < userIndex).pop();
-            const start = newerUserIndex === undefined ? 0 : newerUserIndex + 1;
-            if (start > userIndex - 1) continue; // the prompt has no reply yet
-            const replies = clustered.slice(start, userIndex);
+        for (const anchorIndex of anchorIndices) {
+            const anchor = clustered[anchorIndex];
+            const isUserAnchor = anchor.kind === 'user-text';
+            const isTurnStartAnchor = anchor.kind === 'agent-event' && anchor.event.type === 'turn-start';
+            if (!isUserAnchor && !isTurnStartAnchor) continue;
+            const newerAnchorIndex = anchorIndices.filter((index) => index < anchorIndex).pop();
+            const start = newerAnchorIndex === undefined ? 0 : newerAnchorIndex + 1;
+            if (start > anchorIndex - 1) continue; // the turn has no reply yet
+            const replies = clustered.slice(start, anchorIndex);
             const newestReply = replies[0];
             // Only a turn-end that is still the newest message closes the
             // turn. Codex ends a model task between tool rounds; a later tool
@@ -414,11 +438,12 @@ const ChatListInternal = React.memo((props: {
                 : Date.now() - newestReply.createdAt;
             // A newest turn-end settles even if the thinking flag lags; with
             // no marker, the turn must be quiet, idle and not waiting on a
-            // permission before it can close. Delegated work outlives the
-            // parent turn, so the run stays live until it settles.
-            const settled = newerUserIndex !== undefined
-                || (!props.backgroundWork
-                    && !pendingApproval
+            // permission before it can close. Background work is deliberately
+            // not part of this: it is not this turn. Its completion notification
+            // opens its own turn, so holding this one open would move the
+            // closing line every time a task finishes.
+            const settled = newerAnchorIndex !== undefined
+                || (!pendingApproval
                     && (end !== undefined
                         // A durable turn-end can arrive between a model task and the tool it
                         // asked for (Codex does this). It is not the user's turn ending while a
@@ -435,38 +460,39 @@ const ChatListInternal = React.memo((props: {
                             : quietFor >= TURN_END_GRACE_MS
                                 && !props.thinking
                                 && (!runningTool || quietFor >= TURN_STALE_TOOL_MS)));
-            const steered = replies.some(
+            const steered = isUserAnchor && (replies.some(
                 (node) => node.kind === 'user-text'
                     && (node.meta?.delivery === 'steer'
                         || node.meta?.steering === true
                         || steeringIds.has(node.id)),
             ) || (() => {
-                const turn = user.meta?.turn
-                    ?? turnState.turnByPrompt.get(user.localId ?? '')
-                    ?? turnState.turnByPrompt.get(user.id);
+                const turn = anchor.meta?.turn
+                    ?? turnState.turnByPrompt.get(anchor.localId ?? '')
+                    ?? turnState.turnByPrompt.get(anchor.id);
                 return turn !== undefined && turnState.turnEndReasons.get(turn) === 'steering';
-            })();
+            })());
             const hasTraces = replies.some(
                 (node) => node.kind === 'tool-call' || node.kind === 'task-cluster',
             );
+            const anchorId = anchorKeyOf(anchor, anchorIndex);
             if (settled) {
-                settledTurnIds.add(user.id);
+                settledTurnIds.add(anchorId);
             }
-            agentTurnBefore.set(userIndex, {
+            agentTurnBefore.set(anchorIndex, {
                 kind: 'agent-turn',
-                id: `agent-turn-${user.id}`,
-                createdAt: user.createdAt,
+                id: `agent-turn-${anchorId}`,
+                createdAt: anchor.createdAt,
                 flavor: props.metadata?.flavor,
                 traces: settled && hasTraces
-                    ? { hidden: !shownTurns.has(user.id), onToggle: () => toggleTraces(user.id) }
+                    ? { hidden: !shownTurns.has(anchorId), onToggle: () => toggleTraces(anchorId) }
                     : undefined,
             });
             if (!settled) continue;
             summariesBefore.set(start, {
                 kind: 'turn-summary',
-                id: `turn-summary-${user.id}`,
-                createdAt: user.createdAt,
-                durationMs: Math.max(0, newestReply.createdAt - user.createdAt),
+                id: `turn-summary-${anchorId}`,
+                createdAt: anchor.createdAt,
+                durationMs: Math.max(0, newestReply.createdAt - anchor.createdAt),
                 steered,
             });
         }
@@ -474,7 +500,7 @@ const ChatListInternal = React.memo((props: {
         // A long turn can start before the loaded window. Its prompt is then
         // absent, but the durable turn-end still closes it at the bottom; the
         // duration is unknown rather than invented.
-        if (userIndices.length === 0 && clustered.length > 0) {
+        if (anchorIndices.length === 0 && clustered.length > 0) {
             const newest = clustered[0];
             const runningTool = clustered.some(
                 (node) => node.kind === 'tool-call' && node.tool?.state === 'running',
@@ -482,8 +508,7 @@ const ChatListInternal = React.memo((props: {
             const pendingApproval = clustered.some(
                 (node) => node.kind === 'tool-call' && node.tool?.permission?.status === 'pending',
             );
-            const settled = !props.backgroundWork
-                && !pendingApproval
+            const settled = !pendingApproval
                 && Date.now() - newest.createdAt >= TURN_END_GRACE_MS
                 && (isReadyNode(newest)
                     || (!props.thinking
@@ -557,9 +582,12 @@ const ChatListInternal = React.memo((props: {
         flush();
 
         let liveTurn: { startedAt: number; label: string } | null = null;
-        const promptIndex = userIndices[0];
+        const promptIndex = anchorIndices[0];
         const prompt = promptIndex === undefined ? undefined : clustered[promptIndex];
-        if (prompt && prompt.kind === 'user-text' && !settledTurnIds.has(prompt.id)) {
+        if (prompt
+            && (prompt.kind === 'user-text'
+                || (prompt.kind === 'agent-event' && prompt.event.type === 'turn-start'))
+            && !settledTurnIds.has(anchorKeyOf(prompt, promptIndex))) {
             const replies = clustered.slice(0, promptIndex);
             const runningTool = replies.some(
                 (message) => message.kind === 'tool-call' && message.tool?.state === 'running',
@@ -587,7 +615,7 @@ const ChatListInternal = React.memo((props: {
             ? Math.max(turnState.reportedQueueSize ?? 0, pendingIds.size)
             : 0;
         return { rows: visibleRows, liveTurn, queuedPromptIds: pendingIds, queuedPrompts, queuedCount };
-    }, [props.messages, clusterOptions, props.thinking, props.backgroundWork, shownTurns, settleTick]);
+    }, [props.messages, clusterOptions, props.thinking, shownTurns, settleTick]);
     const rows = view.rows;
     const liveTurn = view.liveTurn;
 
