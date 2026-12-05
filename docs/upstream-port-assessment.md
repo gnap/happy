@@ -157,12 +157,16 @@ Reasons:
 Revisit only if we decide to build a persistent project/worktree layer in the
 CLI/daemon, or connect to Happy Agent.
 
-### 5.2 Memory graph — not pursued
+### 5.2 Memory graph — not pursued now
 
 It is a team-scoped knowledge graph with typed entities, predicates and
 retractable assertions, evidence, revisioned reads and server-side writes. It
 is not chat history or a vector index, and the client is read-only. Porting it
 requires server, agent write path and prompt injection work, not a UI port.
+
+A low-cost, Git-backed unified-repo design is recorded in
+`docs/memory-repo-design.md`; this does not change the deferral, it only
+preserves the research and preliminary design for a later review.
 
 ## 6. Active workstreams — review, refine, implement in batches
 
