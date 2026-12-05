@@ -99,6 +99,36 @@ export function thinkingBoundaryApplies(
     return currentThinkingAt <= boundaryAt;
 }
 
+export type NormalizedThinkingBoundary = {
+    thinking: boolean;
+    /** The envelope's own time, which is the only clock that orders two channels' deliveries. */
+    at: number;
+};
+
+/**
+ * The turn boundary a normalized message carries, for channels that deliver messages without
+ * their original envelope (the daemon's log arrives already decrypted and normalized).
+ *
+ * A `ready` event is both the legacy process-ready signal and a turn-end; either way it is the
+ * durable statement that the turn is over, subject to the same time ordering as the raw path.
+ */
+export function thinkingBoundaryFromMessage(message: {
+    kind?: string;
+    createdAt?: number;
+    event?: { type?: string };
+}): NormalizedThinkingBoundary | null {
+    if (message.kind !== 'agent-event' || typeof message.createdAt !== 'number' || !message.event) {
+        return null;
+    }
+    if (message.event.type === 'turn-start') {
+        return { thinking: true, at: message.createdAt };
+    }
+    if (message.event.type === 'ready') {
+        return { thinking: false, at: message.createdAt };
+    }
+    return null;
+}
+
 /** True when durable message is a session-protocol turn-start (used for ephemeral grace window). */
 export function isSessionTurnStartMessageContent(rawContent: unknown): boolean {
     return readSessionLifecycleContext(rawContent).sessionEventType === 'turn-start';

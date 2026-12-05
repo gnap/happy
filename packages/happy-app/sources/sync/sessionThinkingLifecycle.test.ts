@@ -3,6 +3,7 @@ import {
     getSessionThinkingPatchFromMessageContent,
     isSessionTurnStartMessageContent,
     thinkingBoundaryApplies,
+    thinkingBoundaryFromMessage,
 } from './sessionThinkingLifecycle';
 
 describe('getSessionThinkingPatchFromMessageContent', () => {
@@ -132,6 +133,23 @@ describe('getSessionThinkingPatchFromMessageContent', () => {
 
     it('keeps applying a boundary with no timestamp', () => {
         expect(thinkingBoundaryApplies({ thinking: false }, undefined, 2_000)).toBe(true);
+    });
+
+    it('reads a turn boundary from an already-normalized daemon message', () => {
+        expect(thinkingBoundaryFromMessage({
+            kind: 'agent-event',
+            createdAt: 1_700,
+            event: { type: 'turn-start' },
+        })).toEqual({ thinking: true, at: 1_700 });
+        expect(thinkingBoundaryFromMessage({
+            kind: 'agent-event',
+            createdAt: 1_800,
+            event: { type: 'ready' },
+        })).toEqual({ thinking: false, at: 1_800 });
+        expect(thinkingBoundaryFromMessage({
+            kind: 'agent-text',
+            createdAt: 1_900,
+        })).toBeNull();
     });
 
     it('detects turn-start for ephemeral grace window', () => {

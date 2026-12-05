@@ -93,6 +93,8 @@ import {
     getSessionThinkingPatchFromMessageContent,
     isSessionTurnStartMessageContent,
     thinkingBoundaryApplies,
+    thinkingBoundaryFromMessage,
+    type NormalizedThinkingBoundary,
 } from './sessionThinkingLifecycle';
 
 type V3GetSessionMessagesResponse = {
@@ -8820,6 +8822,11 @@ class Sync {
         if (fresh.length === 0) {
             return 0;
         }
+        // The daemon channel delivers messages, not presence. Its turn-start/ready entries are
+        // the same durable boundaries the server path applies, so thinking must follow them
+        // here too — otherwise a slow server activity frame decides the status, and a live turn
+        // goes Quiet and then Completed while its tools are still running.
+        this.applyThinkingBoundaryFromMessages(sessionId, fresh);
         const applyStartedAt = Date.now();
         this.applyMessages(sessionId, fresh);
         const applyMs = Date.now() - applyStartedAt;
@@ -8881,6 +8888,30 @@ class Sync {
     /**
      * Apply durable lifecycle thinking patch and track turn-start for ephemeral grace window.
      */
+    /**
+     * Apply the newest turn boundary a daemon page carries.
+     *
+     * Newest by the envelope's own clock, not by position in the page: a backlog flush can append
+     * an old turn-end after a newer turn-start, and position would give it the last word. One
+     * boundary per batch is enough — an older one in the same batch is already history.
+     */
+    private applyThinkingBoundaryFromMessages(sessionId: string, messages: NormalizedMessage[]): void {
+        let latest: NormalizedThinkingBoundary | null = null;
+        for (const message of messages) {
+            const boundary = thinkingBoundaryFromMessage(message);
+            if (boundary && (latest === null || boundary.at >= latest.at)) {
+                latest = boundary;
+            }
+        }
+        if (!latest) {
+            return;
+        }
+        const raw = latest.thinking
+            ? { role: 'session', content: { ev: { t: 'turn-start' } } }
+            : { role: 'agent', content: { type: 'event', data: { type: 'ready' } } };
+        this.applySessionThinkingFromRawContent(sessionId, raw, latest.at);
+    }
+
     private applySessionThinkingFromRawContent(
         sessionId: string,
         rawContent: unknown,
