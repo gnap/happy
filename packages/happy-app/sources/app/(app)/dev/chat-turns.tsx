@@ -148,6 +148,17 @@ const promotedQueuedMessages: Message[] = [
     { kind: 'user-text', id: 'promoted-turn-1', localId: null, createdAt: now - 500, text: 'Start the first turn.' },
 ];
 
+/** One user turn whose turn-start carries no prompt — the shape Claude emits for App messages. */
+const singleTurnMessages: Message[] = [
+    { kind: 'agent-event', id: 'single-end', createdAt: now - 1_900, event: { type: 'ready' } },
+    { kind: 'agent-text', id: 'single-text', localId: null, createdAt: now - 2_000, text: 'Only one turn.' },
+    {
+        kind: 'agent-event', id: 'single-start', createdAt: now - 2_900,
+        event: { type: 'turn-start', turn: 'normal-turn' },
+    },
+    { kind: 'user-text', id: 'single-prompt', localId: null, createdAt: now - 3_000, text: 'One prompt.' },
+];
+
 /**
  * A background task finishes and wakes the agent in a turn with no user prompt. That turn is a
  * boundary of its own: the user turn before it must still close, and the background turn gets its
@@ -162,6 +173,10 @@ const promptlessTurnMessages: Message[] = [
     },
     { kind: 'agent-event', id: 'user-end', createdAt: now - 20_000, event: { type: 'ready' } },
     { kind: 'agent-text', id: 'user-text', localId: null, createdAt: now - 20_100, text: 'The user turn finished.' },
+    {
+        kind: 'agent-event', id: 'user-start', createdAt: now - 20_150,
+        event: { type: 'turn-start', turn: 'user-turn' },
+    },
     { kind: 'user-text', id: 'user-prompt', localId: null, createdAt: now - 20_200, text: 'Start the user turn.' },
 ];
 
@@ -210,14 +225,16 @@ const liveMessages: Message[] = [
 
 export default React.memo(function ChatTurnsDemo() {
     const { theme } = useUnistyles();
-    const { live, stale, orphan, midturn, 'stale-steer': staleSteer, queued, 'queued-promoted': queuedPromoted, 'promptless-turn': promptlessTurn, background } = useLocalSearchParams<{ live?: string; stale?: string; orphan?: string; midturn?: string; 'stale-steer'?: string; queued?: string; 'queued-promoted'?: string; 'promptless-turn'?: string; background?: string }>();
+    const { live, stale, orphan, midturn, 'stale-steer': staleSteer, queued, 'queued-promoted': queuedPromoted, 'promptless-turn': promptlessTurn, 'single-turn': singleTurn, background } = useLocalSearchParams<{ live?: string; stale?: string; orphan?: string; midturn?: string; 'stale-steer'?: string; queued?: string; 'queued-promoted'?: string; 'promptless-turn'?: string; 'single-turn'?: string; background?: string }>();
     const isLive = live === '1';
     const isQueued = queued === '1';
     // `stale=1` ends the live turn's session while a tool row is still marked
     // running, the missed-end-event case the closing line must survive.
     const hasRunningTurn = isLive || stale === '1';
     const messages = React.useMemo(
-        () => (promptlessTurn === '1'
+        () => (singleTurn === '1'
+            ? singleTurnMessages
+            : promptlessTurn === '1'
             ? promptlessTurnMessages
             : queuedPromoted === '1'
             ? promotedQueuedMessages
@@ -230,7 +247,7 @@ export default React.memo(function ChatTurnsDemo() {
                 : midturn === '1'
                     ? midTurnMessages
                     : hasRunningTurn ? liveMessages : settledMessages),
-        [promptlessTurn, staleSteer, orphan, midturn, hasRunningTurn, isQueued, queuedPromoted],
+        [singleTurn, promptlessTurn, staleSteer, orphan, midturn, hasRunningTurn, isQueued, queuedPromoted],
     );
     const sessionId = useDemoMessages(messages);
 
