@@ -1,4 +1,4 @@
-appId: com.slopus.happy.dev.personal
+appId: ${APP_ID}
 ---
 # Per-turn closing lines, trace folding and the capped tool run, on the
 # simulator. Reached through Settings → Developer Tools.

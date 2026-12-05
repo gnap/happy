@@ -302,6 +302,13 @@ export const ru: TranslationStructure = {
         advancedFeatureFooter: 'Это расширенная функция. Изменяйте сервер только если знаете, что делаете. Вам нужно будет выйти и войти снова после изменения серверов.'
     },
 
+    inspector: {
+        activity: 'Активность',
+        session: 'Сессия',
+        files: 'Файлы',
+        diff: 'Различия',
+        selectFile: 'Выберите изменённый файл, чтобы увидеть diff',
+    },
     sessionInfo: {
         // Used by Session Info screen (app/(app)/session/[id]/info.tsx)
         killSession: 'Завершить сессию',

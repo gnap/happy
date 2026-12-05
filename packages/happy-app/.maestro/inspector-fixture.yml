@@ -1,0 +1,44 @@
+appId: ${APP_ID}
+---
+# Opens the tabbed session inspector fixture on the dev-loop simulator.
+#   APP_ID=$(plutil -extract CFBundleIdentifier raw .dev-loop/ios-build/Happydev.app/Info.plist)
+#   maestro --device <ios-sim-udid> -e APP_ID="$APP_ID" test .maestro/inspector-fixture.yml
+- stopApp
+- launchApp:
+    stopApp: true
+- extendedWaitUntil:
+    visible:
+      id: "home-account-pill"
+    timeout: 120000
+- tapOn:
+    id: "home-settings"
+- waitForAnimationToEnd
+- scrollUntilVisible:
+    element:
+      id: "settings-developer-tools"
+    direction: DOWN
+    timeout: 30000
+- tapOn:
+    id: "settings-developer-tools"
+- waitForAnimationToEnd
+- scrollUntilVisible:
+    element:
+      id: "dev-inspector-fixture"
+    direction: DOWN
+    timeout: 30000
+- tapOn:
+    id: "dev-inspector-fixture"
+- extendedWaitUntil:
+    visible: "Session inspector fixture"
+    timeout: 30000
+- assertVisible:
+    id: "session-inspector"
+- assertVisible:
+    id: "inspector-files"
+- assertVisible:
+    id: "inspector-file-src/app.tsx"
+- tapOn:
+    id: "inspector-file-src/app.tsx"
+- assertVisible:
+    id: "inspector-diff"
+- takeScreenshot: "inspector-files-diff"

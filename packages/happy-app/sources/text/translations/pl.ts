@@ -379,6 +379,13 @@ export const pl: TranslationStructure = {
         advancedFeatureFooter: 'To jest zaawansowana funkcja. Zmieniaj serwer tylko jeśli wiesz, co robisz. Po zmianie serwera będziesz musiał się wylogować i zalogować ponownie.'
     },
 
+    inspector: {
+        activity: 'Aktywność',
+        session: 'Sesja',
+        files: 'Pliki',
+        diff: 'Różnice',
+        selectFile: 'Wybierz zmieniony plik, aby zobaczyć diff',
+    },
     sessionInfo: {
         // Used by Session Info screen (app/(app)/session/[id]/info.tsx)
         killSession: 'Zakończ sesję',

@@ -390,6 +390,13 @@ export default function DevScreen() {
                     testID="dev-activity-rail-fixture"
                 />
                 <Item
+                    title="Session Inspector Fixture"
+                    subtitle="Tabbed Activity / Session / Files / Diff column"
+                    icon={<Ionicons name="grid-outline" size={28} color="#5856D6" />}
+                    onPress={() => router.push('/dev/inspector-fixture')}
+                    testID="dev-inspector-fixture"
+                />
+                <Item
                     title="Unistyles Demo"
                     subtitle="React Native Unistyles features and capabilities"
                     icon={<Ionicons name="brush-outline" size={28} color="#FF6B6B" />}

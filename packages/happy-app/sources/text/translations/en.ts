@@ -383,6 +383,13 @@ export const en: TranslationStructure = {
         advancedFeatureFooter: "This is an advanced feature. Only change the server if you know what you're doing. You will need to log out and log in again after changing servers."
     },
 
+    inspector: {
+        activity: 'Activity',
+        session: 'Session',
+        files: 'Files',
+        diff: 'Diff',
+        selectFile: 'Select a changed file to see its diff',
+    },
     sessionInfo: {
         // Used by Session Info screen (app/(app)/session/[id]/info.tsx)
         killSession: 'Kill Session',

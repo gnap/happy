@@ -11,7 +11,7 @@ import { getSuggestions } from '@/components/autocomplete/suggestions';
 import { ChatHeaderView } from '@/components/ChatHeaderView';
 import { layout } from '@/components/layout';
 import { ChatList } from '@/components/ChatList';
-import { SessionActivityRail } from '@/components/SessionActivityRail';
+import { SessionInspector } from '@/components/SessionInspector';
 import { Drawer as DrawerLayout } from 'react-native-drawer-layout';
 import { EmptyMessages } from '@/components/EmptyMessages';
 import { VoiceAssistantStatusBar } from '@/components/VoiceAssistantStatusBar';
@@ -20,7 +20,7 @@ import { useActivityRailVisible } from '@/hooks/useActivityRail';
 import { Modal } from '@/modal';
 import { gitStatusSync } from '@/sync/gitStatusSync';
 import { sessionAbort } from '@/sync/ops';
-import { storage, useIsDataReady, useLocalSetting, useRealtimeStatus, useSessionDesktop, useSessionGitStatus, useSessionMessages, useSessionOnline, useSessionProjectGitStatus, useSessionRuntimeEntry, useSessionUsage, useSetting } from '@/sync/storage';
+import { storage, useIsDataReady, useLocalSetting, useRealtimeStatus, useSessionDesktop, useSessionMessages, useSessionOnline, useSessionRuntimeEntry, useSessionUsage, useSetting } from '@/sync/storage';
 import { useSession } from '@/sync/storage';
 import { Session } from '@/sync/storageTypes';
 import { sync } from '@/sync/sync';
@@ -64,10 +64,6 @@ export const SessionView = React.memo((props: { id: string }) => {
     const sessionUsage = useSessionUsage(sessionId);
     // The activity rail is where working-tree changes belong: the composer already carries the
     // controls that belong to writing a message.
-    const projectGitStatus = useSessionProjectGitStatus(sessionId);
-    const sessionGitStatus = useSessionGitStatus(sessionId);
-    const gitStatus = projectGitStatus || sessionGitStatus;
-    const experiments = useSetting('experiments');
     const isDataReady = useIsDataReady();
     /**
      * Whether this screen has to wait for the initial sync at all.
@@ -106,7 +102,7 @@ export const SessionView = React.memo((props: { id: string }) => {
         let startWidth = 0;
         const move = (event: PointerEvent) => {
             if (!active) return;
-            const width = Math.min(360, Math.max(200, Math.round(startWidth - (event.clientX - startX))));
+            const width = Math.min(360, Math.max(240, Math.round(startWidth - (event.clientX - startX))));
             setRailWidth(width);
         };
         const up = () => {
@@ -140,7 +136,7 @@ export const SessionView = React.memo((props: { id: string }) => {
             railDragStart.current = railWidth;
         },
         onPanResponderMove: (_, gesture) => {
-            setRailWidth(Math.min(360, Math.max(200, Math.round(railDragStart.current - gesture.dx))));
+            setRailWidth(Math.min(360, Math.max(240, Math.round(railDragStart.current - gesture.dx))));
         },
     }), [railWidth]);
     /**
@@ -312,18 +308,18 @@ export const SessionView = React.memo((props: { id: string }) => {
         </View>
     );
 
-    const renderActivityRail = (fillHeight: boolean) => session ? (
-        <SessionActivityRail
+    const renderInspector = (fillHeight: boolean) => session ? (
+        <SessionInspector
+            sessionId={sessionId}
+            session={session}
             width={fillHeight ? layout.activityRailWidth : railWidth}
+            fillHeight={fillHeight}
+            topInset={isLandscape ? 0 : safeArea.top}
             tasks={session.agentState?.backgroundTasks ?? null}
             subagents={session.agentState?.subagents ?? null}
             goal={getActiveGoal(session)}
             crons={isSessionOnline ? (session.agentState?.crons ?? null) : null}
-            changes={gitStatus}
-            topInset={isLandscape ? 0 : safeArea.top}
-            fillHeight={fillHeight}
             onOpenSubagent={(id) => router.push(`/session/${sessionId}/agent/${id}`)}
-            onOpenChanges={experiments ? () => router.push(`/session/${sessionId}/files`) : undefined}
         />
     ) : null;
 
@@ -345,7 +341,7 @@ export const SessionView = React.memo((props: { id: string }) => {
                     {...railResize.panHandlers}
                 />
             )}
-            {renderActivityRail(false)}
+            {renderInspector(false)}
         </View>
     ) : activityDrawerAvailable && session ? (
         <DrawerLayout
@@ -358,7 +354,7 @@ export const SessionView = React.memo((props: { id: string }) => {
             swipeEdgeWidth={32}
             drawerStyle={{ width: layout.activityRailWidth }}
             style={{ flex: 1 }}
-            renderDrawerContent={() => renderActivityRail(true)}
+            renderDrawerContent={() => renderInspector(true)}
         >
             {conversationColumn}
         </DrawerLayout>

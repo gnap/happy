@@ -129,6 +129,7 @@ export default function Restore() {
                     />
 
                     <RoundButton
+                        testID="restore-account-submit"
                         title={t('connect.restoreAccount')}
                         action={handleRestore}
                     />

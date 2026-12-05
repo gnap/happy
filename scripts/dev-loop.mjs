@@ -20,8 +20,12 @@ import { spawn, spawnSync } from 'node:child_process';
 import { createPrivateKey, createPublicKey, randomBytes, sign } from 'node:crypto';
 import fs from 'node:fs';
 import fsp from 'node:fs/promises';
+import { createRequire } from 'node:module';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+
+// The same secretbox the legacy account encryption uses; the dev-loop account is a legacy one.
+const nacl = createRequire(import.meta.url)('tweetnacl');
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const appDir = path.join(repoRoot, 'packages/happy-app');
@@ -249,6 +253,91 @@ async function ensureAccount() {
     return createAccount();
 }
 
+/**
+ * One session row for the layout tests.
+ *
+ * The web suite asserts the sidebar's row rhythm against a session named `happy-dev-session`.
+ * A daemon lane can create a real one, but the suite must not depend on the daemon being paired;
+ * this writes the same encrypted row through the server API. The tag is stable, so re-running the
+ * loop loads the existing session instead of stacking another one.
+ */
+async function seedDevSession(account) {
+    const secret = Buffer.from(account.secret, 'base64url');
+    const metadata = {
+        path: '/tmp/happy-dev-session',
+        host: 'dev-loop',
+        version: 'dev-loop',
+        os: 'darwin',
+        machineId: '00000000-0000-4000-8000-000000000000',
+        flavor: 'claude',
+        startedFromDaemon: false,
+        sandbox: null,
+        dangerouslySkipPermissions: false,
+    };
+    const nonce = randomBytes(nacl.secretbox.nonceLength);
+    const ciphertext = nacl.secretbox(Buffer.from(JSON.stringify(metadata)), nonce, secret);
+    const payload = Buffer.concat([nonce, Buffer.from(ciphertext)]).toString('base64');
+    const response = await fetch(`${serverUrl}/v1/sessions`, {
+        method: 'POST',
+        headers: {
+            authorization: `Bearer ${account.token}`,
+            'content-type': 'application/json',
+        },
+        body: JSON.stringify({
+            tag: 'happy-dev-session',
+            metadata: payload,
+            agentState: null,
+        }),
+    });
+    if (!response.ok) {
+        fail(`session fixture creation failed: ${response.status} ${await response.text()}`);
+    }
+    const sessionId = (await response.json())?.session?.id;
+    if (typeof sessionId !== 'string') {
+        fail('session fixture creation returned no session id');
+    }
+
+    // One user bubble for the transcript-rhythm assertions. The session-protocol shape is the
+    // one the web loop enables; the server dedupes on localId, so re-running the loop is a no-op.
+    const message = {
+        role: 'session',
+        content: {
+            id: 'dev-loop-user-1',
+            time: Date.now(),
+            role: 'user',
+            ev: { t: 'text', text: 'Hello from the dev loop' },
+        },
+        meta: { sentFrom: 'cli' },
+    };
+    const messageNonce = randomBytes(nacl.secretbox.nonceLength);
+    const messageCiphertext = nacl.secretbox(
+        Buffer.from(JSON.stringify(message)),
+        messageNonce,
+        secret,
+    );
+    const messageResponse = await fetch(`${serverUrl}/v3/sessions/${encodeURIComponent(sessionId)}/messages`, {
+        method: 'POST',
+        headers: {
+            authorization: `Bearer ${account.token}`,
+            'content-type': 'application/json',
+        },
+        body: JSON.stringify({
+            messages: [{
+                content: Buffer.concat([messageNonce, Buffer.from(messageCiphertext)]).toString('base64'),
+                localId: 'dev-loop-user-1',
+            }],
+        }),
+    });
+    if (!messageResponse.ok) {
+        // A duplicate localId is expected on a re-run; anything else is a broken fixture.
+        const text = await messageResponse.text();
+        if (!text.includes('duplicate') && !text.includes('already')) {
+            fail(`session fixture message failed: ${messageResponse.status} ${text}`);
+        }
+    }
+    log('seeded the happy-dev-session fixture');
+}
+
 async function ensureWeb() {
     const status = await fetchStatus(webUrl);
     if (status === 200) {
@@ -301,7 +390,8 @@ async function main() {
     await ensureDirs();
     const secret = await masterSecret();
     const server = await ensureServer(secret);
-    await ensureAccount();
+    const account = await ensureAccount();
+    await seedDevSession(account);
 
     if (serverOnly) {
         log(`server kept running at ${serverUrl}`);

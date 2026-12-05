@@ -28,6 +28,10 @@ Sources inspected:
 - the last React Native client before upstream removed it
   (`slopus/happy` `e46a907d2^`), used only as the visual source.
 
+The builds, measured geometry, visual principles and the RN-vs-Electron-vs-UIKit
+trade-offs from running both official clients are recorded in
+[`upstream-visual-reference.md`](upstream-visual-reference.md).
+
 Target:
 
 - our React Native/Expo App (`packages/happy-app`);
@@ -80,6 +84,14 @@ Done:
 - per-turn closing line: Completed / Steered / live activity summary;
 - turn-start harness icon, time, trace toggle; settled turns hide traces by
   default;
+- the right rail is now a tabbed inspector — Activity, Session, Files, Diff —
+  in one column on wide layouts and in the same swipe-over drawer in portrait,
+  mirroring Mac's tabbed sidebar; the activity rail remains the default tab;
+  the navigation sidebar and inspector both open at 288 px, the inspector's
+  drag floor is 240, and a phone in landscape keeps the chat readable by
+  leaving the inspector in the header drawer below 1000 px;
+- web/Tauri read at Desktop's 880 px content column; tablets keep the native
+  iOS client's 800 px column;
 - long-press Copy card for user and assistant blocks;
 - composer: full width, focus frame, anchored glass menus, Profile/Model/Effort,
   attach menu, Stop long-press;
@@ -100,7 +112,9 @@ Partial or intentionally different:
 ### 3.2 Architecture work
 
 - Desktop workspace imported and validated as a standalone pnpm workspace,
-  including a local Happy Agent + DeepSeek session run; not bridged.
+  including a local Happy Agent + DeepSeek session run; not bridged. (The
+  Happy Agent × DeepSeek support question was answered as a one-off report; it
+  is not a workstream here and needs no port code.)
 - Native performance migration and native channel port remain assessments with
   no product code.
 - No protocol or server changes were needed for the visual port. Two
@@ -227,9 +241,29 @@ independently.
 
 ## 7. Verification
 
+Status 2026-12-05: the isolated web loop runs its full suite green — 17/17 — against a fixture
+seeded by the runner (`happy-dev-session`: one encrypted session plus a session-protocol user
+message). The suite no longer depends on a paired daemon. The iOS simulator lane is also
+operational: JDK 21, Maestro 2.13.0, a simulator build, and a restore flow that handles the
+dev-menu onboarding and the review prompt; `.dev-loop/artifacts/ios-home.png` is captured from the
+authenticated home.
+
 - `yarn typecheck` passes.
-- Web dev-loop: 15 tests pass.
-- Maestro: `chat-surface.yml`, `chat-turns.yml`, `message-copy.yml` pass.
+- Web dev-loop: 17 tests pass.
+- Maestro: `restore-dev-account.yml`, `home-layout.yml`,
+  `inspector-fixture.yml` and `activity-rail-fixture.yml` pass on the dedicated
+  simulator. `home-layout.yml` reads the composer by `composer-input`, and the
+  fixture flow's header back tap accepts `Back|返回`, so neither depends on the
+  device language. The `chat-surface.yml`, `chat-turns.yml`, `message-copy.yml`
+  flows still need their `APP_ID` argument when run by hand.
+- The Desktop client has been built and run from a sandbox; the native iOS client
+  has been built, installed, and signed in to the isolated account at
+  `http://127.0.0.1:3305`. Unpatched, it shows the CLI session's assistant text
+  as `session.unknown.text`; the protocol evaluation and the two-field decoder
+  fix that makes the same build render `DeepSeek ready` are in
+  [`upstream-visual-reference.md`](upstream-visual-reference.md) §8. The fix is
+  confined to the ignored reference checkout; our CLI and wire schema stay as
+  they are. See the same document for the measured geometry and screenshots.
 - Full unit suite still reports five failures. Two reducer failures reproduce
   on the unmodified HEAD; the other three (accountProof collection, apiGithub
   and a typesRaw case) are pre-existing failures outside this line. The count

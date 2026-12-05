@@ -1,4 +1,4 @@
-appId: com.slopus.happy.dev.personal
+appId: ${APP_ID}
 ---
 # Restores the isolated dev-loop account into the development build.
 # Usage: maestro test -e BACKUP_KEY=XXXXX-... .maestro/restore-dev-account.yml
@@ -14,7 +14,23 @@ appId: com.slopus.happy.dev.personal
       - tapOn: "http://"
       - inputText: "http://localhost:8083"
       - tapOn: "Connect"
-# A fresh account gets the one-time App Store review prompt over the home screen.
+# A fresh simulator shows the developer-menu onboarding once. Dismissing it is the other one-time
+# step this flow used to leave to a person.
+- runFlow:
+    when:
+      visible: ".*This is the developer menu.*"
+    commands:
+      - tapOn: "Continue"
+# "Continue" opens the developer menu itself; its close control carries no text, so close it by
+# position (the X in the sheet's top-right) before the app's own screen can be driven.
+- runFlow:
+    when:
+      visible: "Go home"
+    commands:
+      - tapOn:
+          point: "90%,24%"
+# A fresh account gets the one-time App Store review prompt over the home screen; it follows the
+# device language, and this simulator is Chinese.
 - runFlow:
     when:
       visible: "Enjoying the app?"
@@ -22,18 +38,59 @@ appId: com.slopus.happy.dev.personal
       - tapOn: "Not really"
 - runFlow:
     when:
-      visible: "Link or restore account"
+      visible: "不太喜欢"
     commands:
-      - tapOn: "Link or restore account"
-      - tapOn: "Restore with Secret Key Instead"
+      - tapOn: "不太喜欢"
+# A previous interrupted run may have left the app on the manual restore form. Finish it there.
+- runFlow:
+    when:
+      visible:
+        id: "restore-secret-input"
+    commands:
       - tapOn:
           id: "restore-secret-input"
       - inputText: ${BACKUP_KEY}
-      - tapOn: "Restore Account"
-      # Manual restore pops back to the QR screen; one more back lands on the authenticated home.
+      - hideKeyboard
+      - tapOn:
+          id: "restore-account-submit"
+      - waitForAnimationToEnd
+
+# The welcome and restore screens are localized; their controls carry test ids so the flow does
+# not depend on the simulator's language.
+- runFlow:
+    when:
+      visible:
+        id: "welcome-link-or-restore"
+    commands:
+      - tapOn:
+          id: "welcome-link-or-restore"
+      - tapOn:
+          id: "restore-with-secret-key"
+      - waitForAnimationToEnd
       - extendedWaitUntil:
-          visible: "Link New Device"
-          timeout: 120000
+          visible:
+            id: "restore-secret-input"
+          timeout: 15000
+      - tapOn:
+          id: "restore-secret-input"
+      - inputText: ${BACKUP_KEY}
+      - hideKeyboard
+      - tapOn:
+          id: "restore-account-submit"
+      - waitForAnimationToEnd
+
+# Manual restore returns to the QR screen; its header back control is localized. Accept the
+# simulator's language and the English label; when the account change already landed on home,
+# neither is visible and the flow goes straight to the pill.
+- runFlow:
+    when:
+      visible: "返回"
+    commands:
+      - tapOn: "返回"
+- runFlow:
+    when:
+      visible: "Back"
+    commands:
       - tapOn: "Back"
 # The authenticated home is the account pill over the session list; this holds whether the list
 # is empty or has sessions.

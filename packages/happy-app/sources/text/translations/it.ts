@@ -423,6 +423,13 @@ export const it: TranslationStructure = {
         advancedFeatureFooter: 'Questa è una funzionalità avanzata. Cambia il server solo se sai cosa stai facendo. Dovrai disconnetterti e accedere di nuovo dopo aver cambiato server.'
     },
 
+    inspector: {
+        activity: 'Attività',
+        session: 'Sessione',
+        files: 'File',
+        diff: 'Differenze',
+        selectFile: 'Seleziona un file modificato per vedere il diff',
+    },
     sessionInfo: {
         // Used by Session Info screen (app/(app)/session/[id]/info.tsx)
         killSession: 'Termina sessione',

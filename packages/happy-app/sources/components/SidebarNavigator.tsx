@@ -8,7 +8,11 @@ import { Platform, View, useWindowDimensions } from 'react-native';
 import { useSidebar } from './SidebarContext';
 
 // Shared constant — also imported by ChatHeaderView for the Tauri resize delta.
-export const DESKTOP_SIDEBAR_WIDTH = 280;
+/**
+ * Desktop's navigation column opens at 288, the same measure as the inspector on the opposite
+ * edge. The two panels mirror each other; 280 left the pair visibly off by eight pixels.
+ */
+export const DESKTOP_SIDEBAR_WIDTH = 288;
 
 // ─── Desktop layout (web / Tauri) ────────────────────────────────────────────
 //

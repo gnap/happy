@@ -1,4 +1,4 @@
-appId: com.slopus.happy.dev.personal
+appId: ${APP_ID}
 ---
 # Long-pressing a user or assistant block opens the native client's Copy card
 # at the finger: not the system edit menu, not a sheet, and not a modal.
