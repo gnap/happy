@@ -437,6 +437,28 @@ test('a stale steering flag does not turn a successful turn into Steered', async
     await expect(page.getByText('Completed in 0s', { exact: true })).toHaveCount(2);
 });
 
+test('a finished turn closes while a background task is still running', async ({ context, page }) => {
+    await seedIsolatedAuth(context);
+    await page.goto('/dev/chat-turns?background=1');
+
+    // A background task is not this turn. Its row still exists in agentState, but the
+    // user's turn settled when its own boundary arrived, so both closing lines are drawn.
+    await expect(page.getByTestId('turn-summary')).toHaveCount(2, { timeout: 60_000 });
+    await expect(page.getByTestId('live-turn-summary')).toHaveCount(0);
+});
+
+test('a promptless background turn closes on its own boundary', async ({ context, page }) => {
+    await seedIsolatedAuth(context);
+    await page.goto('/dev/chat-turns?promptless-turn=1');
+
+    // The background notification woke the agent without a user prompt. It is still a turn:
+    // it gets its own closing line, and the user's turn before it closes too.
+    await expect(page.getByTestId('turn-summary')).toHaveCount(2, { timeout: 60_000 });
+    await expect(page.getByText('The background task finished.', { exact: true })).toBeVisible();
+    await expect(page.getByText('The user turn finished.', { exact: true })).toBeVisible();
+    await expect(page.getByTestId('live-turn-summary')).toHaveCount(0);
+});
+
 test('a task-end with content after it does not close the running turn', async ({ context, page }) => {
     await seedIsolatedAuth(context);
     await page.goto('/dev/chat-turns?midturn=1');

@@ -10,6 +10,7 @@ import { GOAL_STATUS_ICONS, type GoalStatus } from '@/utils/goalUtils';
 import {
     activityTaskText,
     groupActivityTasks,
+    isLiveActivityTask,
     subagentActivityTasks,
     type ActivityTask,
 } from '@/utils/activityTasks';
@@ -63,9 +64,7 @@ export const SessionActivityRail = React.memo(function SessionActivityRail({
     const styles = stylesheet;
     const { theme } = useUnistyles();
     const now = Date.now();
-    const liveTasks = (tasks ?? []).filter((task) => !(
-        task.status === 'running' && task.deadlineAt !== undefined && task.deadlineAt + 60_000 < now
-    ));
+    const liveTasks = (tasks ?? []).filter((task) => isLiveActivityTask(task, now));
     const groups = groupActivityTasks(liveTasks);
     const subagentTasks = subagentActivityTasks(subagents);
     const cronList = Object.values(crons ?? {});
