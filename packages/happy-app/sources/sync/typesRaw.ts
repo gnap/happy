@@ -88,6 +88,7 @@ const agentEventSchema = z.discriminatedUnion('type', [z.object({
     type: z.literal('turn-start'),
     turn: z.string(),
     prompt: z.string().optional(),
+    origin: z.string().optional(),
 }), z.object({
     type: z.literal('permission-result'),
     call: z.string(),
@@ -152,6 +153,7 @@ const sessionFileEventSchema = z.object({
 const sessionTurnStartEventSchema = z.object({
     t: z.literal('turn-start'),
     prompt: z.string().min(1).optional(),
+    origin: z.string().min(1).optional(),
 });
 
 const sessionStartEventSchema = z.object({
@@ -878,6 +880,7 @@ function normalizeSessionEnvelopeContent(
                 type: 'turn-start',
                 turn: envelope.turn ?? '',
                 ...(envelope.ev.prompt ? { prompt: envelope.ev.prompt } : {}),
+                ...(envelope.ev.origin ? { origin: envelope.ev.origin } : {}),
             },
             meta,
         } satisfies NormalizedMessage;

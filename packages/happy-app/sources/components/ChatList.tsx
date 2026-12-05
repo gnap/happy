@@ -43,6 +43,8 @@ type AgentTurnRowNode = {
     id: string;
     createdAt: number;
     flavor: string | null | undefined;
+    /** Why an injected turn exists; the identity row marks it with the origin's icon. */
+    origin?: string;
     traces?: { hidden: boolean; onToggle: () => void };
 };
 
@@ -360,17 +362,54 @@ const ChatListInternal = React.memo((props: {
                 && !pendingIds.has(node.id);
         });
 
+        const promptIndexById = new Map<string, number>();
+        for (const index of rawUserIndices) {
+            const node = clustered[index];
+            if (node.kind !== 'user-text') continue;
+            promptIndexById.set(node.id, index);
+            if (node.localId) promptIndexById.set(node.localId, index);
+        }
+        const turnStartIndices = clustered
+            .map((node, index) => (node.kind === 'agent-event' && node.event.type === 'turn-start' ? index : -1))
+            .filter((index) => index >= 0);
         /**
-         * Only a user prompt opens a user-visible turn.
-         *
-         * The CLI also emits promptless turn-starts for internal rounds — a tool call, a
-         * background wake-up, a continuation — and a long session can hold hundreds of them. They
-         * are not turns the reader asked for: anchoring them drew each internal round as its own
-         * Claude turn, with a zero-second `Completed` after it and a new live line for the next
-         * one. Without a protocol field that says a start is a real background turn, treating
-         * them as boundaries is strictly worse than folding them into the prompt's turn.
+         * A promptless turn-start can be a real turn the user did not type — a tool round, a cron
+         * continuation, a background-task wake-up. It is drawn separately, but only when no user
+         * prompt owns it: a normal App message often has a turn-start without `prompt`, and that
+         * start belongs to the message. The nearest older prompt owns the start when no other
+         * turn-start sits between them; a later internal start has the original one in between.
+         * Oldest first, so the original start claims its prompt before a later round.
          */
-        const anchorIndices = [...userIndices].sort((a, b) => a - b);
+        const claimedUserIndices = new Set<number>();
+        const independentTurnStarts: number[] = [];
+        for (const turnStartIndex of [...turnStartIndices].sort((a, b) => b - a)) {
+            const node = clustered[turnStartIndex];
+            const prompt = node.kind === 'agent-event' && node.event.type === 'turn-start'
+                ? node.event.prompt
+                : undefined;
+            let opener = prompt !== undefined ? promptIndexById.get(prompt) : undefined;
+            if (opener === undefined) {
+                opener = userIndices.find((userIndex) =>
+                    userIndex > turnStartIndex
+                    && !turnStartIndices.some((other) => other > turnStartIndex && other < userIndex));
+            }
+            if (opener !== undefined && !claimedUserIndices.has(opener)) {
+                claimedUserIndices.add(opener);
+                continue;
+            }
+            independentTurnStarts.push(turnStartIndex);
+        }
+        const anchorIndices = [...userIndices, ...independentTurnStarts].sort((a, b) => a - b);
+        /** The origin a turn's identity row marks: an injected start, or a peer/cron user turn. */
+        const anchorOriginOf = (node: ChatRowNode): string | undefined => {
+            if (node.kind === 'agent-event' && node.event.type === 'turn-start') {
+                return node.event.origin;
+            }
+            if (node.kind === 'user-text') {
+                return node.meta?.origin === 'auto-continuation' ? 'cron' : node.meta?.origin;
+            }
+            return undefined;
+        };
         const anchorKeyOf = (node: ChatRowNode, index: number): string => {
             if (node.kind === 'user-text') return node.id;
             if (node.kind === 'agent-event' && node.event.type === 'turn-start') {
@@ -468,11 +507,13 @@ const ChatListInternal = React.memo((props: {
             if (settled) {
                 settledTurnIds.add(anchorId);
             }
+            const origin = anchorOriginOf(anchor);
             agentTurnBefore.set(anchorIndex, {
                 kind: 'agent-turn',
                 id: `agent-turn-${anchorId}`,
                 createdAt: anchor.createdAt,
                 flavor: props.metadata?.flavor,
+                ...(origin ? { origin } : {}),
                 traces: settled && hasTraces
                     ? { hidden: !shownTurns.has(anchorId), onToggle: () => toggleTraces(anchorId) }
                     : undefined,
@@ -628,7 +669,7 @@ const ChatListInternal = React.memo((props: {
             );
         }
         if (item.kind === 'agent-turn') {
-            return <AgentTurnRow flavor={item.flavor} createdAt={item.createdAt} traces={item.traces} />;
+            return <AgentTurnRow flavor={item.flavor} createdAt={item.createdAt} origin={item.origin} traces={item.traces} />;
         }
         if (item.kind === 'task-cluster') {
             return (

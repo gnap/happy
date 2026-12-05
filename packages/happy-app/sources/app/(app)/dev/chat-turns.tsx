@@ -169,7 +169,7 @@ const promptlessTurnMessages: Message[] = [
     { kind: 'agent-text', id: 'background-text', localId: null, createdAt: now - 10_100, text: 'The background task finished.' },
     {
         kind: 'agent-event', id: 'background-start', createdAt: now - 10_200,
-        event: { type: 'turn-start', turn: 'background-turn' },
+        event: { type: 'turn-start', turn: 'background-turn', origin: 'cron' },
     },
     { kind: 'agent-event', id: 'user-end', createdAt: now - 20_000, event: { type: 'ready' } },
     { kind: 'agent-text', id: 'user-text', localId: null, createdAt: now - 20_100, text: 'The user turn finished.' },
