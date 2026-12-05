@@ -285,6 +285,28 @@ export async function claudeRemoteLauncher(session: Session): Promise<'switch' |
     // Pop echo: sent once on first SDK message, after Claude starts processing.
     let pendingPopEcho: { echoedMessageId: string; text: string; delivery?: 'steer' | 'queue' } | null = null;
 
+    /** Tell the App (and every other client) that a prompt is waiting in the CLI's queue. */
+    const notePromptQueued = (meta: unknown): void => {
+        const prompt = (meta as { appMessageId?: unknown } | undefined)?.appMessageId;
+        if (typeof prompt !== 'string' || prompt.length === 0) return;
+        session.client.sendSessionProtocolMessage(createEnvelope('agent', {
+            t: 'prompt-state',
+            prompt,
+            state: 'queued',
+        }));
+    };
+
+    /** The deferred prompt has been handed to the SDK and starts its own turn. */
+    const notePromptStarted = (meta: unknown): void => {
+        const prompt = (meta as { appMessageId?: unknown } | undefined)?.appMessageId;
+        if (typeof prompt !== 'string' || prompt.length === 0) return;
+        session.client.sendSessionProtocolMessage(createEnvelope('agent', {
+            t: 'prompt-state',
+            prompt,
+            state: 'started',
+        }));
+    };
+
     function onMessage(message: SDKMessage) {
         // Filter out <synthetic> assistant messages replayed from session history on resume.
         // These are historical messages re-streamed by the SDK when --resume is used.
@@ -694,6 +716,7 @@ export async function claudeRemoteLauncher(session: Session): Promise<'switch' |
                             const pendingPromptId = (p.meta as any)?.appMessageId as string | undefined;
                             if (pendingPromptId) {
                                 session.client.noteTurnPrompt(pendingPromptId);
+                                notePromptStarted(p.meta);
                             }
                             return p;
                         }
@@ -706,6 +729,7 @@ export async function claudeRemoteLauncher(session: Session): Promise<'switch' |
                         if (msg && turnStopping) {
                             logger.debug(`[remote] nextMessage stashing msg to pending (turn stopping): msgHash=${msg.hash?.slice(0,8)}`);
                             pending = { message: msg.message, mode: msg.mode, meta: msg.meta, hash: msg.hash };
+                            notePromptQueued(msg.meta);
                             return null;
                         }
 
@@ -727,6 +751,7 @@ export async function claudeRemoteLauncher(session: Session): Promise<'switch' |
                                 if (modeHash !== null) {
                                     logger.debug('[remote] nextMessage deferring inbox turn (turn in progress, modeHash set)');
                                     pending = { message: msg.message, mode: msg.mode, meta: msg.meta, hash: msg.hash };
+                            notePromptQueued(msg.meta);
                                     return null;
                                 }
                                 inboxHooks?.setInboxTurnActive(true);
@@ -765,6 +790,7 @@ export async function claudeRemoteLauncher(session: Session): Promise<'switch' |
                             if (modeHash && (msg.hash !== modeHash || msg.isolate)) {
                                 logger.info(`[remote] nextMessage returning null (mode changed): modeHash=${modeHash?.slice(0,8)} msgHash=${msg.hash?.slice(0,8)} isolate=${msg.isolate}`);
                                 pending = { message: msg.message, mode: msg.mode, meta: msg.meta, hash: msg.hash };
+                            notePromptQueued(msg.meta);
                                 return null;
                             }
                             // When a permission request is pending (e.g. AskUserQuestion),
@@ -783,6 +809,7 @@ export async function claudeRemoteLauncher(session: Session): Promise<'switch' |
                                 permissionHandler.handleModeChange(msg.mode.permissionMode);
                                 logger.debug('[remote] nextMessage deferring message (permission request pending)');
                                 pending = { message: msg.message, mode: msg.mode, meta: msg.meta, hash: msg.hash };
+                            notePromptQueued(msg.meta);
                                 // Wait for the permission to settle instead of returning null: null
                                 // ends the turn, and ending the turn resets the permission handler —
                                 // which rejects the very request the user is about to confirm
@@ -804,6 +831,7 @@ export async function claudeRemoteLauncher(session: Session): Promise<'switch' |
                                     const heldPromptId = (held.meta as any)?.appMessageId as string | undefined;
                                     if (heldPromptId) {
                                         session.client.noteTurnPrompt(heldPromptId);
+                                        notePromptStarted(held.meta);
                                     }
                                 }
                                 return held;
