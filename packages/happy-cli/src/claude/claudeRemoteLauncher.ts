@@ -901,6 +901,16 @@ export async function claudeRemoteLauncher(session: Session): Promise<'switch' |
                     onThinkingChange: (t) => {
                         session.onThinkingChange(t);
                     },
+                    onFailed: (error) => {
+                        // The SDK process is gone; close the protocol turn so the App does not
+                        // keep a live line open for a process that cannot answer.
+                        logger.debug('[remote]: session failed', formatLaunchError(error));
+                        session.client.closeClaudeSessionTurn('failed');
+                        session.client.sendSessionEvent({
+                            type: 'message',
+                            message: 'Process exited unexpectedly',
+                        });
+                    },
                     claudeEnvVars: session.claudeEnvVars,
                     claudeEnvVarsGeneration: session.claudeEnvVarsGeneration,
                     getClaudeEnvVarsGeneration: () => session.claudeEnvVarsGeneration,
