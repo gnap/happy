@@ -360,27 +360,47 @@ const ChatListInternal = React.memo((props: {
                 && !pendingIds.has(node.id);
         });
 
-        const promptIdsInWindow = new Set<string>();
+        const promptIndexById = new Map<string, number>();
         for (const index of rawUserIndices) {
             const node = clustered[index];
             if (node.kind !== 'user-text') continue;
-            promptIdsInWindow.add(node.id);
-            if (node.localId) promptIdsInWindow.add(node.localId);
+            promptIndexById.set(node.id, index);
+            if (node.localId) promptIndexById.set(node.localId, index);
         }
+        const turnStartIndices = clustered
+            .map((node, index) => (node.kind === 'agent-event' && node.event.type === 'turn-start' ? index : -1))
+            .filter((index) => index >= 0);
         /**
          * A turn can begin without a user prompt: a background task completion wakes the agent
          * with an internal prompt, and a long turn's own prompt can be outside the loaded window.
-         * The turn-start is then the only boundary the transcript has, and it must divide turns
-         * exactly like a user prompt does. A turn-start whose prompt is in the window is skipped:
-         * that prompt is already the anchor.
+         * Such a turn-start is an anchor of its own.
+         *
+         * A normal turn-start, however, often carries no `prompt` even though the user message is
+         * right there. It must not become a second anchor for that message. It belongs to the
+         * nearest older prompt only when no other turn-start sits between the two — the original
+         * turn's own start. A later background start has that start in between, so it stays
+         * independent. Oldest first, so the original start claims its prompt before a later one.
          */
-        const agentTurnIndices = clustered
-            .map((node, index) => (node.kind === 'agent-event'
-                && node.event.type === 'turn-start'
-                && (node.event.prompt === undefined || !promptIdsInWindow.has(node.event.prompt))
-                ? index : -1))
-            .filter((index) => index >= 0);
-        const anchorIndices = [...userIndices, ...agentTurnIndices].sort((a, b) => a - b);
+        const claimedUserIndices = new Set<number>();
+        const independentTurnStarts: number[] = [];
+        for (const turnStartIndex of [...turnStartIndices].sort((a, b) => b - a)) {
+            const node = clustered[turnStartIndex];
+            const prompt = node.kind === 'agent-event' && node.event.type === 'turn-start'
+                ? node.event.prompt
+                : undefined;
+            let opener = prompt !== undefined ? promptIndexById.get(prompt) : undefined;
+            if (opener === undefined) {
+                opener = userIndices.find((userIndex) =>
+                    userIndex > turnStartIndex
+                    && !turnStartIndices.some((other) => other > turnStartIndex && other < userIndex));
+            }
+            if (opener !== undefined && !claimedUserIndices.has(opener)) {
+                claimedUserIndices.add(opener);
+                continue;
+            }
+            independentTurnStarts.push(turnStartIndex);
+        }
+        const anchorIndices = [...userIndices, ...independentTurnStarts].sort((a, b) => a - b);
         const anchorKeyOf = (node: ChatRowNode, index: number): string => {
             if (node.kind === 'user-text') return node.id;
             if (node.kind === 'agent-event' && node.event.type === 'turn-start') {

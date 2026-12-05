@@ -459,6 +459,17 @@ test('a promptless background turn closes on its own boundary', async ({ context
     await expect(page.getByTestId('live-turn-summary')).toHaveCount(0);
 });
 
+test('a promptless turn-start does not split a normal turn into two', async ({ context, page }) => {
+    await seedIsolatedAuth(context);
+    await page.goto('/dev/chat-turns?single-turn=1');
+
+    // Claude's turn-start often omits the prompt even though the user message is right there.
+    // It belongs to that message, so the turn is drawn once, not once per boundary.
+    await expect(page.getByTestId('turn-summary')).toHaveCount(1, { timeout: 60_000 });
+    await expect(page.getByTestId('agent-turn-row')).toHaveCount(1);
+    await expect(page.getByTestId('live-turn-summary')).toHaveCount(0);
+});
+
 test('a task-end with content after it does not close the running turn', async ({ context, page }) => {
     await seedIsolatedAuth(context);
     await page.goto('/dev/chat-turns?midturn=1');
