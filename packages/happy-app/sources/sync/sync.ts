@@ -81,7 +81,7 @@ import { fetchFeed } from './apiFeed';
 import { FeedItem } from './feedTypes';
 import { UserProfile } from './friendTypes';
 import { resolveMessageModeMeta, resolveMessageProfileEnv, resolveMessageProxyViaRelay } from './messageMeta';
-import { loadMessageCache, loadOlderCachedMessages, saveMessageCache, clearMessageCache, clearAllMessageCaches, preloadSessionCacheDB, getCachedLastSeq, compactCacheMessages } from './cache/messageCache';
+import { loadMessageCache, loadOlderCachedMessages, saveMessageCache, clearMessageCache, clearAllMessageCaches, preloadSessionCacheDB, getCachedLastSeq } from './cache/messageCache';
 import { mergePageIntoWindow } from './messageIdentity';
 import { findMessageGaps, type SessionMessageGap } from './messageGaps';
 import { MAX_CACHED_MESSAGES } from './cache/limits';
@@ -1439,10 +1439,9 @@ class Sync {
         const servedByDaemon = this.preferredChannel(sessionId) !== 'server';
         // The store may hold a whole session in memory; the cache keeps the newest window and lets
         // the channel page the rest back if it is needed. `messages` is sorted newest-first.
-        const cacheWindow = compactCacheMessages(sessionMsgs.messages);
-        const cachedMessages = cacheWindow.length > MAX_CACHED_MESSAGES
-            ? cacheWindow.slice(0, MAX_CACHED_MESSAGES)
-            : cacheWindow;
+        const cachedMessages = sessionMsgs.messages.length > MAX_CACHED_MESSAGES
+            ? sessionMsgs.messages.slice(0, MAX_CACHED_MESSAGES)
+            : sessionMsgs.messages;
         const saved = await saveMessageCache(session, cachedMessages, sessionMsgs.reducerState, lastSeq, oldestSeq, hasOlderMessages, servedByDaemon);
         // The window's anchors are written only once the messages they describe are on disk, and
         // never before. A crash between the two then leaves anchors *older* than the window they
@@ -4329,14 +4328,9 @@ class Sync {
      * Fetch the next older page of messages (100 before the currently oldest loaded seq).
      * Called when the user scrolls to the top of the message list.
      */
-    fetchOlderMessages = async (sessionId: string, opts?: { force?: boolean }): Promise<void> => {
+    fetchOlderMessages = async (sessionId: string): Promise<void> => {
         const stateNow = getSessionMessages(sessionId);
         if (!stateNow?.hasOlderMessages || stateNow.isLoadingOlder) return;
-        if (stateNow.olderPaused && !opts?.force) return;
-        if (opts?.force) {
-            storage.getState().resumeOlder(sessionId);
-        }
-        storage.getState().setOlderError(sessionId, null);
 
         // The local cache is a page source in its own right. Opening reads only the newest
         // sixty rows, while the same save wrote up to five hundred; the rows immediately behind
@@ -4354,22 +4348,10 @@ class Sync {
                 100,
             );
             if (cached && cached.messages.length > 0) {
-                // The cache page is contiguous in LOCAL order. Its server seqs only advance the
-                // server cursor when they actually abut it; otherwise the page is shown, but
-                // the server cursor stays where it was until a page that does abut arrives.
                 const cachedOldestSeq = minSeqOf(cached.messages);
-                const cachedNewestSeq = maxSeqOf(cached.messages);
-                const abutsServerCursor = cachedNewestSeq === 0
-                    || stateNow.oldestSeq === 0
-                    || cachedNewestSeq >= stateNow.oldestSeq - 1;
-                const newOldestSeq = abutsServerCursor && cachedOldestSeq > 0
-                    ? cachedOldestSeq
-                    : stateNow.oldestSeq;
+                const newOldestSeq = cachedOldestSeq > 0 ? cachedOldestSeq : stateNow.oldestSeq;
                 const hasOlder = cached.hasMore || stateNow.hasOlderMessages;
-                const beforeVisible = stateNow.messages.length;
                 storage.getState().applyCachedOlderMessages(sessionId, cached.messages, newOldestSeq, hasOlder);
-                const afterVisible = getSessionMessages(sessionId)?.messages.length ?? beforeVisible;
-                storage.getState().noteOlderPage(sessionId, afterVisible > beforeVisible);
                 void this.saveSessionCache(sessionId, {
                     lastSeq: this.sessionLastSeq.get(sessionId) ?? 0,
                     oldestSeq: newOldestSeq,
@@ -4436,19 +4418,6 @@ class Sync {
                 // Keep only messages strictly before the current oldest to avoid overlap
                 const olderApiMessages = messages.filter(m => m.seq < oldestSeq);
 
-                // An empty page is the server saying there is nothing older; a page whose
-                // newest seq is not adjacent would join two ranges across a hole, so it is
-                // refused rather than merged.
-                if (messages.length === 0) {
-                    storage.getState().applyOlderMessages(sessionId, [], oldestSeq, false);
-                    return;
-                }
-                const olderPageMaxSeq = maxSeqOf(olderApiMessages);
-                if (olderPageMaxSeq > 0 && olderPageMaxSeq < oldestSeq - 1) {
-                    log.log(`💬 fetchOlderMessages: refusing a disjoint page for ${sessionId} (page max ${olderPageMaxSeq}, cursor ${oldestSeq})`);
-                    return;
-                }
-
                 // Compute new oldestSeq from the raw API messages (seq is always present there)
                 let newOldestSeq = oldestSeq;
                 for (const m of olderApiMessages) {
@@ -4478,10 +4447,7 @@ class Sync {
                     }
                 }
 
-                const beforeVisible = currentState.messages.length;
                 storage.getState().applyOlderMessages(sessionId, normalizedMessages, newOldestSeq, newHasOlderMessages);
-                const afterVisible = getSessionMessages(sessionId)?.messages.length ?? beforeVisible;
-                storage.getState().noteOlderPage(sessionId, afterVisible > beforeVisible);
 
                 // Persist updated cache, with the window this page established.
                 void this.saveSessionCache(sessionId, {
@@ -4491,7 +4457,6 @@ class Sync {
                 });
             } catch (err) {
                 log.log(`💬 fetchOlderMessages failed for ${sessionId}: ${err}`);
-                storage.getState().setOlderError(sessionId, err instanceof Error ? err.message : String(err));
             } finally {
                 // In `finally`, because a path that returns early — a window that no longer wants
                 // older messages — used to leave the flag set, and the spinner above the history
@@ -4616,18 +4581,7 @@ class Sync {
                 const oldestSeq = read.messages.length > 0
                     ? minSeqOf(read.messages)
                     : getSessionMessages(sessionId)?.oldestSeq ?? 0;
-                const beforeVisible = getSessionMessages(sessionId)?.messages.length ?? 0;
-                if (read.reset) {
-                    // The daemon did not honour the requested older anchor. This page is a
-                    // range of its own, not a predecessor of the held window; replacing is
-                    // the only merge that cannot leave a hole between the two.
-                    const newestSeq = maxSeqOf(read.messages);
-                    storage.getState().replaceWindow(sessionId, read.messages, oldestSeq, newestSeq, read.hasOlder);
-                } else {
-                    storage.getState().applyOlderMessages(sessionId, read.messages, oldestSeq, read.hasOlder);
-                }
-                const afterVisible = getSessionMessages(sessionId)?.messages.length ?? beforeVisible;
-                storage.getState().noteOlderPage(sessionId, afterVisible > beforeVisible);
+                storage.getState().applyOlderMessages(sessionId, read.messages, oldestSeq, read.hasOlder);
                 void this.saveSessionCache(
                     sessionId,
                     { lastSeq: this.sessionLastSeq.get(sessionId) ?? 0, oldestSeq, hasOlderMessages: read.hasOlder },
@@ -4636,7 +4590,6 @@ class Sync {
                 log.log(`📡 fetchOlderViaDaemon: ${read.messages.length} older read for ${sessionId} (hasOlder=${read.hasOlder})`);
             } catch (error) {
                 log.log(`📡 fetchOlderViaDaemon failed for ${sessionId}: ${String(error)}`);
-                storage.getState().setOlderError(sessionId, error instanceof Error ? error.message : String(error));
             } finally {
                 // Every outcome clears the gate: a successful page used to
                 // leave it set, so the next `onEndReached` returned early and
@@ -5901,7 +5854,7 @@ class Sync {
             // The page becomes the window: everything before it is "older", reachable by scrolling,
             // and nothing that was held is merged with it — merging is what would hide the range
             // between them.
-            storage.getState().replaceWindow(sessionId, read.messages, oldestSeq, newestSeq, read.hasOlder);
+            storage.getState().applyWindow(sessionId, read.messages, oldestSeq, newestSeq, read.hasOlder);
             this.sessionLastSeq.set(sessionId, Math.max(this.sessionLastSeq.get(sessionId) ?? 0, newestSeq));
         } else if (!replace) {
             // Adjacent by construction, so the shared pipeline's append and dedup apply: a repeat

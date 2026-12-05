@@ -122,12 +122,6 @@ export interface SessionMessages {
     hasOlderMessages: boolean;
     /** True while an older-messages fetch is in flight */
     isLoadingOlder: boolean;
-    /** Last older-page failure, if the reader can retry it. */
-    olderError?: string | null;
-    /** Stopped auto-paging after repeated pages with no visible rows. */
-    olderPaused?: boolean;
-    /** Consecutive older pages that added no visible row. */
-    olderEmptyPages?: number;
     /** True while a fetchMessages (incremental/cold-start) call is in flight */
     isFetching: boolean;
 }
@@ -359,18 +353,7 @@ interface StorageState {
      * starting over, and this is that statement — the page becomes the whole window.
      */
     applyWindow: (sessionId: string, messages: NormalizedMessage[], oldestSeq: number, newestSeq: number, hasOlderMessages: boolean) => void;
-    /**
-     * Makes a page the whole window. Used when a source says its cursor was not honoured
-     * (a reset) or when a replacement page is strictly newer than what is held: the page is a
-     * new range, and merging it with the old one would join two ranges across a hole.
-     */
-    replaceWindow: (sessionId: string, messages: NormalizedMessage[], oldestSeq: number, newestSeq: number, hasOlderMessages: boolean) => void;
     setLoadingOlder: (sessionId: string, loading: boolean) => void;
-    setOlderError: (sessionId: string, error: string | null) => void;
-    /** Records whether an older page added a visible row; pauses after five empty pages. */
-    noteOlderPage: (sessionId: string, addedVisible: boolean) => void;
-    /** Clears the pause/error before a reader-requested Load more. */
-    resumeOlder: (sessionId: string) => void;
     applySettings: (settings: Settings, version: number) => void;
     applySettingsLocal: (settings: Partial<Settings>) => void;
     applyLocalSettings: (settings: Partial<LocalSettings>) => void;
@@ -1704,36 +1687,6 @@ export const storage = create<StorageState>()((set, get) => {
                 isFetching: false,
             });
         },
-        replaceWindow: (sessionId: string, messages: NormalizedMessage[], oldestSeq: number, newestSeq: number, hasOlderMessages: boolean) => {
-            bump('storeWrites');
-            bump('messagesApplied', messages.length);
-            const session = sessionLive.get(sessionId);
-            const reducerState = createReducer();
-            const reducerResult = reducer(reducerState, messages, session?.agentState ?? undefined);
-            const messagesMap: Record<string, Message> = {};
-            for (const msg of reducerResult.messages) {
-                messagesMap[msg.id] = msg;
-            }
-            const visible = visibleWindow(
-                collapseDuplicateMessages(Object.values(messagesMap).sort((a, b) => b.createdAt - a.createdAt))
-            );
-            const totalSeq = session?.seq ?? 0;
-            sessionMessagesLive.set(sessionId, {
-                messages: visible.messages,
-                messagesMap: visible.messagesMap,
-                reducerState,
-                isLoaded: true,
-                oldestSeq,
-                newestSeq,
-                cachedBitmap: computeBitmap(oldestSeq, newestSeq, totalSeq),
-                hasOlderMessages,
-                isLoadingOlder: false,
-                isFetching: false,
-                olderError: null,
-                olderPaused: false,
-                olderEmptyPages: 0,
-            });
-        },
         setNewestSeq: (sessionId: string, newestSeq: number) => {
             const existing = sessionMessagesLive.get(sessionId);
             if (!existing) return;
@@ -1817,35 +1770,6 @@ export const storage = create<StorageState>()((set, get) => {
             const existing = sessionMessagesLive.get(sessionId);
             if (!existing || existing.isLoadingOlder === loading) return;
             sessionMessagesLive.set(sessionId, { ...existing, isLoadingOlder: loading });
-        },
-        setOlderError: (sessionId: string, error: string | null) => {
-            const existing = sessionMessagesLive.get(sessionId);
-            if (!existing || (existing.olderError ?? null) === error) return;
-            sessionMessagesLive.set(sessionId, { ...existing, olderError: error });
-        },
-        noteOlderPage: (sessionId: string, addedVisible: boolean) => {
-            const existing = sessionMessagesLive.get(sessionId);
-            if (!existing) return;
-            const emptyPages = addedVisible ? 0 : (existing.olderEmptyPages ?? 0) + 1;
-            const paused = emptyPages >= 5;
-            if (existing.olderEmptyPages === emptyPages && existing.olderPaused === paused) return;
-            sessionMessagesLive.set(sessionId, {
-                ...existing,
-                olderEmptyPages: emptyPages,
-                olderPaused: paused,
-                olderError: null,
-            });
-        },
-        resumeOlder: (sessionId: string) => {
-            const existing = sessionMessagesLive.get(sessionId);
-            if (!existing) return;
-            if (!existing.olderPaused && (existing.olderError ?? null) === null) return;
-            sessionMessagesLive.set(sessionId, {
-                ...existing,
-                olderPaused: false,
-                olderEmptyPages: 0,
-                olderError: null,
-            });
         },
         applySettingsLocal: (settings: Partial<Settings>) => set((state) => {
             saveSettings(applySettings(state.settings, settings), state.settingsVersion ?? 0);
@@ -2931,7 +2855,7 @@ export function useOutboxEntry(localId: string | null | undefined): OutboxEntry 
     return storage((state) => (localId ? state.outbox[localId] ?? null : null));
 }
 
-export function useSessionMessages(sessionId: string): { messages: Message[], isLoaded: boolean, hasOlderMessages: boolean, isLoadingOlder: boolean, isFetching: boolean, oldestSeq: number, newestSeq: number, cachedBitmap: number, olderError: string | null, olderPaused: boolean } {
+export function useSessionMessages(sessionId: string): { messages: Message[], isLoaded: boolean, hasOlderMessages: boolean, isLoadingOlder: boolean, isFetching: boolean, oldestSeq: number, newestSeq: number, cachedBitmap: number } {
     return useKeyedSelector(sessionMessagesLive, sessionId, selectSessionMessages, shallowEqual);
 }
 
@@ -2948,8 +2872,6 @@ function selectSessionMessages(entry: SessionMessages | undefined) {
         oldestSeq: entry?.oldestSeq ?? 0,
         newestSeq: entry?.newestSeq ?? 0,
         cachedBitmap: entry?.cachedBitmap ?? 0,
-        olderError: entry?.olderError ?? null,
-        olderPaused: entry?.olderPaused ?? false,
     };
 }
 

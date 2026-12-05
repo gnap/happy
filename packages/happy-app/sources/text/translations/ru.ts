@@ -476,7 +476,6 @@ export const ru: TranslationStructure = {
         turnCompleted: 'Завершено',
         turnSteered: 'Скорректировано',
         queuedPrompt: 'В очереди',
-        loadOlder: 'Загрузить более старые',
         earlierToolCalls: ({ count }: { count: number }) => `Предыдущих вызовов: ${count}`,
         showLess: 'Показать меньше',
     },

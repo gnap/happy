@@ -344,7 +344,6 @@ export const zhHant: TranslationStructure = {
         turnCompleted: '已完成',
         turnSteered: '已介入',
         queuedPrompt: '排隊中',
-        loadOlder: '載入更早的訊息',
         earlierToolCalls: ({ count }: { count: number }) => `之前的 ${count} 次呼叫`,
         showLess: '收合',
     },

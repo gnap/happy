@@ -449,28 +449,6 @@ const lastSaveFingerprints = new Map<string, string>();
  * actually change during a turn; it is intentionally not the full JSON, which the database
  * layer already encodes when it does write.
  */
-/**
- * Keeps only the newest queue-depth event in a cache window.
- *
- * Queue depth changes on every push/dequeue. Persisting each one turns a control signal into
- * history: it consumes the 500-row budget, appears in hydration, and has no value once a later
- * event has the current count. The newest one is kept so a cold start still has a number.
- * Messages are newest-first, as the store keeps them.
- */
-export function compactCacheMessages(messages: Message[]): Message[] {
-    let keptQueueEvent = false;
-    return messages.filter((message) => {
-        if (message.kind !== 'agent-event' || message.event.type !== 'queue') {
-            return true;
-        }
-        if (keptQueueEvent) {
-            return false;
-        }
-        keptQueueEvent = true;
-        return true;
-    });
-}
-
 function messagesFingerprint(messages: Message[], lastSeq: number, oldestSeq: number, hasOlderMessages: boolean): string {
     let hash = 2166136261;
     const mix = (value: string): void => {
@@ -530,10 +508,9 @@ export async function saveMessageCache(
         // The cache is a window, not the store. Enforced here as well as at the caller: one path
         // that forgot the bound is how sessions reached 968-1033 rows on a device even after the
         // window was introduced, and those rows were then read and migrated forever.
-        const cacheMessages = compactCacheMessages(messages);
-        const bounded = cacheMessages.length > MAX_CACHED_MESSAGES
-            ? [...cacheMessages].sort((a, b) => b.createdAt - a.createdAt).slice(0, MAX_CACHED_MESSAGES)
-            : cacheMessages;
+        const bounded = messages.length > MAX_CACHED_MESSAGES
+            ? [...messages].sort((a, b) => b.createdAt - a.createdAt).slice(0, MAX_CACHED_MESSAGES)
+            : messages;
         const fingerprint = messagesFingerprint(bounded, lastSeq, oldestSeq, hasOlderMessages);
         if (lastSaveFingerprints.get(session.id) === fingerprint) {
             return true;

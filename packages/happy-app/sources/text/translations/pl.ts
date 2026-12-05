@@ -354,7 +354,6 @@ export const pl: TranslationStructure = {
         turnCompleted: 'Ukończono',
         turnSteered: 'Sterowane',
         queuedPrompt: 'W kolejce',
-        loadOlder: 'Wczytaj starsze',
         earlierToolCalls: ({ count }: { count: number }) => `${count} wcześniejszych wywołań`,
         showLess: 'Pokaż mniej',
     },

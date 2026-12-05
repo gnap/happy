@@ -398,7 +398,6 @@ export const it: TranslationStructure = {
         turnCompleted: 'Completato',
         turnSteered: 'Guidato',
         queuedPrompt: 'In coda',
-        loadOlder: 'Carica messaggi precedenti',
         earlierToolCalls: ({ count }: { count: number }) => `${count} chiamate precedenti`,
         showLess: 'Mostra meno',
     },

@@ -478,24 +478,6 @@ describe('saveMessageCache', () => {
         expect(stored).toHaveLength(4);
     });
 
-    it('keeps only the newest queue-depth event', async () => {
-        const session = { ...makeSession('claude'), id: 'sess-queue-events' };
-        const messages: Message[] = [
-            { kind: 'agent-event', id: 'queue-3', createdAt: 1400, event: { type: 'queue', size: 3 } },
-            { kind: 'agent-text', id: 'reply-2', localId: null, createdAt: 1300, text: 'working' },
-            { kind: 'agent-event', id: 'queue-2', createdAt: 1200, event: { type: 'queue', size: 2 } },
-            { kind: 'agent-event', id: 'queue-1', createdAt: 1100, event: { type: 'queue', size: 1 } },
-            { kind: 'user-text', id: 'prompt-1', localId: null, createdAt: 1000, text: 'start' },
-        ];
-
-        await saveMessageCache(session, messages, createReducer(), 5);
-
-        const stored = await db.getSessionMessages(session.id);
-        const queues = stored.filter((message) => message.kind === 'agent-event' && message.event.type === 'queue');
-        expect(queues).toHaveLength(1);
-        expect(queues[0]).toMatchObject({ id: 'queue-3', event: { type: 'queue', size: 3 } });
-    });
-
     it('rewrites a message that grew without changing the window shape', async () => {
         // Claude streams into one message: the id, count and seq stay put while the text grows.
         // The cache must follow the text, not treat the save as a no-op.
