@@ -81,7 +81,11 @@ export function deriveTurnState(messages: readonly Message[]): ConversationTurnS
 
         if (prompt.meta?.delivery === 'steer') return 'steer';
         if (prompt.meta?.delivery === 'pending' || prompt.meta?.delivery === 'queue') {
-            return prompted(prompt) ? 'turn' : 'pending';
+            // A pending mark without a producer event is only the optimistic send; if the
+            // machine never names it, treating it as queued forever is what made a prompt
+            // disappear behind a turn that had already ended. The producer's prompt-state is
+            // the only evidence strong enough to keep it out of a turn.
+            return 'turn';
         }
         // Older producers only have the send-time mark. It is trusted while a turn is open;
         // after a durable end it is stale and the prompt opens a normal turn.
