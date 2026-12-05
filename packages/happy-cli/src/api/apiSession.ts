@@ -30,6 +30,7 @@ import {
 import { InvalidateSync } from '@/utils/sync';
 import axios from 'axios';
 import { resolveSessionLastSeq } from './sessionLastSeq';
+import { sessionEnvelopeForWire } from './sessionWireCompat';
 import { loadOutbox, outboxPath, pruneOutboxes, saveOutbox } from './outboxPersistence';
 import { appendSessionLog, pruneSessionLogs, sessionLogDir, sessionLogIdentity, type SessionLogEntry } from './sessionLog';
 import { rememberSessionMetadata } from './sessionBinding';
@@ -2208,7 +2209,9 @@ export class ApiSessionClient extends EventEmitter {
         // Apply lazy encoding at the single exit point so all code paths
         // (Claude via sendClaudeSessionMessage, Cursor via direct call, etc.) are covered.
         const toolName = this.noteToolEnvelope(envelope.ev as Record<string, unknown>);
-        const finalEnvelope = this.withWriterIdentity(this.maybeLazyEncodeEnvelope(this.maybeLazyEncodeToolResult(envelope, toolName)));
+        const finalEnvelope = sessionEnvelopeForWire(
+            this.withWriterIdentity(this.maybeLazyEncodeEnvelope(this.maybeLazyEncodeToolResult(envelope, toolName))),
+        );
         if (finalEnvelope.role === 'user' && finalEnvelope.ev.t === 'text') {
             const stack = new Error().stack?.split('\n').slice(1, 4).map(s => s.trim()).join(' <- ');
             logger.debug(`[API] USER ENVELOPE: "${(finalEnvelope.ev as any).text?.slice(0,50)}" callstack: ${stack}`);
@@ -2233,7 +2236,7 @@ export class ApiSessionClient extends EventEmitter {
      * messages keep the normal envelope shape.
      */
     sendSessionLifecycleEnvelope(envelope: SessionEnvelope) {
-        envelope = this.withWriterIdentity(envelope);
+        envelope = sessionEnvelopeForWire(this.withWriterIdentity(envelope));
         if (process.env.HAPPY_CURSOR_TRACE_ENVELOPES === '1') {
             this._envelopeSendCount += 1;
             const ev = envelope.ev as { t?: string; status?: string };
