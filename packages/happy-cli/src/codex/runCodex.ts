@@ -358,6 +358,9 @@ export async function runCodex(opts: {
         model: mode.model,
     }));
     messageQueue.setOnSizeChange((size) => session.sendSessionEvent({ type: 'queue', size }));
+    // A restarted session starts with no queue; publish that explicitly so a reader does not
+    // keep showing the depth cached from the previous process.
+    session.sendSessionEvent({ type: 'queue', size: 0 });
 
     // Track current overrides to apply per message
     // Use shared PermissionMode type from api/types for cross-agent compatibility

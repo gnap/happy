@@ -585,6 +585,9 @@ export async function runClaude(credentials: Credentials, options: StartOptions 
     // The queue depth is the authoritative pending count: the App may not have every queued
     // prompt in its loaded window, and a control turn is not a visible bubble at all.
     messageQueue.setOnSizeChange((size) => session.sendSessionEvent({ type: 'queue', size }));
+    // A restarted session starts with no queue; publish that explicitly so a reader does not
+    // keep showing the depth cached from the previous process.
+    session.sendSessionEvent({ type: 'queue', size: 0 });
 
     // Forward messages to the queue
     // Permission modes: Use the unified 7-mode type, mapping happens at SDK boundary in claudeRemote.ts
