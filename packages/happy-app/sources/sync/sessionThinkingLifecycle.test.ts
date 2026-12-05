@@ -2,8 +2,11 @@ import { describe, expect, it } from 'vitest';
 import {
     getSessionThinkingPatchFromMessageContent,
     isSessionTurnStartMessageContent,
+    isStalePresenceThinking,
+    nextThinkingBoundaryState,
     thinkingBoundaryApplies,
     thinkingBoundaryFromMessage,
+    thinkingBoundaryIsNewer,
 } from './sessionThinkingLifecycle';
 
 describe('getSessionThinkingPatchFromMessageContent', () => {
@@ -131,6 +134,13 @@ describe('getSessionThinkingPatchFromMessageContent', () => {
         expect(thinkingBoundaryApplies({ thinking: false }, 1_000, 2_000)).toBe(false);
     });
 
+    it('ignores a late turn-start older than the boundary that closed it', () => {
+        expect(thinkingBoundaryIsNewer(1_000, 2_000)).toBe(false);
+        expect(thinkingBoundaryIsNewer(2_000, 2_000)).toBe(true);
+        expect(thinkingBoundaryIsNewer(3_000, 2_000)).toBe(true);
+        expect(thinkingBoundaryIsNewer(undefined, 2_000)).toBe(true);
+    });
+
     it('keeps applying a boundary with no timestamp', () => {
         expect(thinkingBoundaryApplies({ thinking: false }, undefined, 2_000)).toBe(true);
     });
@@ -150,6 +160,31 @@ describe('getSessionThinkingPatchFromMessageContent', () => {
             kind: 'agent-text',
             createdAt: 1_900,
         })).toBeNull();
+    });
+
+    it('does not let a late turn-start reopen a turn that already ended', () => {
+        const idle = { thinking: false, thinkingAt: 0 };
+        const running = nextThinkingBoundaryState(idle, { thinking: true }, 1_000);
+        expect(running).toMatchObject({ thinking: true, thinkingAt: 1_000, lastBoundaryAt: 1_000 });
+
+        const ended = nextThinkingBoundaryState(running!, { thinking: false }, 2_000);
+        expect(ended).toMatchObject({ thinking: false, thinkingAt: 0, lastBoundaryAt: 2_000, lastEndAt: 2_000 });
+
+        // The backlog delivers the turn's own start after its end.
+        expect(nextThinkingBoundaryState(ended!, { thinking: true }, 1_500)).toBeNull();
+        expect(ended!.thinking).toBe(false);
+
+        // A genuinely newer turn still opens.
+        expect(nextThinkingBoundaryState(ended!, { thinking: true }, 3_000)).toMatchObject({
+            thinking: true,
+            thinkingAt: 3_000,
+        });
+    });
+
+    it('ignores a stale presence frame that describes the turn already ended', () => {
+        expect(isStalePresenceThinking(true, 1_500, 2_000)).toBe(true);
+        expect(isStalePresenceThinking(true, 2_500, 2_000)).toBe(false);
+        expect(isStalePresenceThinking(false, 1_500, 2_000)).toBe(false);
     });
 
     it('detects turn-start for ephemeral grace window', () => {
