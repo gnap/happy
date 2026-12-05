@@ -86,7 +86,9 @@ One line per operation:
 
 Scale: tens of thousands of assertions are fine in memory; a few hundred
 thousand wants an FTS index. SQLite FTS5 can be a rebuildable index without
-becoming the source of truth. Postgres is not required.
+becoming the source of truth. Postgres is not required. See
+`docs/ios-storage-research.md` for the SQLite/WAL evidence and configuration
+notes.
 
 ## 4. Git integration
 
