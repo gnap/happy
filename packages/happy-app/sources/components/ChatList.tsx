@@ -14,7 +14,7 @@ import { ChatFooter } from './ChatFooter';
 import { Message } from '@/sync/typesMessage';
 import { sync } from '@/sync/sync';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
-import { sessionThinkingIsFresh } from '@/utils/sessionUtils';
+import { sessionThinkingIsFresh, useSessionStatus } from '@/utils/sessionUtils';
 import { deriveTurnState } from '@/sync/turnState';
 import { TurnSummary } from './TurnSummary';
 import { LiveTurnSummary } from './LiveTurnSummary';
@@ -207,6 +207,10 @@ const NewerMessagesLoader = React.memo(() => {
 
 export const ChatList = React.memo((props: { session: Session }) => {
     const { messages, hasOlderMessages, isLoadingOlder, isFetching, olderError, olderPaused } = useSessionMessages(props.session.id);
+    // The durable session state can still say thinking while the machine is replacing the
+    // process. The runtime status knows that period; a transcript must not draw a live turn from
+    // the old process's flag while it is restarting.
+    const status = useSessionStatus(props.session);
     return (
         <ChatListInternal
             metadata={props.session.metadata}
@@ -219,7 +223,7 @@ export const ChatList = React.memo((props: { session: Session }) => {
             olderPaused={olderPaused}
             tasks={props.session.tasks}
             controlledByUser={props.session.agentState?.controlledByUser || false}
-            thinking={sessionThinkingIsFresh(props.session)}
+            thinking={sessionThinkingIsFresh(props.session) && status.state === 'thinking'}
             backgroundWork={
                 (props.session.agentState?.backgroundTasks ?? []).some((task) => task.status === 'running')
                 || (props.session.agentState?.subagents ?? []).some((agent) => agent.status === 'running')
