@@ -343,6 +343,7 @@ export const es: TranslationStructure = {
         turnCompleted: 'Completado',
         turnSteered: 'Dirigido',
         queuedPrompt: 'En cola',
+        loadOlder: 'Cargar mensajes anteriores',
         earlierToolCalls: ({ count }: { count: number }) => `${count} llamadas anteriores`,
         showLess: 'Mostrar menos',
     },
