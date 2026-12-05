@@ -1047,16 +1047,9 @@ export async function runClaude(credentials: Credentials, options: StartOptions 
         } else {
             messageQueue.push(msgText, enhancedMode, { meta: message.meta, files });
         }
-        const promptId = (message.meta as { appMessageId?: unknown } | undefined)?.appMessageId;
-        if (typeof promptId === 'string' && promptId.length > 0 && session.getPresence().thinking) {
-            // The App hears that the prompt is accepted before the harness decides whether it
-            // steers or starts a turn; the launcher follows with steered/started.
-            session.sendSessionProtocolMessage(createEnvelope('agent', {
-                t: 'prompt-state',
-                prompt: promptId,
-                state: 'queued',
-            }));
-        }
+        // Claude's input loop usually takes this into the running turn immediately; it is the
+        // launcher's deferred path that is a real queue. Do not publish a queued state here:
+        // that would make every mid-turn prompt look queued before the SDK has decided.
         logger.debugLargeJson('User message pushed to queue:', message)
     };
     session.onUserMessage(handleUserMessage);
