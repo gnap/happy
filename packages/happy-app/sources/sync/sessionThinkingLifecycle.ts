@@ -82,6 +82,23 @@ function readSessionLifecycleContext(rawContent: unknown): {
     };
 }
 
+/**
+ * Whether a finish boundary may end the turn the App currently believes is live.
+ *
+ * A reconnect replay can deliver an old ready/turn-end after a newer turn has started. That
+ * boundary is not about the live turn, so applying it would clear a working session. A boundary
+ * with no timestamp has no ordering evidence and keeps the historical behavior.
+ */
+export function thinkingBoundaryApplies(
+    patch: { thinking: boolean } | null,
+    boundaryAt: number | undefined,
+    currentThinkingAt: number,
+): boolean {
+    if (!patch || patch.thinking) return true;
+    if (boundaryAt === undefined) return true;
+    return currentThinkingAt <= boundaryAt;
+}
+
 /** True when durable message is a session-protocol turn-start (used for ephemeral grace window). */
 export function isSessionTurnStartMessageContent(rawContent: unknown): boolean {
     return readSessionLifecycleContext(rawContent).sessionEventType === 'turn-start';
@@ -98,7 +115,10 @@ export function getSessionThinkingPatchFromMessageContent(
     const isTaskComplete =
         ((contentType === 'acp' || contentType === 'codex' || contentType === 'cursor') &&
             (dataType === 'task_complete' || dataType === 'turn_aborted')) ||
-        sessionEventType === 'turn-end';
+        sessionEventType === 'turn-end' ||
+        // A legacy `ready` event (what Claude, Codex and Cursor emit when the process can accept
+        // work) is the same durable boundary as a turn-end for thinking purposes.
+        (contentType === 'event' && dataType === 'ready');
 
     const isTaskStarted =
         ((contentType === 'acp' || contentType === 'codex' || contentType === 'cursor') &&

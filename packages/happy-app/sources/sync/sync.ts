@@ -82,7 +82,7 @@ import { FeedItem } from './feedTypes';
 import { UserProfile } from './friendTypes';
 import { resolveMessageModeMeta, resolveMessageProfileEnv, resolveMessageProxyViaRelay } from './messageMeta';
 import { loadMessageCache, loadOlderCachedMessages, saveMessageCache, clearMessageCache, clearAllMessageCaches, preloadSessionCacheDB, getCachedLastSeq, compactCacheMessages } from './cache/messageCache';
-import { mergePageIntoWindow } from './messageIdentity';
+import { hydrateWindowRelation, mergePageIntoWindow } from './messageIdentity';
 import { findMessageGaps, type SessionMessageGap } from './messageGaps';
 import { MAX_CACHED_MESSAGES } from './cache/limits';
 import { preloadSessionsListCache, loadSessionsListCache, saveSessionsListCache, clearSessionsListCache } from './cache/sessionsListCache';
@@ -92,6 +92,7 @@ import { overrideSessionCacheDB, IndexedDBSessionCacheDB } from './cache/session
 import {
     getSessionThinkingPatchFromMessageContent,
     isSessionTurnStartMessageContent,
+    thinkingBoundaryApplies,
 } from './sessionThinkingLifecycle';
 
 type V3GetSessionMessagesResponse = {
@@ -3838,22 +3839,37 @@ class Sync {
             // identity so neither side is dropped.
             const heldWindow = getSessionMessages(sessionId);
             const held = heldWindow?.messages ?? [];
-            const merged = held.length > 0 ? mergePageIntoWindow(held, cached.messages) : null;
-            if (held.length > 0 && !merged) {
+            // A cached window is only joined when it shares a message with what the channel just
+            // delivered. Two disjoint windows stay apart: their union would draw a continuous
+            // conversation across a range neither of them holds.
+            const relation = held.length > 0 ? hydrateWindowRelation(held, cached.messages) : 'cached-newer';
+            if (relation === 'held-newer') {
+                this.hydratedSessions.add(sessionId);
+                log.log(`💬 hydrate: ${sessionId} holds a newer window than the cache; keeping it`);
+                return;
+            }
+            const merged = relation === 'overlap' ? mergePageIntoWindow(held, cached.messages) : null;
+            if (held.length > 0 && relation === 'overlap' && !merged) {
                 this.hydratedSessions.add(sessionId);
                 log.log(`💬 hydrate: ${sessionId} already held all ${held.length} cached message(s)`);
                 return;
             }
-            const messages = merged ? merged.messages : cached.messages;
+            const useCacheWindow = relation === 'cached-newer';
+            const messages = merged ? merged.messages : (held.length > 0 && !useCacheWindow ? held : cached.messages);
             // The edges of the union, so a merged window never claims to be smaller — or newer —
-            // than what it already held.
-            const lastSeq = held.length > 0
+            // than what it already held. A cache-only replacement takes the cache's own edges:
+            // the discarded live slice may have carried a newer seq without the history behind it.
+            const lastSeq = held.length > 0 && !useCacheWindow
                 ? Math.max(cached.lastSeq, heldWindow?.newestSeq ?? 0)
                 : cached.lastSeq;
-            const oldestSeq = cached.oldestSeq > 0 && (heldWindow?.oldestSeq ?? 0) > 0
-                ? Math.min(cached.oldestSeq, heldWindow!.oldestSeq)
-                : Math.max(cached.oldestSeq, heldWindow?.oldestSeq ?? 0);
-            const hasOlderMessages = cached.hasOlderMessages || (heldWindow?.hasOlderMessages ?? false);
+            const oldestSeq = held.length > 0 && !useCacheWindow
+                ? (cached.oldestSeq > 0 && (heldWindow?.oldestSeq ?? 0) > 0
+                    ? Math.min(cached.oldestSeq, heldWindow!.oldestSeq)
+                    : Math.max(cached.oldestSeq, heldWindow?.oldestSeq ?? 0))
+                : cached.oldestSeq;
+            const hasOlderMessages = useCacheWindow
+                ? cached.hasOlderMessages
+                : cached.hasOlderMessages || (heldWindow?.hasOlderMessages ?? false);
             storage.getState().applyHydratedCache(
                 sessionId,
                 messages,
@@ -4193,7 +4209,10 @@ class Sync {
                     }
                     normalizedMessages.push(normalized);
 
-                    this.applySessionThinkingFromRawContent(sessionId, decrypted.content);
+                    // The envelope's own time, not the server insertion time: a backlog flush can
+                    // insert a message the CLI wrote minutes ago, and judging the boundary by the
+                    // flush would let it close a turn that started after the original write.
+                    this.applySessionThinkingFromRawContent(sessionId, decrypted.content, normalized.createdAt);
                     // A page can be a hundred entries and each one is a JSON parse plus the
                     // reducer's normalization — all on the JS thread. One hop per 25 bounds any
                     // interaction's wait to a chunk instead of the whole page (the daemon path
@@ -4828,7 +4847,10 @@ class Sync {
                     const thinkingPatch = this.applySessionThinkingFromRawContent(
                         sid,
                         decrypted?.content,
-                        updateData.createdAt,
+                        // `lastMessage.createdAt` is the envelope's own time. The server's
+                        // `updateData.createdAt` is only when it stored the message — an outbox
+                        // catch-up can be minutes late and must not end a newer turn.
+                        lastMessage?.createdAt ?? updateData.createdAt,
                     );
                     const shouldClearThinking = thinkingPatch?.thinking === false;
 
@@ -8851,8 +8873,8 @@ class Sync {
         }
         if (result.hasReadyEvent) {
             voiceHooks.onReady(sessionId);
-            // Do not clear thinking here: ready replays after abort/reconnect must not
-            // override an active turn. turn-end / turn_aborted close thinking via durable messages.
+            // Thinking is closed by applySessionThinkingFromRawContent, which ignores a ready
+            // older than the live turn so a reconnect replay cannot abort it.
         }
     }
 
@@ -8871,6 +8893,13 @@ class Sync {
         const thinkingPatch = getSessionThinkingPatchFromMessageContent(rawContent);
         const session = getSession(sessionId);
         const wasThinking = session?.thinking ?? false;
+
+        // A relayed or replayed ready can arrive after a newer turn has started. The boundary is
+        // only meaningful if it was produced after the turn it is supposed to close; otherwise a
+        // reconnect replay would silently clear a live turn.
+        if (!thinkingBoundaryApplies(thinkingPatch, thinkingAt, session?.thinkingAt ?? 0)) {
+            return null;
+        }
 
         if (thinkingPatch?.thinking === false) {
             this.sessionTurnStartAt.delete(sessionId);

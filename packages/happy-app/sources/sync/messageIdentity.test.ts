@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { collapseDuplicateMessages, mergePageIntoWindow } from './messageIdentity';
+import { collapseDuplicateMessages, hydrateWindowRelation, mergePageIntoWindow } from './messageIdentity';
 
 const queued = { id: 'local-1', localId: 'local-1', createdAt: 100 };
 const echoed = { id: 'server-1', localId: 'local-1', createdAt: 100 };
@@ -34,6 +34,29 @@ describe('collapseDuplicateMessages', () => {
     it('collapses more than two deliveries of one message', () => {
         const third = { id: 'server-1', localId: 'local-1', createdAt: 300 };
         expect(collapseDuplicateMessages([queued, third, echoed])).toEqual([third]);
+    });
+});
+
+describe('hydrateWindowRelation', () => {
+    it('joins a cached window that shares a message with the held slice', () => {
+        const held = [{ id: 'server-3', localId: 'local-3', createdAt: 300 }];
+        const cached = [{ id: 'server-1', localId: 'local-1', createdAt: 100 }, held[0]];
+        expect(hydrateWindowRelation(held, cached)).toBe('overlap');
+    });
+
+    it('refuses to join a cache that ends hours before the held slice', () => {
+        const held = [{ id: 'live-now', localId: 'live-now', createdAt: 20_000 }];
+        const cached = [
+            { id: 'old-1', localId: 'old-1', createdAt: 1_000 },
+            { id: 'old-2', localId: 'old-2', createdAt: 2_000 },
+        ];
+        expect(hydrateWindowRelation(held, cached)).toBe('held-newer');
+    });
+
+    it('uses a cache newer than a stale held slice', () => {
+        const held = [{ id: 'stale', localId: 'stale', createdAt: 1_000 }];
+        const cached = [{ id: 'newer', localId: 'newer', createdAt: 20_000 }];
+        expect(hydrateWindowRelation(held, cached)).toBe('cached-newer');
     });
 });
 
