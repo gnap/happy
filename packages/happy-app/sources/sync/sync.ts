@@ -3880,6 +3880,10 @@ class Sync {
                 hasOlderMessages,
                 lastSeq,
             );
+            // The cached transcript carries the same durable boundaries. Apply its newest one so
+            // a reload does not wait for a server presence frame to learn that the open turn is
+            // still running (or that the cached one already ended).
+            this.applyThinkingBoundaryFromMessages(sessionId, messages);
             // The watermark describes the window that is actually held, not everything this
             // process has ever fetched. A truncated cache (the hot window was evicted, or a
             // web/Tauri cache could not keep the whole window) hydrates with `lastSeq` at 0 or
@@ -5927,6 +5931,10 @@ class Sync {
             // and nothing that was held is merged with it — merging is what would hide the range
             // between them.
             storage.getState().replaceWindow(sessionId, read.messages, oldestSeq, newestSeq, read.hasOlder);
+            // A replacement window bypasses `ingestChannelRead`, and its newest boundary is the
+            // machine's current answer about the turn. The daemon channel has no presence of its
+            // own, so without this a replaced window would leave thinking on the server's frame.
+            this.applyThinkingBoundaryFromMessages(sessionId, read.messages);
             this.sessionLastSeq.set(sessionId, Math.max(this.sessionLastSeq.get(sessionId) ?? 0, newestSeq));
         } else if (!replace) {
             // Adjacent by construction, so the shared pipeline's append and dedup apply: a repeat
@@ -8895,7 +8903,10 @@ class Sync {
      * an old turn-end after a newer turn-start, and position would give it the last word. One
      * boundary per batch is enough — an older one in the same batch is already history.
      */
-    private applyThinkingBoundaryFromMessages(sessionId: string, messages: NormalizedMessage[]): void {
+    private applyThinkingBoundaryFromMessages(
+        sessionId: string,
+        messages: readonly Parameters<typeof thinkingBoundaryFromMessage>[0][],
+    ): void {
         let latest: NormalizedThinkingBoundary | null = null;
         for (const message of messages) {
             const boundary = thinkingBoundaryFromMessage(message);
