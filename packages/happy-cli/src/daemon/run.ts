@@ -3022,13 +3022,36 @@ export async function startDaemon(): Promise<void> {
        */
       profile?: RestartProfileAsk,
     ): Promise<RestartSessionResult> => {
+      // The request addresses the session by whichever name the App holds — often the server id,
+      // while the durable record is keyed by the local uid. Resolve that alias once, here, or
+      // every generation lookup below reads a different (empty) row: the classic "machine at
+      // generation 0" after a daemon restart.
+      const recordKey = sessions[sessionId] !== undefined
+        ? sessionId
+        : Object.keys(sessions).find((key) => {
+          const record = sessions[key];
+          return record.sessionUid === sessionId
+            || record.sessionId === sessionId
+            || record.serverSessionId === sessionId
+            || record.sessionTag === sessionId;
+        });
+      const restartRecord = recordKey !== undefined ? sessions[recordKey] : undefined;
+      const stoppedRecord = stoppedSessions.get(sessionId)
+        ?? Array.from(stoppedSessions.values()).find((session) =>
+          session.happySessionId === sessionId
+          || session.sessionUid === sessionId
+          || session.sessionTag === sessionId);
       // The id's generation as any of this machine's records know it. The store is written when a
       // spawn registers; the tracked process carries it earlier, and the disposed map later.
       const trackedGeneration = Array.from(pidToTrackedSession.values())
-        .find(session => session.happySessionId === sessionId)?.generation;
+        .find(session =>
+          session.happySessionId === sessionId
+          || session.sessionUid === sessionId
+          || session.sessionTag === restartRecord?.sessionTag
+          || session.sessionTag === sessionId)?.generation;
       const currentGeneration = Math.max(
-        sessions[sessionId]?.generation ?? 0,
-        stoppedSessions.get(sessionId)?.generation ?? 0,
+        restartRecord?.generation ?? 0,
+        stoppedRecord?.generation ?? 0,
         trackedGeneration ?? 0,
       );
 
@@ -3111,7 +3134,6 @@ export async function startDaemon(): Promise<void> {
       // true. It repeats `created` rather than inventing an op — a session that is being replaced
       // is still a session this machine wants running, and older readers already know to ignore a
       // creation they have seen.
-      const restartRecord = sessions[sessionId];
       if (restartRecord?.sessionTag) {
         // The lineage keeps its uid across a restart: it is the same tag and the same session
         // process file, not a new name for a new conversation.
