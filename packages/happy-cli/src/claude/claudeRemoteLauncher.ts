@@ -59,6 +59,7 @@ import { PermissionHandler } from "./utils/permissionHandler";
 import { Future } from "@/utils/future";
 import { SDKAssistantMessage, SDKMessage, SDKUserMessage } from "./sdk";
 import { formatClaudeMessageForInk } from "@/ui/messageFormatterInk";
+import { queueMetaOf } from '@/claude/utils/queueMeta';
 import { logger } from "@/ui/logger";
 import { SDKToLogConverter } from "./utils/sdkToLogConverter";
 import { PLAN_FAKE_REJECT } from "./constants";
@@ -287,7 +288,7 @@ export async function claudeRemoteLauncher(session: Session): Promise<'switch' |
 
     /** Tell the App (and every other client) that a prompt is waiting in the CLI's queue. */
     const notePromptQueued = (meta: unknown): void => {
-        const prompt = (meta as { appMessageId?: unknown } | undefined)?.appMessageId;
+        const prompt = queueMetaOf(meta)?.appMessageId;
         if (typeof prompt !== 'string' || prompt.length === 0) return;
         session.client.sendSessionProtocolMessage(createEnvelope('agent', {
             t: 'prompt-state',
@@ -298,7 +299,7 @@ export async function claudeRemoteLauncher(session: Session): Promise<'switch' |
 
     /** The deferred prompt has been handed to the SDK and starts its own turn. */
     const notePromptStarted = (meta: unknown): void => {
-        const prompt = (meta as { appMessageId?: unknown } | undefined)?.appMessageId;
+        const prompt = queueMetaOf(meta)?.appMessageId;
         if (typeof prompt !== 'string' || prompt.length === 0) return;
         session.client.sendSessionProtocolMessage(createEnvelope('agent', {
             t: 'prompt-state',
@@ -713,7 +714,7 @@ export async function claudeRemoteLauncher(session: Session): Promise<'switch' |
                                 return { message: inboxPrompt, mode: inboxMode };
                             }
                             markBridgeTurn(p.meta);
-                            const pendingPromptId = (p.meta as any)?.appMessageId as string | undefined;
+                            const pendingPromptId = queueMetaOf(p.meta)?.appMessageId as string | undefined;
                             if (pendingPromptId) {
                                 session.client.noteTurnPrompt(pendingPromptId);
                                 notePromptStarted(p.meta);
@@ -828,7 +829,7 @@ export async function claudeRemoteLauncher(session: Session): Promise<'switch' |
                                 pending = null;
                                 if (held) {
                                     markBridgeTurn(held.meta);
-                                    const heldPromptId = (held.meta as any)?.appMessageId as string | undefined;
+                                    const heldPromptId = queueMetaOf(held.meta)?.appMessageId as string | undefined;
                                     if (heldPromptId) {
                                         session.client.noteTurnPrompt(heldPromptId);
                                         notePromptStarted(held.meta);
@@ -844,24 +845,24 @@ export async function claudeRemoteLauncher(session: Session): Promise<'switch' |
                             // one case the App cannot infer from the turn stream.
                             const wasSteering = modeHash !== null;
                             modeHash = msg.hash;
-                            logger.info(`[remote] nextMessage kept in-process: msgHash=${msg.hash?.slice(0,8)} appMessageId=${(msg.meta as any)?.appMessageId ?? 'none'} origin=${(msg.meta as any)?.origin ?? 'none'} steering=${wasSteering}`);
+                            logger.info(`[remote] nextMessage kept in-process: msgHash=${msg.hash?.slice(0,8)} appMessageId=${queueMetaOf(msg.meta)?.appMessageId ?? 'none'} origin=${queueMetaOf(msg.meta)?.origin ?? 'none'} steering=${wasSteering}`);
                             mode = msg.mode;
                             permissionHandler.handleModeChange(mode.permissionMode);
                             // Signal thinking immediately on message receipt, before SDK is invoked
                             session.onThinkingChange(true);
                             // Cron/auto-continuation: send user message envelope at dequeue time.
                             // No echoedMessageId — there's no App outbox to clear.
-                            if ((msg.meta as any)?.origin === 'auto-continuation') {
+                            if (queueMetaOf(msg.meta)?.origin === 'auto-continuation') {
                                 session.client.sendSessionProtocolMessage(
                                     createEnvelope('user', { t: 'text', text: msg.message }, {
-                                        meta: { origin: 'auto-continuation', cronId: (msg.meta as any).cronId },
+                                        meta: { origin: 'auto-continuation', cronId: queueMetaOf(msg.meta)?.cronId },
                                     }),
                                 );
-                                logger.debug(`[remote] cron envelope sent for ${(msg.meta as any).cronId}`);
+                                logger.debug(`[remote] cron envelope sent for ${queueMetaOf(msg.meta)?.cronId}`);
                             }
                             // Pop echo for App messages: deferred to first SDK response so the
                             // App sees the green check when Claude starts processing.
-                            const appMessageId = (msg.meta as any)?.appMessageId as string | undefined;
+                            const appMessageId = queueMetaOf(msg.meta)?.appMessageId as string | undefined;
                             if (appMessageId) {
                                 if (wasSteering) {
                                     session.client.noteTurnSteer();
