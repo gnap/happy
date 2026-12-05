@@ -83,7 +83,11 @@ export function useSessionStatus(session: Session): SessionStatus {
      * and this would never be reached. Nothing else can see the swap, which is why the machine says
      * it, and why it is believed rather than inferred.
      */
-    if (sessionIsRestarting(session)) {
+    // The machine's restart timestamp is a claim about silence: it exists because, during the
+    // replacement, no process is left to report. Once the session is answering again, its own
+    // report is the newer fact — keeping the 90-second grace would label a live conversation
+    // "Restarting" long after the new process has registered.
+    if (sessionIsRestarting(session) && !isOnline) {
         return {
             state: 'restarting',
             isConnected: isOnline,
