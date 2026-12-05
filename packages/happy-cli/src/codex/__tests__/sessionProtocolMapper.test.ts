@@ -59,6 +59,15 @@ describe('mapCodexMcpMessageToSessionEnvelopes', () => {
         expect(next[0].turn).toBe(state.currentTurnId);
     });
 
+    it('names the queued prompt a turn starts from', () => {
+        const started = mapCodexMcpMessageToSessionEnvelopes(
+            { type: 'task_started' },
+            { currentTurnId: null, turnPromptId: 'app-message-1' }
+        );
+
+        expect(started.envelopes[0].ev).toEqual({ t: 'turn-start', prompt: 'app-message-1' });
+    });
+
     it('maps abort lifecycle with cancelled turn-end status', () => {
         const result = mapCodexMcpMessageToSessionEnvelopes(
             { type: 'turn_aborted' },

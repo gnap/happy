@@ -26,6 +26,34 @@ describe('restartDecision', () => {
         expect(decide({ expectGeneration: 2 })).toEqual({ kind: 'already-applied', generation: 3 });
     });
 
+    it('realizes an existing want instead of bumping it', () => {
+        // The process is at 1, the log already says the session should be at 2. A restart is the
+        // work that reaches 2; making a new generation 3 would ask for a restart that is already
+        // pending.
+        expect(decide({ currentGeneration: 1, desiredGeneration: 2 })).toEqual({ kind: 'proceed', generation: 2 });
+        expect(decide({ currentGeneration: 1, desiredGeneration: 2, expectGeneration: 1 }))
+            .toEqual({ kind: 'proceed', generation: 2 });
+        expect(decide({ currentGeneration: 1, desiredGeneration: 2, expectGeneration: 2 }))
+            .toEqual({ kind: 'proceed', generation: 2 });
+    });
+
+    it('still refuses a caller beyond the desired generation', () => {
+        expect(decide({ currentGeneration: 1, desiredGeneration: 2, expectGeneration: 3 }))
+            .toEqual({ kind: 'refuse-ahead', currentGeneration: 1 });
+    });
+
+    it('starts a new generation only once the want has been observed', () => {
+        expect(decide({ currentGeneration: 2, desiredGeneration: 2, expectGeneration: 2 }))
+            .toEqual({ kind: 'proceed', generation: 3 });
+    });
+
+    it('adopts the caller generation when this machine has no record', () => {
+        // A PID-recovered session after a daemon restart has generation 0, which means unknown.
+        // Treating it as a real generation deadlocked the App's restart at "machine 0, request 1".
+        expect(decide({ currentGeneration: 0, expectGeneration: 1 })).toEqual({ kind: 'proceed', generation: 1 });
+        expect(decide({ currentGeneration: 0, expectGeneration: 4 })).toEqual({ kind: 'proceed', generation: 4 });
+    });
+
     it('refuses a request ahead of this machine', () => {
         expect(decide({ expectGeneration: 4 })).toEqual({ kind: 'refuse-ahead', currentGeneration: 3 });
     });

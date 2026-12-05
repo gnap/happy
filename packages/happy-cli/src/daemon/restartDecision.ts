@@ -35,8 +35,10 @@ export type RestartDecision =
 export function restartDecision(input: {
     /** The generation the caller observed, when it sent one. */
     expectGeneration?: number;
-    /** The id's generation as this machine's records know it. */
+    /** The generation this machine has actually observed the process reach. */
     currentGeneration: number;
+    /** The newest lifecycle want in this machine's log, when one exists. */
+    desiredGeneration?: number;
     /** A restart of this id is being performed right now. */
     inFlight: boolean;
     /** When the last successful restart finished, if one did. */
@@ -46,8 +48,24 @@ export function restartDecision(input: {
 }): RestartDecision {
     const window = input.repeatWindowMs ?? RESTART_REPEAT_WINDOW_MS;
     const current = input.currentGeneration;
+    const desired = input.desiredGeneration ?? current;
 
     if (input.expectGeneration !== undefined && input.expectGeneration > current) {
+        // The caller knows about a want this machine does not. That is only refused when it is
+        // genuinely ahead of the desired spec; if the want is already on disk but not observed by
+        // the process, this restart is exactly what realizes it.
+        if (current === 0) {
+            // Zero is "this daemon has no record", not a real generation: after a daemon restart
+            // a live process is adopted from its PID and its generation is lost. Adopt the
+            // observed/desired generation rather than deadlocking.
+            if (input.inFlight) {
+                return { kind: 'in-flight', generation: desired };
+            }
+            return { kind: 'proceed', generation: Math.max(1, desired, input.expectGeneration) };
+        }
+        if (input.expectGeneration <= desired) {
+            return { kind: 'proceed', generation: desired };
+        }
         return { kind: 'refuse-ahead', currentGeneration: current };
     }
 
@@ -55,16 +73,22 @@ export function restartDecision(input: {
     // caller holding the pre-bump number would otherwise be told a restart finished while it is
     // still replacing the process.
     if (input.inFlight) {
-        return { kind: 'in-flight', generation: current };
+        return { kind: 'in-flight', generation: Math.max(current, desired) };
     }
 
     if (input.expectGeneration !== undefined && input.expectGeneration < current) {
         return { kind: 'already-applied', generation: current };
     }
 
+    // A want newer than the process is a restart that has not landed yet. Performing it realizes
+    // the existing generation; it is not a new restart and must not bump the spec again.
+    if (desired > current) {
+        return { kind: 'proceed', generation: desired };
+    }
+
     if (input.finishedAt !== undefined && input.now - input.finishedAt < window) {
         return { kind: 'already-restarted', generation: current };
     }
 
-    return { kind: 'proceed', generation: current + 1 };
+    return { kind: 'proceed', generation: Math.max(current, desired) + 1 };
 }

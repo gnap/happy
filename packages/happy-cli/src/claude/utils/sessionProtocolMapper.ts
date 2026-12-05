@@ -10,6 +10,15 @@ import {
 
 export type ClaudeSessionProtocolState = {
     currentTurnId: string | null;
+    /** The app message that opened the next turn, set when the launcher consumes it. */
+    turnPromptId?: string | null;
+    /**
+     * Why the next turn starts when no user typed it. Carried onto the `turn-start` so the App
+     * can draw the turn separately and mark it with the origin's icon.
+     */
+    pendingTurnOrigin?: string;
+    /** A prompt was injected into this turn; its footer says Steered. */
+    turnWasSteered?: boolean;
     uuidToProviderSubagent?: Map<string, string>;
     taskPromptToSubagents?: Map<string, string[]>;
     providerSubagentToSessionSubagent?: Map<string, string>;
@@ -75,6 +84,32 @@ function peerOriginOf(message: RawJSONLines): { from?: string } | null {
         return null;
     }
     return { from: typeof origin.from === 'string' && origin.from.length > 0 ? origin.from : undefined };
+}
+
+/**
+ * Why a synthetic user record exists, in the vocabulary the App draws an icon for.
+ *
+ * Claude Code marks its injected prompts differently depending on who injected them: a tool round
+ * is `isSynthetic`, an inbox notification is `isMeta`, a task completion carries
+ * `origin.kind === 'task-notification'`, and cron/peer turns name their origin directly. The App
+ * cannot see any of this once the prompt text is suppressed, so the reason travels on the
+ * turn-start that the injected prompt opens.
+ */
+function syntheticOriginOf(message: RawJSONLines): string | undefined {
+    const raw = message as {
+        origin?: { kind?: unknown } | string;
+        message?: { origin?: { kind?: unknown } | string };
+        isMeta?: boolean;
+        isSynthetic?: boolean;
+    };
+    const origin = raw.origin ?? raw.message?.origin;
+    const kind = origin !== null && typeof origin === 'object' ? origin.kind : origin;
+    if (kind === 'task-notification') return 'background-task';
+    if (kind === 'auto-continuation') return 'cron';
+    if (kind === 'peer') return 'peer';
+    if (raw.isSynthetic) return 'tool';
+    if (raw.isMeta) return 'meta';
+    return undefined;
 }
 
 const PEER_MESSAGE_PREFIX = 'Another Claude session sent a message:';
@@ -586,8 +621,15 @@ function ensureTurn(state: ClaudeSessionProtocolState, envelopes: SessionEnvelop
     }
 
     const turnId = createId();
-    envelopes.push(createEnvelope('agent', { t: 'turn-start' }, { turn: turnId }));
+    const origin = state.pendingTurnOrigin;
+    envelopes.push(createEnvelope('agent', {
+        t: 'turn-start',
+        ...(state.turnPromptId ? { prompt: state.turnPromptId } : {}),
+        ...(origin ? { origin } : {}),
+    }, { turn: turnId }));
     state.currentTurnId = turnId;
+    state.turnPromptId = null;
+    state.pendingTurnOrigin = undefined;
     return turnId;
 }
 
@@ -601,8 +643,18 @@ function closeTurn(
         return;
     }
 
-    envelopes.push(createEnvelope('agent', { t: 'turn-end', status, ...(extras ?? {}) }, { turn: state.currentTurnId }));
+    const reason = state.turnWasSteered
+        ? 'steering'
+        : status === 'cancelled'
+            ? 'aborted'
+            : status === 'failed'
+                ? 'error'
+                : 'completed';
+    envelopes.push(createEnvelope('agent', { t: 'turn-end', status, reason, ...(extras ?? {}) }, { turn: state.currentTurnId }));
     state.currentTurnId = null;
+    state.turnPromptId = null;
+    state.turnWasSteered = false;
+    state.pendingTurnOrigin = undefined;
     clearSubagentTracking(state);
     // Usage dedupe is per call id; ids never repeat, but a turn boundary is the natural place
     // to drop the reference so it cannot pin state across turns.
@@ -920,11 +972,13 @@ function mapClaudeLogMessageToSessionEnvelopesInternal(
                 // A peer message is a user turn that the App did not type. It is synthetic, so it
                 // has to be handled before the meta/synthetic suppression below to stay visible.
                 emitPeerUserMessage(peer, state, envelopes, peerVisibleText(message.message.content));
+                state.pendingTurnOrigin = 'peer';
             } else if (message.isSidechain) {
                 // Don't emit the sub-agent prompt as a visible text bubble in the
                 // main conversation.  The prompt is internal metadata for the
                 // delegation — the user shouldn't see it as a standalone message.
                 if (!isKnownTaskPrompt(state, message.message.content)) {
+                    state.pendingTurnOrigin = 'subagent';
                     const turnId = ensureTurn(state, envelopes);
                     maybeEmitSubagentStart(state, turnId, subagent, envelopes);
                     envelopes.push(createEnvelope('agent', { t: 'text', text: message.message.content }, { turn: turnId, subagent, ...(taskCallId ? { taskCall: taskCallId } : {}), ...(claudeUuid ? { claudeUuid } : {}) }));
@@ -940,16 +994,25 @@ function mapClaudeLogMessageToSessionEnvelopesInternal(
                     ...(claudeUuid ? { claudeUuid } : {}),
                     meta: { origin: 'auto-continuation', cronId: (message as any).cronId },
                 }));
+                state.pendingTurnOrigin = 'cron';
             } else if (message.isMeta || message.isSynthetic) {
                 // isMeta: internal prompts (e.g. inbox turn notifications)
                 // isSynthetic: SDK-injected prompts (e.g. Skill invocations)
-                // Suppress these so they don't appear as standalone user bubbles.
+                // Suppress these so they don't appear as standalone user bubbles, but keep why
+                // the following turn exists: the App draws that turn and marks its origin.
+                state.pendingTurnOrigin = syntheticOriginOf(message) ?? 'meta';
             } else if ((state.suppressNextUserTextCount ?? 0) > 0) {
+                state.pendingTurnOrigin = 'meta';
                 // Suppress internal CLI-injected prompts (e.g. inbox turn notifications)
                 // that were registered via suppressNextUserText() before the turn started.
                 state.suppressNextUserTextCount = (state.suppressNextUserTextCount ?? 1) - 1;
+            } else if (syntheticOriginOf(message)) {
+                // A task-completion wake-up or another internal prompt: keep it out of the
+                // transcript, but remember why the following turn exists.
+                state.pendingTurnOrigin = syntheticOriginOf(message);
             } else {
                 closeTurn(state, 'completed', envelopes);
+                state.pendingTurnOrigin = undefined;
                 envelopes.push(createEnvelope('user', { t: 'text', text: message.message.content }, claudeUuid ? { claudeUuid } : {}));
             }
 
@@ -987,6 +1050,7 @@ function mapClaudeLogMessageToSessionEnvelopesInternal(
         // but tool_result blocks must be emitted as tool-call-end so the App
         // can replay the result (e.g. display the selected answer).
         if (message.isMeta || message.isSynthetic) {
+            state.pendingTurnOrigin = syntheticOriginOf(message) ?? 'meta';
             const turnId = ensureTurn(state, envelopes);
             for (const block of blocks) {
                 if (block.type === 'tool_result' && typeof block.tool_use_id === 'string' && block.tool_use_id.length > 0) {
@@ -1017,6 +1081,10 @@ function mapClaudeLogMessageToSessionEnvelopesInternal(
 
         // Process tool_result blocks first (subagent stop, tool-call-end)
         // before closeTurn, which clears subagent tracking.
+        const messageOrigin = syntheticOriginOf(message);
+        if (messageOrigin) {
+            state.pendingTurnOrigin = messageOrigin;
+        }
         const turnId = ensureTurn(state, envelopes);
         const isChain = isSidechainMessage(message);
         if (isChain) {

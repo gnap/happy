@@ -200,6 +200,14 @@ class OfflineSessionStub extends EventEmitter {
         this.queueAgentRecord(buildAgentMessagePayload(provider, body));
     }
 
+    noteTurnPrompt(promptId: string | null | undefined): void {
+        this.claudeSessionProtocolState.turnPromptId = promptId ?? null;
+    }
+
+    noteTurnSteer(): void {
+        this.claudeSessionProtocolState.turnWasSteered = true;
+    }
+
     sendClaudeSessionMessage(body: RawJSONLines): void {
         // The real client's mapper is the one place that knows a Claude transcript line's turn,
         // subagent and tool structure. Reuse it so an offline session's log is byte-for-byte the

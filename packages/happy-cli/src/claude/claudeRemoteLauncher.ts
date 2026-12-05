@@ -59,6 +59,7 @@ import { PermissionHandler } from "./utils/permissionHandler";
 import { Future } from "@/utils/future";
 import { SDKAssistantMessage, SDKMessage, SDKUserMessage } from "./sdk";
 import { formatClaudeMessageForInk } from "@/ui/messageFormatterInk";
+import { queueMetaOf } from '@/claude/utils/queueMeta';
 import { logger } from "@/ui/logger";
 import { SDKToLogConverter } from "./utils/sdkToLogConverter";
 import { PLAN_FAKE_REJECT } from "./constants";
@@ -283,7 +284,29 @@ export async function claudeRemoteLauncher(session: Session): Promise<'switch' |
     let lastMainThreadUsage: ClaudeLastInferenceUsage | undefined;
 
     // Pop echo: sent once on first SDK message, after Claude starts processing.
-    let pendingPopEcho: { echoedMessageId: string; text: string } | null = null;
+    let pendingPopEcho: { echoedMessageId: string; text: string; delivery?: 'steer' | 'queue' } | null = null;
+
+    /** Tell the App (and every other client) that a prompt is waiting in the CLI's queue. */
+    const notePromptQueued = (meta: unknown): void => {
+        const prompt = queueMetaOf(meta)?.appMessageId;
+        if (typeof prompt !== 'string' || prompt.length === 0) return;
+        session.client.sendSessionProtocolMessage(createEnvelope('agent', {
+            t: 'prompt-state',
+            prompt,
+            state: 'queued',
+        }));
+    };
+
+    /** The deferred prompt has been handed to the SDK and starts its own turn. */
+    const notePromptStarted = (meta: unknown): void => {
+        const prompt = queueMetaOf(meta)?.appMessageId;
+        if (typeof prompt !== 'string' || prompt.length === 0) return;
+        session.client.sendSessionProtocolMessage(createEnvelope('agent', {
+            t: 'prompt-state',
+            prompt,
+            state: 'started',
+        }));
+    };
 
     function onMessage(message: SDKMessage) {
         // Filter out <synthetic> assistant messages replayed from session history on resume.
@@ -348,7 +371,11 @@ export async function claudeRemoteLauncher(session: Session): Promise<'switch' |
             pendingPopEcho = null;
             logger.debug(`[remote] popEcho firing: echoedMessageId=${p.echoedMessageId} text=${p.text.slice(0, 60)}`);
             session.client.sendSessionProtocolMessage(
-                createEnvelope('user', { t: 'text', text: p.text }),
+                createEnvelope('agent', {
+                    t: 'prompt-state',
+                    prompt: p.echoedMessageId,
+                    state: p.delivery === 'steer' ? 'steered' : 'started',
+                }),
                 { echoedMessageId: p.echoedMessageId }
             );
         }
@@ -687,6 +714,11 @@ export async function claudeRemoteLauncher(session: Session): Promise<'switch' |
                                 return { message: inboxPrompt, mode: inboxMode };
                             }
                             markBridgeTurn(p.meta);
+                            const pendingPromptId = queueMetaOf(p.meta)?.appMessageId as string | undefined;
+                            if (pendingPromptId) {
+                                session.client.noteTurnPrompt(pendingPromptId);
+                                notePromptStarted(p.meta);
+                            }
                             return p;
                         }
 
@@ -698,6 +730,7 @@ export async function claudeRemoteLauncher(session: Session): Promise<'switch' |
                         if (msg && turnStopping) {
                             logger.debug(`[remote] nextMessage stashing msg to pending (turn stopping): msgHash=${msg.hash?.slice(0,8)}`);
                             pending = { message: msg.message, mode: msg.mode, meta: msg.meta, hash: msg.hash };
+                            notePromptQueued(msg.meta);
                             return null;
                         }
 
@@ -719,6 +752,7 @@ export async function claudeRemoteLauncher(session: Session): Promise<'switch' |
                                 if (modeHash !== null) {
                                     logger.debug('[remote] nextMessage deferring inbox turn (turn in progress, modeHash set)');
                                     pending = { message: msg.message, mode: msg.mode, meta: msg.meta, hash: msg.hash };
+                            notePromptQueued(msg.meta);
                                     return null;
                                 }
                                 inboxHooks?.setInboxTurnActive(true);
@@ -757,6 +791,7 @@ export async function claudeRemoteLauncher(session: Session): Promise<'switch' |
                             if (modeHash && (msg.hash !== modeHash || msg.isolate)) {
                                 logger.info(`[remote] nextMessage returning null (mode changed): modeHash=${modeHash?.slice(0,8)} msgHash=${msg.hash?.slice(0,8)} isolate=${msg.isolate}`);
                                 pending = { message: msg.message, mode: msg.mode, meta: msg.meta, hash: msg.hash };
+                            notePromptQueued(msg.meta);
                                 return null;
                             }
                             // When a permission request is pending (e.g. AskUserQuestion),
@@ -775,6 +810,7 @@ export async function claudeRemoteLauncher(session: Session): Promise<'switch' |
                                 permissionHandler.handleModeChange(msg.mode.permissionMode);
                                 logger.debug('[remote] nextMessage deferring message (permission request pending)');
                                 pending = { message: msg.message, mode: msg.mode, meta: msg.meta, hash: msg.hash };
+                            notePromptQueued(msg.meta);
                                 // Wait for the permission to settle instead of returning null: null
                                 // ends the turn, and ending the turn resets the permission handler —
                                 // which rejects the very request the user is about to confirm
@@ -791,34 +827,55 @@ export async function claudeRemoteLauncher(session: Session): Promise<'switch' |
                                 }
                                 const held = pending;
                                 pending = null;
-                                if (held) markBridgeTurn(held.meta);
+                                if (held) {
+                                    markBridgeTurn(held.meta);
+                                    const heldPromptId = queueMetaOf(held.meta)?.appMessageId as string | undefined;
+                                    if (heldPromptId) {
+                                        session.client.noteTurnPrompt(heldPromptId);
+                                        notePromptStarted(held.meta);
+                                    }
+                                }
                                 return held;
                             }
                             if (session.claudeTurnActiveRef) {
                                 session.claudeTurnActiveRef.current = true;
                             }
+                            // A hash already set means this prompt is being injected into the
+                            // turn that is running; no new turn-start will follow. That is the
+                            // one case the App cannot infer from the turn stream.
+                            const wasSteering = modeHash !== null;
                             modeHash = msg.hash;
-                            logger.info(`[remote] nextMessage kept in-process: msgHash=${msg.hash?.slice(0,8)} appMessageId=${(msg.meta as any)?.appMessageId ?? 'none'} origin=${(msg.meta as any)?.origin ?? 'none'}`);
+                            logger.info(`[remote] nextMessage kept in-process: msgHash=${msg.hash?.slice(0,8)} appMessageId=${queueMetaOf(msg.meta)?.appMessageId ?? 'none'} origin=${queueMetaOf(msg.meta)?.origin ?? 'none'} steering=${wasSteering}`);
                             mode = msg.mode;
                             permissionHandler.handleModeChange(mode.permissionMode);
                             // Signal thinking immediately on message receipt, before SDK is invoked
                             session.onThinkingChange(true);
                             // Cron/auto-continuation: send user message envelope at dequeue time.
                             // No echoedMessageId — there's no App outbox to clear.
-                            if ((msg.meta as any)?.origin === 'auto-continuation') {
+                            if (queueMetaOf(msg.meta)?.origin === 'auto-continuation') {
                                 session.client.sendSessionProtocolMessage(
                                     createEnvelope('user', { t: 'text', text: msg.message }, {
-                                        meta: { origin: 'auto-continuation', cronId: (msg.meta as any).cronId },
+                                        meta: { origin: 'auto-continuation', cronId: queueMetaOf(msg.meta)?.cronId },
                                     }),
                                 );
-                                logger.debug(`[remote] cron envelope sent for ${(msg.meta as any).cronId}`);
+                                logger.debug(`[remote] cron envelope sent for ${queueMetaOf(msg.meta)?.cronId}`);
                             }
                             // Pop echo for App messages: deferred to first SDK response so the
                             // App sees the green check when Claude starts processing.
-                            const appMessageId = (msg.meta as any)?.appMessageId as string | undefined;
+                            const appMessageId = queueMetaOf(msg.meta)?.appMessageId as string | undefined;
                             if (appMessageId) {
-                                pendingPopEcho = { echoedMessageId: appMessageId, text: msg.message };
-                                logger.debug(`[remote] popEcho pending for appMessageId=${appMessageId}`);
+                                if (wasSteering) {
+                                    session.client.noteTurnSteer();
+                                } else {
+                                    // The next turn the mapper opens belongs to this prompt.
+                                    session.client.noteTurnPrompt(appMessageId);
+                                }
+                                pendingPopEcho = {
+                                    echoedMessageId: appMessageId,
+                                    text: msg.message,
+                                    ...(wasSteering ? { delivery: 'steer' as const } : {}),
+                                };
+                                logger.debug(`[remote] popEcho pending for appMessageId=${appMessageId} steering=${wasSteering}`);
                             }
                             const wrapperMeta = msg.meta as { meta?: unknown; files?: unknown[] } | undefined;
                             markBridgeTurn(msg.meta);
@@ -844,6 +901,16 @@ export async function claudeRemoteLauncher(session: Session): Promise<'switch' |
                     },
                     onThinkingChange: (t) => {
                         session.onThinkingChange(t);
+                    },
+                    onFailed: (error) => {
+                        // The SDK process is gone; close the protocol turn so the App does not
+                        // keep a live line open for a process that cannot answer.
+                        logger.debug('[remote]: session failed', formatLaunchError(error));
+                        session.client.closeClaudeSessionTurn('failed');
+                        session.client.sendSessionEvent({
+                            type: 'message',
+                            message: 'Process exited unexpectedly',
+                        });
                     },
                     claudeEnvVars: session.claudeEnvVars,
                     claudeEnvVarsGeneration: session.claudeEnvVarsGeneration,
@@ -936,6 +1003,10 @@ export async function claudeRemoteLauncher(session: Session): Promise<'switch' |
                         }
                         wasCompactTurn = false;
                         if (!pending && session.queue.size() === 0) {
+                            // Notify every connected App, not only the one that sent the turn:
+                            // ready is a property of the process, and the next prompt may come
+                            // from another device.
+                            session.client.sendSessionEvent({ type: 'ready' });
                             session.api.push().sendToAllDevices(
                                 'It\'s ready!',
                                 `Claude is waiting for your command`,

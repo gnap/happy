@@ -45,6 +45,7 @@ import { isPermissionMode } from '@/claude/utils/permissionMode';
 import { resolveCodexExecutionPolicy, shouldAutoApproveCodexApproval } from './executionPolicy';
 import { applyNetworkProxyPolicy, networkProxySettled, reassertNetworkProxy, resetNetworkProxyPolicy } from '@/utils/networkProxy';
 import { initialProfileIdFromEnv } from '@/utils/profileEnv';
+import { createEnvelope } from '@slopus/happy-wire';
 import { mapCodexMcpMessageToSessionEnvelopes, mapCodexProcessorMessageToSessionEnvelopes } from './utils/sessionProtocolMapper';
 import { CODEX_SLASH_COMMANDS, codexGoalToActiveGoal, parseCodexGoalCommand, readCodexGoal, readCodexGoalTurnMeta, type CodexGoalCommand, type CodexGoalView } from './goal';
 import { activityTasksFor, agentDescription, isTerminalAgentStatus } from './activityTasks';
@@ -356,6 +357,13 @@ export async function runCodex(opts: {
         permissionMode: mode.permissionMode,
         model: mode.model,
     }));
+    messageQueue.setOnSizeChange((size) => session.sendSessionEvent({ type: 'queue', size }));
+    // A restarted session starts with no queue; publish that explicitly so a reader does not
+    // keep showing the depth cached from the previous process.
+    session.sendSessionEvent({ type: 'queue', size: 0 });
+    // A new process does not own the old process's background work. Leaving those entries in
+    // agentState made clients draw a finished command (a push, for example) as running forever.
+    session.updateAgentState((state) => ({ ...state, backgroundTasks: [], subagents: [] }));
 
     // Track current overrides to apply per message
     // Use shared PermissionMode type from api/types for cross-agent compatibility
@@ -509,10 +517,20 @@ export async function runCodex(opts: {
         } else {
             messageQueue.push(getUserMessageText(message), enhancedMode);
         }
+        const promptId = (message.meta as { appMessageId?: unknown } | undefined)?.appMessageId;
+        if (typeof promptId === 'string' && promptId.length > 0 && session.getPresence().thinking) {
+            session.sendSessionProtocolMessage(createEnvelope('agent', {
+                t: 'prompt-state',
+                prompt: promptId,
+                state: 'queued',
+            }));
+        }
     };
     session.onUserMessage(handleUserMessage);
     let thinking = false;
     let currentTurnId: string | null = null;
+    /** The app prompt the current/next turn starts from; consumed when task_started maps. */
+    let currentTurnPromptId: string | null = null;
     // The app-server reports usage separately from the turn; keep the latest report so the
     // turn-end envelope can carry it to the App's context gauge.
     let lastTokenUsage: Record<string, unknown> | undefined;
@@ -1183,12 +1201,16 @@ export async function runCodex(opts: {
         if (msg.type !== 'agent_reasoning_delta' && msg.type !== 'agent_reasoning' && msg.type !== 'agent_reasoning_section_break' && msg.type !== 'turn_diff') {
             const mapped = mapCodexMcpMessageToSessionEnvelopes(msg, {
                 currentTurnId,
+                turnPromptId: currentTurnPromptId,
                 startedSubagents: codexStartedSubagents,
                 activeSubagents: codexActiveSubagents,
                 providerSubagentToSessionSubagent: codexProviderSubagentToSessionSubagent,
                 lastTokenUsage,
             });
             currentTurnId = mapped.currentTurnId;
+            if (mapped.envelopes.some((envelope) => envelope.ev.t === 'turn-start')) {
+                currentTurnPromptId = null;
+            }
             codexStartedSubagents = mapped.startedSubagents;
             codexActiveSubagents = mapped.activeSubagents;
             codexProviderSubagentToSessionSubagent = mapped.providerSubagentToSessionSubagent;
@@ -1367,6 +1389,7 @@ export async function runCodex(opts: {
                     continue;
                 }
                 message = batch;
+                currentTurnPromptId = (batch.meta as { appMessageId?: unknown } | undefined)?.appMessageId as string | undefined ?? null;
                 goalCommand = readCodexGoalTurnMeta(batch.meta);
                 const meta = batch.meta as { codexCompact?: unknown; codexReview?: unknown; codexSkills?: unknown } | undefined;
                 compactCommand = meta?.codexCompact === true;

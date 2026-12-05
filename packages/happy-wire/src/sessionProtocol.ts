@@ -77,6 +77,14 @@ export const sessionStartEventSchema = z.object({
 export const sessionTurnEndStatusSchema = z.enum(['completed', 'failed', 'cancelled']);
 export type SessionTurnEndStatus = z.infer<typeof sessionTurnEndStatusSchema>;
 
+/**
+ * Why a turn ended, in the vocabulary the App draws. `status` says whether it succeeded;
+ * `reason` says whether it completed, was steered, stopped, or failed, which is what the
+ * turn's footer and icon need.
+ */
+export const sessionTurnEndReasonSchema = z.enum(['completed', 'steering', 'aborted', 'error', 'compaction']);
+export type SessionTurnEndReason = z.infer<typeof sessionTurnEndReasonSchema>;
+
 /** Per-turn usage payload attached to turn-end envelopes (Claude + Cursor). */
 export const sessionTurnEndUsageSchema = z.object({
     input_tokens: z.number().int().nonnegative().optional(),
@@ -119,6 +127,7 @@ export const sessionTurnEndContextUsageSchema = z.object({
 export const sessionTurnEndEventSchema = z.object({
   t: z.literal('turn-end'),
   status: sessionTurnEndStatusSchema,
+  reason: sessionTurnEndReasonSchema.optional(),
   usage: sessionTurnEndUsageSchema.optional(),
   contextUsage: sessionTurnEndContextUsageSchema,
   costUsd: z.number().optional(),
@@ -127,6 +136,23 @@ export const sessionTurnEndEventSchema = z.object({
 
 export const sessionStopEventSchema = z.object({
   t: z.literal('stop'),
+});
+/** How a prompt accepted by the running agent was consumed. */
+export const sessionPromptStateSchema = z.enum(['queued', 'steered', 'started']);
+export type SessionPromptState = z.infer<typeof sessionPromptStateSchema>;
+
+/**
+ * A lightweight status update for a prompt already on the wire.
+ *
+ * It does not repeat the user's text: the App already has the canonical message (and the
+ * server has its localId). Sending the text again created a second user row on other devices
+ * and made the UI depend on matching copies by text. This names the prompt and says what the
+ * harness did with it.
+ */
+export const sessionPromptStateEventSchema = z.object({
+  t: z.literal('prompt-state'),
+  prompt: z.string().min(1),
+  state: sessionPromptStateSchema,
 });
 
 /** Permission result event — embeds permission decisions into the replayable message stream. */
@@ -181,6 +207,7 @@ export const sessionEventSchema = z.discriminatedUnion('t', [
   sessionStartEventSchema,
   sessionTurnEndEventSchema,
   sessionStopEventSchema,
+  sessionPromptStateEventSchema,
   sessionPermissionResultEventSchema,
   sessionPermissionRequestEventSchema,
   sessionGoalStatusEventSchema,
@@ -194,6 +221,12 @@ export const sessionEnvelopeSchema = z
     time: z.number(),
     role: sessionRoleSchema,
     turn: z.string().optional(),
+    /**
+     * How a user message was consumed. `steer` was injected into the turn already running;
+     * `queue` was accepted but waits for its own turn. Absent on a prompt that opened a turn
+     * immediately (the normal send-while-idle case).
+     */
+    delivery: z.enum(['steer', 'queue']).optional(),
     subagent: z
       .string()
       .refine((value) => isCuid(value), {
@@ -287,6 +320,7 @@ export type CreateEnvelopeOptions = {
   turn?: string;
   subagent?: string;
   taskCall?: string;
+  delivery?: 'steer' | 'queue';
   claudeUuid?: string;
   codexItemId?: string;
   /** Usage of the API call that produced this envelope. See `sessionEnvelopeSchema.usage`. */
@@ -301,6 +335,7 @@ export function createEnvelope(role: SessionRole, ev: SessionEvent, opts: Create
     time: opts.time ?? Date.now(),
     role,
     ...(opts.turn ? { turn: opts.turn } : {}),
+    ...(opts.delivery ? { delivery: opts.delivery } : {}),
     ...(opts.subagent ? { subagent: opts.subagent } : {}),
     ...(opts.taskCall ? { taskCall: opts.taskCall } : {}),
     ...(opts.claudeUuid ? { claudeUuid: opts.claudeUuid } : {}),

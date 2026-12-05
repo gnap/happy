@@ -17,6 +17,7 @@ export type SessionEventPayload =
   | { type: 'switch'; mode: 'local' | 'remote' }
   | { type: 'message'; message: string }
   | { type: 'permission-mode-changed'; mode: 'default' | 'acceptEdits' | 'bypassPermissions' | 'plan' }
+  | { type: 'queue'; size: number }
   | { type: 'ready' };
 
 export type SessionRecord = {

@@ -260,6 +260,12 @@ export type ClaudeSessionOpts = {
     // Dynamic parameters
     nextMessage: (signal?: AbortSignal) => Promise<{ message: string, mode: EnhancedMode, meta?: unknown } | null>,
     onReady: (result: SDKResultMessage) => void,
+    /**
+     * The session's loops failed. Any turn the protocol still has open belongs to this process
+     * and must be closed here, or every reader keeps drawing a working turn for a process that
+     * can no longer answer.
+     */
+    onFailed?: (error: unknown) => void;
     /** Called with raw markdown when the initial message is a /context local command. */
     onContextOutput?: (contextMarkdown: string) => void,
     isAborted: (toolCallId: string) => boolean,
@@ -421,6 +427,11 @@ export class ClaudeSession {
     /** Ends the session after its loops failed, releasing a turn that would otherwise wait forever. */
     private fail(error: unknown): void {
         logger.debug('[claudeRemote] session loops failed:', error, (error as Error)?.stack);
+        try {
+            this.initialOpts.onFailed?.(error);
+        } catch {
+            // A reporting callback must not keep the failed session alive.
+        }
         this.alive = false;
         this.end();
     }
