@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import {
     getSessionThinkingPatchFromMessageContent,
     isSessionTurnStartMessageContent,
+    thinkingBoundaryApplies,
 } from './sessionThinkingLifecycle';
 
 describe('getSessionThinkingPatchFromMessageContent', () => {
@@ -76,6 +77,14 @@ describe('getSessionThinkingPatchFromMessageContent', () => {
         expect(patch).toEqual({ thinking: false });
     });
 
+    it('clears thinking on the legacy ready event a restarted process emits', () => {
+        const patch = getSessionThinkingPatchFromMessageContent({
+            role: 'agent',
+            content: { type: 'event', data: { type: 'ready' } },
+        });
+        expect(patch).toEqual({ thinking: false });
+    });
+
     it('returns null for ordinary text', () => {
         expect(
             getSessionThinkingPatchFromMessageContent({
@@ -111,6 +120,18 @@ describe('getSessionThinkingPatchFromMessageContent', () => {
             },
         });
         expect(patch).toEqual({ thinking: true });
+    });
+
+    it('applies a ready that is newer than the live turn', () => {
+        expect(thinkingBoundaryApplies({ thinking: false }, 2_000, 1_000)).toBe(true);
+    });
+
+    it('ignores a replayed ready that predates the live turn', () => {
+        expect(thinkingBoundaryApplies({ thinking: false }, 1_000, 2_000)).toBe(false);
+    });
+
+    it('keeps applying a boundary with no timestamp', () => {
+        expect(thinkingBoundaryApplies({ thinking: false }, undefined, 2_000)).toBe(true);
     });
 
     it('detects turn-start for ephemeral grace window', () => {
