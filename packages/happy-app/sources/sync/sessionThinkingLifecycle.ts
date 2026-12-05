@@ -155,6 +155,18 @@ export function nextThinkingBoundaryState(
  * ordering because it carries the producer's envelope time; a presence frame that arrives later
  * can still describe a turn that ended earlier.
  */
+/** Whether a presence `thinking=false` frame predates the turn it would clear. */
+export function isStalePresenceIdle(
+    activeAt: number | undefined,
+    turnStartedAt: number | undefined,
+): boolean {
+    return activeAt !== undefined
+        && turnStartedAt !== undefined
+        && activeAt > 0
+        && turnStartedAt > 0
+        && activeAt < turnStartedAt - 1_000;
+}
+
 export function isStalePresenceThinking(
     thinking: boolean,
     thinkingAt: number | undefined,
