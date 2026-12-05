@@ -29,6 +29,12 @@ export const sessionToolCallEndEventSchema = z.object({
   call: z.string(),
   /** Optional tool execution result; passed through as-is from the provider. */
   result: z.unknown().optional(),
+  /**
+   * Producers that need a string-only reader JSON-encode a structured result and
+   * set this. Readers that understand the marker parse it back; string results
+   * are left as-is without the marker.
+   */
+  resultEncoding: z.literal('json').optional(),
 });
 
 export const sessionFileEventSchema = z.object({
@@ -36,6 +42,7 @@ export const sessionFileEventSchema = z.object({
   ref: z.string(),
   name: z.string(),
   size: z.number(),
+  mimeType: z.string().optional(),
   image: z
     .object({
       width: z.number(),
@@ -182,6 +189,13 @@ export const sessionEnvelopeSchema = z
       .optional(),
     taskCall: z.string().optional(),
     /**
+     * Underlying agent-protocol message id (Claude's `uuid`). Carried so a
+     * reader can offer a precise rewind/fork point for a text message.
+     */
+    claudeUuid: z.string().min(1).optional(),
+    /** Codex app-server item id, for the same fork/duplicate use. */
+    codexItemId: z.string().min(1).optional(),
+    /**
      * Session identity, owned by the client (not the server-assigned session id).
      * Lives inside the envelope so the AEAD protects it: a relay cannot transplant
      * an envelope into a different session without the mismatch being detectable.
@@ -260,6 +274,8 @@ export type CreateEnvelopeOptions = {
   turn?: string;
   subagent?: string;
   taskCall?: string;
+  claudeUuid?: string;
+  codexItemId?: string;
   /** Usage of the API call that produced this envelope. See `sessionEnvelopeSchema.usage`. */
   usage?: SessionInferenceUsage;
   /** Passthrough metadata for the envelope (origin, cronId, etc.). */
@@ -274,6 +290,8 @@ export function createEnvelope(role: SessionRole, ev: SessionEvent, opts: Create
     ...(opts.turn ? { turn: opts.turn } : {}),
     ...(opts.subagent ? { subagent: opts.subagent } : {}),
     ...(opts.taskCall ? { taskCall: opts.taskCall } : {}),
+    ...(opts.claudeUuid ? { claudeUuid: opts.claudeUuid } : {}),
+    ...(opts.codexItemId ? { codexItemId: opts.codexItemId } : {}),
     ...(opts.usage ? { usage: opts.usage } : {}),
     ev,
     ...(opts.meta ?? {}),

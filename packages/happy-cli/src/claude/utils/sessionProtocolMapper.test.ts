@@ -306,27 +306,29 @@ describe('mapClaudeLogMessageToSessionEnvelopes', () => {
         ]);
     });
 
-    it('hides Task/Agent, shows Skill/TaskCreate/TaskUpdate/TaskOutput/TaskStop as cards', () => {
+    it('hides Task, shows Agent as a card until a TaskCreate can own its children, and shows Skill/TaskCreate/TaskUpdate/TaskOutput/TaskStop as cards', () => {
         const state = { currentTurnId: 'turn-active' };
 
-        // These should be hidden
-        for (const name of ['Task', 'Agent']) {
-            const result = mapClaudeLogMessageToSessionEnvelopes({
-                type: 'assistant',
-                uuid: `a-${name}`,
-                message: {
-                    role: 'assistant',
-                    content: [{
-                        type: 'tool_use',
-                        id: `call-${name}`,
-                        name,
-                        input: name === 'Agent' ? { prompt: 'do work', description: 'Work' }
-                             : { prompt: 'test', description: 'Test' },
-                    }],
-                },
-            } as any, state);
-            expect(result.envelopes.filter(e => e.ev.t === 'tool-call-start')).toHaveLength(0);
-        }
+        const mapTool = (name: string) => mapClaudeLogMessageToSessionEnvelopes({
+            type: 'assistant',
+            uuid: `a-${name}`,
+            message: {
+                role: 'assistant',
+                content: [{
+                    type: 'tool_use',
+                    id: `call-${name}`,
+                    name,
+                    input: name === 'Agent' ? { prompt: 'do work', description: 'Work' }
+                         : { prompt: 'test', description: 'Test' },
+                }],
+            },
+        } as any, state);
+
+        // Task is the legacy subagent wrapper: always hidden.
+        expect(mapTool('Task').envelopes.filter(e => e.ev.t === 'tool-call-start')).toHaveLength(0);
+        // Agent is hidden only when a TaskCreate exists to remap its children to; otherwise it
+        // is the only card the person can see for the work being done.
+        expect(mapTool('Agent').envelopes.filter(e => e.ev.t === 'tool-call-start')).toHaveLength(1);
 
         // These should emit tool-call-start (visible cards)
         for (const name of ['Skill', 'TaskCreate', 'TaskUpdate', 'TaskOutput', 'TaskStop']) {

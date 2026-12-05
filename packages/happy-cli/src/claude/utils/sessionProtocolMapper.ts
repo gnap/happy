@@ -793,6 +793,7 @@ function mapClaudeLogMessageToSessionEnvelopesInternal(
 
     if (message.type === 'assistant') {
         const turnId = ensureTurn(state, envelopes);
+        const claudeUuid = pickUuid(message);
         const taskCallId = subagent ? getTaskCallBySubagent(state).get(subagent) : undefined;
         maybeEmitSubagentStart(state, turnId, subagent, envelopes);
         const blocks = Array.isArray(message.message?.content) ? message.message.content : [];
@@ -808,7 +809,7 @@ function mapClaudeLogMessageToSessionEnvelopesInternal(
 
         for (const block of blocks) {
             if (block.type === 'text' && typeof block.text === 'string') {
-                envelopes.push(createEnvelope('agent', { t: 'text', text: block.text }, { turn: turnId, subagent, ...(taskCallId ? { taskCall: taskCallId } : {}), ...takeUsage() }));
+                envelopes.push(createEnvelope('agent', { t: 'text', text: block.text }, { turn: turnId, subagent, ...(taskCallId ? { taskCall: taskCallId } : {}), ...(claudeUuid ? { claudeUuid } : {}), ...takeUsage() }));
                 continue;
             }
 
@@ -911,6 +912,7 @@ function mapClaudeLogMessageToSessionEnvelopesInternal(
     }
 
     if (message.type === 'user') {
+        const claudeUuid = pickUuid(message);
         const taskCallId = subagent ? getTaskCallBySubagent(state).get(subagent) : undefined;
         const peer = peerOriginOf(message);
         if (typeof message.message.content === 'string') {
@@ -925,7 +927,7 @@ function mapClaudeLogMessageToSessionEnvelopesInternal(
                 if (!isKnownTaskPrompt(state, message.message.content)) {
                     const turnId = ensureTurn(state, envelopes);
                     maybeEmitSubagentStart(state, turnId, subagent, envelopes);
-                    envelopes.push(createEnvelope('agent', { t: 'text', text: message.message.content }, { turn: turnId, subagent, ...(taskCallId ? { taskCall: taskCallId } : {}) }));
+                    envelopes.push(createEnvelope('agent', { t: 'text', text: message.message.content }, { turn: turnId, subagent, ...(taskCallId ? { taskCall: taskCallId } : {}), ...(claudeUuid ? { claudeUuid } : {}) }));
                 }
             } else if (
                 (message as any).origin?.kind === 'auto-continuation' ||
@@ -935,6 +937,7 @@ function mapClaudeLogMessageToSessionEnvelopesInternal(
                 // so the App can render it as an auto-continuation marker.
                 closeTurn(state, 'completed', envelopes);
                 envelopes.push(createEnvelope('user', { t: 'text', text: message.message.content }, {
+                    ...(claudeUuid ? { claudeUuid } : {}),
                     meta: { origin: 'auto-continuation', cronId: (message as any).cronId },
                 }));
             } else if (message.isMeta || message.isSynthetic) {
@@ -947,7 +950,7 @@ function mapClaudeLogMessageToSessionEnvelopesInternal(
                 state.suppressNextUserTextCount = (state.suppressNextUserTextCount ?? 1) - 1;
             } else {
                 closeTurn(state, 'completed', envelopes);
-                envelopes.push(createEnvelope('user', { t: 'text', text: message.message.content }));
+                envelopes.push(createEnvelope('user', { t: 'text', text: message.message.content }, claudeUuid ? { claudeUuid } : {}));
             }
 
             return {
@@ -1102,7 +1105,7 @@ function mapClaudeLogMessageToSessionEnvelopesInternal(
             // it is part of the turn still running, and closing there drew a Completed line in
             // the App after every tool round while the agent kept going.
             closeTurn(state, 'completed', envelopes);
-            envelopes.push(createEnvelope('user', { t: 'text', text: userText }));
+            envelopes.push(createEnvelope('user', { t: 'text', text: userText }, claudeUuid ? { claudeUuid } : {}));
         }
 
         return {

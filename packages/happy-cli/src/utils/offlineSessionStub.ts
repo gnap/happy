@@ -32,6 +32,7 @@ import { randomUUID } from 'node:crypto';
 import { decodeBase64, decrypt, encodeBase64, encrypt } from '@/api/encryption';
 import { loadOutbox, saveOutbox, type OutboxEntry } from '@/api/outboxPersistence';
 import { appendSessionLog } from '@/api/sessionLog';
+import { sessionEnvelopeForWire } from '@/api/sessionWireCompat';
 import {
     buildAgentMessagePayload,
     buildCodexPayload,
@@ -213,12 +214,12 @@ class OfflineSessionStub extends EventEmitter {
     sendSessionProtocolMessage(envelope: SessionEnvelope, extraMeta?: Record<string, unknown>): void {
         // Counter issued on the line above the enqueue, as in ApiSessionClient: an `n`
         // without a matching durable write would be a permanent gap.
-        const withN: SessionEnvelope = { ...this.withWriterIdentity(envelope), n: this.nextN++ };
+        const withN: SessionEnvelope = { ...sessionEnvelopeForWire(this.withWriterIdentity(envelope)), n: this.nextN++ };
         this.queueRecord(buildSessionProtocolPayload(withN, extraMeta), withN.id);
     }
 
     sendSessionLifecycleEnvelope(envelope: SessionEnvelope): void {
-        const withN: SessionEnvelope = { ...this.withWriterIdentity(envelope), n: this.nextN++ };
+        const withN: SessionEnvelope = { ...sessionEnvelopeForWire(this.withWriterIdentity(envelope)), n: this.nextN++ };
         this.queueRecord(buildLifecyclePayload(withN), withN.id);
     }
 
