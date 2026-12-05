@@ -1842,15 +1842,16 @@ class Sync {
             },
             meta: {
                 sentFrom,
-                // The harness decides whether this steers the running turn or waits for the
-                // next one. Claude and Codex now report that decision on the wire; the other
-                // harnesses still use the old send-time mark until their turn-start names a
-                // prompt. Sending `pending` to a harness that never resolves it would strand
-                // the prompt outside every turn.
+                // Do not decide the prompt's fate from the App's `thinking` flag. That flag can
+                // lag the machine — the CLI may already be idle while this screen still says
+                // working — and a `pending` mark the producer never resolves leaves the prompt
+                // stuck outside every turn. Claude/Codex now report the real delivery
+                // (queued/steered/started) from the machine; until then the prompt is drawn as a
+                // normal opener, which is recoverable. Other harnesses keep the old mark.
                 ...(session.thinking
-                    ? (session.metadata?.flavor === 'claude' || session.metadata?.flavor === 'codex'
-                        ? { delivery: 'pending' as const }
-                        : { steering: true })
+                    && session.metadata?.flavor !== 'claude'
+                    && session.metadata?.flavor !== 'codex'
+                    ? { steering: true }
                     : {}),
                 permissionMode,
                 model,
