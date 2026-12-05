@@ -399,6 +399,15 @@ class Sync {
     /** Pending coalesced cache writes, one per session. */
     private cacheSaveTimers = new Map<string, ReturnType<typeof setTimeout>>();
     /**
+     * How long the last cache write for a session took.
+     *
+     * A write is a synchronous SQLite statement on the JS thread, and a tool-heavy session can take
+     * a second or more. With a fixed 1.5s debounce that is a ~60% duty cycle — the sustained CPU
+     * the device's `cpu_resource` reports caught — so the next burst waits in proportion to the
+     * cost of the last one instead of assuming writes are cheap.
+     */
+    private cacheSaveDurations = new Map<string, number>();
+    /**
      * The live daemon socket per route, when one is open. The two routes are independent: a LAN
      * socket and a relay socket can be up at once, each carrying the sessions that resolve to its
      * route. Keyed by baseUrl within a route because the daemon's socket is machine-wide: one
@@ -1363,10 +1372,19 @@ class Sync {
         if (this.cacheSaveTimers.has(sessionId)) {
             return;
         }
+        // Ten times the cost of the previous write, bounded: a write that took a second earns a
+        // ten-second window (a ~10% duty cycle instead of ~60%), while a cheap session keeps the
+        // original 1.5s. Backgrounding flushes pending saves immediately, so this only changes
+        // how much of a live turn is spent writing, not whether it is persisted.
+        const lastMs = this.cacheSaveDurations.get(sessionId) ?? 0;
+        const delay = Math.min(30_000, Math.max(Sync.CACHE_SAVE_DEBOUNCE_MS, lastMs * 10));
         const timer = setTimeout(() => {
             this.cacheSaveTimers.delete(sessionId);
-            void this.saveSessionCache(sessionId);
-        }, Sync.CACHE_SAVE_DEBOUNCE_MS);
+            const started = Date.now();
+            void this.saveSessionCache(sessionId).finally(() => {
+                this.cacheSaveDurations.set(sessionId, Date.now() - started);
+            });
+        }, delay);
         // Node/web only; keeps the timer from holding the process open in tests.
         (timer as unknown as { unref?: () => void }).unref?.();
         this.cacheSaveTimers.set(sessionId, timer);
@@ -3063,10 +3081,11 @@ class Sync {
             parsedSettings = { ...settingsDefaults };
         }
 
-        // Log
+        // Log a summary, never the settings themselves: the profiles carry environment values
+        // (API tokens among them), and a console log reaches Metro's terminal and its log file.
         console.log('settings', JSON.stringify({
-            settings: parsedSettings,
-            version: data.settingsVersion
+            version: data.settingsVersion,
+            profiles: Array.isArray(parsedSettings.profiles) ? parsedSettings.profiles.length : 0,
         }));
 
         // Apply settings to storage

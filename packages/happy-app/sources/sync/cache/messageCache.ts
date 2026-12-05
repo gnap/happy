@@ -18,11 +18,12 @@ import {
     trimReducerState,
     deserializeReducerStateFromJson,
     deserializeReducerStateOrCreate,
+    identityOnlyReducerState,
     SERIALIZER_SCHEMA_VERSION,
 } from './reducerStateSerializer';
 import { clearAllHotWindows, clearHotWindow, loadHotWindow, saveHotWindow } from './hotWindow';
 import { MAX_CACHED_MESSAGES, MAX_REDUCER_STATE_BYTES } from './limits';
-import { createReducer, materializeReducerMessages, type ReducerState } from '../reducer/reducer';
+import { materializeReducerMessages, type ReducerState } from '../reducer/reducer';
 import type { Message } from '../typesMessage';
 import type { Session } from '../storageTypes';
 import { collapseDuplicateMessages } from '../messageIdentity';
@@ -166,10 +167,11 @@ export async function loadMessageCache(session: Session, servedByDaemon = false)
         if (hot.messages) {
             const messages = collapseDuplicateMessages(hot.messages);
             if (messages.length === hot.messageCount) {
-                // The state was dropped as oversized, so there is no state to hand the next ingest:
-                // a fresh one is correct, just not free to rebuild from the archive.
+                // The full state was dropped as oversized; what was saved in its place is the
+                // identity-only state, which is exactly what the next ingest needs to recognise
+                // these messages if the channel delivers them again.
                 const reducerState = trimReducerState(
-                    deserializeReducerStateOrCreate(undefined),
+                    deserializeReducerStateOrCreate(hot.reducerStateJson ?? undefined),
                     new Set(messages.map((message) => message.id)),
                 );
                 log.log(
@@ -413,17 +415,20 @@ export async function saveMessageCache(
         // `trimReducerState`. The window's own state is untouched — this is the copy that goes to
         // disk.
         const newest = [...bounded].sort((a, b) => b.createdAt - a.createdAt).slice(0, HYDRATE_MESSAGE_LIMIT);
-        let reducerStateJson = serializeReducerStateToJson(trimReducerState(reducerState, new Set(newest.map((message) => message.id))));
+        const trimmedState = trimReducerState(reducerState, new Set(newest.map((message) => message.id)));
+        let reducerStateJson = serializeReducerStateToJson(trimmedState);
         let stateDropped = false;
         if (reducerStateJson.length > MAX_REDUCER_STATE_BYTES) {
             // The state is a projection of the window; past this size it is carrying something the
             // trim does not take, and deserialising it costs more than rebuilding it from the
-            // messages. A fresh state is correct, just not free.
+            // messages. Do not drop it entirely though: its identity maps are what let a
+            // redelivery of a cached message resolve to the bubble already on screen instead of
+            // allocating a new id (the cold-load duplicates). They are tiny, so they stay.
             log.log(
                 `📦 messageCache: dropping oversized reducer state for ${session.id}` +
-                ` (${reducerStateJson.length}b > ${MAX_REDUCER_STATE_BYTES}b)`
+                ` (${reducerStateJson.length}b > ${MAX_REDUCER_STATE_BYTES}b), keeping identities`
             );
-            reducerStateJson = serializeReducerStateToJson(createReducer());
+            reducerStateJson = serializeReducerStateToJson(identityOnlyReducerState(trimmedState));
             stateDropped = true;
         }
         const stateMs = Date.now() - started;
@@ -439,7 +444,10 @@ export async function saveMessageCache(
         // One copy, never two: the state when it survived, and the messages themselves when it was
         // dropped for size. A session full of tool output takes the second path most of the time.
         saveHotWindow(session.id, {
-            reducerStateJson: stateDropped ? null : reducerStateJson,
+            // When the full state was too large this is the identity-only state; the messages
+            // beside it are then the window itself. Both are needed: the state lets the next
+            // ingest recognise the cached bubbles, the messages are what the screen draws.
+            reducerStateJson,
             messages: stateDropped ? newest : null,
             messageCount: newest.length,
             lastSeq,
@@ -455,7 +463,11 @@ export async function saveMessageCache(
             cachedAt: Date.now(),
             reducerStateJson,
         };
-        await db.saveSessionCache(row, messages);
+        // The bounded window, not the store's: `messages` grows as the reader pages back, and the
+        // database's save diffs and inserts every message it is handed. Handing it the unbounded
+        // window is how sessions reached rows past the stated 500-message retention and why the
+        // first save after a cold load could rewrite hundreds of rows.
+        await db.saveSessionCache(row, bounded);
         bump('cacheSaves');
         // The state is serialised per save because it is a field of the same row; this is what makes
         // its size visible, since it is the part of a save that scales with the window.

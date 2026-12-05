@@ -167,11 +167,28 @@ export function serializeReducerState(state: ReducerState): PersistedReducerStat
 export function trimReducerState(state: ReducerState, keepIds: Set<string>): ReducerState {
     const byValue = <K>(entries: Iterable<[K, string]>) => new Map([...entries].filter(([, messageId]) => keepIds.has(messageId)));
     const byKey = <V>(entries: Iterable<[string, V]>) => new Map([...entries].filter(([id]) => keepIds.has(id)));
+    // The wire id of every display message this trim keeps. `messageIds` is keyed by the wire id
+    // and `localIds` by the local id — both *values* are the display id — so filtering those maps
+    // by key threw away exactly the entries that map a re-delivered wire message back to the
+    // bubble already on screen. A re-read then allocated a fresh random display id for the same
+    // message, which is the duplicate bubble seen after a cold load. Sidechains are kept whole, so
+    // their wire ids belong to this set too.
+    const keptRealIds = new Set<string>();
+    const noteRealId = (message: { id: string; realID: string | null }) => {
+        if (keepIds.has(message.id) && message.realID) {
+            keptRealIds.add(message.realID);
+        }
+    };
+    for (const message of state.messages.values()) noteRealId(message);
+    for (const messages of state.sidechains.values()) for (const message of messages) noteRealId(message);
+    /** Identity maps name a wire/local id on one side and a display id on the other. */
+    const byIdentity = (entries: Iterable<[string, string]>) => new Map([...entries].filter(([key, messageId]) =>
+        keepIds.has(messageId) || keptRealIds.has(messageId) || keepIds.has(key) || keptRealIds.has(key)));
     return {
         ...state,
         messages: byKey(state.messages),
-        messageIds: byKey(state.messageIds),
-        localIds: byKey(state.localIds),
+        messageIds: byIdentity(state.messageIds),
+        localIds: byIdentity(state.localIds),
         messageLocalIds: byValue(state.messageLocalIds),
         toolIdToMessageId: byValue(state.toolIdToMessageId),
         sidechainToolIdToMessageId: byValue(state.sidechainToolIdToMessageId),
@@ -179,9 +196,29 @@ export function trimReducerState(state: ReducerState, keepIds: Set<string>): Red
             ...state.tracerState,
             toolCallToMessageId: byValue(state.tracerState.toolCallToMessageId),
             orphanMessages: byKey(state.tracerState.orphanMessages),
-            processedIds: new Set([...state.tracerState.processedIds].filter((id) => keepIds.has(id))),
+            // Wire ids, like `messageIds` keys: filtering these by display id forgot every message
+            // in the kept window and re-traced it on the next read.
+            processedIds: new Set([...state.tracerState.processedIds].filter((id) => keepIds.has(id) || keptRealIds.has(id))),
         },
     };
+}
+
+/**
+ * The identity of a window, without the window itself.
+ *
+ * Persisting a state that is too large used to mean persisting a *fresh* one, which forgot which
+ * wire message each cached bubble came from; the next delivery of those messages then drew them
+ * again (the duplicate bubbles seen after a cold load). The maps are what the reducer matches a
+ * redelivery against, and they are tiny next to the messages they name, so the oversized state is
+ * replaced by them rather than by nothing.
+ */
+export function identityOnlyReducerState(state: ReducerState): ReducerState {
+    const empty = createReducer();
+    empty.messageIds = new Map(state.messageIds);
+    empty.localIds = new Map(state.localIds);
+    empty.messageLocalIds = new Map(state.messageLocalIds);
+    empty.tracerState.processedIds = new Set(state.tracerState.processedIds);
+    return empty;
 }
 
 export function serializeReducerStateToJson(state: ReducerState): string {

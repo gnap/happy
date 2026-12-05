@@ -228,6 +228,117 @@ const LAZY_PREVIEW_MAX_CHARS = 2_000;
  */
 const LAZY_CONTENT_THRESHOLD = 400;
 
+/**
+ * Total serialised size above which a tool input or result is lazily encoded whatever its name.
+ *
+ * The per-tool maps below exist because their fields are known and the preview can be shaped for
+ * their views. Everything else — an MCP response, a fetched page, a pasted screenshot — used to
+ * travel whole and was then cached, reduced and rendered whole too. One threshold over the whole
+ * payload is what keeps the transcript and the cache bounded without having to know the tool.
+ */
+const LAZY_GENERIC_TOTAL_THRESHOLD = 8_000;
+/** Items kept from a long array in the compact copy; the detail view fetches the rest. */
+const LAZY_ARRAY_PREVIEW_ITEMS = 100;
+/** The size a compact payload is brought down to when one pass cannot get there. */
+const LAZY_GENERIC_COMPACT_TARGET = 8_000;
+/** The compact form of one string: line-bounded first, then character-bounded. */
+function previewString(s: string, maxChars: number): string {
+    const byLines = truncateByLines(s, LAZY_DIFF_STRING_MAX_LINES);
+    return byLines.length > maxChars ? byLines.slice(0, maxChars) : byLines;
+}
+
+interface CompactLimits {
+    maxChars: number;
+    maxItems: number;
+}
+
+/**
+ * Shape-preserving preview of a large payload.
+ *
+ * Strings over the preview bound are shortened and long arrays are cut, but the object keeps its
+ * fields and the order that the compact card and known-tool helpers read. Returns the original
+ * value wherever nothing needed shortening, so an untouched payload is not copied.
+ */
+function compactLargeContent(value: unknown, seen: Set<object>, changed: { value: boolean }, limits: CompactLimits): unknown {
+    if (typeof value === 'string') {
+        if (value.length <= limits.maxChars) return value;
+        changed.value = true;
+        return previewString(value, limits.maxChars);
+    }
+    if (Array.isArray(value)) {
+        if (seen.has(value)) return value;
+        seen.add(value);
+        const bounded = value.length > limits.maxItems ? value.slice(0, limits.maxItems) : value;
+        if (bounded !== value) changed.value = true;
+        let copy: unknown[] | null = null;
+        bounded.forEach((item, index) => {
+            const next = compactLargeContent(item, seen, changed, limits);
+            if (next !== item) {
+                if (!copy) copy = [...bounded];
+                copy[index] = next;
+            }
+        });
+        return copy ?? bounded;
+    }
+    if (value && typeof value === 'object') {
+        if (seen.has(value)) return value;
+        seen.add(value);
+        let copy: Record<string, unknown> | null = null;
+        for (const [key, child] of Object.entries(value as Record<string, unknown>)) {
+            const next = compactLargeContent(child, seen, changed, limits);
+            if (next !== child) {
+                if (!copy) copy = { ...(value as Record<string, unknown>) };
+                copy[key] = next;
+            }
+        }
+        return copy ?? value;
+    }
+    return value;
+}
+
+/**
+ * The compact copy of a payload over the total-size threshold.
+ *
+ * One pass is enough when a single large string dominates — the usual shape of a command's output
+ * or a fetched page. A payload made of many medium strings or a long array can still be large
+ * after it, so a second, tighter pass runs while the result is over the target. Both passes keep
+ * the object's keys, which is what the compact card reads.
+ */
+function compactLargePayload<T>(payload: T, originalSize: number): { compact: T; changed: boolean } {
+    if (originalSize <= LAZY_GENERIC_TOTAL_THRESHOLD) {
+        return { compact: payload, changed: false };
+    }
+    let compact: unknown = payload;
+    let changedAny = false;
+    const passes: CompactLimits[] = [
+        { maxChars: LAZY_PREVIEW_MAX_CHARS, maxItems: LAZY_ARRAY_PREVIEW_ITEMS },
+        { maxChars: 512, maxItems: 50 },
+        { maxChars: 128, maxItems: 20 },
+    ];
+    for (const limits of passes) {
+        const size = serializedSize(compact);
+        if (size === null || size <= LAZY_GENERIC_COMPACT_TARGET) break;
+        const changed = { value: false };
+        const narrowed = compactLargeContent(compact, new Set(), changed, limits);
+        if (changed.value) {
+            compact = narrowed;
+            changedAny = true;
+        }
+        // A pass that changed nothing means the size is carried by short strings or many object
+        // keys; the next, tighter pass is what makes progress on the latter shape.
+    }
+    return { compact: compact as T, changed: changedAny };
+}
+
+/** Serialised size, or null for a value JSON cannot describe (never expected for tool payloads). */
+function serializedSize(value: unknown): number | null {
+    try {
+        return JSON.stringify(value)?.length ?? 0;
+    } catch {
+        return null;
+    }
+}
+
 /** Truncate a string at a line boundary, keeping at most maxLines lines. */
 function truncateByLines(s: string, maxLines: number): string {
     let pos = 0;
@@ -431,9 +542,6 @@ export class ApiSessionClient extends EventEmitter {
         const stripFields = LAZY_RESULT_STRIP_FIELDS_BY_TOOL[toolName];
         const previewFields = LAZY_RESULT_PREVIEW_FIELDS_BY_TOOL[toolName];
         const nestedFields = LAZY_RESULT_NESTED_PREVIEW_FIELDS_BY_TOOL[toolName];
-        if ((!stripFields || stripFields.length === 0)
-            && (!previewFields || previewFields.length === 0)
-            && (!nestedFields || nestedFields.length === 0)) return output;
         if (!output || typeof output !== 'object') return output;
 
         const r = output as Record<string, unknown>;
@@ -442,7 +550,7 @@ export class ApiSessionClient extends EventEmitter {
         if (!successObj || typeof successObj !== 'object') return output;
 
         let wasTruncated = false;
-        const compactSuccess: Record<string, unknown> = { ...successObj };
+        let compactSuccess: Record<string, unknown> = { ...successObj };
         // Full diffString with proper @@ headers to persist alongside the full result,
         // so that when lazy content is resolved the compact view still gets correct line numbers.
         let recomputedDiffBody: string | null = null;
@@ -509,6 +617,17 @@ export class ApiSessionClient extends EventEmitter {
                 } catch (e) {
                     logger.debug('[lazy] Failed to compute unified diff', { callId, err: e });
                 }
+            }
+        }
+
+        // Anything the per-tool rules did not name: an MCP response, a fetched page, a long array.
+        // The same total-size rule bounds it, keeping the shape the compact view reads.
+        const payloadSize = serializedSize(successObj);
+        if (payloadSize !== null) {
+            const generic = compactLargePayload(compactSuccess, payloadSize);
+            if (generic.changed) {
+                compactSuccess = generic.compact;
+                wasTruncated = true;
             }
         }
 
@@ -1872,13 +1991,32 @@ export class ApiSessionClient extends EventEmitter {
         const ev = envelope.ev as Record<string, unknown>;
         if (ev.t !== 'tool-call-start') return envelope;
         const name = ev.name as string;
-        if (!LAZY_DIFF_TOOL_NAMES.has(name)) return envelope;
         const callId = ev.call as string;
         const args = ev.args as Record<string, unknown>;
-        const { truncated, wasTruncated } = truncateDiffArgs(name, args);
+        if (!isRecord(args)) return envelope;
+
+        // Known diff tools get their field-shaped preview first; everything else is considered on
+        // total size. A Write's whole file and a pasted image are the same problem as a diff's
+        // old/new strings, and the same disk-backed fetch answers both.
+        let compact: Record<string, unknown> = args;
+        let wasTruncated = false;
+        if (LAZY_DIFF_TOOL_NAMES.has(name)) {
+            const specific = truncateDiffArgs(name, args);
+            compact = specific.truncated;
+            wasTruncated = specific.wasTruncated;
+        }
+        const size = serializedSize(args);
+        if (size !== null) {
+            const generic = compactLargePayload(compact, size);
+            if (generic.changed && isRecord(generic.compact)) {
+                compact = generic.compact;
+                wasTruncated = true;
+            }
+        }
         if (!wasTruncated) return envelope;
         this.persistToolCallContent(callId, args);
-        return { ...envelope, ev: { ...ev, args: truncated } } as SessionEnvelope;
+        const markedArgs: Record<string, unknown> = { ...compact, _lazy: true };
+        return { ...envelope, ev: { ...ev, args: markedArgs } } as SessionEnvelope;
     }
 
     /**

@@ -5,13 +5,16 @@ import {
     serializeReducerStateToJson,
     deserializeReducerStateFromJson,
     deserializeReducerStateOrCreate,
+    trimReducerState,
+    identityOnlyReducerState,
     serializeTracerState,
     deserializeTracerState,
     SERIALIZER_SCHEMA_VERSION,
     type PersistedReducerState,
 } from './reducerStateSerializer';
-import { createReducer, type ReducerState } from '../reducer/reducer';
+import { createReducer, reducer, type ReducerState } from '../reducer/reducer';
 import { createTracer, type TracerState } from '../reducer/reducerTracer';
+import type { NormalizedMessage } from '../typesRaw';
 
 // ---------------------------------------------------------------------------
 // Helpers
@@ -289,6 +292,128 @@ describe('deserializeReducerStateOrCreate', () => {
 // ---------------------------------------------------------------------------
 // Idempotency: serialize → deserialize → serialize produces the same JSON
 // ---------------------------------------------------------------------------
+
+describe('trimReducerState', () => {
+    const message = (id: string, realID: string, localId?: string) => ({
+        id,
+        realID,
+        ...(localId ? { localId } : {}),
+        createdAt: 1,
+        role: 'agent' as const,
+        text: 'hello',
+        event: null,
+        tool: null,
+    });
+
+    it('keeps the wire -> display mapping of a message in the window', () => {
+        const state = createReducer();
+        state.messages.set('display1', message('display1', 'wire1'));
+        state.messageIds.set('wire1', 'display1');
+
+        const trimmed = trimReducerState(state, new Set(['display1']));
+
+        expect(trimmed.messageIds.get('wire1')).toBe('display1');
+    });
+
+    it('keeps the local -> display mapping of a message in the window', () => {
+        const state = createReducer();
+        state.messages.set('display1', message('display1', 'wire1', 'local1'));
+        state.localIds.set('local1', 'display1');
+
+        const trimmed = trimReducerState(state, new Set(['display1']));
+
+        expect(trimmed.localIds.get('local1')).toBe('display1');
+    });
+
+    it('drops identities for messages outside the window', () => {
+        const state = createReducer();
+        state.messages.set('display1', message('display1', 'wire1', 'local1'));
+        state.messages.set('display2', message('display2', 'wire2', 'local2'));
+        state.messageIds.set('wire1', 'display1');
+        state.messageIds.set('wire2', 'display2');
+        state.localIds.set('local1', 'display1');
+        state.localIds.set('local2', 'display2');
+
+        const trimmed = trimReducerState(state, new Set(['display1']));
+
+        expect(trimmed.messageIds.has('wire1')).toBe(true);
+        expect(trimmed.messageIds.has('wire2')).toBe(false);
+        expect(trimmed.localIds.has('local1')).toBe(true);
+        expect(trimmed.localIds.has('local2')).toBe(false);
+    });
+
+    it('keeps a mapping whose value is the wire id of a kept message', () => {
+        // Event messages record `wire -> wire` as a processed marker while their display message
+        // carries a different id; the kept message's realID is what makes the marker meaningful.
+        const state = createReducer();
+        state.messages.set('display-event', message('display-event', 'wire-event'));
+        state.messageIds.set('wire-event', 'wire-event');
+
+        const trimmed = trimReducerState(state, new Set(['display-event']));
+
+        expect(trimmed.messageIds.get('wire-event')).toBe('wire-event');
+    });
+
+    it('trims processed ids by the wire ids of the kept window', () => {
+        const state = createReducer();
+        state.messages.set('display1', message('display1', 'wire1'));
+        state.messageIds.set('wire1', 'display1');
+        state.tracerState.processedIds.add('wire1');
+        state.tracerState.processedIds.add('wire-older');
+
+        const trimmed = trimReducerState(state, new Set(['display1']));
+
+        expect(trimmed.tracerState.processedIds.has('wire1')).toBe(true);
+        expect(trimmed.tracerState.processedIds.has('wire-older')).toBe(false);
+    });
+
+    it('does not draw a re-delivered agent message twice after a trim and round-trip', () => {
+        // The cold-load shape: the cache holds the display message and the persisted state was
+        // trimmed to that window; the channel then delivers the same wire message again. The
+        // identity map is what lets the reducer recognise it instead of allocating a new id.
+        const wire: NormalizedMessage = {
+            id: 'agent-wire-1',
+            localId: null,
+            createdAt: 1000,
+            role: 'agent',
+            isSidechain: false,
+            content: [{ type: 'text', text: 'Hello', uuid: 'uuid-1', parentUUID: null }],
+        };
+        const state = createReducer();
+        const first = reducer(state, [wire]);
+        expect(first.messages).toHaveLength(1);
+        const displayId = first.messages[0].id;
+
+        const trimmed = trimReducerState(state, new Set([displayId]));
+        const restored = deserializeReducerStateOrCreate(serializeReducerStateToJson(trimmed));
+        const again = reducer(restored, [wire]);
+
+        expect(again.messages).toHaveLength(0);
+    });
+
+    it('keeps that identity when the full state is too large and only its identities are saved', () => {
+        const wire: NormalizedMessage = {
+            id: 'agent-wire-2',
+            localId: null,
+            createdAt: 1000,
+            role: 'agent',
+            isSidechain: false,
+            content: [{ type: 'text', text: 'Hello', uuid: 'uuid-2', parentUUID: null }],
+        };
+        const state = createReducer();
+        const first = reducer(state, [wire]);
+        const displayId = first.messages[0].id;
+
+        const trimmed = trimReducerState(state, new Set([displayId]));
+        const restored = deserializeReducerStateOrCreate(
+            serializeReducerStateToJson(identityOnlyReducerState(trimmed)),
+        );
+        const again = reducer(restored, [wire]);
+
+        expect(restored.messages.size).toBe(0);
+        expect(again.messages).toHaveLength(0);
+    });
+});
 
 describe('idempotency', () => {
     it('double serialization produces identical output', () => {
