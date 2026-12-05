@@ -92,7 +92,8 @@ import { overrideSessionCacheDB, IndexedDBSessionCacheDB } from './cache/session
 import {
     getSessionThinkingPatchFromMessageContent,
     isSessionTurnStartMessageContent,
-    thinkingBoundaryApplies,
+    isStalePresenceThinking,
+    nextThinkingBoundaryState,
     thinkingBoundaryFromMessage,
     type NormalizedThinkingBoundary,
 } from './sessionThinkingLifecycle';
@@ -631,6 +632,21 @@ class Sync {
     private lastUserActivityAt = Date.now();
     /** Per-session turn-start time; used to drop lagging session-alive thinking=false. */
     private sessionTurnStartAt = new Map<string, number>();
+    /**
+     * The envelope time of the newest turn boundary applied per session.
+     *
+     * A backlog can deliver an old turn-start after the ready that closed it, and applying that
+     * turn-start would put the session back into Working with no later boundary to end it.
+     */
+    private lastThinkingBoundaryAt = new Map<string, number>();
+    /**
+     * The envelope time of the newest turn-end applied per session.
+     *
+     * Presence is a second writer of the same fact and can be a beat behind. A `thinking=true`
+     * frame whose turn started before this end is describing a turn that is already over, and
+     * applying it is what leaves a finished session drawn as Working.
+     */
+    private lastTurnEndAt = new Map<string, number>();
     /** Last known network connectivity; null until first change event fires. */
     private lastNetworkConnected: boolean | null = null;
     /** Last known network type; used to detect interface switches (e.g. WiFi → Cellular). */
@@ -5490,6 +5506,13 @@ class Sync {
                 let thinkingAt = thinking
                     ? (update.thinkingAt ?? (session.thinking ? session.thinkingAt : update.activeAt))
                     : 0;
+                // Presence can trail the turn-end it is describing. A true frame whose turn
+                // started before the newest end applied from the transcript is stale, and
+                // applying it is what keeps a finished turn lit as Working.
+                if (isStalePresenceThinking(thinking, thinkingAt, this.lastTurnEndAt.get(rowId))) {
+                    thinking = false;
+                    thinkingAt = 0;
+                }
                 const turnStartAt = this.sessionTurnStartAt.get(rowId);
                 if (
                     thinking === false
@@ -8928,26 +8951,41 @@ class Sync {
         rawContent: unknown,
         thinkingAt?: number,
     ): { thinking: boolean } | null {
-        if (isSessionTurnStartMessageContent(rawContent)) {
-            this.sessionTurnStartAt.set(sessionId, Date.now());
-        }
-
         const thinkingPatch = getSessionThinkingPatchFromMessageContent(rawContent);
-        const session = getSession(sessionId);
-        const wasThinking = session?.thinking ?? false;
-
-        // A relayed or replayed ready can arrive after a newer turn has started. The boundary is
-        // only meaningful if it was produced after the turn it is supposed to close; otherwise a
-        // reconnect replay would silently clear a live turn.
-        if (!thinkingBoundaryApplies(thinkingPatch, thinkingAt, session?.thinkingAt ?? 0)) {
+        if (!thinkingPatch) {
             return null;
         }
+        const session = getSession(sessionId);
+        const next = nextThinkingBoundaryState({
+            thinking: session?.thinking ?? false,
+            thinkingAt: session?.thinkingAt ?? 0,
+            ...(this.lastThinkingBoundaryAt.has(sessionId)
+                ? { lastBoundaryAt: this.lastThinkingBoundaryAt.get(sessionId) }
+                : {}),
+            ...(this.lastTurnEndAt.has(sessionId)
+                ? { lastEndAt: this.lastTurnEndAt.get(sessionId) }
+                : {}),
+        }, thinkingPatch, thinkingAt);
+        if (!next) {
+            return null;
+        }
+        if (next.lastBoundaryAt !== undefined) {
+            this.lastThinkingBoundaryAt.set(sessionId, next.lastBoundaryAt);
+        }
+        if (next.lastEndAt !== undefined) {
+            this.lastTurnEndAt.set(sessionId, next.lastEndAt);
+        }
+        if (isSessionTurnStartMessageContent(rawContent)) {
+            // The boundary's own time, not arrival: a replayed start must not open the ephemeral
+            // grace window that suppresses a current thinking=false heartbeat.
+            this.sessionTurnStartAt.set(sessionId, thinkingAt ?? Date.now());
+        }
 
-        if (thinkingPatch?.thinking === false) {
+        if (!next.thinking) {
             this.sessionTurnStartAt.delete(sessionId);
             // Keep local model/maxMode until this turn finishes (not on send), so UI does not
             // snap back to stale metadata mid-turn. Only release on active thinking -> idle transition.
-            if (wasThinking) {
+            if (session?.thinking) {
                 storage.getState().clearSessionModelMode(sessionId);
                 storage.getState().clearSessionMaxMode(sessionId);
                 // Release local profile override so remote metadata wins next turn,
@@ -8959,18 +8997,13 @@ class Sync {
             }
         }
 
-        if (!thinkingPatch) {
-            return null;
-        }
-
-        if (session && session.thinking !== thinkingPatch.thinking) {
-            const at = thinkingAt ?? Date.now();
+        if (session && (session.thinking !== next.thinking || session.thinkingAt !== next.thinkingAt)) {
             this.applySessions([{
                 ...session,
-                ...thinkingPatch,
-                thinkingAt: thinkingPatch.thinking ? at : 0,
+                thinking: next.thinking,
+                thinkingAt: next.thinkingAt,
             }]);
-            if (thinkingPatch.thinking === false) {
+            if (!next.thinking) {
                 storage.getState().finalizeRunningTools(sessionId);
             }
         }

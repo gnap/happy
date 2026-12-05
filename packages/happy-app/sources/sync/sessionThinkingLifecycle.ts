@@ -99,6 +99,74 @@ export function thinkingBoundaryApplies(
     return currentThinkingAt <= boundaryAt;
 }
 
+/**
+ * Whether a boundary is not older than the last one this session applied.
+ *
+ * A late turn-start from a backlog can arrive after the turn-end that closed it. Ordering the
+ * boundary against the live turn only protects the false direction; a turn-start has to be
+ * compared with the whole boundary sequence, or it resurrects a finished turn.
+ */
+export function thinkingBoundaryIsNewer(
+    at: number | undefined,
+    lastAppliedAt: number | undefined,
+): boolean {
+    if (at === undefined || lastAppliedAt === undefined) return true;
+    return at >= lastAppliedAt;
+}
+
+/** The thinking state a session has applied, with the two ordering watermarks. */
+export type ThinkingBoundaryState = {
+    thinking: boolean;
+    thinkingAt: number;
+    /** Envelope time of the newest turn-start or turn-end applied. */
+    lastBoundaryAt?: number;
+    /** Envelope time of the newest turn-end applied. */
+    lastEndAt?: number;
+};
+
+/**
+ * The state after applying one boundary, or null when the boundary is stale.
+ *
+ * Two different orderings matter. `lastBoundaryAt` makes the whole boundary sequence monotonic,
+ * which stops a late turn-start from reopening a turn that already ended. `thinkingAt` protects
+ * the other direction: an old ready must not close a turn that started after it.
+ */
+export function nextThinkingBoundaryState(
+    state: ThinkingBoundaryState,
+    patch: { thinking: boolean },
+    at: number | undefined,
+): ThinkingBoundaryState | null {
+    if (!thinkingBoundaryIsNewer(at, state.lastBoundaryAt)) return null;
+    if (!thinkingBoundaryApplies(patch, at, state.thinkingAt)) return null;
+    const next: ThinkingBoundaryState = {
+        thinking: patch.thinking,
+        thinkingAt: patch.thinking ? (at ?? state.thinkingAt) : 0,
+        lastBoundaryAt: at ?? state.lastBoundaryAt,
+    };
+    const lastEndAt = !patch.thinking && at !== undefined ? at : state.lastEndAt;
+    if (lastEndAt !== undefined) next.lastEndAt = lastEndAt;
+    return next;
+}
+
+/**
+ * Whether a presence frame's thinking=true is older than a turn-end the transcript already has.
+ *
+ * Presence and the transcript are two writers of one fact. The transcript is authoritative for
+ * ordering because it carries the producer's envelope time; a presence frame that arrives later
+ * can still describe a turn that ended earlier.
+ */
+export function isStalePresenceThinking(
+    thinking: boolean,
+    thinkingAt: number | undefined,
+    lastEndAt: number | undefined,
+): boolean {
+    return thinking
+        && lastEndAt !== undefined
+        && thinkingAt !== undefined
+        && thinkingAt > 0
+        && thinkingAt < lastEndAt;
+}
+
 export type NormalizedThinkingBoundary = {
     thinking: boolean;
     /** The envelope's own time, which is the only clock that orders two channels' deliveries. */
