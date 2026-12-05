@@ -582,6 +582,9 @@ export async function runClaude(credentials: Credentials, options: StartOptions 
         disallowedTools: mode.disallowedTools,
         sandboxIsolation: mode.sandboxIsolation,
     }));
+    // The queue depth is the authoritative pending count: the App may not have every queued
+    // prompt in its loaded window, and a control turn is not a visible bubble at all.
+    messageQueue.setOnSizeChange((size) => session.sendSessionEvent({ type: 'queue', size }));
 
     // Forward messages to the queue
     // Permission modes: Use the unified 7-mode type, mapping happens at SDK boundary in claudeRemote.ts
@@ -1043,6 +1046,16 @@ export async function runClaude(credentials: Credentials, options: StartOptions 
             })).catch((err) => logger.debug('[loop] Failed to persist sandbox to session metadata', err));
         } else {
             messageQueue.push(msgText, enhancedMode, { meta: message.meta, files });
+        }
+        const promptId = (message.meta as { appMessageId?: unknown } | undefined)?.appMessageId;
+        if (typeof promptId === 'string' && promptId.length > 0 && session.getPresence().thinking) {
+            // The App hears that the prompt is accepted before the harness decides whether it
+            // steers or starts a turn; the launcher follows with steered/started.
+            session.sendSessionProtocolMessage(createEnvelope('agent', {
+                t: 'prompt-state',
+                prompt: promptId,
+                state: 'queued',
+            }));
         }
         logger.debugLargeJson('User message pushed to queue:', message)
     };

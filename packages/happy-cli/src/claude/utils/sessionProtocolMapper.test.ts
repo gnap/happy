@@ -160,6 +160,27 @@ describe('mapClaudeLogMessageToSessionEnvelopes', () => {
         expect(result.envelopes[1].ev).toEqual({ t: 'text', text: 'working...' });
     });
 
+    it('names the prompt a new turn starts from', () => {
+        const state: ClaudeSessionProtocolState = {
+            currentTurnId: null,
+            turnPromptId: 'app-message-1',
+        };
+        const result = mapClaudeLogMessageToSessionEnvelopes({
+            type: 'assistant',
+            uuid: 'u-turn-prompt',
+            message: {
+                role: 'assistant',
+                id: 'msg-turn-prompt',
+                content: [{ type: 'text', text: 'working...' }],
+            },
+            timestamp: '2025-01-01T00:00:01.000Z',
+        } as any, state);
+
+        const start = result.envelopes.find((envelope) => envelope.ev.t === 'turn-start');
+        expect(start?.ev).toEqual({ t: 'turn-start', prompt: 'app-message-1' });
+        expect(state.turnPromptId).toBeNull();
+    });
+
     it('reports inference usage once per message id, on the envelope that carries content', () => {
         const state: ClaudeSessionProtocolState = { currentTurnId: null };
         const usage = {
@@ -546,6 +567,14 @@ describe('closeClaudeTurnWithStatus', () => {
         const result = closeClaudeTurnWithStatus({ currentTurnId: 'turn-1' }, 'cancelled');
         expect(result.currentTurnId).toBeNull();
         expect(result.envelopes).toHaveLength(1);
-        expect(result.envelopes[0].ev).toEqual({ t: 'turn-end', status: 'cancelled' });
+        expect(result.envelopes[0].ev).toEqual({ t: 'turn-end', status: 'cancelled', reason: 'aborted' });
+    });
+
+    it('marks a turn that took a steer in its end reason', () => {
+        const result = closeClaudeTurnWithStatus(
+            { currentTurnId: 'turn-1', turnWasSteered: true },
+            'completed',
+        );
+        expect(result.envelopes[0].ev).toEqual({ t: 'turn-end', status: 'completed', reason: 'steering' });
     });
 });

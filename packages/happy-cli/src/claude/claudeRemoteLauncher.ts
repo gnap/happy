@@ -283,7 +283,7 @@ export async function claudeRemoteLauncher(session: Session): Promise<'switch' |
     let lastMainThreadUsage: ClaudeLastInferenceUsage | undefined;
 
     // Pop echo: sent once on first SDK message, after Claude starts processing.
-    let pendingPopEcho: { echoedMessageId: string; text: string } | null = null;
+    let pendingPopEcho: { echoedMessageId: string; text: string; delivery?: 'steer' | 'queue' } | null = null;
 
     function onMessage(message: SDKMessage) {
         // Filter out <synthetic> assistant messages replayed from session history on resume.
@@ -348,7 +348,11 @@ export async function claudeRemoteLauncher(session: Session): Promise<'switch' |
             pendingPopEcho = null;
             logger.debug(`[remote] popEcho firing: echoedMessageId=${p.echoedMessageId} text=${p.text.slice(0, 60)}`);
             session.client.sendSessionProtocolMessage(
-                createEnvelope('user', { t: 'text', text: p.text }),
+                createEnvelope('agent', {
+                    t: 'prompt-state',
+                    prompt: p.echoedMessageId,
+                    state: p.delivery === 'steer' ? 'steered' : 'started',
+                }),
                 { echoedMessageId: p.echoedMessageId }
             );
         }
@@ -687,6 +691,10 @@ export async function claudeRemoteLauncher(session: Session): Promise<'switch' |
                                 return { message: inboxPrompt, mode: inboxMode };
                             }
                             markBridgeTurn(p.meta);
+                            const pendingPromptId = (p.meta as any)?.appMessageId as string | undefined;
+                            if (pendingPromptId) {
+                                session.client.noteTurnPrompt(pendingPromptId);
+                            }
                             return p;
                         }
 
@@ -791,14 +799,24 @@ export async function claudeRemoteLauncher(session: Session): Promise<'switch' |
                                 }
                                 const held = pending;
                                 pending = null;
-                                if (held) markBridgeTurn(held.meta);
+                                if (held) {
+                                    markBridgeTurn(held.meta);
+                                    const heldPromptId = (held.meta as any)?.appMessageId as string | undefined;
+                                    if (heldPromptId) {
+                                        session.client.noteTurnPrompt(heldPromptId);
+                                    }
+                                }
                                 return held;
                             }
                             if (session.claudeTurnActiveRef) {
                                 session.claudeTurnActiveRef.current = true;
                             }
+                            // A hash already set means this prompt is being injected into the
+                            // turn that is running; no new turn-start will follow. That is the
+                            // one case the App cannot infer from the turn stream.
+                            const wasSteering = modeHash !== null;
                             modeHash = msg.hash;
-                            logger.info(`[remote] nextMessage kept in-process: msgHash=${msg.hash?.slice(0,8)} appMessageId=${(msg.meta as any)?.appMessageId ?? 'none'} origin=${(msg.meta as any)?.origin ?? 'none'}`);
+                            logger.info(`[remote] nextMessage kept in-process: msgHash=${msg.hash?.slice(0,8)} appMessageId=${(msg.meta as any)?.appMessageId ?? 'none'} origin=${(msg.meta as any)?.origin ?? 'none'} steering=${wasSteering}`);
                             mode = msg.mode;
                             permissionHandler.handleModeChange(mode.permissionMode);
                             // Signal thinking immediately on message receipt, before SDK is invoked
@@ -817,8 +835,18 @@ export async function claudeRemoteLauncher(session: Session): Promise<'switch' |
                             // App sees the green check when Claude starts processing.
                             const appMessageId = (msg.meta as any)?.appMessageId as string | undefined;
                             if (appMessageId) {
-                                pendingPopEcho = { echoedMessageId: appMessageId, text: msg.message };
-                                logger.debug(`[remote] popEcho pending for appMessageId=${appMessageId}`);
+                                if (wasSteering) {
+                                    session.client.noteTurnSteer();
+                                } else {
+                                    // The next turn the mapper opens belongs to this prompt.
+                                    session.client.noteTurnPrompt(appMessageId);
+                                }
+                                pendingPopEcho = {
+                                    echoedMessageId: appMessageId,
+                                    text: msg.message,
+                                    ...(wasSteering ? { delivery: 'steer' as const } : {}),
+                                };
+                                logger.debug(`[remote] popEcho pending for appMessageId=${appMessageId} steering=${wasSteering}`);
                             }
                             const wrapperMeta = msg.meta as { meta?: unknown; files?: unknown[] } | undefined;
                             markBridgeTurn(msg.meta);

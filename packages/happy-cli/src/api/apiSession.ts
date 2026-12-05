@@ -2024,6 +2024,23 @@ export class ApiSessionClient extends EventEmitter {
      * Send message to session
      * @param body - Message body (can be MessageContent or raw content for agent messages)
      */
+    /**
+     * Names the app prompt that will open the next Claude turn.
+     *
+     * The mapper creates the turn when the first assistant record arrives, which is after the
+     * launcher has handed the prompt to the SDK. Carrying the prompt id across that gap is what
+     * lets a queued prompt be attached to the turn it actually opens instead of the one that was
+     * running when it was sent.
+     */
+    noteTurnPrompt(promptId: string | null | undefined): void {
+        this.claudeSessionProtocolState.turnPromptId = promptId ?? null;
+    }
+
+    /** Marks the running turn as steered, so its turn-end reason is `steering`. */
+    noteTurnSteer(): void {
+        this.claudeSessionProtocolState.turnWasSteered = true;
+    }
+
     sendClaudeSessionMessage(body: RawJSONLines): void | Promise<void> {
         const mapped = mapClaudeLogMessageToSessionEnvelopes(body, this.claudeSessionProtocolState);
         this.claudeSessionProtocolState.currentTurnId = mapped.currentTurnId;

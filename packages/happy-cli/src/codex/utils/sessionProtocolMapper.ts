@@ -11,6 +11,8 @@ import {
 
 export type CodexTurnState = {
     currentTurnId: string | null;
+    /** The app prompt this turn will start from, when the loop consumed one. */
+    turnPromptId?: string | null;
     startedSubagents?: Set<string>;
     activeSubagents?: Set<string>;
     providerSubagentToSessionSubagent?: Map<string, string>;
@@ -228,7 +230,10 @@ export function mapCodexMcpMessageToSessionEnvelopes(message: Record<string, unk
 
     if (type === 'task_started') {
         const turnId = createId();
-        const turnStart = createEnvelope('agent', { t: 'turn-start' }, { turn: turnId });
+        const turnStart = createEnvelope('agent', {
+            t: 'turn-start',
+            ...(state.turnPromptId ? { prompt: state.turnPromptId } : {}),
+        }, { turn: turnId });
         startedSubagents.clear();
         activeSubagents.clear();
         providerSubagentToSessionSubagent.clear();

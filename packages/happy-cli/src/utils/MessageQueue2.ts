@@ -26,6 +26,7 @@ export class MessageQueue2<T> {
     private waiters = new Set<(hasMessages: boolean) => void>();
     private closed = false;
     private onMessageHandler: ((message: string, mode: T) => void) | null = null;
+    private onSizeChange: ((size: number) => void) | null = null;
     modeHasher: (mode: T) => string;
 
     constructor(
@@ -42,6 +43,24 @@ export class MessageQueue2<T> {
      */
     setOnMessage(handler: ((message: string, mode: T) => void) | null): void {
         this.onMessageHandler = handler;
+    }
+
+    /**
+     * Observe the queue depth. The App uses it as the authoritative pending count while a
+     * turn runs: the messages it can draw are only the ones in its window, while the queue
+     * also holds commands and turns this device has not received yet.
+     */
+    setOnSizeChange(handler: ((size: number) => void) | null): void {
+        this.onSizeChange = handler;
+    }
+
+    private notifySizeChange(): void {
+        if (!this.onSizeChange) return;
+        try {
+            this.onSizeChange(this.queue.length);
+        } catch (error) {
+            logger.debug('[MessageQueue2] size-change handler failed:', error);
+        }
     }
 
     /**
@@ -72,6 +91,7 @@ export class MessageQueue2<T> {
         this.notifyWaiters(true);
 
         logger.debug(`[MessageQueue2] push() completed. Queue size: ${this.queue.length}`);
+        this.notifySizeChange();
     }
 
     /**
@@ -103,6 +123,7 @@ export class MessageQueue2<T> {
         this.notifyWaiters(true);
 
         logger.debug(`[MessageQueue2] pushImmediate() completed. Queue size: ${this.queue.length}`);
+        this.notifySizeChange();
     }
 
     /**
@@ -132,6 +153,7 @@ export class MessageQueue2<T> {
         this.notifyWaiters(true);
 
         logger.debug(`[MessageQueue2] pushIsolated() completed. Queue size: ${this.queue.length}`);
+        this.notifySizeChange();
     }
 
     /**
@@ -177,6 +199,7 @@ export class MessageQueue2<T> {
         this.notifyWaiters(true);
 
         logger.debug(`[MessageQueue2] pushIsolatedPriority() completed. Queue size: ${this.queue.length}`);
+        this.notifySizeChange();
     }
 
     /**
@@ -212,6 +235,7 @@ export class MessageQueue2<T> {
         this.notifyWaiters(true);
 
         logger.debug(`[MessageQueue2] pushIsolateAndClear() completed. Queue size: ${this.queue.length}`);
+        this.notifySizeChange();
     }
 
     /**
@@ -242,6 +266,7 @@ export class MessageQueue2<T> {
         this.notifyWaiters(true);
 
         logger.debug(`[MessageQueue2] unshift() completed. Queue size: ${this.queue.length}`);
+        this.notifySizeChange();
     }
 
     /**
@@ -250,6 +275,7 @@ export class MessageQueue2<T> {
     reset(): void {
         logger.debug(`[MessageQueue2] reset() called. Clearing ${this.queue.length} messages`);
         this.queue = [];
+        this.notifySizeChange();
         this.closed = false;
 
         // Clear waiters without calling them since we're not closing
@@ -357,6 +383,7 @@ export class MessageQueue2<T> {
 
         // Join all messages with newlines
         const combinedMessage = sameModeMessages.join('\n');
+        this.notifySizeChange();
 
         return {
             message: combinedMessage,
