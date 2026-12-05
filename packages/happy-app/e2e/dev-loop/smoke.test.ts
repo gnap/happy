@@ -25,6 +25,76 @@ function devSessionRow(page: Page) {
         .first();
 }
 
+function cacheSessionRow(page: Page, tag: string) {
+    return page
+        .getByTestId('sessions-list')
+        .locator('[data-testid^="session-row-"]')
+        .filter({ hasText: tag })
+        .first();
+}
+
+async function openCacheSession(page: Page, tag: string): Promise<string> {
+    const row = cacheSessionRow(page, tag);
+    await expect(row).toBeVisible({ timeout: 60_000 });
+    await row.click();
+    await expect(page.getByPlaceholder('Type a message ...')).toBeVisible({ timeout: 60_000 });
+    const url = new URL(page.url());
+    return decodeURIComponent(url.pathname.split('/').filter(Boolean).pop() ?? '');
+}
+
+/**
+ * What IndexedDB holds for a session, read the same way the web cache does: the message count
+ * and the local coverage edge that makes cache-first paging possible.
+ */
+async function cachedState(page: Page, sessionId: string): Promise<{ count: number; coverage: number }> {
+    return page.evaluate((id) => new Promise<{ count: number; coverage: number }>((resolve, reject) => {
+        const open = indexedDB.open('happy_message_cache');
+        open.onerror = () => reject(open.error);
+        open.onsuccess = () => {
+            const db = open.result;
+            if (!db.objectStoreNames.contains('session_messages')) {
+                resolve({ count: 0, coverage: 0 });
+                return;
+            }
+            const tx = db.transaction(['session_messages', 'session_cache'], 'readonly');
+            const messagesRequest = tx.objectStore('session_messages').get(id);
+            const cacheRequest = tx.objectStore('session_cache').get(id);
+            tx.onerror = () => reject(tx.error);
+            tx.oncomplete = () => {
+                const messages = (messagesRequest.result as { messages?: string[] } | undefined)?.messages;
+                const cache = cacheRequest.result as { coverageOldestCreatedAt?: number } | undefined;
+                resolve({
+                    count: messages?.length ?? 0,
+                    coverage: cache?.coverageOldestCreatedAt ?? 0,
+                });
+            };
+        };
+    }), sessionId);
+}
+
+/** Scrolls the inverted transcript toward older messages, as a wheel gesture would. */
+async function scrollChatToOlder(page: Page, rounds = 1): Promise<void> {
+    const list = page.getByTestId('chat-list');
+    for (let i = 0; i < rounds; i += 1) {
+        await list.evaluate((element) => {
+            element.scrollTop = element.scrollHeight;
+        });
+        await page.waitForTimeout(1_200);
+    }
+}
+
+/** Scrolls until a message is mounted, without assuming how many pages that takes. */
+async function scrollUntilMounted(page: Page, text: string, rounds = 8): Promise<void> {
+    const list = page.getByTestId('chat-list');
+    for (let i = 0; i < rounds; i += 1) {
+        if (await page.getByText(text, { exact: true }).count() > 0) return;
+        await list.evaluate((element) => {
+            element.scrollTop = element.scrollHeight;
+        });
+        await page.waitForTimeout(1_200);
+    }
+}
+
 test('the isolated account boots the App shell', async ({ context, page }) => {
     const pageErrors: string[] = [];
     page.on('pageerror', (error) => pageErrors.push(error.message));
@@ -379,6 +449,32 @@ test('a task-end with content after it does not close the running turn', async (
     await expect(page.getByTestId('turn-summary')).toHaveCount(0);
 });
 
+test('a queued prompt does not open its own turn while the agent is working', async ({ context, page }) => {
+    await seedIsolatedAuth(context);
+    await page.goto('/dev/chat-turns?queued=1');
+
+    // The prompt is waiting behind the running turn: it is marked Queued and the
+    // transcript still has one live turn, not a second turn opened prematurely.
+    // The producer's queue count is authoritative: two pending items, while only one
+    // prompt is in this device's loaded window.
+    await expect(page.getByText('Queued · 2', { exact: true })).toBeVisible({ timeout: 60_000 });
+    await expect(page.getByTestId('live-turn-summary')).toHaveCount(1);
+    await expect(page.getByTestId('turn-summary')).toHaveCount(0);
+    await expect(page.getByText('Also check the tests.', { exact: true })).toBeVisible();
+    await screenshot(page, 'chat-queued');
+});
+
+test('a queued prompt becomes the next turn when turn-start names it', async ({ context, page }) => {
+    await seedIsolatedAuth(context);
+    await page.goto('/dev/chat-turns?queued-promoted=1');
+
+    // The same message is now the opener its turn-start named, so the Queued
+    // marker is gone and both turns have settled summaries.
+    await expect(page.getByTestId('turn-summary')).toHaveCount(2, { timeout: 60_000 });
+    await expect(page.getByText('Queued', { exact: true })).toHaveCount(0);
+    await expect(page.getByText('Also check the tests.', { exact: true })).toBeVisible();
+});
+
 test('the isolated context can open a dev page', async ({ context, page }) => {
     await seedIsolatedAuth(context);
     await page.goto('/dev/timeline-demo');
@@ -483,6 +579,71 @@ test('the activity rail fixture keeps its sections in order', async ({ context, 
     expect(Math.round(railBox!.x + railBox!.width)).toBe(1400);
 
     await screenshot(page, 'activity-rail-fixture');
+});
+
+test('the Codex cache is written and survives a reload', async ({ context, page }) => {
+    await seedIsolatedAuth(context);
+    await page.goto('/');
+
+    const sessionId = await openCacheSession(page, 'happy-dev-cache-codex');
+    await expect(page.getByText('happy-dev-cache-codex message 0159', { exact: true })).toBeVisible({ timeout: 60_000 });
+    // The fetch writes the cache after the page settles; the debounce is 1.5s.
+    await page.waitForTimeout(3_000);
+    await expect.poll(async () => (await cachedState(page, sessionId)).count, { timeout: 15_000 })
+        .toBeGreaterThan(0);
+
+    await page.reload();
+    await openCacheSession(page, 'happy-dev-cache-codex');
+    // Reopening must paint from the rows on disk; the network may answer too, but the message
+    // has to be there either way.
+    await expect(page.getByText('happy-dev-cache-codex message 0159', { exact: true })).toBeVisible({ timeout: 60_000 });
+    await screenshot(page, 'cache-codex-reload');
+});
+
+test('the Claude cache hydrates with the message channel unavailable', async ({ context, page }) => {
+    await seedIsolatedAuth(context);
+    await page.goto('/');
+
+    const sessionId = await openCacheSession(page, 'happy-dev-cache-claude');
+    await expect(page.getByText('happy-dev-cache-claude message 0259', { exact: true })).toBeVisible({ timeout: 60_000 });
+    // Wait for the save to finish, not merely for the fetch to paint: cache-first needs both the
+    // rows and the coverage edge the same save writes after them.
+    await expect.poll(async () => (await cachedState(page, sessionId)).coverage, { timeout: 15_000 })
+        .toBeGreaterThan(0);
+
+    // From here the App may only read what it wrote. Assets still load from the dev server; the
+    // session's message reads are refused, which is the offline/cold-start shape the cache exists
+    // for.
+    await context.route('**/v3/sessions/*/messages*', (route) => route.abort());
+    await page.reload();
+    await openCacheSession(page, 'happy-dev-cache-claude');
+
+    await expect(page.getByText('happy-dev-cache-claude message 0259', { exact: true })).toBeVisible({ timeout: 30_000 });
+    await screenshot(page, 'cache-claude-offline');
+});
+
+test('the Claude cache serves scrollback without the message channel', async ({ context, page }) => {
+    await seedIsolatedAuth(context);
+    await page.goto('/');
+
+    await openCacheSession(page, 'happy-dev-cache-claude');
+    await expect(page.getByText('happy-dev-cache-claude message 0259', { exact: true })).toBeVisible({ timeout: 60_000 });
+    await page.waitForTimeout(3_000);
+
+    // The first read saved the newest hundred messages. Block the channel and reopen: the
+    // newest sixty hydrate, and the rows behind them are only reachable through cache-first
+    // paging. Message 0180 is outside the hydrated window but inside the saved coverage.
+    await context.route('**/v3/sessions/*/messages*', (route) => route.abort());
+    await page.reload();
+    await openCacheSession(page, 'happy-dev-cache-claude');
+    await expect(page.getByText('happy-dev-cache-claude message 0259', { exact: true })).toBeVisible({ timeout: 30_000 });
+    // Let hydration finish laying out the virtualized list before driving its scroll position;
+    // an early scroll can be absorbed by the first render.
+    await page.waitForTimeout(2_000);
+
+    await scrollUntilMounted(page, 'happy-dev-cache-claude message 0180');
+    await expect(page.getByText('happy-dev-cache-claude message 0180', { exact: true })).toHaveCount(1);
+    await screenshot(page, 'cache-claude-offline-scrollback');
 });
 
 test('the in-app test page keeps its layout', async ({ context, page }) => {

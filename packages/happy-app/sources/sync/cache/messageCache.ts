@@ -1,9 +1,13 @@
 /**
  * Message Cache Service
  *
- * High-level orchestration for the session message cache. Only active for
- * Cursor agent sessions (flavor === 'cursor'). Other agents are intentionally
- * excluded because their message formats or session lifecycles differ.
+ * High-level orchestration for the session message cache.
+ *
+ * The cache stores the projected conversation, not the wire format of any one agent. It is
+ * therefore independent of the session's flavor: Claude, Codex, Cursor and the other harnesses
+ * all produce the same `Message` shape by the time it reaches this module. Gating the cache on
+ * `metadata.flavor` was wrong twice over — it excluded Codex entirely, and it skipped Claude on
+ * a cold start before the session metadata had been decrypted.
  *
  * Responsibilities:
  *  - Determine whether caching is enabled for a session
@@ -26,7 +30,7 @@ import { MAX_CACHED_MESSAGES, MAX_REDUCER_STATE_BYTES } from './limits';
 import { materializeReducerMessages, type ReducerState } from '../reducer/reducer';
 import type { Message } from '../typesMessage';
 import type { Session } from '../storageTypes';
-import { collapseDuplicateMessages } from '../messageIdentity';
+import { collapseDuplicateMessages, messageIdentityKey } from '../messageIdentity';
 import { log } from '@/log';
 import { bump } from '../metrics';
 
@@ -37,18 +41,14 @@ import { bump } from '../metrics';
 /**
  * Whether the message cache should be used for this session.
  *
- * The flavor is what says the CLI keeps a local log worth caching, but it is a *server*-decrypted
- * field: with the server channel switched off, a session learned from the daemon's own list has no
- * metadata at all, and a gate that insists on the flavor then refuses to cache — or to read — a
- * session the daemon is serving right now. Being served by a daemon is a reason in itself, and the
- * only one the App can establish without the server.
+ * It always should, for any session the store has. The cache is a projection of the conversation,
+ * not of a particular agent's wire format, and the flavor is a *server*-decrypted field that is
+ * absent on a cold start and on sessions known only through the daemon. A gate that insists on it
+ * either refuses a conversation whose rows are already on disk or, for Codex, refuses it always.
+ * The only session that cannot use the cache is the one that does not exist yet.
  */
-export function isCacheEnabled(session: Session | null | undefined, servedByDaemon = false): boolean {
-    if (servedByDaemon) {
-        return true;
-    }
-    const flavor = session?.metadata?.flavor;
-    return flavor === 'cursor' || flavor === 'acp-cursor' || flavor === 'claude';
+export function isCacheEnabled(session: Session | null | undefined, _servedByDaemon = false): boolean {
+    return session !== null && session !== undefined;
 }
 
 // ---------------------------------------------------------------------------
@@ -115,7 +115,7 @@ export async function loadMessageCache(session: Session, servedByDaemon = false)
         return null;
     }
     if (!isCacheEnabled(session, servedByDaemon)) {
-        console.warn(`📦 messageCache: skip load for ${session.id.slice(-8)} (flavor=${session.metadata?.flavor ?? 'none'})`);
+        console.warn(`📦 messageCache: skip load (no session)`);
         return null;
     }
 
@@ -208,9 +208,20 @@ export async function loadMessageCache(session: Session, servedByDaemon = false)
         // local read has no useful deadline; the caller has the hot window for the fast path.
         const cacheRow = await db.getSessionCache(session.id);
         const tRow = Date.now();
-        if (!cacheRow) {
-            log.log(`📦 messageCache: no cache row for ${session.id}`);
+
+        // The messages are what the screen needs; the row is only the metadata that describes the
+        // window they were saved with. They are written in that order and can therefore be left
+        // behind by a reload, a failed save or an older build. Reading only when the row exists
+        // turned that safe ordering into an empty conversation: the rows were on disk, the gate
+        // was not. Read both, and let the rows stand on their own.
+        const messages = await db.getSessionMessages(session.id, HYDRATE_MESSAGE_LIMIT + 1);
+        const tMessages = Date.now();
+        if (messages.length === 0) {
+            log.log(`📦 messageCache: no message rows for ${session.id}${cacheRow ? ' (cache row present)' : ''}`);
             return null;
+        }
+        if (!cacheRow) {
+            log.log(`📦 messageCache: ${messages.length} message rows without a cache row for ${session.id}; hydrating from the rows`);
         }
 
         // The version belongs to the *reducer state* serializer, not to the message rows, which are
@@ -220,20 +231,12 @@ export async function loadMessageCache(session: Session, servedByDaemon = false)
         // deleting it for good measure — blanks the screen and refetches everything, for *every*
         // session at once and on every serializer change: precisely the cold-start jank the cache
         // exists to prevent, inflicted wholesale by a version bump.
-        if (cacheRow.schemaVersion !== SERIALIZER_SCHEMA_VERSION) {
+        if (cacheRow && cacheRow.schemaVersion !== SERIALIZER_SCHEMA_VERSION) {
             log.log(
                 `📦 messageCache: reducer schema v${cacheRow.schemaVersion} != v${SERIALIZER_SCHEMA_VERSION} for ${session.id};` +
                 ' keeping the messages, restarting the reducer'
             );
         }
-
-        // The newest slice, not everything on disk. Every row is a full message JSON parsed on the
-        // JS thread, so reading all of them made opening a session cost whatever its whole history
-        // cost — 660 messages measured at ten seconds on a device. The window the user opens to is
-        // the newest messages; the rest stay on disk and are reached by scrolling back, which goes
-        // through the channel's paging rather than through this read.
-        const messages = await db.getSessionMessages(session.id, HYDRATE_MESSAGE_LIMIT + 1);
-        const tMessages = Date.now();
         // The rows were written from a page of wire entries, where one message can be two (the
         // queued copy and the server's echo). Collapse before taking the window, so the window is
         // sixty *messages* rather than sixty rows — and so a duplicate that survived on disk is
@@ -247,8 +250,9 @@ export async function loadMessageCache(session: Session, servedByDaemon = false)
         // Trimmed to the window this load hands back: the persisted state was written by a window
         // that may have contained a row the collapse just removed, and a state entry naming a
         // message the store does not hold is a reference nothing can resolve.
+        const storedStateJson = cacheRow?.reducerStateJson ?? '{}';
         const reducerState = trimReducerState(
-            deserializeReducerStateOrCreate(cacheRow.reducerStateJson),
+            deserializeReducerStateOrCreate(storedStateJson),
             new Set(hydrating.map((message) => message.id)),
         );
         // Where the milliseconds of an open actually go. The row read, the message rows and the
@@ -257,19 +261,37 @@ export async function loadMessageCache(session: Session, servedByDaemon = false)
         log.log(
             `📦 messageCache: kind=${truncated ? 'truncated' : 'whole'} session=${session.id} ` +
             `row=${tRow - tStart}ms messages=${tMessages - tRow}ms(${hydrating.length}) ` +
-            `reducerState=${Date.now() - tDeserialize}ms(${cacheRow.reducerStateJson.length}b)`
+            `reducerState=${Date.now() - tDeserialize}ms(${storedStateJson.length}b)`
         );
 
         // Where the window this read hands back actually starts. The row's own `oldestSeq` describes
         // the window that *wrote* it, which reaches further back than this one does — reporting that
         // would tell the store it holds messages it does not, and the paging that follows would skip
         // everything between.
+        //
+        // Without a row there is no such claim to trust: the rows themselves are the only evidence,
+        // so the floor is the oldest message held and the last position is the newest one. A cache
+        // left behind by an interrupted save has to be able to answer an open on its own.
         const floors = hydrating.map((message) => message.seq).filter((seq): seq is number => typeof seq === 'number');
-        const oldestSeq = truncated && floors.length === hydrating.length
-            ? Math.min(...floors)
-            : cacheRow.oldestSeq;
+        const floorComplete = floors.length === hydrating.length;
+        const declaredOldest = cacheRow?.oldestSeq ?? 0;
+        const declaredLast = cacheRow?.lastSeq ?? 0;
+        // The rows that are actually in this read are the window. The saved row describes the
+        // window that *wrote* them, which can reach further back or further forward than the
+        // rows that survived; reporting either edge instead of the one held is how the next
+        // paging read skips the gap between the two. A daemon-sourced window has no seqs to
+        // read, so its declared edges remain the only ones available.
+        const oldestSeq = floorComplete ? Math.min(...floors) : declaredOldest;
+        const lastSeq = floorComplete ? Math.max(...floors) : declaredLast;
+        // A truncated window proves older rows exist. Without a row the window being full is the
+        // same evidence, and an oldest seq above 1 says so directly. When neither is true the
+        // channel can prove it either way; claiming "no older" here would strand the scrollback.
+        const hasOlderMessages = (cacheRow?.hasOlderMessages ?? false)
+            || truncated
+            || (!cacheRow && hydrating.length >= HYDRATE_MESSAGE_LIMIT)
+            || oldestSeq > 1;
 
-        log.log(`📦 messageCache: loaded ${hydrating.length} messages for ${session.id} (lastSeq=${cacheRow.lastSeq}, oldestSeq=${oldestSeq}, hasOlderMessages=${cacheRow.hasOlderMessages}, truncated=${truncated})`);
+        log.log(`📦 messageCache: loaded ${hydrating.length} messages for ${session.id} (lastSeq=${lastSeq}, oldestSeq=${oldestSeq}, hasOlderMessages=${hasOlderMessages}, truncated=${truncated}, row=${cacheRow ? 'yes' : 'no'})`);
         // Seed the synchronous copy from the archive. A window used to become hot only when a
         // save wrote it, and a session whose history does not change never saves — so every open
         // of it paid SQLite. Seeding after a successful hydration is what makes the *next* open
@@ -279,9 +301,9 @@ export async function loadMessageCache(session: Session, servedByDaemon = false)
             reducerStateJson: null,
             messages: hydrating,
             messageCount: hydrating.length,
-            lastSeq: cacheRow.lastSeq,
+            lastSeq,
             oldestSeq,
-            hasOlderMessages: cacheRow.hasOlderMessages || truncated,
+            hasOlderMessages,
         };
         setTimeout(() => {
             try {
@@ -309,11 +331,11 @@ export async function loadMessageCache(session: Session, servedByDaemon = false)
         return {
             messages: hydrating,
             reducerState,
-            lastSeq: cacheRow.lastSeq,
+            lastSeq,
             oldestSeq,
             // A window that does not reach the bottom of what is held has older messages by
             // definition, whatever the row says — the row was written by a window that did reach it.
-            hasOlderMessages: cacheRow.hasOlderMessages || truncated,
+            hasOlderMessages,
         };
     } catch (err) {
         const msg = err instanceof Error ? err.message : String(err);
@@ -322,6 +344,45 @@ export async function loadMessageCache(session: Session, servedByDaemon = false)
         } else {
             log.log(`📦 messageCache: load error for ${session.id}: ${msg}`);
         }
+        return null;
+    }
+}
+
+/**
+ * Reads the page immediately older than `before` from the local cache.
+ *
+ * The cache-first companion to the channel's paging. It is bounded by the coverage edge the save
+ * wrote, so rows left behind by an earlier window can never be joined across a hole. Returns null
+ * when the cache has nothing contiguous to offer; the caller then uses the source cursor.
+ */
+export async function loadOlderCachedMessages(
+    sessionId: string,
+    before: { createdAt: number; messageId: string },
+    limit = 100,
+): Promise<{ messages: Message[]; hasMore: boolean } | null> {
+    try {
+        const db = getSessionCacheDB();
+        const row = await db.getSessionCache(sessionId);
+        if (!row || row.coverageOldestCreatedAt === undefined || row.coverageOldestCreatedAt <= 0) {
+            return null;
+        }
+        const floor = {
+            createdAt: row.coverageOldestCreatedAt,
+            messageId: row.coverageOldestMessageId ?? '',
+        };
+        const rows = await db.getSessionMessagesBefore(sessionId, before, floor, limit + 1);
+        if (rows.length === 0) {
+            return null;
+        }
+        // The read is oldest→newest and one row over the limit is the proof there is more. The
+        // page the reader wants is the newest `limit` of those rows: the ones immediately above
+        // what is already on screen.
+        const hasMore = rows.length > limit;
+        const messages = collapseDuplicateMessages(hasMore ? rows.slice(-limit) : rows);
+        log.log(`📦 messageCache: cache-first ${messages.length} older messages for ${sessionId} (hasMore=${hasMore})`);
+        return { messages, hasMore };
+    } catch (error) {
+        log.log(`📦 messageCache: cache-first read failed for ${sessionId}: ${String(error)}`);
         return null;
     }
 }
@@ -378,6 +439,46 @@ export async function getCachedLastSeq(sessionId: string): Promise<number | null
 /** What the last save of each session wrote, so an unchanged one costs nothing. */
 const lastSaveFingerprints = new Map<string, string>();
 
+/**
+ * A cheap, content-sensitive digest of the messages a save would write.
+ *
+ * Counting messages and remembering the oldest id was not enough: Claude streams into one
+ * message, so a turn can grow from ten words to a page without changing the count, the last seq
+ * or the window edges. The save then looked like a no-op and the cache kept the first ten words
+ * until the next turn added a message. The digest includes the text and the tool state that
+ * actually change during a turn; it is intentionally not the full JSON, which the database
+ * layer already encodes when it does write.
+ */
+function messagesFingerprint(messages: Message[], lastSeq: number, oldestSeq: number, hasOlderMessages: boolean): string {
+    let hash = 2166136261;
+    const mix = (value: string): void => {
+        for (let i = 0; i < value.length; i += 1) {
+            hash ^= value.charCodeAt(i);
+            hash = Math.imul(hash, 16777619);
+        }
+        // Separator so adjacent fields cannot alias.
+        hash ^= 0x1f;
+        hash = Math.imul(hash, 16777619);
+    };
+    for (const message of messages) {
+        mix(message.id);
+        mix(String(message.createdAt));
+        mix(message.kind);
+        if (message.kind === 'user-text' || message.kind === 'agent-text') {
+            mix(message.text);
+        } else if (message.kind === 'tool-call') {
+            mix(message.tool.state);
+            mix(String(message.tool.completedAt ?? ''));
+            mix(message.tool.permission?.status ?? '');
+            mix(message.tool.result === undefined ? '0' : '1');
+            if (typeof message.tool.result === 'string') {
+                mix(message.tool.result);
+            }
+        }
+    }
+    return `${messages.length}|${messages[0]?.id ?? ''}|${messages[messages.length - 1]?.id ?? ''}|${lastSeq}|${oldestSeq}|${hasOlderMessages}|${hash >>> 0}`;
+}
+
 export async function saveMessageCache(
     session: Session,
     messages: Message[],
@@ -388,7 +489,7 @@ export async function saveMessageCache(
     servedByDaemon = false,
 ): Promise<boolean> {
     if (!isCacheEnabled(session, servedByDaemon)) {
-        log.log(`📦 messageCache: skip save for ${session.id} (flavor=${session.metadata?.flavor ?? 'none'}, not cursor)`);
+        log.log(`📦 messageCache: skip save for ${session.id} (no session)`);
         return false;
     }
 
@@ -397,11 +498,10 @@ export async function saveMessageCache(
     // set plus the window edges describe everything the row would say — and the expensive part of
     // a save was measured as exactly this no-op: re-serialising a ~500KB state on every tick for
     // a session whose store had not changed, only to drop it for size again.
-    const fingerprint = `${messages.length}|${messages[messages.length - 1]?.id ?? ''}|${lastSeq}|${oldestSeq}|${hasOlderMessages}`;
-    if (lastSaveFingerprints.get(session.id) === fingerprint) {
-        return true;
-    }
-
+    //
+    // The fingerprint includes content, not just shape: a streaming Claude message keeps its id,
+    // count and seq while its text grows, and treating that as "nothing changed" is how the cache
+    // came back truncated a sentence into the turn.
     try {
         const started = Date.now();
         const db = getSessionCacheDB();
@@ -411,6 +511,10 @@ export async function saveMessageCache(
         const bounded = messages.length > MAX_CACHED_MESSAGES
             ? [...messages].sort((a, b) => b.createdAt - a.createdAt).slice(0, MAX_CACHED_MESSAGES)
             : messages;
+        const fingerprint = messagesFingerprint(bounded, lastSeq, oldestSeq, hasOlderMessages);
+        if (lastSaveFingerprints.get(session.id) === fingerprint) {
+            return true;
+        }
         // Trimmed to the window a load hands back, so what is written is what will be read: see
         // `trimReducerState`. The window's own state is untouched — this is the copy that goes to
         // disk.
@@ -454,6 +558,18 @@ export async function saveMessageCache(
             oldestSeq: hotOldestSeq,
             hasOlderMessages,
         });
+        // The local coverage edge, independent of the source's seq. It is the oldest message
+        // this save actually writes; rows below it may remain from a previous window, and are
+        // deliberately not part of the contiguous range cache-first paging may read.
+        const coverageOldest = bounded.reduce<Message | null>((oldest, message) => {
+            if (!oldest) return message;
+            const messageKey = messageIdentityKey(message);
+            const oldestKey = messageIdentityKey(oldest);
+            return message.createdAt < oldest.createdAt
+                || (message.createdAt === oldest.createdAt && messageKey < oldestKey)
+                ? message
+                : oldest;
+        }, null);
         const row = {
             sessionId: session.id,
             lastSeq,
@@ -462,6 +578,8 @@ export async function saveMessageCache(
             schemaVersion: SERIALIZER_SCHEMA_VERSION,
             cachedAt: Date.now(),
             reducerStateJson,
+            coverageOldestCreatedAt: coverageOldest?.createdAt ?? 0,
+            coverageOldestMessageId: coverageOldest ? messageIdentityKey(coverageOldest) : '',
         };
         // The bounded window, not the store's: `messages` grows as the reader pages back, and the
         // database's save diffs and inserts every message it is handed. Handing it the unbounded

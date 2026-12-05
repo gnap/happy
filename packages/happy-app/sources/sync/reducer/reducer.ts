@@ -408,7 +408,7 @@ export function reducer(state: ReducerState, messages: NormalizedMessage[], agen
         // but turn grouping needs the durable boundary (a user prompt after it
         // opens a new turn; one before it steers the open turn). It is stored
         // directly, so it never runs through the tool/text phases.
-        if (msg.role === 'event' && msg.content.type === 'ready') {
+        if (msg.role === 'event' && (msg.content.type === 'ready' || msg.content.type === 'turn-start')) {
             const mid = allocateId();
             state.messages.set(mid, {
                 id: mid,
@@ -424,7 +424,11 @@ export function reducer(state: ReducerState, messages: NormalizedMessage[], agen
             });
             state.messageIds.set(msg.id, mid);
             changed.add(mid);
-            hasReadyEvent = true;
+            // A turn-start is a boundary for grouping, not a settled turn: only the turn-end
+            // (`ready`) says the agent is done.
+            if (msg.content.type === 'ready') {
+                hasReadyEvent = true;
+            }
             if (msg.usage) {
                 processUsageData(state, msg.usage, msg.createdAt);
             }

@@ -343,6 +343,7 @@ export const zhHant: TranslationStructure = {
         turnSteeredAfter: ({ duration }: { duration: string }) => `在 ${duration} 後介入`,
         turnCompleted: '已完成',
         turnSteered: '已介入',
+        queuedPrompt: '排隊中',
         earlierToolCalls: ({ count }: { count: number }) => `之前的 ${count} 次呼叫`,
         showLess: '收合',
     },

@@ -348,6 +348,7 @@ export const en: TranslationStructure = {
         turnSteeredAfter: ({ duration }: { duration: string }) => `Steered after ${duration}`,
         turnCompleted: 'Completed',
         turnSteered: 'Steered',
+        queuedPrompt: 'Queued',
         earlierToolCalls: ({ count }: { count: number }) => `${count} earlier calls`,
         showLess: 'Show less',
         sessionSettings: 'Session settings',
