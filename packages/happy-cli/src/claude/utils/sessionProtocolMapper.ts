@@ -10,6 +10,10 @@ import {
 
 export type ClaudeSessionProtocolState = {
     currentTurnId: string | null;
+    /** The app message that opened the next turn, set when the launcher consumes it. */
+    turnPromptId?: string | null;
+    /** A prompt was injected into this turn; its footer says Steered. */
+    turnWasSteered?: boolean;
     uuidToProviderSubagent?: Map<string, string>;
     taskPromptToSubagents?: Map<string, string[]>;
     providerSubagentToSessionSubagent?: Map<string, string>;
@@ -586,8 +590,12 @@ function ensureTurn(state: ClaudeSessionProtocolState, envelopes: SessionEnvelop
     }
 
     const turnId = createId();
-    envelopes.push(createEnvelope('agent', { t: 'turn-start' }, { turn: turnId }));
+    envelopes.push(createEnvelope('agent', {
+        t: 'turn-start',
+        ...(state.turnPromptId ? { prompt: state.turnPromptId } : {}),
+    }, { turn: turnId }));
     state.currentTurnId = turnId;
+    state.turnPromptId = null;
     return turnId;
 }
 
@@ -601,8 +609,17 @@ function closeTurn(
         return;
     }
 
-    envelopes.push(createEnvelope('agent', { t: 'turn-end', status, ...(extras ?? {}) }, { turn: state.currentTurnId }));
+    const reason = state.turnWasSteered
+        ? 'steering'
+        : status === 'cancelled'
+            ? 'aborted'
+            : status === 'failed'
+                ? 'error'
+                : 'completed';
+    envelopes.push(createEnvelope('agent', { t: 'turn-end', status, reason, ...(extras ?? {}) }, { turn: state.currentTurnId }));
     state.currentTurnId = null;
+    state.turnPromptId = null;
+    state.turnWasSteered = false;
     clearSubagentTracking(state);
     // Usage dedupe is per call id; ids never repeat, but a turn boundary is the natural place
     // to drop the reference so it cannot pin state across turns.
