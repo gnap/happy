@@ -588,6 +588,10 @@ export async function runClaude(credentials: Credentials, options: StartOptions 
     // A restarted session starts with no queue; publish that explicitly so a reader does not
     // keep showing the depth cached from the previous process.
     session.sendSessionEvent({ type: 'queue', size: 0 });
+    // The process is up and can accept work before it has a turn to report. This is the durable
+    // signal that closes any turn a previous process left open and tells every reader the
+    // session is ready again.
+    session.sendSessionEvent({ type: 'ready' });
     // A new process does not own the old process's background work. Leaving those entries in
     // agentState made clients draw a finished command (a push, for example) as running forever.
     session.updateAgentState((state) => ({ ...state, backgroundTasks: [], subagents: [] }));

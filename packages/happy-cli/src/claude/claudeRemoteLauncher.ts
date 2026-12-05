@@ -1002,6 +1002,10 @@ export async function claudeRemoteLauncher(session: Session): Promise<'switch' |
                         }
                         wasCompactTurn = false;
                         if (!pending && session.queue.size() === 0) {
+                            // Notify every connected App, not only the one that sent the turn:
+                            // ready is a property of the process, and the next prompt may come
+                            // from another device.
+                            session.client.sendSessionEvent({ type: 'ready' });
                             session.api.push().sendToAllDevices(
                                 'It\'s ready!',
                                 `Claude is waiting for your command`,
