@@ -55,6 +55,13 @@ export function deriveTurnState(messages: readonly Message[]): ConversationTurnS
         if (message.kind !== 'agent-event') continue;
         if (message.event.type === 'queue') {
             reportedQueueSize = message.event.size;
+            if (message.event.size === 0) {
+                // A new run with an empty queue invalidates queued marks from the previous run.
+                // A queued state newer than this event is processed later and survives.
+                for (const [prompt, state] of promptStates) {
+                    if (state === 'queued') promptStates.delete(prompt);
+                }
+            }
         } else if (message.event.type === 'prompt-state') {
             promptStates.set(message.event.prompt, message.event.state);
         } else if (message.event.type === 'turn-start' && message.event.prompt) {
