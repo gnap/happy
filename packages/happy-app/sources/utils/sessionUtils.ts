@@ -5,7 +5,7 @@ import { sessionIsRestarting } from '@/utils/sessionRestart';
 import { sessionRuntimeDisplay, type SessionRuntimeDisplay } from '@/utils/sessionRuntimeStatus';
 import { t } from '@/text';
 
-export type SessionState = 'disconnected' | 'restarting' | 'applying' | 'blocked' | 'thinking' | 'waiting' | 'permission_required';
+export type SessionState = 'disconnected' | 'restarting' | 'applying' | 'blocked' | 'thinking' | 'background' | 'waiting' | 'permission_required';
 
 /**
  * A durable turn-end normally closes thinking, and the session-alive grace only
@@ -143,6 +143,22 @@ export function useSessionStatus(session: Session): SessionStatus {
             shouldShowStatus: true,
             statusColor: '#FF9500',
             statusDotColor: '#FF9500',
+            isPulsing: true
+        };
+    }
+
+    const hasBackgroundWork =
+        (session.agentState?.backgroundTasks ?? []).some((task) => task.status === 'running')
+        || (session.agentState?.subagents ?? []).some((agent) => agent.status === 'running');
+    if (!sessionThinkingIsFresh(session) && hasBackgroundWork) {
+        return {
+            state: 'background',
+            isConnected: true,
+            isLive: true,
+            statusText: t('status.backgroundTasks'),
+            shouldShowStatus: true,
+            statusColor: '#007AFF',
+            statusDotColor: '#007AFF',
             isPulsing: true
         };
     }

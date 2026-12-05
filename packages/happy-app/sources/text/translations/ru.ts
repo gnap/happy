@@ -423,6 +423,7 @@ export const ru: TranslationStructure = {
         error: 'ошибка',
         auth_error: 'войдите снова',
         online: 'online',
+        backgroundTasks: 'фоновые задачи выполняются',
         lan: 'LAN',
         offline: 'offline',
         lastSeen: ({ time }: { time: string }) => `в сети ${time}`,
