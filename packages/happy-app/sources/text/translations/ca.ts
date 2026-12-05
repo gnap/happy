@@ -343,6 +343,7 @@ export const ca: TranslationStructure = {
         turnCompleted: 'Completat',
         turnSteered: 'Dirigit',
         queuedPrompt: 'En cua',
+        loadOlder: 'Carrega missatges anteriors',
         earlierToolCalls: ({ count }: { count: number }) => `${count} crides anteriors`,
         showLess: 'Mostra menys',
     },

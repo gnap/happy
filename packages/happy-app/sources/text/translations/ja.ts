@@ -401,6 +401,7 @@ export const ja: TranslationStructure = {
         turnCompleted: '完了',
         turnSteered: 'ステア済み',
         queuedPrompt: 'キュー待ち',
+        loadOlder: '以前のメッセージを読み込む',
         earlierToolCalls: ({ count }: { count: number }) => `以前の呼び出し ${count} 件`,
         showLess: '表示を減らす',
     },

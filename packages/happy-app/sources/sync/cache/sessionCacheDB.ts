@@ -551,6 +551,9 @@ class ExpoSQLiteSessionCacheDB implements ISessionCacheDB {
             -- "finalizeAsync has failed: database is locked", which lost saves outright; five
             -- seconds is longer than any statement here takes and shorter than a user's patience.
             PRAGMA busy_timeout = 5000;
+            -- The cache is reconstructible: a power loss may lose the last commits, but the
+            -- file stays consistent. WAL's per-commit fsync is the cost this removes.
+            PRAGMA synchronous = NORMAL;
 
             CREATE TABLE IF NOT EXISTS session_cache (
                 session_id          TEXT PRIMARY KEY,
@@ -580,6 +583,10 @@ class ExpoSQLiteSessionCacheDB implements ISessionCacheDB {
 
             CREATE INDEX IF NOT EXISTS idx_session_messages_session
                 ON session_messages(session_id, created_at);
+            -- Cache paging orders by local identity at a shared millisecond; an expression
+            -- index keeps that ordering without an extra column.
+            CREATE INDEX IF NOT EXISTS idx_session_messages_order
+                ON session_messages(session_id, created_at, COALESCE(local_id, message_id));
 
             CREATE TABLE IF NOT EXISTS sessions_list_cache (
                 id                    INTEGER PRIMARY KEY DEFAULT 1,
@@ -1022,13 +1029,13 @@ class ExpoSQLiteSessionCacheDB implements ISessionCacheDB {
         return this.enqueue(async () => {
             const rows = limit === undefined
                 ? await this.db.getAllAsync(
-                    'SELECT message_json FROM session_messages WHERE session_id = ? ORDER BY created_at ASC',
+                    'SELECT message_json FROM session_messages WHERE session_id = ? ORDER BY created_at ASC, COALESCE(local_id, message_id) ASC',
                     [sessionId]
                 ) as Record<string, unknown>[]
                 // Newest first for the LIMIT, then reversed: the same index serves both, and the
                 // rows that fall off the end are the oldest ones.
                 : (await this.db.getAllAsync(
-                    'SELECT message_json FROM session_messages WHERE session_id = ? ORDER BY created_at DESC LIMIT ?',
+                    'SELECT message_json FROM session_messages WHERE session_id = ? ORDER BY created_at DESC, COALESCE(local_id, message_id) DESC LIMIT ?',
                     [sessionId, limit]
                 ) as Record<string, unknown>[]).reverse();
 
