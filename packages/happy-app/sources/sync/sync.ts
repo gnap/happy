@@ -81,12 +81,13 @@ import { fetchFeed } from './apiFeed';
 import { FeedItem } from './feedTypes';
 import { UserProfile } from './friendTypes';
 import { resolveMessageModeMeta, resolveMessageProfileEnv, resolveMessageProxyViaRelay } from './messageMeta';
-import { loadMessageCache, saveMessageCache, clearMessageCache, clearAllMessageCaches, preloadSessionCacheDB, getCachedLastSeq } from './cache/messageCache';
+import { loadMessageCache, loadOlderCachedMessages, saveMessageCache, clearMessageCache, clearAllMessageCaches, preloadSessionCacheDB, getCachedLastSeq } from './cache/messageCache';
 import { mergePageIntoWindow } from './messageIdentity';
 import { findMessageGaps, type SessionMessageGap } from './messageGaps';
 import { MAX_CACHED_MESSAGES } from './cache/limits';
 import { preloadSessionsListCache, loadSessionsListCache, saveSessionsListCache, clearSessionsListCache } from './cache/sessionsListCache';
 import { olderAfterSeq } from './cacheSegment';
+import { messageIdentityKey } from './messageIdentity';
 import { overrideSessionCacheDB, IndexedDBSessionCacheDB } from './cache/sessionCacheDB';
 import {
     getSessionThinkingPatchFromMessageContent,
@@ -1840,7 +1841,16 @@ class Sync {
             },
             meta: {
                 sentFrom,
-                ...(session.thinking ? { steering: true } : {}),
+                // The harness decides whether this steers the running turn or waits for the
+                // next one. Claude and Codex now report that decision on the wire; the other
+                // harnesses still use the old send-time mark until their turn-start names a
+                // prompt. Sending `pending` to a harness that never resolves it would strand
+                // the prompt outside every turn.
+                ...(session.thinking
+                    ? (session.metadata?.flavor === 'claude' || session.metadata?.flavor === 'codex'
+                        ? { delivery: 'pending' as const }
+                        : { steering: true })
+                    : {}),
                 permissionMode,
                 model,
                 fallbackModel,
@@ -4074,6 +4084,16 @@ class Sync {
                 const sessionSeq = this.serverAxisSeq(sessionId, currentSession?.seq ?? 0);
                 const storedNewestSeq = this.serverNewestSeq.get(sessionId) ?? 0;
 
+                // Without the server's own seq there is no way to ask for the latest page:
+                // `after_seq=0` is the oldest page, and treating it as the present is how a
+                // long conversation opened on its first messages and then refused to scroll.
+                // The cache and the daemon can still answer; the server read waits for the
+                // server-served list to say where its end is.
+                if (sessionSeq <= 0) {
+                    log.log(`💬 fetchMessages: no server seq for ${sessionId} yet; keeping the local window`);
+                    return;
+                }
+
                 // Already up-to-date: skip the API call and loading indicator entirely.
                 if (storedNewestSeq > 0 && storedNewestSeq >= sessionSeq && sessionSeq > 0) {
                     log.log(`💬 fetchMessages: already up-to-date for ${sessionId} (serverNewestSeq=${storedNewestSeq} >= serverSeq=${sessionSeq}), skipping fetch`);
@@ -4312,6 +4332,35 @@ class Sync {
         const stateNow = getSessionMessages(sessionId);
         if (!stateNow?.hasOlderMessages || stateNow.isLoadingOlder) return;
 
+        // The local cache is a page source in its own right. Opening reads only the newest
+        // sixty rows, while the same save wrote up to five hundred; the rows immediately behind
+        // the window are already reduced and contiguous, so reaching for the network before
+        // asking them is what made a cached conversation spin on every scroll. The read is
+        // bounded by the coverage edge the save wrote, so it cannot join two windows across a
+        // gap.
+        const oldestLoaded = stateNow.messages.length > 0
+            ? stateNow.messages[stateNow.messages.length - 1]
+            : null;
+        if (oldestLoaded) {
+            const cached = await loadOlderCachedMessages(
+                sessionId,
+                { createdAt: oldestLoaded.createdAt, messageId: messageIdentityKey(oldestLoaded) },
+                100,
+            );
+            if (cached && cached.messages.length > 0) {
+                const cachedOldestSeq = minSeqOf(cached.messages);
+                const newOldestSeq = cachedOldestSeq > 0 ? cachedOldestSeq : stateNow.oldestSeq;
+                const hasOlder = cached.hasMore || stateNow.hasOlderMessages;
+                storage.getState().applyCachedOlderMessages(sessionId, cached.messages, newOldestSeq, hasOlder);
+                void this.saveSessionCache(sessionId, {
+                    lastSeq: this.sessionLastSeq.get(sessionId) ?? 0,
+                    oldestSeq: newOldestSeq,
+                    hasOlderMessages: hasOlder,
+                });
+                return;
+            }
+        }
+
         // A session on a daemon channel scrolls back through the daemon's log, not the server's.
         // Same window, same prepend, different transport — the window fields and the UI gate are
         // shared, so only the page request differs.
@@ -4332,7 +4381,24 @@ class Sync {
                 const currentState = getSessionMessages(sessionId);
                 if (!currentState?.hasOlderMessages) return;
 
-                const oldestSeq = currentState.oldestSeq;
+                // The server cursor is a property of the oldest message we actually hold,
+                // not of a cache row: the cache is ordered by our own message identity, and
+                // its rows may have come from the daemon, where server seqs do not exist.
+                // When the boundary has no server coordinate, reload the latest server page
+                // first so the local window gains one; never ask for `after_seq=0`.
+                const oldestLoaded = currentState.messages[currentState.messages.length - 1];
+                const oldestSeq = oldestLoaded && typeof oldestLoaded.seq === 'number'
+                    ? oldestLoaded.seq
+                    : 0;
+                if (oldestSeq === 0) {
+                    log.log(`💬 fetchOlderMessages: no server cursor at the local boundary for ${sessionId}; reloading the latest page`);
+                    this.getMessagesSync(sessionId)?.invalidate();
+                    return;
+                }
+                if (oldestSeq <= 1) {
+                    storage.getState().applyOlderMessages(sessionId, [], oldestSeq, false);
+                    return;
+                }
                 // Align to the segment boundary that precedes oldestSeq so that:
                 //  1. The new oldestSeq lands on a segment start after the fetch.
                 //  2. The bitmap can mark the entire newly-loaded segment as cached.
@@ -8809,7 +8875,15 @@ class Sync {
         // can hold, and the axis flag retires whatever the daemon fallback last wrote.
         this.sessionsListAxis = 'server';
         for (const applied of sessions) {
-            this.serverSessionSeq.set(rowIdOf(applied), applied.seq);
+            const rowId = rowIdOf(applied);
+            const hadSeq = this.serverSessionSeq.get(rowId) ?? 0;
+            this.serverSessionSeq.set(rowId, applied.seq);
+            // A session read before the server list answered had no server-axis position and
+            // deliberately did not ask for an oldest page. Now that the position exists, let
+            // the open session fill from the real end.
+            if (hadSeq <= 0 && applied.seq > 0) {
+                this.messagesSync.get(rowId)?.invalidate();
+            }
         }
         storage.getState().applySessions(sessions, fullRefresh);
         this.applyPublishedGitStatus(sessions);

@@ -61,8 +61,15 @@ describe('dropStandInsOutsideWindow', () => {
         expect(dropStandInsOutsideWindow(messages).map(m => m.id)).toEqual(['real', 'pending']);
     });
 
-    it('keeps everything when no real message has loaded yet', () => {
+    it('drops finished stand-ins when no real message has loaded yet', () => {
+        // This is the empty session whose only bubble was an already-answered question: the
+        // stand-in describes history that is not loaded, it is not history itself.
         const messages = [toolMessage('stand-in', 500)];
+        expect(dropStandInsOutsideWindow(messages)).toEqual([]);
+    });
+
+    it('keeps a pending question when no real message has loaded yet', () => {
+        const messages = [toolMessage('pending', 500, { state: 'running' })];
         expect(dropStandInsOutsideWindow(messages)).toEqual(messages);
     });
 });
@@ -98,8 +105,10 @@ describe('visibleWindow', () => {
     });
 
     it('collapses a re-reduced tool call', () => {
+        // A real message gives the finished stand-ins a loaded window to sit in; without one
+        // they are dropped as traces of history that has not arrived.
         const a = toolMessage('a', 1_000);
         const b = toolMessage('b', 1_000);
-        expect(visibleWindow([a, b]).messages.map(m => m.id)).toEqual(['a']);
+        expect(visibleWindow([textMessage('real', 500), a, b]).messages.map(m => m.id)).toEqual(['real', 'a']);
     });
 });

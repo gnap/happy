@@ -341,6 +341,8 @@ interface StorageState {
     applyHydratedCache: (sessionId: string, messages: Message[], reducerState: ReducerState, oldestSeq: number, hasOlderMessages: boolean, lastSeq: number) => void;
     setNewestSeq: (sessionId: string, newestSeq: number) => void;
     applyOlderMessages: (sessionId: string, olderMessages: NormalizedMessage[], newOldestSeq: number, hasOlderMessages: boolean) => void;
+    /** Prepends messages that are already reduced — the cache-first page, not a wire page. */
+    applyCachedOlderMessages: (sessionId: string, olderMessages: Message[], newOldestSeq: number, hasOlderMessages: boolean) => void;
     /**
      * Replace a session's loaded window with a page that does not abut it.
      *
@@ -1723,6 +1725,33 @@ export const storage = create<StorageState>()((set, get) => {
                 Object.values(mergedMap).sort((a, b) => b.createdAt - a.createdAt)
             );
 
+            const totalSeq = sessionLive.get(sessionId)?.seq ?? 0;
+            const cachedBitmap = computeBitmap(newOldestSeq, existing.newestSeq, totalSeq);
+
+            sessionMessagesLive.set(sessionId, {
+                ...existing,
+                messages: visible.messages,
+                messagesMap: visible.messagesMap,
+                oldestSeq: newOldestSeq,
+                cachedBitmap,
+                hasOlderMessages,
+                isLoadingOlder: false,
+                isFetching: false,
+            });
+        },
+        applyCachedOlderMessages: (sessionId: string, olderMessages: Message[], newOldestSeq: number, hasOlderMessages: boolean) => {
+            const existing = sessionMessagesLive.get(sessionId);
+            if (!existing || olderMessages.length === 0) return;
+
+            // These messages were reduced when they were cached. Running them through the reducer
+            // again would allocate new display ids and can change tool state; merge them as the
+            // projection they already are, exactly as a window load does. The merge is by the
+            // cross-channel identity (`localId`), not by display id, so a page that reaches back
+            // across a delivery boundary cannot add a second bubble for one message.
+            const merged = mergePageIntoWindow(existing.messages, olderMessages);
+            const visible = visibleWindow(
+                [...(merged?.messages ?? existing.messages)].sort((a, b) => b.createdAt - a.createdAt)
+            );
             const totalSeq = sessionLive.get(sessionId)?.seq ?? 0;
             const cachedBitmap = computeBitmap(newOldestSeq, existing.newestSeq, totalSeq);
 

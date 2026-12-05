@@ -342,6 +342,7 @@ export const es: TranslationStructure = {
         turnSteeredAfter: ({ duration }: { duration: string }) => `Dirigido tras ${duration}`,
         turnCompleted: 'Completado',
         turnSteered: 'Dirigido',
+        queuedPrompt: 'En cola',
         earlierToolCalls: ({ count }: { count: number }) => `${count} llamadas anteriores`,
         showLess: 'Mostrar menos',
     },

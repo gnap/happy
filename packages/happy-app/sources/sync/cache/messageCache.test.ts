@@ -2,6 +2,7 @@ import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import {
     isCacheEnabled,
     loadMessageCache,
+    loadOlderCachedMessages,
     saveMessageCache,
     clearMessageCache,
     clearAllMessageCaches,
@@ -78,41 +79,27 @@ describe('isCacheEnabled', () => {
         expect(isCacheEnabled(makeSession('acp-cursor'))).toBe(true);
     });
 
-    it('returns false for codex sessions', () => {
-        expect(isCacheEnabled(makeSession('codex'))).toBe(false);
+    it('caches Codex sessions', () => {
+        expect(isCacheEnabled(makeSession('codex'))).toBe(true);
     });
 
-    it('returns false for gemini sessions', () => {
-        expect(isCacheEnabled(makeSession('gemini'))).toBe(false);
+    it('caches every other harness too — the cache is a projection, not a wire format', () => {
+        expect(isCacheEnabled(makeSession('gemini'))).toBe(true);
+        expect(isCacheEnabled(makeSession('Cursor'))).toBe(true);
     });
 
-    it('caches a session a daemon is serving, whatever the server has said about it', () => {
-        // With the server channel off, a session learned from the daemon's own list has no metadata
-        // and so no flavor — and refusing to cache it is how a conversation opened blank with a
-        // perfectly good local log behind it.
+    it('caches a session whose metadata has not been decrypted yet', () => {
+        // On a cold start the flavor is not available yet. That must not be the difference
+        // between showing the rows that are on disk and showing an empty conversation.
+        expect(isCacheEnabled(makeSession(undefined))).toBe(true);
+        expect(isCacheEnabled(makeSession(null))).toBe(true);
         expect(isCacheEnabled(makeSession(undefined), true)).toBe(true);
-        expect(isCacheEnabled(null, true)).toBe(true);
-        expect(isCacheEnabled(makeSession(undefined), false)).toBe(false);
     });
 
-    it('returns false for sessions with no metadata', () => {
-        expect(isCacheEnabled(makeSession(undefined))).toBe(false);
-    });
-
-    it('returns false for sessions with null flavor', () => {
-        expect(isCacheEnabled(makeSession(null))).toBe(false);
-    });
-
-    it('returns false for null session', () => {
+    it('returns false only when there is no session at all', () => {
+        expect(isCacheEnabled(null, true)).toBe(false);
         expect(isCacheEnabled(null)).toBe(false);
-    });
-
-    it('returns false for undefined session', () => {
         expect(isCacheEnabled(undefined)).toBe(false);
-    });
-
-    it('is case-sensitive – "Cursor" is not treated as cursor', () => {
-        expect(isCacheEnabled(makeSession('Cursor'))).toBe(false);
     });
 });
 
@@ -224,16 +211,46 @@ describe('loadMessageCache', () => {
         expect(result?.messages.map((message) => message.id)).toEqual(['m0']);
     });
 
-    it('returns null for non-cursor sessions', async () => {
-        const session = makeSession('claude');
-        const result = await loadMessageCache(session);
-        expect(result).toBeNull();
-    });
-
     it('returns null when there is no cache entry', async () => {
         const session = makeSession('cursor');
         const result = await loadMessageCache(session);
         expect(result).toBeNull();
+    });
+
+    it('hydrates a Codex session from the rows the cache wrote', async () => {
+        const session = makeSession('codex');
+        await saveMessageCache(session, makeMessages(2), createReducer(), 12);
+
+        const result = await loadMessageCache(session);
+
+        expect(result?.messages.map((message) => message.id)).toEqual(['m0', 'm1']);
+        expect(result?.lastSeq).toBe(12);
+    });
+
+    it('hydrates when the message rows survived but the cache row did not', async () => {
+        // The rows are written before the row that describes them. A reload, a failed last
+        // statement or a build that did not know about the row leaves exactly this shape; the
+        // conversation is on disk and must not open blank.
+        const session = makeSession('claude');
+        await db.saveSessionCache(
+            {
+                sessionId: session.id,
+                lastSeq: 42,
+                oldestSeq: 7,
+                hasOlderMessages: true,
+                schemaVersion: SERIALIZER_SCHEMA_VERSION,
+                cachedAt: Date.now(),
+                reducerStateJson: serializeReducerStateToJson(createReducer()),
+            },
+            makeMessages(2),
+        );
+        // What a torn save leaves: the rows, no row to describe them.
+        db.getSessionCache = async () => null;
+
+        const result = await loadMessageCache(session);
+
+        expect(result?.messages.map((message) => message.id)).toEqual(['m0', 'm1']);
+        expect(result?.reducerState).toEqual(createReducer());
     });
 
     it('returns cached messages, reducerState, and lastSeq', async () => {
@@ -248,6 +265,34 @@ describe('loadMessageCache', () => {
         expect(result!.lastSeq).toBe(77);
         expect(result!.messages).toHaveLength(3);
         expect(result!.reducerState.lastThinkingMessageId).toBe('think1');
+    });
+
+    it("reports the edges of the rows it actually holds, not a stale row window", async () => {
+        // A torn or older save can leave a metadata row whose edges describe a much larger window
+        // than the message rows that survived. Carrying those edges into the store makes the next
+        // paging read start past the messages that are actually missing.
+        const session = { ...makeSession('claude'), id: 'sess-edges' };
+        const held: Message[] = [
+            { kind: 'user-text', id: 'm101', localId: null, createdAt: 101, seq: 101, text: 'a' },
+            { kind: 'user-text', id: 'm102', localId: null, createdAt: 102, seq: 102, text: 'b' },
+        ];
+        await db.saveSessionCache(
+            {
+                sessionId: session.id,
+                lastSeq: 500,
+                oldestSeq: 1,
+                hasOlderMessages: false,
+                schemaVersion: SERIALIZER_SCHEMA_VERSION,
+                cachedAt: Date.now(),
+                reducerStateJson: serializeReducerStateToJson(createReducer()),
+            },
+            held,
+        );
+
+        const result = await loadMessageCache(session);
+
+        expect(result?.oldestSeq).toBe(101);
+        expect(result?.lastSeq).toBe(102);
     });
 
     it('keeps the messages but restarts the reducer when schemaVersion is mismatched', async () => {
@@ -332,6 +377,68 @@ describe('loadMessageCache', () => {
     });
 });
 
+describe('loadOlderCachedMessages', () => {
+    let db: MemorySessionCacheDB;
+
+    beforeEach(() => {
+        db = new MemorySessionCacheDB();
+        overrideSessionCacheDB(db);
+    });
+
+    afterEach(() => {
+        resetSessionCacheDB();
+    });
+
+    it('serves the pages behind the hydrated window from the cache', async () => {
+        const session = { ...makeSession('claude'), id: 'sess-older' };
+        await saveMessageCache(session, makeMessages(250), createReducer(), 250);
+
+        const first = await loadOlderCachedMessages(
+            session.id,
+            { createdAt: 1000 + 190, messageId: 'm190' },
+            100,
+        );
+
+        expect(first?.messages.map((message) => message.id)).toEqual(
+            Array.from({ length: 100 }, (_, i) => `m${90 + i}`),
+        );
+        expect(first?.hasMore).toBe(true);
+
+        const second = await loadOlderCachedMessages(
+            session.id,
+            { createdAt: 1000 + 90, messageId: 'm90' },
+            100,
+        );
+        expect(second?.messages.map((message) => message.id)).toEqual(
+            Array.from({ length: 90 }, (_, i) => `m${i}`),
+        );
+        expect(second?.hasMore).toBe(false);
+    });
+
+    it('returns null when the saved window has no coverage edge', async () => {
+        const session = { ...makeSession('claude'), id: 'sess-no-coverage' };
+        await db.saveSessionCache(
+            {
+                sessionId: session.id,
+                lastSeq: 1,
+                oldestSeq: 1,
+                hasOlderMessages: false,
+                schemaVersion: SERIALIZER_SCHEMA_VERSION,
+                cachedAt: Date.now(),
+                reducerStateJson: serializeReducerStateToJson(createReducer()),
+            },
+            makeMessages(2),
+        );
+
+        const page = await loadOlderCachedMessages(
+            session.id,
+            { createdAt: 2000, messageId: 'later' },
+            100,
+        );
+        expect(page).toBeNull();
+    });
+});
+
 describe('saveMessageCache', () => {
     let db: MemorySessionCacheDB;
 
@@ -344,10 +451,18 @@ describe('saveMessageCache', () => {
         resetSessionCacheDB();
     });
 
-    it('is a no-op for non-cursor sessions', async () => {
+    it('saves Codex sessions', async () => {
         const session = makeSession('codex');
         await saveMessageCache(session, makeMessages(5), createReducer(), 10);
-        expect(await db.getSessionCache(session.id)).toBeNull();
+        const row = await db.getSessionCache(session.id);
+        expect(row?.lastSeq).toBe(10);
+        expect(await db.getSessionMessages(session.id)).toHaveLength(5);
+    });
+
+    it('saves a session before its metadata is available', async () => {
+        const session = makeSession(undefined);
+        await saveMessageCache(session, makeMessages(2), createReducer(), 3);
+        expect(await db.getSessionCache(session.id)).not.toBeNull();
     });
 
     it('saves messages and reducerState for cursor sessions', async () => {
@@ -361,6 +476,20 @@ describe('saveMessageCache', () => {
 
         const stored = await db.getSessionMessages(session.id);
         expect(stored).toHaveLength(4);
+    });
+
+    it('rewrites a message that grew without changing the window shape', async () => {
+        // Claude streams into one message: the id, count and seq stay put while the text grows.
+        // The cache must follow the text, not treat the save as a no-op.
+        const session = { ...makeSession('claude'), id: 'sess-stream' };
+        const messages = makeMessages(2);
+        await saveMessageCache(session, messages, createReducer(), 10);
+        const grown: Message = { ...(messages[0] as Extract<Message, { kind: 'user-text' }>), text: 'Message 0, now much longer' };
+        await saveMessageCache(session, [grown, messages[1]], createReducer(), 10);
+
+        const stored = await db.getSessionMessages(session.id);
+        expect((stored.find((message) => message.id === 'm0') as { text?: string } | undefined)?.text)
+            .toBe('Message 0, now much longer');
     });
 
     it('overwrites previous cache on second call', async () => {
