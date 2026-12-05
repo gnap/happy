@@ -48,6 +48,16 @@ export function restartDecision(input: {
     const current = input.currentGeneration;
 
     if (input.expectGeneration !== undefined && input.expectGeneration > current) {
+        // Zero is "this daemon has no record", not a real generation: after a daemon restart a
+        // live process is adopted from its PID and its generation is lost. Refusing the caller
+        // there is a deadlock — the only way forward is to adopt the generation it observed and
+        // perform the restart it is asking for.
+        if (current === 0) {
+            if (input.inFlight) {
+                return { kind: 'in-flight', generation: 0 };
+            }
+            return { kind: 'proceed', generation: Math.max(1, input.expectGeneration) };
+        }
         return { kind: 'refuse-ahead', currentGeneration: current };
     }
 
