@@ -361,6 +361,9 @@ export async function runCodex(opts: {
     // A restarted session starts with no queue; publish that explicitly so a reader does not
     // keep showing the depth cached from the previous process.
     session.sendSessionEvent({ type: 'queue', size: 0 });
+    // A new process does not own the old process's background work. Leaving those entries in
+    // agentState made clients draw a finished command (a push, for example) as running forever.
+    session.updateAgentState((state) => ({ ...state, backgroundTasks: [], subagents: [] }));
 
     // Track current overrides to apply per message
     // Use shared PermissionMode type from api/types for cross-agent compatibility
