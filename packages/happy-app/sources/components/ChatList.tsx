@@ -486,7 +486,10 @@ const ChatListInternal = React.memo((props: {
                             ? quietFor >= TURN_MARKER_STALE_MS
                                 && !props.thinking
                                 && !runningTool
-                            : quietFor >= TURN_END_GRACE_MS
+                            // No durable end in this turn's replies. Do not infer completion
+                            // from a short lull between tool rounds; only a long silence can
+                            // close it, and a real turn-end never waits for this branch.
+                            : quietFor >= TURN_MARKER_STALE_MS
                                 && !props.thinking
                                 && (!runningTool || quietFor >= TURN_STALE_TOOL_MS)));
             const steered = isUserAnchor && (replies.some(
@@ -543,6 +546,7 @@ const ChatListInternal = React.memo((props: {
                 && Date.now() - newest.createdAt >= TURN_END_GRACE_MS
                 && (isReadyNode(newest)
                     || (!props.thinking
+                        && Date.now() - newest.createdAt >= TURN_MARKER_STALE_MS
                         && (!runningTool || Date.now() - newest.createdAt >= TURN_STALE_TOOL_MS)));
             if (settled) {
                 summariesBefore.set(0, {

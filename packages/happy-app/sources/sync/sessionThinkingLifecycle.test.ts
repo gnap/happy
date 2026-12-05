@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import {
     getSessionThinkingPatchFromMessageContent,
     isSessionTurnStartMessageContent,
+    isStalePresenceIdle,
     isStalePresenceThinking,
     nextThinkingBoundaryState,
     thinkingBoundaryApplies,
@@ -185,6 +186,13 @@ describe('getSessionThinkingPatchFromMessageContent', () => {
         expect(isStalePresenceThinking(true, 1_500, 2_000)).toBe(true);
         expect(isStalePresenceThinking(true, 2_500, 2_000)).toBe(false);
         expect(isStalePresenceThinking(false, 1_500, 2_000)).toBe(false);
+    });
+
+    it('ignores an idle presence frame older than the live turn', () => {
+        expect(isStalePresenceIdle(500, 2_000)).toBe(true);
+        expect(isStalePresenceIdle(2_500, 2_000)).toBe(false);
+        expect(isStalePresenceIdle(2_000, 2_000)).toBe(false);
+        expect(isStalePresenceIdle(undefined, 2_000)).toBe(false);
     });
 
     it('detects turn-start for ephemeral grace window', () => {

@@ -92,6 +92,7 @@ import { overrideSessionCacheDB, IndexedDBSessionCacheDB } from './cache/session
 import {
     getSessionThinkingPatchFromMessageContent,
     isSessionTurnStartMessageContent,
+    isStalePresenceIdle,
     isStalePresenceThinking,
     nextThinkingBoundaryState,
     thinkingBoundaryFromMessage,
@@ -5512,6 +5513,13 @@ class Sync {
                 if (isStalePresenceThinking(thinking, thinkingAt, this.lastTurnEndAt.get(rowId))) {
                     thinking = false;
                     thinkingAt = 0;
+                }
+                // A delayed idle frame from before this turn started must not close it. Tool
+                // rounds produce long turns while the transcript carries no new boundary, so a
+                // stale false here is what drew Completed between two calls.
+                if (!thinking && session.thinking && isStalePresenceIdle(update.activeAt, session.thinkingAt)) {
+                    thinking = true;
+                    thinkingAt = session.thinkingAt;
                 }
                 const turnStartAt = this.sessionTurnStartAt.get(rowId);
                 if (
