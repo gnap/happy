@@ -171,13 +171,23 @@ Decision: keep our capabilities and modal pickers on phone; on wide layouts
 render the same values as inline rows instead of alerts. Keep archive/delete at
 the end.
 
+Implemented 2026-12-06:
+
+- the page opens with the unified profile head: 88pt avatar, 28pt name,
+  17pt subtitle naming the harness and status;
+- the model and created tiles sit under it in the native two-up rhythm
+  (80pt, radius 22, 24pt values);
+- the old header card, status dot and last-seen line are gone.
+
 Gaps:
 
-- section order and row rhythm are not the desktop's stable Session → Activity
-  → Usage → Actions order;
+- the sections still use the old order and row rhythm; align them to the
+  native permission → quick actions → ids/state → metadata → agent state →
+  activity order;
 - channel facts (reachable/route/why) are rich but read as diagnostics in the
   middle of user settings; move them to a "Connection" section at the end;
-- usage is a single block; align it with the desktop's token/cost/context rows;
+- usage is a single block; align it with the native/detail token, cost and
+  context rows;
 - destructive actions need one visual group and the same confirmation copy on
   web and iOS.
 
