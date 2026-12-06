@@ -10,12 +10,21 @@ in `upstream-ui-port.md` as the review document.
 
 Summary:
 
-- the visual/interaction port is largely executed and verified;
+- the visual/interaction port is **partially** executed. A reference audit on
+  2026-12-06 found that the new-session composer was drawn from the wrong
+  native screen, and that the phone home, list and chat were being compared
+  against pre-migration native screens instead of the unified new iOS +
+  Desktop design language. The new-session screen is corrected; the phone
+  home/list/chat structures are listed for correction in Batch A0;
 - **only** Project/Workspace/Worktree grouping and the memory graph are
   indefinitely deferred; they are out of the plan;
 - every other item below is an active workstream. Each one is reviewed and
   refined first, then implemented in small batches with dev-loop verification;
 - no item is silently closed as "optional" or "done enough".
+
+Read [`native-ios-reference-map.md`](native-ios-reference-map.md) before
+porting any surface. It names the exact native file and screenshot for each
+screen, and the look-alike files that caused the wrong ports.
 
 ## 1. Scope and sources
 
@@ -69,14 +78,56 @@ Non-goals of this port line:
 
 ## 3. What has been executed
 
+### 3.0 Reference audit (2026-12-06)
+
+There is **one design language**, shared by the new iOS client and Desktop
+(Figtree, the glass/pill/material vocabulary, the same spacing and
+hierarchy). That is the language our one RN App adopts. The native source
+contains screens in two **states**, not two designs: screens already on the
+unified design, and screens still on the pre-migration tokens (IBM Plex,
+system chrome). The `Legacy*` prefix names the relay/account code path, not a
+design family — the App Store new-session compose is a `Legacy*` code path
+with the new design inside it. Pre-migration screens are not a target. The
+exact map is in [`native-ios-reference-map.md`](native-ios-reference-map.md).
+
+Findings:
+
+- **New session was the wrong screen.** It was drawn from
+  `HomeDockFocusViewController` (the home dock's focus state). The App Store
+  screen is the empty-chat compose: `LegacyComposeStart` + `NewWorkPanel` in
+  `.session` mode + `NewWorkLayout` + `SessionComposerView`. It has been
+  re-ported: white full surface, back chevron, 256-wide block, 44pt capsule
+  rows with a machine status chip, session note, and the composer at the foot.
+- **Phone home structure is incomplete.** The Figtree direction, account pill
+  and floating compose are right. It is missing the new-design action set
+  (filter, voice, settings), the update banner and the archived-session
+  treatment; it shows a project path header and diff stats that the official
+  home does not; its row content (path and last-active line) does not match
+  the official rows' title/subtitle/time.
+- **Session rows need the unified row content.** The Figtree face is right;
+  the extra per-row metadata and the project header are not in the official
+  row.
+- **Chat header is a deliberate old difference.** The new-design header is
+  the glass capsule: circular back, centred title + online status, circular
+  compose. The earlier plan chose our custom header; that choice is now
+  recorded rather than left implicit.
+- **The chat composer is close but not exact.** The new-design composer uses
+  the `Default · Medium` presentation and its own `+`/image controls; our
+  AgentInput's control row and effort presentation differ.
+- **Session info and files/diffs are not ported yet**, but their planned
+  references were wrong: native `SessionInfoViewController` is a profile
+  head + tiles + Settings cards, not Desktop's compact details; the phone
+  file/diff reference is `WorkspaceFileViewController`/`DiffFileView`, not the
+  Desktop Pierre pages.
+
 ### 3.1 Visual and interaction surface
 
-Done:
+Done and checked against the correct reference:
 
-- phone home without a TabBar: account/settings pills, floating compose,
-  inset session cards;
+- new-session compose screen (see 3.0): web geometry and iOS Maestro pass;
 - desktop split: resizable navigation sidebar, conversation, resizable
-  activity rail; sidebar palette, Figtree typography, flat rows;
+  activity rail; sidebar palette, Figtree typography, flat rows (Desktop is
+  the right reference for the wide layout);
 - chat surface: full-width column, user bubble geometry, assistant 16/24,
   smart message times, Telegram-style delivery marks in the user bubble;
 - tool calls as one flat activity row; long history runs keep height for
@@ -94,9 +145,12 @@ Done:
   iOS client's 800 px column;
 - long-press Copy card for user and assistant blocks;
 - composer: full width, focus frame, anchored glass menus, Profile/Model/Effort,
-  attach menu, Stop long-press;
+  attach menu, Stop long-press — needs the unified-design control audit in A0;
 - flat settings groups; dark mode follows the system and is verified on web
   and iOS.
+
+Still to correct for the phone (Batch A0, below): home chrome, list row
+content, and the chat header/composer decision.
 
 Partial or intentionally different:
 

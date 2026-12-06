@@ -6,13 +6,74 @@ reviewed, refined into small steps, then verified in the dev loop.
 
 Sources of truth for visual/interaction comparison:
 
-- official Desktop (`apps/happy-desktop`, run from the imported sandbox);
-- upstream native iOS (`packages/happy-ios`, UIKit), for phone paths only;
+- **one design language**, shared by the new iOS client and Desktop: Figtree,
+  the glass/pill/material vocabulary, the same spacing and hierarchy. Our App
+  has one RN line and adopts it.
+- the **current App Store native iOS app** for phone paths, and Desktop
+  (`apps/happy-desktop`) for the wide/web split. They are the same language,
+  applied at different widths.
 - our current App (`packages/happy-app`).
+
+The native source contains screens in two **states**, not two designs:
+screens already migrated to the unified design, and pre-migration screens
+that still use old tokens (`TextStyles`/IBM Plex, system chrome). The
+`Legacy*` prefix names the relay/account code path, not a design family; the
+App Store new-session screen is a `Legacy*` code path with the new design
+inside it. Do not port a pre-migration screen as the target.
+
+**Read [`native-ios-reference-map.md`](../native-ios-reference-map.md)
+before porting a surface.** It names the exact official file/screenshot for
+each screen and the look-alike files that already caused wrong ports
+(`HomeDockFocusViewController` for the new-session composer,
+`NewSessionViewController`/`NewSessionScreenLayout` for the same, and
+pre-migration `Legacy*` screens treated as a design target).
 
 The visual reference and measured geometry remain in
 `docs/upstream-visual-reference.md`. Project/Workspace/Worktree grouping stays
 deferred; this batch does not add it to any page.
+
+## A0 — reference audit and phone corrections
+
+The 2026-12-06 audit found that the new-session screen was drawn from the
+wrong native screen (now corrected), and that the phone home/list/chat were
+compared against pre-migration native screens instead of the unified new iOS
++ Desktop language. The remaining corrections are reviewed here before A2–A4
+continue.
+
+Findings and work:
+
+1. **One type direction.** Figtree is the unified UI face; the port already
+   uses it. Do not reintroduce IBM Plex/system chrome as a second design line.
+   Audit shared components (`SessionsList`, `ActiveSessionsGroup`,
+   `AgentInput`, headers) for old-token remnants and for desktop-only choices
+   leaking into the phone surface.
+2. **Phone home.** Use the **current App Store home** as the visual reference:
+   the new-design action set (filter, voice, settings), the update banner and
+   the archived-session treatment. Remove the project path header and diff
+   stats from the home unless they become a deliberate feature; the official
+   home does not show them. The pre-migration `LegacyHomeViewController` build
+   is useful for the feature inventory, not as the visual target.
+3. **Session rows.** Use the new-design row content: title, subtitle
+   (project), timestamp and the row's own activity, in Figtree. No extra
+   path/last-active line and no project header unless the official row has it.
+4. **Chat header.** The new-design header is the glass capsule: circular back,
+   centred title + online status, circular compose/edit. The earlier port
+   deliberately kept our custom header; either keep that decision explicitly
+   (and record it) or adopt the capsule. Do not leave it as an unlabelled
+   mismatch.
+5. **Chat composer.** Align the control row with the new-design composer:
+   `+`, placeholder, `Default · Medium`, send; the effort presentation is the
+   visible gap.
+6. **Session info (A2) and file/diff (A3/A4) references.** Use the native
+   `SessionInfoViewController` for phone session info (profile head + tiles +
+   Settings cards), not Desktop's compact details. Use
+   `WorkspaceFileViewController`/`DiffFileView` for phone files/diffs; Desktop
+   remains the wide reference.
+
+Acceptance: each corrected surface has the official source file named and a
+native screenshot with the isolated account; web geometry and an iOS flow
+cover the changed layout; the report states which surfaces were re-ported and
+which deliberate differences remain.
 
 ## Decisions that apply to every page
 
@@ -36,28 +97,62 @@ Current: `sources/app/(app)/new/index.tsx`, `components/NewSessionWizard.tsx`.
 It selects a machine, a directory, worktree creation, agent, initial prompt,
 profile/model/effort and sandbox/permission mode, then spawns or resumes.
 
-Official: machine → project → checkout is a durable hierarchy; the sheet is a
-stepwise composer with a strong selected-target summary.
+Official: the App Store client's new session is the empty-conversation
+compose (`LegacyComposeStart` + `NewWorkPanel` + `SessionComposerView`): a
+white full surface with a back chevron, the session note, the machine /
+project / harness capsule rows in a centred 256-wide block, and the chat
+composer at the foot. It is not the home dock focus
+(`HomeDockFocusViewController`) and not a page with a navigation bar.
 
 Decision: keep our session-first target (machine + directory + optional
-worktree). Absorb the stepwise rhythm and the selected-target summary; do not
-add Project.
+worktree). Absorb the compose screen's centred block and composer; do not add
+Project.
 
-Gaps to close:
+Implemented 2026-12-06:
 
-- the selected machine/path/agent summary is not a single stable header on all
-  widths; make it one row that survives step changes;
-- the disabled/empty states for an offline machine, missing CLI, non-git
-  directory and unsupported agent are inconsistent;
-- the worktree affordance needs the same explicit state language as the
-  official checkout row (creates / reuses / unavailable), without claiming a
-  project entity;
-- phone and wide layouts: wide uses the two-column form; phone keeps one column
-  with the primary action pinned above the keyboard.
+- **the screen is the App Store client's empty-conversation compose**
+  (`LegacyComposeStart` + `NewWorkPanel` in `.session` mode +
+  `SessionComposerView`), not the home dock's `HomeDockFocusViewController`.
+  It is a full-surface modal with a back chevron, a white surface, and the
+  chat composer at the foot;
+- the target block is centred between the bar and the composer, at most 256
+  wide; the note above it is the client's session note;
+- each row is the client's capsule: 44 tall, 22 radius, the input fill, a
+  16pt glyph, the row's name (`Machine`, `Project`, `Worktree`, `Harness`)
+  in the secondary colour and the value in the primary one;
+- the machine's online/offline chip is the 18pt capsule overhanging the
+  row's top-right edge;
+- the worktree row stays optional (`No worktree` / `Worktree`) and is no
+  longer hidden behind the experiments flag;
+- the harness row opens all available agents by name; the composer asks
+  that harness ("Ask Claude Code", "Ask Codex", …);
+- pickers pushed from the screen are sheets on iOS, so they carry a visible
+  close control (`new-session-picker-close`) instead of relying on the swipe;
+- the old profile-first wizard keeps its page presentation when the flag is
+  on.
 
-Acceptance: `new-session` testID; web geometry at phone and 880 px; iOS flow
-that selects the isolated machine, enters a path, shows the disabled spawn
-state for an offline machine, and returns; no API or daemon changes.
+Remaining differences from the App Store screen:
+
+- the client's `Session | Task` segmented control is not shown because our
+  App has no Task kind; the session note takes its place at the top of the
+  block;
+- the worktree row is our optional fourth row; the App Store client's
+  session block shows Machine, Project and Harness;
+- our composer keeps the permission chip (`Default`) and its gear; the
+  client's compose card shows the gear and the image picker. Both are the
+  same chat composer family, not a pixel-identical configuration;
+- the desktop-session switch is no longer on this surface; the same option
+  remains in session info's restart;
+- the spawn keeps the current behaviour of closing the screen immediately;
+  the client keeps it open and reports each start phase;
+- the resting dock capsule on home is not ported; compose is still a
+  floating icon.
+
+Acceptance: `new-session-dialog` testID; web geometry for the 256-wide
+block, 44pt capsules, status chip, and composer insets; iOS flow
+`.maestro/new-session-dialog.yml` opens the screen, opens the machine
+picker, closes it, and backs out; screenshots in `.dev-loop/artifacts/`.
+No API or daemon changes.
 
 ## A2 — Session info / settings
 
@@ -65,8 +160,12 @@ Current: `sources/app/(app)/session/[id]/info.tsx` plus `SessionView` actions.
 Contains connection/channel pinning, restart, archive/delete, cache rebuild,
 usage, model/permission/sandbox/profile.
 
-Official: a compact details surface with Session / Activity / Usage sections
-and inline values; destructive actions sit at the end.
+Official: on a phone, the native `SessionInfoViewController`
+(`Screens/SessionInfoScreen.swift`): the agent profile's head
+(`ProfileHeaderView`), model/start tiles, then Settings cards
+(`ProfileSections`) for permission, quick actions, ids/state, metadata, agent
+state and activity. Desktop's compact Session / Activity / Usage sections are
+the wide/web reference, not the phone one.
 
 Decision: keep our capabilities and modal pickers on phone; on wide layouts
 render the same values as inline rows instead of alerts. Keep archive/delete at
@@ -92,8 +191,11 @@ Current: `sources/app/(app)/session/[id]/file.tsx`, `files.tsx`,
 `SimpleSyntaxHighlighter`, PDF/HTML/image/binary handling, file/diff toggle,
 download and expand.
 
-Official: file header with path and line count, line numbers, wrap toggle,
-syntax highlighting, and a diff/file switch.
+Official: on a phone, the native `WorkspaceFileViewController`
+(`Agents/WorkspaceFileViewController`) and its file header; on wide/web, the
+Desktop viewer. Both carry path, line count, line numbers, a wrap toggle,
+syntax highlighting and a diff/file switch. Use the phone reference for the
+phone layout.
 
 Decision: absorb the header, line numbers and wrap toggle; keep our richer
 binary/PDF/HTML handling and diff/file switch. Syntax highlighting stays our
@@ -117,7 +219,10 @@ Current: `components/diff/DiffView.tsx`, `DiffText.tsx`, `ToolDiffView.tsx`.
 Already has hunks, line numbers, add/remove rows, inline token backgrounds and
 `wrapLines`.
 
-Official: Pierre tokens with the same line-number and hunk anatomy.
+Official: on a phone, the native diff renderer (`Diff/DiffFileView`,
+`Diff/DiffFilesListView`, `DiffSectionViews`); on wide/web, Desktop's Pierre
+tokens and line-number/hunk anatomy. Match the phone layout to the native diff
+views, the desktop layout to Pierre.
 
 Decision: keep the renderer; Batch C owns the official palette token values.
 A4 only aligns the page frame (header, file stats, wrap toggle, expand/collapse)
@@ -137,10 +242,16 @@ out; palette values come from the Batch C tokens.
 
 ## Order and verification
 
-1. A1 new session (highest reach; every new chat passes through it).
-2. A2 session info.
-3. A3 file viewer.
-4. A4 diff frame, with the palette values deferred to Batch C.
+0. A0 reference audit and phone corrections (typeface split; home and rows;
+   chat header/composer decision). The audit itself is complete; the
+   corrections are the next implementation batch.
+1. A1 new session. The screen is re-ported to the correct App Store compose
+   (`LegacyComposeStart`/`NewWorkPanel`); the composer's control
+   configuration (gear/image vs the permission chip) remains in A0/A1 follow-up.
+2. A2 session info, against the native `SessionInfoViewController`.
+3. A3 file viewer, phone native viewer first.
+4. A4 diff frame, phone native diff first; Desktop Pierre only for wide, with
+   the palette values deferred to Batch C.
 
 Each step is one small commit with tests where the behavior is unit-testable,
 a web dev-loop fixture/assertion, and an iOS Maestro flow. Batch A does not
