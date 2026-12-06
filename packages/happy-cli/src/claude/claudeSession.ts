@@ -1127,16 +1127,24 @@ export class ClaudeSession {
                         }
                         const names = ac.map((b: any) => `${b.type}:${b.name ?? '?'}`).join(', ');
                         logger.debug(`[claudeRemote] ASSISTANT blocks: ${names}`);
+                        // The model has produced something: text or a tool call. Thinking is a
+                        // frame, not a flag that stays on until the whole turn ends — from here
+                        // the tools (or the reader) own the turn. A thinking-only block keeps it.
+                        if (ac.some((block: any) => block?.type === 'text' || block?.type === 'tool_use')) {
+                            updateThinking(false);
+                        }
                     }
                 }
                 logger.debugLargeJson(`[claudeRemote] Message ${message.type}`, message);
                 if (message.type === 'user') {
                     const content = (message as any).message?.content;
+                    let sawToolResult = false;
                     if (Array.isArray(content)) {
                         for (const block of content) {
                             if (block?.type !== 'tool_result' || typeof block.tool_use_id !== 'string') {
                                 continue;
                             }
+                            sawToolResult = true;
                             const provisional = displayCrons.get(block.tool_use_id);
                             if (!provisional) {
                                 continue;
@@ -1151,6 +1159,11 @@ export class ClaudeSession {
                             }
                             emitDisplayCrons();
                         }
+                    }
+                    // The result is in the model's hands; it is generating the next step. This is
+                    // the matching start frame for the tool call that stopped thinking above.
+                    if (sawToolResult) {
+                        updateThinking(true);
                     }
                     logger.debug(`[claudeRemote] USER echo origin=${JSON.stringify((message as any).origin)} cronId=${(message as any).cronId} content=${JSON.stringify((message as any).message?.content)?.slice(0, 120)}`);
                 }
