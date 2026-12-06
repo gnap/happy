@@ -287,13 +287,14 @@ Implemented 2026-12-06:
 
 Remaining:
 
-- collapsed vs expanded `maxLines` contracts still differ between the
-  inspector and the message detail;
+- collapsed rows intentionally render `LIST_DIFF_MAX_LINES` while the full
+  frame renders all rows; both now use the same metrics, so the difference is
+  content, not height;
 - the page/navigation header is still separate (a pushed page versus a pane);
   only the diff frame's action row is shared;
 - palette values stay in Batch C;
-- the iOS flow starts from the dev fixtures, not from a tool row in a real
-  conversation.
+- the iOS flow starts from the dev fixtures; opening a tool row in a real
+  conversation needs the real-session dev daemon and is not run yet.
 
 Acceptance: `diff-detail` testID; web geometry for gutter and line rows in light
 and dark; iOS Maestro opens a diff from a tool row, expands, scrolls and backs
