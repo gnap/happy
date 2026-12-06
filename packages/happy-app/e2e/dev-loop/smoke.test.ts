@@ -731,6 +731,21 @@ test('the new-session target keeps one stable summary and its block reason', asy
     expect(box!.width).toBeGreaterThan(300);
 });
 
+test('the new-session places follow the new iOS row layout', async ({ context, page }) => {
+    await seedIsolatedAuth(context);
+    await page.goto('/dev/new-session-config?state=offline');
+
+    await expect(page.getByTestId('new-session-config')).toBeVisible();
+    await expect(page.getByTestId('new-session-row-machine')).toBeVisible();
+    await expect(page.getByTestId('new-session-row-path')).toBeVisible();
+    await expect(page.getByTestId('new-session-row-worktree')).toBeVisible();
+    await expect(page.getByTestId('new-session-row-offline')).toBeVisible();
+    const machine = await page.getByTestId('new-session-row-machine').boundingBox();
+    expect(machine).not.toBeNull();
+    expect(machine!.height).toBeGreaterThanOrEqual(48);
+    expect(machine!.width).toBeGreaterThan(300);
+});
+
 test('the in-app test page keeps its layout', async ({ context, page }) => {
     await seedIsolatedAuth(context);
     await page.goto('/dev/tests');

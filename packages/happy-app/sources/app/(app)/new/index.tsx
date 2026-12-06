@@ -33,6 +33,7 @@ import { StyleSheet } from 'react-native-unistyles';
 import { randomUUID } from 'expo-crypto';
 import { useCLIDetection } from '@/hooks/useCLIDetection';
 import { NewSessionTarget } from '@/components/NewSessionTarget';
+import { NewSessionConfigRows } from '@/components/NewSessionConfigRows';
 import { newSessionLaunchState } from '@/utils/newSessionLaunch';
 import { useEnvironmentVariables, resolveEnvVarSubstitution, extractEnvVarReferences } from '@/hooks/useEnvironmentVariables';
 import { formatPathRelativeToHome } from '@/utils/sessionUtils';
@@ -983,6 +984,14 @@ function NewSessionWizard() {
         }
     }, [selectedMachineId, selectedPath, router]);
 
+    const handleWorktreeClick = React.useCallback(() => {
+        Modal.alert(t('newSession.sessionType.title'), undefined, [
+            { text: t('newSession.sessionType.simple'), onPress: () => setSessionType('simple') },
+            { text: t('newSession.sessionType.worktree'), onPress: () => setSessionType('worktree') },
+            { text: t('common.cancel'), style: 'cancel' },
+        ]);
+    }, []);
+
     // Session creation
     const handleCreateSession = React.useCallback(async () => {
         if (!selectedMachineId) {
@@ -1235,6 +1244,25 @@ function NewSessionWizard() {
         />
     );
 
+    const configRows = (
+        <NewSessionConfigRows
+            machineName={selectedMachine?.metadata?.displayName || selectedMachine?.metadata?.host || t('newSession.noMachineSelected')}
+            machineOnline={machineOnline}
+            onMachinePress={handleMachineClick}
+            pathLabel={targetPathLabel}
+            onPathPress={handlePathClick}
+            {...(experimentsEnabled
+                ? {
+                    worktreeLabel: sessionType === 'worktree'
+                        ? t('newSession.sessionType.worktree')
+                        : t('newSession.sessionType.simple'),
+                    onWorktreePress: handleWorktreeClick,
+                }
+                : {})}
+            {...(!machineOnline ? { offlineBody: t('newSession.failedToStart') } : {})}
+        />
+    );
+
     // Persist the current wizard state so it survives remounts and screen navigation
     // Uses debouncing to avoid excessive writes
     const draftSaveTimerRef = React.useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -1287,7 +1315,7 @@ function NewSessionWizard() {
                     {/* AgentInput with inline chips - sticky at bottom */}
                     <View style={{ paddingHorizontal: screenWidth > 700 ? 16 : 8, paddingBottom: Math.max(16, safeArea.bottom) }}>
                         <View style={{ maxWidth: layout.maxWidth, width: '100%', alignSelf: 'center' }}>
-                            {targetSummary}
+                            {configRows}
                             <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', paddingHorizontal: 8, paddingBottom: 6 }}>
                                 <Text style={{ color: '#8E8E93', fontSize: 12, flex: 1, marginRight: 8 }} numberOfLines={2}>
                                     {t('sessionInfo.needsDesktop')}
