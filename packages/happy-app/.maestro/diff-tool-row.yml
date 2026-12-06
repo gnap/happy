@@ -1,0 +1,52 @@
+appId: ${APP_ID}
+---
+# The seeded happy-dev-session transcript: a settled Edit turn. Opens its trace row, expands the
+# tool into the message detail, scrolls the full diff and backs out.
+#
+#   SESSION_ID=$(cat .dev-loop/happy-dev-session-id)
+#   maestro --device <ios-sim-udid> -e APP_ID="$APP_ID" -e SESSION_ID="$SESSION_ID" \
+#     test packages/happy-app/.maestro/diff-tool-row.yml
+- stopApp
+- launchApp:
+    stopApp: true
+- extendedWaitUntil:
+    visible:
+      id: "home-account-pill"
+    timeout: 120000
+- tapOn:
+    id: "session-row-${SESSION_ID}"
+- extendedWaitUntil:
+    visible:
+      id: "composer-input"
+    timeout: 60000
+- waitForAnimationToEnd
+# The turn is settled, so its tool rows are folded behind the trace toggle.
+- extendedWaitUntil:
+    visible:
+      id: "agent-turn-traces"
+    timeout: 30000
+- tapOn:
+    id: "agent-turn-traces"
+- extendedWaitUntil:
+    visible:
+      id: "tool-call-dev-loop-edit-1"
+    timeout: 30000
+- tapOn:
+    id: "tool-call-dev-loop-edit-1"
+- extendedWaitUntil:
+    visible:
+      id: "diff-detail"
+    timeout: 30000
+- takeScreenshot: "diff-tool-detail"
+# The full Edit diff is taller than the phone viewport; scroll it, then leave the page.
+- swipe:
+    start: 50%, 80%
+    end: 50%, 20%
+    duration: 500
+- takeScreenshot: "diff-tool-detail-scrolled"
+- tapOn:
+    id: "BackButton"
+- extendedWaitUntil:
+    visible:
+      id: "composer-input"
+    timeout: 30000

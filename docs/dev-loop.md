@@ -65,7 +65,7 @@ localStorage['mmkv.default\\local-settings'] = JSON.stringify({ channelPriority:
 
 The second entry is what keeps the test off the production relay and off the user's LAN daemons. Screenshots land in `.dev-loop/artifacts/`.
 
-The runner also seeds one layout fixture through the server API: an encrypted session whose path ends in `happy-dev-session`, plus one user message in the session-protocol shape. The tag and message local id are stable, so re-runs load the same row instead of stacking fixtures. This is what lets the 17-test suite assert the sidebar, chat, composer and turn surfaces without a paired daemon.
+The runner also seeds one layout fixture through the server API: an encrypted session whose path ends in `happy-dev-session`, one user prompt and a settled Edit turn (turn-start, `tool-call-start`, `tool-call-end`, turn-end) in the session-protocol shape. The tag and message local ids are stable, so re-runs load the same row instead of stacking fixtures; the turn sits far enough in the past to settle on first render. The runner writes its session id to `.dev-loop/happy-dev-session-id`, which the iOS flow uses because a fresh database changes the id. This is what lets the dev-loop suite assert the sidebar, chat, composer, turn and tool-diff surfaces without a paired daemon.
 
 ## iOS lane
 
@@ -113,6 +113,15 @@ The tabbed inspector fixture opens the Files list, taps a changed file and check
 
 ```bash
 maestro --device <ios-sim-udid> test -e APP_ID="$APP_ID" .maestro/inspector-fixture.yml
+```
+
+The tool-diff flow opens the seeded `happy-dev-session`, asks the settled turn for its traces,
+opens the Edit row's message detail, scrolls the full diff and backs out:
+
+```bash
+SESSION_ID=$(cat .dev-loop/happy-dev-session-id)
+maestro --device <ios-sim-udid> test -e APP_ID="$APP_ID" -e SESSION_ID="$SESSION_ID" \
+  packages/happy-app/.maestro/diff-tool-row.yml
 ```
 
 It goes Settings → Developer Tools → Session Inspector Fixture by `testID`
@@ -239,6 +248,8 @@ Validated screenshots in this worktree:
 | `.dev-loop/artifacts/ios-real-file-changes.png` | iOS file browser: Changes scope with count, +/− totals and flat/tree switch |
 | `.dev-loop/artifacts/ios-real-file-viewer.png` | iOS real file route: `demo.ts` with line count, change state and wrap |
 | `.dev-loop/artifacts/ios-real-file-viewer-large.png` | iOS real file route: 20,000-line preview, gutter and truncation notice |
+| `.dev-loop/artifacts/ios-diff-tool-detail.png` | iOS tool row → Edit diff detail: fixed old/new gutters, hunk bands, add/remove rows |
+| `.dev-loop/artifacts/ios-diff-tool-detail-scrolled.png` | the same diff after the vertical scroll |
 
 ### PGlite byte fields
 

@@ -38,6 +38,8 @@ const masterSecretFile = path.join(loopDir, 'master-secret');
 const serverPidFile = path.join(loopDir, 'server.pid');
 const webPidFile = path.join(loopDir, 'web.pid');
 const artifactsDir = path.join(loopDir, 'artifacts');
+/** The layout fixture's id changes with a fresh database, so the iOS flow reads it here. */
+const fixtureSessionIdFile = path.join(loopDir, 'happy-dev-session-id');
 
 const serverPort = Number(process.env.HAPPY_DEV_LOOP_SERVER_PORT ?? 3305);
 const webPort = Number(process.env.HAPPY_DEV_LOOP_WEB_PORT ?? 8082);
@@ -297,44 +299,127 @@ async function seedDevSession(account) {
         fail('session fixture creation returned no session id');
     }
 
-    // One user bubble for the transcript-rhythm assertions. The session-protocol shape is the
-    // one the web loop enables; the server dedupes on localId, so re-running the loop is a no-op.
-    const message = {
+    // One prompt and a settled Edit turn under it. The session-protocol shape is the one the web
+    // loop enables; the server dedupes on localId, so re-running the loop is a no-op. The tool
+    // row is what the web suite and the iOS flow open to reach the diff detail without a paired
+    // daemon; its timestamp is far enough in the past that the turn settles on first render.
+    const encryptRecord = (record) => {
+        const nonce = randomBytes(nacl.secretbox.nonceLength);
+        const ciphertext = nacl.secretbox(Buffer.from(JSON.stringify(record)), nonce, secret);
+        return Buffer.concat([nonce, Buffer.from(ciphertext)]).toString('base64');
+    };
+    const promptLocalId = 'dev-loop-user-1';
+    const promptRecord = {
         role: 'session',
         content: {
-            id: 'dev-loop-user-1',
-            time: Date.now(),
+            id: promptLocalId,
+            time: Date.now() - 60_000,
             role: 'user',
             ev: { t: 'text', text: 'Hello from the dev loop' },
         },
         meta: { sentFrom: 'cli' },
     };
-    const messageNonce = randomBytes(nacl.secretbox.nonceLength);
-    const messageCiphertext = nacl.secretbox(
-        Buffer.from(JSON.stringify(message)),
-        messageNonce,
-        secret,
-    );
-    const messageResponse = await fetch(`${serverUrl}/v3/sessions/${encodeURIComponent(sessionId)}/messages`, {
+    const promptResponse = await fetch(`${serverUrl}/v3/sessions/${encodeURIComponent(sessionId)}/messages`, {
         method: 'POST',
         headers: {
             authorization: `Bearer ${account.token}`,
             'content-type': 'application/json',
         },
         body: JSON.stringify({
-            messages: [{
-                content: Buffer.concat([messageNonce, Buffer.from(messageCiphertext)]).toString('base64'),
-                localId: 'dev-loop-user-1',
-            }],
+            messages: [{ content: encryptRecord(promptRecord), localId: promptLocalId }],
         }),
     });
-    if (!messageResponse.ok) {
-        // A duplicate localId is expected on a re-run; anything else is a broken fixture.
-        const text = await messageResponse.text();
-        if (!text.includes('duplicate') && !text.includes('already')) {
-            fail(`session fixture message failed: ${messageResponse.status} ${text}`);
+    if (!promptResponse.ok) {
+        fail(`session fixture message failed: ${promptResponse.status} ${await promptResponse.text()}`);
+    }
+
+    // The prompt may already exist from an earlier run; its stored time is what the turn is
+    // measured from, so the Edit events sit right after it instead of inventing a newer turn.
+    let promptTime = promptRecord.content.time;
+    const storedResponse = await fetch(`${serverUrl}/v1/sessions/${encodeURIComponent(sessionId)}/messages`, {
+        headers: { authorization: `Bearer ${account.token}` },
+    });
+    if (storedResponse.ok) {
+        const stored = await storedResponse.json();
+        const prompt = stored.messages?.find((message) => message.localId === promptLocalId);
+        if (typeof prompt?.createdAt === 'number') {
+            promptTime = prompt.createdAt;
         }
     }
+
+    const editBefore = Array.from({ length: 30 }, (_, index) => `row ${index + 1}: keep this line`);
+    const editAfter = editBefore.map((line, index) =>
+        index === 4 || index === 14 || index === 24 ? `${line} (edited)` : line);
+    const turn = 'dev-loop-edit-turn';
+    const toolRecords = [
+        {
+            role: 'session',
+            content: { id: 'dev-loop-edit-start', time: promptTime + 1000, role: 'agent', turn, ev: { t: 'turn-start' } },
+            meta: { sentFrom: 'cli' },
+        },
+        {
+            role: 'session',
+            content: {
+                id: 'dev-loop-edit-call',
+                time: promptTime + 2000,
+                role: 'agent',
+                turn,
+                ev: {
+                    t: 'tool-call-start',
+                    call: 'dev-loop-edit-1',
+                    name: 'Edit',
+                    title: 'demo.ts',
+                    description: 'Edit /tmp/happy-dev-session/demo.ts',
+                    args: {
+                        file_path: '/tmp/happy-dev-session/demo.ts',
+                        old_string: editBefore.join('\n'),
+                        new_string: editAfter.join('\n'),
+                    },
+                },
+            },
+            meta: { sentFrom: 'cli' },
+        },
+        {
+            role: 'session',
+            content: {
+                id: 'dev-loop-edit-result',
+                time: promptTime + 3000,
+                role: 'agent',
+                turn,
+                ev: { t: 'tool-call-end', call: 'dev-loop-edit-1', result: 'File updated' },
+            },
+            meta: { sentFrom: 'cli' },
+        },
+        {
+            role: 'session',
+            content: {
+                id: 'dev-loop-edit-end',
+                time: promptTime + 4000,
+                role: 'agent',
+                turn,
+                ev: { t: 'turn-end', status: 'completed', reason: 'completed' },
+            },
+            meta: { sentFrom: 'cli' },
+        },
+    ];
+    const toolResponse = await fetch(`${serverUrl}/v3/sessions/${encodeURIComponent(sessionId)}/messages`, {
+        method: 'POST',
+        headers: {
+            authorization: `Bearer ${account.token}`,
+            'content-type': 'application/json',
+        },
+        body: JSON.stringify({
+            messages: toolRecords.map((record) => ({
+                content: encryptRecord(record),
+                localId: record.content.id,
+            })),
+        }),
+    });
+    if (!toolResponse.ok) {
+        fail(`session fixture tool turn failed: ${toolResponse.status} ${await toolResponse.text()}`);
+    }
+
+    await fsp.writeFile(fixtureSessionIdFile, `${sessionId}\n`, { mode: 0o600 });
     log('seeded the happy-dev-session fixture');
 }
 

@@ -71,6 +71,8 @@ export const ToolView = ((props: ToolViewProps) => {
 
     // Enable pressable if either onPress is provided or we have navigation params
     const isPressable = !!(onPress || (sessionId && messageId));
+    // A stable anchor for the detail flow, keyed by the envelope's call id.
+    const rowTestID = tool.callId ? `tool-call-${tool.callId}` : undefined;
 
     let knownTool = knownTools[tool.name as keyof typeof knownTools] as any;
 
@@ -209,6 +211,7 @@ export const ToolView = ((props: ToolViewProps) => {
         <View style={isCompact ? styles.compactContainer : styles.container}>
             {isPressable ? (
                 <TouchableOpacity
+                    testID={rowTestID}
                     style={isCompact ? styles.compactHeader : styles.header}
                     onPress={handlePress}
                     activeOpacity={isCompact ? 0.6 : 0.8}
@@ -216,7 +219,7 @@ export const ToolView = ((props: ToolViewProps) => {
                     {headerBody}
                 </TouchableOpacity>
             ) : (
-                <View style={isCompact ? styles.compactHeader : styles.header}>
+                <View testID={rowTestID} style={isCompact ? styles.compactHeader : styles.header}>
                     {headerBody}
                 </View>
             )}

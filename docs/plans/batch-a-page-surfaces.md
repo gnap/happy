@@ -1,10 +1,10 @@
 # Batch A — remaining page surfaces
 
-Status: implementation in progress, 2026-12-06. A0 audit complete; A1 new
+Status: implementation in progress, 2026-12-07. A0 audit complete; A1 new
 session re-ported; A2 profile head/tiles and section order in; A3 file viewer
-and A4 diff gutters/frames in. Each section's remaining items are listed where
-they are, and every completed step has a web-dev-loop assertion and/or a
-Maestro flow. Follows the rule in `docs/upstream-port-assessment.md`: a batch
+complete; A4 diff frame and the real tool-row flow in. Each section's
+remaining items are listed where they are, and every completed step has a
+web-dev-loop assertion and/or a Maestro flow. Follows the rule in `docs/upstream-port-assessment.md`: a batch
 is reviewed, refined into small steps, then verified in the dev loop.
 
 Sources of truth for visual/interaction comparison:
@@ -306,7 +306,13 @@ Implemented 2026-12-06:
 - `/dev/diff-view` is the fixture; the web loop asserts the fixed-width
   columns, row height, the state letter, the stats and the wrap control;
 - Maestro opens the diff-view and inspector fixtures, asserts the gutter, the
-  state letter and the stats, toggles wrap and captures native screenshots.
+  state letter and the stats, toggles wrap and captures native screenshots;
+- the chat tool row carries `tool-call-<call id>` and the Edit full view carries
+  `diff-detail`. The dev-loop layout fixture now seeds a settled Edit turn, so
+  the web suite opens the trace row and the tool row and lands in the full diff,
+  and the iOS flow (`.maestro/diff-tool-row.yml`) opens the trace row, expands
+  the tool into its message detail, scrolls the diff and backs out. It runs
+  against the seeded session, so no paired daemon is needed.
 
 Remaining:
 
@@ -315,13 +321,12 @@ Remaining:
   content, not height;
 - the page/navigation header is still separate (a pushed page versus a pane);
   only the diff frame's action row is shared;
-- palette values stay in Batch C;
-- the iOS flow starts from the dev fixtures; opening a tool row in a real
-  conversation needs the real-session dev daemon and is not run yet.
+- palette values stay in Batch C.
 
 Acceptance: `diff-detail` testID; web geometry for gutter and line rows in light
 and dark; iOS Maestro opens a diff from a tool row, expands, scrolls and backs
-out; palette values come from the Batch C tokens.
+out; palette values come from the Batch C tokens. Met except the palette, which
+Batch C owns.
 
 ## Order and verification
 

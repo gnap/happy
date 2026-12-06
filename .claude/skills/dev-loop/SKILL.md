@@ -188,14 +188,16 @@ Before saying a UI change is done:
 ## Current fixtures and tests
 
 - `happy-dev-session` — seeded by `scripts/dev-loop.mjs` through the isolated server: one
-  encrypted session row plus a session-protocol user message. Stable tag/local id, so it is
-  idempotent. The web suite's sidebar, chat, composer, turn and settings tests run against it
-  without a paired daemon.
+  encrypted session row, a user prompt and a settled Edit turn (turn-start, tool-call-start/end,
+  turn-end). Stable tag/local ids, so it is idempotent; the runner writes the row id to
+  `.dev-loop/happy-dev-session-id` for flows that need it. The web suite's sidebar, chat,
+  composer, turn, settings and tool-diff tests run against it without a paired daemon.
 - `/dev/activity-rail-demo` — populated rail (goal, scheduled, background tasks, sub-agents).
 - Web: `e2e/dev-loop/smoke.test.ts` — authenticated shell, sidebar row rhythm, resizable
   sidebars, chat/composer surface, session info, stop control, settings, settled-turn summaries,
   stuck-tool and out-of-window turns, steering, task-end, cache hydration/scrollback, dev pages,
-  the tabbed inspector fixture, the file-viewer fixture and the diff gutter fixture.
+  the tabbed inspector fixture, the file-viewer fixture, the diff gutter fixture in light and
+  dark, and the seeded tool row opening its full diff detail.
 - iOS: `.maestro/activity-rail-fixture.yml` — Settings → Developer Tools → Unit Tests → Activity
   Rail Fixture, with screenshots.
 - iOS: `.maestro/chat-header.yml` — the phone conversation header: title/info capsule, model,
@@ -207,3 +209,6 @@ Before saying a UI change is done:
 - iOS: `.maestro/real-file-route.yml` — the real dev-daemon session: inspector Files → changed
   file → Diff → expand into the file viewer, then a 20,000-line file and its truncation notice.
   Requires the workspace seed described in `docs/dev-loop.md`.
+- iOS: `.maestro/diff-tool-row.yml` — the seeded `happy-dev-session`: show a settled turn's
+  traces → open the Edit tool row → full diff detail → scroll → back. Takes `SESSION_ID` from
+  `.dev-loop/happy-dev-session-id`.

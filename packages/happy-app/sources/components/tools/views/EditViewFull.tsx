@@ -19,7 +19,7 @@ export const EditViewFull = React.memo<ToolViewProps>(({ tool, metadata, session
     }
 
     return (
-        <View style={toolFullViewStyles.sectionFullWidth}>
+        <View testID="diff-detail" style={toolFullViewStyles.sectionFullWidth}>
             {loading && (
                 <ActivityIndicator size="small" style={{ marginBottom: 8 }} />
             )}

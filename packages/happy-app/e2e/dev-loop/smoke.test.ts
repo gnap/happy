@@ -907,6 +907,49 @@ test('the diff view keeps fixed old and new number columns', async ({ context, p
     await expect(page.getByText('Wrap: on')).toBeVisible();
     await expect(page.getByTestId('diff-view-demo')).toBeVisible();
     await screenshot(page, 'diff-view-fixture');
+
+    // The same gutter and row metrics in the dark theme, from the same tokens.
+    await page.emulateMedia({ colorScheme: 'dark' });
+    await page.reload();
+    await expect(page.getByTestId('diff-view-demo')).toBeVisible({ timeout: 60_000 });
+    const darkOld = page.locator('[data-testid^="diffview-old-"]').first();
+    await expect(darkOld).toBeVisible();
+    expect(Math.round((await darkOld.boundingBox())!.width)).toBe(30);
+    const darkRow = await page.getByTestId('diffview-row-0-0').boundingBox();
+    expect(darkRow).not.toBeNull();
+    expect(Math.round(darkRow!.height)).toBe(20);
+    await screenshot(page, 'diff-view-fixture-dark');
+});
+
+test('a tool row opens its diff detail', async ({ context, page }) => {
+    await page.setViewportSize({ width: 1400, height: 900 });
+    await seedIsolatedAuth(context);
+    await page.goto('/');
+    await devSessionRow(page).click();
+    await expect(page.getByPlaceholder('Type a message ...')).toBeVisible({ timeout: 60_000 });
+
+    // The settled turn folds its traces; the fixture's Edit call is the row behind that toggle.
+    const traces = page.getByTestId('agent-turn-traces');
+    await expect(traces).toBeVisible({ timeout: 30_000 });
+    await traces.click();
+    const toolRow = page.getByTestId('tool-call-dev-loop-edit-1');
+    await expect(toolRow).toBeVisible({ timeout: 30_000 });
+    await toolRow.click();
+
+    // The row opens the message detail, whose Edit view is the full diff frame.
+    const detail = page.getByTestId('diff-detail');
+    await expect(detail).toBeVisible({ timeout: 30_000 });
+    const oldNumbers = page.locator('[data-testid^="diffview-old-"]');
+    const newNumbers = page.locator('[data-testid^="diffview-new-"]');
+    await expect(oldNumbers.first()).toBeVisible();
+    expect(await oldNumbers.count()).toBeGreaterThan(0);
+    expect(await newNumbers.count()).toBeGreaterThan(0);
+    // Same fixed number column and row height as the inspector and file diff frames.
+    expect(Math.round((await oldNumbers.first().boundingBox())!.width)).toBe(30);
+    const rowBox = await page.locator('[data-testid^="diffview-row-"]').first().boundingBox();
+    expect(rowBox).not.toBeNull();
+    expect(Math.round(rowBox!.height)).toBe(20);
+    await screenshot(page, 'diff-tool-detail');
 });
 
 test('the in-app test page keeps its layout', async ({ context, page }) => {

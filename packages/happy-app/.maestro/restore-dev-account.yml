@@ -51,8 +51,8 @@ appId: ${APP_ID}
           id: "restore-secret-input"
       - inputText: ${BACKUP_KEY}
       - hideKeyboard
-      - tapOn:
-          id: "restore-account-submit"
+      # RoundButton's testID is not a reliable tap target on iOS; its title is.
+      - tapOn: "恢复账户|Restore Account"
       - waitForAnimationToEnd
 
 # The welcome and restore screens are localized; their controls carry test ids so the flow does
@@ -64,8 +64,9 @@ appId: ${APP_ID}
     commands:
       - tapOn:
           id: "welcome-link-or-restore"
-      - tapOn:
-          id: "restore-with-secret-key"
+      # The control's title is hardcoded English; tapping the id on this RoundButton
+      # did not activate it on the dev simulator.
+      - tapOn: "Restore with Secret Key Instead"
       - waitForAnimationToEnd
       - extendedWaitUntil:
           visible:
@@ -75,8 +76,8 @@ appId: ${APP_ID}
           id: "restore-secret-input"
       - inputText: ${BACKUP_KEY}
       - hideKeyboard
-      - tapOn:
-          id: "restore-account-submit"
+      # RoundButton's testID is not a reliable tap target on iOS; its title is.
+      - tapOn: "恢复账户|Restore Account"
       - waitForAnimationToEnd
 
 # Manual restore returns to the QR screen; its header back control is localized. Accept the
