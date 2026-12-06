@@ -13,6 +13,7 @@ import { layout } from '@/components/layout';
 import { t } from '@/text';
 import { FileIcon } from '@/components/FileIcon';
 import { DiffText } from '@/components/diff/DiffText';
+import { diffChangeState, diffChangeStateLetter } from '@/components/diff/annotateDiff';
 import { decodeFilePathParam } from '@/utils/filePathParam';
 import { Ionicons, Octicons } from '@expo/vector-icons';
 
@@ -639,6 +640,17 @@ export default function FileScreen() {
     const displayedText = fullText !== null
         ? (textTruncated ? fullText.slice(0, MAX_HIGHLIGHT_CHARS) + '\n…' : fullText)
         : null;
+    // The header's change letter is read from the patch the machine already answered with, so it
+    // cannot disagree with the rows in diff mode.
+    const changeState = diffContent ? diffChangeState(diffContent) : null;
+    const changeStateLetter = changeState ? diffChangeStateLetter(changeState) : null;
+    const changeStateColor = changeState === 'added'
+        ? theme.colors.gitAddedText
+        : changeState === 'removed'
+            ? theme.colors.gitRemovedText
+            : changeState === 'renamed'
+                ? theme.colors.textLink
+                : theme.colors.textSecondary;
 
     return (
         <View style={[expanded ? styles.containerExpanded : styles.container, { backgroundColor: theme.colors.surface }]}>
@@ -662,6 +674,19 @@ export default function FileScreen() {
                 }}>
                     {filePath}
                 </Text>
+                {changeStateLetter ? (
+                    <Text
+                        testID="file-change-state"
+                        style={{
+                            marginLeft: 8,
+                            fontSize: 12,
+                            color: changeStateColor,
+                            ...Typography.mono(),
+                        }}
+                    >
+                        {changeStateLetter}
+                    </Text>
+                ) : null}
                 {displayMode === 'file' && textLineCount > 0 ? (
                     <Text testID="file-line-count" style={{
                         marginLeft: 8,

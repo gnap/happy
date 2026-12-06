@@ -235,9 +235,16 @@ Implemented 2026-12-06:
 
 Remaining:
 
-- the header does not yet carry the file's change state (`M`/`A`/`D`);
-- the file list and the viewer need one selected-row state language;
-- large-file acceptance on a device and the iOS Maestro flow are not run yet.
+- the header now carries the file's change state (`M`/`A`/`D`/`R`), read from
+  the patch's extended headers and shared with the inspector's diff frame; the
+  inspector's selected row and the diff header use the same letters/colours;
+- iOS Maestro opens the file-viewer fixture, toggles wrap and captures the
+  native screenshot; the flow cannot assert the gutter itself because the
+  2,000-line Text is not exposed in the accessibility tree, so the screenshot
+  is the visual record;
+- still open: the real file route from a session (the fixture is the stable
+  surface), a very large file on a device, and the selected-row language on
+  the full Files page.
 
 Acceptance: `file-viewer` testID; fixture with a 2,000-line text file and a
 diff; web asserts the gutter and wrap toggle geometry; iOS Maestro opens a file,
@@ -266,9 +273,12 @@ Implemented 2026-12-06:
   hunks;
 - the file screen and the inspector share `DiffText`'s gutter and the file
   screen's wrap switch now applies to diff mode;
-- the inspector's diff frame carries `+n −m` stats and a wrap switch;
+- the inspector's diff frame carries the change state letter, `+n −m` stats and
+  a wrap switch;
 - `/dev/diff-view` is the fixture; the web loop asserts the fixed-width
-  columns, the stats and the wrap control.
+  columns, the state letter, the stats and the wrap control;
+- Maestro opens the diff-view and inspector fixtures, asserts the gutter, the
+  state letter and the stats, toggles wrap and captures native screenshots.
 
 Remaining:
 
@@ -276,7 +286,8 @@ Remaining:
   the message detail (the two satisfy different `maxLines`/frame contracts);
 - the page header is not yet shared between the file screen and the inspector;
 - palette values stay in Batch C;
-- the iOS Maestro diff flow is not run yet.
+- the iOS flow starts from the dev fixtures, not from a tool row in a real
+  conversation.
 
 Acceptance: `diff-detail` testID; web geometry for gutter and line rows in light
 and dark; iOS Maestro opens a diff from a tool row, expands, scrolls and backs

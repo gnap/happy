@@ -609,6 +609,7 @@ test('the inspector Files and Diff panes render their fixture', async ({ context
 
     // The frame names what the patch does, and the diff keeps a wrap switch like the full file
     // screen.
+    await expect(page.getByTestId('inspector-diff-state')).toHaveText('M');
     await expect(page.getByTestId('inspector-diff-stats')).toContainText('+1');
     await expect(page.getByTestId('inspector-diff-stats')).toContainText('-1');
     await page.getByTestId('inspector-diff-wrap').click();

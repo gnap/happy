@@ -42,6 +42,8 @@ appId: ${APP_ID}
 - assertVisible:
     id: "inspector-diff"
 - assertVisible:
+    id: "inspector-diff-state"
+- assertVisible:
     id: "inspector-diff-stats"
 - assertVisible:
     id: "diff-text"

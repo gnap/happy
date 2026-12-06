@@ -18,6 +18,44 @@ export type AnnotatedDiffLine = {
 
 const HUNK_HEADER = /^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@/;
 
+export type DiffChangeState = 'added' | 'removed' | 'renamed' | 'modified';
+
+/**
+ * What the patch does to the file, from git's own extended headers.
+ *
+ * The file screen and the inspector both label a diff with the same letter; deriving it from the
+ * patch means the label cannot disagree with the rows below it. A plain modification carries only
+ * hunks; a new/deleted/renamed file names itself in the header.
+ */
+export function diffChangeState(diffContent: string): DiffChangeState | null {
+    if (diffContent.trim().length === 0) {
+        return null;
+    }
+    if (/^new file mode /m.test(diffContent)) {
+        return 'added';
+    }
+    if (/^deleted file mode /m.test(diffContent)) {
+        return 'removed';
+    }
+    if (/^rename from /m.test(diffContent) || /^rename to /m.test(diffContent)) {
+        return 'renamed';
+    }
+    if (/^@@ /m.test(diffContent)) {
+        return 'modified';
+    }
+    return null;
+}
+
+/** The letter git status uses for the same change. */
+export function diffChangeStateLetter(state: DiffChangeState): string {
+    switch (state) {
+        case 'added': return 'A';
+        case 'removed': return 'D';
+        case 'renamed': return 'R';
+        case 'modified': return 'M';
+    }
+}
+
 /**
  * Annotates every row of a unified diff with the old/new line it describes.
  *

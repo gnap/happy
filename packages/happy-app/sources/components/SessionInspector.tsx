@@ -9,7 +9,7 @@ import { t } from '@/text';
 import { layout } from '@/components/layout';
 import { SessionActivityRail } from '@/components/SessionActivityRail';
 import { DiffText } from '@/components/diff/DiffText';
-import { diffStats } from '@/components/diff/annotateDiff';
+import { diffChangeState, diffChangeStateLetter, diffStats } from '@/components/diff/annotateDiff';
 import { FileIcon } from '@/components/FileIcon';
 import { sync } from '@/sync/sync';
 import { useSessionGitStatus, useSessionProjectGitStatus } from '@/sync/storage';
@@ -323,7 +323,9 @@ function FilesPanel({
                         ? theme.colors.gitAddedText
                         : file.status === 'deleted'
                             ? theme.colors.gitRemovedText
-                            : theme.colors.textSecondary;
+                            : file.status === 'renamed'
+                                ? theme.colors.textLink
+                                : theme.colors.textSecondary;
                     return (
                         <Pressable
                             key={file.fullPath}
@@ -368,6 +370,17 @@ function DiffPanel({
         () => diffStats(diff ?? ''),
         [diff],
     );
+    const changeState = React.useMemo(
+        () => (diff ? diffChangeState(diff) : null),
+        [diff],
+    );
+    const changeStateColor = changeState === 'added'
+        ? theme.colors.gitAddedText
+        : changeState === 'removed'
+            ? theme.colors.gitRemovedText
+            : changeState === 'renamed'
+                ? theme.colors.textLink
+                : theme.colors.textSecondary;
 
     React.useEffect(() => {
         if (usingFixture) {
@@ -409,6 +422,11 @@ function DiffPanel({
         <View testID="inspector-diff" style={styles.diffPanel}>
             <View style={styles.diffHeader}>
                 <Text style={styles.diffTitle} numberOfLines={1}>{fileName}</Text>
+                {changeState && (
+                    <Text testID="inspector-diff-state" style={[styles.diffStat, { color: changeStateColor }]}>
+                        {diffChangeStateLetter(changeState)}
+                    </Text>
+                )}
                 <View testID="inspector-diff-stats" style={styles.diffStats}>
                     <Text style={[styles.diffStat, { color: theme.colors.gitAddedText }]}>+{stats.added}</Text>
                     <Text style={[styles.diffStat, { color: theme.colors.gitRemovedText }]}>-{stats.removed}</Text>

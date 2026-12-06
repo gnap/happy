@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { annotateUnifiedDiff, diffStats } from './annotateDiff';
+import { annotateUnifiedDiff, diffChangeState, diffChangeStateLetter, diffStats } from './annotateDiff';
 
 const diff = [
     'diff --git a/src/app.tsx b/src/app.tsx',
@@ -66,6 +66,15 @@ describe('annotateUnifiedDiff', () => {
 
     it('counts additions and removals from the annotated rows', () => {
         expect(diffStats(diff)).toEqual({ added: 1, removed: 1 });
+    });
+
+    it('reads the change state from git extended headers', () => {
+        expect(diffChangeState(diff)).toBe('modified');
+        expect(diffChangeState('diff --git a/x b/x\nnew file mode 100644\n--- /dev/null\n+++ b/x\n@@ -0,0 +1 @@\n+x')).toBe('added');
+        expect(diffChangeState('diff --git a/x b/x\ndeleted file mode 100644\n--- a/x\n+++ /dev/null\n@@ -1 +0,0 @@\n-x')).toBe('removed');
+        expect(diffChangeState('diff --git a/x b/y\nrename from x\nrename to y')).toBe('renamed');
+        expect(diffChangeState('')).toBeNull();
+        expect(diffChangeStateLetter('modified')).toBe('M');
     });
 
     it('drops only the trailing newline, not an interior blank context row', () => {
