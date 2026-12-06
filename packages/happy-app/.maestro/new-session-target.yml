@@ -21,8 +21,10 @@ appId: ${APP_ID}
     id: "home-compose"
 - extendedWaitUntil:
     visible:
-      id: "new-session-target"
+      id: "new-session-config"
     timeout: 60000
 - assertVisible:
-    id: "new-session-target-path"
-- takeScreenshot: "new-session-target"
+    id: "new-session-row-machine"
+- assertVisible:
+    id: "new-session-row-path"
+- takeScreenshot: "new-session-config"
