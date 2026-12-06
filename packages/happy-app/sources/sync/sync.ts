@@ -4503,8 +4503,15 @@ class Sync {
                 for (let i = 0; i < decryptedMessages.length; i++) {
                     const decrypted = decryptedMessages[i];
                     if (!decrypted) continue;
-                    const normalized = normalizeRawMessage(decrypted.id, decrypted.localId, decrypted.createdAt, decrypted.content);
-                    if (normalized) normalizedMessages.push(normalized);
+                    let normalized = normalizeRawMessage(decrypted.id, decrypted.localId, decrypted.createdAt, decrypted.content);
+                    if (normalized) {
+                        // The older window's next page is addressed by the oldest message's
+                        // server seq. Without it the boundary has no cursor and the reader can
+                        // only reload the newest page, which is the "cannot scroll past the
+                        // first older page" failure on a long session.
+                        normalized = { ...normalized, seq: olderApiMessages[i]?.seq };
+                        normalizedMessages.push(normalized);
+                    }
                     if ((i + 1) % 25 === 0) {
                         await yieldTask();
                     }
