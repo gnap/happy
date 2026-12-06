@@ -352,7 +352,7 @@ export const zhHans: TranslationStructure = {
         activityWorkflows: '工作流',
         activityWakeups: '定时唤醒',
         turnCompletedIn: ({ duration }: { duration: string }) => `已完成，用时 ${duration}`,
-        turnSteeredAfter: ({ duration }: { duration: string }) => `在 ${duration} 后介入`,
+        turnSteeredAfter: ({ duration }: { duration: string }) => `已在 ${duration} 时介入`,
         turnCompleted: '已完成',
         turnSteered: '已介入',
         queuedPrompt: '排队中',

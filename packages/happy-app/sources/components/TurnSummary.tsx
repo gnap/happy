@@ -31,17 +31,26 @@ export const TurnSummary = React.memo(function TurnSummary({
     };
     const duration = format(durationMs);
     const steeredAfter = format(steeredAfterMs);
+    /**
+     * A settled turn says it settled, even when it was steered.
+     *
+     * Reporting only the steer time made the quiet line read like a pending intervention and
+     * hid the completion; the reader had to know that a summary is history. Both facts are
+     * kept: how long the turn took and when the steer landed inside it.
+     */
+    const completed = duration === undefined
+        ? t('session.turnCompleted')
+        : t('session.turnCompletedIn', { duration });
+    const steer = steered
+        ? steeredAfter
+            ? t('session.turnSteeredAfter', { duration: steeredAfter })
+            : t('session.turnSteered')
+        : null;
 
     return (
         <View testID="turn-summary" style={styles.container}>
             <Text style={styles.label}>
-                {duration === undefined
-                    ? steered ? t('session.turnSteered') : t('session.turnCompleted')
-                    : steered
-                        ? steeredAfter
-                            ? t('session.turnSteeredAfter', { duration: steeredAfter })
-                            : t('session.turnSteered')
-                        : t('session.turnCompletedIn', { duration })}
+                {steer ? `${completed} · ${steer}` : completed}
             </Text>
         </View>
     );

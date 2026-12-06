@@ -351,7 +351,7 @@ export const zhHant: TranslationStructure = {
         activityWorkflows: '工作流程',
         activityWakeups: '定時喚醒',
         turnCompletedIn: ({ duration }: { duration: string }) => `已完成，耗時 ${duration}`,
-        turnSteeredAfter: ({ duration }: { duration: string }) => `在 ${duration} 後介入`,
+        turnSteeredAfter: ({ duration }: { duration: string }) => `已在 ${duration} 時介入`,
         turnCompleted: '已完成',
         turnSteered: '已介入',
         queuedPrompt: '排隊中',
