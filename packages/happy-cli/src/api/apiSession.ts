@@ -2258,7 +2258,27 @@ export class ApiSessionClient extends EventEmitter {
                 appendFileSync(process.env.HAPPY_CURSOR_TRACE_LOG ?? '/tmp/cursor-envelope-trace.log', `${line}\n`);
             } catch { /* ignore */ }
         }
+        this.recordMainTurnEnd(finalEnvelope);
         this.enqueueSessionProtocolEnvelope(finalEnvelope, true, extraMeta);
+    }
+
+    /**
+     * Publishes the end of the main conversation's latest turn, for readers that label a session
+     * by "last active".
+     *
+     * A turn-end event is the only moment that means the agent stopped working; a message or a
+     * record write does not. The timestamp travels in the session's encrypted metadata, so every
+     * client and every machine's roster sees the same value without a server schema change.
+     * Sub-agent turn-ends are their own streams and must not move the conversation's clock.
+     */
+    private recordMainTurnEnd(envelope: SessionEnvelope): void {
+        if (envelope.ev.t !== 'turn-end' || envelope.subagent !== undefined) {
+            return;
+        }
+        const at = typeof envelope.time === 'number' && Number.isFinite(envelope.time)
+            ? envelope.time
+            : Date.now();
+        void this.updateMetadata((metadata) => ({ ...metadata, lastTurnEndAt: at }));
     }
 
     /**
@@ -2278,6 +2298,7 @@ export class ApiSessionClient extends EventEmitter {
                 appendFileSync(process.env.HAPPY_CURSOR_TRACE_LOG ?? '/tmp/cursor-envelope-trace.log', `${line}\n`);
             } catch { /* ignore */ }
         }
+        this.recordMainTurnEnd(envelope);
         const withN: SessionEnvelope = { ...envelope, n: this.nextN++ };
         this.enqueueMessage(buildLifecyclePayload(withN), true, withN.id);
     }
