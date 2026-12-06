@@ -196,6 +196,9 @@ against the official clients and our own features. Decide per page what is
 absorbed, what is adapted, and what is deliberately different. Then implement
 page by page with web geometry assertions and an iOS flow for the native paths.
 
+The review and step plan are in
+[`plans/batch-a-page-surfaces.md`](plans/batch-a-page-surfaces.md).
+
 ### Batch B — Attachments
 
 Review the official attachment panel (gallery, camera, selection count,
