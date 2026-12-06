@@ -328,7 +328,13 @@ export type ClaudeSessionOpts = {
 
     // Dynamic parameters
     nextMessage: (signal?: AbortSignal) => Promise<{ message: string, mode: EnhancedMode, meta?: unknown } | null>,
-    onReady: (result: SDKResultMessage) => void,
+    /**
+     * The turn's terminal result.
+     *
+     * May return a promise: the launcher flushes its ordered outgoing queue before it closes
+     * the turn, so the turn-end cannot overtake assistant records that are still queued.
+     */
+    onReady: (result: SDKResultMessage) => void | Promise<void>,
     /**
      * The session's loops failed. Any turn the protocol still has open belongs to this process
      * and must be closed here, or every reader keeps drawing a working turn for a process that
@@ -1276,7 +1282,7 @@ export class ClaudeSession {
                     // Notify App but leave the input loop alone.
                     if (isTaskNotification && hasTerminalReason) {
                         logger.debug('[claudeRemote] Task-notification (terminal) — reporting, not touching input loop');
-                        opts.onReady(message as unknown as SDKResultMessage);
+                        await opts.onReady(message as unknown as SDKResultMessage);
                         // This turn ran because a background task finished. If it did not
                         // spawn a replacement, the user turn that was waiting on those
                         // tasks can finally stop.
@@ -1291,7 +1297,7 @@ export class ClaudeSession {
                         opts.onCompletionEvent?.('Compaction completed');
                         isCompactCommand = false;
                     }
-                    opts.onReady(message as unknown as SDKResultMessage);
+                    await opts.onReady(message as unknown as SDKResultMessage);
 
                     // Opportunistically continue in-process with a pending inbox turn.
                     // Mirrors the interstitial task-notification path: push the inbox

@@ -942,7 +942,13 @@ export async function claudeRemoteLauncher(session: Session): Promise<'switch' |
                         logger.debug('[remote]: Env changed, re-queuing message as pending');
                         pending = msg;
                     },
-                    onReady: (result) => {
+                    onReady: async (result) => {
+                        // Assistant records are delivered through the ordering queue; the
+                        // turn-end below goes straight to the client. Without this flush the
+                        // turn-end can overtake the final answer, and the mapper then opens a
+                        // promptless turn for text that belongs to the turn just closed.
+                        await messageQueue.flush();
+
                         const isError = result.is_error === true;
                         turnSucceeded = !isError;
                         const usage = buildClaudeTurnUsagePayload(result, lastMainThreadUsage);
@@ -1104,12 +1110,16 @@ export async function claudeRemoteLauncher(session: Session): Promise<'switch' |
                 session.consumeOneTimeFlags();
                 
                 if (!exitReason && abortController.signal.aborted) {
+                    // Same ordering rule as onReady: records already in the queue belong to this
+                    // turn and must land before its end.
+                    await messageQueue.flush();
                     session.client.closeClaudeSessionTurn('cancelled');
                     session.client.sendSessionEvent({ type: 'message', message: 'Aborted by user' });
                 }
             } catch (e) {
                 logger.debug('[remote]: launch error', formatLaunchError(e));
                 if (!exitReason) {
+                    await messageQueue.flush();
                     session.client.closeClaudeSessionTurn('failed');
                     session.client.sendSessionEvent({ type: 'message', message: 'Process exited unexpectedly' });
                     continue;
