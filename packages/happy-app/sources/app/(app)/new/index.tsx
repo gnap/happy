@@ -1341,11 +1341,6 @@ function NewSessionWizard() {
                                 onModelModeChange={handleModelModeChange}
                                 maxMode={maxMode}
                                 onMaxModeChange={handleMaxModeChange}
-                                connectionStatus={connectionStatus}
-                                machineName={selectedMachine?.metadata?.displayName || selectedMachine?.metadata?.host}
-                                onMachineClick={handleMachineClick}
-                                currentPath={selectedPath}
-                                onPathClick={handlePathClick}
                                 profileId={selectedProfileId}
                                 onProfileChange={selectProfile}
                                 sandboxIsolation={sandboxIsolation}
@@ -2184,11 +2179,6 @@ function NewSessionWizard() {
                             onModelModeChange={handleModelModeChange}
                             maxMode={maxMode}
                             onMaxModeChange={handleMaxModeChange}
-                            connectionStatus={connectionStatus}
-                            machineName={selectedMachine?.metadata?.displayName || selectedMachine?.metadata?.host}
-                            onMachineClick={handleAgentInputMachineClick}
-                            currentPath={selectedPath}
-                            onPathClick={handleAgentInputPathClick}
                             profileId={selectedProfileId}
                             onProfileChange={selectProfile}
                             sandboxIsolation={sandboxIsolation}
