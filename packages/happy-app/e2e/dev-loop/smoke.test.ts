@@ -472,6 +472,16 @@ test('a promptless turn-start does not split a normal turn into two', async ({ c
     await expect(page.getByTestId('live-turn-summary')).toHaveCount(0);
 });
 
+test('a durable turn-end closes while a background tool is still running', async ({ context, page }) => {
+    await seedIsolatedAuth(context);
+    await page.goto('/dev/chat-turns?stale-end=1');
+
+    // The end is the newest message; the running tool belongs to background work. Waiting
+    // for it is what left the finished turn on "Calling tools".
+    await expect(page.getByTestId('turn-summary')).toHaveCount(1, { timeout: 60_000 });
+    await expect(page.getByTestId('live-turn-summary')).toHaveCount(0);
+});
+
 test('a task-end with content after it does not close the running turn', async ({ context, page }) => {
     await seedIsolatedAuth(context);
     await page.goto('/dev/chat-turns?midturn=1');
