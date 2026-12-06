@@ -127,6 +127,9 @@ export default function FilesScreen() {
     }, [searchQuery, sessionId]);
 
     const openFile = React.useCallback((fullPath: string) => {
+        // Keep the row the reader came from marked, so returning from the viewer lands on
+        // "where was I" rather than an undifferentiated list.
+        setLastOpenedPath(fullPath);
         router.push(`/session/${sessionId}/file?path=${encodeFilePathParam(fullPath)}`);
     }, [router, sessionId]);
 
@@ -159,6 +162,12 @@ export default function FilesScreen() {
         () => recentFiles.filter((file) => file.sessionId === sessionId).slice(0, 8),
         [recentFiles, sessionId],
     );
+    /** The row the viewer was opened from, as the inspector's file list marks it. */
+    const [lastOpenedPath, setLastOpenedPath] = React.useState<string | null>(null);
+    React.useEffect(() => {
+        setLastOpenedPath(null);
+    }, [sessionId]);
+    const selectedPath = lastOpenedPath ?? sessionRecents[0]?.path ?? null;
 
     /** Every changed path, for the per-file marker and the per-directory totals. */
     const changedFiles = React.useMemo(() => {
@@ -436,6 +445,7 @@ export default function FilesScreen() {
                                     subtitle={file.filePath || t('files.projectRoot')}
                                     icon={renderFileIconForSearch(file)}
                                     onPress={() => handleFilePress(file)}
+                                    selected={selectedPath === file.fullPath}
                                     showDivider={index < searchResults.length - 1}
                                 />
                             ))}
@@ -455,6 +465,7 @@ export default function FilesScreen() {
                                         subtitle={file.path}
                                         icon={<FileIcon fileName={file.name} size={29} />}
                                         onPress={() => openFile(file.path)}
+                                        selected={selectedPath === file.path}
                                         showDivider={index < sessionRecents.length - 1}
                                     />
                                 ))}
@@ -558,6 +569,7 @@ export default function FilesScreen() {
                                             icon={<FileIcon fileName={entry.name} size={29} />}
                                             rightElement={status ? renderStatusIcon(status) : undefined}
                                             onPress={() => openFile(entry.fullPath)}
+                                            selected={selectedPath === entry.fullPath}
                                             showDivider={index < browserEntries.length - 1}
                                         />
                                     );

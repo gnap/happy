@@ -242,9 +242,12 @@ Remaining:
   native screenshot; the flow cannot assert the gutter itself because the
   2,000-line Text is not exposed in the accessibility tree, so the screenshot
   is the visual record;
+- the full Files page now marks the row the viewer was opened from (or the
+  most recent file for that session), using the same `surfaceHighest` fill
+  as the inspector's selected file row (`Item` gained the shared selected
+  style);
 - still open: the real file route from a session (the fixture is the stable
-  surface), a very large file on a device, and the selected-row language on
-  the full Files page.
+  surface) and a very large file on a device.
 
 Acceptance: `file-viewer` testID; fixture with a 2,000-line text file and a
 diff; web asserts the gutter and wrap toggle geometry; iOS Maestro opens a file,
