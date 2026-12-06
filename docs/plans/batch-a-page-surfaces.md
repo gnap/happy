@@ -1,8 +1,11 @@
 # Batch A — remaining page surfaces
 
-Status: review and implementation plan, 2026-12-06. No product code in this
-document. Follows the rule in `docs/upstream-port-assessment.md`: a batch is
-reviewed, refined into small steps, then verified in the dev loop.
+Status: implementation in progress, 2026-12-06. A0 audit complete; A1 new
+session re-ported; A2 profile head/tiles and section order in; A3 file viewer
+and A4 diff gutters/frames in. Each section's remaining items are listed where
+they are, and every completed step has a web-dev-loop assertion and/or a
+Maestro flow. Follows the rule in `docs/upstream-port-assessment.md`: a batch
+is reviewed, refined into small steps, then verified in the dev loop.
 
 Sources of truth for visual/interaction comparison:
 
