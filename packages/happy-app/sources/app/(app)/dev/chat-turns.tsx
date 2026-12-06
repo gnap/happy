@@ -180,6 +180,21 @@ const promptlessTurnMessages: Message[] = [
     { kind: 'user-text', id: 'user-prompt', localId: null, createdAt: now - 20_200, text: 'Start the user turn.' },
 ];
 
+/** A durable turn-end followed only by a tool row that never saw its end event. */
+const staleEndMessages: Message[] = [
+    { kind: 'agent-event', id: 'stale-end-ready', createdAt: now - 60_000, event: { type: 'ready' } },
+    {
+        kind: 'tool-call', id: 'stale-end-tool', localId: null, createdAt: now - 61_000,
+        tool: {
+            name: 'Bash', state: 'running', input: { command: 'npm test' },
+            createdAt: now - 61_000, startedAt: now - 61_000, completedAt: null,
+            description: 'Run the tests', result: undefined,
+        },
+        children: [],
+    },
+    { kind: 'user-text', id: 'stale-end-prompt', localId: null, createdAt: now - 62_000, text: 'Run the tests.' },
+];
+
 /** A long turn whose prompt is older than the loaded window. */
 const orphanMessages: Message[] = [
     {
@@ -225,14 +240,16 @@ const liveMessages: Message[] = [
 
 export default React.memo(function ChatTurnsDemo() {
     const { theme } = useUnistyles();
-    const { live, stale, orphan, midturn, 'stale-steer': staleSteer, queued, 'queued-promoted': queuedPromoted, 'promptless-turn': promptlessTurn, 'single-turn': singleTurn, background } = useLocalSearchParams<{ live?: string; stale?: string; orphan?: string; midturn?: string; 'stale-steer'?: string; queued?: string; 'queued-promoted'?: string; 'promptless-turn'?: string; 'single-turn'?: string; background?: string }>();
+    const { live, stale, orphan, midturn, 'stale-steer': staleSteer, queued, 'queued-promoted': queuedPromoted, 'promptless-turn': promptlessTurn, 'single-turn': singleTurn, background, 'stale-end': staleEnd } = useLocalSearchParams<{ live?: string; stale?: string; orphan?: string; midturn?: string; 'stale-steer'?: string; queued?: string; 'queued-promoted'?: string; 'promptless-turn'?: string; 'single-turn'?: string; background?: string; 'stale-end'?: string }>();
     const isLive = live === '1';
     const isQueued = queued === '1';
     // `stale=1` ends the live turn's session while a tool row is still marked
     // running, the missed-end-event case the closing line must survive.
     const hasRunningTurn = isLive || stale === '1';
     const messages = React.useMemo(
-        () => (singleTurn === '1'
+        () => (staleEnd === '1'
+            ? staleEndMessages
+            : singleTurn === '1'
             ? singleTurnMessages
             : promptlessTurn === '1'
             ? promptlessTurnMessages
@@ -247,7 +264,7 @@ export default React.memo(function ChatTurnsDemo() {
                 : midturn === '1'
                     ? midTurnMessages
                     : hasRunningTurn ? liveMessages : settledMessages),
-        [singleTurn, promptlessTurn, staleSteer, orphan, midturn, hasRunningTurn, isQueued, queuedPromoted],
+        [staleEnd, singleTurn, promptlessTurn, staleSteer, orphan, midturn, hasRunningTurn, isQueued, queuedPromoted],
     );
     const sessionId = useDemoMessages(messages);
 
