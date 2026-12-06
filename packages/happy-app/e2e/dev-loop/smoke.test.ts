@@ -585,6 +585,8 @@ test('the inspector Files and Diff panes render their fixture', async ({ context
 
     const filesPanel = page.getByTestId('inspector-files');
     await expect(filesPanel).toBeVisible();
+    // The pane lists changed files only; the full browser with folder depth is one tap away.
+    await expect(page.getByTestId('inspector-files-browse')).toBeVisible();
     await expect(page.getByText('fixture/inspector')).toBeVisible();
     const changed = page.getByTestId('inspector-file-src/app.tsx');
     await expect(changed).toBeVisible();

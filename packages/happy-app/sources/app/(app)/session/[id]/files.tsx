@@ -528,6 +528,7 @@ export default function FilesScreen() {
                                         return (
                                             <Item
                                                 key={`dir-${entry.fullPath}`}
+                                                testID={`file-folder-${entry.fullPath}`}
                                                 title={`${entry.name}/`}
                                                 icon={<Octicons name="file-directory" size={29} color="#007AFF" />}
                                                 rightElement={(
@@ -565,6 +566,7 @@ export default function FilesScreen() {
                                     return (
                                         <Item
                                             key={`entry-${entry.fullPath}`}
+                                            testID={`file-entry-${entry.fullPath}`}
                                             title={entry.name}
                                             icon={<FileIcon fileName={entry.name} size={29} />}
                                             rightElement={status ? renderStatusIcon(status) : undefined}

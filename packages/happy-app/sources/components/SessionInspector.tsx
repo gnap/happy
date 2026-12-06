@@ -173,6 +173,7 @@ export function SessionInspector({
                         changes={changes}
                         selectedPath={selectedPath}
                         onOpenFile={openFile}
+                        onBrowseFiles={() => router.push(`/session/${sessionId}/files`)}
                         fixture={fixture}
                     />
                 ) : null}
@@ -259,12 +260,15 @@ function FilesPanel({
     changes,
     selectedPath,
     onOpenFile,
+    onBrowseFiles,
     fixture,
 }: {
     sessionId: string;
     changes?: GitStatus | null;
     selectedPath: string | null;
     onOpenFile: (path: string) => void;
+    /** The full directory browser with folder depth; this pane lists changed files only. */
+    onBrowseFiles: () => void;
     fixture?: SessionInspectorProps['fixture'];
 }) {
     const { theme } = useUnistyles();
@@ -307,12 +311,25 @@ function FilesPanel({
 
     return (
         <ScrollView testID="inspector-files" contentContainerStyle={styles.panelContent} showsVerticalScrollIndicator={false}>
-            {files?.branch ? (
-                <View style={styles.filesBranch}>
-                    <Ionicons name="git-branch-outline" size={14} color={theme.colors.textSecondary} />
-                    <Text style={styles.filesBranchText} numberOfLines={1}>{files.branch}</Text>
-                </View>
-            ) : null}
+            <View style={styles.filesHeader}>
+                {files?.branch ? (
+                    <View style={styles.filesBranch}>
+                        <Ionicons name="git-branch-outline" size={14} color={theme.colors.textSecondary} />
+                        <Text style={styles.filesBranchText} numberOfLines={1}>{files.branch}</Text>
+                    </View>
+                ) : null}
+                <Pressable
+                    testID="inspector-files-browse"
+                    onPress={onBrowseFiles}
+                    hitSlop={8}
+                    accessibilityRole="button"
+                    accessibilityLabel={t('files.allFiles')}
+                    style={styles.filesBrowse}
+                >
+                    <Ionicons name="folder-open-outline" size={15} color={theme.colors.textLink} />
+                    <Text style={styles.filesBrowseText}>{t('files.allFiles')}</Text>
+                </Pressable>
+            </View>
             {loading ? (
                 <ActivityIndicator size="small" style={styles.panelLoading} color={theme.colors.textSecondary} />
             ) : rows.length === 0 ? (
@@ -560,11 +577,29 @@ const styles = StyleSheet.create((theme) => ({
         fontSize: 13,
         ...Typography.ui('medium'),
     },
+    filesHeader: {
+        flexDirection: 'row',
+        alignItems: 'center',
+        gap: 8,
+        paddingBottom: 4,
+    },
     filesBranch: {
         flexDirection: 'row',
         alignItems: 'center',
         gap: 6,
-        paddingBottom: 4,
+        flex: 1,
+        minWidth: 0,
+    },
+    filesBrowse: {
+        flexDirection: 'row',
+        alignItems: 'center',
+        gap: 4,
+    },
+    filesBrowseText: {
+        fontSize: 11,
+        lineHeight: 15,
+        color: theme.colors.textLink,
+        ...Typography.ui('medium'),
     },
     filesBranchText: {
         flex: 1,

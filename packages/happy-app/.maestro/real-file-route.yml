@@ -31,6 +31,33 @@ appId: ${APP_ID}
     visible:
       id: "inspector-file-demo.ts"
     timeout: 30000
+# The changed-files pane is flat; All files carries the full directory tree and its depth.
+- tapOn:
+    id: "inspector-files-browse"
+- extendedWaitUntil:
+    visible:
+      id: "file-folder-src"
+    timeout: 30000
+- tapOn:
+    id: "file-folder-src"
+- extendedWaitUntil:
+    visible:
+      id: "file-folder-src/nested"
+    timeout: 30000
+- tapOn:
+    id: "file-folder-src/nested"
+- extendedWaitUntil:
+    visible:
+      id: "file-entry-src/nested/deep.ts"
+    timeout: 30000
+- takeScreenshot: "real-file-browser"
+- tapOn:
+    id: "BackButton"
+- waitForAnimationToEnd
+- extendedWaitUntil:
+    visible:
+      id: "inspector-file-demo.ts"
+    timeout: 30000
 - tapOn:
     id: "inspector-file-demo.ts"
 - extendedWaitUntil:

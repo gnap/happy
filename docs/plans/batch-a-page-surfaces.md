@@ -246,6 +246,10 @@ Remaining:
   most recent file for that session), using the same `surfaceHighest` fill
   as the inspector's selected file row (`Item` gained the shared selected
   style);
+- the inspector's changed-files pane is flat by nature; it now carries an
+  **All files** action into the full directory browser, whose breadcrumbs and
+  folder entries reflect the tree's depth again. The file browser has stable
+  row ids (`file-folder-…`, `file-entry-…`);
 - the real route is covered on the dev daemon: a session's inspector Files →
   changed file → Diff → expand opens `/session/:id/file`; the flow asserts
   the viewport, line count, change state and wrap switch, then opens an
