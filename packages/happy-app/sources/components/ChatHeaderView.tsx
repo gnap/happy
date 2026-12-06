@@ -113,12 +113,16 @@ export const ChatHeaderView: React.FC<ChatHeaderViewProps> = ({
                     </View>
 
                     <View pointerEvents="box-none" style={styles.phoneTitleWrap}>
-                        <View
-                            pointerEvents="none"
+                        <Pressable
+                            testID="chat-title"
+                            onPress={onAvatarPress}
+                            disabled={!onAvatarPress}
                             style={[styles.phoneTitleCapsule, {
                                 backgroundColor: theme.colors.surface,
                                 borderColor: theme.colors.divider,
                             }]}
+                            accessibilityRole="button"
+                            accessibilityLabel={title}
                         >
                             <Text numberOfLines={1} ellipsizeMode="tail" style={[styles.phoneTitle, { color: theme.colors.text }]}>
                                 {title}
@@ -126,7 +130,7 @@ export const ChatHeaderView: React.FC<ChatHeaderViewProps> = ({
                             <Text style={[styles.phoneStatus, { color: isLive ? theme.colors.success : theme.colors.textSecondary }]}>
                                 {isLive ? t('status.online') : t('status.offline')}
                             </Text>
-                        </View>
+                        </Pressable>
                     </View>
                 </View>
             </View>
