@@ -1,12 +1,12 @@
 # Claude Code turn, steering and background-task markers
 
-Status: investigation, 2026-12-06. This records what the harness itself
-provides, why our current derived turn model is unreliable, and the wire
-mapping to implement next.
+Status: investigated against Claude Code 2.1.319 in an isolated workspace,
+2026-12-06. This records what the harness itself provides, which of those
+markers reach the SDK stream our CLI consumes, and the mapping now implemented.
 
 ## Why this investigation exists
 
-The App has been deriving turns from proxies:
+The App had been deriving turns from proxies:
 
 - a CLI `modeHash !== null` guess for steering;
 - a turn-start on the first assistant/tool message and a turn-end on every
@@ -15,142 +15,196 @@ The App has been deriving turns from proxies:
 - prompt-less turn-starts paired with user messages by position.
 
 Those proxies produced repeated Completed lines, a live line after a real
-turn-end, a 9m9s "steered after" when the steer happened earlier, and
-background tools holding a finished turn open. Desktop and the new native iOS
+turn-end, a false "steered after" when the steer happened elsewhere, and
+foreground tool runs shown as background work. Desktop and the new native iOS
 consume explicit wire fields instead; they do not infer these from message
 order.
 
-## Raw Claude Code transcript (real session)
+## Controlled experiment
 
-The session transcript is the JSONL under
-`~/.claude/projects/<project>/<session>.jsonl`. Relevant entries, observed in
-this conversation:
+Three sessions were run in `.dev-loop/agent-workspace` through
+`claude --print --input-format stream-json --output-format stream-json
+--verbose`, with the raw transcript and stdout both captured:
 
-### Turn start
+1. a prompt whose Bash call sleeps, with a second prompt sent mid-sleep
+   (steer);
+2. a prompt that launches a `run_in_background` Bash command and ends its
+   turn, then waits for the task notification;
+3. a prompt that launches a background subagent (`Agent` with
+   `run_in_background: true`).
 
-A real user prompt is `type: "user"`, `message.role: "user"`, with text
-content. It is the only thing that starts a new user turn.
+### Turn boundaries
 
-### Mid-turn vs turn end
+| Observation | Transcript | SDK stream |
+| --- | --- | --- |
+| user prompt | `type:"user"`, `message.role:"user"` | not echoed |
+| mid-turn assistant | `message.stop_reason:"tool_use"` | assistant chunks with `stop_reason:null` |
+| turn end | assistant `message.stop_reason:"end_turn"` | one `type:"result"` with `stop_reason:"end_turn"` |
+| background wake-up result | assistant `end_turn` + user record with `origin.kind:"task-notification"` | `result.origin.kind:"task-notification"`, `terminal_reason:"completed"` |
+| per-turn init | — | `system.subtype:"init"` before each turn |
 
-Assistant records carry `message.stop_reason`:
+A turn is a run from the user prompt to the terminal assistant `end_turn`.
+The SDK emits exactly one terminal `result` per model turn; the
+`tool_use` stops do not produce results. Closing the protocol turn on the
+terminal result is therefore correct, but a task-notification wake-up produces
+a *second* real turn and must be labelled with its origin.
 
-- `"tool_use"` — the model is handing a tool call back; the turn continues;
-- `"end_turn"` — the model finished its answer; this is the turn boundary;
-- the final assistant record is followed by `system.subtype:
-  "stop_hook_summary"` (a Stop hook, not a model turn).
+### The turn-end must not overtake queued records
 
-A turn is a run from the user prompt to the assistant `end_turn`, not one
-"turn" per tool round. SDK `result` records are delivery events; they must not
-be treated as extra turn boundaries by themselves.
+Assistant records travel through the launcher's ordered `OutgoingMessageQueue`
+(so tool cards and text keep their order), while the turn-end is sent straight
+to the client from `onReady`. With the queue behind, a real session wrote:
+
+```
+turn-end   (turn A)
+turn-start (turn B, promptless)
+text       (the final answer, turn B)
+```
+
+The answer was split into a new promptless turn — an extra turn with no user
+message, which is what a reader sees as an empty turn after a restart. The
+queue had simply not delivered the final assistant record yet. The fix is to
+flush the queue before closing the turn on success, abort and failure, so a
+turn's records always land before its `turn-end`.
 
 ### Steering
 
-A prompt injected while the turn is running is **not** a new `type:"user"`
-record. It appears as:
+The SDK stream contains no queue records. Everything below exists only in the
+transcript, so the CLI cannot read steering from the SDK output.
 
-- `type: "queue-operation"`, `operation: "enqueue"` with the prompt in
-  `content`; later `operation: "dequeue"`/`"remove"` (remove carries
-  `reason`, `commandUuid`, `deliveryId`);
-- `type: "attachment"`, `attachment.type: "queued_command"` with:
-  - `prompt`
-  - `source_uuid`
-  - `delivery_id`
-  - `commandMode: "prompt"`
-  - `timestamp`
+A prompt injected mid-turn is **not** a new `type:"user"` record. It appears as:
 
-That attachment is the reliable steer marker. It belongs to the running turn
-and must not open a new turn. The queue-operation `remove` with its
-`deliveryId` is the reliable consumption/cancellation marker.
+- `type:"queue-operation"`, `operation:"enqueue"` with the prompt in
+  `content`, then `operation:"remove"` with `reason:"absorbed_mid_turn"`,
+  `commandUuid` and `deliveryId`;
+- `type:"attachment"`, `attachment.type:"queued_command"` with `prompt`,
+  `source_uuid`, `delivery_id`, `commandMode:"prompt"` and `timestamp`
+  (CLI 2.1.319; older transcripts may carry the same record with null ids).
+
+A prompt that starts a new turn is a normal `type:"user"` record and gets a
+plain `queue-operation enqueue`/`dequeue` with no `queued_command` attachment.
+That distinction — not "a turn is active" — is what makes a prompt a steer.
+
+Because the CLI owns every prompt handed to the SDK, it can apply the same
+rule without tailing the file: a prompt read while the mapper has a turn open
+(or while a launch's first prompt is in flight) is injected into that turn.
+A prompt read after the terminal result starts a new turn. A prompt read in
+the small window while the result is still in the stream cannot be resolved
+from the stream alone; the transcript's `absorbed_mid_turn` marker is the
+authority if that race ever needs reconciling.
 
 ### Background tasks
 
-Observed attachments in the same transcript:
+The live source is the SDK stream:
 
-- `attachment.type: "task_status"`:
-  - `taskId`, `taskType` (e.g. `local_bash`), `description`, `status`
-    (`running`, …), `deltaSummary`, `outputFilePath`, and the shell command.
-  - This is the per-task state snapshot; its stable key is `taskId`.
-- `attachment.type: "task_reminder"` with `content`/`itemCount` — a pending
-  task reminder, not a turn.
-- `attachment.type: "queued_command"` is also used for a **task
-  notification**: the prompt starts with `<task-notification>` and carries
-  `task-id`, `tool-use-id`, `output-file`, `status`, `summary`.
-  - That is not a user steering prompt. It wakes the agent to process a
-    finished background task and the resulting assistant run is a background
-    continuation, not a user turn.
-- `system.subtype: "stop_hook_summary"` is not a turn; it is the Stop hook's
-  report.
+- `system.subtype:"task_started"` with `task_id`, `tool_use_id`,
+  `description`, `task_type` and **`is_backgrounded`**.
+  **Every foreground Bash command and every foreground subagent also emits
+  this frame**, with `is_backgrounded:false`; these have the same
+  `tool_use_id` as the visible tool call and are not background work.
+- `system.subtype:"task_notification"` with `task_id`, `tool_use_id`,
+  `status` (`completed`/`failed`/`stopped`), `output_file` and `summary`.
+  It carries no `is_backgrounded`; the id matches the earlier
+  `task_started`.
+- `system.subtype:"task_updated"` with a `patch` that may carry `status` and
+  `is_backgrounded` (e.g. a task backgrounded with Ctrl+B).
+- `system.subtype:"background_tasks_changed"` with a `tasks` array. In this
+  CLI the entries key the kind as **`task_type`** and omit `status` because
+  every listed task is running.
 
-## Comparison with the clients
+Task lifecycle frames are **not tool results**. Mapping them to
+`tool-call-end` marked a Bash card finished when the command merely started,
+again at its notification, and a third time at its real `tool_result`; it also
+opened a turn from a lifecycle frame. The real `tool_result` (for a
+background command, the immediate "running in background" answer) is the only
+thing that ends the card.
 
-Upstream native iOS (`HappyCore/Agents/Turns.swift`,
-`HappyCore/Agents/Conversation.swift`) builds `TurnEnd` from the wire's
-`reason`, `startedAt` and `endedAt`; it draws `Steered` from the wire reason,
-and background work from its own run/task snapshot. It never reads the
-Claude transcript's `modeHash` or infers a turn from a tool result.
+When a background task settles after its turn has ended, Claude Code wakes
+itself: the transcript gets a synthetic `<task-notification>` user record with
+`origin.kind:"task-notification"`, and the SDK runs a new turn whose `result`
+carries the same origin. The SDK stream does not echo that user record. The
+`task_notification` frame is therefore the marker: if no turn is open at that
+moment and no user prompt is already starting one, the next assistant record
+opens a turn with `origin:"background-task"`.
 
-Our CLI mapper (`claude/utils/sessionProtocolMapper.ts`) currently:
+The transcript additionally records `attachment.type:"task_status"` snapshots
+with `taskId`, `taskType`, `description`, `status`, `outputFilePath` and the
+shell command. They are durable state, useful for replay, but are not needed
+for the live mapping when the SDK frames above are present.
 
-- opens a turn with `ensureTurn` on the first mapped assistant/tool event;
-- closes it on every SDK result via `closeClaudeTurn`;
-- sets `turnWasSteered` from the launcher's `modeHash !== null` guess;
-- ignores `queue-operation`, `queued_command`, `task_status` and
-  `task_reminder`.
+## What the CLI now does
 
-That mismatch is the data-layer cause; the App-side heuristics only amplify
-it.
+`packages/happy-cli/src/claude/utils/sessionProtocolMapper.ts`
 
-## Mapping to implement
+- task lifecycle frames emit no envelopes and open no turn;
+- a `task_notification` with no open turn and no in-flight prompt records
+  `pendingTurnOrigin = "background-task"`, which the next `turn-start`
+  carries;
+- a real user prompt still closes the previous turn and opens a normal turn;
+- `turnWasSteered` is the only source of `turn-end.reason:"steering"`.
 
-1. **Turn boundary**
-   - Open a turn when a real user prompt starts a model run (or when a
-     background notification starts one, marked with its origin).
-   - Close it on the assistant's terminal `stop_reason` (`end_turn`, and the
-     other terminal reasons the SDK defines), carrying `reason`:
-     `completed` / `steering` / `aborted` / `error`.
-   - Do not close on `stop_reason: "tool_use"` or on every SDK `result`.
-   - Carry a stable `turn` id from the run, so every tool/text envelope belongs
-     to one turn.
+`packages/happy-cli/src/claude/claudeSession.ts`
 
-2. **Steering**
-   - Parse `queue-operation` and `queued_command` attachments.
-   - For `commandMode: "prompt"` with a user `source_uuid`, emit a user
-     envelope with `delivery: "steer"`, `sourceUuid`, `deliveryId`, the
-     attachment timestamp, and no new turn-start.
-   - Mark the containing turn's end reason `steering` only when such a prompt
-     was actually consumed in that turn; `remove` with its `deliveryId` cancels
-     the mark.
-   - Never infer steering from "a turn is active".
+- `task_started` enters the live background set only when
+  `is_backgrounded === true`; foreground commands and subagents no longer
+  appear in `agentState.backgroundTasks`;
+- `background_tasks_changed` reads `task_type` (not `type`) and treats every
+  listed task as `running`;
+- the CLI no longer pushes its own wake-up prompt for a completed task:
+  Claude Code queues that turn itself, and the second prompt produced a
+  duplicate turn;
+- `modelTurnInFlight` tracks the SDK's own turns (including wake-up turns)
+  so a deferred stop cannot end the served turn while a model run is still
+  active.
 
-3. **Background tasks**
-   - Feed `task_status` snapshots into `agentState.backgroundTasks`, keyed by
-     `taskId`, with `type`, `status`, `description`, `command`, `deadlineAt`
-     when the tool declared one, and `startedAt`.
-   - Treat a `queued_command` whose prompt starts with `<task-notification>`
-     as a task notification: update the task, do not show a user bubble; the
-     assistant run it triggers is a turn with `origin: "background-task"`.
-   - Keep `task_status: running` in the activity rail even after the parent
-     turn ends; the turn's `end_turn` closes the turn, the task stays in the
-     rail until its own completion snapshot.
+`packages/happy-cli/src/claude/claudeRemoteLauncher.ts`
 
-4. **App**
-   - Only user prompts with a real delivery start a visible turn.
-   - A steer prompt is shown under the running turn, with `delivery: "steer"`,
-     and the turn summary uses the steer **event time**, not the turn total.
-   - A background task is a rail/badge entry, not a live turn.
+- a prompt is a steer only while the mapper has a turn open, or while the
+  launch's first prompt is in flight; a launch-scoped `modeHash` no longer
+  decides it, because the hash survives the terminal result;
+- `modeHash` is still used for the unrelated mode-change re-spawn decision.
+
+`packages/happy-cli/src/api/apiSession.ts` / `offlineSessionStub.ts`
+
+- `hasOpenClaudeTurn()` exposes the mapper's open turn (and the
+  pending-origin window) to the launcher.
+
+## App side
+
+No new wire fields were needed. The App already draws:
+
+- a steer from `prompt-state:"steered"` / `delivery:"steer"`, and uses the
+  steer prompt's own timestamp for "Steered after …";
+- a turn's origin from `turn-start.origin` (the background-task glyph);
+- background work from `agentState.backgroundTasks` (rail and badge).
+
+With the CLI emitting trustworthy markers, the App no longer needs to infer
+these from a send-time flag or from message order.
 
 ## Verification
 
-Before changing the mapper:
+- `sessionProtocolMapper.test.ts`: task lifecycle frames produce no envelopes
+  or turn; a notification after a closed turn marks the next turn
+  `background-task`; a notification inside an open turn does not; an in-flight
+  user prompt keeps its own origin.
+- `claudeRemote.steering.test.ts`: first prompt of a launch is not a steer;
+  a second prompt in flight is; any open turn (including a background wake-up)
+  is; a prompt after the result is not.
+- The controlled sessions above were captured at
+  `/tmp/claude-{steer,bg,agent-bg}-stream.jsonl` and the matching transcripts;
+  the assertions above were checked against those captures.
+- Replaying the captured stdout through the mapper, closing the turn on each
+  terminal `result` as the CLI's `onReady` does:
+  - the foreground-sleep session produces one turn, one tool card and exactly
+    one `tool-call-end`, with no envelopes from its task frames;
+  - the background-command session produces the user turn, its end, then a
+    second `turn-start` carrying `origin:"background-task"` and the wake-up
+    reply, then its end;
+  - the background-subagent session produces the same background-origin
+    wake-up turn, without duplicate tool results from the task frames.
 
-- run a controlled Claude Code session in `.dev-loop/agent-workspace` with a
-  tool call, a queued prompt, a background command and its notification;
-- capture the raw transcript and SDK stream, and assert the same fields above
-  (`stop_reason`, `queued_command`, `task_status`, `task-id`, `delivery_id`);
-- then unit-test the mapper against those captured sequences; only after that
-  change the App's turn derivation.
-
-No wire change is needed for `delivery`, `turn-end.reason` or background tasks;
-the fields already exist. The missing part is that the CLI does not read the
-harness's own markers.
+Residual race: a prompt injected in the last moments of a turn can be queued
+by Claude Code for the next turn instead of absorbed mid-turn. The SDK stream
+does not say which happened. The transcript's `queue-operation remove
+reason:"absorbed_mid_turn"` is the reliable discriminator if the CLI needs to
+correct that case later.
