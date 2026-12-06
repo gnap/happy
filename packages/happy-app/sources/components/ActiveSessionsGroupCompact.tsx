@@ -5,7 +5,7 @@ import { Text } from '@/components/StyledText';
 import { router, useRouter } from 'expo-router';
 import { Session, Machine } from '@/sync/storageTypes';
 import { Ionicons } from '@expo/vector-icons';
-import { getSessionName, useSessionStatus, getSessionAvatarId, formatPathRelativeToHome } from '@/utils/sessionUtils';
+import { getSessionName, getSessionSubtitle, useSessionStatus, getSessionAvatarId, formatPathRelativeToHome } from '@/utils/sessionUtils';
 import { Avatar } from './Avatar';
 import { Typography } from '@/constants/Typography';
 import { SessionStatusDot } from './SessionStatusDot';
@@ -104,6 +104,12 @@ const stylesheet = StyleSheet.create((theme, runtime) => ({
         fontSize: 13,
         color: theme.colors.textSecondary,
         ...Typography.default('regular'),
+    },
+    sessionSubtitle: {
+        fontSize: 13,
+        lineHeight: 17,
+        color: theme.colors.textSecondary,
+        ...Typography.default(),
     },
     sessionTitle: {
         fontSize: 15,
@@ -423,6 +429,9 @@ const CompactSessionRow = React.memo(({ session, selected, showBorder, carded }:
                         {formatMessageTime(session.updatedAt, undefined, t('time.yesterday'))}
                     </Text>
                 </View>
+                <Text style={styles.sessionSubtitle} numberOfLines={1}>
+                    {getSessionSubtitle(session)}
+                </Text>
             </View>
         </Pressable>
     );

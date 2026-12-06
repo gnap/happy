@@ -5,7 +5,7 @@ import { Text } from '@/components/StyledText';
 import { useRouter } from 'expo-router';
 import { Session, Machine } from '@/sync/storageTypes';
 import { Ionicons } from '@expo/vector-icons';
-import { getSessionName, useSessionStatus, getSessionAvatarId, formatPathRelativeToHome } from '@/utils/sessionUtils';
+import { getSessionName, getSessionSubtitle, useSessionStatus, getSessionAvatarId, formatPathRelativeToHome } from '@/utils/sessionUtils';
 import { Avatar } from './Avatar';
 import { Typography } from '@/constants/Typography';
 import { SessionStatusDot } from './SessionStatusDot';
@@ -152,6 +152,12 @@ const stylesheet = StyleSheet.create((theme, runtime) => ({
         fontSize: 13,
         color: theme.colors.textSecondary,
         ...Typography.default('regular'),
+    },
+    sessionSubtitle: {
+        fontSize: 13,
+        lineHeight: 17,
+        color: theme.colors.textSecondary,
+        ...Typography.default(),
     },
     sessionTitle: {
         flex: 1,
@@ -544,9 +550,16 @@ const CompactSessionRow = React.memo(({ session, selected, showBorder, carded, s
                     )}
                 </View>
 
+                {!sidebar && (
+                    <Text style={styles.sessionSubtitle} numberOfLines={1}>
+                        {getSessionSubtitle(session)}
+                    </Text>
+                )}
+
                 {/* A healthy resting session says so through its avatar and title;
                     a state worth naming gets the line. */}
-                {!sidebar && sessionStatus.shouldShowStatus && (
+                {!sidebar && sessionStatus.shouldShowStatus
+                    && !(carded && sessionStatus.state === 'disconnected') && (
                     <View style={styles.statusRow}>
                         <View style={styles.statusDotContainer}>
                             <SessionStatusDot sessionId={session.id} color={sessionStatus.statusDotColor} isPulsing={sessionStatus.isPulsing} />

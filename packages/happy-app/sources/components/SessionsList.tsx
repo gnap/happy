@@ -753,7 +753,8 @@ const SessionItem = React.memo(({ session, selected, isFirst, isLast, carded, si
 
                 {/* A resting, healthy session already says so through its avatar and
                     title; the status line is only for a state worth naming. */}
-                {!sidebar && sessionStatus.shouldShowStatus && (
+                {!sidebar && sessionStatus.shouldShowStatus
+                    && !(carded && sessionStatus.state === 'disconnected') && (
                     <View style={styles.statusRow}>
                         <View style={styles.statusDotContainer}>
                             <SessionStatusDot sessionId={session.id} color={sessionStatus.statusDotColor} isPulsing={sessionStatus.isPulsing} />
