@@ -528,52 +528,6 @@ function SessionInfoContent({ session }: { session: Session }) {
                     </ItemGroup>
                 )}
 
-                {/* What the machine says it is doing, when it says anything. An older daemon
-                    contributes no entry at all, which is why the group is absent rather than
-                    showing zeros. */}
-                {runtime && (
-                    <ItemGroup title={t('sessionInfo.machineStatus')}>
-                        <Item
-                            title={runtimeDisplay
-                                ? sessionRuntimeStatusText(runtimeDisplay)
-                                : runtime.phase ?? t('status.unknown')}
-                            subtitle={[
-                                // The want, the observed phase, then the two revisions behind
-                                // them: the machine's own values rather than a sentence about
-                                // them, so a wrong verdict can be traced to the field that is wrong.
-                                runtime.desiredLifecycle,
-                                runtimeDisplay && runtime.phase ? runtime.phase : undefined,
-                                t('sessionInfo.machineStatusDetail', {
-                                    generation: runtime.generation ?? 0,
-                                    observed: runtime.observedGeneration ?? 0,
-                                }),
-                            ].filter(Boolean).join(' · ')}
-                            subtitleLines={0}
-                            icon={<Ionicons
-                                name={runtimeDisplay?.kind === 'blocked'
-                                    ? 'alert-circle-outline'
-                                    : runtimeDisplay?.kind === 'applying'
-                                        ? 'sync-circle-outline'
-                                        : runtime.divergence !== undefined
-                                            // A want the reader stopped drawing because it went
-                                            // stale is not the same as a settled one: the phase
-                                            // shown is the last thing the machine said.
-                                            ? 'ellipse-outline'
-                                            : 'checkmark-circle-outline'}
-                                size={29}
-                                color={runtimeDisplay?.kind === 'blocked'
-                                    ? '#FF3B30'
-                                    : runtimeDisplay?.kind === 'applying'
-                                        ? '#007AFF'
-                                        : runtime.divergence !== undefined
-                                            ? '#8E8E93'
-                                            : '#34C759'}
-                            />}
-                            showChevron={false}
-                        />
-                    </ItemGroup>
-                )}
-
                 <ItemGroup title={t('session.sessionSettings')}>
                     <Item
                         title={currentProfile?.name ?? t('agentInput.profile.none')}
@@ -594,82 +548,6 @@ function SessionInfoContent({ session }: { session: Session }) {
                         onPress={handleChooseSandboxIsolation}
                         showDivider={false}
                     />
-                </ItemGroup>
-
-                {/* Session Details */}
-                <ItemGroup>
-                    <Item
-                        title={t('sessionInfo.happySessionId')}
-                        subtitle={`${session.id.substring(0, 8)}...${session.id.substring(session.id.length - 8)}`}
-                        icon={<Ionicons name="finger-print-outline" size={29} color="#007AFF" />}
-                        onPress={handleCopySessionId}
-                    />
-                    {session.metadata?.sessionModel && (
-                        <Item
-                            title="Model"
-                            subtitle={`${session.metadata.sessionModel}${session.metadata.sessionProvider ? ' · ' + session.metadata.sessionProvider : ''}`}
-                            icon={<Ionicons name="hardware-chip-outline" size={29} color="#FF9500" />}
-                            showChevron={false}
-                        />
-                    )}
-                    {session.metadata?.claudeSessionId && (
-                        <Item
-                            title={t('sessionInfo.claudeCodeSessionId')}
-                            subtitle={`${session.metadata.claudeSessionId.substring(0, 8)}...${session.metadata.claudeSessionId.substring(session.metadata.claudeSessionId.length - 8)}`}
-                            icon={<Ionicons name="code-outline" size={29} color="#9C27B0" />}
-                            onPress={async () => {
-                                try {
-                                    await Clipboard.setStringAsync(session.metadata!.claudeSessionId!);
-                                    Modal.alert(t('common.success'), t('sessionInfo.claudeCodeSessionIdCopied'));
-                                } catch (error) {
-                                    Modal.alert(t('common.error'), t('sessionInfo.failedToCopyClaudeCodeSessionId'));
-                                }
-                            }}
-                        />
-                    )}
-                    <Item
-                        title={t('sessionInfo.connectionStatus')}
-                        detail={`${connectionWord} · ${channel.channel === 'lan' ? t('status.lan') : channel.channel === 'relay' ? t('sessionInfo.channelRelay') : t('sessionInfo.channelServer')}${channel.link === 'connecting' ? ` · ${t('status.connecting')}` : channel.link === 'off' ? ` · ${t('status.disconnected')}` : ''}`}
-                        subtitle={channelSubtitle}
-                        subtitleLines={0}
-                        icon={<Ionicons name={CHANNEL_ICONS[channel.channel]} size={29} color={connectionTint} />}
-                        onPress={handleChooseChannel}
-                    />
-                    <Item
-                        title={t('sessionInfo.created')}
-                        subtitle={formatDate(session.createdAt)}
-                        icon={<Ionicons name="calendar-outline" size={29} color="#007AFF" />}
-                        showChevron={false}
-                    />
-                    <Item
-                        title={t('sessionInfo.lastUpdated')}
-                        subtitle={formatDate(session.updatedAt)}
-                        icon={<Ionicons name="time-outline" size={29} color="#007AFF" />}
-                        showChevron={false}
-                    />
-                    <View>
-                        <Item
-                            title={t('sessionInfo.sequence')}
-                            subtitle={t('sessionInfo.sequenceSubtitle')}
-                            // The server's counter when there is one, and what this device has actually
-                            // loaded when there is not: a session the server cannot describe (the server
-                            // channel is off) would otherwise read as a permanent 0.
-                            detail={session.seq > 0
-                                ? (cachedLastSeq != null && cachedLastSeq !== session.seq ? `${cachedLastSeq}/${session.seq}` : session.seq.toString())
-                                : (newestSeq > 0 ? `loaded ${oldestSeq}–${newestSeq}` : '—')}
-                            icon={<Ionicons name="git-commit-outline" size={29} color="#007AFF" />}
-                            showChevron={false}
-                            showDivider={false}
-                        />
-                        {/* The bar is drawn from the server's counter, so it has nothing to say when
-                            there is not one. */}
-                        {session.seq > 0 && (
-                            <CacheProgressBar
-                                totalSeq={session.seq}
-                                cachedBitmap={cachedBitmap}
-                            />
-                        )}
-                    </View>
                 </ItemGroup>
 
                 {/* Quick Actions */}
@@ -702,22 +580,6 @@ function SessionInfoContent({ session }: { session: Session }) {
                         icon={<Ionicons name="sync-circle-outline" size={29} color="#FF9500" />}
                         onPress={handleRestartSession}
                     />
-                    {sessionStatus.isConnected && (
-                        <Item
-                            title={t('sessionInfo.archiveSession')}
-                            subtitle={t('sessionInfo.archiveSessionSubtitle')}
-                            icon={<Ionicons name="archive-outline" size={29} color="#FF3B30" />}
-                            onPress={handleArchiveSession}
-                        />
-                    )}
-                    {!sessionStatus.isConnected && !session.active && (
-                        <Item
-                            title={t('sessionInfo.deleteSession')}
-                            subtitle={t('sessionInfo.deleteSessionSubtitle')}
-                            icon={<Ionicons name="trash-outline" size={29} color="#FF3B30" />}
-                            onPress={handleDeleteSession}
-                        />
-                    )}
                     <Item
                         title={t('session.subagents')}
                         icon={<Ionicons name="git-branch-outline" size={29} color="#5856D6" />}
@@ -729,6 +591,60 @@ function SessionInfoContent({ session }: { session: Session }) {
                         icon={<Ionicons name="refresh-outline" size={29} color="#FF9500" />}
                         onPress={handleRebuildMessageCache}
                     />
+                </ItemGroup>
+
+                {/* Session Details */}
+                <ItemGroup>
+                    <Item
+                        title={t('sessionInfo.happySessionId')}
+                        subtitle={`${session.id.substring(0, 8)}...${session.id.substring(session.id.length - 8)}`}
+                        icon={<Ionicons name="finger-print-outline" size={29} color="#007AFF" />}
+                        onPress={handleCopySessionId}
+                    />
+                    {session.metadata?.claudeSessionId && (
+                        <Item
+                            title={t('sessionInfo.claudeCodeSessionId')}
+                            subtitle={`${session.metadata.claudeSessionId.substring(0, 8)}...${session.metadata.claudeSessionId.substring(session.metadata.claudeSessionId.length - 8)}`}
+                            icon={<Ionicons name="code-outline" size={29} color="#9C27B0" />}
+                            onPress={async () => {
+                                try {
+                                    await Clipboard.setStringAsync(session.metadata!.claudeSessionId!);
+                                    Modal.alert(t('common.success'), t('sessionInfo.claudeCodeSessionIdCopied'));
+                                } catch (error) {
+                                    Modal.alert(t('common.error'), t('sessionInfo.failedToCopyClaudeCodeSessionId'));
+                                }
+                            }}
+                        />
+                    )}
+                    <Item
+                        title={t('sessionInfo.lastUpdated')}
+                        subtitle={formatDate(session.updatedAt)}
+                        icon={<Ionicons name="time-outline" size={29} color="#007AFF" />}
+                        showChevron={false}
+                    />
+                    <View>
+                        <Item
+                            title={t('sessionInfo.sequence')}
+                            subtitle={t('sessionInfo.sequenceSubtitle')}
+                            // The server's counter when there is one, and what this device has actually
+                            // loaded when there is not: a session the server cannot describe (the server
+                            // channel is off) would otherwise read as a permanent 0.
+                            detail={session.seq > 0
+                                ? (cachedLastSeq != null && cachedLastSeq !== session.seq ? `${cachedLastSeq}/${session.seq}` : session.seq.toString())
+                                : (newestSeq > 0 ? `loaded ${oldestSeq}–${newestSeq}` : '—')}
+                            icon={<Ionicons name="git-commit-outline" size={29} color="#007AFF" />}
+                            showChevron={false}
+                            showDivider={false}
+                        />
+                        {/* The bar is drawn from the server's counter, so it has nothing to say when
+                            there is not one. */}
+                        {session.seq > 0 && (
+                            <CacheProgressBar
+                                totalSeq={session.seq}
+                                cachedBitmap={cachedBitmap}
+                            />
+                        )}
+                    </View>
                 </ItemGroup>
 
                 {/* Metadata */}
@@ -851,6 +767,84 @@ function SessionInfoContent({ session }: { session: Session }) {
                             subtitle={formatDate(session.thinkingAt)}
                             icon={<Ionicons name="timer-outline" size={29} color="#FFCC00" />}
                             showChevron={false}
+                        />
+                    )}
+                </ItemGroup>
+
+                {/* The channel and the machine's lifecycle: diagnostics, at the end. */}
+                {/* What the machine says it is doing, when it says anything. An older daemon
+                    contributes no entry at all, which is why the group is absent rather than
+                    showing zeros. */}
+                {runtime && (
+                    <ItemGroup title={t('sessionInfo.machineStatus')}>
+                        <Item
+                            title={runtimeDisplay
+                                ? sessionRuntimeStatusText(runtimeDisplay)
+                                : runtime.phase ?? t('status.unknown')}
+                            subtitle={[
+                                // The want, the observed phase, then the two revisions behind
+                                // them: the machine's own values rather than a sentence about
+                                // them, so a wrong verdict can be traced to the field that is wrong.
+                                runtime.desiredLifecycle,
+                                runtimeDisplay && runtime.phase ? runtime.phase : undefined,
+                                t('sessionInfo.machineStatusDetail', {
+                                    generation: runtime.generation ?? 0,
+                                    observed: runtime.observedGeneration ?? 0,
+                                }),
+                            ].filter(Boolean).join(' · ')}
+                            subtitleLines={0}
+                            icon={<Ionicons
+                                name={runtimeDisplay?.kind === 'blocked'
+                                    ? 'alert-circle-outline'
+                                    : runtimeDisplay?.kind === 'applying'
+                                        ? 'sync-circle-outline'
+                                        : runtime.divergence !== undefined
+                                            // A want the reader stopped drawing because it went
+                                            // stale is not the same as a settled one: the phase
+                                            // shown is the last thing the machine said.
+                                            ? 'ellipse-outline'
+                                            : 'checkmark-circle-outline'}
+                                size={29}
+                                color={runtimeDisplay?.kind === 'blocked'
+                                    ? '#FF3B30'
+                                    : runtimeDisplay?.kind === 'applying'
+                                        ? '#007AFF'
+                                        : runtime.divergence !== undefined
+                                            ? '#8E8E93'
+                                            : '#34C759'}
+                            />}
+                            showChevron={false}
+                        />
+                    </ItemGroup>
+                )}
+
+                <ItemGroup title={t('sessionInfo.connectionStatus')}>
+                    <Item
+                        title={t('sessionInfo.connectionStatus')}
+                        detail={`${connectionWord} · ${channel.channel === 'lan' ? t('status.lan') : channel.channel === 'relay' ? t('sessionInfo.channelRelay') : t('sessionInfo.channelServer')}${channel.link === 'connecting' ? ` · ${t('status.connecting')}` : channel.link === 'off' ? ` · ${t('status.disconnected')}` : ''}`}
+                        subtitle={channelSubtitle}
+                        subtitleLines={0}
+                        icon={<Ionicons name={CHANNEL_ICONS[channel.channel]} size={29} color={connectionTint} />}
+                        onPress={handleChooseChannel}
+                    />
+                </ItemGroup>
+
+                {/* Destructive actions, together, last. */}
+                <ItemGroup>
+                    {sessionStatus.isConnected && (
+                        <Item
+                            title={t('sessionInfo.archiveSession')}
+                            subtitle={t('sessionInfo.archiveSessionSubtitle')}
+                            icon={<Ionicons name="archive-outline" size={29} color="#FF3B30" />}
+                            onPress={handleArchiveSession}
+                        />
+                    )}
+                    {!sessionStatus.isConnected && !session.active && (
+                        <Item
+                            title={t('sessionInfo.deleteSession')}
+                            subtitle={t('sessionInfo.deleteSessionSubtitle')}
+                            icon={<Ionicons name="trash-outline" size={29} color="#FF3B30" />}
+                            onPress={handleDeleteSession}
                         />
                     )}
                 </ItemGroup>
