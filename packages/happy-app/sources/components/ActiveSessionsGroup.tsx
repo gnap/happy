@@ -544,7 +544,9 @@ const CompactSessionRow = React.memo(({ session, selected, showBorder, carded, s
                         {sessionName}
                     </Text>
                     <SessionRowStatusIndicators session={session} needsRestart={needsRestart} />
-                    {!sidebar && sessionLastTurnEndAt(session) !== undefined && (
+                    {!sidebar
+                        && (!sessionStatus.isLive || sessionStatus.state === 'waiting')
+                        && sessionLastTurnEndAt(session) !== undefined && (
                         <Text style={styles.sessionTime}>
                             {formatMessageTime(sessionLastTurnEndAt(session)!, undefined, t('time.yesterday'))}
                         </Text>

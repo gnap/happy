@@ -426,7 +426,8 @@ const CompactSessionRow = React.memo(({ session, selected, showBorder, carded }:
                     >
                         {sessionName}
                     </Text>
-                    {sessionLastTurnEndAt(session) !== undefined && (
+                    {(!sessionStatus.isLive || sessionStatus.state === 'waiting')
+                        && sessionLastTurnEndAt(session) !== undefined && (
                         <Text style={styles.sessionTime}>
                             {formatMessageTime(sessionLastTurnEndAt(session)!, undefined, t('time.yesterday'))}
                         </Text>

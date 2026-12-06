@@ -738,7 +738,9 @@ const SessionItem = React.memo(({ session, selected, isFirst, isLast, carded, si
                     {isFetching && (
                         <ActivityIndicator size="small" style={styles.fetchingIndicator} />
                     )}
-                    {!sidebar && sessionLastTurnEndAt(session) !== undefined && (
+                    {!sidebar
+                        && (!sessionStatus.isLive || sessionStatus.state === 'waiting')
+                        && sessionLastTurnEndAt(session) !== undefined && (
                         <Text style={styles.sessionTime}>
                             {formatMessageTime(sessionLastTurnEndAt(session)!, undefined, t('time.yesterday'))}
                         </Text>

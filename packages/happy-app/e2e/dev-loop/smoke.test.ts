@@ -481,6 +481,16 @@ test('a steered turn says it completed and when the steer landed', async ({ cont
     await expect(page.getByText('Completed in 8m 0s · Steered after 5m 0s', { exact: true })).toBeVisible({ timeout: 60_000 });
 });
 
+test('a durable turn-end settles even when a stale thinking flag survives', async ({ context, page }) => {
+    await seedIsolatedAuth(context);
+    await page.goto('/dev/chat-turns?settled-thinking=1');
+
+    // The turn-end is authoritative; a thinking flag that outlived it must not keep the live
+    // line on "working". This is the stale presence the session list also showed.
+    await expect(page.getByTestId('turn-summary')).toHaveCount(1, { timeout: 60_000 });
+    await expect(page.getByTestId('live-turn-summary')).toHaveCount(0);
+});
+
 test('a durable turn-end closes while a background tool is still running', async ({ context, page }) => {
     await seedIsolatedAuth(context);
     await page.goto('/dev/chat-turns?stale-end=1');

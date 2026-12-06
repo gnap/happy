@@ -483,7 +483,7 @@ const ChatListInternal = React.memo((props: {
                         // A durable end closes the turn, period. A tool row still running
                         // belongs to background activity (the rail and its icons), not to this
                         // turn; waiting for it is what left a finished turn on "Calling tools".
-                        ? quietFor >= TURN_END_GRACE_MS && !props.thinking
+                        ? quietFor >= TURN_END_GRACE_MS
                         : sawMarker
                             // A task-end with content after it is Codex still
                             // between tool rounds; only a long silent tail or
