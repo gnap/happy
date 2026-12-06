@@ -758,11 +758,55 @@ test('the new-session places follow the new iOS row layout', async ({ context, p
     await expect(page.getByTestId('new-session-row-machine')).toBeVisible();
     await expect(page.getByTestId('new-session-row-path')).toBeVisible();
     await expect(page.getByTestId('new-session-row-worktree')).toBeVisible();
-    await expect(page.getByTestId('new-session-row-offline')).toBeVisible();
+    await expect(page.getByTestId('new-session-row-agent')).toBeVisible();
     const machine = await page.getByTestId('new-session-row-machine').boundingBox();
     expect(machine).not.toBeNull();
-    expect(machine!.height).toBeGreaterThanOrEqual(48);
-    expect(machine!.width).toBeGreaterThan(300);
+    // App Store `NewWorkMenuRow`: a 44pt capsule, 256 wide.
+    expect(machine!.height).toBeCloseTo(44, 0);
+    expect(machine!.width).toBeCloseTo(256, 0);
+});
+
+test('the new-session composer is the App Store compose screen, not a page shell', async ({ context, page }) => {
+    await seedIsolatedAuth(context);
+    // Web always renders the desktop split: the modal covers the list's panel.
+    await page.setViewportSize({ width: 700, height: 900 });
+    await page.goto('/new');
+
+    const dialog = page.getByTestId('new-session-dialog');
+    await expect(dialog).toBeVisible({ timeout: 60_000 });
+    await expect(page.getByTestId('new-session-back')).toBeVisible();
+    await expect(page.getByTestId('new-session-composer')).toBeVisible();
+    await expect(page.getByText('A session is an agent working in one folder on your computer, as if you had started it in a terminal.')).toBeVisible();
+
+    const sidebar = await page.getByTestId('sidebar').boundingBox();
+    expect(sidebar).not.toBeNull();
+    const panelLeft = sidebar!.x + sidebar!.width;
+    const panelWidth = 700 - panelLeft;
+
+    // The target block is 256 wide, centred; its rows are 44pt capsules.
+    const block = await page.getByTestId('new-session-block').boundingBox();
+    expect(block).not.toBeNull();
+    expect(block!.width).toBeCloseTo(256, 0);
+    expect(block!.x + block!.width / 2).toBeCloseTo(panelLeft + panelWidth / 2, 0);
+
+    const machine = await page.getByTestId('new-session-row-machine').boundingBox();
+    expect(machine).not.toBeNull();
+    expect(machine!.width).toBeCloseTo(256, 0);
+    expect(machine!.height).toBeCloseTo(44, 0);
+    await expect(page.getByTestId('new-session-row-machine-status')).toBeVisible();
+
+    // The chat composer sits 12 in from the panel's edges, above the safe area.
+    const composer = await page.getByTestId('composer-panel').boundingBox();
+    expect(composer).not.toBeNull();
+    expect(composer!.x).toBeCloseTo(panelLeft + 12, 0);
+    expect(composer!.width).toBeCloseTo(panelWidth - 24, 0);
+    expect(composer!.y + composer!.height).toBeGreaterThan(880);
+
+    await screenshot(page, 'new-session-dialog');
+
+    // The back chevron leaves the compose screen.
+    await page.getByTestId('new-session-back').click();
+    await expect(dialog).toHaveCount(0);
 });
 
 test('the in-app test page keeps its layout', async ({ context, page }) => {

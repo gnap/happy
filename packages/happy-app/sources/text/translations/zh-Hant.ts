@@ -274,6 +274,16 @@ export const zhHant: TranslationStructure = {
     newSession: {
         // Used by new-session screen and launch flows
         title: '啟動新工作階段',
+        noWorktree: '不使用 worktree',
+        placeholder: '規劃、提問、構建…',
+        desktopSession: '桌面工作階段',
+        projectLabel: '專案',
+        harnessLabel: '執行環境',
+        worktreeLabel: 'Worktree',
+        sessionNote: '工作階段是一個在你的電腦上的資料夾裡工作的 agent，就像在終端機裡啟動的一樣。',
+        askAgent: ({ name }: { name: string }) => `詢問 ${name}`,
+        selectMachine: '選擇裝置',
+        selectDirectory: '選擇目錄',
         noMachinesFound: '未找到裝置。請先在您的電腦上啟動 Happy 工作階段。',
         allMachinesOffline: '所有裝置似乎都已離線',
         machineDetails: '查看裝置詳情 →',

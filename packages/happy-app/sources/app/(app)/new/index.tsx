@@ -1,5 +1,5 @@
 import React from 'react';
-import { View, Text, Platform, Pressable, useWindowDimensions, ScrollView, TextInput, Switch} from 'react-native';
+import { View, Text, Platform, Pressable, useWindowDimensions, ScrollView, TextInput } from 'react-native';
 import Constants from 'expo-constants';
 import { Typography } from '@/constants/Typography';
 import { useAllMachines, storage, getSessions, useMachinePresenceMap, useSetting, useSettingMutable, useSessions, useLocalSetting } from '@/sync/storage';
@@ -10,7 +10,7 @@ import { useRouter, useLocalSearchParams } from 'expo-router';
 import { useUnistyles } from 'react-native-unistyles';
 import { layout } from '@/components/layout';
 import { t } from '@/text';
-import { KeyboardAvoidingView } from 'react-native-keyboard-controller';
+import { KeyboardAvoidingView, useKeyboardState } from 'react-native-keyboard-controller';
 import { useHeaderHeight } from '@/utils/responsive';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Modal } from '@/modal';
@@ -111,6 +111,89 @@ const styles = StyleSheet.create((theme, rt) => ({
         flex: 1,
         justifyContent: Platform.OS === 'web' ? 'center' : 'flex-end',
         paddingTop: Platform.OS === 'web' ? 0 : 40,
+    },
+    /**
+     * The App Store client's new-session screen: a white surface with a
+     * back chevron, the target block centred between it and the composer,
+     * and the chat composer riding the keyboard at the foot. This is the
+     * empty-conversation compose (`NewWorkPanel`), not the home dock.
+     */
+    screen: {
+        flex: 1,
+        backgroundColor: theme.colors.surface,
+    },
+    backButton: {
+        position: 'absolute',
+        left: 16,
+        width: 40,
+        height: 40,
+        borderRadius: 20,
+        alignItems: 'center',
+        justifyContent: 'center',
+        backgroundColor: theme.colors.surface,
+        borderWidth: StyleSheet.hairlineWidth,
+        borderColor: theme.colors.divider,
+        zIndex: 10,
+        shadowColor: theme.colors.shadow.color,
+        shadowOffset: { width: 0, height: 2 },
+        shadowOpacity: 0.12,
+        shadowRadius: 8,
+        elevation: 4,
+    },
+    screenBody: {
+        flex: 1,
+    },
+    blockScroll: {
+        flex: 1,
+    },
+    /** Native `NewWorkLayout`: block at most 256 wide, centred between bar and composer. */
+    blockArea: {
+        flexGrow: 1,
+        justifyContent: 'center',
+        paddingHorizontal: 24,
+        paddingVertical: 12,
+    },
+    block: {
+        width: '100%',
+        maxWidth: 256,
+        alignSelf: 'center',
+    },
+    sessionNote: {
+        fontSize: 13,
+        lineHeight: 18,
+        color: theme.colors.textSecondary,
+        textAlign: 'center',
+        marginBottom: 16,
+        ...Typography.ui('regular'),
+    },
+    composerWrap: {},
+    /** Native `START_PROGRESS_ROW_HEIGHT`; the block leaves this room open. */
+    progressRow: {
+        height: 22,
+        flexDirection: 'row',
+        alignItems: 'center',
+        gap: 6,
+        paddingHorizontal: 16,
+    },
+    progressDot: {
+        width: 6,
+        height: 6,
+        borderRadius: 3,
+        backgroundColor: theme.colors.status.connecting,
+    },
+    progressText: {
+        fontSize: 11,
+        color: theme.colors.textSecondary,
+        ...Typography.ui('regular'),
+    },
+    blockReason: {
+        fontSize: 12,
+        lineHeight: 16,
+        color: theme.colors.textDestructive,
+        textAlign: 'center',
+        paddingHorizontal: 16,
+        marginBottom: 6,
+        ...Typography.ui('regular'),
     },
     scrollContainer: {
         flex: 1,
@@ -265,6 +348,7 @@ const styles = StyleSheet.create((theme, rt) => ({
 
 function NewSessionWizard() {
     const { theme, rt } = useUnistyles();
+    const keyboardState = useKeyboardState();
     const router = useRouter();
     const safeArea = useSafeAreaInsets();
     const { prompt, dataId, machineId: machineIdParam, path: pathParam } = useLocalSearchParams<{
@@ -360,6 +444,49 @@ function NewSessionWizard() {
             return 'claude';
         });
     }, [experimentsEnabled]);
+
+    /** The harness picker's choices, in the client's own names. */
+    const agentOptions = React.useMemo(() => {
+        const options: Array<{
+            value: 'claude' | 'codex' | 'cursor' | 'cursor-acp' | 'gemini';
+            label: string;
+        }> = [
+            { value: 'claude', label: t('agentInput.agent.claude') },
+            { value: 'codex', label: t('agentInput.agent.codex') },
+            { value: 'cursor', label: t('agentInput.agent.cursor') },
+            { value: 'cursor-acp', label: t('agentInput.agent.cursorAcp') },
+        ];
+        if (experimentsEnabled) {
+            options.push({ value: 'gemini', label: t('agentInput.agent.gemini') });
+        }
+        return options;
+    }, [experimentsEnabled]);
+
+    /**
+     * The harness row's picker.
+     *
+     * The row replaces the composer's cycling agent chip: the native client keeps the harness
+     * beside the machine and directory, not inside the input. Cycling on every tap hid the other
+     * choices; the alert names all of them.
+     */
+    const handleAgentRowPress = React.useCallback(() => {
+        Modal.alert(t('profiles.profileAgent'), undefined, [
+            ...agentOptions.map((option) => ({
+                text: option.label,
+                onPress: () => setAgentType(option.value),
+            })),
+            { text: t('common.cancel'), style: 'cancel' as const },
+        ]);
+    }, [agentOptions]);
+
+    /** Leave the dialog; a deep link with no history still lands on home. */
+    const closeNewSession = React.useCallback(() => {
+        if (router.canGoBack()) {
+            router.back();
+        } else {
+            router.replace('/');
+        }
+    }, [router]);
 
     // Persist agent selection changes (separate from setState to avoid race condition)
     // This runs after agentType state is updated, ensuring the value is stable
@@ -986,7 +1113,7 @@ function NewSessionWizard() {
 
     const handleWorktreeClick = React.useCallback(() => {
         Modal.alert(t('newSession.sessionType.title'), undefined, [
-            { text: t('newSession.sessionType.simple'), onPress: () => setSessionType('simple') },
+            { text: t('newSession.noWorktree'), onPress: () => setSessionType('simple') },
             { text: t('newSession.sessionType.worktree'), onPress: () => setSessionType('worktree') },
             { text: t('common.cancel'), style: 'cancel' },
         ]);
@@ -1009,7 +1136,7 @@ function NewSessionWizard() {
             let actualPath = selectedPath;
 
             // Handle worktree creation
-            if (sessionType === 'worktree' && experimentsEnabled) {
+            if (sessionType === 'worktree') {
                 const worktreeResult = await createWorktree(selectedMachineId, selectedPath);
 
                 if (!worktreeResult.success) {
@@ -1221,23 +1348,30 @@ function NewSessionWizard() {
             : launchState.block === 'no-path'
                 ? t('newSession.noPathSelected')
                 : t('newSession.failedToStart');
-    const agentLabel = agentType === 'claude'
-        ? 'Claude'
+    const agentLabel = agentOptions.find((option) => option.value === agentType)?.label ?? agentType;
+    /** The harness the composer asks, in the native client's own words ("Ask Claude Code"). */
+    const harnessPlaceholderName = agentType === 'claude'
+        ? 'Claude Code'
         : agentType === 'codex'
             ? 'Codex'
             : agentType === 'gemini'
                 ? 'Gemini'
                 : 'Cursor';
+    const composerPlaceholder = t('newSession.askAgent', { name: harnessPlaceholderName });
     const targetPathLabel = selectedPath.trim() !== ''
         ? formatPathRelativeToHome(selectedPath, selectedMachine?.metadata?.homeDir)
         : t('newSession.noPathSelected');
+    /** The row is a value, not an error: the long "select a directory" sentence is the block reason. */
+    const configPathLabel = selectedPath.trim() !== ''
+        ? targetPathLabel
+        : t('newSession.selectDirectory');
     const targetSummary = (
         <NewSessionTarget
             machineName={selectedMachine?.metadata?.displayName || selectedMachine?.metadata?.host}
             machineOnline={machineOnline}
             pathLabel={targetPathLabel}
             agentLabel={agentLabel}
-            {...(sessionType === 'worktree' && experimentsEnabled
+            {...(sessionType === 'worktree'
                 ? { sessionTypeLabel: t('newSession.sessionType.worktree') }
                 : {})}
             {...(launchBlockReason ? { blockReason: launchBlockReason } : {})}
@@ -1246,19 +1380,17 @@ function NewSessionWizard() {
 
     const configRows = (
         <NewSessionConfigRows
-            machineName={selectedMachine?.metadata?.displayName || selectedMachine?.metadata?.host || t('newSession.noMachineSelected')}
+            machineName={selectedMachine?.metadata?.displayName || selectedMachine?.metadata?.host || t('newSession.selectMachine')}
             machineOnline={machineOnline}
             onMachinePress={handleMachineClick}
-            pathLabel={targetPathLabel}
+            pathLabel={configPathLabel}
             onPathPress={handlePathClick}
-            {...(experimentsEnabled
-                ? {
-                    worktreeLabel: sessionType === 'worktree'
-                        ? t('newSession.sessionType.worktree')
-                        : t('newSession.sessionType.simple'),
-                    onWorktreePress: handleWorktreeClick,
-                }
-                : {})}
+            agentLabel={agentLabel}
+            onAgentPress={handleAgentRowPress}
+            worktreeLabel={sessionType === 'worktree'
+                ? t('newSession.sessionType.worktree')
+                : t('newSession.noWorktree')}
+            onWorktreePress={handleWorktreeClick}
             {...(!machineOnline ? { offlineBody: t('newSession.failedToStart') } : {})}
         />
     );
@@ -1294,62 +1426,79 @@ function NewSessionWizard() {
     // ========================================================================
     if (!useEnhancedSessionWizard) {
         return (
-            <KeyboardAvoidingView
-                behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
-                keyboardVerticalOffset={Platform.OS === 'ios' ? Constants.statusBarHeight + useHeaderHeight() : 0}
-                style={styles.container}
-            >
-                <View style={{ flex: 1, justifyContent: 'flex-end' }}>
-                    {/* Session type selector only if experiments enabled */}
-                    {experimentsEnabled && (
-                        <View style={{ paddingHorizontal: screenWidth > 700 ? 16 : 8, marginBottom: 16 }}>
-                            <View style={{ maxWidth: layout.maxWidth, width: '100%', alignSelf: 'center' }}>
-                                <SessionTypeSelector
-                                    value={sessionType}
-                                    onChange={setSessionType}
-                                />
-                            </View>
-                        </View>
-                    )}
+            <View style={styles.screen} testID="new-session-dialog">
+                <Pressable
+                    testID="new-session-back"
+                    onPress={closeNewSession}
+                    hitSlop={8}
+                    style={[styles.backButton, { top: safeArea.top + 8 }]}
+                    accessibilityRole="button"
+                    accessibilityLabel={t('common.back')}
+                >
+                    <Ionicons name="chevron-back" size={22} color={theme.colors.text} />
+                </Pressable>
 
-                    {/* AgentInput with inline chips - sticky at bottom */}
-                    <View style={{ paddingHorizontal: screenWidth > 700 ? 16 : 8, paddingBottom: Math.max(16, safeArea.bottom) }}>
-                        <View style={{ maxWidth: layout.maxWidth, width: '100%', alignSelf: 'center' }}>
+                <KeyboardAvoidingView
+                    behavior={Platform.OS === 'ios' ? 'padding' : undefined}
+                    style={styles.screenBody}
+                >
+                    <ScrollView
+                        style={styles.blockScroll}
+                        contentContainerStyle={styles.blockArea}
+                        keyboardShouldPersistTaps="handled"
+                        showsVerticalScrollIndicator={false}
+                    >
+                        <View style={styles.block} testID="new-session-block">
+                            <Text style={styles.sessionNote}>{t('newSession.sessionNote')}</Text>
                             {configRows}
-                            <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', paddingHorizontal: 8, paddingBottom: 6 }}>
-                                <Text style={{ color: '#8E8E93', fontSize: 12, flex: 1, marginRight: 8 }} numberOfLines={2}>
-                                    {t('sessionInfo.needsDesktop')}
-                                </Text>
-                                <Switch value={requiresDesktop} onValueChange={setRequiresDesktop} />
-                            </View>
-                            <AgentInput
-                                value={sessionPrompt}
-                                onChangeText={setSessionPrompt}
-                                onSend={handleCreateSession}
-                                isSendDisabled={!launchState.canCreate}
-                                isSending={isCreating}
-                                placeholder="What would you like to work on?"
-                                autocompletePrefixes={[]}
-                                autocompleteSuggestions={async () => []}
-                                agentType={agentType}
-                                onAgentClick={handleAgentClick}
-                                permissionMode={permissionMode}
-                                availableModes={availableModes}
-                                onPermissionModeChange={handlePermissionModeChange}
-                                modelMode={modelMode}
-                                availableModels={availableModels}
-                                onModelModeChange={handleModelModeChange}
-                                maxMode={maxMode}
-                                onMaxModeChange={handleMaxModeChange}
-                                profileId={selectedProfileId}
-                                onProfileChange={selectProfile}
-                                sandboxIsolation={sandboxIsolation}
-                                onSandboxIsolationChange={setSandboxIsolation}
-                            />
                         </View>
+                    </ScrollView>
+
+                    <View
+                        style={[styles.composerWrap, {
+                            paddingHorizontal: screenWidth > 700 ? 0 : 4,
+                            paddingBottom: keyboardState.isVisible ? 4 : Math.max(4, safeArea.bottom - 4),
+                        }]}
+                        testID="new-session-composer"
+                    >
+                        {isCreating ? (
+                            <View style={styles.progressRow} testID="new-session-progress">
+                                <View style={styles.progressDot} />
+                                <Text style={styles.progressText} numberOfLines={1}>
+                                    {t('newSession.startingSession')}
+                                </Text>
+                            </View>
+                        ) : launchBlockReason ? (
+                            <Text style={styles.blockReason} testID="new-session-blocked">
+                                {launchBlockReason}
+                            </Text>
+                        ) : null}
+                        <AgentInput
+                            value={sessionPrompt}
+                            onChangeText={setSessionPrompt}
+                            onSend={handleCreateSession}
+                            isSendDisabled={!launchState.canCreate}
+                            isSending={isCreating}
+                            placeholder={composerPlaceholder}
+                            autocompletePrefixes={[]}
+                            autocompleteSuggestions={async () => []}
+                            agentType={agentType}
+                            permissionMode={permissionMode}
+                            availableModes={availableModes}
+                            onPermissionModeChange={handlePermissionModeChange}
+                            modelMode={modelMode}
+                            availableModels={availableModels}
+                            onModelModeChange={handleModelModeChange}
+                            maxMode={maxMode}
+                            onMaxModeChange={handleMaxModeChange}
+                            profileId={selectedProfileId}
+                            onProfileChange={selectProfile}
+                            sandboxIsolation={sandboxIsolation}
+                            onSandboxIsolationChange={setSandboxIsolation}
+                        />
                     </View>
-                </View>
-            </KeyboardAvoidingView>
+                </KeyboardAvoidingView>
+            </View>
         );
     }
 

@@ -331,6 +331,16 @@ export const ja: TranslationStructure = {
     newSession: {
         // Used by new-session screen and launch flows
         title: '新しいセッションを開始',
+        noWorktree: 'ワークツリーなし',
+        placeholder: '計画、質問、構築…',
+        desktopSession: 'デスクトップセッション',
+        projectLabel: 'プロジェクト',
+        harnessLabel: 'ハーネス',
+        worktreeLabel: 'ワークツリー',
+        sessionNote: 'セッションは、ターミナルで起動したのと同じように、コンピューター上の 1 つのフォルダーで作業するエージェントです。',
+        askAgent: ({ name }: { name: string }) => `${name} に質問`,
+        selectMachine: 'マシンを選択',
+        selectDirectory: 'ディレクトリを選択',
         noMachinesFound: 'マシンが見つかりません。まずコンピューターでHappyセッションを起動してください。',
         allMachinesOffline: 'すべてのマシンがオフラインです',
         machineDetails: 'マシンの詳細を表示 →',

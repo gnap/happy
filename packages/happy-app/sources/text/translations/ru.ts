@@ -243,6 +243,16 @@ export const ru: TranslationStructure = {
     newSession: {
         // Used by new-session screen and launch flows
         title: 'Начать новую сессию',
+        noWorktree: 'Без worktree',
+        placeholder: 'Планируйте, спрашивайте, создавайте…',
+        desktopSession: 'Сессия на компьютере',
+        projectLabel: 'Проект',
+        harnessLabel: 'Харнесс',
+        worktreeLabel: 'Worktree',
+        sessionNote: 'Сессия — это агент, работающий в одной папке на вашем компьютере, как если бы вы запустили его в терминале.',
+        askAgent: ({ name }: { name: string }) => `Спросить ${name}`,
+        selectMachine: 'Выбрать машину',
+        selectDirectory: 'Выбрать каталог',
         noMachinesFound: 'Машины не найдены. Сначала запустите сессию Happy на вашем компьютере.',
         allMachinesOffline: 'Все машины находятся offline',
         machineDetails: 'Посмотреть детали машины →',

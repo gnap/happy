@@ -1,0 +1,65 @@
+appId: ${APP_ID}
+---
+# The App Store client's new-session screen: a full-surface compose with a back chevron,
+# the machine/project/worktree/harness capsules centred in the empty conversation, and the
+# chat composer at the foot. It is not a page with a navigation bar.
+- stopApp
+- launchApp:
+    stopApp: true
+- extendedWaitUntil:
+    visible:
+      id: "home-compose"
+    timeout: 120000
+- tapOn:
+    id: "home-compose"
+- extendedWaitUntil:
+    visible:
+      id: "new-session-dialog"
+    timeout: 15000
+- assertVisible:
+    id: "new-session-back"
+- assertVisible:
+    id: "new-session-block"
+- assertVisible:
+    id: "new-session-row-machine"
+- assertVisible:
+    id: "new-session-row-path"
+- assertVisible:
+    id: "new-session-row-agent"
+- assertVisible:
+    id: "new-session-composer"
+- takeScreenshot: "new-session-dialog"
+
+# With the keyboard up, the block stays above the composer, as the App Store screen does.
+- tapOn:
+    id: "composer-input"
+- inputText: "Hello"
+- takeScreenshot: "new-session-dialog-keyboard"
+- eraseText: 20
+# The screen dismisses the keyboard on a tap outside the composer.
+- tapOn:
+    point: "50%,6%"
+- waitForAnimationToEnd
+
+# A row pushes its picker over the compose screen; backing out returns to it.
+- tapOn:
+    id: "new-session-row-machine"
+- extendedWaitUntil:
+    visible:
+      id: "new-session-machine-picker"
+    timeout: 15000
+- takeScreenshot: "new-session-machine-picker"
+- tapOn:
+    id: "new-session-picker-close"
+- extendedWaitUntil:
+    visible:
+      id: "new-session-dialog"
+    timeout: 15000
+
+# The back chevron leaves the compose screen for home.
+- tapOn:
+    id: "new-session-back"
+- extendedWaitUntil:
+    visible:
+      id: "home-compose"
+    timeout: 15000

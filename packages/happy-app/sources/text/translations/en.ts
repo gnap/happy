@@ -288,6 +288,16 @@ export const en: TranslationStructure = {
     newSession: {
         // Used by new-session screen and launch flows
         title: 'Start New Session',
+        noWorktree: 'No worktree',
+        placeholder: 'Plan, ask, build…',
+        desktopSession: 'Desktop session',
+        projectLabel: 'Project',
+        harnessLabel: 'Harness',
+        worktreeLabel: 'Worktree',
+        sessionNote: 'A session is an agent working in one folder on your computer, as if you had started it in a terminal.',
+        askAgent: ({ name }: { name: string }) => `Ask ${name}`,
+        selectMachine: 'Select machine',
+        selectDirectory: 'Select directory',
         noMachinesFound: 'No machines found. Start a Happy session on your computer first.',
         allMachinesOffline: 'All machines appear offline',
         machineDetails: 'View machine details →',

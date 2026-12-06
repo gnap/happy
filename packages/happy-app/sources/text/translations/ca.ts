@@ -273,6 +273,16 @@ export const ca: TranslationStructure = {
     newSession: {
         // Used by new-session screen and launch flows
         title: 'Inicia una nova sessió',
+        noWorktree: 'Sense worktree',
+        placeholder: 'Planifica, pregunta, construeix…',
+        desktopSession: 'Sessió d\'escriptori',
+        projectLabel: 'Projecte',
+        harnessLabel: 'Harness',
+        worktreeLabel: 'Worktree',
+        sessionNote: 'Una sessió és un agent treballant en una carpeta del teu ordinador, com si l\'haguessis iniciat en un terminal.',
+        askAgent: ({ name }: { name: string }) => `Pregunta a ${name}`,
+        selectMachine: 'Seleccionar màquina',
+        selectDirectory: 'Seleccionar carpeta',
         noMachinesFound: 'No s\'han trobat màquines. Inicia una sessió de Happy al teu ordinador primer.',
         allMachinesOffline: 'Totes les màquines estan fora de línia',
         machineDetails: 'Veure detalls de la màquina →',

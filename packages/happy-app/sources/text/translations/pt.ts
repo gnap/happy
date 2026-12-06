@@ -273,6 +273,16 @@ export const pt: TranslationStructure = {
     newSession: {
         // Used by new-session screen and launch flows
         title: 'Iniciar nova sessão',
+        noWorktree: 'Sem worktree',
+        placeholder: 'Planeje, pergunte, construa…',
+        desktopSession: 'Sessão desktop',
+        projectLabel: 'Projeto',
+        harnessLabel: 'Harness',
+        worktreeLabel: 'Worktree',
+        sessionNote: 'Uma sessão é um agente trabalhando em uma pasta no seu computador, como se você o tivesse iniciado em um terminal.',
+        askAgent: ({ name }: { name: string }) => `Perguntar a ${name}`,
+        selectMachine: 'Selecionar máquina',
+        selectDirectory: 'Selecionar pasta',
         noMachinesFound: 'Nenhuma máquina encontrada. Inicie uma sessão Happy no seu computador primeiro.',
         allMachinesOffline: 'Todas as máquinas estão offline',
         machineDetails: 'Ver detalhes da máquina →',

@@ -8,49 +8,74 @@ import { t } from '@/text';
 type RowProps = {
     testID: string;
     icon: React.ComponentProps<typeof Ionicons>['name'];
+    label: string;
     value: string;
     onPress?: () => void;
     disabled?: boolean;
+    /** The machine row's presence chip, straddling the row's top edge. */
     online?: boolean;
+    /** Paths read better from their start; names from their end. */
+    truncate?: 'tail' | 'middle';
 };
 
-/** One place row: a 15pt glyph, one line of value, a chevron. */
+/**
+ * One target row of the official new-session screen.
+ *
+ * A 44pt capsule in the input's fill, with the glyph and the row's name in the secondary colour
+ * and the chosen value in the primary one, exactly as the native client draws Machine, Project,
+ * Worktree and Harness in the middle of an empty conversation. The machine's status chip sits on
+ * the capsule's top edge and takes no part in its layout.
+ */
 function Row(props: RowProps) {
     const { theme } = useUnistyles();
     const styles = stylesheet;
     return (
-        <Pressable
-            testID={props.testID}
-            onPress={props.disabled ? undefined : props.onPress}
-            disabled={props.disabled}
-            style={({ pressed }) => [
-                styles.row,
-                props.disabled ? styles.disabled : null,
-                pressed && !props.disabled ? styles.pressed : null,
-            ]}
-            accessibilityRole="button"
-            accessibilityLabel={props.value}
-        >
-            <Ionicons name={props.icon} size={15} color={theme.colors.textSecondary} />
-            <Text style={styles.value} numberOfLines={1}>{props.value}</Text>
+        <View style={styles.rowWrap}>
+            <Pressable
+                testID={props.testID}
+                onPress={props.disabled ? undefined : props.onPress}
+                disabled={props.disabled}
+                style={({ pressed }) => [
+                    styles.row,
+                    props.disabled ? styles.disabled : null,
+                    pressed && !props.disabled ? styles.pressed : null,
+                ]}
+                accessibilityRole="button"
+                accessibilityLabel={props.label + ' ' + props.value}
+            >
+                <Ionicons name={props.icon} size={16} color={theme.colors.text} />
+                <Text style={styles.label} numberOfLines={1}>{props.label}</Text>
+                <Text
+                    style={styles.value}
+                    numberOfLines={1}
+                    ellipsizeMode={props.truncate ?? 'tail'}
+                >
+                    {props.value}
+                </Text>
+            </Pressable>
             {props.online !== undefined ? (
-                <View style={[
-                    styles.dot,
-                    { backgroundColor: props.online ? theme.colors.success : theme.colors.textDestructive },
-                ]} />
+                <View
+                    testID="new-session-row-machine-status"
+                    pointerEvents="none"
+                    style={[styles.statusChip, { borderColor: theme.colors.divider }]}
+                >
+                    <Text style={[
+                        styles.statusText,
+                        { color: props.online ? theme.colors.success : theme.colors.textSecondary },
+                    ]}>
+                        {props.online ? t('status.online') : t('status.offline')}
+                    </Text>
+                </View>
             ) : null}
-            <Ionicons name="chevron-down" size={13} color={theme.colors.textSecondary} />
-        </Pressable>
+        </View>
     );
 }
 
 /**
- * The machine, directory and worktree rows above the new-session composer.
+ * The machine, project, worktree and harness rows of the new-session composer.
  *
- * Mirrors the new iOS client's phone layout: the rows are places, not a second composer. They sit
- * at the foot of the scroll area, above the composer, and a tap opens the picker for that row.
- * An offline machine hides neither the machine row nor the reason: the machine row stays live so
- * the reader can switch, while path and worktree are dimmed and the offline help says what to do.
+ * The native App Store client centres these capsule rows between the bar and the composer, one
+ * column of labels lined up across the rows. This is that block, not a form under an input.
  */
 export const NewSessionConfigRows = React.memo(function NewSessionConfigRows(props: {
     machineName: string;
@@ -60,42 +85,45 @@ export const NewSessionConfigRows = React.memo(function NewSessionConfigRows(pro
     onPathPress: () => void;
     worktreeLabel?: string;
     onWorktreePress?: () => void;
-    offlineBody?: string;
+    agentLabel?: string;
+    onAgentPress?: () => void;
 }) {
-    const { theme } = useUnistyles();
-    const styles = stylesheet;
     return (
-        <View testID="new-session-config" style={styles.container}>
+        <View testID="new-session-config" style={stylesheet.container}>
             <Row
                 testID="new-session-row-machine"
                 icon="desktop-outline"
+                label={t('machine.machineGroup')}
                 value={props.machineName}
                 onPress={props.onMachinePress}
                 online={props.machineOnline}
             />
-            {!props.machineOnline && props.offlineBody ? (
-                <View testID="new-session-row-offline" style={styles.offline}>
-                    <Ionicons name="cloud-offline-outline" size={14} color={theme.colors.textDestructive} />
-                    <View style={styles.offlineText}>
-                        <Text style={styles.offlineTitle}>{t('status.offline')}</Text>
-                        <Text style={styles.offlineBody}>{props.offlineBody}</Text>
-                    </View>
-                </View>
-            ) : null}
             <Row
                 testID="new-session-row-path"
                 icon="folder-outline"
+                label={t('newSession.projectLabel')}
                 value={props.pathLabel}
                 onPress={props.onPathPress}
                 disabled={!props.machineOnline}
+                truncate="middle"
             />
             {props.worktreeLabel !== undefined && props.onWorktreePress ? (
                 <Row
                     testID="new-session-row-worktree"
                     icon="git-branch-outline"
+                    label={t('newSession.worktreeLabel')}
                     value={props.worktreeLabel}
                     onPress={props.onWorktreePress}
                     disabled={!props.machineOnline}
+                />
+            ) : null}
+            {props.agentLabel !== undefined && props.onAgentPress ? (
+                <Row
+                    testID="new-session-row-agent"
+                    icon="hardware-chip-outline"
+                    label={t('newSession.harnessLabel')}
+                    value={props.agentLabel}
+                    onPress={props.onAgentPress}
                 />
             ) : null}
         </View>
@@ -103,59 +131,57 @@ export const NewSessionConfigRows = React.memo(function NewSessionConfigRows(pro
 });
 
 const stylesheet = StyleSheet.create((theme) => ({
+    /** Native `NewWorkLayout` rows: 8 apart, one column of labels. */
     container: {
+        width: '100%',
         gap: 8,
-        paddingBottom: 8,
+    },
+    rowWrap: {
+        position: 'relative',
     },
     row: {
-        minHeight: 48,
-        borderRadius: 12,
-        paddingHorizontal: 12,
-        paddingVertical: 12,
+        height: 44,
+        borderRadius: 22,
+        paddingHorizontal: 16,
         flexDirection: 'row',
         alignItems: 'center',
         gap: 8,
-        backgroundColor: theme.colors.surfacePressed,
+        backgroundColor: theme.colors.input.background,
     },
     pressed: {
-        opacity: 0.65,
+        opacity: 0.7,
     },
     disabled: {
         opacity: 0.45,
     },
+    label: {
+        fontSize: 16,
+        color: theme.colors.textSecondary,
+        ...Typography.ui('regular'),
+    },
     value: {
         flex: 1,
         minWidth: 0,
-        fontSize: 14,
+        marginLeft: 8,
+        fontSize: 16,
         color: theme.colors.text,
-        ...Typography.default(),
+        ...Typography.ui('regular'),
     },
-    dot: {
-        width: 5,
-        height: 5,
-        borderRadius: 2.5,
+    /** Native `NewWorkStatusLayout`: 18 tall, overhanging the row by half. */
+    statusChip: {
+        position: 'absolute',
+        top: -9,
+        right: 16,
+        height: 18,
+        borderRadius: 9,
+        paddingHorizontal: 7,
+        alignItems: 'center',
+        justifyContent: 'center',
+        backgroundColor: theme.colors.surface,
+        borderWidth: StyleSheet.hairlineWidth,
     },
-    offline: {
-        flexDirection: 'row',
-        alignItems: 'flex-start',
-        gap: 8,
-        paddingHorizontal: 12,
-        paddingVertical: 10,
-    },
-    offlineText: {
-        flex: 1,
-        minWidth: 0,
-    },
-    offlineTitle: {
-        fontSize: 13,
-        color: theme.colors.textDestructive,
-        marginBottom: 4,
-        ...Typography.default('semiBold'),
-    },
-    offlineBody: {
-        fontSize: 12,
-        lineHeight: 17,
-        color: theme.colors.textSecondary,
-        ...Typography.default(),
+    statusText: {
+        fontSize: 11,
+        ...Typography.ui('medium'),
     },
 }));

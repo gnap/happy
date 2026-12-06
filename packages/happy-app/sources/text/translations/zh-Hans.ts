@@ -275,6 +275,16 @@ export const zhHans: TranslationStructure = {
     newSession: {
         // Used by new-session screen and launch flows
         title: '启动新会话',
+        noWorktree: '不使用 worktree',
+        placeholder: '规划、提问、构建…',
+        desktopSession: '桌面会话',
+        projectLabel: '项目',
+        harnessLabel: '运行环境',
+        worktreeLabel: 'Worktree',
+        sessionNote: '会话是一个在你的电脑上的文件夹里工作的 agent，就像在终端里启动的一样。',
+        askAgent: ({ name }: { name: string }) => `询问 ${name}`,
+        selectMachine: '选择设备',
+        selectDirectory: '选择目录',
         noMachinesFound: '未找到设备。请先在您的计算机上启动 Happy 会话。',
         allMachinesOffline: '所有设备似乎都已离线',
         machineDetails: '查看设备详情 →',

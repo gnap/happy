@@ -11,6 +11,7 @@ import { t } from '@/text';
 import { ItemList } from '@/components/ItemList';
 import { SearchableListSelector } from '@/components/SearchableListSelector';
 import { onMachineSelected } from '../index';
+import { NewSessionPickerClose } from '@/components/NewSessionPickerClose';
 
 const stylesheet = StyleSheet.create((theme) => ({
     container: {
@@ -80,10 +81,11 @@ export default function MachinePickerScreen() {
                     options={{
                         headerShown: true,
                         headerTitle: 'Select Machine',
-                        headerBackTitle: t('common.back')
+                        headerBackTitle: t('common.back'),
+                        headerLeft: () => <NewSessionPickerClose />,
                     }}
                 />
-                <View style={styles.container}>
+                <View style={styles.container} testID="new-session-machine-picker">
                     <View style={styles.emptyContainer}>
                         <Text style={styles.emptyText}>
                             No machines available
@@ -100,10 +102,11 @@ export default function MachinePickerScreen() {
                 options={{
                     headerShown: true,
                     headerTitle: 'Select Machine',
-                    headerBackTitle: t('common.back')
+                    headerBackTitle: t('common.back'),
+                    headerLeft: () => <NewSessionPickerClose />,
                 }}
             />
-            <ItemList>
+            <ItemList testID="new-session-machine-picker">
                 <SearchableListSelector<typeof machines[0]>
                     config={{
                         getItemId: (machine) => machine.id,
