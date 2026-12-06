@@ -3,6 +3,7 @@ import { View, ScrollView, ActivityIndicator, Platform, Pressable, Image, useWin
 import { useLocalSearchParams } from 'expo-router';
 import { Text } from '@/components/StyledText';
 import { SimpleSyntaxHighlighter } from '@/components/SimpleSyntaxHighlighter';
+import { FileTextViewer } from '@/components/FileTextViewer';
 import { Typography } from '@/constants/Typography';
 import { sync } from '@/sync/sync';
 import { recordRecentFile } from '@/sync/recentFiles';
@@ -130,6 +131,8 @@ export default function FileScreen() {
     const fileName = filePath.split('/').pop() || filePath;
     /** Use the whole content area instead of the reading column. */
     const [expanded, setExpanded] = React.useState(false);
+    /** The viewer's own wrap switch; the header reports the line count either way. */
+    const [wrapLines, setWrapLines] = React.useState(false);
 
     // A page is a window, not a column: an HTML preview starts full-width — the session list
     // stays where it is, this view just stops leaving the margins a wall of text wants — and the
@@ -630,6 +633,13 @@ export default function FileScreen() {
         );
     }
 
+    const fullText = fileContent?.encoding === 'utf8' ? fileContent.content : null;
+    const textLineCount = fullText !== null ? fullText.split('\n').length : 0;
+    const textTruncated = fullText !== null && fullText.length > MAX_HIGHLIGHT_CHARS;
+    const displayedText = fullText !== null
+        ? (textTruncated ? fullText.slice(0, MAX_HIGHLIGHT_CHARS) + '\n…' : fullText)
+        : null;
+
     return (
         <View style={[expanded ? styles.containerExpanded : styles.container, { backgroundColor: theme.colors.surface }]}>
             
@@ -652,6 +662,32 @@ export default function FileScreen() {
                 }}>
                     {filePath}
                 </Text>
+                {displayMode === 'file' && textLineCount > 0 ? (
+                    <Text testID="file-line-count" style={{
+                        marginLeft: 8,
+                        fontSize: 12,
+                        color: theme.colors.textSecondary,
+                        ...Typography.mono(),
+                    }}>
+                        {t('files.lineCount', { count: textLineCount })}
+                    </Text>
+                ) : null}
+                {displayMode === 'file' && fullText !== null ? (
+                    <Pressable
+                        testID="file-wrap-toggle"
+                        onPress={() => setWrapLines((value) => !value)}
+                        hitSlop={8}
+                        accessibilityRole="button"
+                        accessibilityLabel={t('files.wrapLines')}
+                        style={{ marginLeft: 10 }}
+                    >
+                        <Ionicons
+                            name="swap-horizontal-outline"
+                            size={17}
+                            color={wrapLines ? theme.colors.textLink : theme.colors.textSecondary}
+                        />
+                    </Pressable>
+                ) : null}
                 <Pressable
                     onPress={() => setExpanded((value) => !value)}
                     hitSlop={8}
@@ -718,6 +754,19 @@ export default function FileScreen() {
                 </View>
             )}
             
+            {displayMode === 'file' && textTruncated ? (
+                <Text testID="file-truncated" style={{
+                    paddingHorizontal: 16,
+                    paddingVertical: 8,
+                    fontSize: 12,
+                    color: theme.colors.textSecondary,
+                    backgroundColor: theme.colors.surfaceHigh,
+                    ...Typography.default(),
+                }}>
+                    {t('files.truncated')}
+                </Text>
+            ) : null}
+
             {/* Content display */}
             {displayMode === 'file' && isHtmlFile(filePath) && fileContent?.content ? (
                 // A page needs a viewport, not scroll content. Inside the ScrollView below its
@@ -732,12 +781,11 @@ export default function FileScreen() {
                 >
                     {displayMode === 'diff' && diffContent ? (
                         <DiffText diffContent={diffContent} />
-                    ) : displayMode === 'file' && fileContent?.content ? (
-                        <SimpleSyntaxHighlighter
-                            code={fileContent.content.length > MAX_HIGHLIGHT_CHARS
-                                ? fileContent.content.slice(0, MAX_HIGHLIGHT_CHARS) + '\n…'
-                                : fileContent.content}
+                    ) : displayMode === 'file' && displayedText !== null ? (
+                        <FileTextViewer
+                            code={displayedText}
                             language={language}
+                            wrap={wrapLines}
                             selectable={true}
                         />
                     ) : displayMode === 'file' && fileContent && !fileContent.content ? (

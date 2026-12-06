@@ -397,6 +397,13 @@ export default function DevScreen() {
                     testID="dev-inspector-fixture"
                 />
                 <Item
+                    title="File Viewer Fixture"
+                    subtitle="Two thousand lines, line gutter and wrap switch"
+                    icon={<Ionicons name="document-text-outline" size={28} color="#5856D6" />}
+                    onPress={() => router.push('/dev/file-viewer')}
+                    testID="dev-file-viewer-fixture"
+                />
+                <Item
                     title="Unistyles Demo"
                     subtitle="React Native Unistyles features and capabilities"
                     icon={<Ionicons name="brush-outline" size={28} color="#FF6B6B" />}

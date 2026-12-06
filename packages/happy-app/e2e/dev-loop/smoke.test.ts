@@ -809,6 +809,27 @@ test('the new-session composer is the App Store compose screen, not a page shell
     await expect(dialog).toHaveCount(0);
 });
 
+test('the file viewer keeps a line gutter and a wrap switch', async ({ context, page }) => {
+    await seedIsolatedAuth(context);
+    await page.goto('/dev/file-viewer');
+
+    await expect(page.getByTestId('file-viewer-demo')).toBeVisible({ timeout: 60_000 });
+    const gutter = page.getByTestId('file-line-gutter');
+    await expect(gutter).toBeVisible();
+    const lines = (await gutter.innerText()).split('\n');
+    expect(lines.length).toBe(2000);
+    expect(lines[0]).toBe('1');
+    expect(lines[1999]).toBe('2000');
+
+    await page.getByTestId('file-viewer-demo-wrap').click();
+    await expect(page.getByText('Wrap: on')).toBeVisible();
+    await expect(gutter).toHaveCount(0);
+
+    await page.getByTestId('file-viewer-demo-wrap').click();
+    await expect(gutter).toBeVisible();
+    await screenshot(page, 'file-viewer-fixture');
+});
+
 test('the in-app test page keeps its layout', async ({ context, page }) => {
     await seedIsolatedAuth(context);
     await page.goto('/dev/tests');
