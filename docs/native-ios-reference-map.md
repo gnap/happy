@@ -93,7 +93,7 @@ leaving behind.
 | New session | Re-ported to the App Store compose (`LegacyComposeStart`/`NewWorkPanel`); white surface, back chevron, 256 block, 44pt capsules, status chip, `Ask <harness>` | Matches the unified design; composer control details remain (permission chip vs gear/image configuration) |
 | Phone home | Figtree direction is right; account pill + floating compose are right. Still missing the new-design action set (filter/voice/settings), update banner/archive treatment; shows a project path header and diff stats the official home does not; row content differs | Structure needs correction against the current App Store home |
 | Session rows | Figtree direction right; title/path/last-active content and project header are not the official new-design rows | Row content/grouping needs correction |
-| Chat header | Custom title/path header with two buttons | Deliberate old difference; decide whether to adopt the new glass capsule |
+| Chat header | Adopted the new glass capsule on phone: back circle, centred title + status, compose circle. The activity-rail toggle moved out of the header; the composer's activity row and the right-edge swipe still open it | Matches the unified header |
 | Chat composer | Rounded card with `+`, `Default`, send | Close; align the control row and effort presentation |
 | Session info | Plain grouped settings page | Not ported; use `SessionInfoViewController` new design |
 | File viewer / diff | Not ported | Use the new-design native screens for phone; Desktop for wide |

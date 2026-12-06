@@ -56,11 +56,11 @@ Findings and work:
 3. **Session rows.** Use the new-design row content: title, subtitle
    (project), timestamp and the row's own activity, in Figtree. No extra
    path/last-active line and no project header unless the official row has it.
-4. **Chat header.** The new-design header is the glass capsule: circular back,
-   centred title + online status, circular compose/edit. The earlier port
-   deliberately kept our custom header; either keep that decision explicitly
-   (and record it) or adopt the capsule. Do not leave it as an unlabelled
-   mismatch.
+4. **Chat header.** Adopted the new-design glass capsule on phone: circular
+   back, centred title + online status, circular compose/edit. The
+   activity-rail toggle leaves the header (the composer's activity row and
+   the right-edge swipe keep the drawer reachable); the wide header keeps its
+   rail toggle. Recorded in the reference map.
 5. **Chat composer.** Align the control row with the new-design composer:
    `+`, placeholder, `Default · Medium`, send; the effort presentation is the
    visible gap.
