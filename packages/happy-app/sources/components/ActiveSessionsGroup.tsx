@@ -19,6 +19,7 @@ import { Modal } from '@/modal';
 import { CompactGitStatus } from './CompactGitStatus';
 import { ProjectGitStatus } from './ProjectGitStatus';
 import { t } from '@/text';
+import { formatMessageTime } from '@/sync/messageDividers';
 import { useNavigateToSession } from '@/hooks/useNavigateToSession';
 import { useHasSidebar } from '@/utils/responsive';
 import { useHappyAction } from '@/hooks/useHappyAction';
@@ -146,7 +147,14 @@ const stylesheet = StyleSheet.create((theme, runtime) => ({
         alignItems: 'center',
         marginBottom: 2,
     },
+    sessionTime: {
+        marginLeft: 8,
+        fontSize: 13,
+        color: theme.colors.textSecondary,
+        ...Typography.default('regular'),
+    },
     sessionTitle: {
+        flex: 1,
         fontSize: 16,
         lineHeight: 21,
         fontWeight: '600',
@@ -358,8 +366,10 @@ export function ActiveSessionsGroup({ sessions, selectedSessionId }: ActiveSessi
 
                 return (
                     <View key={projectPath}>
-                        {/* Section header on grouped background */}
-                        <View style={[styles.sectionHeader, carded && styles.sectionHeaderCarded, hasSidebar && styles.sectionHeaderSidebar]}>
+                        {/* Section header on grouped background. The phone home does not
+                            show a project path or its diff stats: the official home lists
+                            sessions by date, not as project cards. */}
+                        {!carded && <View style={[styles.sectionHeader, hasSidebar && styles.sectionHeaderSidebar]}>
                             <View style={styles.sectionHeaderLeft}>
                                 <Text style={[styles.sectionHeaderPath, hasSidebar && styles.sectionHeaderPathSidebar]}>
                                     {projectGroup.displayPath}
@@ -390,7 +400,7 @@ export function ActiveSessionsGroup({ sessions, selectedSessionId }: ActiveSessi
                                     />
                                 ) : null}
                             </View>}
-                        </View>
+                        </View>}
 
                         {/* Card with just the sessions */}
                         <View style={[styles.projectCard, carded && styles.projectCardCarded]}>
@@ -527,6 +537,11 @@ const CompactSessionRow = React.memo(({ session, selected, showBorder, carded, s
                         {sessionName}
                     </Text>
                     <SessionRowStatusIndicators session={session} needsRestart={needsRestart} />
+                    {!sidebar && (
+                        <Text style={styles.sessionTime}>
+                            {formatMessageTime(session.updatedAt, undefined, t('time.yesterday'))}
+                        </Text>
+                    )}
                 </View>
 
                 {/* A healthy resting session says so through its avatar and title;
