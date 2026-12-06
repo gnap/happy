@@ -4,6 +4,7 @@ import { useLocalSearchParams } from 'expo-router';
 import { Text } from '@/components/StyledText';
 import { SimpleSyntaxHighlighter } from '@/components/SimpleSyntaxHighlighter';
 import { FileTextViewer } from '@/components/FileTextViewer';
+import { countTextLines } from '@/utils/textLines';
 import { Typography } from '@/constants/Typography';
 import { sync } from '@/sync/sync';
 import { recordRecentFile } from '@/sync/recentFiles';
@@ -636,7 +637,7 @@ export default function FileScreen() {
     }
 
     const fullText = fileContent?.encoding === 'utf8' ? fileContent.content : null;
-    const textLineCount = fullText !== null ? fullText.split('\n').length : 0;
+    const textLineCount = fullText !== null ? countTextLines(fullText) : 0;
     const textTruncated = fullText !== null && fullText.length > MAX_HIGHLIGHT_CHARS;
     const displayedText = fullText !== null
         ? (textTruncated ? fullText.slice(0, MAX_HIGHLIGHT_CHARS) + '\n…' : fullText)
@@ -647,7 +648,10 @@ export default function FileScreen() {
     const diffLineStats = diffContent ? diffStats(diffContent) : null;
 
     return (
-        <View style={[expanded ? styles.containerExpanded : styles.container, { backgroundColor: theme.colors.surface }]}>
+        <View
+            testID="file-viewer"
+            style={[expanded ? styles.containerExpanded : styles.container, { backgroundColor: theme.colors.surface }]}
+        >
             
             {/* File path header */}
             <View style={{
@@ -703,6 +707,7 @@ export default function FileScreen() {
                     backgroundColor: theme.colors.surface
                 }}>
                     <Pressable
+                        testID="file-mode-diff"
                         onPress={() => setDisplayMode('diff')}
                         style={{
                             paddingHorizontal: 16,
@@ -723,6 +728,7 @@ export default function FileScreen() {
                     </Pressable>
                     
                     <Pressable
+                        testID="file-mode-file"
                         onPress={() => setDisplayMode('file')}
                         style={{
                             paddingHorizontal: 16,

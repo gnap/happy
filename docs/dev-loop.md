@@ -188,9 +188,38 @@ the activity rail and the iOS swipe-over drawer — pair a CLI to the same isola
      --happy-starting-mode remote --started-by daemon
    ```
 
-The session appears in the web App at `/session/<id>` and in the iOS `Terminals` list. On iOS, the
-session page's header has the activity rail toggle; a swipe from the right edge to the left opens the
-same rail as a dimming drawer.
+The session appears in the web App at `/session/<id>` and in the iOS `Terminals` list. On iOS, a swipe
+from the right edge to the left opens the inspector as a dimming drawer; the phone header no longer
+carries a rail toggle (the composer's activity badges still open it when there is activity).
+
+### Real file route and large preview
+
+The file viewer's real route is exercised through that session's inspector. The session's working
+directory is `.dev-loop/agent-workspace`; seed it with a modified file and a large untracked one:
+
+```bash
+cd .dev-loop/agent-workspace
+git init
+printf 'line one\nline two\n' > demo.ts
+git add demo.ts && git -c user.email=dev@loop -c user.name=dev commit -m init
+printf 'line one\nline two changed\nline three\n' > demo.ts
+seq 1 20000 | sed 's/^/line /' > large.txt
+```
+
+Then, on the dev simulator:
+
+```bash
+APP_ID=$(plutil -extract CFBundleIdentifier raw .dev-loop/ios-build/Happydev.app/Info.plist)
+JAVA_HOME="/opt/homebrew/opt/openjdk@21/libexec/openjdk.jdk/Contents/Home" \
+PATH="$JAVA_HOME/bin:$PATH" \
+.dev-loop/tools/maestro/bin/maestro --device <UDID> test -e APP_ID="$APP_ID" \
+  packages/happy-app/.maestro/real-file-route.yml
+```
+
+The flow opens the running dev session, swipes the inspector in, opens Files → `demo.ts` → Diff →
+expand into `/session/:id/file`, checks the line count, change state and wrap switch, then opens
+`large.txt` and sees the truncation notice. The large preview is drawn in line-boundary chunks
+(`splitCodeChunks`) because a single native Text stops rendering past tens of kilobytes.
 
 Validated screenshots in this worktree:
 
@@ -203,6 +232,8 @@ Validated screenshots in this worktree:
 | `.dev-loop/artifacts/dev-tests.png` | web in-app test page (`/dev/tests`) |
 | `.dev-loop/artifacts/ios-activity-rail-fixture.png` | iOS populated rail: goals → scheduled → background tasks → sub-agents |
 | `.dev-loop/artifacts/ios-dev-tests.png` | iOS in-app test page layout |
+| `.dev-loop/artifacts/ios-real-file-viewer.png` | iOS real file route: `demo.ts` with line count, change state and wrap |
+| `.dev-loop/artifacts/ios-real-file-viewer-large.png` | iOS real file route: 20,000-line preview, gutter and truncation notice |
 
 ### PGlite byte fields
 

@@ -3,6 +3,7 @@ import { ScrollView, Text, View } from 'react-native';
 import { useUnistyles } from 'react-native-unistyles';
 import { SimpleSyntaxHighlighter } from '@/components/SimpleSyntaxHighlighter';
 import { Typography } from '@/constants/Typography';
+import { countTextLines, splitCodeChunks } from '@/utils/textLines';
 
 /**
  * The file viewer's text: a line-number gutter beside the highlighted code.
@@ -19,7 +20,7 @@ export const FileTextViewer = React.memo(function FileTextViewer(props: {
     selectable?: boolean;
 }) {
     const { theme } = useUnistyles();
-    const lineCount = React.useMemo(() => props.code.split('\n').length, [props.code]);
+    const lineCount = React.useMemo(() => countTextLines(props.code), [props.code]);
     const gutter = React.useMemo(
         () => Array.from({ length: lineCount }, (_, index) => String(index + 1)).join('\n'),
         [lineCount],
@@ -30,15 +31,28 @@ export const FileTextViewer = React.memo(function FileTextViewer(props: {
         return Math.max(320, Math.ceil(longest * 8.4) + 32);
     }, [props.code]);
     const gutterWidth = Math.max(28, String(lineCount).length * 8 + 12);
+    /**
+     * The preview is drawn as a stack of line-boundary blocks.
+     *
+     * A single native Text stops drawing once it carries tens of kilobytes (its gutter would
+     * still show and the code area would be blank); each block is small on its own and the stack
+     * reads as one continuous text because the blocks break only at newlines.
+     */
+    const highlighted = (
+        <View>
+            {splitCodeChunks(props.code).map((chunk, index) => (
+                <SimpleSyntaxHighlighter
+                    key={index}
+                    code={chunk}
+                    language={props.language}
+                    selectable={props.selectable ?? true}
+                />
+            ))}
+        </View>
+    );
 
     if (props.wrap) {
-        return (
-            <SimpleSyntaxHighlighter
-                code={props.code}
-                language={props.language}
-                selectable={props.selectable ?? true}
-            />
-        );
+        return highlighted;
     }
 
     return (
@@ -65,11 +79,7 @@ export const FileTextViewer = React.memo(function FileTextViewer(props: {
                 {gutter}
             </Text>
             <View style={{ width: codeWidth }}>
-                <SimpleSyntaxHighlighter
-                    code={props.code}
-                    language={props.language}
-                    selectable={props.selectable ?? true}
-                />
+                {highlighted}
             </View>
         </ScrollView>
     );

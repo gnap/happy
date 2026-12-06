@@ -80,7 +80,9 @@ PATH="$JAVA_HOME/bin:$PATH" \
 ```
 
 Capture native screenshots with `xcrun simctl io <UDID> screenshot <path>` (no TCC permission).
-Existing flows: `.maestro/restore-dev-account.yml`, `.maestro/activity-rail-fixture.yml`.
+Existing flows: `.maestro/restore-dev-account.yml`, `.maestro/activity-rail-fixture.yml`,
+`.maestro/inspector-fixture.yml`, `.maestro/file-viewer-fixture.yml`, `.maestro/diff-view-fixture.yml`,
+`.maestro/real-file-route.yml`.
 
 ### Real session
 
@@ -190,10 +192,16 @@ Before saying a UI change is done:
   idempotent. The web suite's sidebar, chat, composer, turn and settings tests run against it
   without a paired daemon.
 - `/dev/activity-rail-demo` — populated rail (goal, scheduled, background tasks, sub-agents).
-- Web: `e2e/dev-loop/smoke.test.ts` — 17 tests: authenticated shell, sidebar row rhythm,
-  resizable sidebars, chat/composer surface, session info, stop control, settings, settled-turn
-  summaries, stuck-tool and out-of-window turns, steering, task-end, dev pages, rail order and the tabbed session inspector.
+- Web: `e2e/dev-loop/smoke.test.ts` — authenticated shell, sidebar row rhythm, resizable
+  sidebars, chat/composer surface, session info, stop control, settings, settled-turn summaries,
+  stuck-tool and out-of-window turns, steering, task-end, cache hydration/scrollback, dev pages,
+  the tabbed inspector fixture, the file-viewer fixture and the diff gutter fixture.
 - iOS: `.maestro/activity-rail-fixture.yml` — Settings → Developer Tools → Unit Tests → Activity
   Rail Fixture, with screenshots.
 - iOS: `.maestro/inspector-fixture.yml` — the tabbed inspector fixture: Files list → tap a
-  changed file → Diff, with a screenshot.
+  changed file → Diff, state/stats/gutter/wrap, with a screenshot.
+- iOS: `.maestro/file-viewer-fixture.yml` and `.maestro/diff-view-fixture.yml` — the 2,000-line
+  gutter fixture and the tool-diff gutter fixture, both toggling wrap.
+- iOS: `.maestro/real-file-route.yml` — the real dev-daemon session: inspector Files → changed
+  file → Diff → expand into the file viewer, then a 20,000-line file and its truncation notice.
+  Requires the workspace seed described in `docs/dev-loop.md`.

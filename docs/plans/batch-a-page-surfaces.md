@@ -246,8 +246,20 @@ Remaining:
   most recent file for that session), using the same `surfaceHighest` fill
   as the inspector's selected file row (`Item` gained the shared selected
   style);
-- still open: the real file route from a session (the fixture is the stable
-  surface) and a very large file on a device.
+- the real route is covered on the dev daemon: a session's inspector Files →
+  changed file → Diff → expand opens `/session/:id/file`; the flow asserts
+  the viewport, line count, change state and wrap switch, then opens an
+  untracked 20,000-line file and sees the truncation notice
+  (`.maestro/real-file-route.yml`, dev workspace seeded with `demo.ts` and
+  `large.txt`);
+- a very large preview no longer draws a blank code area on iOS: the
+  highlighter chunks the text at line boundaries (`splitCodeChunks`), so a
+  200,000-character preview renders under the native Text limit instead of
+  showing only its gutter. The line count also no longer counts a trailing
+  newline as an extra line.
+
+A3 is complete; the only fixture caveat is that the real-route flow needs the
+dev daemon workspace seeded, not the server-only fixture.
 
 Acceptance: `file-viewer` testID; fixture with a 2,000-line text file and a
 diff; web asserts the gutter and wrap toggle geometry; iOS Maestro opens a file,
