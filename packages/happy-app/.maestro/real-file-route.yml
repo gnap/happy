@@ -16,7 +16,9 @@ appId: ${APP_ID}
     visible:
       id: "composer-input"
     timeout: 60000
-# The phone header no longer carries a rail toggle; the inspector is the right-edge drawer.
+- waitForAnimationToEnd
+- takeScreenshot: "real-session-header"
+# The inspector is also the right-edge drawer; the header toggle is the other way in.
 - swipe:
     start: 98%, 50%
     end: 25%, 50%

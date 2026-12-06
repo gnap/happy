@@ -82,7 +82,7 @@ PATH="$JAVA_HOME/bin:$PATH" \
 Capture native screenshots with `xcrun simctl io <UDID> screenshot <path>` (no TCC permission).
 Existing flows: `.maestro/restore-dev-account.yml`, `.maestro/activity-rail-fixture.yml`,
 `.maestro/inspector-fixture.yml`, `.maestro/file-viewer-fixture.yml`, `.maestro/diff-view-fixture.yml`,
-`.maestro/real-file-route.yml`.
+`.maestro/real-file-route.yml`, `.maestro/chat-header.yml`.
 
 ### Real session
 
@@ -198,8 +198,10 @@ Before saying a UI change is done:
   the tabbed inspector fixture, the file-viewer fixture and the diff gutter fixture.
 - iOS: `.maestro/activity-rail-fixture.yml` — Settings → Developer Tools → Unit Tests → Activity
   Rail Fixture, with screenshots.
-- iOS: `.maestro/inspector-fixture.yml` — the tabbed inspector fixture: Files list → tap a
-  changed file → Diff, state/stats/gutter/wrap, with a screenshot.
+- iOS: `.maestro/chat-header.yml` — the phone conversation header: title/info capsule, model,
+  inspector toggle and the inspector it opens, with screenshots.
+- iOS: `.maestro/inspector-fixture.yml` — the tabbed inspector fixture: Files tree → scope switch
+  → changed file → Diff, state/stats/gutter/wrap, with a screenshot.
 - iOS: `.maestro/file-viewer-fixture.yml` and `.maestro/diff-view-fixture.yml` — the 2,000-line
   gutter fixture and the tool-diff gutter fixture, both toggling wrap.
 - iOS: `.maestro/real-file-route.yml` — the real dev-daemon session: inspector Files → changed

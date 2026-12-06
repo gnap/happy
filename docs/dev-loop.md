@@ -233,6 +233,8 @@ Validated screenshots in this worktree:
 | `.dev-loop/artifacts/dev-tests.png` | web in-app test page (`/dev/tests`) |
 | `.dev-loop/artifacts/ios-activity-rail-fixture.png` | iOS populated rail: goals → scheduled → background tasks → sub-agents |
 | `.dev-loop/artifacts/ios-dev-tests.png` | iOS in-app test page layout |
+| `.dev-loop/artifacts/ios-chat-header.png` | iOS chat header: title/info capsule, actual model, inspector toggle |
+| `.dev-loop/artifacts/ios-chat-header-sidebar.png` | iOS chat header: inspector opened from that toggle |
 | `.dev-loop/artifacts/ios-real-file-browser.png` | iOS file browser: All files tree with nested folders |
 | `.dev-loop/artifacts/ios-real-file-changes.png` | iOS file browser: Changes scope with count, +/− totals and flat/tree switch |
 | `.dev-loop/artifacts/ios-real-file-viewer.png` | iOS real file route: `demo.ts` with line count, change state and wrap |

@@ -60,10 +60,11 @@ Findings and work:
    (project), timestamp and the row's own activity, in Figtree. No extra
    path/last-active line and no project header unless the official row has it.
 4. **Chat header.** Adopted the new-design glass capsule on phone: circular
-   back, centred title + online status, circular compose/edit. The
-   activity-rail toggle leaves the header (the composer's activity row and
-   the right-edge swipe keep the drawer reachable); the wide header keeps its
-   rail toggle. Recorded in the reference map.
+   back, centred title + online status, the session's actual harness model to
+   the left of the inspector toggle. The toggle and the right-edge swipe both
+   open the inspector; the wide header keeps its rail toggle. The official
+   compose/edit circle is not ported because new session has its own dedicated
+   surface. Recorded in the reference map.
 5. **Chat composer.** Align the control row with the new-design composer:
    `+`, placeholder, `Default · Medium`, send; the effort presentation is the
    visible gap.

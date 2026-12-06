@@ -96,22 +96,6 @@ export const ChatHeaderView: React.FC<ChatHeaderViewProps> = ({
                         <Ionicons name="chevron-back" size={22} color={theme.colors.text} />
                     </Pressable>
 
-                    <View style={styles.phoneRight}>
-                        <Pressable
-                            testID="chat-compose"
-                            onPress={() => router.push('/new')}
-                            style={[styles.phoneCircle, {
-                                backgroundColor: theme.colors.surface,
-                                borderColor: theme.colors.divider,
-                            }]}
-                            hitSlop={8}
-                            accessibilityRole="button"
-                            accessibilityLabel={t('newSession.title')}
-                        >
-                            <Ionicons name="create-outline" size={21} color={theme.colors.text} />
-                        </Pressable>
-                    </View>
-
                     <View pointerEvents="box-none" style={styles.phoneTitleWrap}>
                         <Pressable
                             testID="chat-title"
@@ -131,6 +115,27 @@ export const ChatHeaderView: React.FC<ChatHeaderViewProps> = ({
                                 {isLive ? t('status.online') : t('status.offline')}
                             </Text>
                         </Pressable>
+                    </View>
+
+                    <View style={styles.phoneRight}>
+                        {rightSubtitle ? (
+                            <Text
+                                testID="chat-model"
+                                numberOfLines={1}
+                                ellipsizeMode="tail"
+                                style={[styles.phoneModel, { color: theme.colors.textSecondary }]}
+                            >
+                                {rightSubtitle}
+                            </Text>
+                        ) : null}
+                        {rightActions ? (
+                            <View style={[styles.phoneCircle, {
+                                backgroundColor: theme.colors.surface,
+                                borderColor: theme.colors.divider,
+                            }]}>
+                                {rightActions}
+                            </View>
+                        ) : null}
                     </View>
                 </View>
             </View>
@@ -313,15 +318,21 @@ const styles = StyleSheet.create({
         flexDirection: 'row',
         alignItems: 'center',
         gap: 8,
+        flexShrink: 0,
+    },
+    phoneModel: {
+        maxWidth: 96,
+        textAlign: 'right',
+        fontSize: 11,
+        lineHeight: 15,
+        ...Typography.default('regular'),
     },
     phoneTitleWrap: {
-        position: 'absolute',
-        left: 56,
-        right: 56,
-        top: 0,
-        bottom: 0,
+        flex: 1,
+        minWidth: 0,
         alignItems: 'center',
         justifyContent: 'center',
+        paddingHorizontal: 8,
     },
     phoneTitleCapsule: {
         maxWidth: 240,
