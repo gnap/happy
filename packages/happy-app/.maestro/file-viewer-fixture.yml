@@ -1,0 +1,41 @@
+appId: ${APP_ID}
+---
+# Opens the 2,000-line file viewer fixture on the dev-loop simulator and proves the native
+# gutter/wrap switch, not just the web layout.
+- stopApp
+- launchApp:
+    stopApp: true
+- extendedWaitUntil:
+    visible:
+      id: "home-account-pill"
+    timeout: 120000
+- tapOn:
+    id: "home-settings"
+- waitForAnimationToEnd
+- scrollUntilVisible:
+    element:
+      id: "settings-developer-tools"
+    direction: DOWN
+    timeout: 30000
+- tapOn:
+    id: "settings-developer-tools"
+- waitForAnimationToEnd
+- scrollUntilVisible:
+    element:
+      id: "dev-file-viewer-fixture"
+    direction: DOWN
+    timeout: 30000
+- tapOn:
+    id: "dev-file-viewer-fixture"
+- extendedWaitUntil:
+    visible:
+      id: "file-viewer-demo"
+    timeout: 30000
+# The gutter is one large Text and is not exposed in the iOS accessibility tree; the screenshot
+# carries the visual proof. What the flow can assert is the fixture's own wrap control.
+- assertVisible:
+    id: "file-viewer-demo-wrap"
+- tapOn:
+    id: "file-viewer-demo-wrap"
+- assertVisible: "Wrap: on"
+- takeScreenshot: "file-viewer-fixture"

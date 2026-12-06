@@ -133,6 +133,30 @@ export const DiffView: React.FC<DiffViewProps> = ({
     // In non-wrapLines mode each line is wrapped in a row View so Text extends
     // horizontally without wrapping or truncation, enabling correct horizontal scroll.
     const lineRowStyle: ViewStyle = { flexDirection: 'row' };
+    /**
+     * The two line-number columns, fixed and outside the code's own Text.
+     *
+     * The number used to be a padded string inside the line, so a change in the code font or the
+     * inline tokens moved it; on a wrapped line it also sat only beside the first visual row. A
+     * gutter is the same width on every row and carries the old and new numbers separately.
+     */
+    const LINE_NUMBER_WIDTH = 26;
+    const gutterStyle: ViewStyle = {
+        flexDirection: 'row',
+        width: LINE_NUMBER_WIDTH * 2 + 8,
+        flexShrink: 0,
+        paddingRight: 8,
+        alignSelf: 'stretch',
+        backgroundColor: colors.lineNumberBg,
+    };
+    const lineNumberStyle = {
+        width: LINE_NUMBER_WIDTH,
+        textAlign: 'right' as const,
+        fontFamily: Typography.mono().fontFamily,
+        fontSize: 11,
+        lineHeight: 20,
+        color: colors.lineNumberText,
+    };
 
     // Render diff content as separate lines to prevent wrapping
     const renderDiffContent = () => {
@@ -185,22 +209,12 @@ export const DiffView: React.FC<DiffViewProps> = ({
                             ...Typography.mono(),
                             fontSize: 13,
                             lineHeight: 20,
-                            backgroundColor: wrapLines ? bgColor : undefined,
                             transform: [{ scaleX: fontScaleX }],
                             paddingLeft: 8,
                             paddingRight: 8,
+                            ...(wrapLines ? { flex: 1, minWidth: 0 } : { flexShrink: 0 }),
                         }}
                     >
-                        {showLineNumbers && (
-                            <Text style={{
-                                color: colors.lineNumberText,
-                                backgroundColor: colors.lineNumberBg,
-                            }}>
-                                {String(line.type === 'remove' ? line.oldLineNumber :
-                                       line.type === 'add' ? line.newLineNumber :
-                                       line.oldLineNumber).padStart(3, ' ')}
-                            </Text>
-                        )}
                         {showPlusMinusSymbols && (
                             <Text style={{ color: textColor }}>
                                 {` ${isAdded ? '+' : isRemoved ? '-' : ' '} `}
@@ -210,15 +224,24 @@ export const DiffView: React.FC<DiffViewProps> = ({
                     </Text>
                 );
 
-                // In non-wrapLines mode, wrap in a row View so text extends horizontally
-                // without wrapping or truncation (for horizontal scroll). bgColor is applied
-                // to the row View so the background spans the full line width.
-                // In wrapLines mode, render Text directly so it wraps at container width.
-                lines.push(wrapLines ? lineText : (
+                // Every row keeps the same shape: the fixed gutter, then the code. In
+                // non-wrap mode the code keeps its intrinsic width so the caller's horizontal
+                // scroll can carry it; in wrap mode it takes the remaining width and wraps.
+                lines.push(
                     <View key={`line-${hunkIndex}-${lineIndex}`} style={[lineRowStyle, { backgroundColor: bgColor }]}>
+                        {showLineNumbers && (
+                            <View testID={`diffview-gutter-${hunkIndex}-${lineIndex}`} style={gutterStyle}>
+                                <Text testID={`diffview-old-${hunkIndex}-${lineIndex}`} style={lineNumberStyle}>
+                                    {line.type !== 'add' && line.oldLineNumber !== undefined ? line.oldLineNumber : ''}
+                                </Text>
+                                <Text testID={`diffview-new-${hunkIndex}-${lineIndex}`} style={lineNumberStyle}>
+                                    {line.type !== 'remove' && line.newLineNumber !== undefined ? line.newLineNumber : ''}
+                                </Text>
+                            </View>
+                        )}
                         {lineText}
                     </View>
-                ));
+                );
                 contentLineCount++;
             }
         }

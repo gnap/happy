@@ -1,0 +1,38 @@
+appId: ${APP_ID}
+---
+# The tool-diff renderer's fixed old/new gutter and its wrap switch on the dev-loop simulator.
+- stopApp
+- launchApp:
+    stopApp: true
+- extendedWaitUntil:
+    visible:
+      id: "home-account-pill"
+    timeout: 120000
+- tapOn:
+    id: "home-settings"
+- waitForAnimationToEnd
+- scrollUntilVisible:
+    element:
+      id: "settings-developer-tools"
+    direction: DOWN
+    timeout: 30000
+- tapOn:
+    id: "settings-developer-tools"
+- waitForAnimationToEnd
+- scrollUntilVisible:
+    element:
+      id: "dev-diff-view-fixture"
+    direction: DOWN
+    timeout: 30000
+- tapOn:
+    id: "dev-diff-view-fixture"
+- extendedWaitUntil:
+    visible:
+      id: "diff-view-demo"
+    timeout: 30000
+- assertVisible:
+    id: "diffview-gutter-0-0"
+- tapOn:
+    id: "diff-view-demo-wrap"
+- assertVisible: "Wrap: on"
+- takeScreenshot: "diff-view-fixture"

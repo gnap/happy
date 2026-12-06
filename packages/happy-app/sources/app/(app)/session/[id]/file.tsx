@@ -672,7 +672,7 @@ export default function FileScreen() {
                         {t('files.lineCount', { count: textLineCount })}
                     </Text>
                 ) : null}
-                {displayMode === 'file' && fullText !== null ? (
+                {(displayMode === 'file' ? fullText !== null : diffContent !== null) ? (
                     <Pressable
                         testID="file-wrap-toggle"
                         onPress={() => setWrapLines((value) => !value)}
@@ -780,7 +780,13 @@ export default function FileScreen() {
                     showsVerticalScrollIndicator={true}
                 >
                     {displayMode === 'diff' && diffContent ? (
-                        <DiffText diffContent={diffContent} />
+                        wrapLines ? (
+                            <DiffText diffContent={diffContent} wrapLines />
+                        ) : (
+                            <ScrollView horizontal showsHorizontalScrollIndicator={false}>
+                                <DiffText diffContent={diffContent} />
+                            </ScrollView>
+                        )
                     ) : displayMode === 'file' && displayedText !== null ? (
                         <FileTextViewer
                             code={displayedText}

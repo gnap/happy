@@ -41,4 +41,12 @@ appId: ${APP_ID}
     id: "inspector-file-src/app.tsx"
 - assertVisible:
     id: "inspector-diff"
+- assertVisible:
+    id: "inspector-diff-stats"
+- assertVisible:
+    id: "diff-text"
+- assertVisible:
+    id: "diff-old-5"
+- tapOn:
+    id: "inspector-diff-wrap"
 - takeScreenshot: "inspector-files-diff"

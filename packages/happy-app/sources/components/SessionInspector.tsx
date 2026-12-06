@@ -9,6 +9,7 @@ import { t } from '@/text';
 import { layout } from '@/components/layout';
 import { SessionActivityRail } from '@/components/SessionActivityRail';
 import { DiffText } from '@/components/diff/DiffText';
+import { diffStats } from '@/components/diff/annotateDiff';
 import { FileIcon } from '@/components/FileIcon';
 import { sync } from '@/sync/sync';
 import { useSessionGitStatus, useSessionProjectGitStatus } from '@/sync/storage';
@@ -361,6 +362,12 @@ function DiffPanel({
     const usingFixture = fixture !== undefined;
     const [diff, setDiff] = React.useState<string | null>(fixture?.diff ?? null);
     const [loading, setLoading] = React.useState(!usingFixture);
+    /** The same wrap switch the full file screen has; the diff uses it too. */
+    const [wrapLines, setWrapLines] = React.useState(false);
+    const stats = React.useMemo(
+        () => diffStats(diff ?? ''),
+        [diff],
+    );
 
     React.useEffect(() => {
         if (usingFixture) {
@@ -402,6 +409,24 @@ function DiffPanel({
         <View testID="inspector-diff" style={styles.diffPanel}>
             <View style={styles.diffHeader}>
                 <Text style={styles.diffTitle} numberOfLines={1}>{fileName}</Text>
+                <View testID="inspector-diff-stats" style={styles.diffStats}>
+                    <Text style={[styles.diffStat, { color: theme.colors.gitAddedText }]}>+{stats.added}</Text>
+                    <Text style={[styles.diffStat, { color: theme.colors.gitRemovedText }]}>-{stats.removed}</Text>
+                </View>
+                <Pressable
+                    testID="inspector-diff-wrap"
+                    accessibilityRole="button"
+                    accessibilityLabel={t('files.wrapLines')}
+                    onPress={() => setWrapLines((value) => !value)}
+                    hitSlop={8}
+                    style={styles.diffExpand}
+                >
+                    <Ionicons
+                        name="swap-horizontal-outline"
+                        size={16}
+                        color={wrapLines ? theme.colors.textLink : theme.colors.textSecondary}
+                    />
+                </Pressable>
                 <Pressable
                     accessibilityRole="button"
                     accessibilityLabel={t('files.expand')}
@@ -415,11 +440,17 @@ function DiffPanel({
             {loading ? (
                 <ActivityIndicator size="small" style={styles.panelLoading} color={theme.colors.textSecondary} />
             ) : diff ? (
-                <ScrollView style={styles.diffScroll} contentContainerStyle={{ paddingBottom: 24 }}>
-                    <ScrollView horizontal showsHorizontalScrollIndicator={false}>
-                        <DiffText diffContent={diff} />
+                wrapLines ? (
+                    <ScrollView style={styles.diffScroll} contentContainerStyle={{ paddingBottom: 24 }}>
+                        <DiffText diffContent={diff} wrapLines />
                     </ScrollView>
-                </ScrollView>
+                ) : (
+                    <ScrollView style={styles.diffScroll} contentContainerStyle={{ paddingBottom: 24 }}>
+                        <ScrollView horizontal showsHorizontalScrollIndicator={false}>
+                            <DiffText diffContent={diff} />
+                        </ScrollView>
+                    </ScrollView>
+                )
             ) : (
                 <Text style={styles.emptyText}>{t('files.noChanges')}</Text>
             )}
@@ -610,6 +641,15 @@ const styles = StyleSheet.create((theme) => ({
         fontSize: 12,
         color: theme.colors.text,
         ...Typography.ui('medium'),
+    },
+    diffStats: {
+        flexDirection: 'row',
+        gap: 6,
+    },
+    diffStat: {
+        fontSize: 11,
+        lineHeight: 15,
+        ...Typography.mono(),
     },
     diffExpand: {
         padding: 2,

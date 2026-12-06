@@ -594,6 +594,26 @@ test('the inspector Files and Diff panes render their fixture', async ({ context
     await expect(page.getByTestId('inspector-diff')).toBeVisible();
     await expect(page.getByText('+added from the inspector fixture')).toBeVisible();
 
+    // The diff's line numbers are a fixed gutter computed from the hunk, not text embedded in
+    // each row: an added row has only a new number, a removed row only an old one, and the
+    // context row has both.
+    await expect(page.getByTestId('diff-old-4')).toHaveText('');
+    await expect(page.getByTestId('diff-new-4')).toHaveText('1');
+    await expect(page.getByTestId('diff-old-5')).toHaveText('1');
+    await expect(page.getByTestId('diff-new-5')).toHaveText('2');
+    await expect(page.getByTestId('diff-old-6')).toHaveText('2');
+    await expect(page.getByTestId('diff-new-6')).toHaveText('');
+    const gutterBox = await page.getByTestId('diff-old-5').boundingBox();
+    expect(gutterBox).not.toBeNull();
+    expect(Math.round(gutterBox!.width)).toBe(30);
+
+    // The frame names what the patch does, and the diff keeps a wrap switch like the full file
+    // screen.
+    await expect(page.getByTestId('inspector-diff-stats')).toContainText('+1');
+    await expect(page.getByTestId('inspector-diff-stats')).toContainText('-1');
+    await page.getByTestId('inspector-diff-wrap').click();
+    await expect(page.getByTestId('inspector-diff')).toBeVisible();
+
     await screenshot(page, 'inspector-files-diff');
 });
 
@@ -828,6 +848,27 @@ test('the file viewer keeps a line gutter and a wrap switch', async ({ context, 
     await page.getByTestId('file-viewer-demo-wrap').click();
     await expect(gutter).toBeVisible();
     await screenshot(page, 'file-viewer-fixture');
+});
+
+test('the diff view keeps fixed old and new number columns', async ({ context, page }) => {
+    await seedIsolatedAuth(context);
+    await page.goto('/dev/diff-view');
+
+    await expect(page.getByTestId('diff-view-demo')).toBeVisible({ timeout: 60_000 });
+    const oldNumbers = page.locator('[data-testid^="diffview-old-"]');
+    const newNumbers = page.locator('[data-testid^="diffview-new-"]');
+    expect((await oldNumbers.allTextContents()).filter(Boolean)).toEqual(['1', '2', '3']);
+    expect((await newNumbers.allTextContents()).filter(Boolean)).toEqual(['1', '2', '3', '4']);
+
+    // The columns are a gutter, not padded text: a fixed width on every row.
+    const firstOld = await oldNumbers.first().boundingBox();
+    expect(firstOld).not.toBeNull();
+    expect(Math.round(firstOld!.width)).toBe(26);
+
+    await page.getByTestId('diff-view-demo-wrap').click();
+    await expect(page.getByText('Wrap: on')).toBeVisible();
+    await expect(page.getByTestId('diff-view-demo')).toBeVisible();
+    await screenshot(page, 'diff-view-fixture');
 });
 
 test('the in-app test page keeps its layout', async ({ context, page }) => {

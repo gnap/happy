@@ -179,17 +179,22 @@ Implemented 2026-12-06:
   (80pt, radius 22, 24pt values);
 - the old header card, status dot and last-seen line are gone.
 
-Gaps:
+Implemented follow-ups:
 
-- the sections still use the old order and row rhythm; align them to the
-  native permission → quick actions → ids/state → metadata → agent state →
-  activity order;
-- channel facts (reachable/route/why) are rich but read as diagnostics in the
-  middle of user settings; move them to a "Connection" section at the end;
-- usage is a single block; align it with the native/detail token, cost and
-  context rows;
-- destructive actions need one visual group and the same confirmation copy on
-  web and iOS.
+- the sections now run permission/settings → quick actions → ids/state →
+  metadata → agent state → activity, then machine status and connection, with
+  the destructive archive/delete group last;
+- channel facts moved out of the middle of user settings into that final
+  Connection group;
+- archive/delete share one group and the same confirmation copy.
+
+Remaining:
+
+- usage is presented only in the composer's context gauge; there is no
+  session-info usage block to align with the native/detail token, cost and
+  context rows (decide whether the phone page needs one);
+- the page header is the platform stack bar with a blank title; the native
+  screen's glass bar and its overflow menu are not ported.
 
 Acceptance: `session-info` testID; wide screenshot with all sections in order;
 iOS flow opens info, changes permission/model, copies the session id, and backs
@@ -211,13 +216,25 @@ Decision: absorb the header, line numbers and wrap toggle; keep our richer
 binary/PDF/HTML handling and diff/file switch. Syntax highlighting stays our
 simple highlighter; no new highlighting engine.
 
-Gaps:
+Implemented 2026-12-06:
 
-- no line-number gutter and no wrap toggle;
-- the header does not carry path, line count or change state;
-- large files are truncated at `MAX_HIGHLIGHT_CHARS` without saying so in the
-  header; the truncation notice is inline only;
-- the file list and the viewer need one selected-row state language.
+- `FileTextViewer` draws a fixed line-number gutter beside the highlighter;
+  wrap mode keeps the highlighter's own layout and the header still reports the
+  line count;
+- the file header carries the path, the line count and a wrap toggle; a file
+  truncated at `MAX_HIGHLIGHT_CHARS` says so in the body and the count is the
+  full file's;
+- the diff renderer (`DiffText`, shared by the file screen and the inspector)
+  has fixed old/new number columns computed from the hunk, and the file
+  screen's diff mode uses the same wrap switch as its text mode;
+- the dev fixtures `/dev/file-viewer` (2,000 lines) and the inspector fixture
+  assert the gutter, the wrap toggle and the diff numbers in the web loop.
+
+Remaining:
+
+- the header does not yet carry the file's change state (`M`/`A`/`D`);
+- the file list and the viewer need one selected-row state language;
+- large-file acceptance on a device and the iOS Maestro flow are not run yet.
 
 Acceptance: `file-viewer` testID; fixture with a 2,000-line text file and a
 diff; web asserts the gutter and wrap toggle geometry; iOS Maestro opens a file,
@@ -238,13 +255,25 @@ Decision: keep the renderer; Batch C owns the official palette token values.
 A4 only aligns the page frame (header, file stats, wrap toggle, expand/collapse)
 and removes page-local colors that Batch C will replace.
 
-Gaps:
+Implemented 2026-12-06:
 
-- diff pages do not share the file viewer header/gutter;
-- collapsed vs expanded diff heights differ between the inspector and the
-  message detail;
-- line numbers are formatted in the text rather than a fixed gutter on wide
-  layouts.
+- `DiffText` and `DiffView` both draw fixed old/new number columns from the
+  patch instead of padding a number into the line; the numbers are computed
+  once (`annotateDiff.ts`) and cover added/removed/context rows and multiple
+  hunks;
+- the file screen and the inspector share `DiffText`'s gutter and the file
+  screen's wrap switch now applies to diff mode;
+- the inspector's diff frame carries `+n −m` stats and a wrap switch;
+- `/dev/diff-view` is the fixture; the web loop asserts the fixed-width
+  columns, the stats and the wrap control.
+
+Remaining:
+
+- collapsed vs expanded diff heights still differ between the inspector and
+  the message detail (the two satisfy different `maxLines`/frame contracts);
+- the page header is not yet shared between the file screen and the inspector;
+- palette values stay in Batch C;
+- the iOS Maestro diff flow is not run yet.
 
 Acceptance: `diff-detail` testID; web geometry for gutter and line rows in light
 and dark; iOS Maestro opens a diff from a tool row, expands, scrolls and backs
