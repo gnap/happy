@@ -34,7 +34,8 @@ appId: ${APP_ID}
 - tapOn:
     id: "dev-chat-turns"
 - extendedWaitUntil:
-    visible: "Completed in 2s"
+    visible:
+      id: "turn-summary"
     timeout: 60000
 - extendedWaitUntil:
     visible: "Claude"
@@ -43,9 +44,11 @@ appId: ${APP_ID}
 # Settled turns hide their tool rows by default.
 - takeScreenshot: "chat-turns-traces-hidden"
 # Showing a turn's traces brings back only its rows.
-- tapOn: "View traces"
+- tapOn:
+    id: "agent-turn-traces"
 - waitForAnimationToEnd
 - takeScreenshot: "chat-turns-traces-shown"
-- tapOn: "Hide traces"
+- tapOn:
+    id: "agent-turn-traces"
 - waitForAnimationToEnd
 - takeScreenshot: "chat-turns-traces-hidden-again"

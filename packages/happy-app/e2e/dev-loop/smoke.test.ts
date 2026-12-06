@@ -681,6 +681,42 @@ test('the Claude cache serves scrollback without the message channel', async ({ 
     await screenshot(page, 'cache-claude-offline-scrollback');
 });
 
+test('a 2,000-message session opens and scrolls without losing the window', async ({ context, page }) => {
+    test.skip(process.env.HAPPY_DEV_LOOP_LARGE !== '1', 'run with HAPPY_DEV_LOOP_LARGE=1 to seed and measure');
+    await seedIsolatedAuth(context);
+    await page.goto('/');
+    const openedAt = Date.now();
+    const sessionId = await openCacheSession(page, 'happy-dev-large');
+    const openedMs = Date.now() - openedAt;
+    await expect(page.getByPlaceholder('Type a message ...')).toBeVisible();
+    const list = page.getByTestId('chat-list');
+    const scrolls: number[] = [];
+    let deepest = 2000;
+    const messageIndices = async (): Promise<number[]> => (await page
+        .locator('text=/happy-dev-large message [0-9]{4}/')
+        .allTextContents())
+        .map((text) => Number((text.match(/([0-9]{4})/) ?? [])[1]))
+        .filter((value) => !Number.isNaN(value));
+    for (let round = 0; round < 60; round += 1) {
+        const started = Date.now();
+        // Two scrolls with a layout turn between: the first reaches the current end and
+        // starts the page; the second reaches the end the newly prepended page created.
+        await list.evaluate((element) => { element.scrollTop = element.scrollHeight; });
+        await page.waitForTimeout(200);
+        await list.evaluate((element) => { element.scrollTop = element.scrollHeight; });
+        await page.waitForTimeout(300);
+        scrolls.push(Date.now() - started);
+        const visible = await messageIndices();
+        if (visible.length > 0) {
+            deepest = Math.min(deepest, ...visible);
+        }
+    }
+    console.log(`LARGE SESSION ${sessionId}: open=${openedMs}ms deepest=${deepest} scrolls=${scrolls.join(',')}ms`);
+    // More than one older page must have loaded. Before the seq fix, the window stalled at
+    // 1800 after the first older page because the boundary had no server cursor.
+    expect(deepest).toBeLessThanOrEqual(1700);
+});
+
 test('the in-app test page keeps its layout', async ({ context, page }) => {
     await seedIsolatedAuth(context);
     await page.goto('/dev/tests');

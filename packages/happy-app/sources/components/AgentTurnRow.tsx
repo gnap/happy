@@ -124,6 +124,7 @@ export const AgentTurnRow = React.memo(function AgentTurnRow(props: {
             <View testID="agent-turn-meta" style={[styles.meta, { opacity: showMeta ? 1 : 0 }]}>
                 {traces && (
                     <Pressable
+                        testID="agent-turn-traces"
                         onPress={traces.onToggle}
                         hitSlop={8}
                         accessibilityRole="button"

@@ -113,7 +113,9 @@ appId: ${APP_ID}
 - longPressOn:
     id: "user-message-bubble-.*"
 - extendedWaitUntil:
-    visible: "Copy"
+    visible:
+      id: "message-copy-menu"
     timeout: 15000
 - takeScreenshot: "chat-copy-menu-user"
-- tapOn: "Copy"
+- tapOn:
+    id: "message-copy-action"
