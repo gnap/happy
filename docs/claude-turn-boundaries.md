@@ -181,6 +181,23 @@ No new wire fields were needed. The App already draws:
 With the CLI emitting trustworthy markers, the App no longer needs to infer
 these from a send-time flag or from message order.
 
+## Thinking is a frame sequence, not a boolean
+
+A thinking flag that stays true until something flips it is the shape that
+leaves a finished turn lit when one frame is lost. Thinking is a sequence of
+events instead:
+
+- **starts** when the model is handed work: `turn-start`, or a
+  `tool-call-end` whose result returns to the model;
+- **stops** when the model produces output: agent `text`, `tool-call-start`, a
+  terminal `result`/`turn-end`.
+
+A tool call is the model's output, not thinking: the tools own the turn while
+they run, and the result is what starts the next generation. The App derives
+this from the durable transcript, so a missed `session-alive` frame cannot pin
+the state; presence remains only a hint for a session whose transcript is not
+loaded. The CLI now sends the same frames on the same transitions.
+
 ## Verification
 
 - `sessionProtocolMapper.test.ts`: task lifecycle frames produce no envelopes
