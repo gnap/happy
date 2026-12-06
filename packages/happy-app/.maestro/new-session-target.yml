@@ -1,0 +1,28 @@
+appId: ${APP_ID}
+---
+# The new-session screen keeps the machine/path/agent target in one stable row above the
+# composer, including when the target is not ready to spawn.
+- stopApp
+- launchApp:
+    stopApp: true
+- runFlow:
+    when:
+      visible: "Enter URL manually"
+    commands:
+      - tapOn: "Enter URL manually"
+      - tapOn: "http://"
+      - inputText: "http://localhost:8083"
+      - tapOn: "Connect"
+- extendedWaitUntil:
+    visible:
+      id: "home-compose"
+    timeout: 120000
+- tapOn:
+    id: "home-compose"
+- extendedWaitUntil:
+    visible:
+      id: "new-session-target"
+    timeout: 60000
+- assertVisible:
+    id: "new-session-target-path"
+- takeScreenshot: "new-session-target"

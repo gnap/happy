@@ -717,6 +717,20 @@ test('a 2,000-message session opens and scrolls without losing the window', asyn
     expect(deepest).toBeLessThanOrEqual(1700);
 });
 
+test('the new-session target keeps one stable summary and its block reason', async ({ context, page }) => {
+    await seedIsolatedAuth(context);
+    await page.goto('/dev/new-session-target?state=offline');
+
+    const target = page.getByTestId('new-session-target');
+    await expect(target).toBeVisible();
+    await expect(page.getByTestId('new-session-target-path')).toHaveText('~/Projects/happy');
+    await expect(page.getByTestId('new-session-blocked')).toHaveCount(1);
+    // The summary is a full-width row, not a chip that moves with the composer.
+    const box = await target.boundingBox();
+    expect(box).not.toBeNull();
+    expect(box!.width).toBeGreaterThan(300);
+});
+
 test('the in-app test page keeps its layout', async ({ context, page }) => {
     await seedIsolatedAuth(context);
     await page.goto('/dev/tests');

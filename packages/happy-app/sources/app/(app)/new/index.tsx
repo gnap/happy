@@ -32,6 +32,8 @@ import { AgentInput } from '@/components/AgentInput';
 import { StyleSheet } from 'react-native-unistyles';
 import { randomUUID } from 'expo-crypto';
 import { useCLIDetection } from '@/hooks/useCLIDetection';
+import { NewSessionTarget } from '@/components/NewSessionTarget';
+import { newSessionLaunchState } from '@/utils/newSessionLaunch';
 import { useEnvironmentVariables, resolveEnvVarSubstitution, extractEnvVarReferences } from '@/hooks/useEnvironmentVariables';
 import { formatPathRelativeToHome } from '@/utils/sessionUtils';
 import { resolveAbsolutePath } from '@/utils/pathUtils';
@@ -695,14 +697,6 @@ function NewSessionWizard() {
         return paths;
     }, [sessions, selectedMachineId, recentMachinePaths]);
 
-    // Validation
-    const canCreate = React.useMemo(() => {
-        return (
-            selectedMachineId !== null &&
-            selectedPath.trim() !== ''
-        );
-    }, [selectedMachineId, selectedPath]);
-
     const selectProfile = React.useCallback((profileId: string | null) => {
         setSelectedProfileId(profileId);
     }, []);
@@ -1196,6 +1190,51 @@ function NewSessionWizard() {
         };
     }, [selectedMachine, selectedMachineId, cliAvailability, experimentsEnabled, theme, machinePresence]);
 
+    const machineOnline = selectedMachine
+        ? machineIsReachable(machinePresence[selectedMachine.id] ?? 'offline')
+        : false;
+    const agentAvailabilityKey = agentType === 'cursor-acp' ? 'cursor' : agentType;
+    const agentAvailable = cliAvailability.timestamp === 0
+        ? true
+        : cliAvailability[agentAvailabilityKey as keyof typeof cliAvailability] !== false;
+    const launchState = newSessionLaunchState({
+        hasMachine: selectedMachineId !== null,
+        hasPath: selectedPath.trim() !== '',
+        machineOnline,
+        detectionComplete: cliAvailability.timestamp > 0,
+        agentAvailable,
+        creating: isCreating,
+    });
+    const launchBlockReason = launchState.block === null
+        ? undefined
+        : launchState.block === 'no-machine'
+            ? t('newSession.noMachineSelected')
+            : launchState.block === 'no-path'
+                ? t('newSession.noPathSelected')
+                : t('newSession.failedToStart');
+    const agentLabel = agentType === 'claude'
+        ? 'Claude'
+        : agentType === 'codex'
+            ? 'Codex'
+            : agentType === 'gemini'
+                ? 'Gemini'
+                : 'Cursor';
+    const targetPathLabel = selectedPath.trim() !== ''
+        ? formatPathRelativeToHome(selectedPath, selectedMachine?.metadata?.homeDir)
+        : t('newSession.noPathSelected');
+    const targetSummary = (
+        <NewSessionTarget
+            machineName={selectedMachine?.metadata?.displayName || selectedMachine?.metadata?.host}
+            machineOnline={machineOnline}
+            pathLabel={targetPathLabel}
+            agentLabel={agentLabel}
+            {...(sessionType === 'worktree' && experimentsEnabled
+                ? { sessionTypeLabel: t('newSession.sessionType.worktree') }
+                : {})}
+            {...(launchBlockReason ? { blockReason: launchBlockReason } : {})}
+        />
+    );
+
     // Persist the current wizard state so it survives remounts and screen navigation
     // Uses debouncing to avoid excessive writes
     const draftSaveTimerRef = React.useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -1248,6 +1287,7 @@ function NewSessionWizard() {
                     {/* AgentInput with inline chips - sticky at bottom */}
                     <View style={{ paddingHorizontal: screenWidth > 700 ? 16 : 8, paddingBottom: Math.max(16, safeArea.bottom) }}>
                         <View style={{ maxWidth: layout.maxWidth, width: '100%', alignSelf: 'center' }}>
+                            {targetSummary}
                             <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', paddingHorizontal: 8, paddingBottom: 6 }}>
                                 <Text style={{ color: '#8E8E93', fontSize: 12, flex: 1, marginRight: 8 }} numberOfLines={2}>
                                     {t('sessionInfo.needsDesktop')}
@@ -1258,7 +1298,7 @@ function NewSessionWizard() {
                                 value={sessionPrompt}
                                 onChangeText={setSessionPrompt}
                                 onSend={handleCreateSession}
-                                isSendDisabled={!canCreate}
+                                isSendDisabled={!launchState.canCreate}
                                 isSending={isCreating}
                                 placeholder="What would you like to work on?"
                                 autocompletePrefixes={[]}
@@ -1313,6 +1353,7 @@ function NewSessionWizard() {
                     <View style={[
                         { maxWidth: layout.maxWidth, flex: 1, width: '100%', alignSelf: 'center' }
                     ]}>
+                        {targetSummary}
                         <View ref={profileSectionRef} style={styles.wizardContainer}>
                             {/* CLI Detection Status Banner - shows after detection completes */}
                             {selectedMachineId && cliAvailability.timestamp > 0 && selectedMachine && connectionStatus && (
@@ -2100,7 +2141,7 @@ function NewSessionWizard() {
                             value={sessionPrompt}
                             onChangeText={setSessionPrompt}
                             onSend={handleCreateSession}
-                            isSendDisabled={!canCreate}
+                            isSendDisabled={!launchState.canCreate}
                             isSending={isCreating}
                             placeholder="What would you like to work on?"
                             autocompletePrefixes={[]}
