@@ -362,7 +362,7 @@ test('each settled turn closes with its own summary and trace toggle', async ({ 
     await expect(page.getByText('Hide traces', { exact: true })).toHaveCount(0);
     // A prompt sent into the running turn closes it as Steered, inside the
     // same turn rather than opening another one.
-    await expect(page.getByText('Steered after 3s', { exact: true })).toBeVisible();
+    await expect(page.getByText('Steered after 1s', { exact: true })).toBeVisible();
     // The clock and trace action ride the identity line and reveal on hover,
     // as desktop's message meta does.
     const turnRow = page.getByTestId('agent-turn-row').first();
@@ -470,6 +470,15 @@ test('a promptless turn-start does not split a normal turn into two', async ({ c
     await expect(page.getByTestId('turn-summary')).toHaveCount(1, { timeout: 60_000 });
     await expect(page.getByTestId('agent-turn-row')).toHaveCount(1);
     await expect(page.getByTestId('live-turn-summary')).toHaveCount(0);
+});
+
+test('a steered turn reports when the steer happened, not the turn total', async ({ context, page }) => {
+    await seedIsolatedAuth(context);
+    await page.goto('/dev/chat-turns?steered-timing=1');
+
+    // The prompt was injected at 5m; the turn ended at 8m. Using the total here made a
+    // steer appear to happen at a time the reader never acted.
+    await expect(page.getByText('Steered after 5m 0s', { exact: true })).toBeVisible({ timeout: 60_000 });
 });
 
 test('a durable turn-end closes while a background tool is still running', async ({ context, page }) => {
