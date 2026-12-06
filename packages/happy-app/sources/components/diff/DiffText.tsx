@@ -36,7 +36,9 @@ export const DiffText = React.memo(function DiffText({ diffContent, wrapLines = 
                     lineStyle = { ...baseStyle, color: theme.colors.diff.removedText };
                     backgroundColor = theme.colors.diff.removedBg;
                 } else if (line.kind === 'hunk') {
-                    lineStyle = { ...baseStyle, color: theme.colors.diff.hunkHeaderText, fontWeight: '600' };
+                    // The same band the tool-diff renderer draws, so a multi-hunk patch is the
+                    // same height in both frames.
+                    lineStyle = { ...baseStyle, fontSize: 12, color: theme.colors.diff.hunkHeaderText, fontWeight: '600' };
                     backgroundColor = theme.colors.diff.hunkHeaderBg;
                 } else if (line.kind === 'header') {
                     lineStyle = { ...baseStyle, color: theme.colors.text, fontWeight: '600' };
@@ -53,6 +55,7 @@ export const DiffText = React.memo(function DiffText({ diffContent, wrapLines = 
                             alignItems: 'flex-start',
                             backgroundColor,
                             paddingRight: 8,
+                            ...(line.kind === 'hunk' ? { paddingVertical: 6 } : {}),
                             borderLeftWidth: line.kind === 'added' || line.kind === 'removed' ? 3 : 0,
                             borderLeftColor: line.kind === 'added'
                                 ? theme.colors.diff.addedBorder

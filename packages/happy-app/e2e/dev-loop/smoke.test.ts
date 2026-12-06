@@ -610,6 +610,10 @@ test('the inspector Files and Diff panes render their fixture', async ({ context
     const inspectorRow = await page.getByTestId('diff-row-5').boundingBox();
     expect(inspectorRow).not.toBeNull();
     expect(Math.round(inspectorRow!.height)).toBe(20);
+    // Hunk bands are shared too: 20pt line + 6pt padding above and below.
+    const hunkRow = await page.getByTestId('diff-row-3').boundingBox();
+    expect(hunkRow).not.toBeNull();
+    expect(Math.round(hunkRow!.height)).toBe(32);
 
     // The frame names what the patch does, and the diff keeps a wrap switch like the full file
     // screen.

@@ -176,10 +176,11 @@ export const DiffView: React.FC<DiffViewProps> = ({
                         style={{
                             ...Typography.mono(),
                             fontSize: 12,
+                            lineHeight: DIFF_LINE_HEIGHT,
                             color: colors.hunkHeaderText,
                             backgroundColor: colors.hunkHeaderBg,
-                            paddingVertical: 8,
-                            paddingHorizontal: 16,
+                            paddingVertical: 6,
+                            paddingHorizontal: 12,
                             transform: [{ scaleX: fontScaleX }],
                         }}
                     >
