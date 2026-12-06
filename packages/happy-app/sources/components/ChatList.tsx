@@ -35,6 +35,8 @@ type TurnSummaryRow = {
     durationMs?: number;
     /** A prompt was sent into the turn before it finished. */
     steered: boolean;
+    /** When that prompt was sent, from the turn's start; absent when it is not in the window. */
+    steeredAfterMs?: number;
 };
 
 /** The harness identity at the start of one turn, and its trace toggle. */
@@ -495,12 +497,18 @@ const ChatListInternal = React.memo((props: {
                             : quietFor >= TURN_MARKER_STALE_MS
                                 && !props.thinking
                                 && (!runningTool || quietFor >= TURN_STALE_TOOL_MS)));
-            const steered = isUserAnchor && (replies.some(
-                (node) => node.kind === 'user-text'
+            /** The first prompt injected into this turn; its time is when steering happened. */
+            const steeredPrompt = replies
+                .filter((node): node is Extract<ChatRowNode, { kind: 'user-text' }> =>
+                    node.kind === 'user-text'
                     && (node.meta?.delivery === 'steer'
                         || node.meta?.steering === true
-                        || steeringIds.has(node.id)),
-            ) || (() => {
+                        || steeringIds.has(node.id)))
+                .reduce<Extract<ChatRowNode, { kind: 'user-text' }> | null>(
+                    (first, node) => first === null || node.createdAt < first.createdAt ? node : first,
+                    null,
+                );
+            const steered = isUserAnchor && (steeredPrompt !== null || (() => {
                 const turn = anchor.meta?.turn
                     ?? turnState.turnByPrompt.get(anchor.localId ?? '')
                     ?? turnState.turnByPrompt.get(anchor.id);
@@ -531,6 +539,9 @@ const ChatListInternal = React.memo((props: {
                 createdAt: anchor.createdAt,
                 durationMs: Math.max(0, newestReply.createdAt - anchor.createdAt),
                 steered,
+                ...(steeredPrompt !== null
+                    ? { steeredAfterMs: Math.max(0, steeredPrompt.createdAt - anchor.createdAt) }
+                    : {}),
             });
         }
 
@@ -662,7 +673,7 @@ const ChatListInternal = React.memo((props: {
         const item = row.node;
         if (item.kind === 'turn-summary') {
             return (
-                <TurnSummary durationMs={item.durationMs} steered={item.steered} />
+                <TurnSummary durationMs={item.durationMs} steered={item.steered} steeredAfterMs={item.steeredAfterMs} />
             );
         }
         if (item.kind === 'tool-run') {

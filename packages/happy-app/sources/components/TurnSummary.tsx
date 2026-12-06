@@ -8,22 +8,29 @@ import { t } from '@/text';
 export const TurnSummary = React.memo(function TurnSummary({
     durationMs,
     steered,
+    steeredAfterMs,
 }: {
     /** Absent when the turn's prompt is older than the loaded window. */
     durationMs?: number;
     /** A prompt sent into this turn while it was still running. */
     steered?: boolean;
+    /** When that prompt was sent, measured from the turn's start. */
+    steeredAfterMs?: number;
 }) {
     const styles = stylesheet;
 
-    const total = durationMs === undefined ? undefined : Math.max(0, Math.floor(durationMs / 1000));
-    const duration = total === undefined
-        ? undefined
-        : total < 60
-            ? `${total}s`
-            : total < 3600
-                ? `${Math.floor(total / 60)}m ${total % 60}s`
-                : `${Math.floor(total / 3600)}h ${Math.floor(total / 60) % 60}m`;
+    const format = (ms: number | undefined): string | undefined => {
+        const total = ms === undefined ? undefined : Math.max(0, Math.floor(ms / 1000));
+        return total === undefined
+            ? undefined
+            : total < 60
+                ? `${total}s`
+                : total < 3600
+                    ? `${Math.floor(total / 60)}m ${total % 60}s`
+                    : `${Math.floor(total / 3600)}h ${Math.floor(total / 60) % 60}m`;
+    };
+    const duration = format(durationMs);
+    const steeredAfter = format(steeredAfterMs);
 
     return (
         <View testID="turn-summary" style={styles.container}>
@@ -31,7 +38,9 @@ export const TurnSummary = React.memo(function TurnSummary({
                 {duration === undefined
                     ? steered ? t('session.turnSteered') : t('session.turnCompleted')
                     : steered
-                        ? t('session.turnSteeredAfter', { duration })
+                        ? steeredAfter
+                            ? t('session.turnSteeredAfter', { duration: steeredAfter })
+                            : t('session.turnSteered')
                         : t('session.turnCompletedIn', { duration })}
             </Text>
         </View>
