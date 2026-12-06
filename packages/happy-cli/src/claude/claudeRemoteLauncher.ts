@@ -840,10 +840,17 @@ export async function claudeRemoteLauncher(session: Session): Promise<'switch' |
                             if (session.claudeTurnActiveRef) {
                                 session.claudeTurnActiveRef.current = true;
                             }
-                            // A hash already set means this prompt is being injected into the
-                            // turn that is running; no new turn-start will follow. That is the
-                            // one case the App cannot infer from the turn stream.
-                            const wasSteering = modeHash !== null;
+                            // A prompt is a steer when the harness is actually inside a turn, not
+                            // merely because this launch has already carried one. `modeHash`
+                            // stays set after the SDK's result arrives, so using it alone
+                            // labelled a prompt sent just after a turn as "steered"; the open
+                            // turn (plus the short window before its first assistant record) is
+                            // the state that decides how Claude Code will absorb the prompt.
+                            const wasSteering = isSteeringPrompt({
+                                turnOpen: session.client.hasOpenClaudeTurn(),
+                                launchedTurnActive: modeHash !== null,
+                                thinking: session.client.getPresence().thinking,
+                            });
                             modeHash = msg.hash;
                             logger.info(`[remote] nextMessage kept in-process: msgHash=${msg.hash?.slice(0,8)} appMessageId=${queueMetaOf(msg.meta)?.appMessageId ?? 'none'} origin=${queueMetaOf(msg.meta)?.origin ?? 'none'} steering=${wasSteering}`);
                             mode = msg.mode;
@@ -935,7 +942,13 @@ export async function claudeRemoteLauncher(session: Session): Promise<'switch' |
                         logger.debug('[remote]: Env changed, re-queuing message as pending');
                         pending = msg;
                     },
-                    onReady: (result) => {
+                    onReady: async (result) => {
+                        // Assistant records are delivered through the ordering queue; the
+                        // turn-end below goes straight to the client. Without this flush the
+                        // turn-end can overtake the final answer, and the mapper then opens a
+                        // promptless turn for text that belongs to the turn just closed.
+                        await messageQueue.flush();
+
                         const isError = result.is_error === true;
                         turnSucceeded = !isError;
                         const usage = buildClaudeTurnUsagePayload(result, lastMainThreadUsage);
@@ -1097,12 +1110,16 @@ export async function claudeRemoteLauncher(session: Session): Promise<'switch' |
                 session.consumeOneTimeFlags();
                 
                 if (!exitReason && abortController.signal.aborted) {
+                    // Same ordering rule as onReady: records already in the queue belong to this
+                    // turn and must land before its end.
+                    await messageQueue.flush();
                     session.client.closeClaudeSessionTurn('cancelled');
                     session.client.sendSessionEvent({ type: 'message', message: 'Aborted by user' });
                 }
             } catch (e) {
                 logger.debug('[remote]: launch error', formatLaunchError(e));
                 if (!exitReason) {
+                    await messageQueue.flush();
                     session.client.closeClaudeSessionTurn('failed');
                     session.client.sendSessionEvent({ type: 'message', message: 'Process exited unexpectedly' });
                     continue;
@@ -1191,6 +1208,23 @@ export async function claudeRemoteLauncher(session: Session): Promise<'switch' |
     }
 
     return exitReason || 'exit';
+}
+
+/**
+ * Whether a prompt handed to the SDK now will be injected into the turn already running.
+ *
+ * `turnOpen` is the mapper's own open-turn state and covers every turn, including the ones
+ * Claude Code starts by itself for a background-task notification. `launchedTurnActive` plus
+ * `thinking` covers the brief window between handing over a launch's first prompt and the
+ * assistant record that opens its turn. A result clears all three: a prompt read after it
+ * starts a new turn, however recently the previous one ended.
+ */
+export function isSteeringPrompt(args: {
+    turnOpen: boolean;
+    launchedTurnActive: boolean;
+    thinking: boolean;
+}): boolean {
+    return args.turnOpen || (args.launchedTurnActive && args.thinking);
 }
 
 /**

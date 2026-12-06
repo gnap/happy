@@ -592,6 +592,13 @@ export async function runClaude(credentials: Credentials, options: StartOptions 
     // signal that closes any turn a previous process left open and tells every reader the
     // session is ready again.
     session.sendSessionEvent({ type: 'ready' });
+    // A resumed session keeps the metadata row it was created with, including the version that
+    // first ran it. Readers compare that field with the daemon's build to decide whether this
+    // session needs a restart, so a replaced process has to publish what it is actually running.
+    void session.updateMetadata((metadata) => metadata.version === BUILD_VERSION
+        ? metadata
+        : { ...metadata, version: BUILD_VERSION })
+        .catch((error) => logger.debug('[START] Failed to update session version', error));
     // A new process does not own the old process's background work. Leaving those entries in
     // agentState made clients draw a finished command (a push, for example) as running forever.
     session.updateAgentState((state) => ({ ...state, backgroundTasks: [], subagents: [] }));

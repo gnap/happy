@@ -9,8 +9,12 @@ export {
     mergeTask,
     toolTimeoutMs,
     scheduledWakeupTask,
+    backgroundTaskFromStarted,
+    backgroundTasksFromChangedFrame,
     type BackgroundTaskForApp,
+    type BackgroundTasksChangedEntry,
     type ClaudeSessionOpts,
+    type TaskStartedFrame,
 } from './claudeSession';
 
 /**

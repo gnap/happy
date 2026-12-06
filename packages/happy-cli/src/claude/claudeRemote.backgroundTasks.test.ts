@@ -7,7 +7,16 @@
  */
 
 import { describe, expect, it } from 'vitest';
-import { mergeTask, normalizeTaskType, scheduledWakeupTask, taskTypeOf, toolTimeoutMs, type BackgroundTaskForApp } from './claudeRemote';
+import {
+    backgroundTaskFromStarted,
+    backgroundTasksFromChangedFrame,
+    mergeTask,
+    normalizeTaskType,
+    scheduledWakeupTask,
+    taskTypeOf,
+    toolTimeoutMs,
+    type BackgroundTaskForApp,
+} from './claudeRemote';
 
 const task = (patch: Partial<BackgroundTaskForApp>): BackgroundTaskForApp => ({
     id: 't1',
@@ -68,6 +77,59 @@ describe('the vocabulary a task is named in', () => {
             task({ type: 'shell', description: 'Watch the build log', command: 'tail -f build.log' }),
         );
         expect(merged).toMatchObject({ type: 'monitor', description: 'Watch the build log', command: 'tail -f build.log' });
+    });
+});
+
+describe('the background-task frames', () => {
+    it('never turns a foreground command into background work', () => {
+        // Every ordinary Bash call emits task_started with is_backgrounded:false. Adding it to
+        // the rail is what made a normal tool run look like a background task.
+        const foreground = {
+            task_id: 'task-1',
+            tool_use_id: 'call-1',
+            description: 'Run the tests',
+            task_type: 'local_bash',
+            is_backgrounded: false,
+        };
+
+        expect(backgroundTaskFromStarted(foreground, 'Bash', undefined, 1)).toBeNull();
+        expect(backgroundTaskFromStarted({ ...foreground, is_backgrounded: undefined }, 'Bash', undefined, 1)).toBeNull();
+    });
+
+    it('describes a background task with the tool that started it', () => {
+        const task = backgroundTaskFromStarted({
+            task_id: 'task-1',
+            tool_use_id: 'call-1',
+            description: 'Run the tests',
+            task_type: 'local_bash',
+            is_backgrounded: true,
+        }, 'Bash', 5_000, 1_000);
+
+        expect(task).toMatchObject({
+            id: 'task-1',
+            type: 'shell',
+            status: 'running',
+            description: 'Run the tests',
+            startedAt: 1_000,
+            deadlineAt: 5_000,
+        });
+    });
+
+    it('reads the kind a background_tasks_changed frame actually sends', () => {
+        // The frame keys the kind as task_type and omits status: every entry is live.
+        expect(backgroundTasksFromChangedFrame([
+            { task_id: 'task-1', task_type: 'local_agent', subagent_type: 'general-purpose', description: 'Search' },
+        ])).toEqual([{
+            id: 'task-1',
+            type: 'subagent',
+            status: 'running',
+            description: 'Search',
+        }]);
+    });
+
+    it('treats an empty frame as no background work', () => {
+        expect(backgroundTasksFromChangedFrame([])).toEqual([]);
+        expect(backgroundTasksFromChangedFrame(undefined)).toEqual([]);
     });
 });
 

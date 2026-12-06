@@ -804,39 +804,42 @@ function mapClaudeLogMessageToSessionEnvelopesInternal(
     }
 
     if (message.type === 'system') {
-        // Task lifecycle: background tasks (Workflow, Agent, Monitor, etc.)
-        // emit tool-call-end envelopes so the App can show progress and results.
         const subtype = (message as Record<string, unknown>).subtype;
         const toolUseId = (message as Record<string, unknown>).tool_use_id;
         const taskId = (message as Record<string, unknown>).task_id;
-        if (subtype === 'task_notification' || subtype === 'task_started' || subtype === 'task_progress' || subtype === 'task_updated') {
-            logger.debug(`[mapper] SYSTEM ${subtype} tool_use_id=${toolUseId} task_id=${taskId} hasToolUseId=${typeof toolUseId === 'string' && toolUseId.length > 0}`);
-        }
-        if (typeof toolUseId === 'string' && toolUseId.length > 0) {
-            const turnId = ensureTurn(state, envelopes);
-            if (subtype === 'task_notification') {
-                // Final result — include summary for App display
-                const status = (message as Record<string, unknown>).status;
-                const summary = (message as Record<string, unknown>).summary;
-                logger.debug(`[mapper] EMIT tool-call-end for task_notification call=${toolUseId} status=${status}`);
-                envelopes.push(createEnvelope('agent', {
-                    t: 'tool-call-end',
-                    call: toolUseId,
-                    result: { task_notification: status, summary: typeof summary === 'string' ? summary : undefined },
-                }, { turn: turnId }));
-            } else if (subtype === 'task_started' || subtype === 'task_progress') {
-                // Progress update
-                const summary = (message as Record<string, unknown>).summary;
-                logger.debug(`[mapper] EMIT tool-call-end for ${subtype} call=${toolUseId}`);
-                envelopes.push(createEnvelope('agent', {
-                    t: 'tool-call-end',
-                    call: toolUseId,
-                    result: { [subtype]: summary ?? true },
-                }, { turn: turnId }));
+
+        /**
+         * A task lifecycle frame is not a tool result.
+         *
+         * Every Bash call — foreground or background — produces `task_started` and
+         * `task_notification` for the same tool_use_id the assistant already opened. The tool
+         * call has its own `tool_result` record (for a background command, the immediate
+         * "running in background" answer), and that record is what ends its card. Mapping these
+         * frames to tool-call-end marked the card finished when the command merely started, then
+         * again when it settled, and the duplicates were the source of tool rows that flickered
+         * between running and finished. They carry no result the App does not already receive.
+         */
+        if (subtype === 'task_started' || subtype === 'task_notification'
+            || subtype === 'task_progress' || subtype === 'task_updated') {
+            logger.debug(`[mapper] SYSTEM ${subtype} tool_use_id=${toolUseId} task_id=${taskId}`);
+
+            /**
+             * A completion that races the end of a turn wakes Claude in a turn nobody typed.
+             *
+             * The SDK does not echo the synthetic `<task-notification>` user record that the
+             * transcript carries, so the origin cannot be read from a user message here. This
+             * frame is the marker: the previous turn is already closed, and the next assistant
+             * record opens the wake-up turn. An in-flight user prompt owns its turn instead, so
+             * never take the origin from under it.
+             */
+            if (subtype === 'task_notification'
+                && state.currentTurnId === null
+                && !state.turnPromptId
+                && state.pendingTurnOrigin === undefined) {
+                state.pendingTurnOrigin = 'background-task';
             }
-        } else if (subtype === 'task_notification' || subtype === 'task_started' || subtype === 'task_progress') {
-            logger.debug(`[mapper] SKIP ${subtype} — no valid tool_use_id (got: ${JSON.stringify(toolUseId)})`);
         }
+
         return {
             currentTurnId: state.currentTurnId,
             envelopes,

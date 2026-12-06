@@ -67,6 +67,75 @@ export function taskTypeOf(tool: string | undefined, reported: string): string {
     return byTool ?? normalizeTaskType(reported);
 }
 
+/** The fields a `task_started` frame carries, including the one the SDK type omits. */
+export type TaskStartedFrame = {
+    task_id?: string;
+    tool_use_id?: string;
+    description?: string;
+    subagent_type?: string;
+    task_type?: string;
+    /**
+     * Whether this task keeps running after the tool call returns.
+     *
+     * Every foreground Bash command and every foreground subagent emits `task_started` too, with
+     * `false`; those are the turn's visible tool calls, never background work.
+     */
+    is_backgrounded?: boolean;
+};
+
+/**
+ * The App's row for a `task_started` frame, or null when the frame describes foreground work.
+ *
+ * The incremental live set exists only to cover the gap between Stop-hook snapshots, and a
+ * foreground task must never enter it: doing so put a "running shell task" in the activity rail
+ * for the length of every ordinary Bash call.
+ */
+export function backgroundTaskFromStarted(
+    started: TaskStartedFrame,
+    toolName: string | undefined,
+    deadlineAt: number | undefined,
+    now: number,
+): BackgroundTaskForApp | null {
+    if (!started.task_id || started.is_backgrounded !== true) return null;
+    return {
+        id: started.task_id,
+        type: taskTypeOf(toolName, started.task_type ?? started.subagent_type ?? 'task'),
+        status: 'running',
+        description: started.description ?? '',
+        startedAt: now,
+        ...(deadlineAt !== undefined ? { deadlineAt } : {}),
+    };
+}
+
+/** One entry of the SDK's `background_tasks_changed` frame. */
+export type BackgroundTasksChangedEntry = {
+    task_id: string;
+    /** The Stop-hook snapshot's spelling. */
+    type?: string;
+    /** The frame's own spelling. */
+    task_type?: string;
+    subagent_type?: string;
+    status?: string;
+    description?: string;
+};
+
+/**
+ * The live background tasks a `background_tasks_changed` frame reports.
+ *
+ * Every listed task is running, so a missing `status` means `running`, not unknown. The kind is
+ * `task_type` here; reading `type` named every task with an empty kind.
+ */
+export function backgroundTasksFromChangedFrame(
+    tasks: readonly BackgroundTasksChangedEntry[] | undefined,
+): BackgroundTaskForApp[] {
+    return (tasks ?? []).map((task) => ({
+        id: task.task_id,
+        type: normalizeTaskType(task.task_type ?? task.type ?? task.subagent_type ?? ''),
+        status: task.status ?? 'running',
+        description: task.description ?? '',
+    }));
+}
+
 /** How specific a kind is, so a coarse name never replaces a precise one. */
 const SPECIFICITY: Record<string, number> = { monitor: 2, subagent: 2, workflow: 2, shell: 1 };
 
@@ -259,7 +328,13 @@ export type ClaudeSessionOpts = {
 
     // Dynamic parameters
     nextMessage: (signal?: AbortSignal) => Promise<{ message: string, mode: EnhancedMode, meta?: unknown } | null>,
-    onReady: (result: SDKResultMessage) => void,
+    /**
+     * The turn's terminal result.
+     *
+     * May return a promise: the launcher flushes its ordered outgoing queue before it closes
+     * the turn, so the turn-end cannot overtake assistant records that are still queued.
+     */
+    onReady: (result: SDKResultMessage) => void | Promise<void>,
     /**
      * The session's loops failed. Any turn the protocol still has open belongs to this process
      * and must be closed here, or every reader keeps drawing a working turn for a process that
@@ -735,6 +810,15 @@ export class ClaudeSession {
      *  is replayed once they drain. */
     let stopDeferred = false;
     let deferredStopTimer: ReturnType<typeof setTimeout> | null = null;
+    /**
+     * Whether the SDK is currently running a model turn.
+     *
+     * Separate from `thinking`: a wake-up turn that Claude Code starts for a finished background
+     * task is real model work, but it is not the App waiting on a user prompt, so presence stays
+     * idle. The deferred stop below still has to know it is there — ending the served turn while
+     * that wake-up is in flight made a prompt sent during it a stashed message instead of a steer.
+     */
+    let modelTurnInFlight = false;
 
     /**
      * Ends the turn being served, leaving the process for the next one.
@@ -770,8 +854,10 @@ export class ClaudeSession {
         deferredStopTimer = setTimeout(() => {
             deferredStopTimer = null;
             if (!stopDeferred || liveBackgroundTasks.size > 0) return;
-            // A turn is running again — its result takes the normal stop path.
-            if (thinking) return;
+            // A turn is running again — its result takes the normal stop path. `thinking` misses
+            // the SDK's own task-notification wake-up turn, which deliberately does not touch
+            // presence, so the model's own turn marker has to guard this too.
+            if (modelTurnInFlight || thinking) return;
             logger.debug('[claudeRemote] background tasks drained — completing deferred stop');
             stopDeferred = false;
             endTurn();
@@ -990,6 +1076,16 @@ export class ClaudeSession {
     async function outputLoop(): Promise<void> {
         try {
             for await (const message of response) {
+                // A model run is in flight from its init/assistant record until its result. This
+                // includes the wake-up turn Claude Code starts by itself for a finished
+                // background task, which never sets presence thinking.
+                if (message.type === 'assistant'
+                    || (message.type === 'system' && message.subtype === 'init')) {
+                    modelTurnInFlight = true;
+                }
+                if (message.type === 'result') {
+                    modelTurnInFlight = false;
+                }
                 // Force-verbose: log every assistant message block type for debugging.
                 if (message.type === 'assistant') {
                     const ac = (message as any).message?.content;
@@ -1097,13 +1193,12 @@ export class ClaudeSession {
                 // here is the Stop hook, plus the per-task events below. Kept anyway: the two are
                 // not mutually exclusive, and a newer CLI may well resume sending it.
                 if (message.type === 'system' && (message as Record<string, unknown>).subtype === 'background_tasks_changed') {
-                    const tasks = (message as Record<string, unknown>).tasks as Array<{ task_id: string; type?: string; status?: string; description?: string }> | undefined;
-                    applyBackgroundTasks((tasks ?? []).map((task) => ({
-                        id: task.task_id,
-                        type: task.type ?? '',
-                        status: task.status ?? '',
-                        description: task.description ?? '',
-                    })));
+                    // This frame lists what is running and nothing else: it carries `task_type`
+                    // rather than the snapshot's `type`, and omits the status because every task
+                    // in it is live. Reading the wrong field gave every entry an empty kind, and
+                    // an empty status made the App's rail treat a live task as not running.
+                    const tasks = (message as Record<string, unknown>).tasks as BackgroundTasksChangedEntry[] | undefined;
+                    applyBackgroundTasks(backgroundTasksFromChangedFrame(tasks));
                 }
 
                 opts.onMessage(message);
@@ -1132,31 +1227,28 @@ export class ClaudeSession {
                     }
                 }
 
-                // Background task lifecycle (Workflow, Agent, etc.)
-                // Route through onMessage so the App receives progress envelopes.
-                if (message.type === 'system'
-                    && (message.subtype === 'task_notification'
-                        || message.subtype === 'task_started'
-                        || message.subtype === 'task_progress')) {
-                    opts.onMessage(message);
-                }
-
                 // Keep the live set current between snapshots, so a task that starts mid-turn is
                 // already accounted for by the time the result arrives. Both events carry the same
                 // `task_id` space as the Stop hook's snapshot, so the three sources agree.
+                //
+                // Only frames that say `is_backgrounded: true` belong here. Every foreground
+                // Bash call and every foreground subagent also emits `task_started` and
+                // `task_notification` — with `is_backgrounded: false` — and adding those made a
+                // normal tool run look like background work in the App's rail. The Stop hook's
+                // snapshot and `background_tasks_changed` are the authority for anything this
+                // incremental set does not catch.
                 if (message.type === 'system' && message.subtype === 'task_started') {
-                    const started = message as { task_id?: string; tool_use_id?: string; description?: string; subagent_type?: string; task_type?: string };
-                    if (started.task_id) {
-                        liveBackgroundTasks.add(started.task_id);
-                        const deadlineAt = started.tool_use_id ? toolDeadlineByCallId.get(started.tool_use_id) : undefined;
-                        backgroundTaskSummaries.set(started.task_id, {
-                            id: started.task_id,
-                            type: taskTypeOf(started.tool_use_id ? toolNamesByCallId.get(started.tool_use_id) : undefined, started.task_type ?? started.subagent_type ?? 'task'),
-                            status: 'running',
-                            description: started.description ?? '',
-                            startedAt: Date.now(),
-                            ...(deadlineAt !== undefined ? { deadlineAt } : {}),
-                        });
+                    const started = message as TaskStartedFrame;
+                    const deadlineAt = started.tool_use_id ? toolDeadlineByCallId.get(started.tool_use_id) : undefined;
+                    const task = backgroundTaskFromStarted(
+                        started,
+                        started.tool_use_id ? toolNamesByCallId.get(started.tool_use_id) : undefined,
+                        deadlineAt,
+                        Date.now(),
+                    );
+                    if (task) {
+                        liveBackgroundTasks.add(task.id);
+                        backgroundTaskSummaries.set(task.id, task);
                         emitBackgroundTasks();
                     }
                 }
@@ -1169,22 +1261,11 @@ export class ClaudeSession {
                     }
                 }
 
-                // Wake Claude on background task completion so it can process
-                // the results even if the turn already ended. Skipped while a stop is
-                // deferred: there Claude Code runs its own wrap-up turn for the task
-                // (a result with origin.kind === 'task-notification'), and pushing here
-                // too would queue a duplicate turn.
-                if (message.type === 'system' && message.subtype === 'task_notification' && !thinking && !stopDeferred) {
-                    const tn = message as any;
-                    if (tn.status === 'completed' && !messages.done) {
-                        logger.debug('[claudeRemote] Background task completed — waking Claude');
-                        updateThinking(true);
-                        messages.push({
-                            type: 'user',
-                            message: { role: 'user', content: tn.summary || 'Task completed.' },
-                        });
-                    }
-                }
+                // Claude Code wakes itself for a finished background task: it queues its own
+                // `<task-notification>` prompt and runs the wake-up turn (`result.origin.kind ===
+                // 'task-notification'`, observed on 2.1.319). Pushing a second user prompt for the
+                // same completion queued a duplicate turn and put an untyped user bubble in the
+                // conversation. The CLI only observes here; the SDK owns the wake-up.
 
                 // Result handling
                 if (message.type === 'result') {
@@ -1198,6 +1279,8 @@ export class ClaudeSession {
                     if (isTaskNotification && !hasTerminalReason) {
                         logger.debug('[claudeRemote] Task-notification (interstitial) — feeding result back to Claude');
                         const taskResult = (message as unknown as SDKResultMessage).result || '';
+                        // The same model turn continues past this result.
+                        modelTurnInFlight = true;
                         updateThinking(true);
                         if (!messages.done) {
                             messages.push({
@@ -1212,7 +1295,7 @@ export class ClaudeSession {
                     // Notify App but leave the input loop alone.
                     if (isTaskNotification && hasTerminalReason) {
                         logger.debug('[claudeRemote] Task-notification (terminal) — reporting, not touching input loop');
-                        opts.onReady(message as unknown as SDKResultMessage);
+                        await opts.onReady(message as unknown as SDKResultMessage);
                         // This turn ran because a background task finished. If it did not
                         // spawn a replacement, the user turn that was waiting on those
                         // tasks can finally stop.
@@ -1227,7 +1310,7 @@ export class ClaudeSession {
                         opts.onCompletionEvent?.('Compaction completed');
                         isCompactCommand = false;
                     }
-                    opts.onReady(message as unknown as SDKResultMessage);
+                    await opts.onReady(message as unknown as SDKResultMessage);
 
                     // Opportunistically continue in-process with a pending inbox turn.
                     // Mirrors the interstitial task-notification path: push the inbox
@@ -1237,6 +1320,7 @@ export class ClaudeSession {
                     const inboxPrompt = opts.tryConsumeInboxTurn?.();
                     if (inboxPrompt && !messages.done) {
                         logger.debug('[claudeRemote] Continuing in-process with inbox turn');
+                        modelTurnInFlight = true;
                         updateThinking(true);
                         messages.push({
                             type: 'user',
