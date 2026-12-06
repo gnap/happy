@@ -18,6 +18,7 @@ import { Typography } from '@/constants/Typography';
 import { Session } from '@/sync/storageTypes';
 import { StatusDot } from './StatusDot';
 import { formatMessageTime } from '@/sync/messageDividers';
+import { sessionLastTurnEndAt } from '@/sync/sessionActivity';
 import { SessionStatusDot } from './SessionStatusDot';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { useHasSidebar } from '@/utils/responsive';
@@ -737,9 +738,9 @@ const SessionItem = React.memo(({ session, selected, isFirst, isLast, carded, si
                     {isFetching && (
                         <ActivityIndicator size="small" style={styles.fetchingIndicator} />
                     )}
-                    {!sidebar && (
+                    {!sidebar && sessionLastTurnEndAt(session) !== undefined && (
                         <Text style={styles.sessionTime}>
-                            {formatMessageTime(session.updatedAt, undefined, t('time.yesterday'))}
+                            {formatMessageTime(sessionLastTurnEndAt(session)!, undefined, t('time.yesterday'))}
                         </Text>
                     )}
                 </View>

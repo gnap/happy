@@ -20,6 +20,7 @@ import { CompactGitStatus } from './CompactGitStatus';
 import { ProjectGitStatus } from './ProjectGitStatus';
 import { t } from '@/text';
 import { formatMessageTime } from '@/sync/messageDividers';
+import { sessionLastTurnEndAt } from '@/sync/sessionActivity';
 import { useNavigateToSession } from '@/hooks/useNavigateToSession';
 import { useHasSidebar } from '@/utils/responsive';
 import { useHappyAction } from '@/hooks/useHappyAction';
@@ -543,9 +544,9 @@ const CompactSessionRow = React.memo(({ session, selected, showBorder, carded, s
                         {sessionName}
                     </Text>
                     <SessionRowStatusIndicators session={session} needsRestart={needsRestart} />
-                    {!sidebar && (
+                    {!sidebar && sessionLastTurnEndAt(session) !== undefined && (
                         <Text style={styles.sessionTime}>
-                            {formatMessageTime(session.updatedAt, undefined, t('time.yesterday'))}
+                            {formatMessageTime(sessionLastTurnEndAt(session)!, undefined, t('time.yesterday'))}
                         </Text>
                     )}
                 </View>

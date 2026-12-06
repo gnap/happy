@@ -85,6 +85,21 @@ leaving behind.
 5. If a deliberate difference remains (our custom chat header, a
    product-specific row), record it as a decision beside the unified
    reference. Do not leave it as an unexplained mismatch.
+6. A session row's timestamp is **the end of the most recent turn**, not
+   `session.updatedAt`, the last message, or `createdAt`. The CLI writes
+   `metadata.lastTurnEndAt` when a turn-end envelope is sent; the row shows
+   that value and **shows no time at all** without it (the official app does
+   not guarantee a timestamp either). `updatedAt` moves on background writes
+   (heartbeat, metadata mirror, roster import), and the last message of a
+   turn is usually a tool call, so neither means "the agent stopped". The
+   daemon's `lastMessageAt` and `createdAt` are ordering-only fallbacks in
+   `sessionActivityAt`, never labels.
+7. A daemon replacement page is the newest page, and a page is byte-bounded:
+   carry the daemon window's older messages across the replacement and treat
+   a pruned anchor (`reset`) as "go to the tail", not as a page to join. A
+   reset page starts at the oldest end of the log, so joining it to the held
+   window skips everything between and looks like the old conversation was
+   erased.
 
 ## Audit status, 2026-12-06
 

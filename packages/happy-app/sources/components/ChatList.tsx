@@ -756,10 +756,14 @@ const ChatListInternal = React.memo((props: {
     const listFooter = useMemo(() => (
         props.isLoadingOlder
             ? <><OlderMessagesLoader /><ListHeader /></>
-            : (props.olderError || props.olderPaused)
+            // `hasOlderMessages` is the gate, not a pause: a conversation whose loaded page fits
+            // the viewport has nothing to scroll, so `onEndReached` never fires and the history
+            // behind it is unreachable without a control. The button is the visual top of the
+            // inverted list, where older messages would appear.
+            : (props.hasOlderMessages || props.olderError || props.olderPaused)
                 ? <><OlderPagingFooter error={props.olderError} onPress={handleLoadOlder} /><ListHeader /></>
                 : <ListHeader />
-    ), [props.isLoadingOlder, props.olderError, props.olderPaused, handleLoadOlder]);
+    ), [props.hasOlderMessages, props.isLoadingOlder, props.olderError, props.olderPaused, handleLoadOlder]);
 
     return (
         <FlatList<ChatRow>

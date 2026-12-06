@@ -36,6 +36,21 @@ export const MetadataSchema = z.object({
         text: z.string(),
         updatedAt: z.number()
     }).optional(),
+    /**
+     * When the session last carried a message, stamped by whichever client wrote it.
+     *
+     * The home list orders by this rather than `updatedAt`; see `sessionActivityAt`.
+     */
+    lastMeaningfulMessageAt: z.number().optional(),
+    /**
+     * When the most recent turn of the main conversation finished, written by the CLI.
+     *
+     * This is the only timestamp the list labels a row with: a message, a heartbeat or a roster
+     * write is not an ended turn, and a label that says "last active" must mean the agent stopped
+     * working. Absent until a turn ends and on sessions from an older CLI — the row then shows no
+     * time at all rather than a fabricated one.
+     */
+    lastTurnEndAt: z.number().optional(),
     machineId: z.string().optional(),
     /**
      * The session lineage's public name, minted by the CLI and stable across restarts and server
@@ -219,6 +234,15 @@ export interface Session {
     seq: number,
     createdAt: number,
     updatedAt: number,
+    /**
+     * When the session's own message log last gained an entry, from the machine that owns it.
+     *
+     * The lane the daemon supplies directly: `updatedAt` advances for state writes that are not
+     * messages, so it cannot be shown as "last active". Absent for a machine that does not
+     * publish it (an older CLI, or a relay row narrowed before the field existed); readers fall
+     * back through `sessionActivityAt`.
+     */
+    lastMessageAt?: number,
     active: boolean,
     activeAt: number,
     metadata: Metadata | null,

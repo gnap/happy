@@ -17,6 +17,7 @@ import { storage } from '@/sync/storage';
 import { Modal } from '@/modal';
 import { t } from '@/text';
 import { formatMessageTime } from '@/sync/messageDividers';
+import { sessionLastTurnEndAt } from '@/sync/sessionActivity';
 import { useNavigateToSession } from '@/hooks/useNavigateToSession';
 import { useHasSidebar } from '@/utils/responsive';
 import { ProjectGitStatus } from './ProjectGitStatus';
@@ -425,9 +426,11 @@ const CompactSessionRow = React.memo(({ session, selected, showBorder, carded }:
                     >
                         {sessionName}
                     </Text>
-                    <Text style={styles.sessionTime}>
-                        {formatMessageTime(session.updatedAt, undefined, t('time.yesterday'))}
-                    </Text>
+                    {sessionLastTurnEndAt(session) !== undefined && (
+                        <Text style={styles.sessionTime}>
+                            {formatMessageTime(sessionLastTurnEndAt(session)!, undefined, t('time.yesterday'))}
+                        </Text>
+                    )}
                 </View>
                 <Text style={styles.sessionSubtitle} numberOfLines={1}>
                     {getSessionSubtitle(session)}
