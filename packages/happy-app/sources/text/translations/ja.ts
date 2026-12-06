@@ -804,6 +804,10 @@ export const ja: TranslationStructure = {
         expand: '拡大',
         collapse: '縮小',
         allFiles: 'すべてのファイル',
+        changes: '変更',
+        changedCount: ({ count }: { count: number }) => `${count} 件変更`,
+        listLayout: 'リスト',
+        treeLayout: 'ツリー',
         recentFiles: '最近',
     },
 

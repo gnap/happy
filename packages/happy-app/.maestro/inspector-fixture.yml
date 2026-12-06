@@ -36,11 +36,19 @@ appId: ${APP_ID}
 - assertVisible:
     id: "inspector-files"
 - assertVisible:
-    id: "inspector-files-browse"
+    id: "file-folder-src"
 - assertVisible:
-    id: "inspector-file-src/app.tsx"
+    id: "file-folder-src/nested"
 - tapOn:
-    id: "inspector-file-src/app.tsx"
+    id: "file-folder-src/nested"
+- assertVisible:
+    id: "file-entry-src/nested/deep.ts"
+- tapOn:
+    id: "file-browser-scope-changed"
+- assertVisible:
+    id: "file-entry-src/app.tsx"
+- tapOn:
+    id: "file-entry-src/app.tsx"
 - assertVisible:
     id: "inspector-diff"
 - assertVisible:

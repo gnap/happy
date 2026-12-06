@@ -756,6 +756,10 @@ export const ru: TranslationStructure = {
         expand: 'Развернуть',
         collapse: 'Свернуть',
         allFiles: 'Все файлы',
+        changes: 'Изменения',
+        changedCount: ({ count }: { count: number }) => `${count} изменено`,
+        listLayout: 'Список',
+        treeLayout: 'Дерево',
         recentFiles: 'Недавние',
     },
 

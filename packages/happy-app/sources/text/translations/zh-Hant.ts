@@ -747,6 +747,10 @@ export const zhHant: TranslationStructure = {
         expand: '展開',
         collapse: '收合',
         allFiles: '所有檔案',
+        changes: '變更',
+        changedCount: ({ count }: { count: number }) => `${count} 項變更`,
+        listLayout: '清單',
+        treeLayout: '樹',
         recentFiles: '最近開啟',
     },
 

@@ -801,6 +801,10 @@ export const it: TranslationStructure = {
         expand: 'Espandi',
         collapse: 'Riduci',
         allFiles: 'Tutti i file',
+        changes: 'Modifiche',
+        changedCount: ({ count }: { count: number }) => `${count} modificati`,
+        listLayout: 'Elenco',
+        treeLayout: 'Albero',
         recentFiles: 'Recenti',
     },
 

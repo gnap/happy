@@ -585,12 +585,25 @@ test('the inspector Files and Diff panes render their fixture', async ({ context
 
     const filesPanel = page.getByTestId('inspector-files');
     await expect(filesPanel).toBeVisible();
-    // The pane lists changed files only; the full browser with folder depth is one tap away.
-    await expect(page.getByTestId('inspector-files-browse')).toBeVisible();
-    await expect(page.getByText('fixture/inspector')).toBeVisible();
-    const changed = page.getByTestId('inspector-file-src/app.tsx');
+
+    // All files is the directory tree: root folders land open and a nested folder discloses.
+    await expect(page.getByTestId('file-folder-src')).toBeVisible();
+    await expect(page.getByTestId('file-folder-src/nested')).toBeVisible();
+    await expect(page.getByTestId('file-entry-README.md')).toBeVisible();
+    await page.getByTestId('file-folder-src/nested').click();
+    await expect(page.getByTestId('file-entry-src/nested/deep.ts')).toBeVisible();
+
+    // Search is part of the same browser and answers from the whole tree, flat.
+    await page.getByTestId('file-browser-search').fill('deep');
+    await expect(page.getByTestId('file-entry-src/nested/deep.ts')).toBeVisible();
+    await expect(page.getByTestId('file-entry-README.md')).toHaveCount(0);
+    await page.getByTestId('file-browser-search').fill('');
+
+    // Changes is the same browser's flat scope; a changed file opens its diff.
+    await page.getByTestId('file-browser-scope-changed').click();
+    const changed = page.getByTestId('file-entry-src/app.tsx');
     await expect(changed).toBeVisible();
-    await expect(page.getByTestId('inspector-file-README.md')).toBeVisible();
+    await expect(page.getByTestId('file-entry-README.md')).toBeVisible();
 
     await changed.click();
     await expect(page.getByTestId('inspector-diff')).toBeVisible();

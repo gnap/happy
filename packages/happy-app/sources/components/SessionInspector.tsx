@@ -11,14 +11,15 @@ import { SessionActivityRail } from '@/components/SessionActivityRail';
 import { DiffText } from '@/components/diff/DiffText';
 import { diffChangeState, diffStats } from '@/components/diff/annotateDiff';
 import { DiffHeaderActions } from '@/components/diff/DiffHeaderActions';
-import { FileIcon } from '@/components/FileIcon';
 import { sync } from '@/sync/sync';
 import { useSessionGitStatus, useSessionProjectGitStatus } from '@/sync/storage';
-import type { GitStatusFiles, GitFileStatus } from '@/sync/gitStatusFiles';
+import type { GitStatusFiles } from '@/sync/gitStatusFiles';
 import type { AgentState, GitStatus, Session } from '@/sync/storageTypes';
 import { getSessionName, useSessionStatus } from '@/utils/sessionUtils';
 import { encodeFilePathParam } from '@/utils/filePathParam';
 import { GOAL_STATUS_ICONS, type GoalStatus } from '@/utils/goalUtils';
+import { loadFileIndex, type FileItem } from '@/sync/suggestionFile';
+import { FileBrowser } from './files/FileBrowser';
 import type { ActivityTask } from '@/utils/activityTasks';
 
 export type SessionInspectorTab = 'activity' | 'session' | 'files' | 'diff';
@@ -48,6 +49,7 @@ export interface SessionInspectorProps {
      */
     fixture?: {
         files?: GitStatusFiles | null;
+        allFiles?: FileItem[] | null;
         diff?: string | null;
     };
 }
@@ -173,7 +175,9 @@ export function SessionInspector({
                         changes={changes}
                         selectedPath={selectedPath}
                         onOpenFile={openFile}
-                        onBrowseFiles={() => router.push(`/session/${sessionId}/files`)}
+                        onOpenFullFile={(path) => router.push(
+                            `/session/${sessionId}/file?path=${encodeFilePathParam(path)}`,
+                        )}
                         fixture={fixture}
                     />
                 ) : null}
@@ -260,31 +264,34 @@ function FilesPanel({
     changes,
     selectedPath,
     onOpenFile,
-    onBrowseFiles,
+    onOpenFullFile,
     fixture,
 }: {
     sessionId: string;
     changes?: GitStatus | null;
     selectedPath: string | null;
     onOpenFile: (path: string) => void;
-    /** The full directory browser with folder depth; this pane lists changed files only. */
-    onBrowseFiles: () => void;
+    /** All-files scope opens the viewer; Changes scope opens the diff in the next tab. */
+    onOpenFullFile: (path: string) => void;
     fixture?: SessionInspectorProps['fixture'];
 }) {
-    const { theme } = useUnistyles();
     const usingFixture = fixture !== undefined;
     const [files, setFiles] = React.useState<GitStatusFiles | null>(fixture?.files ?? null);
-    const [loading, setLoading] = React.useState(!usingFixture);
+    const [items, setItems] = React.useState<FileItem[] | null>(fixture?.allFiles ?? null);
+    const [loadingChanges, setLoadingChanges] = React.useState(!usingFixture);
+    const [loadingAll, setLoadingAll] = React.useState(!usingFixture);
     const lastUpdatedAt = changes?.lastUpdatedAt ?? 0;
 
     React.useEffect(() => {
         if (usingFixture) {
             setFiles(fixture?.files ?? null);
-            setLoading(false);
+            setItems(fixture?.allFiles ?? null);
+            setLoadingChanges(false);
+            setLoadingAll(false);
             return;
         }
         let cancelled = false;
-        setLoading(true);
+        setLoadingChanges(true);
         void sync.getGitStatusFiles(sessionId)
             .then((result) => {
                 if (!cancelled) setFiles(result);
@@ -293,77 +300,37 @@ function FilesPanel({
                 if (!cancelled) setFiles(null);
             })
             .finally(() => {
-                if (!cancelled) setLoading(false);
+                if (!cancelled) setLoadingChanges(false);
+            });
+        setLoadingAll(true);
+        void loadFileIndex(sessionId)
+            .then((result) => {
+                if (!cancelled) setItems(result);
+            })
+            .catch(() => {
+                if (!cancelled) setItems(null);
+            })
+            .finally(() => {
+                if (!cancelled) setLoadingAll(false);
             });
         return () => { cancelled = true; };
-    }, [usingFixture, sessionId, lastUpdatedAt, fixture?.files]);
-
-    const rows = React.useMemo(() => {
-        const seen = new Set<string>();
-        const out: GitFileStatus[] = [];
-        for (const file of [...(files?.stagedFiles ?? []), ...(files?.unstagedFiles ?? [])]) {
-            if (seen.has(file.fullPath)) continue;
-            seen.add(file.fullPath);
-            out.push(file);
-        }
-        return out;
-    }, [files]);
+    }, [usingFixture, sessionId, lastUpdatedAt, fixture?.files, fixture?.allFiles]);
 
     return (
-        <ScrollView testID="inspector-files" contentContainerStyle={styles.panelContent} showsVerticalScrollIndicator={false}>
-            <View style={styles.filesHeader}>
-                {files?.branch ? (
-                    <View style={styles.filesBranch}>
-                        <Ionicons name="git-branch-outline" size={14} color={theme.colors.textSecondary} />
-                        <Text style={styles.filesBranchText} numberOfLines={1}>{files.branch}</Text>
-                    </View>
-                ) : null}
-                <Pressable
-                    testID="inspector-files-browse"
-                    onPress={onBrowseFiles}
-                    hitSlop={8}
-                    accessibilityRole="button"
-                    accessibilityLabel={t('files.allFiles')}
-                    style={styles.filesBrowse}
-                >
-                    <Ionicons name="folder-open-outline" size={15} color={theme.colors.textLink} />
-                    <Text style={styles.filesBrowseText}>{t('files.allFiles')}</Text>
-                </Pressable>
-            </View>
-            {loading ? (
-                <ActivityIndicator size="small" style={styles.panelLoading} color={theme.colors.textSecondary} />
-            ) : rows.length === 0 ? (
-                <Text style={styles.emptyText}>{t('files.noChanges')}</Text>
-            ) : (
-                rows.map((file) => {
-                    const selected = file.fullPath === selectedPath;
-                    const color = file.status === 'added' || file.status === 'untracked'
-                        ? theme.colors.gitAddedText
-                        : file.status === 'deleted'
-                            ? theme.colors.gitRemovedText
-                            : file.status === 'renamed'
-                                ? theme.colors.textLink
-                                : theme.colors.textSecondary;
-                    return (
-                        <Pressable
-                            key={file.fullPath}
-                            testID={`inspector-file-${file.fullPath}`}
-                            onPress={() => onOpenFile(file.fullPath)}
-                            style={[styles.fileRow, selected ? styles.fileRowSelected : null]}
-                        >
-                            <FileIcon fileName={file.fileName} size={18} />
-                            <View style={styles.fileBody}>
-                                <Text style={styles.fileName} numberOfLines={1}>{file.fileName}</Text>
-                                <Text style={styles.filePath} numberOfLines={1}>{file.filePath}</Text>
-                            </View>
-                            <Text style={[styles.fileStatus, { color }]}>
-                                {statusLetter(file.status)}
-                            </Text>
-                        </Pressable>
-                    );
-                })
-            )}
-        </ScrollView>
+        <FileBrowser
+            testID="inspector-files"
+            items={items}
+            changes={files}
+            loading={loadingChanges || loadingAll}
+            selectedPath={selectedPath}
+            onOpenFile={(path, scope) => {
+                if (scope === 'changed') {
+                    onOpenFile(path);
+                } else {
+                    onOpenFullFile(path);
+                }
+            }}
+        />
     );
 }
 
@@ -461,16 +428,6 @@ function DiffPanel({
             )}
         </View>
     );
-}
-
-function statusLetter(status: GitFileStatus['status']): string {
-    switch (status) {
-        case 'added': return 'A';
-        case 'deleted': return 'D';
-        case 'renamed': return 'R';
-        case 'untracked': return 'U';
-        default: return 'M';
-    }
 }
 
 const styles = StyleSheet.create((theme) => ({
@@ -576,67 +533,6 @@ const styles = StyleSheet.create((theme) => ({
     settingsButtonText: {
         fontSize: 13,
         ...Typography.ui('medium'),
-    },
-    filesHeader: {
-        flexDirection: 'row',
-        alignItems: 'center',
-        gap: 8,
-        paddingBottom: 4,
-    },
-    filesBranch: {
-        flexDirection: 'row',
-        alignItems: 'center',
-        gap: 6,
-        flex: 1,
-        minWidth: 0,
-    },
-    filesBrowse: {
-        flexDirection: 'row',
-        alignItems: 'center',
-        gap: 4,
-    },
-    filesBrowseText: {
-        fontSize: 11,
-        lineHeight: 15,
-        color: theme.colors.textLink,
-        ...Typography.ui('medium'),
-    },
-    filesBranchText: {
-        flex: 1,
-        fontSize: 12,
-        color: theme.colors.textSecondary,
-        ...Typography.ui('medium'),
-    },
-    fileRow: {
-        flexDirection: 'row',
-        alignItems: 'center',
-        gap: 8,
-        paddingVertical: 6,
-        paddingHorizontal: 4,
-        borderRadius: 6,
-    },
-    fileRowSelected: {
-        backgroundColor: theme.colors.surfaceHighest,
-    },
-    fileBody: {
-        flex: 1,
-        minWidth: 0,
-    },
-    fileName: {
-        fontSize: 13,
-        lineHeight: 17,
-        color: theme.colors.text,
-        ...Typography.ui('medium'),
-    },
-    filePath: {
-        fontSize: 11,
-        lineHeight: 15,
-        color: theme.colors.textSecondary,
-        ...Typography.ui('regular'),
-    },
-    fileStatus: {
-        fontSize: 11,
-        ...Typography.ui('semiBold'),
     },
     emptyText: {
         fontSize: 13,

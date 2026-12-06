@@ -29,21 +29,15 @@ appId: ${APP_ID}
     id: "inspector-tab-files"
 - extendedWaitUntil:
     visible:
-      id: "inspector-file-demo.ts"
+      id: "inspector-files"
     timeout: 30000
-# The changed-files pane is flat; All files carries the full directory tree and its depth.
-- tapOn:
-    id: "inspector-files-browse"
+# All files is the tree: root folders are open, a nested folder discloses it depth.
 - extendedWaitUntil:
     visible:
       id: "file-folder-src"
     timeout: 30000
-- tapOn:
-    id: "file-folder-src"
-- extendedWaitUntil:
-    visible:
-      id: "file-folder-src/nested"
-    timeout: 30000
+- assertVisible:
+    id: "file-folder-src/nested"
 - tapOn:
     id: "file-folder-src/nested"
 - extendedWaitUntil:
@@ -51,15 +45,16 @@ appId: ${APP_ID}
       id: "file-entry-src/nested/deep.ts"
     timeout: 30000
 - takeScreenshot: "real-file-browser"
+# Changes is the same browser's flat scope; its rows open the diff.
 - tapOn:
-    id: "BackButton"
-- waitForAnimationToEnd
+    id: "file-browser-scope-changed"
 - extendedWaitUntil:
     visible:
-      id: "inspector-file-demo.ts"
+      id: "file-entry-demo.ts"
     timeout: 30000
+- takeScreenshot: "real-file-changes"
 - tapOn:
-    id: "inspector-file-demo.ts"
+    id: "file-entry-demo.ts"
 - extendedWaitUntil:
     visible:
       id: "inspector-diff"
@@ -89,10 +84,16 @@ appId: ${APP_ID}
     id: "inspector-tab-files"
 - extendedWaitUntil:
     visible:
-      id: "inspector-file-large.txt"
+      id: "inspector-files"
     timeout: 30000
 - tapOn:
-    id: "inspector-file-large.txt"
+    id: "file-browser-scope-changed"
+- extendedWaitUntil:
+    visible:
+      id: "file-entry-large.txt"
+    timeout: 30000
+- tapOn:
+    id: "file-entry-large.txt"
 - extendedWaitUntil:
     visible:
       id: "inspector-diff"

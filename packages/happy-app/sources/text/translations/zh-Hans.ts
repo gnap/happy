@@ -748,6 +748,10 @@ export const zhHans: TranslationStructure = {
         expand: '展开',
         collapse: '收起',
         allFiles: '所有文件',
+        changes: '更改',
+        changedCount: ({ count }: { count: number }) => `${count} 项更改`,
+        listLayout: '列表',
+        treeLayout: '树',
         recentFiles: '最近打开',
     },
 

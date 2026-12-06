@@ -216,10 +216,10 @@ PATH="$JAVA_HOME/bin:$PATH" \
   packages/happy-app/.maestro/real-file-route.yml
 ```
 
-The flow opens the running dev session, swipes the inspector in, and uses **All files** in the
-Files pane to walk `src/` → `src/nested/` → `deep.ts` (the full browser's folder depth). It then
-opens `demo.ts` → Diff → expand into `/session/:id/file`, checks the line count, change state and
-wrap switch, and finally opens `large.txt` and sees the truncation notice. The large preview is drawn in line-boundary chunks
+The flow opens the running dev session, swipes the inspector in, and walks the Files pane's All
+files tree `src/` → `src/nested/` → `deep.ts`. It switches the same browser to Changes, opens
+`demo.ts` → Diff → expand into `/session/:id/file`, checks the line count, change state and wrap
+switch, and finally opens `large.txt` and sees the truncation notice. The large preview is drawn in line-boundary chunks
 (`splitCodeChunks`) because a single native Text stops rendering past tens of kilobytes.
 
 Validated screenshots in this worktree:
@@ -233,7 +233,8 @@ Validated screenshots in this worktree:
 | `.dev-loop/artifacts/dev-tests.png` | web in-app test page (`/dev/tests`) |
 | `.dev-loop/artifacts/ios-activity-rail-fixture.png` | iOS populated rail: goals → scheduled → background tasks → sub-agents |
 | `.dev-loop/artifacts/ios-dev-tests.png` | iOS in-app test page layout |
-| `.dev-loop/artifacts/ios-real-file-browser.png` | iOS full file browser: breadcrumbs and nested folders |
+| `.dev-loop/artifacts/ios-real-file-browser.png` | iOS file browser: All files tree with nested folders |
+| `.dev-loop/artifacts/ios-real-file-changes.png` | iOS file browser: Changes scope with count, +/− totals and flat/tree switch |
 | `.dev-loop/artifacts/ios-real-file-viewer.png` | iOS real file route: `demo.ts` with line count, change state and wrap |
 | `.dev-loop/artifacts/ios-real-file-viewer-large.png` | iOS real file route: 20,000-line preview, gutter and truncation notice |
 

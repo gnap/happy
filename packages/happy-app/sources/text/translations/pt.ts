@@ -746,6 +746,10 @@ export const pt: TranslationStructure = {
         expand: 'Expandir',
         collapse: 'Recolher',
         allFiles: 'Todos os arquivos',
+        changes: 'Alterações',
+        changedCount: ({ count }: { count: number }) => `${count} alterados`,
+        listLayout: 'Lista',
+        treeLayout: 'Árvore',
         recentFiles: 'Recentes',
     },
 

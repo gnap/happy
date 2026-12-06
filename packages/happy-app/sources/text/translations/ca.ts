@@ -746,6 +746,10 @@ export const ca: TranslationStructure = {
         expand: 'Amplia',
         collapse: 'Redueix',
         allFiles: 'Tots els fitxers',
+        changes: 'Canvis',
+        changedCount: ({ count }: { count: number }) => `${count} canviats`,
+        listLayout: 'Llista',
+        treeLayout: 'Arbre',
         recentFiles: 'Recents',
     },
 
