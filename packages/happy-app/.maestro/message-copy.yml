@@ -40,15 +40,19 @@ appId: ${APP_ID}
 # The person's own block.
 - longPressOn: "Can you help me debug my application.*"
 - extendedWaitUntil:
-    visible: "Copy"
+    visible:
+      id: "message-copy-menu"
     timeout: 15000
 - takeScreenshot: "copy-menu-user"
-- tapOn: "Copy"
+- tapOn:
+    id: "message-copy-action"
 - waitForAnimationToEnd
 # The assistant's prose under it.
 - longPressOn: "I'll help you debug.*"
 - extendedWaitUntil:
-    visible: "Copy"
+    visible:
+      id: "message-copy-menu"
     timeout: 15000
 - takeScreenshot: "copy-menu-agent"
-- tapOn: "Copy"
+- tapOn:
+    id: "message-copy-action"

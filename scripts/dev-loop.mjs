@@ -482,6 +482,10 @@ async function main() {
     await seedDevSession(account);
     await seedCacheSession(account, { tag: 'happy-dev-cache-claude', flavor: 'claude', count: 260 });
     await seedCacheSession(account, { tag: 'happy-dev-cache-codex', flavor: 'codex', count: 160 });
+    // Opt-in large session for the Batch F scrolling measurement. The normal suite stays light.
+    if (process.env.HAPPY_DEV_LOOP_LARGE === '1') {
+        await seedCacheSession(account, { tag: 'happy-dev-large', flavor: 'claude', count: 2000 });
+    }
 
     if (serverOnly) {
         log(`server kept running at ${serverUrl}`);

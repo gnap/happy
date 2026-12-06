@@ -241,33 +241,57 @@ independently.
 
 ## 7. Verification
 
-Status 2026-12-05: the isolated web loop runs its full suite green — 17/17 — against a fixture
-seeded by the runner (`happy-dev-session`: one encrypted session plus a session-protocol user
-message). The suite no longer depends on a paired daemon. The iOS simulator lane is also
-operational: JDK 21, Maestro 2.13.0, a simulator build, and a restore flow that handles the
-dev-menu onboarding and the review prompt; `.dev-loop/artifacts/ios-home.png` is captured from the
-authenticated home.
+Status 2026-12-06 (Batch F review). The web loop is green at 25/25 and the iOS
+lane plus all chat/visual flows now pass. The flows were made language-
+independent where they previously asserted English copy:
 
-- `yarn typecheck` passes.
-- Web dev-loop: 17 tests pass.
-- Maestro: `restore-dev-account.yml`, `home-layout.yml`,
-  `inspector-fixture.yml` and `activity-rail-fixture.yml` pass on the dedicated
-  simulator. `home-layout.yml` reads the composer by `composer-input`, and the
-  fixture flow's header back tap accepts `Back|返回`, so neither depends on the
-  device language. The `chat-surface.yml`, `chat-turns.yml`, `message-copy.yml`
-  flows still need their `APP_ID` argument when run by hand.
-- The Desktop client has been built and run from a sandbox; the native iOS client
-  has been built, installed, and signed in to the isolated account at
-  `http://127.0.0.1:3305`. Unpatched, it shows the CLI session's assistant text
-  as `session.unknown.text`; the protocol evaluation and the two-field decoder
-  fix that makes the same build render `DeepSeek ready` are in
-  [`upstream-visual-reference.md`](upstream-visual-reference.md) §8. The fix is
-  confined to the ignored reference checkout; our CLI and wire schema stay as
-  they are. See the same document for the measured geometry and screenshots.
-- Full unit suite still reports five failures. Two reducer failures reproduce
-  on the unmodified HEAD; the other three (accountProof collection, apiGithub
-  and a typesRaw case) are pre-existing failures outside this line. The count
-  of passing tests moves as tests are added, so it is not pinned here.
+- `yarn typecheck` passes; the focused unit suites pass (turn state,
+  thinking boundaries, cache identity, activity tasks).
+- Web dev-loop: **25/25** in the isolated account, including the cache,
+  queued-prompt, injected-turn and background-task fixtures.
+- iOS: `scripts/ios-sim-loop.mjs` restores the isolated account and captures
+  `.dev-loop/artifacts/ios-home.png`. Maestro passes: `home-layout`,
+  `activity-rail-fixture`, `inspector-fixture`, `settings-surface`,
+  `chat-turns`, `message-copy`, `chat-surface`.
+- The chat-surface/message-copy failures were not regressions: the Copy card
+  was present as `复制` while the flows asserted `Copy`. They now use
+  `message-copy-menu` / `message-copy-action`. The turn flow now uses
+  `turn-summary` and `agent-turn-traces` instead of English labels.
+
+Batch F performance evidence (iPad dev build, real device logs):
+
+- cold SQLite init: **1287 ms** total — open 119 ms, schema/PRAGMA exec
+  1004 ms; one background legacy-row migration removed 172 rows in 1487 ms.
+- hydrate of a 60-message hot window: **9–173 ms** (typical 9–29 ms).
+- cache save: 236 ms–3.1 s wall time for 44–171 messages; actual SQLite
+  statements ranged 88 ms–1.2 s and are already diffed and batched in 100-row
+  `INSERT OR REPLACE` chunks. Saves yield to interactions before starting.
+- cache file: 72 MB, 18,987 message rows, 94 sessions; WAL 0 frames at rest;
+  `synchronous=NORMAL`; largest single session window 500 rows.
+- The remaining cold-start cost is concentrated in the first SQLite open/schema
+  exec and the legacy migration, not in hydration. The save path is safe but
+  still expensive on the expo-sqlite bridge; optimize only against a measured
+  threshold.
+- large session (`happy-dev-large`, 2,000 messages): opens in **402–521 ms**;
+  60 wheel-to-top rounds load >12 older pages and reach message ~709–753.
+  The scroll cost per round is ~520–570 ms on the web harness, dominated by
+  the deliberate 500 ms between rounds, not by rendering.
+
+The large-session lane found and fixed a real paging bug: the server older-page
+path normalized messages without their server `seq`, so after the first older
+page the boundary had no cursor and every later scroll only reloaded the
+newest page. The same session stalled at message 1800 before the fix; it now
+pages continuously. The lane is opt-in (`HAPPY_DEV_LOOP_LARGE=1`) so the normal
+suite stays light.
+
+Open items carried inside Batch F:
+
+- the stale-session restart mark (`session.metadata.version` kept from
+  creation) is fixed in CLI `3b620c215`; sessions started before it still show
+  the mark until restarted;
+- no CHANGELOG entry in this repository, per the plan.
+
+Next after these measurements: Batch A (remaining page surfaces).
 
 ## 8. Questions for review
 
