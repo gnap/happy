@@ -9,7 +9,8 @@ import { t } from '@/text';
 import { layout } from '@/components/layout';
 import { SessionActivityRail } from '@/components/SessionActivityRail';
 import { DiffText } from '@/components/diff/DiffText';
-import { diffChangeState, diffChangeStateLetter, diffStats } from '@/components/diff/annotateDiff';
+import { diffChangeState, diffStats } from '@/components/diff/annotateDiff';
+import { DiffHeaderActions } from '@/components/diff/DiffHeaderActions';
 import { FileIcon } from '@/components/FileIcon';
 import { sync } from '@/sync/sync';
 import { useSessionGitStatus, useSessionProjectGitStatus } from '@/sync/storage';
@@ -374,13 +375,6 @@ function DiffPanel({
         () => (diff ? diffChangeState(diff) : null),
         [diff],
     );
-    const changeStateColor = changeState === 'added'
-        ? theme.colors.gitAddedText
-        : changeState === 'removed'
-            ? theme.colors.gitRemovedText
-            : changeState === 'renamed'
-                ? theme.colors.textLink
-                : theme.colors.textSecondary;
 
     React.useEffect(() => {
         if (usingFixture) {
@@ -422,38 +416,14 @@ function DiffPanel({
         <View testID="inspector-diff" style={styles.diffPanel}>
             <View style={styles.diffHeader}>
                 <Text style={styles.diffTitle} numberOfLines={1}>{fileName}</Text>
-                {changeState && (
-                    <Text testID="inspector-diff-state" style={[styles.diffStat, { color: changeStateColor }]}>
-                        {diffChangeStateLetter(changeState)}
-                    </Text>
-                )}
-                <View testID="inspector-diff-stats" style={styles.diffStats}>
-                    <Text style={[styles.diffStat, { color: theme.colors.gitAddedText }]}>+{stats.added}</Text>
-                    <Text style={[styles.diffStat, { color: theme.colors.gitRemovedText }]}>-{stats.removed}</Text>
-                </View>
-                <Pressable
-                    testID="inspector-diff-wrap"
-                    accessibilityRole="button"
-                    accessibilityLabel={t('files.wrapLines')}
-                    onPress={() => setWrapLines((value) => !value)}
-                    hitSlop={8}
-                    style={styles.diffExpand}
-                >
-                    <Ionicons
-                        name="swap-horizontal-outline"
-                        size={16}
-                        color={wrapLines ? theme.colors.textLink : theme.colors.textSecondary}
-                    />
-                </Pressable>
-                <Pressable
-                    accessibilityRole="button"
-                    accessibilityLabel={t('files.expand')}
-                    onPress={() => onOpenFull(path)}
-                    hitSlop={8}
-                    style={styles.diffExpand}
-                >
-                    <Ionicons name="expand-outline" size={16} color={theme.colors.textSecondary} />
-                </Pressable>
+                <DiffHeaderActions
+                    prefix="inspector-diff"
+                    changeState={changeState}
+                    stats={stats}
+                    wrapLines={wrapLines}
+                    onToggleWrap={() => setWrapLines((value) => !value)}
+                    onToggleExpand={() => onOpenFull(path)}
+                />
             </View>
             {loading ? (
                 <ActivityIndicator size="small" style={styles.panelLoading} color={theme.colors.textSecondary} />
@@ -659,18 +629,6 @@ const styles = StyleSheet.create((theme) => ({
         fontSize: 12,
         color: theme.colors.text,
         ...Typography.ui('medium'),
-    },
-    diffStats: {
-        flexDirection: 'row',
-        gap: 6,
-    },
-    diffStat: {
-        fontSize: 11,
-        lineHeight: 15,
-        ...Typography.mono(),
-    },
-    diffExpand: {
-        padding: 2,
     },
     diffScroll: {
         flex: 1,

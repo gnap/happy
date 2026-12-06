@@ -13,9 +13,10 @@ import { layout } from '@/components/layout';
 import { t } from '@/text';
 import { FileIcon } from '@/components/FileIcon';
 import { DiffText } from '@/components/diff/DiffText';
-import { diffChangeState, diffChangeStateLetter } from '@/components/diff/annotateDiff';
+import { diffChangeState, diffStats } from '@/components/diff/annotateDiff';
+import { DiffHeaderActions } from '@/components/diff/DiffHeaderActions';
 import { decodeFilePathParam } from '@/utils/filePathParam';
-import { Ionicons, Octicons } from '@expo/vector-icons';
+import { Ionicons } from '@expo/vector-icons';
 
 interface FileContent {
     content: string;
@@ -643,14 +644,7 @@ export default function FileScreen() {
     // The header's change letter is read from the patch the machine already answered with, so it
     // cannot disagree with the rows in diff mode.
     const changeState = diffContent ? diffChangeState(diffContent) : null;
-    const changeStateLetter = changeState ? diffChangeStateLetter(changeState) : null;
-    const changeStateColor = changeState === 'added'
-        ? theme.colors.gitAddedText
-        : changeState === 'removed'
-            ? theme.colors.gitRemovedText
-            : changeState === 'renamed'
-                ? theme.colors.textLink
-                : theme.colors.textSecondary;
+    const diffLineStats = diffContent ? diffStats(diffContent) : null;
 
     return (
         <View style={[expanded ? styles.containerExpanded : styles.container, { backgroundColor: theme.colors.surface }]}>
@@ -674,19 +668,6 @@ export default function FileScreen() {
                 }}>
                     {filePath}
                 </Text>
-                {changeStateLetter ? (
-                    <Text
-                        testID="file-change-state"
-                        style={{
-                            marginLeft: 8,
-                            fontSize: 12,
-                            color: changeStateColor,
-                            ...Typography.mono(),
-                        }}
-                    >
-                        {changeStateLetter}
-                    </Text>
-                ) : null}
                 {displayMode === 'file' && textLineCount > 0 ? (
                     <Text testID="file-line-count" style={{
                         marginLeft: 8,
@@ -697,35 +678,18 @@ export default function FileScreen() {
                         {t('files.lineCount', { count: textLineCount })}
                     </Text>
                 ) : null}
-                {(displayMode === 'file' ? fullText !== null : diffContent !== null) ? (
-                    <Pressable
-                        testID="file-wrap-toggle"
-                        onPress={() => setWrapLines((value) => !value)}
-                        hitSlop={8}
-                        accessibilityRole="button"
-                        accessibilityLabel={t('files.wrapLines')}
-                        style={{ marginLeft: 10 }}
-                    >
-                        <Ionicons
-                            name="swap-horizontal-outline"
-                            size={17}
-                            color={wrapLines ? theme.colors.textLink : theme.colors.textSecondary}
-                        />
-                    </Pressable>
-                ) : null}
-                <Pressable
-                    onPress={() => setExpanded((value) => !value)}
-                    hitSlop={8}
-                    accessibilityRole="button"
-                    accessibilityLabel={expanded ? t('files.collapse') : t('files.expand')}
-                    style={{ marginLeft: 8 }}
-                >
-                    <Octicons
-                        name={expanded ? 'screen-normal' : 'screen-full'}
-                        size={16}
-                        color={theme.colors.textSecondary}
-                    />
-                </Pressable>
+                <DiffHeaderActions
+                    prefix="file"
+                    changeState={changeState}
+                    stats={displayMode === 'diff' ? diffLineStats : null}
+                    wrapLines={wrapLines}
+                    onToggleWrap={(displayMode === 'file' ? fullText !== null : diffContent !== null)
+                        ? () => setWrapLines((value) => !value)
+                        : undefined}
+                    expanded={expanded}
+                    onToggleExpand={() => setExpanded((value) => !value)}
+                    expandStyle="screen"
+                />
             </View>
 
             {/* Toggle buttons for File/Diff view */}

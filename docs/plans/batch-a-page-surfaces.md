@@ -273,8 +273,10 @@ Implemented 2026-12-06:
   hunks;
 - the file screen and the inspector share `DiffText`'s gutter and the file
   screen's wrap switch now applies to diff mode;
-- the inspector's diff frame carries the change state letter, `+n −m` stats and
-  a wrap switch;
+- `DiffHeaderActions` is the one control row for both frames — change state,
+  `+n −m`, wrap and expand — used by the file screen and the inspector;
+  `DiffHeaderActions` keeps the inspector's compact pane layout and the file
+  screen's full-screen expand pair;
 - one metrics module (`diffMetrics.ts`) gives every renderer the same row
   height (20), code size (13) and number-column width (30); hunk bands use the
   same 32pt frame; the web loop asserts both row heights;
@@ -287,7 +289,8 @@ Remaining:
 
 - collapsed vs expanded `maxLines` contracts still differ between the
   inspector and the message detail;
-- the page header is not yet shared between the file screen and the inspector;
+- the page/navigation header is still separate (a pushed page versus a pane);
+  only the diff frame's action row is shared;
 - palette values stay in Batch C;
 - the iOS flow starts from the dev fixtures, not from a tool row in a real
   conversation.
