@@ -112,3 +112,19 @@ describe('visibleWindow', () => {
         expect(visibleWindow([textMessage('real', 500), a, b]).messages.map(m => m.id)).toEqual(['real', 'a']);
     });
 });
+
+describe('visibleWindow tool-call copies', () => {
+    it('keeps one row for a call whose start and end were stored as two copies', () => {
+        const running = toolMessage('running', 100, { callId: 'call-1', state: 'running' });
+        const completed = toolMessage('completed', 100, { callId: 'call-1', state: 'completed', result: 'ok' });
+        const window = visibleWindow([running, completed, textMessage('after', 200)]);
+        const tools = window.messages.filter((message) => message.kind === 'tool-call');
+        expect(tools).toHaveLength(1);
+        expect(tools[0].kind === 'tool-call' && tools[0].tool.state).toBe('completed');
+    });
+
+    it('leaves a genuinely running call alone', () => {
+        const running = toolMessage('running', 100, { callId: 'call-2', state: 'running' });
+        expect(visibleWindow([running]).messages).toEqual([running]);
+    });
+});

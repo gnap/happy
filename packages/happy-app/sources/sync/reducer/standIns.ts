@@ -86,9 +86,54 @@ function collapseDisplayDuplicates(messages: Message[]): Message[] {
     return kept;
 }
 
+/**
+ * One row for one tool call, even when the start and the end arrived as two copies.
+ *
+ * A cold cache can hold the `running` card written by a start and the completed card produced
+ * when the end was reduced after the reducer's call-id map was lost. They share a `callId` but
+ * not a message id, so identity dedupe leaves both. The running copy then keeps the turn's
+ * `runningTool` true forever and the closing line never appears.
+ */
+function collapseToolCallCopies(messages: Message[]): Message[] {
+    const terminal = (state: string): boolean =>
+        state === 'completed' || state === 'failed' || state === 'canceled' || state === 'error';
+    const score = (message: Extract<Message, { kind: 'tool-call' }>): number =>
+        (terminal(message.tool.state) ? 4 : 0)
+        + (message.tool.result !== undefined ? 2 : 0)
+        + (message.children.length > 0 ? 1 : 0);
+    const byCall = new Map<string, number>();
+    const kept: Message[] = [];
+    for (const message of messages) {
+        if (message.kind !== 'tool-call') {
+            kept.push(message);
+            continue;
+        }
+        const callId = message.tool.callId;
+        if (!callId) {
+            kept.push(message);
+            continue;
+        }
+        const at = byCall.get(callId);
+        if (at === undefined) {
+            byCall.set(callId, kept.length);
+            kept.push(message);
+            continue;
+        }
+        const current = kept[at];
+        if (current.kind !== 'tool-call') continue;
+        const candidateScore = score(message);
+        const currentScore = score(current);
+        if (candidateScore > currentScore
+            || (candidateScore === currentScore && message.createdAt > current.createdAt)) {
+            kept[at] = message;
+        }
+    }
+    return kept;
+}
+
 /** The visible window and its map, both without out-of-window stand-ins. */
 export function visibleWindow(messages: Message[]): { messages: Message[]; messagesMap: Record<string, Message> } {
-    const visible = collapseDisplayDuplicates(dropStandInsOutsideWindow(messages));
+    const visible = collapseToolCallCopies(collapseDisplayDuplicates(dropStandInsOutsideWindow(messages)));
     const messagesMap: Record<string, Message> = {};
     for (const message of visible) {
         messagesMap[message.id] = message;
