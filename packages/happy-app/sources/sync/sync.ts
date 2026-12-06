@@ -68,7 +68,7 @@ import { sendBatch, type SendResult } from './channels/ops';
 import type { ChannelReason } from './channels/types';
 import { FetchSlots } from './fetchSlots';
 import { DaemonConnections, type DaemonTarget } from './lan/daemonConnections';
-import { judgeDaemonPage, judgeStaleAnchor, pageMovedTheLog, planDaemonRead } from './lan/windowPlan';
+import { carryOlderThanPage, judgeDaemonPage, judgeStaleAnchor, pageMovedTheLog, planDaemonRead } from './lan/windowPlan';
 import type { DaemonRoute, LanSessionLogEntry, LanSessionSummary, LanSubagentSummary, SessionChannel } from './lan/types';
 import { parseLanEndpoints, parseRelayEndpoint } from './lan/relay';
 import { fetchWithTimeout } from '@/utils/fetchWithTimeout';
@@ -1451,6 +1451,12 @@ class Sync {
         const session = getSession(sessionId);
         const sessionMsgs = getSessionMessages(sessionId);
         if (!session || !sessionMsgs) return;
+        // A live socket applies entries for sessions the reader has not opened too. That creates a
+        // store entry holding only those entries — an unloaded window of one message — and saving
+        // it would overwrite the durable window with a near-empty one, which is how a conversation
+        // reopened from cache came back as a single message. Only a window that was actually
+        // loaded (hydrated, replaced, or paged) describes what the cache should keep.
+        if (!sessionMsgs.isLoaded) return;
         const lastSeq = watermark?.lastSeq ?? this.sessionLastSeq.get(sessionId) ?? 0;
         const oldestSeq = watermark?.oldestSeq ?? sessionMsgs.oldestSeq;
         const hasOlderMessages = watermark?.hasOlderMessages ?? sessionMsgs.hasOlderMessages ?? false;
@@ -4374,6 +4380,11 @@ class Sync {
      */
     fetchOlderMessages = async (sessionId: string, opts?: { force?: boolean }): Promise<void> => {
         const stateNow = getSessionMessages(sessionId);
+        log.log(
+            `💬 fetchOlderMessages: ${sessionId} ` +
+            `(hasOlder=${stateNow?.hasOlderMessages ?? false} loading=${stateNow?.isLoadingOlder ?? false} ` +
+            `paused=${stateNow?.olderPaused ?? false} channel=${this.preferredChannel(sessionId)})`,
+        );
         if (!stateNow?.hasOlderMessages || stateNow.isLoadingOlder) return;
         if (stateNow.olderPaused && !opts?.force) return;
         if (opts?.force) {
@@ -5798,6 +5809,15 @@ class Sync {
             : persisted && persisted.machineId === machineId
                 ? { cursor: persisted.cursor, older: persisted.floor, hasOlder: persisted.hasOlder }
                 : null;
+        /**
+         * Whether the window the store holds was read from this daemon.
+         *
+         * Only then may a replacement carry its older messages across: a window that came from
+         * the server numbers and identifies its messages differently, so joining the two would
+         * duplicate what both carry. A daemon window's ids are the ones the replacement page uses.
+         */
+        const daemonWindowHeld = inMemory !== undefined
+            || (persisted !== undefined && persisted.machineId === machineId);
         const routes = this.readRoutes(sessionId, machineId, forceRoute);
         // The session's own connection when it has one, otherwise whatever this machine was last
         // reached over — same machine, so the same address and a token that covers it.
@@ -5962,13 +5982,29 @@ class Sync {
             });
         }
 
+        // A daemon replacement lands on the newest page, and a page is bounded by bytes: the newest
+        // page of a long conversation can be a handful of messages. Keeping only those is what
+        // makes a conversation the reader already had look erased, so a daemon window carries its
+        // older messages across the replacement. The next "load older" walks back from the page
+        // and fills whatever stretch lies between them, deduplicated by id.
+        const carried = replace && !keepWindow && hasWindow && daemonWindowHeld
+            ? carryOlderThanPage(getSessionMessages(sessionId)?.messages ?? [], read.messages)
+            : [];
         const oldestSeq = minSeqOf(read.messages);
         const newestSeq = maxSeqOf(read.messages);
         if (replace && !keepWindow) {
-            // The page becomes the window: everything before it is "older", reachable by scrolling,
-            // and nothing that was held is merged with it — merging is what would hide the range
-            // between them.
+            // The page becomes the window: everything before it is "older", reachable by scrolling.
+            // The daemon window's own older messages are carried rather than thrown away; the two
+            // spans may not abut, and paging back is what closes the gap.
             storage.getState().replaceWindow(sessionId, read.messages, oldestSeq, newestSeq, read.hasOlder);
+            if (carried.length > 0) {
+                storage.getState().applyCachedOlderMessages(
+                    sessionId,
+                    carried,
+                    minSeqOf(carried),
+                    read.hasOlder,
+                );
+            }
             // A replacement window bypasses `ingestChannelRead`, and its newest boundary is the
             // machine's current answer about the turn. The daemon channel has no presence of its
             // own, so without this a replaced window would leave thinking on the server's frame.
@@ -6001,7 +6037,12 @@ class Sync {
         if (read.messages.length > 0) {
             void this.saveSessionCache(
                 sessionId,
-                { lastSeq: newestSeq, oldestSeq, hasOlderMessages: read.hasOlder },
+                {
+                    lastSeq: newestSeq,
+                    // The cache now holds the carried older messages too, so its floor is theirs.
+                    oldestSeq: carried.length > 0 ? minSeqOf(carried) : oldestSeq,
+                    hasOlderMessages: read.hasOlder,
+                },
                 { machineId: read.machineId, cursor: window.cursor, floor: window.older, hasOlder: window.hasOlder },
             );
         }
@@ -6009,6 +6050,7 @@ class Sync {
             `📡 fetchSessionFromDaemon: ${read.messages.length} read ` +
             `(${read.decryptedCount}/${read.total} decrypted, tag ${read.tag}` +
             `${replace ? ', replaced window' : `, since ${inMemory?.cursor ?? anchor?.cursor}`}` +
+            `${carried.length > 0 ? `, kept ${carried.length} older` : ''}` +
             `${read.hasOlder ? ', older available' : ''}${read.reset ? ', anchor reset' : ''})`
         );
         return read;
@@ -7140,6 +7182,7 @@ class Sync {
             agentStateVersion?: number;
             serverSessionId?: string;
             daemonTag?: string;
+            lastMessageAt?: number;
         }> = [];
         const created: Array<Omit<Session, 'presence'>> = [];
 
@@ -7177,6 +7220,10 @@ class Sync {
                 && serverId !== undefined && serverId !== id && existing.serverSessionId !== serverId;
             const learnedTag = existing !== undefined
                 && summary.tag !== undefined && existing.daemonTag === undefined;
+            // Activity is a plain fact from the machine's own log, independent of the versioned
+            // state above: it can move while nothing else about the row does.
+            const learnedLastMessageAt = summary.lastMessageAt !== undefined
+                && (existing === undefined || summary.lastMessageAt > (existing.lastMessageAt ?? 0));
 
             // The key first: the metadata and agentState are sealed with it. A row adopted from a
             // local-first start may have the key registered under either name.
@@ -7186,6 +7233,7 @@ class Sync {
                 .find((encryption) => encryption != null) ?? null;
             if (existing !== undefined
                 && !metadataIsNewer && !agentStateIsNewer && !learnedServerId && !learnedTag
+                && !learnedLastMessageAt
                 && (sessionEncryption || summary.dataEncryptionKey === undefined)) {
                 continue;
             }
@@ -7213,13 +7261,14 @@ class Sync {
                 : null;
 
             if (existing) {
-                if (metadata || agentState || learnedServerId || learnedTag) {
+                if (metadata || agentState || learnedServerId || learnedTag || learnedLastMessageAt) {
                     updates.push({
                         id,
                         ...(metadata ? { metadata, metadataVersion: summary.metadataVersion } : {}),
                         ...(agentState ? { agentState, agentStateVersion: summary.agentStateVersion } : {}),
                         ...(learnedServerId ? { serverSessionId: serverId } : {}),
                         ...(learnedTag ? { daemonTag: summary.tag } : {}),
+                        ...(learnedLastMessageAt ? { lastMessageAt: summary.lastMessageAt } : {}),
                     });
                 }
                 continue;
@@ -7238,6 +7287,7 @@ class Sync {
                 seq: 0,
                 createdAt: summary.createdAt ?? now,
                 updatedAt: summary.updatedAt ?? now,
+                ...(summary.lastMessageAt !== undefined ? { lastMessageAt: summary.lastMessageAt } : {}),
                 active: summary.isAlive,
                 activeAt: summary.lastHeartbeat ?? now,
                 metadata: displayMetadata,
@@ -7474,11 +7524,15 @@ class Sync {
             const at = summary.lastHeartbeat ?? now;
             const active = owner ? summary.isAlive : (existing?.active ?? summary.isAlive);
             const activeAt = owner ? at : (existing?.activeAt ?? at);
+            const lastMessageAt = summary.lastMessageAt !== undefined
+                ? Math.max(summary.lastMessageAt, existing?.lastMessageAt ?? 0)
+                : existing?.lastMessageAt;
             if (existing
                 && existing.metadataVersion === metadataVersion
                 && existing.agentStateVersion === agentStateVersion
                 && existing.active === active
-                && existing.activeAt === activeAt) {
+                && existing.activeAt === activeAt
+                && existing.lastMessageAt === lastMessageAt) {
                 continue;
             }
             catalogRows.push({
@@ -7487,6 +7541,7 @@ class Sync {
                 seq: existing?.seq ?? 0,
                 createdAt: summary.createdAt ?? existing?.createdAt ?? at,
                 updatedAt: summary.updatedAt ?? existing?.updatedAt ?? at,
+                ...(lastMessageAt !== undefined ? { lastMessageAt } : {}),
                 active,
                 activeAt,
                 metadata,

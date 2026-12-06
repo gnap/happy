@@ -127,6 +127,14 @@ export type LanSessionSummary = {
     origin?: 'daemon' | 'server';
     createdAt?: number;
     updatedAt?: number;
+    /**
+     * When this machine's log last gained an entry for the session.
+     *
+     * The daemon reads it from the tail of the session's message log, so it moves when the
+     * conversation does and not when the record is rewritten. The home list labels and orders by
+     * it; absent means an older machine, which a reader falls back from.
+     */
+    lastMessageAt?: number;
     /** Whether this session needs the user's desktop session, and whether one is available now. */
     desktop?: { required: boolean; available: boolean };
     directory: string;

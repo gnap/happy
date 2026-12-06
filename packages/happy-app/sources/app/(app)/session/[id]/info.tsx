@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useState } from 'react';
-import { View, Text, Animated } from 'react-native';
+import { View, Text } from 'react-native';
 import { useRouter, useLocalSearchParams } from 'expo-router';
 import { Ionicons } from '@expo/vector-icons';
 import { Typography } from '@/constants/Typography';
@@ -12,6 +12,7 @@ import { sync, type ChannelReason } from '@/sync/sync';
 import { useSessionChannel } from '@/hooks/useSessionChannel';
 import { CHANNEL_ICONS } from '@/sync/machinePresence';
 import { getSessionName, useSessionStatus, formatOSPlatform, formatPathRelativeToHome, getSessionAvatarId, sessionRuntimeStatusText } from '@/utils/sessionUtils';
+import { agentPresentation } from '@/components/AgentTurnRow';
 import { getAvailablePermissionModes, resolveCurrentOption } from '@/components/modelModeOptions';
 import { getBuiltInProfile, getProfilesForAgent } from '@/sync/profileUtils';
 import { SANDBOX_ISOLATION_LABELS, type SandboxIsolationLevel } from '@/components/AgentInput';
@@ -43,45 +44,6 @@ function channelReasonText(reason: ChannelReason): string {
         case 'server-down-relay': return t('sessionInfo.channelWhyServerDownRelay');
         default: return t('sessionInfo.channelWhyUnknown');
     }
-}
-
-// Animated status dot component
-function StatusDot({ color, isPulsing, size = 8 }: { color: string; isPulsing?: boolean; size?: number }) {
-    const pulseAnim = React.useRef(new Animated.Value(1)).current;
-
-    React.useEffect(() => {
-        if (isPulsing) {
-            Animated.loop(
-                Animated.sequence([
-                    Animated.timing(pulseAnim, {
-                        toValue: 0.3,
-                        duration: 1000,
-                        useNativeDriver: true,
-                    }),
-                    Animated.timing(pulseAnim, {
-                        toValue: 1,
-                        duration: 1000,
-                        useNativeDriver: true,
-                    }),
-                ])
-            ).start();
-        } else {
-            pulseAnim.setValue(1);
-        }
-    }, [isPulsing, pulseAnim]);
-
-    return (
-        <Animated.View
-            style={{
-                width: size,
-                height: size,
-                borderRadius: size / 2,
-                backgroundColor: color,
-                opacity: pulseAnim,
-                marginRight: 4,
-            }}
-        />
-    );
 }
 
 /**
@@ -498,30 +460,57 @@ function SessionInfoContent({ session }: { session: Session }) {
     return (
         <>
             <ItemList>
-                {/* Session Header */}
-                <View style={{ maxWidth: layout.maxWidth, alignSelf: 'center', width: '100%' }}>
-                    <View style={{ alignItems: 'center', paddingVertical: 24, backgroundColor: theme.colors.surface, marginBottom: 8, borderRadius: 12, marginHorizontal: 16, marginTop: 16 }}>
-                        <Avatar id={getSessionAvatarId(session)} size={80} monochrome={!sessionStatus.isLive} flavor={session.metadata?.flavor} />
+                {/* Session Header — the profile head of the unified session detail. */}
+                <View style={{ maxWidth: layout.maxWidth, alignSelf: 'center', width: '100%', paddingHorizontal: 16 }}>
+                    <View style={{ alignItems: 'center', paddingTop: 12, paddingBottom: 24 }}>
+                        <Avatar id={getSessionAvatarId(session)} size={88} monochrome={!sessionStatus.isLive} flavor={session.metadata?.flavor} />
                         <Text style={{
-                            fontSize: 20,
-                            fontWeight: '600',
-                            marginTop: 12,
+                            fontSize: 28,
+                            lineHeight: 34,
+                            marginTop: 14,
                             textAlign: 'center',
                             color: theme.colors.text,
-                            ...Typography.default('semiBold')
+                            ...Typography.ui('medium')
                         }}>
                             {sessionName}
                         </Text>
-                        <View style={{ flexDirection: 'row', alignItems: 'center', marginTop: 8 }}>
-                            <StatusDot color={sessionStatus.statusDotColor} isPulsing={sessionStatus.isPulsing} size={10} />
-                            <Text style={{
-                                fontSize: 15,
-                                color: sessionStatus.statusColor,
-                                fontWeight: '500',
-                                ...Typography.default()
+                        <Text testID="session-info-subtitle" style={{
+                            fontSize: 17,
+                            lineHeight: 22,
+                            marginTop: 2,
+                            textAlign: 'center',
+                            color: theme.colors.textSecondary,
+                            ...Typography.ui('regular')
+                        }}>
+                            {agentPresentation(session.metadata?.flavor).name} · {sessionStatus.statusText}
+                        </Text>
+                        <View testID="session-info-tiles" style={{ flexDirection: 'row', gap: 10, marginTop: 24, alignSelf: 'stretch' }}>
+                            <View testID="session-info-tile-model" style={{
+                                flex: 1, height: 80, borderRadius: 22, backgroundColor: theme.colors.surface,
+                                paddingHorizontal: 16, justifyContent: 'center',
                             }}>
-                                {sessionStatus.statusText}
-                            </Text>
+                                <Text numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.6} style={{
+                                    fontSize: 24, color: theme.colors.text, ...Typography.ui('semiBold'),
+                                }}>
+                                    {session.metadata?.sessionModel ?? t('profiles.defaultModel')}
+                                </Text>
+                                <Text style={{ fontSize: 13, color: theme.colors.textSecondary, marginTop: 2, ...Typography.ui('regular') }}>
+                                    {t('sessionInfo.modelLabel')}
+                                </Text>
+                            </View>
+                            <View testID="session-info-tile-created" style={{
+                                flex: 1, height: 80, borderRadius: 22, backgroundColor: theme.colors.surface,
+                                paddingHorizontal: 16, justifyContent: 'center',
+                            }}>
+                                <Text numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.6} style={{
+                                    fontSize: 24, color: theme.colors.text, ...Typography.ui('semiBold'),
+                                }}>
+                                    {formatDate(session.createdAt)}
+                                </Text>
+                                <Text style={{ fontSize: 13, color: theme.colors.textSecondary, marginTop: 2, ...Typography.ui('regular') }}>
+                                    {t('sessionInfo.created')}
+                                </Text>
+                            </View>
                         </View>
                     </View>
                 </View>
@@ -535,52 +524,6 @@ function SessionInfoContent({ session }: { session: Session }) {
                             icon={<Ionicons name="warning-outline" size={29} color="#FF9500" />}
                             showChevron={false}
                             onPress={handleCopyUpdateCommand}
-                        />
-                    </ItemGroup>
-                )}
-
-                {/* What the machine says it is doing, when it says anything. An older daemon
-                    contributes no entry at all, which is why the group is absent rather than
-                    showing zeros. */}
-                {runtime && (
-                    <ItemGroup title={t('sessionInfo.machineStatus')}>
-                        <Item
-                            title={runtimeDisplay
-                                ? sessionRuntimeStatusText(runtimeDisplay)
-                                : runtime.phase ?? t('status.unknown')}
-                            subtitle={[
-                                // The want, the observed phase, then the two revisions behind
-                                // them: the machine's own values rather than a sentence about
-                                // them, so a wrong verdict can be traced to the field that is wrong.
-                                runtime.desiredLifecycle,
-                                runtimeDisplay && runtime.phase ? runtime.phase : undefined,
-                                t('sessionInfo.machineStatusDetail', {
-                                    generation: runtime.generation ?? 0,
-                                    observed: runtime.observedGeneration ?? 0,
-                                }),
-                            ].filter(Boolean).join(' · ')}
-                            subtitleLines={0}
-                            icon={<Ionicons
-                                name={runtimeDisplay?.kind === 'blocked'
-                                    ? 'alert-circle-outline'
-                                    : runtimeDisplay?.kind === 'applying'
-                                        ? 'sync-circle-outline'
-                                        : runtime.divergence !== undefined
-                                            // A want the reader stopped drawing because it went
-                                            // stale is not the same as a settled one: the phase
-                                            // shown is the last thing the machine said.
-                                            ? 'ellipse-outline'
-                                            : 'checkmark-circle-outline'}
-                                size={29}
-                                color={runtimeDisplay?.kind === 'blocked'
-                                    ? '#FF3B30'
-                                    : runtimeDisplay?.kind === 'applying'
-                                        ? '#007AFF'
-                                        : runtime.divergence !== undefined
-                                            ? '#8E8E93'
-                                            : '#34C759'}
-                            />}
-                            showChevron={false}
                         />
                     </ItemGroup>
                 )}
@@ -605,82 +548,6 @@ function SessionInfoContent({ session }: { session: Session }) {
                         onPress={handleChooseSandboxIsolation}
                         showDivider={false}
                     />
-                </ItemGroup>
-
-                {/* Session Details */}
-                <ItemGroup>
-                    <Item
-                        title={t('sessionInfo.happySessionId')}
-                        subtitle={`${session.id.substring(0, 8)}...${session.id.substring(session.id.length - 8)}`}
-                        icon={<Ionicons name="finger-print-outline" size={29} color="#007AFF" />}
-                        onPress={handleCopySessionId}
-                    />
-                    {session.metadata?.sessionModel && (
-                        <Item
-                            title="Model"
-                            subtitle={`${session.metadata.sessionModel}${session.metadata.sessionProvider ? ' · ' + session.metadata.sessionProvider : ''}`}
-                            icon={<Ionicons name="hardware-chip-outline" size={29} color="#FF9500" />}
-                            showChevron={false}
-                        />
-                    )}
-                    {session.metadata?.claudeSessionId && (
-                        <Item
-                            title={t('sessionInfo.claudeCodeSessionId')}
-                            subtitle={`${session.metadata.claudeSessionId.substring(0, 8)}...${session.metadata.claudeSessionId.substring(session.metadata.claudeSessionId.length - 8)}`}
-                            icon={<Ionicons name="code-outline" size={29} color="#9C27B0" />}
-                            onPress={async () => {
-                                try {
-                                    await Clipboard.setStringAsync(session.metadata!.claudeSessionId!);
-                                    Modal.alert(t('common.success'), t('sessionInfo.claudeCodeSessionIdCopied'));
-                                } catch (error) {
-                                    Modal.alert(t('common.error'), t('sessionInfo.failedToCopyClaudeCodeSessionId'));
-                                }
-                            }}
-                        />
-                    )}
-                    <Item
-                        title={t('sessionInfo.connectionStatus')}
-                        detail={`${connectionWord} · ${channel.channel === 'lan' ? t('status.lan') : channel.channel === 'relay' ? t('sessionInfo.channelRelay') : t('sessionInfo.channelServer')}${channel.link === 'connecting' ? ` · ${t('status.connecting')}` : channel.link === 'off' ? ` · ${t('status.disconnected')}` : ''}`}
-                        subtitle={channelSubtitle}
-                        subtitleLines={0}
-                        icon={<Ionicons name={CHANNEL_ICONS[channel.channel]} size={29} color={connectionTint} />}
-                        onPress={handleChooseChannel}
-                    />
-                    <Item
-                        title={t('sessionInfo.created')}
-                        subtitle={formatDate(session.createdAt)}
-                        icon={<Ionicons name="calendar-outline" size={29} color="#007AFF" />}
-                        showChevron={false}
-                    />
-                    <Item
-                        title={t('sessionInfo.lastUpdated')}
-                        subtitle={formatDate(session.updatedAt)}
-                        icon={<Ionicons name="time-outline" size={29} color="#007AFF" />}
-                        showChevron={false}
-                    />
-                    <View>
-                        <Item
-                            title={t('sessionInfo.sequence')}
-                            subtitle={t('sessionInfo.sequenceSubtitle')}
-                            // The server's counter when there is one, and what this device has actually
-                            // loaded when there is not: a session the server cannot describe (the server
-                            // channel is off) would otherwise read as a permanent 0.
-                            detail={session.seq > 0
-                                ? (cachedLastSeq != null && cachedLastSeq !== session.seq ? `${cachedLastSeq}/${session.seq}` : session.seq.toString())
-                                : (newestSeq > 0 ? `loaded ${oldestSeq}–${newestSeq}` : '—')}
-                            icon={<Ionicons name="git-commit-outline" size={29} color="#007AFF" />}
-                            showChevron={false}
-                            showDivider={false}
-                        />
-                        {/* The bar is drawn from the server's counter, so it has nothing to say when
-                            there is not one. */}
-                        {session.seq > 0 && (
-                            <CacheProgressBar
-                                totalSeq={session.seq}
-                                cachedBitmap={cachedBitmap}
-                            />
-                        )}
-                    </View>
                 </ItemGroup>
 
                 {/* Quick Actions */}
@@ -713,22 +580,6 @@ function SessionInfoContent({ session }: { session: Session }) {
                         icon={<Ionicons name="sync-circle-outline" size={29} color="#FF9500" />}
                         onPress={handleRestartSession}
                     />
-                    {sessionStatus.isConnected && (
-                        <Item
-                            title={t('sessionInfo.archiveSession')}
-                            subtitle={t('sessionInfo.archiveSessionSubtitle')}
-                            icon={<Ionicons name="archive-outline" size={29} color="#FF3B30" />}
-                            onPress={handleArchiveSession}
-                        />
-                    )}
-                    {!sessionStatus.isConnected && !session.active && (
-                        <Item
-                            title={t('sessionInfo.deleteSession')}
-                            subtitle={t('sessionInfo.deleteSessionSubtitle')}
-                            icon={<Ionicons name="trash-outline" size={29} color="#FF3B30" />}
-                            onPress={handleDeleteSession}
-                        />
-                    )}
                     <Item
                         title={t('session.subagents')}
                         icon={<Ionicons name="git-branch-outline" size={29} color="#5856D6" />}
@@ -740,6 +591,60 @@ function SessionInfoContent({ session }: { session: Session }) {
                         icon={<Ionicons name="refresh-outline" size={29} color="#FF9500" />}
                         onPress={handleRebuildMessageCache}
                     />
+                </ItemGroup>
+
+                {/* Session Details */}
+                <ItemGroup>
+                    <Item
+                        title={t('sessionInfo.happySessionId')}
+                        subtitle={`${session.id.substring(0, 8)}...${session.id.substring(session.id.length - 8)}`}
+                        icon={<Ionicons name="finger-print-outline" size={29} color="#007AFF" />}
+                        onPress={handleCopySessionId}
+                    />
+                    {session.metadata?.claudeSessionId && (
+                        <Item
+                            title={t('sessionInfo.claudeCodeSessionId')}
+                            subtitle={`${session.metadata.claudeSessionId.substring(0, 8)}...${session.metadata.claudeSessionId.substring(session.metadata.claudeSessionId.length - 8)}`}
+                            icon={<Ionicons name="code-outline" size={29} color="#9C27B0" />}
+                            onPress={async () => {
+                                try {
+                                    await Clipboard.setStringAsync(session.metadata!.claudeSessionId!);
+                                    Modal.alert(t('common.success'), t('sessionInfo.claudeCodeSessionIdCopied'));
+                                } catch (error) {
+                                    Modal.alert(t('common.error'), t('sessionInfo.failedToCopyClaudeCodeSessionId'));
+                                }
+                            }}
+                        />
+                    )}
+                    <Item
+                        title={t('sessionInfo.lastUpdated')}
+                        subtitle={formatDate(session.updatedAt)}
+                        icon={<Ionicons name="time-outline" size={29} color="#007AFF" />}
+                        showChevron={false}
+                    />
+                    <View>
+                        <Item
+                            title={t('sessionInfo.sequence')}
+                            subtitle={t('sessionInfo.sequenceSubtitle')}
+                            // The server's counter when there is one, and what this device has actually
+                            // loaded when there is not: a session the server cannot describe (the server
+                            // channel is off) would otherwise read as a permanent 0.
+                            detail={session.seq > 0
+                                ? (cachedLastSeq != null && cachedLastSeq !== session.seq ? `${cachedLastSeq}/${session.seq}` : session.seq.toString())
+                                : (newestSeq > 0 ? `loaded ${oldestSeq}–${newestSeq}` : '—')}
+                            icon={<Ionicons name="git-commit-outline" size={29} color="#007AFF" />}
+                            showChevron={false}
+                            showDivider={false}
+                        />
+                        {/* The bar is drawn from the server's counter, so it has nothing to say when
+                            there is not one. */}
+                        {session.seq > 0 && (
+                            <CacheProgressBar
+                                totalSeq={session.seq}
+                                cachedBitmap={cachedBitmap}
+                            />
+                        )}
+                    </View>
                 </ItemGroup>
 
                 {/* Metadata */}
@@ -862,6 +767,84 @@ function SessionInfoContent({ session }: { session: Session }) {
                             subtitle={formatDate(session.thinkingAt)}
                             icon={<Ionicons name="timer-outline" size={29} color="#FFCC00" />}
                             showChevron={false}
+                        />
+                    )}
+                </ItemGroup>
+
+                {/* The channel and the machine's lifecycle: diagnostics, at the end. */}
+                {/* What the machine says it is doing, when it says anything. An older daemon
+                    contributes no entry at all, which is why the group is absent rather than
+                    showing zeros. */}
+                {runtime && (
+                    <ItemGroup title={t('sessionInfo.machineStatus')}>
+                        <Item
+                            title={runtimeDisplay
+                                ? sessionRuntimeStatusText(runtimeDisplay)
+                                : runtime.phase ?? t('status.unknown')}
+                            subtitle={[
+                                // The want, the observed phase, then the two revisions behind
+                                // them: the machine's own values rather than a sentence about
+                                // them, so a wrong verdict can be traced to the field that is wrong.
+                                runtime.desiredLifecycle,
+                                runtimeDisplay && runtime.phase ? runtime.phase : undefined,
+                                t('sessionInfo.machineStatusDetail', {
+                                    generation: runtime.generation ?? 0,
+                                    observed: runtime.observedGeneration ?? 0,
+                                }),
+                            ].filter(Boolean).join(' · ')}
+                            subtitleLines={0}
+                            icon={<Ionicons
+                                name={runtimeDisplay?.kind === 'blocked'
+                                    ? 'alert-circle-outline'
+                                    : runtimeDisplay?.kind === 'applying'
+                                        ? 'sync-circle-outline'
+                                        : runtime.divergence !== undefined
+                                            // A want the reader stopped drawing because it went
+                                            // stale is not the same as a settled one: the phase
+                                            // shown is the last thing the machine said.
+                                            ? 'ellipse-outline'
+                                            : 'checkmark-circle-outline'}
+                                size={29}
+                                color={runtimeDisplay?.kind === 'blocked'
+                                    ? '#FF3B30'
+                                    : runtimeDisplay?.kind === 'applying'
+                                        ? '#007AFF'
+                                        : runtime.divergence !== undefined
+                                            ? '#8E8E93'
+                                            : '#34C759'}
+                            />}
+                            showChevron={false}
+                        />
+                    </ItemGroup>
+                )}
+
+                <ItemGroup title={t('sessionInfo.connectionStatus')}>
+                    <Item
+                        title={t('sessionInfo.connectionStatus')}
+                        detail={`${connectionWord} · ${channel.channel === 'lan' ? t('status.lan') : channel.channel === 'relay' ? t('sessionInfo.channelRelay') : t('sessionInfo.channelServer')}${channel.link === 'connecting' ? ` · ${t('status.connecting')}` : channel.link === 'off' ? ` · ${t('status.disconnected')}` : ''}`}
+                        subtitle={channelSubtitle}
+                        subtitleLines={0}
+                        icon={<Ionicons name={CHANNEL_ICONS[channel.channel]} size={29} color={connectionTint} />}
+                        onPress={handleChooseChannel}
+                    />
+                </ItemGroup>
+
+                {/* Destructive actions, together, last. */}
+                <ItemGroup>
+                    {sessionStatus.isConnected && (
+                        <Item
+                            title={t('sessionInfo.archiveSession')}
+                            subtitle={t('sessionInfo.archiveSessionSubtitle')}
+                            icon={<Ionicons name="archive-outline" size={29} color="#FF3B30" />}
+                            onPress={handleArchiveSession}
+                        />
+                    )}
+                    {!sessionStatus.isConnected && !session.active && (
+                        <Item
+                            title={t('sessionInfo.deleteSession')}
+                            subtitle={t('sessionInfo.deleteSessionSubtitle')}
+                            icon={<Ionicons name="trash-outline" size={29} color="#FF3B30" />}
+                            onPress={handleDeleteSession}
                         />
                     )}
                 </ItemGroup>

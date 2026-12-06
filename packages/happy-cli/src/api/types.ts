@@ -338,6 +338,15 @@ export type Metadata = {
     text: string,
     updatedAt: number
   },
+  /**
+   * When this session's most recent turn finished, as the session process saw it.
+   *
+   * A list labels a session by this rather than by a record write: `updatedAt` moves for
+   * heartbeats and mirrors, and the last *message* can be a tool event in a turn that is still
+   * running. Only an ended turn is activity the reader can call settled. Absent until the first
+   * turn ends, and on sessions from a CLI that predates it — the App shows no time then.
+   */
+  lastTurnEndAt?: number,
   machineId?: string,
   claudeSessionId?: string, // Claude Code session ID
   sessionModel?: string, // Model name from SDK init (e.g. "deepseek-v4-pro[1m]")
@@ -442,6 +451,7 @@ export function sanitizeSessionMetadataForApp(metadata: Metadata): AppCompatible
     name,
     os,
     summary,
+    lastTurnEndAt,
     machineId,
     sessionUid,
     claudeSessionId,
@@ -478,6 +488,7 @@ export function sanitizeSessionMetadataForApp(metadata: Metadata): AppCompatible
     ...(name !== undefined ? { name } : {}),
     ...(os !== undefined ? { os } : {}),
     ...(summary !== undefined ? { summary } : {}),
+    ...(lastTurnEndAt !== undefined ? { lastTurnEndAt } : {}),
     ...(machineId !== undefined ? { machineId } : {}),
     ...(sessionUid !== undefined ? { sessionUid } : {}),
     ...(claudeSessionId !== undefined ? { claudeSessionId } : {}),

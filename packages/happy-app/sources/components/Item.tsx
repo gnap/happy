@@ -55,6 +55,10 @@ const stylesheet = StyleSheet.create((theme, runtime) => ({
     containerWithoutSubtitle: {
         paddingVertical: Platform.select({ ios: 12, default: 16 }),
     },
+    /** The one selected-row language: the same fill the inspector's file rows use. */
+    containerSelected: {
+        backgroundColor: theme.colors.surfaceHighest,
+    },
     iconContainer: {
         marginRight: 12,
         width: Platform.select({ ios: 28, default: 30 }),
@@ -208,7 +212,7 @@ export const Item = React.memo<ItemProps>((props) => {
     
     const content = (
         <>
-            <View style={[styles.container, containerPadding, style]}>
+            <View style={[styles.container, containerPadding, selected ? styles.containerSelected : null, style]}>
                 {/* Left Section */}
                 {(icon || leftElement) && (
                     <View style={styles.iconContainer}>

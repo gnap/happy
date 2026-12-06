@@ -1,0 +1,111 @@
+appId: ${APP_ID}
+---
+# A real session on the dev daemon: its working tree has a modified demo.ts and an untracked
+# 20,000-line large.txt (see the dev-loop docs). Opens Files from the chat inspector, expands the
+# diff into the full file viewer, toggles wrap, then opens the large file and checks truncation.
+- stopApp
+- launchApp:
+    stopApp: true
+- extendedWaitUntil:
+    visible:
+      id: "home-account-pill"
+    timeout: 120000
+- tapOn:
+    id: "session-row-cmx9yj18t00h1ogoilrv5coqy"
+- extendedWaitUntil:
+    visible:
+      id: "composer-input"
+    timeout: 60000
+- waitForAnimationToEnd
+- takeScreenshot: "real-session-header"
+# The inspector is also the right-edge drawer; the header toggle is the other way in.
+- swipe:
+    start: 98%, 50%
+    end: 25%, 50%
+    duration: 400
+- extendedWaitUntil:
+    visible:
+      id: "session-inspector"
+    timeout: 30000
+- tapOn:
+    id: "inspector-tab-files"
+- extendedWaitUntil:
+    visible:
+      id: "inspector-files"
+    timeout: 30000
+# All files is the tree: root folders are open, a nested folder discloses it depth.
+- extendedWaitUntil:
+    visible:
+      id: "file-folder-src"
+    timeout: 30000
+- assertVisible:
+    id: "file-folder-src/nested"
+- tapOn:
+    id: "file-folder-src/nested"
+- extendedWaitUntil:
+    visible:
+      id: "file-entry-src/nested/deep.ts"
+    timeout: 30000
+- takeScreenshot: "real-file-browser"
+# Changes is the same browser's flat scope; its rows open the diff.
+- tapOn:
+    id: "file-browser-scope-changed"
+- extendedWaitUntil:
+    visible:
+      id: "file-entry-demo.ts"
+    timeout: 30000
+- takeScreenshot: "real-file-changes"
+- tapOn:
+    id: "file-entry-demo.ts"
+- extendedWaitUntil:
+    visible:
+      id: "inspector-diff"
+    timeout: 30000
+- tapOn:
+    id: "inspector-diff-expand"
+- extendedWaitUntil:
+    visible:
+      id: "file-viewer"
+    timeout: 30000
+# The viewer opens on the diff when one exists; the text side carries the line count.
+- tapOn:
+    id: "file-mode-file"
+- extendedWaitUntil:
+    visible:
+      id: "file-line-count"
+    timeout: 30000
+- assertVisible:
+    id: "file-state"
+- tapOn:
+    id: "file-wrap"
+- takeScreenshot: "real-file-viewer"
+- tapOn:
+    id: "BackButton"
+- waitForAnimationToEnd
+- tapOn:
+    id: "inspector-tab-files"
+- extendedWaitUntil:
+    visible:
+      id: "inspector-files"
+    timeout: 30000
+- tapOn:
+    id: "file-browser-scope-changed"
+- extendedWaitUntil:
+    visible:
+      id: "file-entry-large.txt"
+    timeout: 30000
+- tapOn:
+    id: "file-entry-large.txt"
+- extendedWaitUntil:
+    visible:
+      id: "inspector-diff"
+    timeout: 30000
+- tapOn:
+    id: "inspector-diff-expand"
+- extendedWaitUntil:
+    visible:
+      id: "file-viewer"
+    timeout: 30000
+- assertVisible:
+    id: "file-truncated"
+- takeScreenshot: "real-file-viewer-large"

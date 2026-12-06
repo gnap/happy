@@ -7,6 +7,7 @@ import { bump } from './metrics';
 import { Message } from "./typesMessage";
 import { collapseDuplicateMessages, mergePageIntoWindow } from "./messageIdentity";
 import { visibleWindow } from "./reducer/standIns";
+import { sessionActivityAt } from './sessionActivity';
 import { NormalizedMessage } from "./typesRaw";
 import type { DaemonRoute, LanSighting, RelayEndpoint, SessionChannel, SessionDivergence } from './lan/types';
 import { daemonSessionListSignature, daemonSessionRows, dropDeletedDaemonSessionRows, isStaleSessionRuntimeStatement, keepPendingDaemonSessionRows, mergeSessionRuntime, type DaemonSessionEntry, type DaemonSessionReport, type SessionRuntimeEntry, type SessionRuntimeReport } from './daemonSessionList';
@@ -312,6 +313,8 @@ interface StorageState {
         serverSessionId?: string;
         /** The machine's private tag, kept for tag-addressed routes. */
         daemonTag?: string;
+        /** When the machine's message log last grew. */
+        lastMessageAt?: number;
     }>) => void;
     channelOverride: Record<string, SessionChannel>;
     /** Pass null to return the session to automatic. */
@@ -523,6 +526,7 @@ function sameListRowSession(previous: Session, next: Session): boolean {
         && previous.thinkingAt === next.thinkingAt
         && previous.metadataVersion === next.metadataVersion
         && previous.agentStateVersion === next.agentStateVersion
+        && previous.lastMessageAt === next.lastMessageAt
         && previous.presence === next.presence
         && (previous.restartingAt ?? null) === (next.restartingAt ?? null)
         && previous.metadata === next.metadata
@@ -684,7 +688,7 @@ function buildSessionListViewData(
     // session inside gets an update (e.g. draft, metadata sync).
     activeSessions.sort((a, b) => b.createdAt - a.createdAt);
     // Inactive sessions sort by last activity so the date headers make sense.
-    inactiveSessions.sort((a, b) => b.updatedAt - a.updatedAt);
+    inactiveSessions.sort((a, b) => sessionActivityAt(b) - sessionActivityAt(a));
 
     // Helper: emit a date group, inserting project-group headers with host sub-groups.
     const emitSessionGroup = (group: Session[]) => {
@@ -709,7 +713,7 @@ function buildSessionListViewData(
         }
 
         // Standard sessions sort by last activity for the date headers.
-        standard.sort((a, b) => b.updatedAt - a.updatedAt);
+        standard.sort((a, b) => sessionActivityAt(b) - sessionActivityAt(a));
         for (const s of standard) {
             listData.push(sessionRow(s));
         }
@@ -856,7 +860,7 @@ function buildSessionListViewData(
     let currentDateString: string | null = null;
 
     for (const session of inactiveSessions) {
-        const sessionDate = new Date(session.updatedAt);
+        const sessionDate = new Date(sessionActivityAt(session));
         const dateString = sessionDate.toDateString();
 
         if (currentDateString !== dateString) {
@@ -979,6 +983,7 @@ function sameWireSession(a: WireSession, b: WireSession): boolean {
         && a.metadataVersion === b.metadataVersion
         && a.agentStateVersion === b.agentStateVersion
         && a.updatedAt === b.updatedAt
+        && a.lastMessageAt === b.lastMessageAt
         && a.seq === b.seq
         // The lineage name is lifted out of the metadata ciphertext, so it can arrive while every
         // versioned field stays put — a machine that only learned the uid, or a metadata payload
@@ -2317,7 +2322,9 @@ export const storage = create<StorageState>()((set, get) => {
                     && update.serverSessionId !== existing.serverSessionId;
                 const daemonTagWins = update.daemonTag !== undefined
                     && existing.daemonTag === undefined;
-                if (!metadataWins && !agentStateWins && !serverIdWins && !daemonTagWins) continue;
+                const activityWins = update.lastMessageAt !== undefined
+                    && update.lastMessageAt !== existing.lastMessageAt;
+                if (!metadataWins && !agentStateWins && !serverIdWins && !daemonTagWins && !activityWins) continue;
                 sessionLive.set(update.id, {
                     ...existing,
                     ...(metadataWins ? { metadata: update.metadata!, metadataVersion: update.metadataVersion! } : {}),
@@ -2326,6 +2333,7 @@ export const storage = create<StorageState>()((set, get) => {
                     // address the channel resolver and every live store use.
                     ...(serverIdWins ? { serverSessionId: update.serverSessionId } : {}),
                     ...(daemonTagWins ? { daemonTag: update.daemonTag } : {}),
+                    ...(activityWins ? { lastMessageAt: update.lastMessageAt } : {}),
                 });
             }
             return state;
@@ -3262,7 +3270,7 @@ export function useAllSessions(): Session[] {
     const ready = storage((state) => state.isDataReady);
     const sessions = useAllKeyedValues(sessionLive);
     return React.useMemo(
-        () => ready ? [...sessions].sort((a, b) => b.updatedAt - a.updatedAt) : [],
+        () => ready ? [...sessions].sort((a, b) => sessionActivityAt(b) - sessionActivityAt(a)) : [],
         [ready, sessions],
     );
 }

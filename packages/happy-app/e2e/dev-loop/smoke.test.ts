@@ -362,7 +362,7 @@ test('each settled turn closes with its own summary and trace toggle', async ({ 
     await expect(page.getByText('Hide traces', { exact: true })).toHaveCount(0);
     // A prompt sent into the running turn closes it as Steered, inside the
     // same turn rather than opening another one.
-    await expect(page.getByText('Steered after 1s', { exact: true })).toBeVisible();
+    await expect(page.getByText('Completed in 3s · Steered after 1s', { exact: true })).toBeVisible();
     // The clock and trace action ride the identity line and reveal on hover,
     // as desktop's message meta does.
     const turnRow = page.getByTestId('agent-turn-row').first();
@@ -472,13 +472,23 @@ test('a promptless turn-start does not split a normal turn into two', async ({ c
     await expect(page.getByTestId('live-turn-summary')).toHaveCount(0);
 });
 
-test('a steered turn reports when the steer happened, not the turn total', async ({ context, page }) => {
+test('a steered turn says it completed and when the steer landed', async ({ context, page }) => {
     await seedIsolatedAuth(context);
     await page.goto('/dev/chat-turns?steered-timing=1');
 
-    // The prompt was injected at 5m; the turn ended at 8m. Using the total here made a
-    // steer appear to happen at a time the reader never acted.
-    await expect(page.getByText('Steered after 5m 0s', { exact: true })).toBeVisible({ timeout: 60_000 });
+    // The prompt was injected at 5m; the turn ended at 8m. The footer is a settled record,
+    // so it states both — a steer time alone read like a pending intervention after the end.
+    await expect(page.getByText('Completed in 8m 0s · Steered after 5m 0s', { exact: true })).toBeVisible({ timeout: 60_000 });
+});
+
+test('a durable turn-end settles even when a stale thinking flag survives', async ({ context, page }) => {
+    await seedIsolatedAuth(context);
+    await page.goto('/dev/chat-turns?settled-thinking=1');
+
+    // The turn-end is authoritative; a thinking flag that outlived it must not keep the live
+    // line on "working". This is the stale presence the session list also showed.
+    await expect(page.getByTestId('turn-summary')).toHaveCount(1, { timeout: 60_000 });
+    await expect(page.getByTestId('live-turn-summary')).toHaveCount(0);
 });
 
 test('a durable turn-end closes while a background tool is still running', async ({ context, page }) => {
@@ -585,14 +595,58 @@ test('the inspector Files and Diff panes render their fixture', async ({ context
 
     const filesPanel = page.getByTestId('inspector-files');
     await expect(filesPanel).toBeVisible();
-    await expect(page.getByText('fixture/inspector')).toBeVisible();
-    const changed = page.getByTestId('inspector-file-src/app.tsx');
+
+    // All files is the directory tree: root folders land open and a nested folder discloses.
+    await expect(page.getByTestId('file-folder-src')).toBeVisible();
+    await expect(page.getByTestId('file-folder-src/nested')).toBeVisible();
+    await expect(page.getByTestId('file-entry-README.md')).toBeVisible();
+    await page.getByTestId('file-folder-src/nested').click();
+    await expect(page.getByTestId('file-entry-src/nested/deep.ts')).toBeVisible();
+
+    // Search is part of the same browser and answers from the whole tree, flat.
+    await page.getByTestId('file-browser-search').fill('deep');
+    await expect(page.getByTestId('file-entry-src/nested/deep.ts')).toBeVisible();
+    await expect(page.getByTestId('file-entry-README.md')).toHaveCount(0);
+    await page.getByTestId('file-browser-search').fill('');
+
+    // Changes is the same browser's flat scope; a changed file opens its diff.
+    await page.getByTestId('file-browser-scope-changed').click();
+    const changed = page.getByTestId('file-entry-src/app.tsx');
     await expect(changed).toBeVisible();
-    await expect(page.getByTestId('inspector-file-README.md')).toBeVisible();
+    await expect(page.getByTestId('file-entry-README.md')).toBeVisible();
 
     await changed.click();
     await expect(page.getByTestId('inspector-diff')).toBeVisible();
     await expect(page.getByText('+added from the inspector fixture')).toBeVisible();
+
+    // The diff's line numbers are a fixed gutter computed from the hunk, not text embedded in
+    // each row: an added row has only a new number, a removed row only an old one, and the
+    // context row has both.
+    await expect(page.getByTestId('diff-old-4')).toHaveText('');
+    await expect(page.getByTestId('diff-new-4')).toHaveText('1');
+    await expect(page.getByTestId('diff-old-5')).toHaveText('1');
+    await expect(page.getByTestId('diff-new-5')).toHaveText('2');
+    await expect(page.getByTestId('diff-old-6')).toHaveText('2');
+    await expect(page.getByTestId('diff-new-6')).toHaveText('');
+    const gutterBox = await page.getByTestId('diff-old-5').boundingBox();
+    expect(gutterBox).not.toBeNull();
+    expect(Math.round(gutterBox!.width)).toBe(30);
+    // The inspector and the tool diff use one row rhythm; the message detail must not jump.
+    const inspectorRow = await page.getByTestId('diff-row-5').boundingBox();
+    expect(inspectorRow).not.toBeNull();
+    expect(Math.round(inspectorRow!.height)).toBe(20);
+    // Hunk bands are shared too: 20pt line + 6pt padding above and below.
+    const hunkRow = await page.getByTestId('diff-row-3').boundingBox();
+    expect(hunkRow).not.toBeNull();
+    expect(Math.round(hunkRow!.height)).toBe(32);
+
+    // The frame names what the patch does, and the diff keeps a wrap switch like the full file
+    // screen.
+    await expect(page.getByTestId('inspector-diff-state')).toHaveText('M');
+    await expect(page.getByTestId('inspector-diff-stats')).toContainText('+1');
+    await expect(page.getByTestId('inspector-diff-stats')).toContainText('-1');
+    await page.getByTestId('inspector-diff-wrap').click();
+    await expect(page.getByTestId('inspector-diff')).toBeVisible();
 
     await screenshot(page, 'inspector-files-diff');
 });
@@ -758,11 +812,101 @@ test('the new-session places follow the new iOS row layout', async ({ context, p
     await expect(page.getByTestId('new-session-row-machine')).toBeVisible();
     await expect(page.getByTestId('new-session-row-path')).toBeVisible();
     await expect(page.getByTestId('new-session-row-worktree')).toBeVisible();
-    await expect(page.getByTestId('new-session-row-offline')).toBeVisible();
+    await expect(page.getByTestId('new-session-row-agent')).toBeVisible();
     const machine = await page.getByTestId('new-session-row-machine').boundingBox();
     expect(machine).not.toBeNull();
-    expect(machine!.height).toBeGreaterThanOrEqual(48);
-    expect(machine!.width).toBeGreaterThan(300);
+    // App Store `NewWorkMenuRow`: a 44pt capsule, 256 wide.
+    expect(machine!.height).toBeCloseTo(44, 0);
+    expect(machine!.width).toBeCloseTo(256, 0);
+});
+
+test('the new-session composer is the App Store compose screen, not a page shell', async ({ context, page }) => {
+    await seedIsolatedAuth(context);
+    // Web always renders the desktop split: the modal covers the list's panel.
+    await page.setViewportSize({ width: 700, height: 900 });
+    await page.goto('/new');
+
+    const dialog = page.getByTestId('new-session-dialog');
+    await expect(dialog).toBeVisible({ timeout: 60_000 });
+    await expect(page.getByTestId('new-session-back')).toBeVisible();
+    await expect(page.getByTestId('new-session-composer')).toBeVisible();
+    await expect(page.getByText('A session is an agent working in one folder on your computer, as if you had started it in a terminal.')).toBeVisible();
+
+    const sidebar = await page.getByTestId('sidebar').boundingBox();
+    expect(sidebar).not.toBeNull();
+    const panelLeft = sidebar!.x + sidebar!.width;
+    const panelWidth = 700 - panelLeft;
+
+    // The target block is 256 wide, centred; its rows are 44pt capsules.
+    const block = await page.getByTestId('new-session-block').boundingBox();
+    expect(block).not.toBeNull();
+    expect(block!.width).toBeCloseTo(256, 0);
+    expect(block!.x + block!.width / 2).toBeCloseTo(panelLeft + panelWidth / 2, 0);
+
+    const machine = await page.getByTestId('new-session-row-machine').boundingBox();
+    expect(machine).not.toBeNull();
+    expect(machine!.width).toBeCloseTo(256, 0);
+    expect(machine!.height).toBeCloseTo(44, 0);
+    await expect(page.getByTestId('new-session-row-machine-status')).toBeVisible();
+
+    // The chat composer sits 12 in from the panel's edges, above the safe area.
+    const composer = await page.getByTestId('composer-panel').boundingBox();
+    expect(composer).not.toBeNull();
+    expect(composer!.x).toBeCloseTo(panelLeft + 12, 0);
+    expect(composer!.width).toBeCloseTo(panelWidth - 24, 0);
+    expect(composer!.y + composer!.height).toBeGreaterThan(880);
+
+    await screenshot(page, 'new-session-dialog');
+
+    // The back chevron leaves the compose screen.
+    await page.getByTestId('new-session-back').click();
+    await expect(dialog).toHaveCount(0);
+});
+
+test('the file viewer keeps a line gutter and a wrap switch', async ({ context, page }) => {
+    await seedIsolatedAuth(context);
+    await page.goto('/dev/file-viewer');
+
+    await expect(page.getByTestId('file-viewer-demo')).toBeVisible({ timeout: 60_000 });
+    const gutter = page.getByTestId('file-line-gutter');
+    await expect(gutter).toBeVisible();
+    const lines = (await gutter.innerText()).split('\n');
+    expect(lines.length).toBe(2000);
+    expect(lines[0]).toBe('1');
+    expect(lines[1999]).toBe('2000');
+
+    await page.getByTestId('file-viewer-demo-wrap').click();
+    await expect(page.getByText('Wrap: on')).toBeVisible();
+    await expect(gutter).toHaveCount(0);
+
+    await page.getByTestId('file-viewer-demo-wrap').click();
+    await expect(gutter).toBeVisible();
+    await screenshot(page, 'file-viewer-fixture');
+});
+
+test('the diff view keeps fixed old and new number columns', async ({ context, page }) => {
+    await seedIsolatedAuth(context);
+    await page.goto('/dev/diff-view');
+
+    await expect(page.getByTestId('diff-view-demo')).toBeVisible({ timeout: 60_000 });
+    const oldNumbers = page.locator('[data-testid^="diffview-old-"]');
+    const newNumbers = page.locator('[data-testid^="diffview-new-"]');
+    expect((await oldNumbers.allTextContents()).filter(Boolean)).toEqual(['1', '2', '3']);
+    expect((await newNumbers.allTextContents()).filter(Boolean)).toEqual(['1', '2', '3', '4']);
+
+    // The columns are a gutter, not padded text: a fixed width on every row.
+    const firstOld = await oldNumbers.first().boundingBox();
+    expect(firstOld).not.toBeNull();
+    // The same column width and row height the file/inspector diff gutter uses.
+    expect(Math.round(firstOld!.width)).toBe(30);
+    const toolRow = await page.getByTestId('diffview-row-0-0').boundingBox();
+    expect(toolRow).not.toBeNull();
+    expect(Math.round(toolRow!.height)).toBe(20);
+
+    await page.getByTestId('diff-view-demo-wrap').click();
+    await expect(page.getByText('Wrap: on')).toBeVisible();
+    await expect(page.getByTestId('diff-view-demo')).toBeVisible();
+    await screenshot(page, 'diff-view-fixture');
 });
 
 test('the in-app test page keeps its layout', async ({ context, page }) => {

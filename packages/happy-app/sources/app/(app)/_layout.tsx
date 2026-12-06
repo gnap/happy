@@ -8,6 +8,7 @@ import { isRunningOnMac } from '@/utils/platform';
 import { useUnistyles } from 'react-native-unistyles';
 import { t } from '@/text';
 import { useLanScanner } from '@/hooks/useLanScanner';
+import { useSetting } from '@/sync/storage';
 
 export const unstable_settings = {
     initialRouteName: 'index',
@@ -17,6 +18,8 @@ export default function RootLayout() {
     // Use custom header on Android and Mac Catalyst, native header on iOS (non-Catalyst)
     const shouldUseCustomHeader = Platform.OS === 'android' || isRunningOnMac() || Platform.OS === 'web';
     const { theme } = useUnistyles();
+    // The old profile-first wizard is still a page; the default composer is a dialog over home.
+    const useEnhancedSessionWizard = useSetting('useEnhancedSessionWizard');
 
     // Owns the periodic LAN browse for the whole authenticated app; mounted here (not in a screen)
     // so the cadence is not restarted by navigation.
@@ -341,9 +344,16 @@ export default function RootLayout() {
             />
             <Stack.Screen
                 name="new/index"
-                options={{
+                options={useEnhancedSessionWizard ? {
                     headerTitle: t('newSession.title'),
                     headerBackTitle: t('common.back'),
+                } : {
+                    // The App Store client's new-session screen is a full-surface modal: a
+                    // back chevron, the target block centred in the empty conversation, and
+                    // the composer at the foot — not a page with a navigation bar.
+                    headerShown: false,
+                    presentation: 'fullScreenModal',
+                    contentStyle: { backgroundColor: theme.colors.surface },
                 }}
             />
         </Stack>

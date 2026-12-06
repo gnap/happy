@@ -1,0 +1,32 @@
+appId: ${APP_ID}
+---
+# The phone conversation header: the centred title/info capsule, the actual model, and the
+# inspector toggle at the top right. Tapping the toggle opens the same inspector as the edge swipe.
+- stopApp
+- launchApp:
+    stopApp: true
+- extendedWaitUntil:
+    visible:
+      id: "home-account-pill"
+    timeout: 120000
+- tapOn:
+    id: "session-row-cmx9yj18t00h1ogoilrv5coqy"
+- extendedWaitUntil:
+    visible:
+      id: "composer-input"
+    timeout: 60000
+- waitForAnimationToEnd
+- assertVisible:
+    id: "chat-title"
+- assertVisible:
+    id: "chat-model"
+- assertVisible:
+    id: "session-activity-toggle"
+- takeScreenshot: "chat-header"
+- tapOn:
+    id: "session-activity-toggle"
+- extendedWaitUntil:
+    visible:
+      id: "session-inspector"
+    timeout: 30000
+- takeScreenshot: "chat-header-sidebar"

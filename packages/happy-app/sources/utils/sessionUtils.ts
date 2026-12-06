@@ -5,15 +5,9 @@ import { sessionIsRestarting } from '@/utils/sessionRestart';
 import { sessionRuntimeDisplay, type SessionRuntimeDisplay } from '@/utils/sessionRuntimeStatus';
 import { hasLiveBackgroundWork } from '@/utils/activityTasks';
 import { t } from '@/text';
+import { isThinkingFresh } from '@/utils/sessionThinking';
 
 export type SessionState = 'disconnected' | 'restarting' | 'applying' | 'blocked' | 'thinking' | 'background' | 'waiting' | 'permission_required';
-
-/**
- * A durable turn-end normally closes thinking, and the session-alive grace only
- * covers a late heartbeat. If both are lost, a turn that has produced nothing
- * for half an hour is treated as idle rather than leaving Stop on forever.
- */
-const THINKING_STALE_MS = 30 * 60_000;
 
 /**
  * Whether the session has a turn running. The state machine below can report
@@ -22,8 +16,7 @@ const THINKING_STALE_MS = 30 * 60_000;
  * from which status won the row.
  */
 export function sessionThinkingIsFresh(session: Session): boolean {
-    return session.thinking === true
-        && Date.now() - Math.max(session.thinkingAt ?? 0, session.updatedAt ?? 0) < THINKING_STALE_MS;
+    return isThinkingFresh(session.thinking === true, session.thinkingAt);
 }
 
 export interface SessionStatus {

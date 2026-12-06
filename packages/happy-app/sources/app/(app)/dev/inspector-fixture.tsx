@@ -3,6 +3,7 @@ import { View } from 'react-native';
 import { Text } from '@/components/StyledText';
 import { SessionInspector } from '@/components/SessionInspector';
 import type { GitStatusFiles } from '@/sync/gitStatusFiles';
+import type { FileItem } from '@/sync/suggestionFile';
 import type { Session } from '@/sync/storageTypes';
 import { StyleSheet } from 'react-native-unistyles';
 import { Typography } from '@/constants/Typography';
@@ -49,6 +50,13 @@ const diff = [
     '',
 ].join('\n');
 
+const allFiles: FileItem[] = [
+    { fileName: 'app.tsx', filePath: 'src/', fullPath: 'src/app.tsx', fileType: 'file' },
+    { fileName: 'deep.ts', filePath: 'src/nested/', fullPath: 'src/nested/deep.ts', fileType: 'file' },
+    { fileName: 'README.md', filePath: '', fullPath: 'README.md', fileType: 'file' },
+    { fileName: 'notes.md', filePath: 'docs/', fullPath: 'docs/notes.md', fileType: 'file' },
+];
+
 const session = {
     id: 'dev-inspector-fixture',
     metadata: {
@@ -74,7 +82,7 @@ export default function InspectorFixtureScreen() {
                 session={session}
                 width={280}
                 initialTab="files"
-                fixture={{ files, diff }}
+                fixture={{ files, allFiles, diff }}
             />
         </View>
     );

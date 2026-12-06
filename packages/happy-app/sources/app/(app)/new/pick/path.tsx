@@ -11,6 +11,7 @@ import { layout } from '@/components/layout';
 import { t } from '@/text';
 import { MultiTextInput, MultiTextInputHandle } from '@/components/MultiTextInput';
 import { onPathSelected } from '../index';
+import { NewSessionPickerClose } from '@/components/NewSessionPickerClose';
 
 const stylesheet = StyleSheet.create((theme) => ({
     container: {
@@ -134,6 +135,7 @@ export default function PathPickerScreen() {
                         headerShown: true,
                         headerTitle: 'Select Path',
                         headerBackTitle: t('common.back'),
+                        headerLeft: () => <NewSessionPickerClose />,
                         headerRight: () => (
                             <Pressable
                                 onPress={handleSelectPath}
@@ -171,6 +173,7 @@ export default function PathPickerScreen() {
                     headerShown: true,
                     headerTitle: 'Select Path',
                     headerBackTitle: t('common.back'),
+                    headerLeft: () => <NewSessionPickerClose />,
                     headerRight: () => (
                         <Pressable
                             onPress={handleSelectPath}

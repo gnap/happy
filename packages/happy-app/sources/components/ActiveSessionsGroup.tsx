@@ -5,7 +5,7 @@ import { Text } from '@/components/StyledText';
 import { useRouter } from 'expo-router';
 import { Session, Machine } from '@/sync/storageTypes';
 import { Ionicons } from '@expo/vector-icons';
-import { getSessionName, useSessionStatus, getSessionAvatarId, formatPathRelativeToHome } from '@/utils/sessionUtils';
+import { getSessionName, getSessionSubtitle, useSessionStatus, getSessionAvatarId, formatPathRelativeToHome } from '@/utils/sessionUtils';
 import { Avatar } from './Avatar';
 import { Typography } from '@/constants/Typography';
 import { SessionStatusDot } from './SessionStatusDot';
@@ -19,6 +19,8 @@ import { Modal } from '@/modal';
 import { CompactGitStatus } from './CompactGitStatus';
 import { ProjectGitStatus } from './ProjectGitStatus';
 import { t } from '@/text';
+import { formatMessageTime } from '@/sync/messageDividers';
+import { sessionLastTurnEndAt } from '@/sync/sessionActivity';
 import { useNavigateToSession } from '@/hooks/useNavigateToSession';
 import { useHasSidebar } from '@/utils/responsive';
 import { useHappyAction } from '@/hooks/useHappyAction';
@@ -146,7 +148,20 @@ const stylesheet = StyleSheet.create((theme, runtime) => ({
         alignItems: 'center',
         marginBottom: 2,
     },
+    sessionTime: {
+        marginLeft: 8,
+        fontSize: 13,
+        color: theme.colors.textSecondary,
+        ...Typography.default('regular'),
+    },
+    sessionSubtitle: {
+        fontSize: 13,
+        lineHeight: 17,
+        color: theme.colors.textSecondary,
+        ...Typography.default(),
+    },
     sessionTitle: {
+        flex: 1,
         fontSize: 16,
         lineHeight: 21,
         fontWeight: '600',
@@ -358,8 +373,10 @@ export function ActiveSessionsGroup({ sessions, selectedSessionId }: ActiveSessi
 
                 return (
                     <View key={projectPath}>
-                        {/* Section header on grouped background */}
-                        <View style={[styles.sectionHeader, carded && styles.sectionHeaderCarded, hasSidebar && styles.sectionHeaderSidebar]}>
+                        {/* Section header on grouped background. The phone home does not
+                            show a project path or its diff stats: the official home lists
+                            sessions by date, not as project cards. */}
+                        {!carded && <View style={[styles.sectionHeader, hasSidebar && styles.sectionHeaderSidebar]}>
                             <View style={styles.sectionHeaderLeft}>
                                 <Text style={[styles.sectionHeaderPath, hasSidebar && styles.sectionHeaderPathSidebar]}>
                                     {projectGroup.displayPath}
@@ -390,7 +407,7 @@ export function ActiveSessionsGroup({ sessions, selectedSessionId }: ActiveSessi
                                     />
                                 ) : null}
                             </View>}
-                        </View>
+                        </View>}
 
                         {/* Card with just the sessions */}
                         <View style={[styles.projectCard, carded && styles.projectCardCarded]}>
@@ -527,11 +544,25 @@ const CompactSessionRow = React.memo(({ session, selected, showBorder, carded, s
                         {sessionName}
                     </Text>
                     <SessionRowStatusIndicators session={session} needsRestart={needsRestart} />
+                    {!sidebar
+                        && (!sessionStatus.isLive || sessionStatus.state === 'waiting')
+                        && sessionLastTurnEndAt(session) !== undefined && (
+                        <Text style={styles.sessionTime}>
+                            {formatMessageTime(sessionLastTurnEndAt(session)!, undefined, t('time.yesterday'))}
+                        </Text>
+                    )}
                 </View>
+
+                {!sidebar && (
+                    <Text style={styles.sessionSubtitle} numberOfLines={1}>
+                        {getSessionSubtitle(session)}
+                    </Text>
+                )}
 
                 {/* A healthy resting session says so through its avatar and title;
                     a state worth naming gets the line. */}
-                {!sidebar && sessionStatus.shouldShowStatus && (
+                {!sidebar && sessionStatus.shouldShowStatus
+                    && !(carded && sessionStatus.state === 'disconnected') && (
                     <View style={styles.statusRow}>
                         <View style={styles.statusDotContainer}>
                             <SessionStatusDot sessionId={session.id} color={sessionStatus.statusDotColor} isPulsing={sessionStatus.isPulsing} />

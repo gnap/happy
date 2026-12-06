@@ -253,15 +253,18 @@ const liveMessages: Message[] = [
 
 export default React.memo(function ChatTurnsDemo() {
     const { theme } = useUnistyles();
-    const { live, stale, orphan, midturn, 'stale-steer': staleSteer, queued, 'queued-promoted': queuedPromoted, 'promptless-turn': promptlessTurn, 'single-turn': singleTurn, background, 'stale-end': staleEnd, 'steered-timing': steeredTiming } = useLocalSearchParams<{ live?: string; stale?: string; orphan?: string; midturn?: string; 'stale-steer'?: string; queued?: string; 'queued-promoted'?: string; 'promptless-turn'?: string; 'single-turn'?: string; background?: string; 'stale-end'?: string; 'steered-timing'?: string }>();
+    const { live, stale, orphan, midturn, 'stale-steer': staleSteer, queued, 'queued-promoted': queuedPromoted, 'promptless-turn': promptlessTurn, 'single-turn': singleTurn, background, 'stale-end': staleEnd, 'settled-thinking': settledThinking, 'steered-timing': steeredTiming } = useLocalSearchParams<{ live?: string; stale?: string; orphan?: string; midturn?: string; 'stale-steer'?: string; queued?: string; 'queued-promoted'?: string; 'promptless-turn'?: string; 'single-turn'?: string; background?: string; 'stale-end'?: string; 'settled-thinking'?: string; 'steered-timing'?: string }>();
     const isLive = live === '1';
     const isQueued = queued === '1';
     // `stale=1` ends the live turn's session while a tool row is still marked
     // running, the missed-end-event case the closing line must survive.
     const hasRunningTurn = isLive || stale === '1';
+    const hasSettledThinking = settledThinking === '1';
     const messages = React.useMemo(
         () => (steeredTiming === '1'
             ? steeredTimingMessages
+            : hasSettledThinking
+            ? staleEndMessages
             : staleEnd === '1'
             ? staleEndMessages
             : singleTurn === '1'
@@ -279,7 +282,7 @@ export default React.memo(function ChatTurnsDemo() {
                 : midturn === '1'
                     ? midTurnMessages
                     : hasRunningTurn ? liveMessages : settledMessages),
-        [steeredTiming, staleEnd, singleTurn, promptlessTurn, staleSteer, orphan, midturn, hasRunningTurn, isQueued, queuedPromoted],
+        [steeredTiming, staleEnd, singleTurn, promptlessTurn, staleSteer, orphan, midturn, hasRunningTurn, hasSettledThinking, isQueued, queuedPromoted],
     );
     const sessionId = useDemoMessages(messages);
 
@@ -304,10 +307,10 @@ export default React.memo(function ChatTurnsDemo() {
             } as Session['agentState']
             : null,
         agentStateVersion: 0,
-        thinking: isLive || isQueued,
-        thinkingAt: (isLive || isQueued) ? now : 0,
+        thinking: isLive || isQueued || hasSettledThinking,
+        thinkingAt: (isLive || isQueued || hasSettledThinking) ? now : 0,
         presence: 'online',
-    }), [sessionId, isLive, isQueued, background]);
+    }), [sessionId, isLive, isQueued, background, hasSettledThinking]);
 
     return (
         <View style={{ flex: 1, backgroundColor: theme.colors.surface }}>

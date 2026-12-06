@@ -46,14 +46,29 @@ surfaces) and Batch C (visual foundations).
   `DeepSeek ready` in the native chat. Screenshot `native-ios-session.png`; the unpatched row is
   kept as `native-ios-session-unsupported.png`.
 - The client is a native reimplementation of the existing React Native client's screens and
-  semantics, with its own high-performance list/rendering stack. It is not the Desktop visual
-  system: type, surfaces and chrome follow the ported RN tokens (IBM Plex, iOS grouped
-  backgrounds), not Desktop's Figtree and neutral desktop palette.
-- Use it as the reference for native behaviour and adaptive rules, not as the source of the
-  desktop look.
+  semantics, with its own high-performance list/rendering stack. The **new iOS and Desktop share
+  one design language** (Figtree, glass/pill/material vocabulary, the same spacing and
+  hierarchy). That unified language is our target.
+- The native source contains screens in two **states**, not two designs: screens already migrated
+  to the unified design (`Fonts.ui`/Figtree, `Agents/*`, `NewWorkPanel`, the new composer) and
+  screens still on the pre-migration tokens (`TextStyles`/IBM Plex, system chrome). The
+  `Legacy*` prefix names the relay/account code path, not a design family; a `Legacy*` screen can
+  carry the new design (the App Store new-session compose is `LegacyComposeStart` +
+  `NewWorkPanel`). Do not port a pre-migration screen as a design target. The exact map is
+  [`native-ios-reference-map.md`](native-ios-reference-map.md).
+- The App Store new-session screen is the empty-chat compose (`LegacyComposeStart` +
+  `NewWorkPanel` + `SessionComposerView`), not the home dock focus
+  (`HomeDockFocusViewController`) and not the old RN new-session page
+  (`NewSessionViewController`/`NewSessionScreenLayout`). The App Store screenshot supplied on
+  2026-12-06 is the new-design evidence for it.
+- The native screenshots captured from the earlier reference build
+  (`.dev-loop/artifacts/native-ios-home.png`, `native-ios-session.png`) show **pre-migration**
+  screens. They remain useful for protocol/render evidence and for what the native app is
+  leaving behind, but they are not the visual target. The new-design capture is the current App
+  Store app; Desktop is the wide reference for the same language.
 - Screenshots (`.dev-loop/artifacts/`): `native-ios-start.png` (grain + cloud start),
-  `native-ios-home.png` (Happy CLI home), `native-ios-restore-qr.png`,
-  `native-ios-session.png` (the rendered DeepSeek reply),
+  `native-ios-home.png` (pre-migration Happy CLI home), `native-ios-restore-qr.png`,
+  `native-ios-session.png` (pre-migration rendered reply),
   `native-ios-session-unsupported.png` (the unpatched decoder's row).
 
 ### Our App
@@ -154,8 +169,9 @@ Colors are flat role tokens, not alpha compositing: light `surface #fff`, `group
 - The main panel reads at 800 points, centred; a wide panel is never stretched. This is the
   native iOS measure, not Desktop's 880.
 - Phone portrait keeps the phone header; a narrow window collapses to the same phone stack.
-- Fixed text sizes today (Dynamic Type is not wired), bundled IBM Plex Sans/Mono, iOS grouped
-  palette (`#F2F2F7` light grouped, `#000` dark), glass header/composer, no pull-to-refresh.
+- Fixed text sizes today (Dynamic Type is not wired). The unified design uses Figtree; screens
+  not yet migrated still bundle IBM Plex Sans/Mono and system chrome. iOS grouped palette
+  (`#F2F2F7` light grouped, `#000` dark), glass header/composer, no pull-to-refresh.
 - The list and chat use UltraList with off-main-thread measurement, an inverted list, anchor
   preservation and approximate heights. Rows must not move while new work arrives. This is the
   behaviour we already approximate with FlashList plus the reducer; it is not worth

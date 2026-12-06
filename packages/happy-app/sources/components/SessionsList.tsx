@@ -17,6 +17,8 @@ import { useVisibleSessionListViewData } from '@/hooks/useVisibleSessionListView
 import { Typography } from '@/constants/Typography';
 import { Session } from '@/sync/storageTypes';
 import { StatusDot } from './StatusDot';
+import { formatMessageTime } from '@/sync/messageDividers';
+import { sessionLastTurnEndAt } from '@/sync/sessionActivity';
 import { SessionStatusDot } from './SessionStatusDot';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { useHasSidebar } from '@/utils/responsive';
@@ -211,6 +213,13 @@ const stylesheet = StyleSheet.create((theme) => ({
         flexDirection: 'row',
         alignItems: 'center',
         marginBottom: 2,
+    },
+    /** The row's last activity, at the title line's trailing edge, as the new home draws it. */
+    sessionTime: {
+        marginLeft: 8,
+        fontSize: 13,
+        color: theme.colors.textSecondary,
+        ...Typography.default('regular'),
     },
     sessionTitle: {
         fontSize: 16,
@@ -413,6 +422,9 @@ export function SessionsList() {
 
     const renderSectionHeader = React.useCallback(({ section }: { section: { header: SessionListViewItem & { selected?: boolean } | null } }) => {
         if (!section.header) return null;
+        // The phone home is session-first: the official list has date headers, not a
+        // project path section over a card.
+        if (carded) return null;
         const item = section.header;
         if (item.type !== 'worktree-group') return null;
         const isCollapsed = collapsedProjects.has(item.projectPath);
@@ -499,6 +511,7 @@ export function SessionsList() {
                 );
 
             case 'project-group':
+                if (carded) return null;
                 return (
                     <View style={[styles.projectGroup, carded && styles.projectGroupCarded, hasSidebar && styles.projectGroupSidebar]}>
                         <Text style={[styles.projectGroupTitle, hasSidebar && styles.projectGroupTitleSidebar]}>
@@ -725,6 +738,13 @@ const SessionItem = React.memo(({ session, selected, isFirst, isLast, carded, si
                     {isFetching && (
                         <ActivityIndicator size="small" style={styles.fetchingIndicator} />
                     )}
+                    {!sidebar
+                        && (!sessionStatus.isLive || sessionStatus.state === 'waiting')
+                        && sessionLastTurnEndAt(session) !== undefined && (
+                        <Text style={styles.sessionTime}>
+                            {formatMessageTime(sessionLastTurnEndAt(session)!, undefined, t('time.yesterday'))}
+                        </Text>
+                    )}
                 </View>
 
                 {/* Subtitle line */}
@@ -736,7 +756,8 @@ const SessionItem = React.memo(({ session, selected, isFirst, isLast, carded, si
 
                 {/* A resting, healthy session already says so through its avatar and
                     title; the status line is only for a state worth naming. */}
-                {!sidebar && sessionStatus.shouldShowStatus && (
+                {!sidebar && sessionStatus.shouldShowStatus
+                    && !(carded && sessionStatus.state === 'disconnected') && (
                     <View style={styles.statusRow}>
                         <View style={styles.statusDotContainer}>
                             <SessionStatusDot sessionId={session.id} color={sessionStatus.statusDotColor} isPulsing={sessionStatus.isPulsing} />

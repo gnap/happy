@@ -74,6 +74,74 @@ export const ChatHeaderView: React.FC<ChatHeaderViewProps> = ({
 
     const hasAvatar = !!(avatarId && onAvatarPress);
 
+    /**
+     * The phone chat header of the unified design: a glass back circle, the centred title
+     * capsule with its online status, and the circular compose action. The activity drawer
+     * keeps its own circle beside compose; it is our capability, not in the official header.
+     */
+    if (Platform.OS === 'ios' && !hasSidebar) {
+        return (
+            <View style={[styles.phoneContainer, { paddingTop: landscape ? 0 : insets.top }]}>
+                <View style={styles.phoneRow}>
+                    <Pressable
+                        onPress={handleBackPress}
+                        style={[styles.phoneCircle, {
+                            backgroundColor: theme.colors.surface,
+                            borderColor: theme.colors.divider,
+                        }]}
+                        hitSlop={8}
+                        accessibilityRole="button"
+                        accessibilityLabel={t('common.back')}
+                    >
+                        <Ionicons name="chevron-back" size={22} color={theme.colors.text} />
+                    </Pressable>
+
+                    <View pointerEvents="box-none" style={styles.phoneTitleWrap}>
+                        <Pressable
+                            testID="chat-title"
+                            onPress={onAvatarPress}
+                            disabled={!onAvatarPress}
+                            style={[styles.phoneTitleCapsule, {
+                                backgroundColor: theme.colors.surface,
+                                borderColor: theme.colors.divider,
+                            }]}
+                            accessibilityRole="button"
+                            accessibilityLabel={title}
+                        >
+                            <Text numberOfLines={1} ellipsizeMode="tail" style={[styles.phoneTitle, { color: theme.colors.text }]}>
+                                {title}
+                            </Text>
+                            <Text style={[styles.phoneStatus, { color: isLive ? theme.colors.success : theme.colors.textSecondary }]}>
+                                {isLive ? t('status.online') : t('status.offline')}
+                            </Text>
+                        </Pressable>
+                    </View>
+
+                    <View style={styles.phoneRight}>
+                        {rightSubtitle ? (
+                            <Text
+                                testID="chat-model"
+                                numberOfLines={1}
+                                ellipsizeMode="tail"
+                                style={[styles.phoneModel, { color: theme.colors.textSecondary }]}
+                            >
+                                {rightSubtitle}
+                            </Text>
+                        ) : null}
+                        {rightActions ? (
+                            <View style={[styles.phoneCircle, {
+                                backgroundColor: theme.colors.surface,
+                                borderColor: theme.colors.divider,
+                            }]}>
+                                {rightActions}
+                            </View>
+                        ) : null}
+                    </View>
+                </View>
+            </View>
+        );
+    }
+
     const backControl = hasSidebar && sidebar ? (
         <Pressable
             onPress={handleSidebarToggle}
@@ -221,5 +289,68 @@ const styles = StyleSheet.create({
         height: 44,
         alignItems: 'center',
         justifyContent: 'center',
+    },
+    /** The phone's floating header; the chat runs underneath it. */
+    phoneContainer: {
+        backgroundColor: 'transparent',
+    },
+    phoneRow: {
+        height: 48,
+        flexDirection: 'row',
+        alignItems: 'center',
+        justifyContent: 'space-between',
+        paddingHorizontal: 12,
+    },
+    phoneCircle: {
+        width: 40,
+        height: 40,
+        borderRadius: 20,
+        alignItems: 'center',
+        justifyContent: 'center',
+        borderWidth: StyleSheet.hairlineWidth,
+        shadowColor: '#000',
+        shadowOffset: { width: 0, height: 2 },
+        shadowOpacity: 0.12,
+        shadowRadius: 8,
+        elevation: 4,
+    },
+    phoneRight: {
+        flexDirection: 'row',
+        alignItems: 'center',
+        gap: 8,
+        flexShrink: 0,
+    },
+    phoneModel: {
+        maxWidth: 96,
+        textAlign: 'right',
+        fontSize: 11,
+        lineHeight: 15,
+        ...Typography.default('regular'),
+    },
+    phoneTitleWrap: {
+        flex: 1,
+        minWidth: 0,
+        alignItems: 'center',
+        justifyContent: 'center',
+        paddingHorizontal: 8,
+    },
+    phoneTitleCapsule: {
+        maxWidth: 240,
+        minWidth: 96,
+        alignItems: 'center',
+        paddingHorizontal: 16,
+        paddingVertical: 4,
+        borderRadius: 18,
+        borderWidth: StyleSheet.hairlineWidth,
+    },
+    phoneTitle: {
+        fontSize: 16,
+        lineHeight: 20,
+        ...Typography.default('semiBold'),
+    },
+    phoneStatus: {
+        fontSize: 11,
+        lineHeight: 14,
+        ...Typography.default('regular'),
     },
 });

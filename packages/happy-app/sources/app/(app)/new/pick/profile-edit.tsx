@@ -11,6 +11,7 @@ import { AIBackendProfile } from '@/sync/settings';
 import { compatibilityForAgent } from '@/sync/profileUtils';
 import { layout } from '@/components/layout';
 import { callbacks } from '../index';
+import { NewSessionPickerClose } from '@/components/NewSessionPickerClose';
 
 export default function ProfileEditScreen() {
     const { theme } = useUnistyles();
@@ -62,6 +63,7 @@ export default function ProfileEditScreen() {
                 options={{
                     headerTitle: profile.name ? t('profiles.editProfile') : t('profiles.addProfile'),
                     headerBackTitle: t('common.back'),
+                    headerLeft: () => <NewSessionPickerClose />,
                 }}
             />
             <View style={[

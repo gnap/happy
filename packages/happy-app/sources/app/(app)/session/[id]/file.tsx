@@ -3,6 +3,8 @@ import { View, ScrollView, ActivityIndicator, Platform, Pressable, Image, useWin
 import { useLocalSearchParams } from 'expo-router';
 import { Text } from '@/components/StyledText';
 import { SimpleSyntaxHighlighter } from '@/components/SimpleSyntaxHighlighter';
+import { FileTextViewer } from '@/components/FileTextViewer';
+import { countTextLines } from '@/utils/textLines';
 import { Typography } from '@/constants/Typography';
 import { sync } from '@/sync/sync';
 import { recordRecentFile } from '@/sync/recentFiles';
@@ -12,8 +14,10 @@ import { layout } from '@/components/layout';
 import { t } from '@/text';
 import { FileIcon } from '@/components/FileIcon';
 import { DiffText } from '@/components/diff/DiffText';
+import { diffChangeState, diffStats } from '@/components/diff/annotateDiff';
+import { DiffHeaderActions } from '@/components/diff/DiffHeaderActions';
 import { decodeFilePathParam } from '@/utils/filePathParam';
-import { Ionicons, Octicons } from '@expo/vector-icons';
+import { Ionicons } from '@expo/vector-icons';
 
 interface FileContent {
     content: string;
@@ -130,6 +134,8 @@ export default function FileScreen() {
     const fileName = filePath.split('/').pop() || filePath;
     /** Use the whole content area instead of the reading column. */
     const [expanded, setExpanded] = React.useState(false);
+    /** The viewer's own wrap switch; the header reports the line count either way. */
+    const [wrapLines, setWrapLines] = React.useState(false);
 
     // A page is a window, not a column: an HTML preview starts full-width — the session list
     // stays where it is, this view just stops leaving the margins a wall of text wants — and the
@@ -630,8 +636,22 @@ export default function FileScreen() {
         );
     }
 
+    const fullText = fileContent?.encoding === 'utf8' ? fileContent.content : null;
+    const textLineCount = fullText !== null ? countTextLines(fullText) : 0;
+    const textTruncated = fullText !== null && fullText.length > MAX_HIGHLIGHT_CHARS;
+    const displayedText = fullText !== null
+        ? (textTruncated ? fullText.slice(0, MAX_HIGHLIGHT_CHARS) + '\n…' : fullText)
+        : null;
+    // The header's change letter is read from the patch the machine already answered with, so it
+    // cannot disagree with the rows in diff mode.
+    const changeState = diffContent ? diffChangeState(diffContent) : null;
+    const diffLineStats = diffContent ? diffStats(diffContent) : null;
+
     return (
-        <View style={[expanded ? styles.containerExpanded : styles.container, { backgroundColor: theme.colors.surface }]}>
+        <View
+            testID="file-viewer"
+            style={[expanded ? styles.containerExpanded : styles.container, { backgroundColor: theme.colors.surface }]}
+        >
             
             {/* File path header */}
             <View style={{
@@ -652,19 +672,28 @@ export default function FileScreen() {
                 }}>
                     {filePath}
                 </Text>
-                <Pressable
-                    onPress={() => setExpanded((value) => !value)}
-                    hitSlop={8}
-                    accessibilityRole="button"
-                    accessibilityLabel={expanded ? t('files.collapse') : t('files.expand')}
-                    style={{ marginLeft: 8 }}
-                >
-                    <Octicons
-                        name={expanded ? 'screen-normal' : 'screen-full'}
-                        size={16}
-                        color={theme.colors.textSecondary}
-                    />
-                </Pressable>
+                {displayMode === 'file' && textLineCount > 0 ? (
+                    <Text testID="file-line-count" style={{
+                        marginLeft: 8,
+                        fontSize: 12,
+                        color: theme.colors.textSecondary,
+                        ...Typography.mono(),
+                    }}>
+                        {t('files.lineCount', { count: textLineCount })}
+                    </Text>
+                ) : null}
+                <DiffHeaderActions
+                    prefix="file"
+                    changeState={changeState}
+                    stats={displayMode === 'diff' ? diffLineStats : null}
+                    wrapLines={wrapLines}
+                    onToggleWrap={(displayMode === 'file' ? fullText !== null : diffContent !== null)
+                        ? () => setWrapLines((value) => !value)
+                        : undefined}
+                    expanded={expanded}
+                    onToggleExpand={() => setExpanded((value) => !value)}
+                    expandStyle="screen"
+                />
             </View>
 
             {/* Toggle buttons for File/Diff view */}
@@ -678,6 +707,7 @@ export default function FileScreen() {
                     backgroundColor: theme.colors.surface
                 }}>
                     <Pressable
+                        testID="file-mode-diff"
                         onPress={() => setDisplayMode('diff')}
                         style={{
                             paddingHorizontal: 16,
@@ -698,6 +728,7 @@ export default function FileScreen() {
                     </Pressable>
                     
                     <Pressable
+                        testID="file-mode-file"
                         onPress={() => setDisplayMode('file')}
                         style={{
                             paddingHorizontal: 16,
@@ -718,6 +749,19 @@ export default function FileScreen() {
                 </View>
             )}
             
+            {displayMode === 'file' && textTruncated ? (
+                <Text testID="file-truncated" style={{
+                    paddingHorizontal: 16,
+                    paddingVertical: 8,
+                    fontSize: 12,
+                    color: theme.colors.textSecondary,
+                    backgroundColor: theme.colors.surfaceHigh,
+                    ...Typography.default(),
+                }}>
+                    {t('files.truncated')}
+                </Text>
+            ) : null}
+
             {/* Content display */}
             {displayMode === 'file' && isHtmlFile(filePath) && fileContent?.content ? (
                 // A page needs a viewport, not scroll content. Inside the ScrollView below its
@@ -731,13 +775,18 @@ export default function FileScreen() {
                     showsVerticalScrollIndicator={true}
                 >
                     {displayMode === 'diff' && diffContent ? (
-                        <DiffText diffContent={diffContent} />
-                    ) : displayMode === 'file' && fileContent?.content ? (
-                        <SimpleSyntaxHighlighter
-                            code={fileContent.content.length > MAX_HIGHLIGHT_CHARS
-                                ? fileContent.content.slice(0, MAX_HIGHLIGHT_CHARS) + '\n…'
-                                : fileContent.content}
+                        wrapLines ? (
+                            <DiffText diffContent={diffContent} wrapLines />
+                        ) : (
+                            <ScrollView horizontal showsHorizontalScrollIndicator={false}>
+                                <DiffText diffContent={diffContent} />
+                            </ScrollView>
+                        )
+                    ) : displayMode === 'file' && displayedText !== null ? (
+                        <FileTextViewer
+                            code={displayedText}
                             language={language}
+                            wrap={wrapLines}
                             selectable={true}
                         />
                     ) : displayMode === 'file' && fileContent && !fileContent.content ? (

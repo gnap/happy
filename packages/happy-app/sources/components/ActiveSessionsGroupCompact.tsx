@@ -5,7 +5,7 @@ import { Text } from '@/components/StyledText';
 import { router, useRouter } from 'expo-router';
 import { Session, Machine } from '@/sync/storageTypes';
 import { Ionicons } from '@expo/vector-icons';
-import { getSessionName, useSessionStatus, getSessionAvatarId, formatPathRelativeToHome } from '@/utils/sessionUtils';
+import { getSessionName, getSessionSubtitle, useSessionStatus, getSessionAvatarId, formatPathRelativeToHome } from '@/utils/sessionUtils';
 import { Avatar } from './Avatar';
 import { Typography } from '@/constants/Typography';
 import { SessionStatusDot } from './SessionStatusDot';
@@ -16,6 +16,8 @@ import { resolveAbsolutePath } from '@/utils/pathUtils';
 import { storage } from '@/sync/storage';
 import { Modal } from '@/modal';
 import { t } from '@/text';
+import { formatMessageTime } from '@/sync/messageDividers';
+import { sessionLastTurnEndAt } from '@/sync/sessionActivity';
 import { useNavigateToSession } from '@/hooks/useNavigateToSession';
 import { useHasSidebar } from '@/utils/responsive';
 import { ProjectGitStatus } from './ProjectGitStatus';
@@ -97,6 +99,18 @@ const stylesheet = StyleSheet.create((theme, runtime) => ({
     sessionTitleRow: {
         flexDirection: 'row',
         alignItems: 'center',
+    },
+    sessionTime: {
+        marginLeft: 8,
+        fontSize: 13,
+        color: theme.colors.textSecondary,
+        ...Typography.default('regular'),
+    },
+    sessionSubtitle: {
+        fontSize: 13,
+        lineHeight: 17,
+        color: theme.colors.textSecondary,
+        ...Typography.default(),
     },
     sessionTitle: {
         fontSize: 15,
@@ -256,8 +270,8 @@ export function ActiveSessionsGroupCompact({ sessions, selectedSessionId }: Acti
 
                 return (
                     <View key={projectPath}>
-                        {/* Section header on grouped background */}
-                        <View style={[styles.sectionHeader, carded && styles.sectionHeaderCarded]}>
+                        {/* The phone home lists by date, not by project path. */}
+                        {!carded && <View style={styles.sectionHeader}>
                             <View style={styles.sectionHeaderLeft}>
                                 {avatarId && (
                                     <View style={styles.sectionHeaderAvatar}>
@@ -272,7 +286,7 @@ export function ActiveSessionsGroupCompact({ sessions, selectedSessionId }: Acti
                             {firstSession ? (
                                 <ProjectGitStatus sessionId={firstSession.id} />
                             ) : null}
-                        </View>
+                        </View>}
 
                         {/* Card with just the sessions */}
                         <View style={[styles.projectCard, carded && styles.projectCardCarded]}>
@@ -412,7 +426,16 @@ const CompactSessionRow = React.memo(({ session, selected, showBorder, carded }:
                     >
                         {sessionName}
                     </Text>
+                    {(!sessionStatus.isLive || sessionStatus.state === 'waiting')
+                        && sessionLastTurnEndAt(session) !== undefined && (
+                        <Text style={styles.sessionTime}>
+                            {formatMessageTime(sessionLastTurnEndAt(session)!, undefined, t('time.yesterday'))}
+                        </Text>
+                    )}
                 </View>
+                <Text style={styles.sessionSubtitle} numberOfLines={1}>
+                    {getSessionSubtitle(session)}
+                </Text>
             </View>
         </Pressable>
     );

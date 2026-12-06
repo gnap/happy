@@ -112,7 +112,7 @@ describe('getSessionThinkingPatchFromMessageContent', () => {
         expect(patch).toEqual({ thinking: true });
     });
 
-    it('sets thinking on tool-call-start when turn-start was missed', () => {
+    it('stops thinking on a tool call: the model produced its output', () => {
         const patch = getSessionThinkingPatchFromMessageContent({
             role: 'session',
             content: {
@@ -124,7 +124,39 @@ describe('getSessionThinkingPatchFromMessageContent', () => {
                 },
             },
         });
+        expect(patch).toEqual({ thinking: false });
+    });
+
+    it('starts thinking again when the tool result comes back', () => {
+        const patch = getSessionThinkingPatchFromMessageContent({
+            role: 'session',
+            content: {
+                type: 'session',
+                data: {
+                    id: 'env-tool-end',
+                    role: 'agent',
+                    ev: { t: 'tool-call-end', call: 'call-1' },
+                },
+            },
+        });
         expect(patch).toEqual({ thinking: true });
+    });
+
+    it('stops thinking on agent text but not on the reader is own text', () => {
+        const agent = getSessionThinkingPatchFromMessageContent({
+            role: 'session',
+            content: {
+                id: 'env-text',
+                role: 'agent',
+                turn: 'turn-1',
+                ev: { t: 'text', text: 'Done.' },
+            },
+        });
+        expect(agent).toEqual({ thinking: false });
+        expect(getSessionThinkingPatchFromMessageContent({
+            role: 'user',
+            content: { type: 'text', text: 'hi' },
+        })).toBeNull();
     });
 
     it('applies a ready that is newer than the live turn', () => {

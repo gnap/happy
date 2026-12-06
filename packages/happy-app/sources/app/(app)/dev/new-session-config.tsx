@@ -15,16 +15,19 @@ export default React.memo(function NewSessionConfigDemo() {
             <Text style={{ color: theme.colors.textSecondary, fontSize: 12, marginBottom: 12 }}>
                 New session places
             </Text>
-            <NewSessionConfigRows
-                machineName="Georges-MacBook-Pro"
-                machineOnline={!offline}
-                onMachinePress={() => {}}
-                pathLabel="~/Projects/happy"
-                onPathPress={() => {}}
-                worktreeLabel={state === 'worktree' ? t('newSession.sessionType.worktree') : t('newSession.sessionType.simple')}
-                onWorktreePress={() => {}}
-                offlineBody={offline ? t('newSession.failedToStart') : undefined}
-            />
+            <View style={{ width: '100%', maxWidth: 256, alignSelf: 'center' }}>
+                <NewSessionConfigRows
+                    machineName="Georges-MacBook-Pro"
+                    machineOnline={!offline}
+                    onMachinePress={() => {}}
+                    pathLabel="~/Projects/happy"
+                    onPathPress={() => {}}
+                    worktreeLabel={state === 'worktree' ? t('newSession.sessionType.worktree') : t('newSession.noWorktree')}
+                    onWorktreePress={() => {}}
+                    agentLabel={t('agentInput.agent.claude')}
+                    onAgentPress={() => {}}
+                />
+            </View>
         </View>
     );
 });

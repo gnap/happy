@@ -246,6 +246,7 @@ export const SessionView = React.memo((props: { id: string }) => {
                         {...headerProps}
                         rightActions={railToggleVisible ? (
                             <Pressable
+                                testID="session-activity-toggle"
                                 onPress={() => {
                                     if (showActivityRail) {
                                         setActivityRailOpen((open) => !open);
