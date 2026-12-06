@@ -6,6 +6,7 @@ const mocks = vi.hoisted(() => {
     updateMetadata: vi.fn(async () => undefined),
     updateAgentState: vi.fn(),
     sendSessionDeath: vi.fn(),
+    sendSessionEvent: vi.fn(),
     flush: vi.fn(async () => undefined),
     close: vi.fn(async () => undefined),
     setThinking: vi.fn(),

@@ -208,6 +208,11 @@ class OfflineSessionStub extends EventEmitter {
         this.claudeSessionProtocolState.turnWasSteered = true;
     }
 
+    hasOpenClaudeTurn(): boolean {
+        return this.claudeSessionProtocolState.currentTurnId !== null
+            || this.claudeSessionProtocolState.pendingTurnOrigin !== undefined;
+    }
+
     sendClaudeSessionMessage(body: RawJSONLines): void {
         // The real client's mapper is the one place that knows a Claude transcript line's turn,
         // subagent and tool structure. Reuse it so an offline session's log is byte-for-byte the

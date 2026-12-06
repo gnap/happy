@@ -436,6 +436,118 @@ describe('mapClaudeLogMessageToSessionEnvelopes', () => {
         expect(start?.ev).toMatchObject({ t: 'turn-start', origin: 'background-task' });
     });
 
+    it('does not turn a task lifecycle frame into a tool result or a turn', () => {
+        // Every Bash call emits task_started/task_notification for its own tool_use_id. The
+        // tool_result is the only result; a task frame that opened a turn or ended the card
+        // made a foreground command look like a finished background task.
+        const state: ClaudeSessionProtocolState = { currentTurnId: null };
+        const started = mapClaudeLogMessageToSessionEnvelopes({
+            type: 'system',
+            subtype: 'task_started',
+            task_id: 'bg-1',
+            tool_use_id: 'call-1',
+            description: 'Run the tests',
+            task_type: 'local_bash',
+            is_backgrounded: false,
+        } as any, state);
+
+        expect(started.envelopes).toEqual([]);
+        expect(started.currentTurnId).toBeNull();
+
+        const done = mapClaudeLogMessageToSessionEnvelopes({
+            type: 'system',
+            subtype: 'task_notification',
+            task_id: 'bg-1',
+            tool_use_id: 'call-1',
+            status: 'completed',
+            summary: 'Run the tests completed',
+        } as any, state);
+
+        expect(done.envelopes).toEqual([]);
+        expect(done.currentTurnId).toBeNull();
+    });
+
+    it('opens the turn a finished background task wakes as a background turn', () => {
+        // The stream does not echo the synthetic <task-notification> user record the
+        // transcript carries, so the notification frame itself is the origin marker.
+        const state: ClaudeSessionProtocolState = { currentTurnId: null };
+
+        const notification = mapClaudeLogMessageToSessionEnvelopes({
+            type: 'system',
+            subtype: 'task_notification',
+            task_id: 'bg-1',
+            tool_use_id: 'call-1',
+            status: 'completed',
+            summary: 'Background command completed',
+        } as any, state);
+        expect(notification.envelopes).toEqual([]);
+
+        const reply = mapClaudeLogMessageToSessionEnvelopes({
+            type: 'assistant',
+            uuid: 'a-wake',
+            message: {
+                role: 'assistant',
+                content: [{ type: 'text', text: 'The background task finished.' }],
+            },
+        } as any, state);
+
+        expect(reply.envelopes.find((envelope) => envelope.ev.t === 'turn-start')?.ev)
+            .toMatchObject({ t: 'turn-start', origin: 'background-task' });
+    });
+
+    it('keeps a task notification inside the turn that is still open', () => {
+        const state: ClaudeSessionProtocolState = { currentTurnId: 'turn-1' };
+
+        mapClaudeLogMessageToSessionEnvelopes({
+            type: 'system',
+            subtype: 'task_notification',
+            task_id: 'bg-1',
+            tool_use_id: 'call-1',
+            status: 'completed',
+        } as any, state);
+        expect(state.pendingTurnOrigin).toBeUndefined();
+
+        const reply = mapClaudeLogMessageToSessionEnvelopes({
+            type: 'assistant',
+            uuid: 'a-after',
+            message: {
+                role: 'assistant',
+                content: [{ type: 'text', text: 'Continuing.' }],
+            },
+        } as any, state);
+
+        expect(reply.envelopes.some((envelope) => envelope.ev.t === 'turn-start')).toBe(false);
+    });
+
+    it('does not put a background origin on a prompt that is already starting its turn', () => {
+        // The user's prompt was handed over but its first assistant record has not arrived.
+        // The notification belongs inside that turn; it must not relabel it.
+        const state: ClaudeSessionProtocolState = { currentTurnId: null, turnPromptId: 'prompt-1' };
+
+        mapClaudeLogMessageToSessionEnvelopes({
+            type: 'system',
+            subtype: 'task_notification',
+            task_id: 'bg-1',
+            tool_use_id: 'call-1',
+            status: 'completed',
+        } as any, state);
+        expect(state.pendingTurnOrigin).toBeUndefined();
+
+        const reply = mapClaudeLogMessageToSessionEnvelopes({
+            type: 'assistant',
+            uuid: 'a-user',
+            message: {
+                role: 'assistant',
+                content: [{ type: 'text', text: 'On it.' }],
+            },
+        } as any, state);
+
+        expect(reply.envelopes.find((envelope) => envelope.ev.t === 'turn-start')?.ev)
+            .toMatchObject({ t: 'turn-start', prompt: 'prompt-1' });
+        expect(reply.envelopes.find((envelope) => envelope.ev.t === 'turn-start')?.ev)
+            .not.toHaveProperty('origin');
+    });
+
     it('skips isMeta user messages (skill content injection)', () => {
         const result = mapClaudeLogMessageToSessionEnvelopes({
             type: 'user',

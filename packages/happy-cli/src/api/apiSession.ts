@@ -2041,6 +2041,21 @@ export class ApiSessionClient extends EventEmitter {
         this.claudeSessionProtocolState.turnWasSteered = true;
     }
 
+    /**
+     * Whether a Claude turn is open right now.
+     *
+     * A prompt handed to the SDK while this is true is injected into the running turn; one
+     * handed over while it is false starts a new turn. The launcher uses this instead of its
+     * own launch-scoped `modeHash`: that flag stayed set across a result, so a prompt sent just
+     * after the turn had ended was still labelled "steered". `pendingTurnOrigin` marks the
+     * window where a turn is already under way but its first assistant record has not opened
+     * it yet (a background-task wake-up starts exactly this way).
+     */
+    hasOpenClaudeTurn(): boolean {
+        return this.claudeSessionProtocolState.currentTurnId !== null
+            || this.claudeSessionProtocolState.pendingTurnOrigin !== undefined;
+    }
+
     sendClaudeSessionMessage(body: RawJSONLines): void | Promise<void> {
         const mapped = mapClaudeLogMessageToSessionEnvelopes(body, this.claudeSessionProtocolState);
         this.claudeSessionProtocolState.currentTurnId = mapped.currentTurnId;
