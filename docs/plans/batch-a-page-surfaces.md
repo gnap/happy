@@ -275,15 +275,20 @@ Implemented 2026-12-06:
   screen's wrap switch now applies to diff mode;
 - the inspector's diff frame carries the change state letter, `+n −m` stats and
   a wrap switch;
+- one metrics module (`diffMetrics.ts`) gives every renderer the same row
+  height (20), code size (13) and number-column width (30); the web loop
+  asserts the inspector and tool-diff rows are both 20 tall;
 - `/dev/diff-view` is the fixture; the web loop asserts the fixed-width
-  columns, the state letter, the stats and the wrap control;
+  columns, row height, the state letter, the stats and the wrap control;
 - Maestro opens the diff-view and inspector fixtures, asserts the gutter, the
   state letter and the stats, toggles wrap and captures native screenshots.
 
 Remaining:
 
-- collapsed vs expanded diff heights still differ between the inspector and
-  the message detail (the two satisfy different `maxLines`/frame contracts);
+- hunk headers are still styled separately in `DiffText` and `DiffView`, so a
+  multi-hunk diff is not height-identical between the two;
+- collapsed vs expanded `maxLines` contracts still differ between the
+  inspector and the message detail;
 - the page header is not yet shared between the file screen and the inspector;
 - palette values stay in Batch C;
 - the iOS flow starts from the dev fixtures, not from a tool row in a real

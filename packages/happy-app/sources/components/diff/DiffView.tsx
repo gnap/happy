@@ -3,6 +3,7 @@ import { View, Text, ViewStyle } from 'react-native';
 import { calculateUnifiedDiff, DiffToken, DiffResult } from '@/components/diff/calculateDiff';
 import { Typography } from '@/constants/Typography';
 import { useUnistyles } from 'react-native-unistyles';
+import { DIFF_FONT_SIZE, DIFF_LINE_HEIGHT, DIFF_LINE_NUMBER_WIDTH } from './diffMetrics';
 
 
 interface DiffViewProps {
@@ -140,21 +141,20 @@ export const DiffView: React.FC<DiffViewProps> = ({
      * inline tokens moved it; on a wrapped line it also sat only beside the first visual row. A
      * gutter is the same width on every row and carries the old and new numbers separately.
      */
-    const LINE_NUMBER_WIDTH = 26;
     const gutterStyle: ViewStyle = {
         flexDirection: 'row',
-        width: LINE_NUMBER_WIDTH * 2 + 8,
+        width: DIFF_LINE_NUMBER_WIDTH * 2 + 8,
         flexShrink: 0,
         paddingRight: 8,
         alignSelf: 'stretch',
         backgroundColor: colors.lineNumberBg,
     };
     const lineNumberStyle = {
-        width: LINE_NUMBER_WIDTH,
+        width: DIFF_LINE_NUMBER_WIDTH,
         textAlign: 'right' as const,
         fontFamily: Typography.mono().fontFamily,
         fontSize: 11,
-        lineHeight: 20,
+        lineHeight: DIFF_LINE_HEIGHT,
         color: colors.lineNumberText,
     };
 
@@ -207,8 +207,8 @@ export const DiffView: React.FC<DiffViewProps> = ({
                         numberOfLines={wrapLines ? undefined : 1}
                         style={{
                             ...Typography.mono(),
-                            fontSize: 13,
-                            lineHeight: 20,
+                            fontSize: DIFF_FONT_SIZE,
+                            lineHeight: DIFF_LINE_HEIGHT,
                             transform: [{ scaleX: fontScaleX }],
                             paddingLeft: 8,
                             paddingRight: 8,
@@ -228,7 +228,11 @@ export const DiffView: React.FC<DiffViewProps> = ({
                 // non-wrap mode the code keeps its intrinsic width so the caller's horizontal
                 // scroll can carry it; in wrap mode it takes the remaining width and wraps.
                 lines.push(
-                    <View key={`line-${hunkIndex}-${lineIndex}`} style={[lineRowStyle, { backgroundColor: bgColor }]}>
+                    <View
+                        key={`line-${hunkIndex}-${lineIndex}`}
+                        testID={`diffview-row-${hunkIndex}-${lineIndex}`}
+                        style={[lineRowStyle, { backgroundColor: bgColor }]}
+                    >
                         {showLineNumbers && (
                             <View testID={`diffview-gutter-${hunkIndex}-${lineIndex}`} style={gutterStyle}>
                                 <Text testID={`diffview-old-${hunkIndex}-${lineIndex}`} style={lineNumberStyle}>

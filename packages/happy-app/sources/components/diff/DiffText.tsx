@@ -4,9 +4,7 @@ import { Text } from '@/components/StyledText';
 import { Typography } from '@/constants/Typography';
 import { useUnistyles } from 'react-native-unistyles';
 import { annotateUnifiedDiff, type AnnotatedDiffLine } from './annotateDiff';
-
-/** The two number columns are fixed; the code beside them is what scrolls or wraps. */
-const LINE_NUMBER_WIDTH = 30;
+import { DIFF_FONT_SIZE, DIFF_LINE_HEIGHT, DIFF_LINE_NUMBER_WIDTH } from './diffMetrics';
 
 /**
  * A unified diff drawn line by line, with the palette the file viewer uses.
@@ -23,7 +21,7 @@ export const DiffText = React.memo(function DiffText({ diffContent, wrapLines = 
 }) {
     const { theme } = useUnistyles();
     const lines = React.useMemo(() => annotateUnifiedDiff(diffContent), [diffContent]);
-    const baseStyle = { ...Typography.mono(), fontSize: 14, lineHeight: 20 };
+    const baseStyle = { ...Typography.mono(), fontSize: DIFF_FONT_SIZE, lineHeight: DIFF_LINE_HEIGHT };
 
     return (
         <View testID="diff-text">
@@ -55,7 +53,6 @@ export const DiffText = React.memo(function DiffText({ diffContent, wrapLines = 
                             alignItems: 'flex-start',
                             backgroundColor,
                             paddingRight: 8,
-                            paddingVertical: 1,
                             borderLeftWidth: line.kind === 'added' || line.kind === 'removed' ? 3 : 0,
                             borderLeftColor: line.kind === 'added'
                                 ? theme.colors.diff.addedBorder
@@ -64,7 +61,7 @@ export const DiffText = React.memo(function DiffText({ diffContent, wrapLines = 
                     >
                         <View style={{
                             flexDirection: 'row',
-                            width: LINE_NUMBER_WIDTH * 2 + 10,
+                            width: DIFF_LINE_NUMBER_WIDTH * 2 + 10,
                             paddingRight: 10,
                             flexShrink: 0,
                         }}>
@@ -72,11 +69,11 @@ export const DiffText = React.memo(function DiffText({ diffContent, wrapLines = 
                                 testID={`diff-old-${index}`}
                                 selectable={false}
                                 style={{
-                                    width: LINE_NUMBER_WIDTH,
+                                    width: DIFF_LINE_NUMBER_WIDTH,
                                     textAlign: 'right',
                                     fontFamily: Typography.mono().fontFamily,
                                     fontSize: 11,
-                                    lineHeight: 20,
+                                    lineHeight: DIFF_LINE_HEIGHT,
                                     color: theme.colors.textSecondary,
                                 }}
                             >
@@ -86,11 +83,11 @@ export const DiffText = React.memo(function DiffText({ diffContent, wrapLines = 
                                 testID={`diff-new-${index}`}
                                 selectable={false}
                                 style={{
-                                    width: LINE_NUMBER_WIDTH,
+                                    width: DIFF_LINE_NUMBER_WIDTH,
                                     textAlign: 'right',
                                     fontFamily: Typography.mono().fontFamily,
                                     fontSize: 11,
-                                    lineHeight: 20,
+                                    lineHeight: DIFF_LINE_HEIGHT,
                                     color: theme.colors.textSecondary,
                                 }}
                             >

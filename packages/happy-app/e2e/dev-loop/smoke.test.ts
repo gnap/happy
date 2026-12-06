@@ -606,6 +606,10 @@ test('the inspector Files and Diff panes render their fixture', async ({ context
     const gutterBox = await page.getByTestId('diff-old-5').boundingBox();
     expect(gutterBox).not.toBeNull();
     expect(Math.round(gutterBox!.width)).toBe(30);
+    // The inspector and the tool diff use one row rhythm; the message detail must not jump.
+    const inspectorRow = await page.getByTestId('diff-row-5').boundingBox();
+    expect(inspectorRow).not.toBeNull();
+    expect(Math.round(inspectorRow!.height)).toBe(20);
 
     // The frame names what the patch does, and the diff keeps a wrap switch like the full file
     // screen.
@@ -864,7 +868,11 @@ test('the diff view keeps fixed old and new number columns', async ({ context, p
     // The columns are a gutter, not padded text: a fixed width on every row.
     const firstOld = await oldNumbers.first().boundingBox();
     expect(firstOld).not.toBeNull();
-    expect(Math.round(firstOld!.width)).toBe(26);
+    // The same column width and row height the file/inspector diff gutter uses.
+    expect(Math.round(firstOld!.width)).toBe(30);
+    const toolRow = await page.getByTestId('diffview-row-0-0').boundingBox();
+    expect(toolRow).not.toBeNull();
+    expect(Math.round(toolRow!.height)).toBe(20);
 
     await page.getByTestId('diff-view-demo-wrap').click();
     await expect(page.getByText('Wrap: on')).toBeVisible();
