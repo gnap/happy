@@ -23,7 +23,7 @@ vi.mock('@/ui/logger', () => ({
     logger: { debug: () => {}, info: () => {}, warn: () => {}, error: () => {} },
 }));
 
-import { appendSessionLog, collapseSessionLogEntries, listSessionSubagents, readSessionLog, readSessionLogPage, readSessionLogRange, sessionLogDir, sessionLogIdentity, pruneSessionLogs, type SessionLogEntry } from './sessionLog';
+import { appendSessionLog, collapseSessionLogEntries, listSessionSubagents, readSessionLog, readSessionLogLastEntryAt, readSessionLogPage, readSessionLogRange, sessionLogDir, sessionLogIdentity, pruneSessionLogs, type SessionLogEntry } from './sessionLog';
 
 let home: string;
 /** Distinct tag per test: the torn-tail check is memoised per path within a process. */
@@ -62,6 +62,20 @@ describe('sessionLog', () => {
 
     it('keys the directory by writer as well as tag, so two machines never share a file', () => {
         expect(sessionLogDir('same-tag', 'machine-a')).not.toBe(sessionLogDir('same-tag', 'machine-b'));
+    });
+
+    it('reports the last entry time without reading the whole log', () => {
+        const tag = tagFor('last-entry');
+        appendSessionLog(tag, SITE, entry(1));
+        appendSessionLog(tag, SITE, entry(2));
+        expect(readSessionLogLastEntryAt(tag, SITE)).toBe(entry(2).at);
+        // The helper caches by the last segment's size/mtime; an append must move it.
+        appendSessionLog(tag, SITE, entry(3));
+        expect(readSessionLogLastEntryAt(tag, SITE)).toBe(entry(3).at);
+    });
+
+    it('has no last entry for a session with no log', () => {
+        expect(readSessionLogLastEntryAt(tagFor('absent'), SITE)).toBeUndefined();
     });
 
     it('stops at a torn line and recovers by truncating it on the next append', () => {

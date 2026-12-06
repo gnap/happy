@@ -144,6 +144,14 @@ export type LanSessionSummary = {
   createdAt?: number;
   updatedAt?: number;
   /**
+   * When this machine's message log last gained an entry.
+   *
+   * Not `updatedAt`: that moves on every session-state write, so a list labelled by it shows a
+   * block of sessions active at the same instant whenever the daemon re-mirrors them. This is
+   * read from the tail of the session's log, so it moves when the conversation does.
+   */
+  lastMessageAt?: number;
+  /**
    * Whether this session must run in the user's desktop session, and whether one is available.
    *
    * A session that needs the login keychain cannot be started from the system daemon; `available`

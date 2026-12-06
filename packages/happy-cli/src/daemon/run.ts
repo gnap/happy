@@ -56,7 +56,7 @@ import { readSessionUid, resolveSessionUid } from '@/api/sessionUid';
 import { validatePath } from '@/modules/common/pathSecurity';
 import { c as createTar } from 'tar';
 import { run as runRipgrep } from '@/modules/ripgrep/index';
-import { collapseSessionLogEntries, listSessionSubagents, readSessionLogPage, readSessionLogRange } from '@/api/sessionLog';
+import { collapseSessionLogEntries, listSessionSubagents, readSessionLogLastEntryAt, readSessionLogPage, readSessionLogRange } from '@/api/sessionLog';
 import { decodeBase64, encodeBase64, libsodiumEncryptForPublicKey } from '@/api/encryption';
 import { startLanDiscovery, type LanDiscoveryHandle } from './lanDiscovery';
 import { ENDPOINT_PROTOCOL_VERSION, startEndpointPublisher, type EndpointPublisherHandle, type LanEndpoint } from './lanEndpoints';
@@ -3926,6 +3926,14 @@ export async function startDaemon(): Promise<void> {
               })()),
               isAlive,
               lastHeartbeat: session.lastHeartbeat,
+              // The tail of the session's own log, cached by the helper until the segment moves.
+              // `updatedAt` is not a substitute: it advances for state writes that are not messages.
+              ...(session.sessionTag
+                ? (() => {
+                    const lastMessageAt = readSessionLogLastEntryAt(session.sessionTag!, machineId);
+                    return lastMessageAt !== undefined ? { lastMessageAt } : {};
+                  })()
+                : {}),
               ...(restartingSince !== undefined ? { restartingSince } : {}),
               ...status,
               };
@@ -3941,7 +3949,13 @@ export async function startDaemon(): Promise<void> {
             // row came from: a reader that keys a deletion by lineage needs it on the disk-only
             // rows too, which are exactly the ones an App reads after a reboot.
             const uid = summary.sessionUid ?? sessionUidOfTag(summary.tag);
-            const named = uid !== undefined ? { ...summary, sessionUid: uid } : summary;
+            const lastMessageAt = summary.lastMessageAt
+              ?? (summary.tag ? readSessionLogLastEntryAt(summary.tag, machineId) : undefined);
+            const named = {
+              ...summary,
+              ...(uid !== undefined ? { sessionUid: uid } : {}),
+              ...(lastMessageAt !== undefined ? { lastMessageAt } : {}),
+            };
             // The live rows above already carry a phase; a row that came only from disk has no
             // process behind it, so it is projected from the record and whatever restart is in
             // flight. Liveness is never inferred from the store here: `isAlive` stays the overlay's

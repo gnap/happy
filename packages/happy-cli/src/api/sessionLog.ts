@@ -658,6 +658,88 @@ export function readSessionLog(tag: string, site: string | undefined): SessionLo
   return readSessionLogPage({ tag, site, since: '0:0', maxBytes: Number.MAX_SAFE_INTEGER }).entries;
 }
 
+/** The tail read's size. Entries are kilobytes; this covers many without loading a segment. */
+const LAST_ENTRY_TAIL_BYTES = 512 * 1024;
+
+/**
+ * Keyed by (tag, site), with the last segment's identity as the value's freshness stamp.
+ *
+ * The roster is rebuilt every few seconds and publishes each session's activity. Re-reading a
+ * tail per session per publish would be a filesystem loop for rows that have not moved; the
+ * stamp means an idle session costs one `stat`.
+ */
+const lastEntryAtCache = new Map<string, { stamp: string; at: number | undefined }>();
+
+/**
+ * When the session's log last gained an entry, for a reader that wants "last active".
+ *
+ * The roster publishes this beside `updatedAt`, but they answer different questions: `updatedAt`
+ * moves on every session-state write (a heartbeat, a metadata mirror), while this moves only when
+ * a message is appended. It reads the newest segment's tail and returns the last record's `at`,
+ * the same local write time every log entry carries — no decryption, because the ciphertext is not
+ * needed to know that the conversation moved.
+ */
+export function readSessionLogLastEntryAt(tag: string, site: string | undefined): number | undefined {
+  const dir = sessionLogDir(tag, site);
+  const names = listSegments(dir);
+  if (names.length === 0) {
+    return undefined;
+  }
+  const name = names[names.length - 1];
+  const path = join(dir, name);
+  let size: number;
+  let mtimeMs: number;
+  try {
+    const stat = statSync(path);
+    size = stat.size;
+    mtimeMs = stat.mtimeMs;
+  } catch {
+    return undefined;
+  }
+  if (size === 0) {
+    return undefined;
+  }
+  const cacheKey = `${dir}\u0000${name}`;
+  const stamp = `${size}:${mtimeMs}`;
+  const cached = lastEntryAtCache.get(cacheKey);
+  if (cached && cached.stamp === stamp) {
+    return cached.at;
+  }
+  const from = Math.max(0, size - LAST_ENTRY_TAIL_BYTES);
+  const length = size - from;
+  const buffer = Buffer.alloc(length);
+  let fd: number | null = null;
+  try {
+    fd = openSync(path, 'r');
+    readSync(fd, buffer, 0, length, from);
+  } catch {
+    return undefined;
+  } finally {
+    if (fd !== null) {
+      closeSync(fd);
+    }
+  }
+  const lines = buffer.toString('utf8').split('\n');
+  let at: number | undefined;
+  // The first line is partial when the tail did not begin at a line boundary; every line after it
+  // is whole. Walking backwards means the partial line is only ever reached last.
+  for (let index = lines.length - 1; index >= 0; index -= 1) {
+    const line = lines[index].trim();
+    if (line.length === 0) continue;
+    try {
+      const entry = JSON.parse(line) as { at?: unknown };
+      if (typeof entry.at === 'number' && Number.isFinite(entry.at)) {
+        at = entry.at;
+        break;
+      }
+    } catch {
+      continue;
+    }
+  }
+  lastEntryAtCache.set(cacheKey, { stamp, at });
+  return at;
+}
+
 /**
  * Reads one writer's counters in an inclusive range, by the log's own coordinates.
  *

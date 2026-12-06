@@ -422,6 +422,13 @@ describe('Api server error handling', () => {
             expect((sanitized as Record<string, unknown>).sessionTag).toBeUndefined();
         });
 
+        it('publishes the end of the latest turn', () => {
+            // Every metadata write is sanitized before it is encrypted; a field missing here is
+            // dropped on the way out, and the App can never label the session.
+            const sanitized = sanitizeSessionMetadataForApp({ ...testMetadata, lastTurnEndAt: 1_700_000_000_000 });
+            expect(sanitized.lastTurnEndAt).toBe(1_700_000_000_000);
+        });
+
         it('keeps the working tree the session publishes', () => {
             // The sanitizer is a whitelist applied on every write *and* on every received push: a
             // field missing from it is silently dropped in both directions, which is exactly the
