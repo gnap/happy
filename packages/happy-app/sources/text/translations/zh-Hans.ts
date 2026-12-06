@@ -438,6 +438,7 @@ export const zhHans: TranslationStructure = {
         machineStatusDetail: ({ generation, observed }: { generation: number; observed: number }) =>
             `版本 ${generation} · 已确认 ${observed}`,
         created: '创建时间',
+        modelLabel: '模型',
         lastUpdated: '最后更新',
         sequence: '序列',
         sequenceSubtitle: '会话内消息序列（仅在本会话内单调递增；与服务端 Session.seq 一致）',

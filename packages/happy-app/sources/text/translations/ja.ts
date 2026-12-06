@@ -494,6 +494,7 @@ export const ja: TranslationStructure = {
         machineStatusDetail: ({ generation, observed }: { generation: number; observed: number }) =>
             `リビジョン ${generation} · 確認済み ${observed}`,
         created: '作成日時',
+        modelLabel: 'モデル',
         lastUpdated: '最終更新',
         sequence: 'シーケンス',
         sequenceSubtitle: 'セッション内メッセージシーケンス（セッションごとに単調増加；サーバーの Session.seq と同一）',

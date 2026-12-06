@@ -436,6 +436,7 @@ export const pt: TranslationStructure = {
         machineStatusDetail: ({ generation, observed }: { generation: number; observed: number }) =>
             `Revisão ${generation} · observada ${observed}`,
         created: 'Criado',
+        modelLabel: 'Modelo',
         lastUpdated: 'Última atualização',
         sequence: 'Sequência',
         sequenceSubtitle: 'Seq interno de mensagens da sessão (monótono por sessão; igual ao Session.seq do servidor)',

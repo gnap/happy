@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useState } from 'react';
-import { View, Text, Animated } from 'react-native';
+import { View, Text } from 'react-native';
 import { useRouter, useLocalSearchParams } from 'expo-router';
 import { Ionicons } from '@expo/vector-icons';
 import { Typography } from '@/constants/Typography';
@@ -12,6 +12,7 @@ import { sync, type ChannelReason } from '@/sync/sync';
 import { useSessionChannel } from '@/hooks/useSessionChannel';
 import { CHANNEL_ICONS } from '@/sync/machinePresence';
 import { getSessionName, useSessionStatus, formatOSPlatform, formatPathRelativeToHome, getSessionAvatarId, sessionRuntimeStatusText } from '@/utils/sessionUtils';
+import { agentPresentation } from '@/components/AgentTurnRow';
 import { getAvailablePermissionModes, resolveCurrentOption } from '@/components/modelModeOptions';
 import { getBuiltInProfile, getProfilesForAgent } from '@/sync/profileUtils';
 import { SANDBOX_ISOLATION_LABELS, type SandboxIsolationLevel } from '@/components/AgentInput';
@@ -43,45 +44,6 @@ function channelReasonText(reason: ChannelReason): string {
         case 'server-down-relay': return t('sessionInfo.channelWhyServerDownRelay');
         default: return t('sessionInfo.channelWhyUnknown');
     }
-}
-
-// Animated status dot component
-function StatusDot({ color, isPulsing, size = 8 }: { color: string; isPulsing?: boolean; size?: number }) {
-    const pulseAnim = React.useRef(new Animated.Value(1)).current;
-
-    React.useEffect(() => {
-        if (isPulsing) {
-            Animated.loop(
-                Animated.sequence([
-                    Animated.timing(pulseAnim, {
-                        toValue: 0.3,
-                        duration: 1000,
-                        useNativeDriver: true,
-                    }),
-                    Animated.timing(pulseAnim, {
-                        toValue: 1,
-                        duration: 1000,
-                        useNativeDriver: true,
-                    }),
-                ])
-            ).start();
-        } else {
-            pulseAnim.setValue(1);
-        }
-    }, [isPulsing, pulseAnim]);
-
-    return (
-        <Animated.View
-            style={{
-                width: size,
-                height: size,
-                borderRadius: size / 2,
-                backgroundColor: color,
-                opacity: pulseAnim,
-                marginRight: 4,
-            }}
-        />
-    );
 }
 
 /**
@@ -498,30 +460,57 @@ function SessionInfoContent({ session }: { session: Session }) {
     return (
         <>
             <ItemList>
-                {/* Session Header */}
-                <View style={{ maxWidth: layout.maxWidth, alignSelf: 'center', width: '100%' }}>
-                    <View style={{ alignItems: 'center', paddingVertical: 24, backgroundColor: theme.colors.surface, marginBottom: 8, borderRadius: 12, marginHorizontal: 16, marginTop: 16 }}>
-                        <Avatar id={getSessionAvatarId(session)} size={80} monochrome={!sessionStatus.isLive} flavor={session.metadata?.flavor} />
+                {/* Session Header — the profile head of the unified session detail. */}
+                <View style={{ maxWidth: layout.maxWidth, alignSelf: 'center', width: '100%', paddingHorizontal: 16 }}>
+                    <View style={{ alignItems: 'center', paddingTop: 12, paddingBottom: 24 }}>
+                        <Avatar id={getSessionAvatarId(session)} size={88} monochrome={!sessionStatus.isLive} flavor={session.metadata?.flavor} />
                         <Text style={{
-                            fontSize: 20,
-                            fontWeight: '600',
-                            marginTop: 12,
+                            fontSize: 28,
+                            lineHeight: 34,
+                            marginTop: 14,
                             textAlign: 'center',
                             color: theme.colors.text,
-                            ...Typography.default('semiBold')
+                            ...Typography.ui('medium')
                         }}>
                             {sessionName}
                         </Text>
-                        <View style={{ flexDirection: 'row', alignItems: 'center', marginTop: 8 }}>
-                            <StatusDot color={sessionStatus.statusDotColor} isPulsing={sessionStatus.isPulsing} size={10} />
-                            <Text style={{
-                                fontSize: 15,
-                                color: sessionStatus.statusColor,
-                                fontWeight: '500',
-                                ...Typography.default()
+                        <Text testID="session-info-subtitle" style={{
+                            fontSize: 17,
+                            lineHeight: 22,
+                            marginTop: 2,
+                            textAlign: 'center',
+                            color: theme.colors.textSecondary,
+                            ...Typography.ui('regular')
+                        }}>
+                            {agentPresentation(session.metadata?.flavor).name} · {sessionStatus.statusText}
+                        </Text>
+                        <View testID="session-info-tiles" style={{ flexDirection: 'row', gap: 10, marginTop: 24, alignSelf: 'stretch' }}>
+                            <View testID="session-info-tile-model" style={{
+                                flex: 1, height: 80, borderRadius: 22, backgroundColor: theme.colors.surface,
+                                paddingHorizontal: 16, justifyContent: 'center',
                             }}>
-                                {sessionStatus.statusText}
-                            </Text>
+                                <Text numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.6} style={{
+                                    fontSize: 24, color: theme.colors.text, ...Typography.ui('semiBold'),
+                                }}>
+                                    {session.metadata?.sessionModel ?? t('profiles.defaultModel')}
+                                </Text>
+                                <Text style={{ fontSize: 13, color: theme.colors.textSecondary, marginTop: 2, ...Typography.ui('regular') }}>
+                                    {t('sessionInfo.modelLabel')}
+                                </Text>
+                            </View>
+                            <View testID="session-info-tile-created" style={{
+                                flex: 1, height: 80, borderRadius: 22, backgroundColor: theme.colors.surface,
+                                paddingHorizontal: 16, justifyContent: 'center',
+                            }}>
+                                <Text numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.6} style={{
+                                    fontSize: 24, color: theme.colors.text, ...Typography.ui('semiBold'),
+                                }}>
+                                    {formatDate(session.createdAt)}
+                                </Text>
+                                <Text style={{ fontSize: 13, color: theme.colors.textSecondary, marginTop: 2, ...Typography.ui('regular') }}>
+                                    {t('sessionInfo.created')}
+                                </Text>
+                            </View>
                         </View>
                     </View>
                 </View>

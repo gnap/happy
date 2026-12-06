@@ -435,6 +435,7 @@ export const en = {
         machineStatusDetail: ({ generation, observed }: { generation: number; observed: number }) =>
             `Revision ${generation} · observed ${observed}`,
         created: 'Created',
+        modelLabel: 'Model',
         lastUpdated: 'Last Updated',
         sequence: 'Sequence',
         sequenceSubtitle: 'Session-internal message seq (monotonic per session; same as server Session.seq)',

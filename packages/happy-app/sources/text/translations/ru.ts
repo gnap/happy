@@ -367,6 +367,7 @@ export const ru: TranslationStructure = {
         machineStatusDetail: ({ generation, observed }: { generation: number; observed: number }) =>
             `Ревизия ${generation} · применено ${observed}`,
         created: 'Создано',
+        modelLabel: 'Модель',
         lastUpdated: 'Последнее обновление',
         sequence: 'Последовательность',
         sequenceSubtitle: 'Внутренний seq сообщений сессии (монотонно возрастает в рамках сессии; совпадает с Session.seq сервера)',
