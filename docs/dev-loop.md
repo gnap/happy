@@ -34,7 +34,8 @@ Ports are deliberately not the stable ones:
 | isolated web App | `8082` (`HAPPY_DEV_LOOP_WEB_PORT`) |
 | isolated iOS Metro | `8083` (`HAPPY_DEV_LOOP_METRO_PORT`) |
 
-The stable daemon keeps `55672`/`55673`, the stable Metro `8081`.
+The stable daemon keeps `55672`/`55673`; the Tauri/iOS dev Metro keeps `8081` and is the only
+Metro that binds the LAN address. Loop web/iOS Metros are localhost-only.
 
 ## Web lane
 
@@ -93,7 +94,7 @@ Run the simulator lane (server must be up, e.g. `node scripts/dev-loop.mjs --ser
 node scripts/ios-sim-loop.mjs
 ```
 
-It boots a dedicated `Happy Dev Loop` simulator, installs the app, starts Metro on `8083` if needed (bound with `--host lan` so the simulator's `127.0.0.1` works), restores the isolated account with `.maestro/restore-dev-account.yml`, and writes `.dev-loop/artifacts/ios-home.png`. The authenticated home's empty state is **"Ready to code?"**.
+It boots a dedicated `Happy Dev Loop` simulator, installs the app, starts Metro on `8083` if needed (bound with `--host localhost`; the simulator shares the Mac's loopback), restores the isolated account with `.maestro/restore-dev-account.yml`, and writes `.dev-loop/artifacts/ios-home.png`. The authenticated home's empty state is **"Ready to code?"**.
 
 The home layout flow captures the phone home in portrait cards, then turns the
 simulator on its side for the desktop split and opens a session in that split:
@@ -156,6 +157,14 @@ It goes Settings → Developer Tools → Session Inspector Fixture by `testID`
 `Item` text. The activity flow's Unit Tests stop verifies the in-app test page layout and produces
 `.dev-loop/artifacts/ios-dev-tests.png`; the fixture stop produces
 `.dev-loop/artifacts/ios-activity-rail-fixture.png`.
+
+The composer-effort flow opens the seeded session, opens the selector's Effort level and chooses
+Medium; the one control then reads `Default · Medium`:
+
+```bash
+maestro --device <ios-sim-udid> test -e APP_ID="$APP_ID" \
+  .maestro/composer-effort.yml
+```
 
 First launch of a fresh simulator used to need two one-time interactions; the restore flow now
 does both:

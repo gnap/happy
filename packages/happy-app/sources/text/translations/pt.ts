@@ -446,6 +446,8 @@ export const pt: TranslationStructure = {
         sequence: 'Sequência',
         sequenceSubtitle: 'Seq interno de mensagens da sessão (monótono por sessão; igual ao Session.seq do servidor)',
         quickActions: 'Ações rápidas',
+        usage: 'Uso',
+        context: 'Contexto',
         viewMachine: 'Ver máquina',
         viewMachineSubtitle: 'Ver detalhes da máquina e sessões',
         killSessionSubtitle: 'Encerrar imediatamente a sessão',
@@ -540,6 +542,7 @@ export const pt: TranslationStructure = {
         effortLabel: 'Esforço',
         attach: 'Anexar',
         attachPhotos: 'Fotos',
+        attachCamera: 'Câmara',
         attachFiles: 'Arquivos',
         thinkingEffort: 'Esforço de pensamento',
         codexPermissionMode: {

@@ -1,8 +1,8 @@
 import * as React from 'react';
-import { Platform, StyleSheet as RNStyleSheet } from 'react-native';
+import { Platform, View } from 'react-native';
 import Animated from 'react-native-reanimated';
-import { BlurView } from 'expo-blur';
-import { StyleSheet, useUnistyles } from 'react-native-unistyles';
+import { StyleSheet } from 'react-native-unistyles';
+import { GlassSurface } from './GlassSurface';
 
 const stylesheet = StyleSheet.create((theme, runtime) => ({
     container: {
@@ -17,13 +17,16 @@ const stylesheet = StyleSheet.create((theme, runtime) => ({
         shadowOpacity: theme.colors.shadow.opacity,
         elevation: 5,
     },
-    glassContainer: {
+    glassShadow: {
         borderRadius: 24,
-        backgroundColor: Platform.OS === 'ios' ? 'transparent' : theme.colors.surface,
+        shadowColor: theme.colors.shadow.color,
         shadowOffset: { width: 0, height: 8 },
         shadowRadius: 24,
         shadowOpacity: 0.18,
         elevation: 12,
+    },
+    glassSurface: {
+        width: '100%',
     },
 }));
 
@@ -38,29 +41,40 @@ interface FloatingOverlayProps {
 
 export const FloatingOverlay = React.memo((props: FloatingOverlayProps) => {
     const styles = stylesheet;
-    const { theme } = useUnistyles();
-    const { 
-        children, 
-        maxHeight = 240, 
-        showScrollIndicator = false, 
+    const {
+        children,
+        maxHeight = 240,
+        showScrollIndicator = false,
         keyboardShouldPersistTaps = 'handled',
         variant = 'surface',
     } = props;
     const glass = variant === 'glass';
 
+    if (glass) {
+        return (
+            <View style={[styles.glassShadow, { maxHeight }]}>
+                <GlassSurface
+                    testID="floating-overlay-glass"
+                    radius={24}
+                    style={[styles.glassSurface, { maxHeight }]}
+                >
+                    <Animated.ScrollView
+                        style={{ maxHeight }}
+                        contentContainerStyle={{ paddingVertical: 8 }}
+                        keyboardShouldPersistTaps={keyboardShouldPersistTaps}
+                        showsVerticalScrollIndicator={showScrollIndicator}
+                    >
+                        {children}
+                    </Animated.ScrollView>
+                </GlassSurface>
+            </View>
+        );
+    }
+
     return (
-        <Animated.View style={[styles.container, glass && styles.glassContainer, { maxHeight }]}>
-            {glass && Platform.OS === 'ios' && (
-                <BlurView
-                    tint={theme.dark ? 'systemUltraThinMaterialDark' : 'systemUltraThinMaterialLight'}
-                    intensity={75}
-                    style={RNStyleSheet.absoluteFill}
-                    pointerEvents="none"
-                />
-            )}
+        <Animated.View style={[styles.container, { maxHeight }]}>
             <Animated.ScrollView
                 style={{ maxHeight }}
-                contentContainerStyle={glass ? { paddingVertical: 8 } : undefined}
                 keyboardShouldPersistTaps={keyboardShouldPersistTaps}
                 showsVerticalScrollIndicator={showScrollIndicator}
             >

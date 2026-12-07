@@ -447,6 +447,8 @@ export const zhHant: TranslationStructure = {
         sequence: '序列',
         sequenceSubtitle: '會話內消息序列（僅在本會話內單調遞增；與服務端 Session.seq 一致）',
         quickActions: '快速操作',
+        usage: '用量',
+        context: '上下文',
         cachedLastSeq: ({ seq }: { seq: number }) => `已緩存最新 seq: ${seq}`,
         viewMachine: '查看裝置',
         viewMachineSubtitle: '查看裝置詳情和工作階段',
@@ -541,6 +543,7 @@ export const zhHant: TranslationStructure = {
         effortLabel: '思考強度',
         attach: '附件',
         attachPhotos: '照片',
+        attachCamera: '相機',
         attachFiles: '檔案',
         thinkingEffort: '思考強度',
         codexPermissionMode: {

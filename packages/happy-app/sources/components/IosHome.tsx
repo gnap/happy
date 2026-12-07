@@ -11,6 +11,7 @@ import { Typography } from '@/constants/Typography';
 import { layout } from './layout';
 import { useProfile, useSettingMutable } from '@/sync/storage';
 import { getDisplayName } from '@/sync/profile';
+import { GlassSurface } from '@/components/GlassSurface';
 import { t } from '@/text';
 
 /**
@@ -117,13 +118,20 @@ export const IosHome = React.memo(() => {
                 testID="home-compose"
                 onPress={() => router.push('/new')}
                 style={({ pressed }) => [
-                    styles.compose,
-                    { bottom: insets.bottom + 16, opacity: pressed ? 0.75 : 1 },
+                    styles.composeButton,
+                    {
+                        bottom: insets.bottom + 16,
+                        // Never put opacity on a glass parent: it stops the
+                        // native material rendering. Scale is the touch echo.
+                        transform: [{ scale: pressed ? 0.96 : 1 }],
+                    },
                 ]}
                 accessibilityRole="button"
                 accessibilityLabel={t('newSession.title')}
             >
-                <Ionicons name="create-outline" size={24} color={theme.colors.text} />
+                <GlassSurface radius={26} style={styles.compose}>
+                    <Ionicons name="create-outline" size={24} color={theme.colors.text} />
+                </GlassSurface>
             </Pressable>
         </View>
     );
@@ -236,21 +244,21 @@ const stylesheet = StyleSheet.create((theme) => ({
         alignSelf: 'center',
         paddingTop: 16,
     },
-    compose: {
+    composeButton: {
         position: 'absolute',
         right: 16,
         width: 52,
         height: 52,
-        borderRadius: 26,
-        alignItems: 'center',
-        justifyContent: 'center',
-        borderWidth: StyleSheet.hairlineWidth,
-        borderColor: theme.colors.divider,
-        backgroundColor: theme.colors.surface,
         shadowColor: theme.colors.shadow.color,
         shadowOffset: { width: 0, height: 4 },
         shadowOpacity: 0.12,
         shadowRadius: 12,
         elevation: 6,
+    },
+    compose: {
+        width: 52,
+        height: 52,
+        alignItems: 'center',
+        justifyContent: 'center',
     },
 }));

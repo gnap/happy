@@ -123,7 +123,9 @@ async function ensureMetro() {
         EXPO_PUBLIC_HAPPY_SERVER_URL: `http://127.0.0.1:${serverPort}`,
     };
     delete metroEnv.CI;
-    const child = spawn('npx', ['expo', 'start', '--port', String(metroPort), '--host', 'lan'], {
+    // The simulator shares the Mac's loopback; this Metro is for the isolated loop,
+    // so it must not advertise a LAN address. The 8081 Tauri/iOS dev Metro owns LAN.
+    const child = spawn('npx', ['expo', 'start', '--port', String(metroPort), '--host', 'localhost'], {
         cwd: appDir,
         detached: true,
         stdio: ['ignore', logFd, logFd],

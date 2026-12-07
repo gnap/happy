@@ -262,6 +262,18 @@ test('the chat surface keeps the flat transcript rhythm', async ({ context, page
     // The composer wears a real frame only while it is the thing being written in.
     expect(restingBorder).toBe('rgba(0, 0, 0, 0)');
     expect(focusedBorder).not.toBe(restingBorder);
+    // The composer itself is floating glass, not an opaque input card.
+    const composerGlass = page.getByTestId('composer-glass');
+    const composerFilter = await composerGlass.evaluate((element) => {
+        const style = getComputedStyle(element);
+        return (style as CSSStyleDeclaration & { webkitBackdropFilter?: string }).backdropFilter
+            || (style as CSSStyleDeclaration & { webkitBackdropFilter?: string }).webkitBackdropFilter
+            || 'none';
+    });
+    expect(composerFilter).not.toBe('none');
+    await expect(page.getByTestId('composer-settings')).toBeVisible();
+    // The compact phone chip is not part of the wide composer.
+    await expect(page.getByTestId('composer-permission')).toHaveCount(0);
 
     // One composer selector carries the model and the thinking effort; permission
     // and profile live in Session info instead.
@@ -274,6 +286,19 @@ test('the chat surface keeps the flat transcript rhythm', async ({ context, page
     await page.getByTestId('composer-attach').click();
     await expect(page.getByTestId('attach-photos')).toBeVisible();
     await expect(page.getByTestId('attach-files')).toBeVisible();
+    // Camera is a native composer affordance; the wide/web menu stays compact.
+    await expect(page.getByTestId('attach-camera')).toHaveCount(0);
+    // The menu is the platform material, not an opaque surface: Chromium gets
+    // the browser's backdrop-filter from the shared glass surface.
+    const glass = page.getByTestId('floating-overlay-glass');
+    await expect(glass).toBeVisible();
+    const glassFilter = await glass.evaluate((element) => {
+        const style = getComputedStyle(element);
+        return (style as CSSStyleDeclaration & { webkitBackdropFilter?: string }).backdropFilter
+            || (style as CSSStyleDeclaration & { webkitBackdropFilter?: string }).webkitBackdropFilter
+            || 'none';
+    });
+    expect(glassFilter).not.toBe('none');
     await page.mouse.click(8, 8);
 
     // One control opens a two-level menu: Model and Effort. Claude's effort
@@ -599,6 +624,19 @@ test('a queued prompt becomes the next turn when turn-start names it', async ({ 
     await expect(page.getByText('Also check the tests.', { exact: true })).toBeVisible();
 });
 
+test('a non-image attachment renders as a file card', async ({ context, page }) => {
+    await seedIsolatedAuth(context);
+    await page.goto('/dev/messages-demo');
+
+    await expect(page.getByText('Here are the two files.')).toBeVisible({ timeout: 60_000 });
+    await expect(page.getByTestId('user-attachment-image-0')).toBeVisible();
+    const fileCard = page.getByTestId('user-attachment-file-1');
+    await expect(fileCard).toBeVisible();
+    await expect(fileCard).toContainText('report.pdf');
+    await expect(fileCard).toContainText('18 KB');
+    await screenshot(page, 'message-file-attachment');
+});
+
 test('the isolated context can open a dev page', async ({ context, page }) => {
     await seedIsolatedAuth(context);
     await page.goto('/dev/timeline-demo');
@@ -626,7 +664,10 @@ test('the right sidebar hosts the session, files and diff panes as tabs', async 
     await page.getByTestId('inspector-tab-session').click();
     const sessionPanel = page.getByTestId('inspector-session');
     await expect(sessionPanel).toBeVisible();
-    await expect(sessionPanel.getByText('/tmp/happy-dev-session', { exact: true })).toBeVisible();
+    // macOS resolves /tmp to /private/tmp; the fixture may carry either spelling.
+    await expect(
+        sessionPanel.getByText(/^\/(private\/)?tmp\/happy-dev-session$/),
+    ).toBeVisible();
 
     await page.getByTestId('inspector-tab-files').click();
     await expect(page.getByTestId('inspector-files')).toBeVisible();

@@ -672,7 +672,8 @@ async function ensureWeb() {
         EXPO_PUBLIC_HAPPY_SERVER_URL: serverUrl,
     };
     delete webEnv.CI;
-    const child = startLogged('web', 'yarn', ['expo', 'start', '--web', '--port', String(webPort)], {
+    // The loop is local-only: never advertise the LAN address for its web Metro.
+    const child = startLogged('web', 'yarn', ['expo', 'start', '--web', '--host', 'localhost', '--port', String(webPort)], {
         cwd: appDir,
         env: webEnv,
     });

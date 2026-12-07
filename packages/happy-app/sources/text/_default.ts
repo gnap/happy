@@ -445,6 +445,8 @@ export const en = {
         sequence: 'Sequence',
         sequenceSubtitle: 'Session-internal message seq (monotonic per session; same as server Session.seq)',
         quickActions: 'Quick Actions',
+        usage: 'Usage',
+        context: 'Context',
         viewMachine: 'View Machine',
         viewMachineSubtitle: 'View machine details and sessions',
         killSessionSubtitle: 'Immediately terminate the session',
@@ -525,6 +527,7 @@ export const en = {
         effortLabel: 'Effort',
         attach: 'Attach',
         attachPhotos: 'Photos',
+        attachCamera: 'Camera',
         attachFiles: 'Files',
         thinkingEffort: 'Thinking effort',
         codexPermissionMode: {

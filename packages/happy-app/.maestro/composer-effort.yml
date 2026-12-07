@@ -3,8 +3,7 @@ appId: ${APP_ID}
 # The composer's session selector: Claude's effort scale applies to Default too, so choosing
 # Medium makes the one control read `Default · Medium`, as the new iOS composer does.
 #
-#   SESSION_ID=$(cat .dev-loop/happy-dev-session-id)
-#   maestro --device <ios-sim-udid> test -e APP_ID="$APP_ID" -e SESSION_ID="$SESSION_ID" \
+#   maestro --device <ios-sim-udid> test -e APP_ID="$APP_ID" \
 #     test packages/happy-app/.maestro/composer-effort.yml
 - stopApp
 - launchApp:
@@ -14,7 +13,7 @@ appId: ${APP_ID}
       id: "home-account-pill"
     timeout: 120000
 - tapOn:
-    id: "session-row-${SESSION_ID}"
+    id: "session-row-.*"
 - extendedWaitUntil:
     visible:
       id: "composer-input"

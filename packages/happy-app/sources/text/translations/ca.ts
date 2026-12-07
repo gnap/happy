@@ -446,6 +446,8 @@ export const ca: TranslationStructure = {
         sequence: 'Seqüència',
         sequenceSubtitle: 'Seq intern de missatges de la sessió (monotònic per sessió; igual que Session.seq del servidor)',
         quickActions: 'Accions ràpides',
+        usage: 'Ús',
+        context: 'Context',
         viewMachine: 'Veure la màquina',
         viewMachineSubtitle: 'Veure detalls de la màquina i sessions',
         killSessionSubtitle: 'Finalitzar immediatament la sessió',
@@ -540,6 +542,7 @@ export const ca: TranslationStructure = {
         effortLabel: 'Esforç',
         attach: 'Adjuntar',
         attachPhotos: 'Fotos',
+        attachCamera: 'Càmera',
         attachFiles: 'Fitxers',
         thinkingEffort: 'Esforç de pensament',
         codexPermissionMode: {

@@ -501,6 +501,8 @@ export const it: TranslationStructure = {
         sequence: 'Sequenza',
         sequenceSubtitle: 'Seq interno dei messaggi di sessione (monotono per sessione; uguale a Session.seq del server)',
         quickActions: 'Azioni rapide',
+        usage: 'Utilizzo',
+        context: 'Contesto',
         viewMachine: 'Visualizza macchina',
         viewMachineSubtitle: 'Visualizza dettagli e sessioni della macchina',
         killSessionSubtitle: 'Termina immediatamente la sessione',
@@ -595,6 +597,7 @@ export const it: TranslationStructure = {
         effortLabel: 'Sforzo',
         attach: 'Allega',
         attachPhotos: 'Foto',
+        attachCamera: 'Fotocamera',
         attachFiles: 'File',
         thinkingEffort: 'Sforzo di pensiero',
         codexPermissionMode: {

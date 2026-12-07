@@ -43,7 +43,32 @@ export const debugMessages: Message[] = [
         kind: 'user-text',
         text: 'Can you help me debug my application and make some improvements?'
     },
-    
+
+    // A non-image attachment must read as a file, not as a broken image.
+    {
+        id: 'user-files-demo',
+        localId: null,
+        createdAt: Date.now() - 199000,
+        kind: 'user-text',
+        text: 'Here are the two files.',
+        files: [
+            {
+                name: 'screenshot.png',
+                size: 68,
+                mimeType: 'image/png',
+                data: 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==',
+                width: 1,
+                height: 1,
+            },
+            {
+                name: 'report.pdf',
+                size: 18_432,
+                mimeType: 'application/pdf',
+                data: 'JVBERi0=',
+            },
+        ],
+    },
+
     // Agent message
     {
         id: 'agent-1',

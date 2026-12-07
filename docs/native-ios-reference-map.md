@@ -82,7 +82,7 @@ leaving behind.
    instruction.
 4. Figtree is the unified UI face. Do not reintroduce IBM Plex/system chrome
    as a second design line.
-5. If a deliberate difference remains (our custom chat header, a
+5. If a deliberate difference remains (the wide header's rail toggle, a
    product-specific row), record it as a decision beside the unified
    reference. Do not leave it as an unexplained mismatch.
 6. A session row's timestamp is **the end of the most recent turn**, not
@@ -107,8 +107,8 @@ leaving behind.
 | --- | --- | --- |
 | New session | Re-ported to the App Store compose (`LegacyComposeStart`/`NewWorkPanel`); white surface, back chevron, 256 block, 44pt capsules, status chip, `Ask <harness>` | Matches the unified design; composer control details remain (permission chip vs gear/image configuration) |
 | Phone home | Figtree direction is right; account pill + floating compose are right. Archived sessions wait behind the `Show archived` divider, grouped by day and faded; the update banner rides the list header. The filter beside settings switches between project grouping (default: project headers plus machine lines) and a flat list, using the synced `sessionListGrouping` setting | Matches the unified home; the native voice/call entry is deliberately not ported (voice is session-scoped here) |
-| Session rows | Figtree direction right; title/path/last-active content and project header are not the official new-design rows | Row content/grouping needs correction |
-| Chat header | Adopted the new glass capsule on phone: back circle, centred title + status, the session's actual model, and the inspector toggle at the top right. The right-edge swipe opens the same inspector. No compose/new-session action: that is the dedicated new-session surface | Matches the unified header; the model label and toggle are our capability |
-| Chat composer | Rounded card with `+`, `Default · Medium`, send; Claude's effort applies to Default too | Matches the unified composer; the control row and effort presentation are aligned |
-| Session info | Unified profile head, model/created tiles, settings order and a last Connection group | Ported on phone; the usage block decision and glass page header remain |
-| File viewer / diff | File header with line count, wrap and change state; fixed gutter; shared diff frame with hunk bands, old/new columns, stats, wrap and expand | Ported on phone and wide; palette values await Batch C |
+| Session rows | Unified row content is in: title, project subtitle/line and the row's own activity; the project path header and diff stats are gone from home | Matches the row vocabulary |
+| Chat header | Adopted the new glass capsule on phone: back circle, centred title + status, the session's actual model, and the inspector toggle at the top right. The right-edge swipe opens the same inspector. No compose/new-session action: that is the dedicated new-session surface. The capsule uses `expo-glass-effect` (`UIGlassEffect`/`GlassContainer`) on iOS 26 and the native `UIVisualEffectView` material on older iOS, not a simulated blur | Geometry and native material match; screenshots in `.dev-loop/artifacts/ios-chat-header-glass-*.png` |
+| Chat composer | Glass card with `+`, permission chip or gear, `Default · Medium`, send; Claude's effort applies to Default too | Matches the unified composer; compact/wide permission entry follows the native split |
+| Session info | Unified profile head, model/created tiles, settings order and a last Connection group; a compact Usage group shows context and total tokens | Ported on phone; the glass page header remains |
+| File viewer / diff | File header with path/line count/wrap, fixed gutter, change state, shared diff metrics/header; Desktop file browser in the inspector | Ported; A4 palette values are already Desktop's, Batch C verifies them |

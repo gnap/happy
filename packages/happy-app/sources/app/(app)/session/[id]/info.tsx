@@ -33,6 +33,30 @@ import { getCachedLastSeq, subscribeToCachedLastSeq } from '@/sync/cache/message
 import type { SessionChannel } from '@/sync/lan/types';
 import { getBitmapSegments } from '@/sync/cacheSegment';
 
+function formatCompactTokens(value: number): string {
+    if (value >= 1_000_000) return `${(value / 1_000_000).toFixed(2)}M`;
+    if (value >= 1_000) return `${(value / 1_000).toFixed(1)}K`;
+    return String(value);
+}
+
+function usageContextLine(usage: NonNullable<Session['latestUsage']>): string {
+    const used = formatCompactTokens(usage.contextSize);
+    const window = usage.contextWindowTokens;
+    if (usage.contextPct !== undefined && window !== undefined && window > 0) {
+        return `${usage.contextPct}% · ${used} / ${formatCompactTokens(window)}`;
+    }
+    if (window !== undefined && window > 0) {
+        return `${used} / ${formatCompactTokens(window)}`;
+    }
+    return used;
+}
+
+function usageTokenLine(usage: NonNullable<Session['latestUsage']>): string {
+    return formatCompactTokens(
+        usage.inputTokens + usage.outputTokens + usage.cacheRead + usage.cacheCreation,
+    );
+}
+
 function channelReasonText(reason: ChannelReason): string {
     switch (reason) {
         case 'reachable': return t('sessionInfo.channelWhyReachable');
@@ -459,7 +483,7 @@ function SessionInfoContent({ session }: { session: Session }) {
 
     return (
         <>
-            <ItemList>
+            <ItemList testID="session-info">
                 {/* Session Header — the profile head of the unified session detail. */}
                 <View style={{ maxWidth: layout.maxWidth, alignSelf: 'center', width: '100%', paddingHorizontal: 16 }}>
                     <View style={{ alignItems: 'center', paddingTop: 12, paddingBottom: 24 }}>
@@ -549,6 +573,24 @@ function SessionInfoContent({ session }: { session: Session }) {
                         showDivider={false}
                     />
                 </ItemGroup>
+
+                {session.latestUsage && (
+                    <ItemGroup title={t('sessionInfo.usage')}>
+                        <Item
+                            title={t('sessionInfo.context')}
+                            subtitle={usageContextLine(session.latestUsage)}
+                            icon={<Ionicons name="pie-chart-outline" size={29} color="#007AFF" />}
+                            showChevron={false}
+                        />
+                        <Item
+                            title={t('usage.totalTokens')}
+                            subtitle={usageTokenLine(session.latestUsage)}
+                            icon={<Ionicons name="analytics-outline" size={29} color="#007AFF" />}
+                            showChevron={false}
+                            showDivider={false}
+                        />
+                    </ItemGroup>
+                )}
 
                 {/* Quick Actions */}
                 <ItemGroup title={t('sessionInfo.quickActions')}>

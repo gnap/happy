@@ -219,11 +219,14 @@ Implemented follow-ups:
   Connection group;
 - archive/delete share one group and the same confirmation copy.
 
+Implemented 2026-12-07:
+
+- a compact **Usage** group shows the latest context usage and total tokens
+  when the session has usage data; the full usage chart stays in Settings →
+  Usage rather than on the phone page.
+
 Remaining:
 
-- usage is presented only in the composer's context gauge; there is no
-  session-info usage block to align with the native/detail token, cost and
-  context rows (decide whether the phone page needs one);
 - the page header is the platform stack bar with a blank title; the native
   screen's glass bar and its overflow menu are not ported.
 

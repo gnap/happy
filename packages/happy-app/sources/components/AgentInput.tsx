@@ -17,6 +17,7 @@ import { useActiveWord } from './autocomplete/useActiveWord';
 import { useActiveSuggestions } from './autocomplete/useActiveSuggestions';
 import { AgentInputAutocomplete } from './AgentInputAutocomplete';
 import { FloatingOverlay } from './FloatingOverlay';
+import { GlassSurface } from './GlassSurface';
 import { Switch } from './Switch';
 import { TextInputState, MultiTextInputHandle } from './MultiTextInput';
 import { applySuggestion } from './autocomplete/applySuggestion';
@@ -144,6 +145,7 @@ interface AgentInputProps {
     sandboxIsolation?: SandboxIsolationLevel;
     onSandboxIsolationChange?: (level: SandboxIsolationLevel) => void;
     onAttach?: () => void;
+    onAttachCamera?: () => void;
     onAttachFile?: () => void;
     attachments?: { name: string; width?: number; height?: number; data: string; mimeType: string; size: number }[];
     onRemoveAttachment?: (index: number) => void;
@@ -162,7 +164,6 @@ const stylesheet = StyleSheet.create((theme, runtime) => ({
         position: 'relative',
     },
     unifiedPanel: {
-        backgroundColor: theme.colors.input.background,
         borderWidth: 1,
         borderColor: 'transparent',
         borderRadius: Platform.select({ default: 16, android: 20 }),
@@ -551,6 +552,8 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
     const primaryIsStop = !hasText && !props.isSending && Boolean(props.showAbortButton && props.onAbort);
     /** A live session's composer, where session-level settings live in its info page. */
     const isSessionComposer = Boolean(props.sessionId);
+    /** The native split: compact card below 700 points, desktop controls above. */
+    const isWideComposer = screenWidth > 700;
 
     // Use metadata.flavor for existing sessions, agentType prop for new sessions
     const isClaude = props.metadata?.flavor === 'claude' || props.agentType === 'claude';
@@ -714,17 +717,22 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
     // Handle settings button press
     const handleAttachPress = React.useCallback(() => {
         hapticsLight();
-        if (!props.onAttachFile) {
+        if (!props.onAttachFile && !props.onAttachCamera) {
             props.onAttach?.();
             return;
         }
         setShowAttachMenu((open) => !open);
-    }, [props.onAttach, props.onAttachFile]);
+    }, [props.onAttach, props.onAttachCamera, props.onAttachFile]);
 
     const choosePhotos = React.useCallback(() => {
         setShowAttachMenu(false);
         props.onAttach?.();
     }, [props.onAttach]);
+
+    const chooseCamera = React.useCallback(() => {
+        setShowAttachMenu(false);
+        props.onAttachCamera?.();
+    }, [props.onAttachCamera]);
 
     const chooseFiles = React.useCallback(() => {
         setShowAttachMenu(false);
@@ -863,6 +871,28 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
             })}
         >
             <Ionicons name="add" size={20} color={theme.colors.button.secondary.tint} />
+            {(props.attachments?.length ?? 0) > 0 && (
+                <View
+                    testID="composer-attach-count"
+                    pointerEvents="none"
+                    style={{
+                        position: 'absolute',
+                        top: -2,
+                        right: -2,
+                        minWidth: 14,
+                        height: 14,
+                        paddingHorizontal: 3,
+                        borderRadius: 7,
+                        alignItems: 'center',
+                        justifyContent: 'center',
+                        backgroundColor: theme.colors.button.primary.background,
+                    }}
+                >
+                    <Text style={{ fontSize: 9, lineHeight: 11, color: theme.colors.button.primary.tint, ...Typography.default('semiBold') }}>
+                        {props.attachments!.length}
+                    </Text>
+                </View>
+            )}
         </Pressable>
     );
 
@@ -928,7 +958,20 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
                                         <Text style={styles.attachRowText}>{t('agentInput.attachPhotos')}</Text>
                                     </Pressable>
                                 )}
-                                {props.onAttach && props.onAttachFile && (
+                                {props.onAttach && (props.onAttachCamera && Platform.OS !== 'web' || props.onAttachFile) && (
+                                    <View style={{ height: StyleSheet.hairlineWidth, backgroundColor: theme.colors.divider, marginLeft: 51, marginRight: 20, marginTop: 5 }} />
+                                )}
+                                {props.onAttachCamera && Platform.OS !== 'web' && (
+                                    <Pressable
+                                        testID="attach-camera"
+                                        onPress={chooseCamera}
+                                        style={({ pressed }) => [styles.attachRow, pressed && { backgroundColor: theme.colors.surfacePressed }]}
+                                    >
+                                        <Ionicons name="camera-outline" size={19} color={theme.colors.textSecondary} />
+                                        <Text style={styles.attachRowText}>{t('agentInput.attachCamera')}</Text>
+                                    </Pressable>
+                                )}
+                                {(props.onAttach || (props.onAttachCamera && Platform.OS !== 'web')) && props.onAttachFile && (
                                     <View style={{ height: StyleSheet.hairlineWidth, backgroundColor: theme.colors.divider, marginLeft: 51, marginRight: 20, marginTop: 5 }} />
                                 )}
                                 {props.onAttachFile && (
@@ -1098,7 +1141,7 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
                         <View style={[
                             styles.settingsOverlay,
                             {
-                                width: Math.min(280, screenWidth - 16),
+                                width: Math.min(250, screenWidth - 16),
                                 paddingHorizontal: screenWidth > 700 ? 0 : 8,
                             }
                         ]}>
@@ -1118,41 +1161,37 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
                                                 style={({ pressed }) => ({
                                                     flexDirection: 'row',
                                                     alignItems: 'center',
-                                                    paddingHorizontal: 16,
-                                                    paddingVertical: 8,
+                                                    minHeight: 44,
+                                                    marginHorizontal: 8,
+                                                    borderRadius: 14,
+                                                    paddingHorizontal: 12,
                                                     backgroundColor: pressed ? theme.colors.surfacePressed : 'transparent'
                                                 })}
                                             >
                                                 <View style={{
-                                                    width: 16,
-                                                    height: 16,
-                                                    borderRadius: 8,
-                                                    borderWidth: 2,
-                                                    borderColor: isSelected ? theme.colors.radio.active : theme.colors.radio.inactive,
+                                                    width: 23,
                                                     alignItems: 'center',
                                                     justifyContent: 'center',
-                                                    marginRight: 12
                                                 }}>
                                                     {isSelected && (
-                                                        <View style={{
-                                                            width: 6,
-                                                            height: 6,
-                                                            borderRadius: 3,
-                                                            backgroundColor: theme.colors.radio.dot
-                                                        }} />
+                                                        <Ionicons
+                                                            name="checkmark"
+                                                            size={15}
+                                                            color={theme.colors.text}
+                                                        />
                                                     )}
                                                 </View>
                                                 <View style={{ flex: 1 }}>
                                                     <Text style={{
-                                                        fontSize: 14,
-                                                        color: isSelected ? theme.colors.radio.active : theme.colors.text,
+                                                        fontSize: 17,
+                                                        color: theme.colors.text,
                                                         ...Typography.default()
                                                     }}>
                                                         {withSandboxSuffix(mode.name, mode.key)}
                                                     </Text>
                                                     {!!mode.description && (
                                                         <Text style={{
-                                                            fontSize: 11,
+                                                            fontSize: 13,
                                                             color: theme.colors.textSecondary,
                                                             ...Typography.default()
                                                         }}>
@@ -1165,6 +1204,11 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
                                     })}
                                 </View>
 
+                                {/* A session's model and effort live in the one selector
+                                    below the composer; the gear is permission only. The
+                                    wizard still needs them in its settings sheet. */}
+                                {!isSessionComposer && (
+                                <>
                                 {/* Divider */}
                                 <View style={{
                                     height: 1,
@@ -1311,6 +1355,8 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
                                             </View>
                                         </View>
                                     </>
+                                )}
+                                </>
                                 )}
 
                             </FloatingOverlay>
@@ -1637,7 +1683,7 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
                         <View style={[
                             styles.settingsOverlay,
                             {
-                                width: Math.min(280, screenWidth - 16),
+                                width: Math.min(250, screenWidth - 16),
                                 paddingHorizontal: screenWidth > 700 ? 0 : 8,
                             }
                         ]}>
@@ -1782,6 +1828,14 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
                     testID="composer-panel"
                     style={[styles.unifiedPanel, inputFocused && styles.unifiedPanelFocused]}
                 >
+                    {/* The composer is floating chrome too: the platform material
+                        sits behind the input and the control row, not an opaque fill. */}
+                    <GlassSurface
+                        testID="composer-glass"
+                        pointerEvents="none"
+                        radius={Platform.select({ default: 16, android: 20 })}
+                        style={{ position: 'absolute', top: 0, right: 0, bottom: 0, left: 0 }}
+                    />
                     {/* Input field */}
                     <View style={[styles.inputContainer, props.minHeight ? { minHeight: props.minHeight } : undefined]}>
                         {/* Attachment thumbnails */}
@@ -1858,10 +1912,47 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
                             <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' }}>
                                 <View style={styles.actionButtonsLeft}>
 
-                                {/* Settings button (wizard only; a session's chips open
-                                    the same overlay and its deeper settings live in info) */}
-                                {!isSessionComposer && props.onPermissionModeChange && (
+                                {/* The compact card carries the permission as a chip, as
+                                    the new iOS composer does. Wide/desktop keeps one
+                                    settings gear instead; the wizard also needs the gear
+                                    for model and effort. */}
+                                {isSessionComposer && !isWideComposer && displayPermissionMode && props.onPermissionModeChange && (
                                     <Pressable
+                                        testID="composer-permission"
+                                        onPress={handleSettingsPress}
+                                        hitSlop={{ top: 5, bottom: 10, left: 0, right: 0 }}
+                                        style={(p) => ({
+                                            flexDirection: 'row',
+                                            alignItems: 'center',
+                                            gap: 4,
+                                            maxWidth: 128,
+                                            paddingHorizontal: 8,
+                                            height: 32,
+                                            borderRadius: Platform.select({ default: 16, android: 20 }),
+                                            opacity: p.pressed ? 0.7 : 1,
+                                        })}
+                                    >
+                                        <Ionicons
+                                            name="shield-checkmark-outline"
+                                            size={14}
+                                            color={theme.colors.button.secondary.tint}
+                                        />
+                                        <Text
+                                            numberOfLines={1}
+                                            style={{
+                                                flexShrink: 1,
+                                                fontSize: 12,
+                                                color: theme.colors.button.secondary.tint,
+                                                ...Typography.default('semiBold'),
+                                            }}
+                                        >
+                                            {displayPermissionMode.name}
+                                        </Text>
+                                    </Pressable>
+                                )}
+                                {(!isSessionComposer || isWideComposer) && props.onPermissionModeChange && (
+                                    <Pressable
+                                        testID="composer-settings"
                                         onPress={handleSettingsPress}
                                         hitSlop={{ top: 5, bottom: 10, left: 0, right: 0 }}
                                         style={(p) => ({
@@ -1924,13 +2015,13 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
                                 {/* One attach control: photos and files behind it, like the
                                     new iOS composer's "+". */}
                                 {(props.onAttach || props.onAttachFile) && renderAttachButton(handleAttachPress)}
+
                                 </View>
 
                                 {/* One session-level selector: model and thinking effort are
                                     different settings, so the bottom shows one control and its
                                     menu names both. Effort only appears for models that offer
-                                    one; Default and Adaptive Usage have none. Permission stays
-                                    in the session's info page, not in this menu. */}
+                                    one; Default and Adaptive Usage have none. */}
                                 {props.modelMode && (
                                     <View style={styles.composerSelectors}>
                                         {renderModelSelector(handleModelSettingsPress)}

@@ -5,16 +5,8 @@ appId: ${APP_ID}
 - stopApp
 - launchApp:
     stopApp: true
-# A development build's first launch shows the dev-client URL screen; later
-# launches remember it, so this is conditional like the restore flow.
-- runFlow:
-    when:
-      visible: "Enter URL manually"
-    commands:
-      - tapOn: "Enter URL manually"
-      - tapOn: "http://"
-      - inputText: "http://localhost:8083"
-      - tapOn: "Connect"
+# Fresh-install setup is restore-dev-account's job; this flow assumes the
+# dev-client URL and isolated account are already restored.
 - runFlow:
     when:
       visible: "Enjoying the app?"
@@ -36,6 +28,8 @@ appId: ${APP_ID}
       id: "composer-input"
     timeout: 60000
 - waitForAnimationToEnd
+- assertVisible:
+    id: "composer-permission"
 - takeScreenshot: "chat-surface"
 - tapOn:
     id: "composer-input"
@@ -44,6 +38,12 @@ appId: ${APP_ID}
 - tapOn:
     id: "composer-attach"
 - waitForAnimationToEnd
+- assertVisible:
+    id: "attach-photos"
+- assertVisible:
+    id: "attach-camera"
+- assertVisible:
+    id: "attach-files"
 - takeScreenshot: "chat-attach-menu"
 # The anchored menu dismisses by tapping outside; it has no Cancel row.
 - tapOn:
