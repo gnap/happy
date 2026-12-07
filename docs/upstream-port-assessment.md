@@ -333,8 +333,12 @@ menus and the home compose button use the platform material:
 on Chromium, and a tonal fallback on Tauri/WebKit and Android.
 `GlassContainer` batches the header's three controls; no list row or diff body
 gets glass. The sidebar/inspector toggles now use Octicons, and the unused
-FontAwesome registration is gone. C4's wide-header note is recorded. C1b
-(composer) remains a review decision; C3 diff verification remains.
+FontAwesome registration is gone. The `NSVisualEffectView` study is in
+[`tauri-native-glass.md`](tauri-native-glass.md): a per-control native material
+cannot be placed between DOM elements, and an overlay above the webview would
+cover the header's content, so real Mac glass belongs to the AppKit `HappyMac`
+migration. C4's wide-header note is recorded. C1b (composer) remains a review
+decision; C3 diff verification remains.
 
 It found that the foundation is narrower than the earlier bullet list:
 

@@ -114,8 +114,11 @@ detail:
 | Android | Tonal surface fallback | There is no general native blur primitive; the Dimezis library is not an SDK control and is expensive |
 
 The Tauri fallback is deliberately not a fake blur: it is a translucent
-`glass` fill plus hairline, and the plan records Mac glass as a separate
-native-bridge decision if it is required.
+`glass` fill plus hairline. The `NSVisualEffectView` bridge study is in
+[`../tauri-native-glass.md`](../tauri-native-glass.md): a public per-control
+material cannot be placed between DOM elements, and an overlay above the
+webview would cover the header's own text/icons. Real Mac glass belongs to
+the AppKit `HappyMac` migration, not a Tauri overlay.
 
 `theme.ts` gains a `glass` role family for the fill/border/tint used by the
 web fallback and by the older-iOS tint; the iOS 26 effect itself supplies the
