@@ -444,6 +444,35 @@ describe('sub-agent streams', () => {
             { subagent: 'b', taskCall: 'call-b', entries: 1, firstAt: entry(4).at, lastAt: entry(4).at },
         ]);
     });
+
+    it('carries the latest plaintext display metadata mirrored by the writer', () => {
+        const tag = tagFor('subagent-metadata');
+        appendSessionLog(tag, SITE, {
+            ...entry(1),
+            subagent: 'a',
+            taskCall: 'call-a',
+            description: 'Review the auth module',
+            agentType: 'general-purpose',
+            status: 'running',
+        });
+        appendSessionLog(tag, SITE, {
+            ...entry(2),
+            subagent: 'a',
+            taskCall: 'call-a',
+            status: 'completed',
+        });
+
+        expect(listSessionSubagents({ tag, site: SITE })).toEqual([{
+            subagent: 'a',
+            taskCall: 'call-a',
+            entries: 2,
+            firstAt: entry(1).at,
+            lastAt: entry(2).at,
+            description: 'Review the auth module',
+            agentType: 'general-purpose',
+            status: 'completed',
+        }]);
+    });
 });
 
 describe('sessionLogIdentity', () => {

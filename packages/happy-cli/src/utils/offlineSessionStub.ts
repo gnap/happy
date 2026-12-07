@@ -31,8 +31,9 @@ import { EventEmitter } from 'node:events';
 import { randomUUID } from 'node:crypto';
 import { decodeBase64, decrypt, encodeBase64, encrypt } from '@/api/encryption';
 import { loadOutbox, saveOutbox, type OutboxEntry } from '@/api/outboxPersistence';
-import { appendSessionLog } from '@/api/sessionLog';
+import { appendSessionLog, sessionLogIdentity, type SessionLogEntry } from '@/api/sessionLog';
 import { sessionEnvelopeForWire } from '@/api/sessionWireCompat';
+import { SubagentRegistry, type SubagentPatch } from '@/api/subagents';
 import {
     buildAgentMessagePayload,
     buildCodexPayload,
@@ -53,6 +54,7 @@ import {
     type A2AInboxMessage,
     type A2AInboxState,
     type Metadata,
+    type SubagentState,
     type UserMessage,
 } from '@/api/types';
 import { RpcHandlerManager } from '@/api/rpc/RpcHandlerManager';
@@ -96,6 +98,8 @@ class OfflineSessionStub extends EventEmitter {
     private metadataVersion = 0;
     private agentState: AgentState | null;
     private agentStateVersion = 0;
+    private readonly subagents = new SubagentRegistry();
+    private subagentTracking = false;
     private presence: { thinking: boolean; thinkingAt: number; startedAt: number };
     private pendingMessages: UserMessage[] = [];
     private pendingMessageCallback: ((data: UserMessage) => void) | null = null;
@@ -148,7 +152,7 @@ class OfflineSessionStub extends EventEmitter {
      * leaves behind is indistinguishable from one built online. `localId` is stored with
      * it, so a later resend is deduped by the server rather than duplicated.
      */
-    private queueRecord(record: unknown, localId: string): void {
+    private queueRecord(record: unknown, localId: string, identity?: Partial<SessionLogEntry>): void {
         const encrypted = encodeBase64(encrypt(this.sessionEncryptionKey, this.encryptionVariant, record));
         this.queued.push({ localId, content: encrypted });
         // Same ciphertext string as the outbox entry, so the log and the queue agree on bytes.
@@ -158,6 +162,7 @@ class OfflineSessionStub extends EventEmitter {
             dir: 'out',
             at: Date.now(),
             c: encrypted,
+            ...(identity ?? {}),
         });
         saveOutbox(this.tag, { entries: this.queued, nextN: this.nextN, site: this.site });
         // A live LAN reader learns that the log moved; the entry itself is then fetched by
@@ -228,7 +233,42 @@ class OfflineSessionStub extends EventEmitter {
         // Counter issued on the line above the enqueue, as in ApiSessionClient: an `n`
         // without a matching durable write would be a permanent gap.
         const withN: SessionEnvelope = { ...sessionEnvelopeForWire(this.withWriterIdentity(envelope)), n: this.nextN++ };
-        this.queueRecord(buildSessionProtocolPayload(withN, extraMeta), withN.id);
+        if (withN.subagent !== undefined) {
+            this.ensureSubagentTracking();
+            this.subagents.observeEnvelope(withN);
+        }
+        const identity = sessionLogIdentity(withN);
+        const metadata = identity.subagent !== undefined ? this.subagents.logMetadata(identity.subagent) : undefined;
+        this.queueRecord(buildSessionProtocolPayload(withN, extraMeta), withN.id, {
+            ...identity,
+            ...(metadata ?? {}),
+        });
+    }
+
+    /** Publish or update one canonical sub-agent record. */
+    updateSubagent(record: SubagentState): void {
+        this.ensureSubagentTracking();
+        this.subagents.upsert(record);
+    }
+
+    /** Join provider task metadata to a sub-agent stream by the tool call that spawned it. */
+    updateSubagentByTaskCall(taskCall: string | undefined, patch: SubagentPatch): void {
+        this.ensureSubagentTracking();
+        this.subagents.updateByTaskCall(taskCall, patch);
+    }
+
+    /** Drop every record; a new conversation has no sub-agents yet. */
+    clearSubagents(): void {
+        this.ensureSubagentTracking();
+        this.subagents.clear();
+    }
+
+    private ensureSubagentTracking(): void {
+        if (this.subagentTracking) return;
+        this.subagentTracking = true;
+        this.subagents.setListener((subagents) => {
+            this.updateAgentState((state) => ({ ...state, subagents }));
+        });
     }
 
     sendSessionLifecycleEnvelope(envelope: SessionEnvelope): void {

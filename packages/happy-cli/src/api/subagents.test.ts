@@ -1,0 +1,112 @@
+import { describe, expect, it } from 'vitest';
+import { createEnvelope } from '@slopus/happy-wire';
+import { createId } from '@paralleldrive/cuid2';
+import { SubagentRegistry, normalizeSubagentStatus } from './subagents';
+import type { SubagentState } from './types';
+
+function registryWithSink(): { registry: SubagentRegistry; published: SubagentState[][] } {
+    const registry = new SubagentRegistry();
+    const published: SubagentState[][] = [];
+    registry.setListener((subagents) => published.push(subagents));
+    return { registry, published };
+}
+
+describe('SubagentRegistry', () => {
+    it('creates a record from the first sub-agent envelope', () => {
+        const streamId = createId();
+        const { registry, published } = registryWithSink();
+        registry.observeEnvelope(createEnvelope('agent', { t: 'text', text: 'working' }, {
+            subagent: streamId,
+            taskCall: 'call-1',
+            time: 1000,
+        }));
+
+        expect(registry.list()).toEqual([{
+            id: streamId,
+            taskCall: 'call-1',
+            description: 'call-1',
+            status: 'running',
+            startedAt: 1000,
+            updatedAt: expect.any(Number),
+        }]);
+        expect(published).toHaveLength(2); // the empty initial publish, then the record
+    });
+
+    it('joins provider metadata that arrived before the stream id', () => {
+        const { registry } = registryWithSink();
+        registry.updateByTaskCall('call-1', {
+            description: 'Review the auth module',
+            agentType: 'general-purpose',
+            status: 'running',
+        });
+        const streamId = createId();
+        registry.observeEnvelope(createEnvelope('agent', { t: 'text', text: 'working' }, {
+            subagent: streamId,
+            taskCall: 'call-1',
+            time: 1000,
+        }));
+
+        expect(registry.list()[0]).toMatchObject({
+            id: streamId,
+            taskCall: 'call-1',
+            description: 'Review the auth module',
+            agentType: 'general-purpose',
+            status: 'running',
+        });
+    });
+
+    it('enriches an existing stream when the provider reports later', () => {
+        const { registry } = registryWithSink();
+        const streamId = createId();
+        registry.observeEnvelope(createEnvelope('agent', { t: 'text', text: 'working' }, {
+            subagent: streamId, taskCall: 'call-1', time: 1000,
+        }));
+        registry.updateByTaskCall('call-1', {
+            description: 'Review the auth module',
+            agentType: 'general-purpose',
+        });
+
+        expect(registry.list()[0]).toMatchObject({
+            description: 'Review the auth module',
+            agentType: 'general-purpose',
+        });
+    });
+
+    it('marks the stream settled on stop, and does not publish unchanged envelopes', () => {
+        const { registry, published } = registryWithSink();
+        const streamId = createId();
+        registry.observeEnvelope(createEnvelope('agent', { t: 'start' }, { subagent: streamId, time: 1000 }));
+        registry.observeEnvelope(createEnvelope('agent', { t: 'text', text: 'a' }, { subagent: streamId, time: 1001 }));
+        const beforeStop = published.length;
+        registry.observeEnvelope(createEnvelope('agent', { t: 'stop' }, { subagent: streamId, time: 1002 }));
+
+        expect(published.length).toBe(beforeStop + 1);
+        expect(registry.list()[0].status).toBe('completed');
+    });
+
+    it('keeps a failed status instead of downgrading it to completed', () => {
+        const { registry } = registryWithSink();
+        const streamId = createId();
+        registry.observeEnvelope(createEnvelope('agent', { t: 'start' }, { subagent: streamId, taskCall: 'call-1', time: 1 }));
+        registry.updateByTaskCall('call-1', { status: 'failed' });
+        registry.observeEnvelope(createEnvelope('agent', { t: 'stop' }, { subagent: streamId, time: 2 }));
+        expect(registry.list()[0].status).toBe('failed');
+    });
+
+    it('publishes an empty list on clear so a stale badge cannot outlive the process', () => {
+        const { registry, published } = registryWithSink();
+        registry.observeEnvelope(createEnvelope('agent', { t: 'start' }, { subagent: createId(), time: 1 }));
+        registry.clear();
+        expect(published[published.length - 1]).toEqual([]);
+    });
+});
+
+describe('normalizeSubagentStatus', () => {
+    it('maps provider words onto the list statuses', () => {
+        expect(normalizeSubagentStatus('running')).toBe('running');
+        expect(normalizeSubagentStatus('done')).toBe('completed');
+        expect(normalizeSubagentStatus('errored')).toBe('failed');
+        expect(normalizeSubagentStatus('cancelled')).toBe('interrupted');
+        expect(normalizeSubagentStatus(undefined)).toBe('running');
+    });
+});

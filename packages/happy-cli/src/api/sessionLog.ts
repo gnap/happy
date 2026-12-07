@@ -61,6 +61,17 @@ export type SessionLogEntry = {
   /** The tool call that started that sub-agent, for linking the stream to its card. */
   taskCall?: string;
   /**
+   * Plaintext display metadata for the sub-agent, mirrored beside the ciphertext.
+   *
+   * The daemon cannot decrypt, and the App's agents page must list a sub-agent even after the
+   * process that ran it is gone. These are the same values the CLI publishes in
+   * `agentState.subagents`; the log is the durable copy, the agentState is the live one.
+   */
+  description?: string;
+  agentType?: string;
+  status?: string;
+  model?: string;
+  /**
    * The writer's identity and ordering stamp, mirrored as plaintext.
    *
    * `(site, n)` is already inside the ciphertext; this copy lets a reader notice a missing
@@ -807,6 +818,11 @@ export type SessionSubagentSummary = {
   /** Earliest and latest write times; see `at` on `SessionLogEntry` for why these are not order. */
   firstAt: number;
   lastAt: number;
+  /** The latest plaintext metadata mirrored by the writer, not decrypted by the daemon. */
+  description?: string;
+  agentType?: string;
+  status?: string;
+  model?: string;
 };
 
 /**
@@ -844,6 +860,10 @@ export function listSessionSubagents(query: { tag: string; site: string | undefi
           entries: 1,
           firstAt: entry.at,
           lastAt: entry.at,
+          ...(entry.description !== undefined && entry.description.length > 0 ? { description: entry.description } : {}),
+          ...(entry.agentType !== undefined && entry.agentType.length > 0 ? { agentType: entry.agentType } : {}),
+          ...(entry.status !== undefined && entry.status.length > 0 ? { status: entry.status } : {}),
+          ...(entry.model !== undefined && entry.model.length > 0 ? { model: entry.model } : {}),
         });
         continue;
       }
@@ -852,6 +872,18 @@ export function listSessionSubagents(query: { tag: string; site: string | undefi
       existing.lastAt = Math.max(existing.lastAt, entry.at);
       if (existing.taskCall === undefined && entry.taskCall !== undefined) {
         existing.taskCall = entry.taskCall;
+      }
+      if (entry.description !== undefined && entry.description.length > 0) {
+        existing.description = entry.description;
+      }
+      if (entry.agentType !== undefined && entry.agentType.length > 0) {
+        existing.agentType = entry.agentType;
+      }
+      if (entry.status !== undefined && entry.status.length > 0) {
+        existing.status = entry.status;
+      }
+      if (entry.model !== undefined && entry.model.length > 0) {
+        existing.model = entry.model;
       }
     }
   }
