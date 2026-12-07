@@ -526,12 +526,15 @@ independently.
 
 ## 7. Verification
 
-Status 2026-12-07 (after Batch A/B/C implementation). `yarn typecheck` passes.
-The full web dev-loop on the App line is **41 passed / 2 skipped** (the
-2,000-message lane and the opt-in perf spec are the skips). The message perf
-lane passes, and the new home-list lane passes with the figures above. The
-preview branch's home filter/archive/tool-row and the Antigravity
-profile/new-session flows were re-run against the dev simulator.
+Status 2026-12-07 (after Batch A/B/C implementation and session-list
+pagination). `yarn typecheck` passes. The full web dev-loop on the App line is
+**41 passed / 3 skipped** (the 2,000-message case and the opt-in perf specs are
+the skips). The message perf lane passes; the home-list lane passes at its new
+240-session size with **1250 ms** cold boot, **832 ms** warm render, frame
+p50/p95 **20.6/31.3 ms**, **26/564** dropped, and the oldest fixture past the
+first 200-row page reached. The preview branch's home filter/archive/tool-row
+and the Antigravity profile/new-session flows were re-run against the dev
+simulator.
 
 On the iOS 27.2 simulator, `chat-surface` passes (glass composer, permission
 entry, Photos/Camera/Files), `composer-effort` passes, and `chat-header` passes
