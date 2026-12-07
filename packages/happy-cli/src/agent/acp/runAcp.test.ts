@@ -643,6 +643,70 @@ describe('runAcp', () => {
     ]);
   });
 
+  it('splits an Antigravity effort-suffixed model into model + thought_level', async () => {
+    mocks.backendState.startSessionMessages = [
+      {
+        type: 'event',
+        name: 'config_options_update',
+        payload: {
+          configOptions: [
+            {
+              type: 'select',
+              id: 'model',
+              name: 'Model',
+              category: 'model',
+              currentValue: 'gemini-4-neon',
+              options: [
+                { value: 'gemini-4-neon', name: 'Gemini 4 Neon' },
+                { value: 'gemini-3.1-pro', name: 'Gemini 3.1 Pro' },
+              ],
+            },
+            {
+              type: 'select',
+              id: 'thought_level',
+              name: 'Thought level',
+              category: 'thought_level',
+              currentValue: 'high',
+              options: [
+                { value: 'low', name: 'Low' },
+                { value: 'high', name: 'High' },
+              ],
+            },
+          ],
+        },
+      },
+    ];
+
+    const runPromise = runAcp({
+      credentials: { token: 'token', encryption: { type: 'legacy', secret: new Uint8Array(32) } },
+      agentName: 'agy',
+      command: 'agy',
+      args: ['acp'],
+    });
+
+    await vi.waitFor(() => {
+      expect(mocks.getUserMessageHandler()).toBeTypeOf('function');
+    });
+
+    mocks.getUserMessageHandler()!({
+      role: 'user',
+      content: { type: 'text', text: 'Run on Gemini 3.1 Pro low' },
+      meta: { model: 'gemini-3.1-pro-low' },
+    });
+
+    await vi.waitFor(() => {
+      expect(mocks.backendState.prompts).toHaveLength(1);
+    });
+
+    await mocks.getKillHandler()!();
+    await runPromise;
+
+    expect(mocks.backendState.setConfigOptionCalls).toEqual([
+      { configId: 'model', value: 'gemini-3.1-pro' },
+      { configId: 'thought_level', value: 'low' },
+    ]);
+  });
+
   it('switches ACP effort through the thought_level config option', async () => {
     mocks.backendState.startSessionMessages = [
       {

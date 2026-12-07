@@ -368,6 +368,25 @@ function normalizeComparable(value: string): string {
   return value.trim().toLowerCase();
 }
 
+/**
+ * Antigravity's legacy `models` list names effort-suffixed variants (`gemini-3.1-pro-low`) while
+ * its `model` config option takes the base model and a separate `thought_level`. A request that
+ * still names a variant is split so both settings can be applied.
+ */
+export function splitAgyModelEffort(
+  agentName: string,
+  model: string,
+): { model: string; effort?: string } {
+  if (agentName !== 'agy' && agentName !== 'antigravity') {
+    return { model };
+  }
+  const match = model.match(/^(.*)-(low|medium|high|xhigh)$/);
+  if (!match) {
+    return { model };
+  }
+  return { model: match[1], effort: match[2] };
+}
+
 function resolveRequestedCode(options: AcpSelectableOption[], requested: string): string | null {
   for (const option of options) {
     if (option.code === requested || option.value === requested) {
@@ -1040,9 +1059,15 @@ export async function runAcp(opts: RunAcpOptions): Promise<void> {
             logAcp('muted', `  model=${model.modelId} name=${model.name}`);
           }
         }
-        session.updateMetadata((currentMetadata) =>
-          mergeAcpSessionConfigIntoMetadata(currentMetadata, { models }),
-        );
+        // ACP agents (Antigravity) publish both `models` with effort-suffixed variants and a
+        // `model` config option with the base models plus a separate `thought_level`. The config
+        // option is the one the App should choose from; a legacy `models` update must not
+        // overwrite it with variants the config cannot select.
+        if (!modelSelector) {
+          session.updateMetadata((currentMetadata) =>
+            mergeAcpSessionConfigIntoMetadata(currentMetadata, { models }),
+          );
+        }
         if (opts.agentName === 'cursor' && currentModel && !appliedInitialModel) {
           appliedInitialModel = true;
           void switchModelIfRequested(currentModel);
@@ -1241,11 +1266,17 @@ export async function runAcp(opts: RunAcpOptions): Promise<void> {
           currentPermissionMode = batch.mode.permissionMode;
           await switchPermissionModeIfRequested(batch.mode.permissionMode);
         }
+        let effortFromModel: string | undefined;
         if (typeof batch.mode.model === 'string' && batch.mode.model.length > 0) {
-          await switchModelIfRequested(batch.mode.model);
+          const requested = splitAgyModelEffort(opts.agentName, batch.mode.model);
+          effortFromModel = requested.effort;
+          await switchModelIfRequested(requested.model);
         }
-        if (typeof batch.mode.effort === 'string' && batch.mode.effort.length > 0) {
-          await switchEffortIfRequested(batch.mode.effort);
+        const requestedEffort = typeof batch.mode.effort === 'string' && batch.mode.effort.length > 0
+          ? batch.mode.effort
+          : effortFromModel;
+        if (requestedEffort) {
+          await switchEffortIfRequested(requestedEffort);
         }
         await backend.sendPrompt(acpSessionId, batch.message);
         await turnEnded;
