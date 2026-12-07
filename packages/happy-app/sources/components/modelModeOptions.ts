@@ -289,6 +289,18 @@ export function getAvailablePermissionModes(
         return hackModes(getHardcodedPermissionModes(flavor, translate));
     }
 
+    if (flavor === 'agy') {
+        const metadataModes = mapMetadataOptions(metadata?.operatingModes);
+        if (metadataModes.length > 0) {
+            // ACP names the mode `accept-edits`; the App's message meta uses `acceptEdits`,
+            // which the CLI maps back to the ACP value before switching.
+            return hackModes(metadataModes.map((mode) =>
+                mode.key === 'accept-edits' ? { ...mode, key: 'acceptEdits' } : mode,
+            ));
+        }
+        return hackModes(getAgyPermissionModes(translate));
+    }
+
     const metadataModes = mapMetadataOptions(metadata?.operatingModes);
     if (metadataModes.length > 0) {
         return hackModes(metadataModes);

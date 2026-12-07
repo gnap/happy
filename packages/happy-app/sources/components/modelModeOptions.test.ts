@@ -95,6 +95,17 @@ describe('modelModeOptions', () => {
         expect(getAvailableModels('agy', null, translate).map((model) => model.key)[0]).toBe('gemini-4-neon');
     });
 
+    it('normalizes Antigravity\'s ACP accept-edits mode to the App key', () => {
+        const modes = getAvailablePermissionModes('agy', {
+            operatingModes: [
+                { code: 'default', value: 'Default', description: null },
+                { code: 'accept-edits', value: 'Accept edits', description: null },
+                { code: 'plan', value: 'Plan', description: null },
+            ],
+        } as any, translate);
+        expect(modes.map((mode) => mode.key)).toEqual(['default', 'acceptEdits', 'plan']);
+    });
+
     it('resolves the first matching preferred key', () => {
         const options = [
             { key: 'a', name: 'A' },

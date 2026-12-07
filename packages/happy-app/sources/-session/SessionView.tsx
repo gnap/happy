@@ -444,13 +444,16 @@ function SessionViewLoaded({ sessionId, session, activityInRail, onOpenActivity 
         getAvailablePermissionModes(flavor, session.metadata, t)
     ), [flavor, session.metadata]);
 
-    const permissionMode = React.useMemo<PermissionMode | null>(() => (
-        resolveCurrentOption(availableModes, [
-            session.permissionMode,
-            session.metadata?.currentOperatingModeCode,
+    const permissionMode = React.useMemo<PermissionMode | null>(() => {
+        // ACP names Antigravity's mode `accept-edits`; the App's own vocabulary is `acceptEdits`.
+        const normalize = (key: string | null | undefined) =>
+            flavor === 'agy' && key === 'accept-edits' ? 'acceptEdits' : key;
+        return resolveCurrentOption(availableModes, [
+            normalize(session.permissionMode),
+            normalize(session.metadata?.currentOperatingModeCode),
             getDefaultPermissionModeKey(flavor),
-        ])
-    ), [availableModes, session.permissionMode, session.metadata?.currentOperatingModeCode, flavor]);
+        ]);
+    }, [availableModes, session.permissionMode, session.metadata?.currentOperatingModeCode, flavor]);
 
     const modelMode = React.useMemo<ModelMode | null>(() => (
         resolveCurrentOption(availableModels, [
