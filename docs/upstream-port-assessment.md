@@ -503,17 +503,21 @@ commits, context propagation and GC during scroll. The next optimization is the
 list/row update path (window recycling), then session-list save tracing,
 streaming-while-scrolling and a production-bundle web run.
 
-A home-list half of the web lane now seeds 150 project-grouped sessions (every
+A home-list half of the web lane now seeds 240 project-grouped sessions (every
 eighth archived), scrolls from the top to the archive divider, and measures the
-warm first row, frame pacing and reachability. First run: cold boot **1553 ms**,
-warm home render **775 ms**, frame p50/p95 **20.4/31.2 ms**, **22/601** dropped
-(3.7%); a home project group and an archived row were both reached. The fixture
-also exposed a real limit: the App requests `GET /v2/sessions?limit=200` and the
-server caps the page at 200, so with 240 home fixtures the sessions beyond that
-page — including `happy-dev-large` — disappeared from the list. The perf
-fixture is 150 for now; **session-list pagination** is an open Batch F item. The
-lane is documented in [`performance-automation.md`](performance-automation.md)
-and runs with `HAPPY_DEV_LOOP_HOME_LARGE=1`.
+warm first row, frame pacing and reachability. First run with 240: cold boot
+**1250 ms**, warm home render **832 ms**, frame p50/p95 **20.6/31.3 ms**,
+**26/564** dropped (4.6%); a home project group, an archived row, and the
+oldest fixture were all reached. The fixture also exposed a real limit: the App
+requested one `GET /v2/sessions?limit=200` page and the server caps a page at
+200, so with 240 home fixtures the sessions beyond that page — including
+`happy-dev-large` — disappeared from the list. `sync.fetchSessions` now follows
+the server's `nextCursor` until `hasNext` is false (up to 50 pages), accumulates
+the rows and applies them once; the log reports `250 sessions (full, 2 pages)`.
+The lane asserts that the oldest fixture, which sorts past the first page, is
+reachable, so the truncation cannot return silently. The lane is documented in
+[`performance-automation.md`](performance-automation.md) and runs with
+`HAPPY_DEV_LOOP_HOME_LARGE=1`.
 
 The two items in section 5 are the only current non-goals. Artifacts,
 project-level permissions, task graphs and Happy Agent integration follow from

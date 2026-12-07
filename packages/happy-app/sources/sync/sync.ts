@@ -2212,74 +2212,7 @@ class Sync {
         try {
             const t0 = performance.now();
             const API_ENDPOINT = getServerUrl();
-            const params = new URLSearchParams();
-            if (this.lastSessionRefreshNonDeltaAt && this.encryption.hasAnySessionEncryption) {
-                params.set('changedSince', String(this.lastSessionRefreshNonDeltaAt));
-            }
-            params.set('limit', '200');
-            const qs = params.toString();
-            log.log(`📥 fetchSessions: GET ${API_ENDPOINT}/v2/sessions?${qs}`);
-            const fetchStart = performance.now();
-            // The deadline covers the body, not just the headers. `instrumentedFetch` clears its
-            // 30s timer when the response arrives, and a device log then showed the 1.1MB body
-            // still being read 85 seconds later — a request that never ends and is never retried.
-            // The signal is forwarded, so aborting here aborts the read too.
-            const bodyController = new AbortController();
-            const bodyDeadline = setTimeout(() => bodyController.abort(), 30_000);
-            const response = await this.instrumentedFetch(`${API_ENDPOINT}/v2/sessions?${qs}`, {
-                headers: {
-                    'Authorization': `Bearer ${this.credentials.token}`,
-                    'Content-Type': 'application/json',
-                    'Accept-Encoding': 'gzip, deflate',
-                },
-                signal: bodyController.signal,
-            });
-            const networkMs = Math.round(performance.now() - fetchStart);
-
-            if (!response.ok) {
-                const body = await response.text();
-                log.log(`📥 fetchSessions: failed status=${response.status} body=${body.slice(0, 200)}`);
-                throw new Error(`Failed to fetch sessions: ${response.status}`);
-            }
-
-            const parseStart = performance.now();
-            // Split the read from the parse: `response.json()` hides both, and a device log showed
-            // "parse 18s" for a 1.1MB list with no way to tell a slow body from a slow parser.
-            const textStart = performance.now();
-            const body = await readResponseTextCooperatively(response);
-            clearTimeout(bodyDeadline);
-            const rawText = body.text;
-            const textMs = Math.round(performance.now() - textStart);
-            const jsonStart = performance.now();
-            const data = JSON.parse(rawText) as { sessions?: unknown };
-            const jsonMs = Math.round(performance.now() - jsonStart);
-            log.log(`📥 fetchSessions body: read ${textMs}ms (${Math.round(rawText.length / 1024)}KB, ${body.streamed ? 'streamed' : 'whole'}), parse ${jsonMs}ms`);
-            // Payload size comes from the header. This used to call JSON.stringify(data).length,
-            // which re-serialised the entire (multi-hundred-KB) response on every fetch purely to
-            // produce a log line.
-            //
-            // The header is not always there — the server answers chunked, so this logged 0KB and
-            // the largest cost in the app was invisible. Summing the encrypted field lengths is
-            // O(sessions) over strings already in memory, and gives a real number without
-            // re-serialising anything.
-            const contentLength = response.headers.get('content-length');
-            const respSizeKb = contentLength ? Math.round(parseInt(contentLength) / 1024) : 0;
-            const ciphertextKb = Math.round(
-                ((data.sessions as Array<{ metadata?: string | null; agentState?: string | null; dataEncryptionKey?: string | null; lastMessage?: { content?: { c?: string } } | null }> | undefined) ?? [])
-                    .reduce((total, s) =>
-                        total
-                        + (s.metadata?.length ?? 0)
-                        + (s.agentState?.length ?? 0)
-                        + (s.dataEncryptionKey?.length ?? 0)
-                        + (s.lastMessage?.content?.c?.length ?? 0), 0) / 1024,
-            );
-            const xferKb = respSizeKb || ciphertextKb;
-            const parseMs = Math.round(performance.now() - parseStart);
-            const rawSessions = data.sessions;
-            if (!Array.isArray(rawSessions)) {
-                log.log(`📥 fetchSessions: API did not return sessions array (got ${typeof rawSessions})`);
-            }
-            const sessions = (rawSessions ?? []) as Array<{
+            type RawSessionRow = {
                 id: string;
                 tag: string;
                 seq: number;
@@ -2295,7 +2228,89 @@ class Sync {
                 createdAt: number;
                 updatedAt: number;
                 lastMessage: ApiMessage | null;
-            }>;
+            };
+            const pageLimit = 200;
+            const maxPages = 50;
+            const rawSessions: RawSessionRow[] = [];
+            let pages = 0;
+            let networkMs = 0;
+            let parseMs = 0;
+            let respSizeKb = 0;
+            let ciphertextKb = 0;
+            let cursor: string | null = null;
+            let hasNext = false;
+            // The server caps a page at 200 rows. Accounts larger than that used to lose the
+            // tail of their list — including whichever session was not on the first page — so
+            // follow its id cursor until it says there is no next page.
+            do {
+                const params = new URLSearchParams();
+                if (this.lastSessionRefreshNonDeltaAt && this.encryption.hasAnySessionEncryption) {
+                    params.set('changedSince', String(this.lastSessionRefreshNonDeltaAt));
+                }
+                params.set('limit', String(pageLimit));
+                if (cursor) {
+                    params.set('cursor', cursor);
+                }
+                const qs = params.toString();
+                const pageNumber = pages + 1;
+                log.log(`📥 fetchSessions: GET ${API_ENDPOINT}/v2/sessions?${qs}`);
+                const fetchStart = performance.now();
+                const bodyController = new AbortController();
+                const bodyDeadline = setTimeout(() => bodyController.abort(), 30_000);
+                try {
+                    const response = await this.instrumentedFetch(`${API_ENDPOINT}/v2/sessions?${qs}`, {
+                        headers: {
+                            'Authorization': `Bearer ${this.credentials.token}`,
+                            'Content-Type': 'application/json',
+                            'Accept-Encoding': 'gzip, deflate',
+                        },
+                        signal: bodyController.signal,
+                    });
+                    networkMs += Math.round(performance.now() - fetchStart);
+
+                    if (!response.ok) {
+                        const body = await response.text();
+                        log.log(`📥 fetchSessions: failed status=${response.status} body=${body.slice(0, 200)}`);
+                        throw new Error(`Failed to fetch sessions: ${response.status}`);
+                    }
+
+                    const parseStart = performance.now();
+                    const body = await readResponseTextCooperatively(response);
+                    const rawText = body.text;
+                    const data = JSON.parse(rawText) as {
+                        sessions?: unknown;
+                        nextCursor?: unknown;
+                        hasNext?: unknown;
+                    };
+                    if (!Array.isArray(data.sessions)) {
+                        log.log(`📥 fetchSessions: API did not return a sessions array (got ${typeof data.sessions})`);
+                    }
+                    const pageSessions = (Array.isArray(data.sessions) ? data.sessions : []) as RawSessionRow[];
+                    const contentLength = response.headers.get('content-length');
+                    respSizeKb += contentLength ? Math.round(parseInt(contentLength) / 1024) : 0;
+                    ciphertextKb += Math.round(
+                        pageSessions.reduce((total, session) =>
+                            total
+                            + (session.metadata?.length ?? 0)
+                            + (session.agentState?.length ?? 0)
+                            + (session.dataEncryptionKey?.length ?? 0)
+                            + (session.lastMessage?.content?.c?.length ?? 0), 0) / 1024,
+                    );
+                    rawSessions.push(...pageSessions);
+                    pages += 1;
+                    parseMs += Math.round(performance.now() - parseStart);
+                    cursor = typeof data.nextCursor === 'string' ? data.nextCursor : null;
+                    hasNext = data.hasNext === true && cursor !== null;
+                    log.log(`📥 fetchSessions: page ${pageNumber} ${pageSessions.length} sessions (hasNext=${hasNext}, ${Math.round(rawText.length / 1024)}KB)`);
+                } finally {
+                    clearTimeout(bodyDeadline);
+                }
+            } while (hasNext && cursor && pages < maxPages);
+            if (hasNext) {
+                log.log(`📥 fetchSessions: stopped after ${pages} pages; the server still reports more`);
+            }
+            const xferKb = respSizeKb || ciphertextKb;
+            const sessions = rawSessions;
 
             // --- Cache: collect encryption keys for persistence ---
             // Merge new keys into the accumulated map so delta fetches don't overwrite
@@ -2450,7 +2465,7 @@ class Sync {
                 `⏱️ fetchSessions: ${totalMs}ms total | ` +
                 `network ${networkMs}ms | parse ${parseMs}ms (${respSizeKb}KB${xferKb !== respSizeKb ? `, ${xferKb}KB on wire` : ''}) | ` +
                 `decrypt ${decryptWorkMs}ms (keys ${keyWorkMs}ms + meta ${metaWorkMs}ms, yield ${yieldTotalMs}ms) | ` +
-                `apply ${applyMs}ms | ${decryptedSessions.length} sessions (delta)`
+                `apply ${applyMs}ms | ${decryptedSessions.length} sessions (${fullRefresh ? 'full' : 'delta'}, ${pages} pages)`
             );
             // Save full merged state (cached + delta), not just the delta results.
             const fullState = getSessions();

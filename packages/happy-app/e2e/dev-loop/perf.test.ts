@@ -498,11 +498,18 @@ test('the large home list opens and scrolls within the performance budget', asyn
     await toggle.click();
     await page.waitForTimeout(500);
     let archivedRevealed = false;
+    // The oldest fixture is the last archived row. It is beyond the server's first 200-row page,
+    // so reaching it also proves the App followed the session-list cursor instead of showing a
+    // silently truncated account.
+    let oldestHomeReached = false;
     for (let round = 0; round < 20; round += 1) {
         if (await page.getByText('session-120', { exact: true }).count() > 0) {
             archivedRevealed = true;
-            break;
         }
+        if (await page.getByText('session-0', { exact: true }).count() > 0) {
+            oldestHomeReached = true;
+        }
+        if (archivedRevealed && oldestHomeReached) break;
         await list.evaluate((element) => {
             element.scrollTop = element.scrollHeight;
         });
@@ -518,6 +525,7 @@ test('the large home list opens and scrolls within the performance budget', asyn
             frame: frameStats(frames),
             reachedHome,
             archivedRevealed,
+            oldestHomeReached,
         },
     };
     fs.writeFileSync(path.join(REPORT_DIR, 'perf-home-latest.json'), JSON.stringify(report, null, 2) + '\n');
@@ -530,6 +538,7 @@ test('the large home list opens and scrolls within the performance budget', asyn
         `- dropped: ${report.metrics.frame.dropped}/${report.metrics.frame.count}`,
         `- reached live home rows: ${reachedHome}`,
         `- revealed archived home rows: ${archivedRevealed}`,
+        `- reached the oldest fixture (past the first 200-row page): ${oldestHomeReached}`,
         '',
     ].join('\n');
     fs.writeFileSync(path.join(REPORT_DIR, 'perf-home-latest.md'), summary + '\n');
@@ -540,4 +549,5 @@ test('the large home list opens and scrolls within the performance budget', asyn
     expect(report.metrics.frame.droppedRatio).toBeLessThan(BUDGET.droppedFrameRatio);
     expect(reachedHome).toBe(true);
     expect(archivedRevealed).toBe(true);
+    expect(oldestHomeReached).toBe(true);
 });

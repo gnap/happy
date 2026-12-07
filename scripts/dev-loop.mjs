@@ -689,7 +689,7 @@ async function clearHomeSessions(account) {
     }
 }
 
-async function seedHomeSessions(account, count = 150) {
+async function seedHomeSessions(account, count = 240) {
     const secret = Buffer.from(account.secret, 'base64url');
     const baseTime = Date.UTC(2025, 0, 1);
     await clearHomeSessions(account);
@@ -890,7 +890,8 @@ async function main() {
         await seedCacheSession(account, { tag: 'happy-dev-large', flavor: 'claude', count: 2000 });
     }
     if (process.env.HAPPY_DEV_LOOP_HOME_LARGE === '1') {
-        await seedHomeSessions(account);
+        const homeCount = Number(process.env.HAPPY_DEV_LOOP_HOME_COUNT ?? 240);
+        await seedHomeSessions(account, Number.isFinite(homeCount) ? homeCount : 240);
     } else {
         // The normal and large-message lanes must not carry the home-list fixtures from an
         // earlier run; they compete for the 200-row session page.

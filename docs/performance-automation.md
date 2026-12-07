@@ -132,10 +132,11 @@ Limits:
 
 ## Home-list lane
 
-The message lane opens one conversation; this lane fills the home with 150
+The message lane opens one conversation; this lane fills the home with 240
 project-grouped sessions (every eighth session archived) and scrolls from the
 top to the archive divider. It shares the web harness and writes its own report
-instead of stretching the message scenario.
+instead of stretching the message scenario. The count is deliberately above the
+server's 200-row page cap, so the lane also exercises session-list pagination.
 
 ```bash
 # seed the home fixtures (and the normal small fixtures) against the kept loop
@@ -153,23 +154,30 @@ The fixtures carry January 2025 activity and are removed on every normal or
 `--perf` seed, so they never compete with `happy-dev-large` for the App's
 session page. The test measures the warm reload's first rendered row (the cold
 navigation pays the dev bundle boot), samples frames while the list scrolls,
-and checks that a home project group and an archived row are reachable.
+and checks that a home project group, an archived row, and the **oldest**
+fixture are reachable. The oldest fixture (`session-0`) sorts past the first
+200-row page, so reaching it proves the App followed the server's cursor rather
+than silently truncating the account.
 
-First run on this machine:
+First run on this machine with 240 fixtures:
 
 | Metric | Value |
 | --- | ---: |
-| cold boot (first navigation) | 1553 ms |
-| home render (warm reload) | 775 ms |
-| frame p50 / p95 | 20.4 / 31.2 ms |
-| dropped frames | 22 / 601 (3.7%) |
+| cold boot (first navigation) | 1250 ms |
+| home render (warm reload) | 832 ms |
+| frame p50 / p95 | 20.6 / 31.3 ms |
+| dropped frames | 26 / 564 (4.6%) |
 | project groups reached | yes |
 | archive divider revealed | yes |
+| oldest fixture reached | yes |
 
-The lane also exposed a real limit: the App requests `GET /v2/sessions?limit=200`
-and the server caps that page at 200. With 240 home fixtures, the sessions
-beyond that page — including `happy-dev-large` — disappeared from the list. The
-fixture is 150 for now; **session-list pagination** is an open Batch F item.
+The lane exposed a real limit: the App requested one `GET /v2/sessions?limit=200`
+page and the server caps that page at 200. With 240 home fixtures, the sessions
+beyond that page — including `happy-dev-large` — disappeared from the list.
+`sync.fetchSessions` now follows `nextCursor` until `hasNext` is false (up to 50
+pages), accumulates the rows, and applies them once; the App log reports
+`250 sessions (full, 2 pages)`. The lane's oldest-fixture assertion keeps the
+truncation from returning.
 
 ## Artifacts
 
@@ -295,6 +303,5 @@ is not a crypto cost.
    SQLite preload/queue, not the 7-session write.
 3. A streaming-while-scrolling scenario; this is the interaction the native
    performance assessment calls the ceiling.
-4. A large home-list fixture (hundreds of sessions) for the session list.
-5. A production-bundle web run, so the budget is not measured only against the
+4. A production-bundle web run, so the budget is not measured only against the
    dev bundle.
