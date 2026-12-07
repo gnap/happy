@@ -117,9 +117,11 @@ Findings:
   wide header keeps its rail toggle. The circles and capsule are still opaque
   `surface` fills, so Batch C replaces them with real glass. The official
   compose circle is not ported because new session has its own surface.
-- **The chat composer is close but not exact.** The new-design composer uses
-  the `Default · Medium` presentation and its own `+`/image controls; our
-  AgentInput's control row and effort presentation still differ.
+- **The chat composer now reads `Default · Medium`.** Claude's effort scale
+  belongs to the harness, so Default keeps the effort menu; the single
+  selector reads `Default · Medium`, covered by the web composer test and
+  `.maestro/composer-effort.yml`. Remaining differences are control-row
+  arrangement and the native gallery/caption panel, not the effort label.
 - **Session info and files/diffs are ported.** The earlier planned references
   were wrong and are corrected: native `SessionInfoViewController` (profile
   head + tiles + Settings cards) is the phone reference;
@@ -163,8 +165,10 @@ Done and checked against the correct reference:
 - web/Tauri read at Desktop's 880 px content column; tablets keep the native
   iOS client's 800 px column;
 - long-press Copy card for user and assistant blocks;
-- composer: full width, focus frame, anchored glass menus, Profile/Model/Effort,
-  attach menu, Stop long-press — needs the unified-design control audit in A0;
+- composer: full width, glass card on iOS 26 (tonal on Tauri), focus frame,
+  permission chip on the compact card and one gear at 700+ (permission-only
+  for sessions), anchored glass menus, Profile/Model/Effort, Photos/Camera/
+  Files attach menu, Stop long-press;
 - flat settings groups; dark mode follows the system and is verified on web
   and iOS.
 
@@ -175,8 +179,9 @@ server-only fixture. A4's iOS flow starts from the diff and inspector fixtures;
 opening a diff from a real conversation tool row is still unrun.
 
 Still to correct for the phone (Batch A0/A1 follow-ups): the home action set
-(filter, voice) and archived-session treatment; the composer's `Default ·
-Medium` effort presentation; the session-info usage block and glass page bar.
+(filter, voice) and archived-session treatment; the session-info glass page
+bar. The session-info usage block is now a compact Usage group (context and
+total tokens from the latest usage), not the full usage chart.
 
 Partial or intentionally different:
 
@@ -309,11 +314,11 @@ Status 2026-12-07: A1 (new session), A2 (session info), A3 (file viewer) and
 A4 (diff frame) are implemented and recorded in
 [`plans/batch-a-page-surfaces.md`](plans/batch-a-page-surfaces.md). A3 also
 covers the Desktop file browser in the inspector and the real-file route
-against the dev daemon; A4 defers palette values to Batch C. Remaining Batch A
-work: the home action set and archived treatment, the composer's
-`Default · Medium` effort presentation, the session-info usage block and glass
-page bar, and the A4 real-conversation iOS flow (the current flow starts from
-dev fixtures).
+against the dev daemon; A4 defers palette values to Batch C. The composer now
+reads `Default · Medium` and is covered by the web test and
+`.maestro/composer-effort.yml`. Remaining Batch A work: the home action set
+and archived treatment, the session-info usage block and glass page bar, and
+the A4 real-conversation iOS flow (the current flow starts from dev fixtures).
 
 ### Batch B — Attachments
 
@@ -321,6 +326,15 @@ Review the official attachment panel (gallery, camera, selection count,
 caption) against our current Photos/Files menu. Decide whether full parity is
 required or a compact menu remains the product choice; then implement the
 agreed surface.
+
+The review and implementation are in
+[`plans/batch-b-attachments.md`](plans/batch-b-attachments.md). Status
+2026-12-07: **B is implemented** — the compact Photos/Files menu keeps its
+shape, a native Camera row sits between them, and the composer's attach
+control shows a selection count. Sent non-image attachments render in the
+user bubble as file cards (icon, name, size), while supported images keep
+their thumbnails. The full gallery grid/caption (A) is still not built and
+remains an explicit product decision.
 
 ### Batch C — Visual foundations
 
@@ -336,9 +350,15 @@ gets glass. The sidebar/inspector toggles now use Octicons, and the unused
 FontAwesome registration is gone. The `NSVisualEffectView` study is in
 [`tauri-native-glass.md`](tauri-native-glass.md): a per-control native material
 cannot be placed between DOM elements, and an overlay above the webview would
-cover the header's content, so real Mac glass belongs to the AppKit `HappyMac`
-migration. C4's wide-header note is recorded. C1b (composer) remains a review
-decision; C3 diff verification remains.
+cover the header's content. **Decision accepted 2026-12-07: do not build the
+per-control bridge**; real Mac glass belongs to the AppKit `HappyMac`
+migration. C4's wide-header note is recorded. C1b is implemented: the
+composer uses the same glass surface; the permission entry follows the
+native split (compact phone: shield chip; 700+: one gear, permission-only for
+sessions), and the desktop-session indicator stays in the status row. C3 is
+closed by keeping the git-status tokens for diff letters/stats, with the diff
+fixture as the baseline. Batch C's code is complete; real Mac glass is no
+longer a Batch C item.
 
 It found that the foundation is narrower than the earlier bullet list:
 

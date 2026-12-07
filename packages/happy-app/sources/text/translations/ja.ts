@@ -499,6 +499,8 @@ export const ja: TranslationStructure = {
         sequence: 'シーケンス',
         sequenceSubtitle: 'セッション内メッセージシーケンス（セッションごとに単調増加；サーバーの Session.seq と同一）',
         quickActions: 'クイックアクション',
+        usage: '使用量',
+        context: 'コンテキスト',
         viewMachine: 'マシンを表示',
         viewMachineSubtitle: 'マシンの詳細とセッションを表示',
         killSessionSubtitle: 'セッションを即座に終了',
@@ -593,6 +595,7 @@ export const ja: TranslationStructure = {
         effortLabel: '思考の強度',
         attach: '添付',
         attachPhotos: '写真',
+        attachCamera: 'カメラ',
         attachFiles: 'ファイル',
         thinkingEffort: '思考の強度',
         codexPermissionMode: {

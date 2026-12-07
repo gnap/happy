@@ -1,6 +1,8 @@
 # Tauri macOS native glass — NSVisualEffectView research
 
-Status: research, 2026-12-07. No implementation change.
+Status: research, 2026-12-07. Decision accepted 2026-12-07: do not build a
+per-control `NSVisualEffectView` bridge; Mac glass belongs to the AppKit
+`HappyMac` migration. No implementation change.
 
 The question: can the Mac Tauri client use AppKit's `NSVisualEffectView` so
 the chat header, menus and composer are real macOS glass instead of the

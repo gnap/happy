@@ -21,6 +21,32 @@ import { formatMessageTime } from '@/sync/messageDividers';
 import { MessageCopyMenu, CopyMenuAnchor } from './MessageCopyMenu';
 import { hapticsLight } from './haptics';
 
+const IMAGE_ATTACHMENT_MIME_TYPES = new Set([
+  'image/png',
+  'image/jpeg',
+  'image/gif',
+  'image/webp',
+]);
+
+function isImageAttachment(file: MessageFile): boolean {
+  return IMAGE_ATTACHMENT_MIME_TYPES.has((file.mimeType ?? '').toLowerCase());
+}
+
+function formatAttachmentSize(size: number): string {
+  if (!Number.isFinite(size) || size <= 0) return '';
+  if (size >= 1024 * 1024) return `${(size / (1024 * 1024)).toFixed(1)} MB`;
+  if (size >= 1024) return `${Math.round(size / 1024)} KB`;
+  return `${size} B`;
+}
+
+function attachmentIcon(file: MessageFile): keyof typeof Ionicons.glyphMap {
+  const mime = (file.mimeType ?? '').toLowerCase();
+  if (mime === 'application/pdf') return 'document-text-outline';
+  if (mime.includes('zip') || mime.includes('compressed') || mime.includes('tar')) return 'archive-outline';
+  if (mime.startsWith('text/') || mime.includes('json') || mime.includes('xml')) return 'document-outline';
+  return 'document-attach-outline';
+}
+
 /**
  * What pressing a file path in a message does: open the file viewer for this session.
  *
@@ -175,12 +201,51 @@ function UserTextBlock(props: {
           {props.message.files && props.message.files.length > 0 && (
             <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 4, marginBottom: 4 }}>
               {props.message.files.map((file, i) => (
-                <Image
-                  key={i}
-                  source={{ uri: `data:${file.mimeType};base64,${file.data}` }}
-                  style={{ width: 120, height: 120, borderRadius: 8 }}
-                  contentFit="cover"
-                />
+                isImageAttachment(file) ? (
+                  <Image
+                    key={i}
+                    testID={`user-attachment-image-${i}`}
+                    source={{ uri: `data:${file.mimeType};base64,${file.data}` }}
+                    style={{ width: 120, height: 120, borderRadius: 8 }}
+                    contentFit="cover"
+                  />
+                ) : (
+                  <View
+                    key={i}
+                    testID={`user-attachment-file-${i}`}
+                    accessibilityLabel={file.name || 'Attachment'}
+                    style={{
+                      width: 240,
+                      maxWidth: '100%',
+                      flexDirection: 'row',
+                      alignItems: 'center',
+                      gap: 10,
+                      paddingHorizontal: 10,
+                      paddingVertical: 8,
+                      borderRadius: 10,
+                      backgroundColor: theme.colors.surface,
+                    }}
+                  >
+                    <View style={{
+                      width: 34,
+                      height: 34,
+                      borderRadius: 8,
+                      alignItems: 'center',
+                      justifyContent: 'center',
+                      backgroundColor: theme.colors.surfacePressed,
+                    }}>
+                      <Ionicons name={attachmentIcon(file)} size={19} color={theme.colors.textSecondary} />
+                    </View>
+                    <View style={{ flex: 1, minWidth: 0 }}>
+                      <Text numberOfLines={1} ellipsizeMode="middle" style={{ fontSize: 14, color: theme.colors.text, ...Typography.ui('medium') }}>
+                        {file.name}
+                      </Text>
+                      <Text numberOfLines={1} style={{ marginTop: 1, fontSize: 11, color: theme.colors.textSecondary, ...Typography.ui('regular') }}>
+                        {formatAttachmentSize(file.size)}
+                      </Text>
+                    </View>
+                  </View>
+                )
               ))}
             </View>
           )}

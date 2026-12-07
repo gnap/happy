@@ -410,7 +410,7 @@ function SessionViewLoaded({ sessionId, session, activityInRail, onOpenActivity 
     const hasSidebar = useHasSidebar();
     const [message, setMessage] = React.useState('');
     const [attachments, setAttachments] = React.useState<ComposerAttachment[]>([]);
-    const { pickImage } = useImagePicker();
+    const { pickImage, pickCamera } = useImagePicker();
     const { pickFile } = useFilePicker();
     const realtimeStatus = useRealtimeStatus();
     const { messages, isLoaded, isFetching } = useSessionMessages(sessionId);
@@ -670,6 +670,10 @@ function SessionViewLoaded({ sessionId, session, activityInRail, onOpenActivity 
             }}
             onAttach={async () => {
                 const img = await pickImage();
+                if (img) setAttachments(prev => [...prev, img]);
+            }}
+            onAttachCamera={async () => {
+                const img = await pickCamera();
                 if (img) setAttachments(prev => [...prev, img]);
             }}
             onAttachFile={async () => {

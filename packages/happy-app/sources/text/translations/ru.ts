@@ -372,6 +372,8 @@ export const ru: TranslationStructure = {
         sequence: 'Последовательность',
         sequenceSubtitle: 'Внутренний seq сообщений сессии (монотонно возрастает в рамках сессии; совпадает с Session.seq сервера)',
         quickActions: 'Быстрые действия',
+        usage: 'Использование',
+        context: 'Контекст',
         viewMachine: 'Посмотреть машину',
         viewMachineSubtitle: 'Посмотреть детали машины и сессии',
         killSessionSubtitle: 'Немедленно завершить сессию',
@@ -545,6 +547,7 @@ export const ru: TranslationStructure = {
         effortLabel: 'Усилие',
         attach: 'Прикрепить',
         attachPhotos: 'Фото',
+        attachCamera: 'Камера',
         attachFiles: 'Файлы',
         thinkingEffort: 'Усилие мышления',
         codexPermissionMode: {

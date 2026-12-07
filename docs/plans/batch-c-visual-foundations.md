@@ -117,8 +117,9 @@ The Tauri fallback is deliberately not a fake blur: it is a translucent
 `glass` fill plus hairline. The `NSVisualEffectView` bridge study is in
 [`../tauri-native-glass.md`](../tauri-native-glass.md): a public per-control
 material cannot be placed between DOM elements, and an overlay above the
-webview would cover the header's own text/icons. Real Mac glass belongs to
-the AppKit `HappyMac` migration, not a Tauri overlay.
+webview would cover the header's own text/icons. **Decision accepted
+2026-12-07: do not build this bridge.** Real Mac glass belongs to the AppKit
+`HappyMac` migration, not a Tauri overlay.
 
 `theme.ts` gains a `glass` role family for the fill/border/tint used by the
 web fallback and by the older-iOS tint; the iOS 26 effect itself supplies the
@@ -214,8 +215,16 @@ Verified:
   `.dev-loop/artifacts/ios-chat-header-glass-{light,dark}.png` and
   `ios-glass-attach-menu.png`.
 
-Remaining in C1: C1b (composer glass) is intentionally not started; the
-composer still keeps its readable input surface.
+C1b (composer glass) implemented 2026-12-07: the composer's input card uses
+the same `GlassSurface` as the header and menus. The input itself stays on
+the material with the panel's focus border. The permission entry follows the
+native split: below 700 points the compact card shows the shield/`Default`
+chip; at 700+ the same settings live behind one gear. For a session the gear
+sheet is permission-only (model/effort has its own selector); the wizard keeps
+model and effort in that sheet. The desktop-session indicator remains in the
+status row. The web test asserts the composer has a real `backdrop-filter` and
+the wide gear (no phone chip); iOS `chat-surface` asserts the phone permission
+chip and captures the composer.
 
 ## C2 — icon vocabulary
 
@@ -256,6 +265,13 @@ passes with the mirrored inspector glyph.
 Acceptance: the diff fixture screenshot is in `.dev-loop/artifacts/`; no
 palette values are duplicated outside `theme.ts`; the decision is recorded in
 this file.
+
+Decision 2026-12-07: keep `gitAddedText` / `gitRemovedText` for the
+change-state letters and `+n/-m`. The file browser and the diff frame share
+one vocabulary; `diff.success` / `diff.error` stay the hunk/prose roles. No
+code change. The existing `diff-view-fixture.png` is the light baseline; the
+dark values are the same tokens and are covered by the theme, not a separate
+palette.
 
 ## C4 — wide header
 

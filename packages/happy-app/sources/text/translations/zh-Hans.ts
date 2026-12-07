@@ -443,6 +443,8 @@ export const zhHans: TranslationStructure = {
         sequence: '序列',
         sequenceSubtitle: '会话内消息序列（仅在本会话内单调递增；与服务端 Session.seq 一致）',
         quickActions: '快速操作',
+        usage: '用量',
+        context: '上下文',
         cachedLastSeq: ({ seq }: { seq: number }) => `已缓存最新 seq: ${seq}`,
         viewMachine: '查看设备',
         viewMachineSubtitle: '查看设备详情和会话',
@@ -537,6 +539,7 @@ export const zhHans: TranslationStructure = {
         effortLabel: '思考强度',
         attach: '附件',
         attachPhotos: '照片',
+        attachCamera: '相机',
         attachFiles: '文件',
         thinkingEffort: '思考强度',
         codexPermissionMode: {
