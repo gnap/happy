@@ -43,6 +43,7 @@ vi.mock('./peerSocket', () => ({
 vi.mock('@/configuration', () => ({
   configuration: {
     happyHomeDir: '/home/test/.happy',
+    logsDir: '/home/test/.happy/logs',
     serverUrl: 'https://server.example.test',
   },
   serverHttpsAgent: undefined,
@@ -123,6 +124,36 @@ describe('sendA2aMessage', () => {
       transport: 'server',
     });
     expect(mocks.mockAxiosPost).toHaveBeenCalled();
+  });
+
+  it('finds a local-first session by its server id and uses the tagged content key', async () => {
+    const { sessionKeyPath } = await import('@/api/sessionKeyPersistence');
+    const keyPath = sessionKeyPath('tag-agy');
+    mocks.mockReadDaemonState.mockResolvedValue({
+      sessions: {
+        'local-uid': {
+          sessionId: 'local-uid',
+          serverSessionId: 'server-agy',
+          directory: '/work',
+          sessionTag: 'tag-agy',
+          agent: 'agy',
+          pid: 123,
+          status: 'running',
+          lastSeq: 0,
+        },
+      },
+    });
+    mocks.mockExistsSync.mockImplementation((path: string) => path === keyPath);
+
+    const result = await sendA2aMessage('server-agy', 'hello from a2a');
+
+    expect(result).toEqual({
+      success: true,
+      messageId: 'msg-1',
+      seq: 1,
+      transport: 'server',
+    });
+    expect(mocks.mockExistsSync).toHaveBeenCalledWith(keyPath);
   });
 
   it('uses the Claude session key for Claude sessions', async () => {
