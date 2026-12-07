@@ -1,6 +1,9 @@
 # happy-desktop in this fork
 
 Status: imported working tree under `apps/happy-desktop`; not committed.
+Batch E reviewed the integration options and closed them as **reference-only**
+(no adapter, no daemon protocol move); see
+[`plans/batch-e-desktop-integration.md`](plans/batch-e-desktop-integration.md).
 
 ## Source
 

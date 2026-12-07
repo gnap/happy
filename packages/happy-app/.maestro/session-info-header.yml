@@ -1,0 +1,51 @@
+appId: ${APP_ID}
+---
+# The session info page keeps its recovery actions on the native bar, as the official
+# SessionInfoViewController does, and lets the list run under a clear bar so iOS 26's soft
+# scroll edge is the shade instead of an opaque header fill.
+- stopApp
+- launchApp:
+    stopApp: true
+- extendedWaitUntil:
+    visible:
+      id: "home-account-pill"
+    timeout: 120000
+- waitForAnimationToEnd
+# The seeded sessions are deterministic: the fourth row is today's normal
+# `happy-dev-session`, not the 2,000-message large fixture.
+- tapOn:
+    id: "session-row-.*"
+    index: 3
+    retryTapIfNoChange: true
+- extendedWaitUntil:
+    visible:
+      id: "composer-input"
+    timeout: 60000
+- tapOn:
+    id: "session-activity-toggle"
+- extendedWaitUntil:
+    visible:
+      id: "session-inspector"
+    timeout: 30000
+- tapOn:
+    id: "inspector-tab-session"
+- extendedWaitUntil:
+    visible:
+      id: "inspector-open-session-settings"
+    timeout: 30000
+- tapOn:
+    id: "inspector-open-session-settings"
+- extendedWaitUntil:
+    visible:
+      id: "session-info"
+    timeout: 30000
+- assertVisible:
+    id: "session-info-actions"
+- takeScreenshot: "session-info-header"
+- tapOn:
+    id: "session-info-actions"
+- assertVisible: "Quick Actions"
+- takeScreenshot: "session-info-header-actions"
+- tapOn: "Cancel"
+- assertVisible:
+    id: "session-info"

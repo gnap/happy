@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useState } from 'react';
-import { View, Text } from 'react-native';
-import { useRouter, useLocalSearchParams } from 'expo-router';
+import { View, Text, Platform, Pressable } from 'react-native';
+import { Stack, useRouter, useLocalSearchParams } from 'expo-router';
+import { isRunningOnMac } from '@/utils/platform';
 import { Ionicons } from '@expo/vector-icons';
 import { Typography } from '@/constants/Typography';
 import { Item } from '@/components/Item';
@@ -170,6 +171,12 @@ function SessionInfoContent({ session }: { session: Session }) {
     const desktop = useSessionDesktop(session.id);
     const { theme } = useUnistyles();
     const router = useRouter();
+    // The native screen's bar is clear over the page and lets iOS 26's soft scroll edge be the
+    // shade as the list moves under it (`HeaderBar.appearance` in the native client). On older
+    // iOS there is no scroll edge, so the same bar keeps a real system material instead of letting
+    // content run under a clear strip. The wide layout keeps its flat header.
+    const nativeIosHeader = Platform.OS === 'ios' && !isRunningOnMac();
+    const iosMajorVersion = nativeIosHeader ? parseInt(String(Platform.Version), 10) : 0;
     const devModeEnabled = __DEV__;
     const sessionName = getSessionName(session);
     const sessionStatus = useSessionStatus(session);
@@ -472,6 +479,21 @@ function SessionInfoContent({ session }: { session: Session }) {
         );
     }, [performRebuildCache]);
 
+    /**
+     * The bar's overflow entry. The native screen keeps its loading diagnostics there so they stay
+     * reachable when the body never shows; ours always shows, so the same spot carries the two
+     * recovery actions that would otherwise be buried in the list: rebuild the cache and copy the
+     * facts a bug report needs.
+     */
+    const handleOpenHeaderActions = useCallback(() => {
+        Modal.alert(t('sessionInfo.quickActions'), undefined, [
+            { text: t('sessionInfo.rebuildMessageCache'), onPress: handleRebuildMessageCache },
+            { text: t('sessionInfo.copyMetadata'), onPress: handleCopyMetadata },
+            { text: t('sessionInfo.happySessionId'), onPress: handleCopySessionId },
+            { text: t('common.cancel'), style: 'cancel' as const },
+        ]);
+    }, [handleRebuildMessageCache, handleCopyMetadata, handleCopySessionId]);
+
     const formatDate = useCallback((timestamp: number) => {
         return new Date(timestamp).toLocaleString();
     }, []);
@@ -488,6 +510,32 @@ function SessionInfoContent({ session }: { session: Session }) {
 
     return (
         <>
+            <Stack.Screen
+                options={{
+                    // Kept on the bar rather than repeated in the list: the native screen puts its
+                    // recovery actions in an overflow menu for exactly the moment the body is the
+                    // thing that cannot tell you what went wrong.
+                    headerRight: () => (
+                        <Pressable
+                            testID="session-info-actions"
+                            onPress={handleOpenHeaderActions}
+                            hitSlop={12}
+                            accessibilityRole="button"
+                            accessibilityLabel={t('sessionInfo.quickActions')}
+                            style={{ paddingHorizontal: 8, paddingVertical: 4 }}
+                        >
+                            <Ionicons name="ellipsis-horizontal" size={22} color={theme.colors.header.tint} />
+                        </Pressable>
+                    ),
+                    ...(nativeIosHeader ? {
+                        headerTransparent: true,
+                        headerStyle: { backgroundColor: 'transparent' },
+                        ...(iosMajorVersion >= 26
+                            ? { scrollEdgeEffects: { top: 'soft' as const } }
+                            : { headerBlurEffect: 'systemMaterial' as const }),
+                    } : {}),
+                }}
+            />
             <ItemList testID="session-info">
                 {/* Session Header — the profile head of the unified session detail. */}
                 <View style={{ maxWidth: layout.maxWidth, alignSelf: 'center', width: '100%', paddingHorizontal: 16 }}>

@@ -300,6 +300,21 @@ class Sync {
     /** In-flight hydrations, so two opens of one session read the cache once. */
     private hydratingSessions = new Map<string, Promise<void>>();
     /**
+     * Sessions whose message fetch ran before their encryption was initialized.
+     *
+     * A cold start applies the cached list and lets the screen open before the key batch lands.
+     * The first `fetchMessages` then has nothing to decrypt with; without this set it returns and
+     * nothing asks again, so the conversation stays on its spinner until another event happens.
+     */
+    private messagesAwaitingEncryption = new Set<string>();
+    /**
+     * The cold-start key restore for the cached session list, when one is running.
+     *
+     * The first session fetch must see the restored keys or it unwraps the same keys a second
+     * time: the restore is what the cached list started, and the fetch is what follows it.
+     */
+    private sessionKeyRestore: Promise<void> | null = null;
+    /**
      * How long a message lock may be held before it is treated as abandoned.
      *
      * Longer than the read path's own cap (a LAN page is bounded at 45s): a fetch legitimately
@@ -1255,7 +1270,7 @@ class Sync {
         // fetchSessions(true) to recover — a brief recovery on first launch is
         // preferable to a visible delay every cold start.
         if (cachedEncryptionKeys && Object.keys(cachedEncryptionKeys).length > 0) {
-            void (async () => {
+            this.sessionKeyRestore = (async () => {
                 const keyMap = new Map<string, Uint8Array | null>();
                 for (const [sid, encKey] of Object.entries(cachedEncryptionKeys!)) {
                     try {
@@ -1269,8 +1284,12 @@ class Sync {
                 if (keyMap.size > 0) {
                     await this.encryption.initializeSessions(keyMap);
                     log.log(`📦 sessionsListCache: restored ${keyMap.size} encryption keys from cache (background)`);
+                    this.retryMessagesAwaitingEncryption();
                 }
-            })();
+            })().catch((error) => {
+                log.log(`📦 sessionsListCache: key restore failed: ${String(error)}`);
+            });
+            void this.sessionKeyRestore;
         }
 
         // Invalidate sync
@@ -1518,6 +1537,20 @@ class Sync {
             this.messagesSync.set(sessionId, sync);
         }
         return sync;
+    }
+
+    /**
+     * The key batch that a skipped message fetch was waiting for has landed; ask again.
+     * One retry per landing, not a timer loop: a session that still has no encryption is added
+     * back by the fetch itself and waits for the next batch.
+     */
+    private retryMessagesAwaitingEncryption(): void {
+        if (this.messagesAwaitingEncryption.size === 0) return;
+        const ids = [...this.messagesAwaitingEncryption];
+        this.messagesAwaitingEncryption.clear();
+        for (const id of ids) {
+            this.getMessagesSync(id).invalidate();
+        }
     }
 
     private getSendSync(sessionId: string): InvalidateSync {
@@ -2273,8 +2306,27 @@ class Sync {
                 }
             }
 
+            // The cached-list restore and this fetch both want the session keys. Letting the
+            // restore finish first turns the fetch's key pass into a set of lookups instead of a
+            // second unwrap of the same keys; it is bounded by the same small number of keys the
+            // cached list started with.
+            if (this.sessionKeyRestore) {
+                await this.sessionKeyRestore;
+            }
+            // One hop per *chunk of work*, not one per session. A fixed hop costs a timer turn on
+            // web whether or not the session had anything to decrypt, and seven fast sessions
+            // spent more time yielding than decrypting. Eight milliseconds is the same starvation
+            // bound the old loop was aiming at: a tap waits at most one chunk, and a large
+            // account still yields between chunks instead of holding the thread.
+            let lastYieldAt = performance.now();
+            const cooperativeYield = async (): Promise<void> => {
+                if (performance.now() - lastYieldAt < 8) return;
+                lastYieldAt = performance.now();
+                await yieldTask();
+            };
             // Initialize all session encryptions first
             const keyDecryptStart = performance.now();
+            let keyYieldMs = 0;
             const sessionKeys = new Map<string, Uint8Array | null>();
             // Retry decryption up to 3 times with backoff — libsodium WASM can be
             // unstable after Linux sleep/wake, causing transient crypto_box_open_easy failures.
@@ -2290,13 +2342,21 @@ class Sync {
                 return null;
             };
             for (const session of sessions) {
-                // One event-loop hop per session. A burst of these decrypts is otherwise a long
+                // Yield by chunk, not by session. A burst of decrypts is otherwise a long
                 // unbroken stay on the JS thread, and it starts exactly when the user comes back
                 // to the App (a reconnect is what asked for the list). Measured on a device: 91
                 // sessions = 17.5s of decrypt, during which a tap from the list starved for
-                // seconds behind the batch. A hop per session bounds any one wait to one
-                // session's worth of work.
-                await yieldTask();
+                // seconds behind the batch. The time budget keeps a tap's wait bounded while not
+                // paying a timer turn for a session with nothing to do.
+                const keyYieldStartedAt = performance.now();
+                await cooperativeYield();
+                keyYieldMs += performance.now() - keyYieldStartedAt;
+                // A cold start restores the cached session list's keys in the background before
+                // this fetch. Unwrapping them again is pure repeated work: the key is immutable
+                // for the session, and `initializeSessions` would skip the registered one anyway.
+                if (this.encryption.getSessionEncryption(session.id)) {
+                    continue;
+                }
                 if (session.dataEncryptionKey) {
                     let decrypted = await decryptWithRetry(session.dataEncryptionKey, session.id);
                     if (!decrypted) {
@@ -2310,14 +2370,21 @@ class Sync {
             }
             await this.encryption.initializeSessions(sessionKeys);
             const keyDecryptMs = Math.round(performance.now() - keyDecryptStart);
+            this.retryMessagesAwaitingEncryption();
 
-            // Decrypt sessions
+            // Decrypt sessions. The key phase has its own budget; start this one fresh so the
+            // first metadata iteration is not charged for the key batch's time and forced into a
+            // timer turn before it has done any work of its own.
+            lastYieldAt = performance.now();
             const metadataDecryptStart = performance.now();
+            let loopYieldMs = 0;
             let decryptedSessions: (Omit<Session, 'presence'> & { presence?: "online" | number })[] = [];
             for (const session of sessions) {
-                // Same hop as the key loop above: metadata + agentState per session is the
-                // larger half of the batch (17.5s of 91), and it is paid on the JS thread.
-                await yieldTask();
+                // Same chunked hop as the key loop above: metadata + agentState per session is
+                // the larger half of the batch (17.5s of 91), and it is paid on the JS thread.
+                const yieldStartedAt = performance.now();
+                await cooperativeYield();
+                loopYieldMs += performance.now() - yieldStartedAt;
                 // Get session encryption (should always exist after initialization)
                 const sessionEncryption = this.encryption.getSessionEncryption(session.id);
                 if (!sessionEncryption) {
@@ -2325,17 +2392,17 @@ class Sync {
                     continue;
                 }
 
-                // Decrypt metadata using session-specific encryption
-                let metadata = await sessionEncryption.decryptMetadata(session.metadataVersion, session.metadata);
-
-                // Decrypt agent state using session-specific encryption
-                let agentState = await sessionEncryption.decryptAgentState(session.agentStateVersion, session.agentState);
+                // The cached list carries decrypted metadata, but the server sends ciphertext and
+                // this cache is in memory only. Decrypt; the EncryptionCache makes a repeat of the
+                // same version+ciphertext cheap within one run.
+                const existingThinking = getSession(session.id);
+                const metadata = await sessionEncryption.decryptMetadata(session.metadataVersion, session.metadata);
+                const agentState = await sessionEncryption.decryptAgentState(session.agentStateVersion, session.agentState);
 
                 // Put it all together
                 // The deployed server has no presence field in its list response. Keep what this
                 // device already knows rather than resetting every session to idle on each fetch;
                 // a turn transition still arrives immediately over the activity frame.
-                const existingThinking = getSession(session.id);
                 const processedSession = {
                     ...session,
                     // A row first learned from a machine keeps that origin across server refreshes;
@@ -2351,6 +2418,9 @@ class Sync {
                 };
                 decryptedSessions.push(processedSession);
             }
+            // Stop the decrypt timer here: the apply below is a different phase and was being
+            // folded into "meta", which made a list rebuild look like crypto.
+            const metadataDecryptMs = Math.round(performance.now() - metadataDecryptStart);
 
             // Apply to storage — full refresh replaces stale cache, delta merges.
             const applyStart = performance.now();
@@ -2368,13 +2438,18 @@ class Sync {
             }
             this.lastSessionRefreshNonDeltaAt = Date.now();
             const applyMs = Math.round(performance.now() - applyStart);
-            const metadataDecryptMs = Math.round(performance.now() - metadataDecryptStart);
             const totalMs = Math.round(performance.now() - t0);
-            const decryptTotalMs = keyDecryptMs + metadataDecryptMs;
+            // The phase timers include any cooperative yield. On a busy main thread that wait can
+            // be much larger than the work, and reporting it as "decrypt" made the list fetch look
+            // like crypto. Separate the work from the wait; the wall time is `totalMs`.
+            const yieldTotalMs = Math.round(keyYieldMs + loopYieldMs);
+            const keyWorkMs = Math.round(keyDecryptMs - keyYieldMs);
+            const metaWorkMs = Math.round(metadataDecryptMs - loopYieldMs);
+            const decryptWorkMs = keyWorkMs + metaWorkMs;
             console.warn(
                 `⏱️ fetchSessions: ${totalMs}ms total | ` +
                 `network ${networkMs}ms | parse ${parseMs}ms (${respSizeKb}KB${xferKb !== respSizeKb ? `, ${xferKb}KB on wire` : ''}) | ` +
-                `decrypt ${decryptTotalMs}ms (keys ${keyDecryptMs}ms + meta ${metadataDecryptMs}ms) | ` +
+                `decrypt ${decryptWorkMs}ms (keys ${keyWorkMs}ms + meta ${metaWorkMs}ms, yield ${yieldTotalMs}ms) | ` +
                 `apply ${applyMs}ms | ${decryptedSessions.length} sessions (delta)`
             );
             // Save full merged state (cached + delta), not just the delta results.
@@ -4044,8 +4119,12 @@ class Sync {
     }
 
     private fetchMessages = async (sessionId: string) => {
-        // The cached window first, outside the lock: this is the tap's first frame.
+        // The cached window first, outside the lock: this is the tap's first frame. The two
+        // numbers are logged separately because they answer different questions: hydrate is the
+        // tap's time to first content, the total is how long the read behind it took.
+        const startedAt = performance.now();
         await this.hydrateSession(sessionId);
+        const hydratedAt = performance.now();
         log.log(`💬 fetchMessages starting for session ${sessionId} - acquiring lock`);
         const lock = this.getSessionMessageLock(sessionId);
         const held = lock.heldFor(Date.now());
@@ -4084,6 +4163,10 @@ class Sync {
                     // tick resolves to the server explicitly, with the reason on record.
                     if (served) {
                         this.daemonSessionUnavailable.delete(sessionId);
+                        log.log(
+                            `💬 fetchMessages completed for ${sessionId} via daemon in ${Math.round(performance.now() - startedAt)}ms` +
+                            ` (hydrate ${Math.round(hydratedAt - startedAt)}ms)`
+                        );
                         return;
                     }
                     if (storage.getState().channelOverride[sessionId] !== undefined) {
@@ -4115,7 +4198,8 @@ class Sync {
 
                 const encryption = this.encryption.getSessionEncryption(sessionId);
                 if (!encryption) {
-                    log.log(`💬 fetchMessages: Session encryption not ready for ${sessionId}, skipping`);
+                    log.log(`💬 fetchMessages: Session encryption not ready for ${sessionId}, waiting for the key batch`);
+                    this.messagesAwaitingEncryption.add(sessionId);
                     return;
                 }
 
@@ -4275,7 +4359,11 @@ class Sync {
                     hasOlderMessages = oldestSeq > 1;
                 }
 
-                log.log(`💬 fetchMessages completed for ${sessionId}: ${normalizedMessages.length} messages, maxSeq=${maxSeq}, oldestSeq=${oldestSeq}, hasOlderMessages=${hasOlderMessages}, sessionSeq=${sessionSeq}`);
+                log.log(
+                    `💬 fetchMessages completed for ${sessionId}: ${normalizedMessages.length} messages, ` +
+                    `maxSeq=${maxSeq}, oldestSeq=${oldestSeq}, hasOlderMessages=${hasOlderMessages}, sessionSeq=${sessionSeq}, ` +
+                    `in ${Math.round(performance.now() - startedAt)}ms (hydrate ${Math.round(hydratedAt - startedAt)}ms)`
+                );
 
                 // If we're still behind session.seq, kick off another fetch — but only if
                 // the last re-invalidation wasn't too recent (debounce 2s) to avoid tight
@@ -4509,6 +4597,7 @@ class Sync {
                     if (m.seq < newOldestSeq) newOldestSeq = m.seq;
                 }
 
+                const pageStartedAt = performance.now();
                 const decryptedMessages = await encryption.decryptMessages(olderApiMessages);
                 const normalizedMessages: NormalizedMessage[] = [];
                 for (let i = 0; i < decryptedMessages.length; i++) {
@@ -4529,8 +4618,9 @@ class Sync {
                 }
 
                 const newHasOlderMessages = newOldestSeq > 1;
+                const decodeMs = Math.round(performance.now() - pageStartedAt);
 
-                log.log(`💬 fetchOlderMessages: got ${normalizedMessages.length} older messages for ${sessionId}, newOldestSeq=${newOldestSeq}, hasMore=${newHasOlderMessages}`);
+                log.log(`💬 fetchOlderMessages: got ${normalizedMessages.length} older messages for ${sessionId}, newOldestSeq=${newOldestSeq}, hasMore=${newHasOlderMessages}, decode ${decodeMs}ms`);
 
                 if (normalizedMessages.length > 1) {
                     const gaps = findMessageGaps(normalizedMessages);
@@ -4540,7 +4630,12 @@ class Sync {
                 }
 
                 const beforeVisible = currentState.messages.length;
+                const applyStartedAt = performance.now();
                 storage.getState().applyOlderMessages(sessionId, normalizedMessages, newOldestSeq, newHasOlderMessages);
+                const applyMs = Math.round(performance.now() - applyStartedAt);
+                if (__DEV__ && applyMs >= 16) {
+                    log.log(`💬 fetchOlderMessages: applied ${normalizedMessages.length} older messages in ${applyMs}ms for ${sessionId}`);
+                }
                 const afterVisible = getSessionMessages(sessionId)?.messages.length ?? beforeVisible;
                 storage.getState().noteOlderPage(sessionId, afterVisible > beforeVisible);
 
@@ -8968,6 +9063,7 @@ class Sync {
     }
 
     private applyMessages = (sessionId: string, messages: NormalizedMessage[]) => {
+        const startedAt = performance.now();
         const result = storage.getState().applyMessages(sessionId, messages);
         let m: Message[] = [];
         for (let messageId of result.changed) {
@@ -8983,6 +9079,10 @@ class Sync {
             voiceHooks.onReady(sessionId);
             // Thinking is closed by applySessionThinkingFromRawContent, which ignores a ready
             // older than the live turn so a reconnect replay cannot abort it.
+        }
+        const elapsed = Math.round(performance.now() - startedAt);
+        if (__DEV__ && elapsed >= 16) {
+            log.log(`🧮 applyMessages ${sessionId}: ${messages.length} msgs in ${elapsed}ms (changed ${result.changed.length})`);
         }
     }
 

@@ -46,6 +46,19 @@ import { sessionIsRestarting } from '@/utils/sessionRestart';
 import { log } from '@/log';
 import type { ModelMode, PermissionMode } from '@/components/PermissionModeSelector';
 
+/**
+ * Dev-only commit timing for the chat surface.
+ *
+ * The frame probes say *when* the JS thread stalled; the Profiler says whether the stall was a
+ * React commit and which phase it was. Only logs commits over 25ms, and only when the frame probe
+ * setting is on, so normal development does not pay for it.
+ */
+const chatProfilerOnRender: React.ProfilerOnRenderCallback = (_id, phase, actualDuration, baseDuration) => {
+    if (actualDuration >= 25) {
+        log.log(`🔥 chat commit ${phase} actual=${Math.round(actualDuration)}ms base=${Math.round(baseDuration)}ms`);
+    }
+};
+
 type ComposerAttachment = {
     data: string;
     mimeType: string;
@@ -415,6 +428,7 @@ function SessionViewLoaded({ sessionId, session, activityInRail, onOpenActivity 
     const realtimeStatus = useRealtimeStatus();
     const { messages, isLoaded, isFetching } = useSessionMessages(sessionId);
     const acknowledgedCliVersions = useLocalSetting('acknowledgedCliVersions');
+    const perfFrameProbe = useLocalSetting('perfFrameProbe');
 
     // Check if CLI version is outdated and not already acknowledged
     const cliVersion = session.metadata?.version;
@@ -750,7 +764,9 @@ function SessionViewLoaded({ sessionId, session, activityInRail, onOpenActivity 
             <View style={{ flexBasis: 0, flexGrow: 1, alignItems: 'center', paddingBottom: safeArea.bottom + ((isRunningOnMac() || Platform.OS === 'web') ? 32 : 0) }}>
                 <View style={{ flex: 1, width: '100%', maxWidth: hasSidebar ? undefined : layout.maxWidth }}>
                     <AgentContentView
-                        content={content}
+                        content={perfFrameProbe && __DEV__
+                            ? <React.Profiler id="session-chat" onRender={chatProfilerOnRender}>{content}</React.Profiler>
+                            : content}
                         input={input}
                         placeholder={placeholder}
                     />

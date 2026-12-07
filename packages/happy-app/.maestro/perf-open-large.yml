@@ -1,0 +1,47 @@
+appId: ${APP_ID}
+---
+# The native half of the performance lane: open the seeded 2,000-message session and page it
+# back. The script runs this twice — the first open after a clean install is the cold path, the
+# second is the hot-window path — and reads the App's phase timings from the Metro log.
+- stopApp
+- launchApp:
+    stopApp: true
+- runFlow:
+    when:
+      visible: "Toggle performance monitor"
+    commands:
+      - tapOn:
+          point: "92%,16%"
+      - waitForAnimationToEnd
+- extendedWaitUntil:
+    visible:
+      id: "home-account-pill"
+    timeout: 120000
+- extendedWaitUntil:
+    visible:
+      id: "session-row-.*"
+    timeout: 60000
+- waitForAnimationToEnd
+- tapOn:
+    id: "session-row-.*"
+    index: 0
+    waitUntilVisible: true
+    retryTapIfNoChange: true
+- extendedWaitUntil:
+    visible:
+      id: "composer-input"
+    timeout: 60000
+- extendedWaitUntil:
+    visible: ".*happy-dev-large message 1999.*"
+    timeout: 60000
+- takeScreenshot: "${PERF_LABEL}-open"
+# In an inverted transcript, dragging down walks toward the older edge.
+- repeat:
+    times: 12
+    commands:
+      - swipe:
+          start: 50%, 30%
+          end: 50%, 80%
+          duration: 350
+      - waitForAnimationToEnd
+- takeScreenshot: "${PERF_LABEL}-scrolled"

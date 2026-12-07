@@ -1,11 +1,11 @@
 # Batch A — remaining page surfaces
 
-Status: implementation in progress, 2026-12-07. A0 complete: its composer
-effort presentation, archived-session treatment and project/flat filter are
-in; A1 new session re-ported; A2 profile head/tiles and section order in; A3
-file viewer complete; A4 diff frame and the real tool-row flow in. Each
-section's remaining items are listed where they are, and every completed step
-has a web-dev-loop assertion and/or a Maestro flow. Follows the rule in `docs/upstream-port-assessment.md`: a batch
+Status: complete, 2026-12-07. A0: composer effort presentation, archived-session
+treatment and project/flat filter are in; A1 new session re-ported; A2 profile
+head/tiles, section order, compact Usage group and the native clear bar with
+its overflow entry are in; A3 file viewer complete; A4 diff frame and the real
+tool-row flow in. Each completed step has a web-dev-loop assertion and/or a
+Maestro flow. Follows the rule in `docs/upstream-port-assessment.md`: a batch
 is reviewed, refined into small steps, then verified in the dev loop.
 
 Sources of truth for visual/interaction comparison:
@@ -224,15 +224,20 @@ Implemented 2026-12-07:
 - a compact **Usage** group shows the latest context usage and total tokens
   when the session has usage data; the full usage chart stays in Settings →
   Usage rather than on the phone page.
-
-Remaining:
-
-- the page header is the platform stack bar with a blank title; the native
-  screen's glass bar and its overflow menu are not ported.
+- the page header is now the native screen's bar: clear over the page, with the
+  list running under it and iOS 26's soft scroll edge as the shade (the same
+  `HeaderBar.appearance` + `HeaderBar.edge` arrangement). Older iOS keeps a
+  real system material (`headerBlurEffect: systemMaterial`) because it has no
+  scroll edge; the wide layout keeps its flat header. The bar's overflow entry
+  carries the recovery actions the native screen keeps there — rebuild the
+  message cache, copy metadata, copy the session id — so they stay reachable
+  without scrolling the list. Covered by the web `session-info-actions` check
+  and `.maestro/session-info-header.yml`.
 
 Acceptance: `session-info` testID; wide screenshot with all sections in order;
 iOS flow opens info, changes permission/model, copies the session id, and backs
-out; archive/delete confirmations unchanged.
+out; archive/delete confirmations unchanged. The header flow also opens the
+bar's overflow, dismisses it and screenshots both states.
 
 ## A3 — File viewer
 

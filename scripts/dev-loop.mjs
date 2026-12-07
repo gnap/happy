@@ -10,6 +10,7 @@
  * Usage:
  *   node scripts/dev-loop.mjs            # start, test, tear down
  *   node scripts/dev-loop.mjs --keep     # leave server + web running for manual inspection
+ *   node scripts/dev-loop.mjs --perf     # seed the 2,000-message fixture and run the perf lane
  *
  * Environment:
  *   HAPPY_DEV_LOOP_SERVER_PORT  default 3305 (deliberately not the documented dev 3005)
@@ -49,6 +50,12 @@ const serverPort = Number(process.env.HAPPY_DEV_LOOP_SERVER_PORT ?? 3305);
 const webPort = Number(process.env.HAPPY_DEV_LOOP_WEB_PORT ?? 8082);
 const keep = process.argv.includes('--keep');
 const serverOnly = process.argv.includes('--server-only');
+/** The performance lane: seed the 2,000-message fixture and run only the perf spec. */
+const perf = process.argv.includes('--perf');
+if (perf) {
+    // Set before main() seeds the fixtures; `--perf` always needs the large session.
+    process.env.HAPPY_DEV_LOOP_LARGE = '1';
+}
 const serverUrl = `http://127.0.0.1:${serverPort}`;
 const webUrl = `http://127.0.0.1:${webPort}`;
 
@@ -685,7 +692,9 @@ async function ensureWeb() {
 
 function runPlaywright() {
     return new Promise((resolve) => {
-        const child = spawn('npx', ['playwright', 'test', '-c', 'playwright.dev-loop.config.ts'], {
+        const args = ['playwright', 'test', '-c', 'playwright.dev-loop.config.ts'];
+        if (perf) args.push('e2e/dev-loop/perf.test.ts');
+        const child = spawn('npx', args, {
             cwd: appDir,
             env: {
                 ...process.env,

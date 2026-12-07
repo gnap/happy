@@ -164,6 +164,37 @@ numbers.
 
 ### Track 0 — establish the RN baseline
 
+Status 2026-12-07: both halves of the timing track are automated — see
+[`performance-automation.md`](performance-automation.md). Web:
+`node scripts/dev-loop.mjs --perf` covers cold/warm open, cache hydration,
+older-page paging, frame pacing and JS heap on the 2,000-message fixture. iOS:
+`node scripts/ios-sim-loop.mjs --perf` uses a clean install, server-only channel
+and the cold/warm large-session flow, and reports the App's phase timings from
+the Metro log. A dev-only Frame Probe (toggled in Developer Tools) adds two
+signals: JS rAF and Reanimated's UI-thread `useFrameCallback`. First numbers:
+JS p50 16.7 / p95 ~17 ms; UI p50 16.7 / p95 16.7 ms. The warm JS max
+(~250–280 ms) occurs a few seconds after mount, during the swipe to the old
+edge; React commits top out at ~83 ms, and the UI signal is ~90 ms warm (up to
+~129 ms cold). A
+reusable Hermes profile (`scripts/ios-hermes-profile.mjs`) attributes the run's
+self-time to Fabric `completeRoot` (~782 ms), context propagation (~398 ms),
+`createTask` (~343 ms) and young-gen GC (~184 ms). Its first run also exposed
+the frame probe's own cumulative sort (515 ms), now fixed with a 600-frame
+rolling window. The next optimization is the list/row update path (window
+recycling), not crypto or cache.
+
+First findings: on web the session-list fetch's per-session `yieldTask()`
+dominated its decrypt phase (21 ms keys + 41 ms metadata for seven sessions); a
+work-budgeted yield plus skipping keys already restored by the cold-start cache
+brought the same fetch to 6 ms. The iOS lane first appeared to show 74 ms of
+native metadata decryption, but splitting work from the cooperative yield showed
+the real numbers: **71 ms wall, 12 ms work, 34 ms yield** on the warm fetch —
+the wait is the main thread rendering/hydrating, not crypto. The session-list
+cache save measures **1.1–1.3 s**, waiting behind the SQLite preload/queue
+(~1.2 s) rather than the write. The iOS lane also exposed and fixed a cold-start
+race where a session opened before its key batch skipped its message fetch
+permanently.
+
 Use the isolated dev loop and a fixed fixture set:
 
 - cold launch to usable home;

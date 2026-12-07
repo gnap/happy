@@ -48,7 +48,15 @@ node scripts/dev-loop.mjs --keep
 
 # leave only the server + account running (used by the iOS lane)
 node scripts/dev-loop.mjs --server-only
+
+# seed the 2,000-message fixture and run only the performance lane
+node scripts/dev-loop.mjs --perf
 ```
+
+The performance lane is documented in [`performance-automation.md`](performance-automation.md):
+one command reports cold/warm session open, cache hydration, older-page
+paging, frame pacing and JS heap, writes `perf-latest.json`/`.md`, and fails on
+a budget or a same-machine regression.
 
 The runner:
 
@@ -92,9 +100,18 @@ Run the simulator lane (server must be up, e.g. `node scripts/dev-loop.mjs --ser
 
 ```bash
 node scripts/ios-sim-loop.mjs
+
+# clean install + cold/warm large-session performance run
+HAPPY_DEV_LOOP_LARGE=1 node scripts/dev-loop.mjs --keep
+node scripts/ios-sim-loop.mjs --perf
 ```
 
-It boots a dedicated `Happy Dev Loop` simulator, installs the app, starts Metro on `8083` if needed (bound with `--host localhost`; the simulator shares the Mac's loopback), restores the isolated account with `.maestro/restore-dev-account.yml`, and writes `.dev-loop/artifacts/ios-home.png`. The authenticated home's empty state is **"Ready to code?"**.
+`--perf` uninstalls the app to clear its caches, switches the App to the
+server-only channel, runs `.maestro/perf-open-large.yml` cold and warm, and
+writes `.dev-loop/artifacts/ios-perf-latest.{json,md}` from the App's phase
+logs. See [`performance-automation.md`](performance-automation.md).
+
+It boots a dedicated `Happy Dev Loop` simulator, installs the app, starts Metro on `8083` if needed (`--host localhost` with `NODE_OPTIONS=--dns-result-order=ipv4first`; plain `localhost` binds `::1` here while the dev client requests `127.0.0.1`, which shows "Could not connect to development server"), restores the isolated account with `.maestro/restore-dev-account.yml`, and writes `.dev-loop/artifacts/ios-home.png`. The authenticated home's empty state is **"Ready to code?"**.
 
 The home layout flow captures the phone home in portrait cards, then turns the
 simulator on its side for the desktop split and opens a session in that split:

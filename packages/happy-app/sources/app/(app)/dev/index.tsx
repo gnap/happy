@@ -148,6 +148,7 @@ const RelayUnknownRow = React.memo(function RelayUnknownRow({ tag }: { tag: stri
 export default function DevScreen() {
     const router = useRouter();
     const [debugMode, setDebugMode] = useLocalSettingMutable('debugMode');
+    const [perfFrameProbe, setPerfFrameProbe] = useLocalSettingMutable('perfFrameProbe');
     const [verboseLogging, setVerboseLogging] = React.useState(false);
     // The one LAN socket this device is holding, for the transport line under the LAN block.
     const lanSocket = Object.entries(useDaemonSockets()).find(([key, socket]) => key.endsWith(':lan') && socket.phase === 'live')?.[1];
@@ -282,6 +283,18 @@ export default function DevScreen() {
                         <Switch
                             value={verboseLogging}
                             onValueChange={setVerboseLogging}
+                        />
+                    }
+                    showChevron={false}
+                />
+                <Item
+                    title="Frame Probe"
+                    subtitle="Log frame pacing while a conversation is open"
+                    rightElement={
+                        <Switch
+                            testID="dev-frame-probe"
+                            value={perfFrameProbe}
+                            onValueChange={setPerfFrameProbe}
                         />
                     }
                     showChevron={false}
@@ -545,6 +558,7 @@ export default function DevScreen() {
                 footer="Reachability and use are different things: a daemon can be advertising while no session is using it — the socket only opens for a session whose machine is on this network and whose CLI declared it can serve one. So an idle socket is not a broken one."
             >
                 <Item
+                    testID="dev-channels"
                     title="Channel Priority"
                     subtitle="The order every decision is made in — a channel is on when it is in the list"
                     detail={channelPriority.map((c) => c === 'lan' ? 'LAN' : c === 'relay' ? 'Relay' : 'Server').join(' › ')}

@@ -233,6 +233,28 @@ const orphanMessages: Message[] = [
     })),
 ];
 
+/**
+ * A turn still running on the machine while this device was not watching: a promptless turn-start,
+ * no durable end, and an old message. The presence flag is false (the App was on another
+ * session), so this used to be drawn as Completed the moment the chat opened.
+ */
+const backgroundRunningMessages: Message[] = [
+    {
+        kind: 'tool-call', id: 'background-running-tool', localId: null, createdAt: now - 120_000,
+        tool: {
+            name: 'Bash', state: 'running', input: { command: 'npm test' },
+            createdAt: now - 120_000, startedAt: now - 120_000, completedAt: null,
+            description: 'Run the tests', result: undefined,
+        },
+        children: [],
+    },
+    {
+        kind: 'agent-event', id: 'background-running-start', createdAt: now - 125_000,
+        event: { type: 'turn-start', turn: 'background-running-turn' },
+    },
+    { kind: 'user-text', id: 'background-running-prompt', localId: null, createdAt: now - 126_000, text: 'Run the tests.' },
+];
+
 /** The live variant: a turn still running, so it closes with the live line. */
 const liveMessages: Message[] = [
     {
@@ -253,7 +275,7 @@ const liveMessages: Message[] = [
 
 export default React.memo(function ChatTurnsDemo() {
     const { theme } = useUnistyles();
-    const { live, stale, orphan, midturn, 'stale-steer': staleSteer, queued, 'queued-promoted': queuedPromoted, 'promptless-turn': promptlessTurn, 'single-turn': singleTurn, background, 'stale-end': staleEnd, 'settled-thinking': settledThinking, 'steered-timing': steeredTiming } = useLocalSearchParams<{ live?: string; stale?: string; orphan?: string; midturn?: string; 'stale-steer'?: string; queued?: string; 'queued-promoted'?: string; 'promptless-turn'?: string; 'single-turn'?: string; background?: string; 'stale-end'?: string; 'settled-thinking'?: string; 'steered-timing'?: string }>();
+    const { live, stale, orphan, midturn, running, 'stale-steer': staleSteer, queued, 'queued-promoted': queuedPromoted, 'promptless-turn': promptlessTurn, 'single-turn': singleTurn, background, 'stale-end': staleEnd, 'settled-thinking': settledThinking, 'steered-timing': steeredTiming } = useLocalSearchParams<{ live?: string; stale?: string; orphan?: string; midturn?: string; running?: string; 'stale-steer'?: string; queued?: string; 'queued-promoted'?: string; 'promptless-turn'?: string; 'single-turn'?: string; background?: string; 'stale-end'?: string; 'settled-thinking'?: string; 'steered-timing'?: string }>();
     const isLive = live === '1';
     const isQueued = queued === '1';
     // `stale=1` ends the live turn's session while a tool row is still marked
@@ -281,8 +303,10 @@ export default React.memo(function ChatTurnsDemo() {
                 ? orphanMessages
                 : midturn === '1'
                     ? midTurnMessages
-                    : hasRunningTurn ? liveMessages : settledMessages),
-        [steeredTiming, staleEnd, singleTurn, promptlessTurn, staleSteer, orphan, midturn, hasRunningTurn, hasSettledThinking, isQueued, queuedPromoted],
+                    : running === '1'
+                        ? backgroundRunningMessages
+                        : hasRunningTurn ? liveMessages : settledMessages),
+        [steeredTiming, staleEnd, singleTurn, promptlessTurn, staleSteer, orphan, midturn, running, hasRunningTurn, hasSettledThinking, isQueued, queuedPromoted],
     );
     const sessionId = useDemoMessages(messages);
 

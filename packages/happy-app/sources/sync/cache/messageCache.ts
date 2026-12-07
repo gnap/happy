@@ -614,8 +614,7 @@ export async function saveMessageCache(
         // its size visible, since it is the part of a save that scales with the window.
         bump('cacheBytes', reducerStateJson.length);
         const totalMs = Date.now() - started;
-        const slow = totalMs > 200 ? ` in ${totalMs}ms (reducer state ${stateMs}ms)` : '';
-        log.log(`📦 messageCache: saved ${messages.length} messages for ${session.id} (lastSeq=${lastSeq}, oldestSeq=${oldestSeq}, hasOlderMessages=${hasOlderMessages})${slow}`);
+        log.log(`📦 messageCache: saved ${messages.length} messages for ${session.id} (lastSeq=${lastSeq}, oldestSeq=${oldestSeq}, hasOlderMessages=${hasOlderMessages}) in ${totalMs}ms (reducer state ${stateMs}ms)`);
         notifyCachedLastSeq(session.id, lastSeq);
         lastSaveFingerprints.set(session.id, fingerprint);
         return true;

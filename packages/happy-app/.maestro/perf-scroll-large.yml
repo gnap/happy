@@ -1,0 +1,32 @@
+appId: ${APP_ID}
+---
+# Scroll-only companion for the Hermes CPU profile. It assumes the app is already installed and
+# configured by the perf lane; if it lands on home it opens the first (large) session first.
+- runFlow:
+    when:
+      visible:
+        id: "home-account-pill"
+    commands:
+      - extendedWaitUntil:
+          visible:
+            id: "session-row-.*"
+          timeout: 60000
+      - waitForAnimationToEnd
+      - tapOn:
+          id: "session-row-.*"
+          index: 0
+          waitUntilVisible: true
+          retryTapIfNoChange: true
+- extendedWaitUntil:
+    visible:
+      id: "composer-input"
+    timeout: 60000
+- repeat:
+    times: 12
+    commands:
+      - swipe:
+          start: 50%, 30%
+          end: 50%, 80%
+          duration: 350
+      - waitForAnimationToEnd
+- takeScreenshot: "${PERF_LABEL}-hermes-scroll"

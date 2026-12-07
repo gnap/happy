@@ -117,6 +117,7 @@ export async function loadSessionsListCache(): Promise<{ sessions: SessionListEn
  * Persist the decrypted session list after a successful fetch.
  */
 export async function saveSessionsListCache(sessions: SessionListEntry[], encryptionKeys?: CachedEncryptionKeys): Promise<void> {
+    const startedAt = Date.now();
     const cachedAt = Date.now();
     const keysJson = encryptionKeys && Object.keys(encryptionKeys).length > 0
         ? JSON.stringify(encryptionKeys) : undefined;
@@ -148,7 +149,10 @@ export async function saveSessionsListCache(sessions: SessionListEntry[], encryp
             cachedAt,
             encryptionKeysJson: keysJson,
         });
-        console.warn(`📦 sessionsListCache: saved ${sessions.length} sessions (keys=${encryptionKeys ? Object.keys(encryptionKeys).length : 0})`);
+        console.warn(
+            `📦 sessionsListCache: saved ${sessions.length} sessions ` +
+            `(keys=${encryptionKeys ? Object.keys(encryptionKeys).length : 0}) in ${Date.now() - startedAt}ms`
+        );
     } catch (err) {
         console.warn(`📦 sessionsListCache: save error: ${err}`);
     }

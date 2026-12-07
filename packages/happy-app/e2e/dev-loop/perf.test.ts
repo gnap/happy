@@ -1,0 +1,426 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import { expect, test, type BrowserContext, type Page } from '@playwright/test';
+import { seedIsolatedAuth } from './auth';
+
+/**
+ * The repeatable performance lane.
+ *
+ * It drives the real App against the isolated server with the 2,000-message fixture, records the
+ * App's own cache/fetch timings from its log lines, samples frame intervals while the transcript
+ * is scrolled, and writes one JSON + Markdown report under `.dev-loop/artifacts/`.
+ *
+ * What this lane is for:
+ *  - a hard ceiling that turns a catastrophic regression into a red test;
+ *  - a same-machine baseline (`perf-baseline.json`) for tighter regression checks;
+ *  - a report with the sub-timings, so a number that moved can be traced to the phase that moved.
+ *
+ * What it is not: an iOS frame-time measurement. RN Web is a different renderer, and the dev
+ * bundle is unminified. The shared work (cache, reducer, list windowing) is what this lane can
+ * compare; native frame pacing needs its own lane.
+ *
+ * Run through the loop so the account, server and large fixture exist:
+ *
+ *   node scripts/dev-loop.mjs --perf
+ *
+ * Or against a kept loop:
+ *
+ *   HAPPY_DEV_LOOP_LARGE=1 node scripts/dev-loop.mjs --keep
+ *   cd packages/happy-app && HAPPY_DEV_LOOP_ACCOUNT=../../.dev-loop/account.json \
+ *     HAPPY_DEV_LOOP_ARTIFACTS=../../.dev-loop/artifacts yarn test:e2e:perf
+ */
+
+test.describe.configure({ mode: 'serial' });
+
+const LARGE_TAG = 'happy-dev-large';
+const REPORT_DIR = process.env.HAPPY_DEV_LOOP_ARTIFACTS ?? 'test-results';
+const BASELINE_PATH = path.join(__dirname, 'perf-baseline.json');
+
+/** Hard ceilings: loose enough for a dev bundle on a busy laptop, tight enough to catch a cliff. */
+const BUDGET = {
+    coldOpenMs: 5_000,
+    warmOpenMs: 3_000,
+    frameP95Ms: 50,
+    droppedFrameRatio: 0.25,
+    cacheHydrateMs: 500,
+};
+
+interface FrameStats {
+    count: number;
+    p50: number;
+    p95: number;
+    max: number;
+    dropped: number;
+    droppedRatio: number;
+}
+
+interface Report {
+    generatedAt: string;
+    fixture: string;
+    metrics: {
+        coldOpenMs: number;
+        warmOpenMs: number;
+        frame: FrameStats;
+        cacheHydrateMs: number | null;
+        cacheHydrateVia: 'hot-window' | 'sqlite' | null;
+        fetchSessions: { totalMs: number; networkMs: number; parseMs: number; decryptMs: number; keyDecryptMs: number; metadataDecryptMs: number; yieldMs: number; applyMs: number } | null;
+        fetchMessages: { totalMs: number; hydrateMs: number; messages: number } | null;
+        scrollRoundsAdvanced: number;
+        olderPagesLoaded: number | null;
+        deepestIndex: number | null;
+        heapBeforeMb: number | null;
+        heapAfterMb: number | null;
+    };
+    console: {
+        hotWindows: Array<{ messages: number; ms: number; bytes: number }>;
+        cacheLoads: Array<{ kind: string; rowMs: number; messagesMs: number; reducerStateMs: number; messages: number; stateBytes: number }>;
+        cacheSaves: Array<{ messages: number; totalMs: number; reducerStateMs: number }>;
+        fetchSessions: Array<{ totalMs: number; networkMs: number; parseMs: number; decryptMs: number; keyDecryptMs: number; metadataDecryptMs: number; yieldMs: number; applyMs: number; sessions: number }>;
+        fetchMessages: Array<{ totalMs: number; hydrateMs: number; messages: number }>;
+        cacheLifecycle: string[];
+    };
+}
+
+async function installProbes(context: BrowserContext): Promise<void> {
+    await context.addInitScript(() => {
+        (window as any).__perfProbe = { frames: [] as number[], recording: false };
+    });
+}
+
+function percentile(sorted: number[], p: number): number {
+    if (sorted.length === 0) return 0;
+    const index = Math.min(sorted.length - 1, Math.max(0, Math.ceil((p / 100) * sorted.length) - 1));
+    return sorted[index];
+}
+
+function frameStats(frames: number[]): FrameStats {
+    // The first interval spans the probe setup, not a rendered frame.
+    const samples = frames.slice(1).filter((value) => Number.isFinite(value) && value > 0);
+    const sorted = [...samples].sort((a, b) => a - b);
+    const dropped = samples.filter((value) => value > 1000 / 60 * 2).length;
+    return {
+        count: samples.length,
+        p50: Math.round(percentile(sorted, 50) * 10) / 10,
+        p95: Math.round(percentile(sorted, 95) * 10) / 10,
+        max: Math.round((sorted[sorted.length - 1] ?? 0) * 10) / 10,
+        dropped,
+        droppedRatio: samples.length === 0 ? 0 : Math.round((dropped / samples.length) * 1000) / 1000,
+    };
+}
+
+async function startFrameProbe(page: Page): Promise<void> {
+    await page.evaluate(() => {
+        const probe = (window as any).__perfProbe;
+        probe.frames = [];
+        probe.recording = true;
+        let last = performance.now();
+        const tick = (now: number) => {
+            if (!probe.recording) return;
+            probe.frames.push(now - last);
+            last = now;
+            requestAnimationFrame(tick);
+        };
+        requestAnimationFrame(tick);
+    });
+}
+
+async function stopFrameProbe(page: Page): Promise<{ frames: number[] }> {
+    return page.evaluate(() => {
+        const probe = (window as any).__perfProbe;
+        probe.recording = false;
+        return { frames: probe.frames.slice() };
+    });
+}
+
+function hotWindows(lines: string[]): Report['console']['hotWindows'] {
+    const pattern = /messageCache: hot (?:window|messages) (\d+) messages for \S+ in (\d+)ms \((\d+)b/;
+    return lines.flatMap((line) => {
+        const match = pattern.exec(line);
+        if (!match) return [];
+        return [{ messages: Number(match[1]), ms: Number(match[2]), bytes: Number(match[3]) }];
+    });
+}
+
+function cacheLoads(lines: string[]): Report['console']['cacheLoads'] {
+    const pattern = /messageCache: kind=(\w+) session=\S+ row=(\d+)ms messages=(\d+)ms\((\d+)\) reducerState=(\d+)ms\((\d+)b\)/;
+    return lines.flatMap((line) => {
+        const match = pattern.exec(line);
+        if (!match) return [];
+        return [{
+            kind: match[1],
+            rowMs: Number(match[2]),
+            messagesMs: Number(match[3]),
+            messages: Number(match[4]),
+            reducerStateMs: Number(match[5]),
+            stateBytes: Number(match[6]),
+        }];
+    });
+}
+
+function cacheSaves(lines: string[]): Report['console']['cacheSaves'] {
+    const pattern = /messageCache: saved (\d+) messages for \S+ .*? in (\d+)ms \(reducer state (\d+)ms\)/;
+    return lines.flatMap((line) => {
+        const match = pattern.exec(line);
+        if (!match) return [];
+        return [{ messages: Number(match[1]), totalMs: Number(match[2]), reducerStateMs: Number(match[3]) }];
+    });
+}
+
+function fetchSessions(lines: string[]): Report['console']['fetchSessions'] {
+    const pattern = /fetchSessions: (\d+)ms total \| network (\d+)ms \| parse (\d+)ms .*?\| decrypt (\d+)ms \(keys (\d+)ms \+ meta (\d+)ms, yield (\d+)ms\) \| apply (\d+)ms \| (\d+) sessions/;
+    return lines.flatMap((line) => {
+        const match = pattern.exec(line);
+        if (!match) return [];
+        return [{
+            totalMs: Number(match[1]),
+            networkMs: Number(match[2]),
+            parseMs: Number(match[3]),
+            decryptMs: Number(match[4]),
+            keyDecryptMs: Number(match[5]),
+            metadataDecryptMs: Number(match[6]),
+            yieldMs: Number(match[7]),
+            applyMs: Number(match[8]),
+            sessions: Number(match[9]),
+        }];
+    });
+}
+
+function fetchMessages(lines: string[]): Report['console']['fetchMessages'] {
+    const pattern = /fetchMessages completed for \S+: (\d+) messages, .*? in (\d+)ms \(hydrate (\d+)ms\)/;
+    return lines.flatMap((line) => {
+        const match = pattern.exec(line);
+        if (!match) return [];
+        return [{ messages: Number(match[1]), totalMs: Number(match[2]), hydrateMs: Number(match[3]) }];
+    });
+}
+
+async function deepestMessageIndex(page: Page): Promise<number | null> {
+    const texts = await page.locator(`text=/${LARGE_TAG} message [0-9]{4}/`).allTextContents();
+    const indices = texts
+        .map((text) => Number(text.match(/([0-9]{4})/)?.[1]))
+        .filter((value) => !Number.isNaN(value));
+    return indices.length > 0 ? Math.min(...indices) : null;
+}
+
+function largeRow(page: Page) {
+    return page
+        .getByTestId('sessions-list')
+        .locator('[data-testid^="session-row-"]')
+        .filter({ hasText: LARGE_TAG })
+        .first();
+}
+
+async function openLarge(page: Page): Promise<number> {
+    const row = largeRow(page);
+    await expect(row).toBeVisible({ timeout: 60_000 });
+    const started = await page.evaluate(() => performance.now());
+    await row.click();
+    await expect(page.getByPlaceholder('Type a message ...')).toBeVisible({ timeout: 60_000 });
+    await expect(page.getByText(new RegExp(`${LARGE_TAG} message [0-9]{4}`)).first()).toBeVisible({ timeout: 60_000 });
+    const ended = await page.evaluate(() => performance.now());
+    return Math.round(ended - started);
+}
+
+async function heapMb(page: Page): Promise<number | null> {
+    const session = await page.context().newCDPSession(page);
+    await session.send('Performance.enable');
+    const response = await session.send('Performance.getMetrics');
+    const metric = response.metrics.find((entry) => entry.name === 'JSHeapUsedSize');
+    await session.detach();
+    return metric ? Math.round((metric.value / 1024 / 1024) * 10) / 10 : null;
+}
+
+/**
+ * Scroll to the older edge and wait for the page it asks for.
+ *
+ * Returning as soon as `scrollTop` moved would measure an idle list: the frame probe's 16.7ms
+ * intervals would be the only thing recorded, and the work that actually matters — the older-page
+ * read, normalization and prepend — would happen after the probe stopped. Waiting for the visible
+ * oldest message to move makes the prepend part of the measured window.
+ */
+async function scrollAndPage(page: Page, rounds: number): Promise<{ roundsAdvanced: number; deepestIndex: number | null }> {
+    let deepest = await deepestMessageIndex(page);
+    let roundsAdvanced = 0;
+    const scrollToOlderEdge = () => page.evaluate(() => {
+        const list = document.querySelector('[data-testid="chat-list"]') as HTMLElement | null;
+        if (!list) throw new Error('chat-list not found');
+        // The transcript is inverted: the end of scrollTop is the older edge.
+        list.scrollTop = list.scrollHeight;
+    });
+    for (let round = 0; round < rounds; round += 1) {
+        const before = deepest;
+        // Two scrolls with a layout turn between, as the large-session regression test does: the
+        // first reaches the current end and asks for a page; the second reaches the end the
+        // newly prepended page created. One scroll per round stalls after the first page.
+        await scrollToOlderEdge();
+        await page.waitForTimeout(180);
+        await scrollToOlderEdge();
+        // Give the read a chance to land; poll for the older window instead of assuming a delay.
+        for (let wait = 0; wait < 12; wait += 1) {
+            await page.waitForTimeout(100);
+            const current = await deepestMessageIndex(page);
+            if (current !== null && (deepest === null || current < deepest)) {
+                deepest = current;
+                break;
+            }
+        }
+        if (before !== null && deepest !== null && deepest < before) {
+            roundsAdvanced += 1;
+        }
+    }
+    return { roundsAdvanced, deepestIndex: deepest };
+}
+
+function writeReport(report: Report): void {
+    fs.mkdirSync(REPORT_DIR, { recursive: true });
+    fs.writeFileSync(path.join(REPORT_DIR, 'perf-latest.json'), JSON.stringify(report, null, 2) + '\n');
+    const { metrics } = report;
+    const summary = [
+        `# Performance lane ${report.generatedAt}`,
+        '',
+        `Fixture: ${report.fixture}`,
+        '',
+        '| Metric | Value | Budget |',
+        '| --- | ---: | ---: |',
+        `| Cold open | ${metrics.coldOpenMs} ms | ${BUDGET.coldOpenMs} ms |`,
+        `| Warm open (cache) | ${metrics.warmOpenMs} ms | ${BUDGET.warmOpenMs} ms |`,
+        `| Frame p50 / p95 | ${metrics.frame.p50} / ${metrics.frame.p95} ms | p95 ${BUDGET.frameP95Ms} ms |`,
+        `| Dropped frames | ${(metrics.frame.droppedRatio * 100).toFixed(1)}% (${metrics.frame.dropped}/${metrics.frame.count}) | ${(BUDGET.droppedFrameRatio * 100).toFixed(1)}% |`,
+        `| Cache hydrate (${metrics.cacheHydrateVia ?? '—'}) | ${metrics.cacheHydrateMs ?? '—'} ms | ${BUDGET.cacheHydrateMs} ms |`,
+        `| Message read | ${metrics.fetchMessages ? `${metrics.fetchMessages.totalMs} ms (hydrate ${metrics.fetchMessages.hydrateMs} ms, ${metrics.fetchMessages.messages} msgs)` : '—'} | — |`,
+        `| Older pages | ~${metrics.olderPagesLoaded ?? '—'} (${metrics.scrollRoundsAdvanced}/${30} rounds advanced, oldest ${metrics.deepestIndex ?? '—'}) | — |`,
+        `| fetchSessions | ${metrics.fetchSessions ? `${metrics.fetchSessions.totalMs} ms (keys ${metrics.fetchSessions.keyDecryptMs} + meta ${metrics.fetchSessions.metadataDecryptMs}, yield ${metrics.fetchSessions.yieldMs}, apply ${metrics.fetchSessions.applyMs})` : '—'} | — |`,
+        `| JS heap before / after | ${metrics.heapBeforeMb ?? '—'} / ${metrics.heapAfterMb ?? '—'} MB | — |`,
+        '',
+        'Hot windows:',
+        '```json',
+        JSON.stringify(report.console.hotWindows, null, 2),
+        '```',
+        '',
+        'Cache loads:',
+        '```json',
+        JSON.stringify(report.console.cacheLoads, null, 2),
+        '```',
+        '',
+        'Message reads:',
+        '```json',
+        JSON.stringify(report.console.fetchMessages, null, 2),
+        '```',
+        '',
+        'fetchSessions:',
+        '```json',
+        JSON.stringify(report.console.fetchSessions, null, 2),
+        '```',
+        '',
+        'Session-list cache lifecycle:',
+        '```',
+        ...report.console.cacheLifecycle,
+        '```',
+        '',
+    ].join('\n');
+    fs.writeFileSync(path.join(REPORT_DIR, 'perf-latest.md'), summary + '\n');
+    console.log(summary);
+    if (process.env.HAPPY_PERF_UPDATE_BASELINE === '1') {
+        fs.writeFileSync(BASELINE_PATH, JSON.stringify(metrics, null, 2) + '\n');
+        console.log(`[perf] wrote baseline ${BASELINE_PATH}`);
+    }
+}
+
+test('the large session opens and scrolls within the performance budget', async ({ context, page }) => {
+    test.skip(process.env.HAPPY_DEV_LOOP_LARGE !== '1', 'run with HAPPY_DEV_LOOP_LARGE=1 (or scripts/dev-loop.mjs --perf)');
+
+    const consoleLines: string[] = [];
+    page.on('console', (message) => consoleLines.push(message.text()));
+
+    await seedIsolatedAuth(context);
+    await installProbes(context);
+
+    await page.goto('/');
+    await expect(largeRow(page)).toBeVisible({ timeout: 60_000 });
+    const heapBeforeMb = await heapMb(page);
+
+    // Cold: the App has not read this session in this browser context.
+    const coldOpenMs = await openLarge(page);
+    await page.screenshot({ path: path.join(REPORT_DIR, 'perf-large-open.png'), fullPage: false });
+
+    // Scroll the cold page: it has a live older cursor. (The warm page below reads a hot window,
+    // and the exercise here is the paging path, not that window's bookmark.)
+    await startFrameProbe(page);
+    const paging = await scrollAndPage(page, 30);
+    const { frames } = await stopFrameProbe(page);
+
+    // Warm: reload the App, then open the same session; this is the tap's first-frame path, which
+    // reads the hot window synchronously. The SQLite path answers only when it misses.
+    await page.reload();
+    await expect(largeRow(page)).toBeVisible({ timeout: 60_000 });
+    const warmOpenMs = await openLarge(page);
+    const heapAfterMb = await heapMb(page);
+
+    const loads = cacheLoads(consoleLines);
+    const fetches = fetchSessions(consoleLines);
+    const saves = cacheSaves(consoleLines);
+    const hot = hotWindows(consoleLines);
+    const reads = fetchMessages(consoleLines);
+    const warmLoad = loads[loads.length - 1];
+    const warmHot = hot[hot.length - 1];
+    const report: Report = {
+        generatedAt: new Date().toISOString(),
+        fixture: LARGE_TAG,
+        metrics: {
+            coldOpenMs,
+            warmOpenMs,
+            frame: frameStats(frames),
+            cacheHydrateMs: warmHot?.ms ?? (warmLoad ? warmLoad.rowMs + warmLoad.messagesMs + warmLoad.reducerStateMs : null),
+            cacheHydrateVia: warmHot ? 'hot-window' : warmLoad ? 'sqlite' : null,
+            fetchSessions: fetches[0] ?? null,
+            fetchMessages: reads[reads.length - 1] ?? null,
+            scrollRoundsAdvanced: paging.roundsAdvanced,
+            olderPagesLoaded: paging.deepestIndex === null ? null : Math.floor((2_000 - paging.deepestIndex) / 100),
+            deepestIndex: paging.deepestIndex,
+            heapBeforeMb,
+            heapAfterMb,
+        },
+        console: {
+            hotWindows: hot,
+            cacheLoads: loads,
+            cacheSaves: saves,
+            fetchSessions: fetches,
+            fetchMessages: reads,
+            cacheLifecycle: consoleLines.filter((line) => line.includes('sessionsListCache')),
+        },
+    };
+    writeReport(report);
+
+    // Hard ceilings. These are a regression alarm, not a target: the baseline file is what makes
+    // a same-machine comparison precise.
+    expect(coldOpenMs).toBeLessThan(BUDGET.coldOpenMs);
+    expect(warmOpenMs).toBeLessThan(BUDGET.warmOpenMs);
+    expect(report.metrics.frame.p95).toBeLessThan(BUDGET.frameP95Ms);
+    expect(report.metrics.frame.droppedRatio).toBeLessThan(BUDGET.droppedFrameRatio);
+    if (report.metrics.cacheHydrateMs !== null) {
+        expect(report.metrics.cacheHydrateMs).toBeLessThan(BUDGET.cacheHydrateMs);
+    }
+    // The frame numbers only mean something if the scroll actually asked for older pages.
+    expect(paging.roundsAdvanced).toBeGreaterThanOrEqual(3);
+    expect(paging.deepestIndex).not.toBeNull();
+    expect(paging.deepestIndex!).toBeLessThan(1_900);
+
+    if (fs.existsSync(BASELINE_PATH) && process.env.HAPPY_PERF_BASELINE !== 'off') {
+        const baseline = JSON.parse(fs.readFileSync(BASELINE_PATH, 'utf8')) as Report['metrics'];
+        const tolerance = 1.5;
+        const slackMs = 30;
+        const compare = (name: keyof typeof baseline, value: number) => {
+            const previous = baseline[name];
+            if (typeof previous !== 'number') return;
+            expect(value, `${name} regressed against ${BASELINE_PATH}`).toBeLessThan(previous * tolerance + slackMs);
+        };
+        compare('coldOpenMs', coldOpenMs);
+        compare('warmOpenMs', warmOpenMs);
+        if (report.metrics.cacheHydrateMs !== null) compare('cacheHydrateMs', report.metrics.cacheHydrateMs);
+        const previousFrame = baseline.frame;
+        if (previousFrame) {
+            expect(report.metrics.frame.p95).toBeLessThan(previousFrame.p95 * tolerance + slackMs);
+            expect(report.metrics.frame.droppedRatio).toBeLessThan(Math.max(0.05, previousFrame.droppedRatio * tolerance));
+        }
+    }
+});

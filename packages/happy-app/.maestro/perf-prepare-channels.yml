@@ -1,0 +1,60 @@
+appId: ${APP_ID}
+---
+# The perf lane uses the server-only channel, as the web loop does: the isolated fixtures name a
+# machine that is not a running daemon, so leaving LAN/relay enabled makes the open wait on a
+# channel that cannot answer (and could reach the production relay).
+- stopApp
+- launchApp:
+    stopApp: true
+# A dev build can come back to the Expo dev menu instead of the App.
+- runFlow:
+    when:
+      visible: "Toggle performance monitor"
+    commands:
+      - tapOn:
+          point: "92%,16%"
+      - waitForAnimationToEnd
+- extendedWaitUntil:
+    visible:
+      id: "home-settings"
+    timeout: 120000
+- tapOn:
+    id: "home-settings"
+- scrollUntilVisible:
+    element:
+      id: "settings-developer-tools"
+    direction: DOWN
+    timeout: 60000
+- tapOn:
+    id: "settings-developer-tools"
+- scrollUntilVisible:
+    element:
+      id: "dev-channels"
+    direction: DOWN
+    timeout: 60000
+- tapOn:
+    id: "dev-channels"
+- extendedWaitUntil:
+    visible:
+      id: "channel-toggle-lan"
+    timeout: 30000
+- tapOn:
+    id: "channel-toggle-lan"
+- waitForAnimationToEnd
+- tapOn:
+    id: "channel-toggle-relay"
+- waitForAnimationToEnd
+# The frame probe is off by default; turn it on for the two large-session runs.
+- tapOn:
+    id: "BackButton"
+- scrollUntilVisible:
+    element:
+      id: "dev-frame-probe"
+    direction: UP
+    centerElement: true
+    timeout: 30000
+- tapOn:
+    id: "dev-frame-probe"
+- waitForAnimationToEnd
+# No stopApp here: the next flow stops the app itself, and the gap gives the settings write
+# time to land (killing the app in the same Maestro step lost the toggle).

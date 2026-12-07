@@ -1,0 +1,35 @@
+{
+  "coldOpenMs": 188,
+  "warmOpenMs": 58,
+  "frame": {
+    "count": 536,
+    "p50": 16.7,
+    "p95": 18.4,
+    "max": 18.7,
+    "dropped": 0,
+    "droppedRatio": 0
+  },
+  "cacheHydrateMs": 1,
+  "cacheHydrateVia": "hot-window",
+  "fetchSessions": {
+    "totalMs": 6,
+    "networkMs": 3,
+    "parseMs": 1,
+    "decryptMs": 1,
+    "keyDecryptMs": 0,
+    "metadataDecryptMs": 1,
+    "yieldMs": 0,
+    "applyMs": 1,
+    "sessions": 7
+  },
+  "fetchMessages": {
+    "messages": 100,
+    "totalMs": 39,
+    "hydrateMs": 19
+  },
+  "scrollRoundsAdvanced": 30,
+  "olderPagesLoaded": 5,
+  "deepestIndex": 1408,
+  "heapBeforeMb": 25.7,
+  "heapAfterMb": 71.8
+}

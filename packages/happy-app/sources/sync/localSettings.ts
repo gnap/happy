@@ -19,6 +19,8 @@ export const LocalSettingsSchema = z.object({
     lastUsedModelMode: z.string().nullable().describe('Last selected model mode for new sessions (device-local, not synced)'),
     lastUsedMaxMode: z.boolean().describe('Last Cursor max mode toggle for new sessions (device-local, not synced)'),
     channelPriority: z.array(z.enum(['lan', 'relay', 'server'])).describe('Enabled session channels in preference order (device-local debug setting)'),
+    /** Dev-only: log frame intervals while a conversation is open (the native perf lane reads them). */
+    perfFrameProbe: z.boolean().describe('Log JS frame pacing while a chat is open (device-local debug setting)'),
 });
 
 //
@@ -45,6 +47,7 @@ export const localSettingsDefaults: LocalSettings = {
     lastUsedModelMode: null,
     lastUsedMaxMode: false,
     channelPriority: ['lan', 'relay', 'server'],
+    perfFrameProbe: false,
 };
 Object.freeze(localSettingsDefaults);
 

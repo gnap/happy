@@ -49,7 +49,7 @@ export default React.memo(function ChannelPriorityScreen() {
             <Pressable hitSlop={8} disabled={index === enabled.length - 1} onPress={() => move(channel, 1)} style={index === enabled.length - 1 ? styles.dim : undefined}>
                 <Ionicons name="chevron-down" size={22} color="#007AFF" />
             </Pressable>
-            <Switch value onValueChange={(on) => toggle(channel, on)} disabled={enabled.length === 1} />
+            <Switch testID={`channel-toggle-${channel}`} value onValueChange={(on) => toggle(channel, on)} disabled={enabled.length === 1} />
         </View>
     );
 

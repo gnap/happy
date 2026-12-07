@@ -29,6 +29,15 @@ appId: ${APP_ID}
     commands:
       - tapOn:
           point: "90%,24%"
+# The newer dev menu is a sheet with no "Go home"; its close control is the X in the top-right.
+# Left open, it sits over home and every later tap hits the sheet instead of the App.
+- runFlow:
+    when:
+      visible: "Toggle performance monitor"
+    commands:
+      - tapOn:
+          point: "92%,16%"
+      - waitForAnimationToEnd
 # A fresh account gets the one-time App Store review prompt over the home screen; it follows the
 # device language, and this simulator is Chinese.
 - runFlow:

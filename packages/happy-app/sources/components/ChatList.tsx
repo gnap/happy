@@ -15,6 +15,7 @@ import { Message } from '@/sync/typesMessage';
 import { sync } from '@/sync/sync';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { sessionThinkingIsFresh, useSessionStatus } from '@/utils/sessionUtils';
+import { useChatFrameProbe } from '@/hooks/useChatFrameProbe';
 import { deriveTurnState } from '@/sync/turnState';
 import { TurnSummary } from './TurnSummary';
 import { LiveTurnSummary } from './LiveTurnSummary';
@@ -245,6 +246,7 @@ const ChatListInternal = React.memo((props: {
     controlledByUser: boolean,
     thinking: boolean,
 }) => {
+    useChatFrameProbe(props.sessionId);
     const flatListRef = useRef<FlatList<ChatRow>>(null);
     /**
      * Settled turns whose traces the reader chose to show. Settled turns hide
@@ -467,6 +469,37 @@ const ChatListInternal = React.memo((props: {
             const quietFor = newestReply === undefined
                 ? Number.POSITIVE_INFINITY
                 : Date.now() - newestReply.createdAt;
+            /**
+             * A turn the protocol has named (a turn-start for this prompt, or a turn-start
+             * anchor) is open until a durable turn-end arrives. The quiet/thinking fallback is
+             * for producers that never wrote markers; applying it to a named turn made a
+             * background turn look Completed the moment its chat was opened — the App's presence
+             * flag for a session it was not watching is false, and a long model/tool silence is
+             * routine. While the owner is online, marker absence is "still running", not "done".
+             */
+            // Claude emits a promptless turn-start for an App message; it still owns the nearest
+            // user prompt. Without this, a normal turn had no protocol id here and fell through
+            // to the quiet/thinking fallback — the false Completed this fixes.
+            const ownTurnStart = replies.find((node) =>
+                node.kind === 'agent-event'
+                && node.event.type === 'turn-start'
+                && (node.event.prompt === undefined
+                    || (isUserAnchor && anchor.kind === 'user-text'
+                        && (node.event.prompt === anchor.id || node.event.prompt === anchor.localId))));
+            const turnId = isUserAnchor && anchor.kind === 'user-text'
+                ? (anchor.meta?.turn
+                    ?? (anchor.localId ? turnState.turnByPrompt.get(anchor.localId) : undefined)
+                    ?? turnState.turnByPrompt.get(anchor.id)
+                    ?? (ownTurnStart?.kind === 'agent-event' && ownTurnStart.event.type === 'turn-start'
+                        ? ownTurnStart.event.turn
+                        : undefined))
+                : (isTurnStartAnchor && anchor.kind === 'agent-event' && anchor.event.type === 'turn-start'
+                    ? anchor.event.turn
+                    : undefined);
+            const protocolOpen = turnId !== undefined
+                && end === undefined
+                && !sawMarker
+                && !turnState.turnEndReasons.has(turnId);
             // A newest turn-end settles even if the thinking flag lags; with
             // no marker, the turn must be quiet, idle and not waiting on a
             // permission before it can close. Background work is deliberately
@@ -474,8 +507,14 @@ const ChatListInternal = React.memo((props: {
             // opens its own turn, so holding this one open would move the
             // closing line every time a task finishes.
             const settled = newerAnchorIndex !== undefined
-                || (!pendingApproval
-                    && (end !== undefined
+                || (protocolOpen
+                    // A protocol-opened turn is closed only by its durable end. The quiet
+                    // fallback below exists for producers that wrote no markers; applying it here
+                    // was the false Completed. Presence is not a substitute: a session this
+                    // device was not watching has no fresh flag either.
+                    ? false
+                    : (!pendingApproval
+                        && (end !== undefined
                         // A durable turn-end can arrive between a model task and the tool it
                         // asked for (Codex does this). It is not the user's turn ending while a
                         // tool is still running or the agent is still thinking — otherwise the
@@ -496,7 +535,7 @@ const ChatListInternal = React.memo((props: {
                             // close it, and a real turn-end never waits for this branch.
                             : quietFor >= TURN_MARKER_STALE_MS
                                 && !props.thinking
-                                && (!runningTool || quietFor >= TURN_STALE_TOOL_MS)));
+                                && (!runningTool || quietFor >= TURN_STALE_TOOL_MS))));
             /** The first prompt injected into this turn; its time is when steering happened. */
             const steeredPrompt = replies
                 .filter((node): node is Extract<ChatRowNode, { kind: 'user-text' }> =>

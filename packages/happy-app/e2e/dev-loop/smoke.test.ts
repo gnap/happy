@@ -365,6 +365,12 @@ test('session info owns profile, permission and sandbox', async ({ context, page
     await expect(page.getByText('Default', { exact: true }).first()).toBeVisible();
     await expect(page.getByText('Sandbox Isolation', { exact: true })).toBeVisible();
 
+    // The bar's overflow keeps the recovery actions reachable without scrolling the page.
+    await page.getByTestId('session-info-actions').click();
+    await expect(page.getByText('Quick Actions', { exact: true })).toHaveCount(2);
+    await page.getByText('Cancel', { exact: true }).click();
+    await expect(page.getByText('Quick Actions', { exact: true })).toHaveCount(1);
+
     await screenshot(page, 'session-info');
 });
 
@@ -490,6 +496,23 @@ test('a finished turn still closes when a tool row is stuck running', async ({ c
     await expect(page.getByTestId('turn-summary')).toHaveCount(3);
     await expect(page.getByText('Completed in 1s', { exact: true })).toBeVisible();
     await expect(page.getByText('npm test', { exact: true })).toBeHidden();
+});
+
+test('a turn running while the App was elsewhere is not drawn as completed', async ({ context, page }) => {
+    await seedIsolatedAuth(context);
+    await page.goto('/dev/chat-turns?running=1');
+
+    // The turn-start names an open turn and no durable end has arrived; the
+    // session's presence flag is false because this device was on another
+    // conversation, and the newest message is older than the 60s stale window.
+    // The fallback used to turn that into Completed on the first frame after
+    // switching. A protocol-opened turn stays open until its durable end, and draws
+    // its live line instead.
+    await expect(page.getByTestId('agent-turn-row')).toHaveCount(1, { timeout: 60_000 });
+    await expect(page.getByTestId('turn-summary')).toHaveCount(0);
+    await expect(page.getByTestId('live-turn-summary')).toHaveCount(1);
+
+    await screenshot(page, 'chat-turns-background-running');
 });
 
 test('a turn whose prompt is outside the window still closes and keeps height', async ({ context, page }) => {

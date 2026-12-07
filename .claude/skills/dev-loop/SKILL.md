@@ -163,9 +163,11 @@ Before saying a UI change is done:
 - **`launchApp` can foreground stale JS.** Use `stopApp` + `launchApp: { stopApp: true }` in Maestro,
   or `simctl terminate` + `simctl launch` after restarting Metro. The manifest uses `hot=false`, so
   assume edits need a relaunch.
-- **Loop Metro is localhost-only.** The web and iOS loop Metros bind `--host localhost`
-  (`REACT_NATIVE_PACKAGER_HOSTNAME=127.0.0.1`); the simulator shares the Mac's loopback. Only the
-  Tauri/iOS dev Metro (keep it on `8081`) may bind LAN.
+- **Loop Metro is IPv4-localhost-only.** The web and iOS loop Metros bind `--host localhost`
+  (`REACT_NATIVE_PACKAGER_HOSTNAME=127.0.0.1`); the iOS loop adds
+  `NODE_OPTIONS=--dns-result-order=ipv4first` because plain `localhost` binds `::1` here while
+  the dev client requests `127.0.0.1:8083` and shows "Could not connect to development server".
+  Only the Tauri/iOS dev Metro (keep it on `8081`) may bind LAN.
 - **Maestro cannot see `Item` text.** Use `testID`s. `scrollUntilVisible` with an id works; plain
   coordinate swipes are a fallback, not the default.
 - **The simulator can be in Chinese.** The App's composer placeholder is `输入消息...`, not

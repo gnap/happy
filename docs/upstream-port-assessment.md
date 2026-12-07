@@ -65,8 +65,9 @@ Non-goals of this port line:
 1. **Keep the React Native client and absorb the visual/interaction layer.**
    The official clients are references, not runtimes. No Swift or Electron code
    is embedded.
-2. **Do not start a native client migration now.** The native performance and
-   channel documents remain assessments; no product code was written.
+2. **Do not start a native client migration now.** Reviewed as Batch D and
+   closed on 2026-12-07 with named re-open triggers; the native performance and
+   channel documents remain assessments, and no product code was written.
 3. **Do not pursue the Happy Agent memory graph now.** It is a server-side,
    team-scoped knowledge graph, not a UI feature. It needs a graph store, an
    agent write path and prompt injection before a client can do anything useful.
@@ -76,7 +77,8 @@ Non-goals of this port line:
    UI-only port.
 5. **Keep the desktop workspace as a reference for now.** It is imported and
    runnable independently; it is not connected to our CLI/daemon/channels.
-   Whether to bridge it is a future review item, not a decision to close now.
+   Reviewed as Batch E and closed as reference-only on 2026-12-07, with named
+   re-open triggers; no bridge code.
 6. **Everything else remains in scope.** The remaining page surfaces,
    attachments, visual foundations, native-client migration and desktop
    integration are active review workstreams; each is refined into batches
@@ -175,13 +177,16 @@ Done and checked against the correct reference:
 A3's native flow captures the file viewer and toggles wrap; the line-number
 gutter is not exposed in the accessibility tree, so the screenshot is its
 record. The real-file route needs the seeded dev-daemon workspace, not the
-server-only fixture. A4's iOS flow starts from the diff and inspector fixtures;
-opening a diff from a real conversation tool row is still unrun.
+server-only fixture. A4's iOS flow opens the seeded conversation's Edit tool
+row into the real diff detail; it does not need a paired daemon.
 
-Still to correct for the phone (Batch A0/A1 follow-ups): the home action set
-(filter, voice) and archived-session treatment; the session-info glass page
-bar. The session-info usage block is now a compact Usage group (context and
-total tokens from the latest usage), not the full usage chart.
+Session Info now uses the native screen's bar: clear over the page with the
+list running under it, iOS 26's soft scroll edge as the shade, a real system
+material on older iOS, and the recovery actions in the bar's overflow. The
+home filter and archived-session divider are in; the voice/call entry is
+deliberately not ported because voice is session-scoped here. The Session Info
+usage block is a compact Usage group (context and total tokens), not the full
+usage chart.
 
 Partial or intentionally different:
 
@@ -199,11 +204,14 @@ Partial or intentionally different:
 ### 3.2 Architecture work
 
 - Desktop workspace imported and validated as a standalone pnpm workspace,
-  including a local Happy Agent + DeepSeek session run; not bridged. (The
-  Happy Agent × DeepSeek support question was answered as a one-off report; it
-  is not a workstream here and needs no port code.)
+  including a local Happy Agent + DeepSeek session run; not bridged. Batch E
+  reviewed the adapter vs Agent-protocol move and closed both: reference-only,
+  with re-open triggers. (The Happy Agent × DeepSeek support question was
+  answered as a one-off report; it is not a workstream here and needs no port
+  code.)
 - Native performance migration and native channel port remain assessments with
-  no product code.
+  no product code; Batch D reviewed them and closed the migration as no-go now,
+  with re-open triggers.
 - No protocol or server changes were needed for the visual or turn work.
   Client-side additions support the turn UI: `meta.steering`, hidden
   `turn-end` boundary rows in the reducer, and thinking derived from durable
@@ -228,6 +236,13 @@ The turn model moved from message-order proxies to explicit markers:
   work;
 - the App settles a durable turn-end even when presence is stale, and a
   settled steered turn states its completion;
+- a protocol-opened turn (a prompt or promptless turn-start with no ready
+  marker yet) is **not** closed by the quiet/thinking fallback. That fallback
+  exists for producers that write no markers; applying it to a named turn made
+  a background turn look Completed the first time its chat was opened, when the
+  App's presence flag for the unwatched session was false. The turn now keeps
+  its live line until the durable end. Covered by the
+  `chat-turns?running=1` fixture and web test;
 - thinking is a frame sequence (start on turn-start or a tool result returning
   to the model; stop on text, tool-start or turn-end), derived from the
   durable transcript rather than a boolean that can stick.
@@ -310,15 +325,15 @@ against the official clients and our own features. Decide per page what is
 absorbed, what is adapted, and what is deliberately different. Then implement
 page by page with web geometry assertions and an iOS flow for the native paths.
 
-Status 2026-12-07: A1 (new session), A2 (session info), A3 (file viewer) and
-A4 (diff frame) are implemented and recorded in
-[`plans/batch-a-page-surfaces.md`](plans/batch-a-page-surfaces.md). A3 also
-covers the Desktop file browser in the inspector and the real-file route
-against the dev daemon; A4 defers palette values to Batch C. The composer now
-reads `Default · Medium` and is covered by the web test and
-`.maestro/composer-effort.yml`. Remaining Batch A work: the home action set
-and archived treatment, the session-info usage block and glass page bar, and
-the A4 real-conversation iOS flow (the current flow starts from dev fixtures).
+Status 2026-12-07: **A is complete** and recorded in
+[`plans/batch-a-page-surfaces.md`](plans/batch-a-page-surfaces.md). The phone
+home now has the project/flat filter and the archived-session divider; the
+composer reads `Default · Medium` and carries the adaptive permission entry;
+Session Info has the compact Usage group and the native clear bar with its
+overflow actions (iOS 26 soft scroll edge, system material on older iOS). A3
+covers the Desktop file browser in the inspector and the real-file route; A4's
+seeded tool-row flow opens the real diff detail. The home voice/call entry is
+deliberately not ported (voice is session-scoped here).
 
 ### Batch B — Attachments
 
@@ -340,8 +355,9 @@ remains an explicit product decision.
 
 The review is in
 [`plans/batch-c-visual-foundations.md`](plans/batch-c-visual-foundations.md).
-Status 2026-12-07: **C1a and C2 are implemented**. The phone header, the glass
-menus and the home compose button use the platform material:
+Status 2026-12-07: **Batch C is implemented** (C1a/C1b/C2/C3; C4 recorded).
+The phone header, the glass menus, the composer and the home compose button
+use the platform material:
 `expo-glass-effect` (`UIGlassEffect`/`GlassContainer`) on iOS 26, native
 `UIVisualEffectView` via `expo-blur` on older iOS, CSS `backdrop-filter` only
 on Chromium, and a tonal fallback on Tauri/WebKit and Android.
@@ -386,6 +402,14 @@ local-first aliases, UI) into independently shippable batches. If not
 approved, record the decision and close the workstream explicitly — it stays
 in scope until then.
 
+Status 2026-12-07: **reviewed and closed — no-go now**, recorded in
+[`plans/batch-d-native-migration.md`](plans/batch-d-native-migration.md). The
+decision is a deferral with named re-open triggers (measured frame-budget
+failure after Track 1, a native-only capability requirement, a portable
+channel core, or sustained second-client capacity), not an indefinite
+shelving. The RN/Tauri clients remain the product; the native performance and
+channel documents stay as assessments.
+
 ### Batch E — Desktop workspace integration review
 
 Review whether the imported Desktop workspace remains a visual reference or
@@ -393,11 +417,92 @@ gets a functional bridge to our CLI/daemon/channel layer. Compare an adapter
 against moving the daemon to the Happy Agent protocol; pick one only after the
 review. No bridge code before that decision.
 
+Status 2026-12-07: **reviewed and closed — reference-only**, recorded in
+[`plans/batch-e-desktop-integration.md`](plans/batch-e-desktop-integration.md).
+No adapter and no daemon protocol move. The Electron workspace stays an
+independently runnable visual/product reference; a second desktop client would
+duplicate the channel/local-first layer and add a second release path. Re-open
+only if Electron replaces Tauri, a Happy-Agent-only capability becomes
+required, the channel core is extracted and portable, or there is sustained
+capacity for a second desktop client.
+
 ### Batch F — Verification, performance and release
 
 Keep the web Maestro suites green for every batch; investigate cold-start
 message-cache jank and large-session scrolling separately; keep this document
 as the single status source. Do not add CHANGELOG entries in this repository.
+
+Status 2026-12-07: the performance work now has an automated lane,
+[`performance-automation.md`](performance-automation.md). `node
+scripts/dev-loop.mjs --perf` seeds the 2,000-message fixture, drives the real
+App, parses its phase logs, samples frame intervals and heap, writes
+`perf-latest.{json,md}`, and fails on a hard ceiling or a same-machine
+regression (`perf-baseline.json`, 1.5× + 30 ms). First run on this machine
+(dev bundle, isolated localhost server): cold open **158 ms**, warm
+hot-window open **52 ms**, frame p50/p95 **16.7/18.4 ms**, **0/535** dropped
+frames, 30/30 scroll rounds advanced through **~6 older pages** (oldest visible
+**1400**), JS heap **24.6 → 69.5 MB**, `fetchSessions` **6 ms** (keys **0** +
+meta **2**, apply **1**; 7 sessions), message read **35 ms** (hydrate
+**14 ms**, 100 messages). The lane also added `fetchMessages ... in Xms
+(hydrate Yms)` to the App log.
+
+The first run exposed the session-list fetch at **67 ms**, of which **63 ms**
+was labelled decrypt. The split showed keys **21 ms** / metadata **41 ms** for
+seven sessions — far more than the actual crypto. The cause was the
+per-session `yieldTask()`: on web it is a timer turn, so seven fast sessions
+spent more time yielding than decrypting. The fetch now yields by an **8 ms
+work budget** instead of once per session, and it skips re-unwrapping keys the
+cold-start cache restore already registered. The same fetch is **6 ms**
+(keys 0 + meta 2) on this machine. The chunking still bounds a tap's wait to
+one chunk, which is what the per-session hop was for.
+
+An iOS half now runs too: `node scripts/ios-sim-loop.mjs --perf` uninstalls the
+app to clear its caches, restores the account, switches the App to the
+server-only channel, and runs `.maestro/perf-open-large.yml` cold and warm,
+parsing the App's phase lines from the managed Metro log. It writes
+`ios-perf-latest.{json,md}` and screenshots. First simulator result: cold
+message read **134 ms** (hydrate **55 ms**), hot-window open **3 ms**, warm
+message read **165 ms**; `fetchSessions` **20 ms** cold (work **3**, yield
+**1**) and **71 ms** wall on a fuller native pass, but only **12 ms work** —
+the other **34 ms** is the cooperative yield waiting for the main thread (hot
+window/render), not decryption. The first timing version folded that wait into
+"meta" and made the native fetch look like 74 ms of crypto; the log now reports
+work and yield separately, and the web report got the same split. The
+session-list cache save measured **1.1–1.3 s**, which is waiting behind the
+SQLite preload/queue (~1.2 s), not the 7-session write.
+
+The lane exposed a real cold-start bug: opening a session before the key batch
+landed made `fetchMessages` return permanently with "Session encryption not
+ready", leaving the conversation on its spinner. The fetch now records the
+session and the key-batch completion retries it (`retryMessagesAwaitingEncryption`).
+
+The native half now has a dev-only frame probe (Settings → Developer Tools →
+Frame Probe) with two signals: a JS rAF loop and Reanimated's UI-thread
+`useFrameCallback`. First numbers:
+
+- cold: JS p50 16.7 / p95 16.8 ms, max 49.3; UI p50 16.7 / p95 16.7 ms, max
+  58.7, 1/2790 dropped;
+- warm: JS p50 16.7 / p95 16.8 ms, max **250.8**; UI p50 16.7 / p95 16.7 ms,
+  max **55.4**, 5/2940 dropped.
+
+The warm JS max (~250–280 ms) lands a few seconds after mount, during the swipe
+to the old edge, not at the initial open. Dev-only React Profilers log every
+commit over 25 ms: the worst were ~51 ms (chat) and ~83 ms (whole screen). The
+UI max is lower (tens of ms; ~90 ms warm, up to ~129 ms cold) but not
+negligible.
+
+A reusable Hermes CPU profile (`node scripts/ios-hermes-profile.mjs`) then
+showed the costs over a ~57 s scroll: Fabric `completeRoot` **782 ms**,
+`propagateParentContextChanges` **398 ms**, `createTask` **343 ms**, young-gen
+GC **184 ms**, then `link`/`appendChild` and Fiber updates. The first profile
+also reported `arrayPrototypeSort` at **515 ms** — under the frame probe's own
+`reportFrameWindow`; the probe was copying and sorting its cumulative interval
+array every 3 s. It now keeps a 600-frame rolling window, and the re-profile
+removed that hotspot. The remaining ~250 ms JS max is real: a cluster of Fabric
+commits, context propagation and GC during scroll. The next optimization is the
+list/row update path (window recycling), then session-list save tracing,
+streaming-while-scrolling, a large home-list fixture and a production-bundle
+web run.
 
 The two items in section 5 are the only current non-goals. Artifacts,
 project-level permissions, task graphs and Happy Agent integration follow from
@@ -406,25 +511,36 @@ independently.
 
 ## 7. Verification
 
-Status 2026-12-07 (Batch C C1a). `yarn typecheck` passes. The web dev-loop
-suite ran **33 passed / 1 skipped** (34 cases; the skipped case is the opt-in
-2,000-message lane). With `HAPPY_DEV_LOOP_LARGE=1` that lane passes: the
-session opened in **392 ms** and scrolled in **516–571 ms** rounds, the same
-range as Batch F. The new web assertion checks that the glass menu's computed
-`backdrop-filter` is not `none`.
+Status 2026-12-07 (after Batch A/B/C implementation). `yarn typecheck` passes.
+The last full web dev-loop run before syncing the preview branch was **34
+passed / 1 skipped** (35 cases; the skipped case is the opt-in 2,000-message
+lane). The automated perf spec is also opt-in, so a default run now reports a
+second skip; `node scripts/dev-loop.mjs --perf` is its lane. With
+`HAPPY_DEV_LOOP_LARGE=1` the large-session regression test passes: the session
+opened in **392 ms** and scrolled in **516–571 ms** rounds, the same range as
+Batch F.
+The fast-forward that brought the preview branch's home filter/archive and
+tool-row flow into this worktree was typechecked but its added flows were not
+re-run here.
 
-On the iOS 27.2 simulator, `chat-header` passes in light and dark,
-`chat-surface` passes (attach/model menus), and `new-session-dialog` passes.
-Screenshots: `.dev-loop/artifacts/ios-chat-header-glass-{light,dark}.png` and
-`ios-glass-attach-menu.png`. The other Batch A iOS flows were not re-run in
-this batch.
+On the iOS 27.2 simulator, `chat-surface` passes (glass composer, permission
+entry, Photos/Camera/Files), `composer-effort` passes, and `chat-header` passes
+in light and dark. Screenshots: `.dev-loop/artifacts/ios-chat-header-glass-{light,dark}.png`,
+`ios-glass-attach-menu.png`, `ios-composer-glass.png` and
+`ios-file-attachment.png`. The preview branch's `home-filter`,
+`archive-toggle` and `diff-tool-row` flows were not re-run here after the
+fast-forward.
+
+The Batch A header pass added `session-info-actions` to the web session-info
+test and `.maestro/session-info-header.yml`. The targeted web test passes
+(1/1); the full 34-case suite was not re-run for this change. The Maestro flow
+passes on the iOS 27.2 simulator and captures
+`.dev-loop/artifacts/ios-session-info-header.png` (clear bar, glass back and
+overflow controls) and `ios-session-info-header-actions.png` (the overflow
+alert).
 
 The 2026-12-06 full pass below remains the older baseline; it covered 25 web
-cases and 7 Maestro flows. New or updated flows since then: `chat-header`,
-`new-session-dialog`, `new-session-target`, `file-viewer-fixture`,
-`diff-view-fixture`, `inspector-fixture` and `real-file-route`; the last needs
-the dev daemon workspace seeded (`demo.ts`, `large.txt`) and is not a
-server-only fixture.
+cases and 7 Maestro flows.
 
 Status 2026-12-06 (Batch F review, last full pass). The web loop was green at
 25/25 and the iOS lane plus all chat/visual flows passed. The flows were made
@@ -477,22 +593,21 @@ Open items carried inside Batch F:
   the mark until restarted;
 - no CHANGELOG entry in this repository, per the plan.
 
-Batch A is now implemented (A1–A4), and Batch C is the chosen next batch;
-its review and implementation order are in
-[`plans/batch-c-visual-foundations.md`](plans/batch-c-visual-foundations.md).
-The remaining Batch A follow-ups and the open decisions are in section 8.
+Batch A, B and C are implemented; Batch D is closed as no-go now and Batch E is
+closed as reference-only. What remains is Batch F (verification/performance).
 
 ## 8. Questions for review
 
 1. **Confirmed in review:** only Project/Workspace/Worktree grouping and the
    memory graph are indefinitely deferred; everything else in section 6 is
    active.
-2. Batch C is the chosen next batch; its review is in
-   [`plans/batch-c-visual-foundations.md`](plans/batch-c-visual-foundations.md).
-   Should Batch B (attachments) follow C, or wait for another trigger?
-3. Is native-client migration a review item now (Batch D), or should that
-   review wait for a specific trigger?
-4. Should desktop integration (Batch E) be reviewed as reference-only vs
-   bridge, or left as reference-only without a review?
-5. Is full attachment-panel parity required, or is the compact menu a
-   legitimate product choice to record in Batch B?
+2. Batch A, B and C are implemented; Batch D and Batch E are reviewed and
+   closed. Batch F (verification/performance) is the only remaining
+   workstream.
+3. **Answered in Batch D:** the review is done and the decision is no-go now;
+   re-open only on one of the recorded triggers. Q2 now reduces to E vs F.
+4. **Answered in Batch E:** reviewed; reference-only, with named re-open
+   triggers. No bridge.
+5. **Answered in Batch B:** the compact Photos/Files menu plus Camera and the
+   file card is the product choice; full gallery/caption parity is not
+   required unless the product asks for it.
