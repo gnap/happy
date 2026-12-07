@@ -12,8 +12,12 @@ placed `agy` **1.5.25** at `~/.local/bin/agy` (checksum verified);
 its ACP `initialize` answers protocol 1 as "Antigravity ACP Server" and
 advertises `oauth-personal`, `oauth-business`, `gemini-api-key` and
 `agent-platform`. The CLI resolves that install path and enforces >= 1.5.5.
-The remaining Phase 3 item is the authenticated end-to-end run; no
-`GEMINI_API_KEY` is available in this shell.
+A live Antigravity session was then created on the stable account
+(`cmxdb4h3nrd9p012affnrwtd7`, cwd `/Users/gnap/Projects/MyAgents`): the
+`gemini-api-key` authentication and ACP `session/new` succeeded. Its first
+prompt failed at agy's network layer because `llm-center.modelbest.co` does
+not resolve from this machine (DNS `curl: (6) Could not resolve host`). The
+model/effort mapping and the A2A delivery key were fixed while iterating.
 
 ## Why Antigravity
 
@@ -205,10 +209,27 @@ Implemented 2026-12-07:
   before spawning, and `AcpBackend.startSession` runs `agy --version` once,
   failing with an install/update hint when it is missing or < 1.5.5
   (`7b3d44cce`); the pure version parser/comparator is unit-tested;
-- not yet run: `authenticate` with a profile key, `session/new`, a prompt, a
-  tool call and stop/steering. These need `GEMINI_API_KEY` and
-  `GOOGLE_GEMINI_BASE_URL` from the LLMCenter profile; neither is set in this
-  shell.
+Live session, 2026-12-07:
+
+- the stable account's session `cmxdb4h3nrd9p012affnrwtd7` (agent `agy`, cwd
+  `/Users/gnap/Projects/MyAgents`) authenticated with `gemini-api-key` and
+  created its ACP session; `session/new` advertised the base `model` list
+  (`gemini-4-neon`…`gemini-3.1-pro`), `thought_level` low/high and modes
+  default/accept-edits/plan;
+- the App's first prompt requested the legacy variant
+  `gemini-3.1-pro-low`, which the base model config ignored, and the turn
+  returned agy's "network issue connecting to the server" message. The model
+  split fix (`c3438b272`) now applies a suffixed request as base model +
+  effort, and a legacy `models` update no longer overwrites the config list;
+- sending a test prompt through `daemon send-a2a` initially used another
+  session's key because a local-first session is stored under its local id;
+  `3bbc7ac73` resolves the entry by `serverSessionId` and the trigger now
+  decrypts;
+- the network failure is not the harness: `llm-center.modelbest.co` does not
+  resolve from this machine, and a direct ACP prompt on `gemini-4-neon` high
+  likewise produced no text. Restore DNS/VPN or correct the profile's base
+  URL, restart the session to load the new CLI dist, then retest the prompt,
+  tool call and stop/steering.
 
 - The harness emits session envelopes; the existing session-protocol send flag
   then works without a special fallback. Keep the ACP fallback in `typesRaw`
