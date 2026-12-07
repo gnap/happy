@@ -200,6 +200,13 @@ export const lightTheme = {
             inlineRemovedText: '#5A0A05',
         },
 
+        // Glass material. iOS 26 supplies the effect natively; these roles
+        // are the tonal fallback and the tinted layer over native blur.
+        glass: {
+            fill: 'rgba(255, 255, 255, 0.78)',
+            border: 'rgba(0, 0, 0, 0.10)',
+        },
+
         // Message View colors
         userMessageBackground: '#f0eee6',
         userMessageText: '#000000',
@@ -413,6 +420,13 @@ export const darkTheme = {
             inlineAddedText: '#7AFF7A',
             inlineRemovedBg: '#5A2A2A',
             inlineRemovedText: '#FF7A7A',
+        },
+
+        // Glass material. iOS 26 supplies the effect natively; these roles
+        // are the tonal fallback and the tinted layer over native blur.
+        glass: {
+            fill: 'rgba(28, 28, 30, 0.78)',
+            border: 'rgba(255, 255, 255, 0.14)',
         },
 
         // Message View colors

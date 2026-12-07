@@ -1,6 +1,7 @@
 # Upstream client port — assessment and plan
 
-Status: review draft. No code changes in this document.
+Status: review draft; progress synced 2026-12-07. No code changes in this
+document.
 Date: 2026-12-04.
 
 This consolidates the work that started from the architecture study of the
@@ -14,8 +15,13 @@ Summary:
   2026-12-06 found that the new-session composer was drawn from the wrong
   native screen, and that the phone home, list and chat were being compared
   against pre-migration native screens instead of the unified new iOS +
-  Desktop design language. The new-session screen is corrected; the phone
-  home/list/chat structures are listed for correction in Batch A0;
+  Desktop design language. The new-session screen, the phone chat header and
+  the phone rows are corrected; Batch A1–A4 are implemented and recorded in
+  [`plans/batch-a-page-surfaces.md`](plans/batch-a-page-surfaces.md);
+- the turn model now derives thinking from event frames instead of a boolean
+  presence flag; the CLI emits the same frames. Turn-end settlement,
+  steering and background-task origins are recorded in
+  [`claude-turn-boundaries.md`](claude-turn-boundaries.md);
 - **only** Project/Workspace/Worktree grouping and the memory graph are
   indefinitely deferred; they are out of the plan;
 - every other item below is an active workstream. Each one is reviewed and
@@ -98,27 +104,27 @@ Findings:
   `.session` mode + `NewWorkLayout` + `SessionComposerView`. It has been
   re-ported: white full surface, back chevron, 256-wide block, 44pt capsule
   rows with a machine status chip, session note, and the composer at the foot.
-- **Phone home structure is incomplete.** The Figtree direction, account pill
-  and floating compose are right. It is missing the new-design action set
-  (filter, voice, settings), the update banner and the archived-session
-  treatment; it shows a project path header and diff stats that the official
-  home does not; its row content (path and last-active line) does not match
-  the official rows' title/subtitle/time.
-- **Session rows need the unified row content.** The Figtree face is right;
-  the extra per-row metadata and the project header are not in the official
-  row.
-- **Chat header is a deliberate old difference.** The new-design header is
-  the glass capsule: circular back, centred title + online status, circular
-  compose. The earlier plan chose our custom header; that choice is now
-  recorded rather than left implicit.
+- **Phone home is now session-first.** The project-card home was removed; rows
+  carry title, project subtitle and their own activity. The new-design action
+  set is still partial: filter and voice are not drawn, and the archived
+  treatment is not audited. The update banner keeps its own component.
+- **Session rows adopted the unified content.** The Figtree face, project line
+  and row activity are in; the old project path header and diff stats are
+  gone from home.
+- **Chat header geometry is now corrected; its material is not.** The phone
+  uses the new-design capsule's layout: circular back, centred title + online
+  status, the session's actual harness model and the inspector entry; the
+  wide header keeps its rail toggle. The circles and capsule are still opaque
+  `surface` fills, so Batch C replaces them with real glass. The official
+  compose circle is not ported because new session has its own surface.
 - **The chat composer is close but not exact.** The new-design composer uses
   the `Default · Medium` presentation and its own `+`/image controls; our
-  AgentInput's control row and effort presentation differ.
-- **Session info and files/diffs are not ported yet**, but their planned
-  references were wrong: native `SessionInfoViewController` is a profile
-  head + tiles + Settings cards, not Desktop's compact details; the phone
-  file/diff reference is `WorkspaceFileViewController`/`DiffFileView`, not the
-  Desktop Pierre pages.
+  AgentInput's control row and effort presentation still differ.
+- **Session info and files/diffs are ported.** The earlier planned references
+  were wrong and are corrected: native `SessionInfoViewController` (profile
+  head + tiles + Settings cards) is the phone reference;
+  `WorkspaceFileViewController`/`DiffFileView` is the phone file/diff
+  reference. Desktop's browser and Pierre frame are the wide reference.
 
 ### 3.1 Visual and interaction surface
 
@@ -141,6 +147,19 @@ Done and checked against the correct reference:
   the navigation sidebar and inspector both open at 288 px, the inspector's
   drag floor is 240, and a phone in landscape keeps the chat readable by
   leaving the inspector in the header drawer below 1000 px;
+- the inspector Files pane is the Desktop file browser: All files / Changes,
+  search, a disclosed directory tree, file-type icons, change-state letters
+  and line totals; the full Files page marks the row the reader came from;
+- the file viewer has the native header (path, line count, wrap), a fixed
+  line-number gutter, change state, and chunked highlighting so a 200,000-
+  character preview renders instead of a blank body;
+- diff rendering shares one metrics module and one header action row across
+  the file screen and the inspector: fixed old/new number columns, 20 px rows,
+  13 px code, hunk bands, change state and `+n −m`, wrap and expand;
+- the phone chat header has the glass capsule's geometry (back, title +
+  status, harness model, inspector entry) but still an opaque fill; real
+  glass is the first Batch C step. Session info uses the unified profile
+  head, model and created tiles, then Settings-style groups;
 - web/Tauri read at Desktop's 880 px content column; tablets keep the native
   iOS client's 800 px column;
 - long-press Copy card for user and assistant blocks;
@@ -149,17 +168,26 @@ Done and checked against the correct reference:
 - flat settings groups; dark mode follows the system and is verified on web
   and iOS.
 
-Still to correct for the phone (Batch A0, below): home chrome, list row
-content, and the chat header/composer decision.
+A3's native flow captures the file viewer and toggles wrap; the line-number
+gutter is not exposed in the accessibility tree, so the screenshot is its
+record. The real-file route needs the seeded dev-daemon workspace, not the
+server-only fixture. A4's iOS flow starts from the diff and inspector fixtures;
+opening a diff from a real conversation tool row is still unrun.
+
+Still to correct for the phone (Batch A0/A1 follow-ups): the home action set
+(filter, voice) and archived-session treatment; the composer's `Default ·
+Medium` effort presentation; the session-info usage block and glass page bar.
 
 Partial or intentionally different:
 
-- glass token family / `GlassSurface` was not abstracted; glass is local to
-  `FloatingOverlay`;
+- glass token family / `GlassSurface` was not abstracted; `FloatingOverlay` is
+  the only `BlurView` (iOS), while the phone header, home compose button and
+  composer are opaque `surface` fills; Batch C adds the real material;
 - tool bodies open the message detail instead of expanding inline cards;
-- the custom header and split layout are kept rather than adopting the native
-  glass header capsule;
-- diff palette and remaining file/diff pages are not absorbed;
+- diff palette values already match Desktop; Batch C only verifies the stat
+  and change-letter roles;
+- the wide header keeps the split-layout rail toggle rather than the official
+  capsule;
 - the official attachment panel (gallery/camera/selection count) is not ported;
 - Project/Worktree grouping semantics are deliberately not ported.
 
@@ -171,9 +199,36 @@ Partial or intentionally different:
   is not a workstream here and needs no port code.)
 - Native performance migration and native channel port remain assessments with
   no product code.
-- No protocol or server changes were needed for the visual port. Two
-  client-side data flow additions support the turn UI: `meta.steering` and
-  hidden `turn-end` boundary rows in the reducer.
+- No protocol or server changes were needed for the visual or turn work.
+  Client-side additions support the turn UI: `meta.steering`, hidden
+  `turn-end` boundary rows in the reducer, and thinking derived from durable
+  event frames. The CLI now emits thinking frames on the same transitions
+  (turn start, tool result; text/tool-start/result stop), so a lost presence
+  frame cannot leave a finished turn lit. The contract and the Claude Code
+  marker experiment are in [`claude-turn-boundaries.md`](claude-turn-boundaries.md).
+
+### 3.3 Turn boundaries, steering and thinking (pulled 2026-12-07)
+
+The turn model moved from message-order proxies to explicit markers:
+
+- the CLI closes a turn only on Claude Code's terminal `result`, and flushes
+  the ordered outgoing queue first so a turn-end cannot overtake its final
+  assistant record;
+- a mid-turn prompt is a steer only when the mapper has an open turn (or the
+  launch's first prompt is in flight); the transcript's
+  `absorbed_mid_turn` marker is the authority for the residual race;
+- task lifecycle frames are not tool results and open no turn; a
+  `task_notification` with no open turn marks the next turn
+  `origin:"background-task"`; only `is_backgrounded:true` tasks are background
+  work;
+- the App settles a durable turn-end even when presence is stale, and a
+  settled steered turn states its completion;
+- thinking is a frame sequence (start on turn-start or a tool result returning
+  to the model; stop on text, tool-start or turn-end), derived from the
+  durable transcript rather than a boolean that can stick.
+
+The experiment, the Claude Code version (2.1.319), the replay checks and the
+remaining race are in [`claude-turn-boundaries.md`](claude-turn-boundaries.md).
 
 ## 4. Core design comparison
 
@@ -250,8 +305,15 @@ against the official clients and our own features. Decide per page what is
 absorbed, what is adapted, and what is deliberately different. Then implement
 page by page with web geometry assertions and an iOS flow for the native paths.
 
-The review and step plan are in
-[`plans/batch-a-page-surfaces.md`](plans/batch-a-page-surfaces.md).
+Status 2026-12-07: A1 (new session), A2 (session info), A3 (file viewer) and
+A4 (diff frame) are implemented and recorded in
+[`plans/batch-a-page-surfaces.md`](plans/batch-a-page-surfaces.md). A3 also
+covers the Desktop file browser in the inspector and the real-file route
+against the dev daemon; A4 defers palette values to Batch C. Remaining Batch A
+work: the home action set and archived treatment, the composer's
+`Default · Medium` effort presentation, the session-info usage block and glass
+page bar, and the A4 real-conversation iOS flow (the current flow starts from
+dev fixtures).
 
 ### Batch B — Attachments
 
@@ -260,15 +322,37 @@ caption) against our current Photos/Files menu. Decide whether full parity is
 required or a compact menu remains the product choice; then implement the
 agreed surface.
 
-### Batch C — Visual foundations and header
+### Batch C — Visual foundations
 
-Review and then implement:
+The review is in
+[`plans/batch-c-visual-foundations.md`](plans/batch-c-visual-foundations.md).
+Status 2026-12-07: **C1a and C2 are implemented**. The phone header, the glass
+menus and the home compose button use the platform material:
+`expo-glass-effect` (`UIGlassEffect`/`GlassContainer`) on iOS 26, native
+`UIVisualEffectView` via `expo-blur` on older iOS, CSS `backdrop-filter` only
+on Chromium, and a tonal fallback on Tauri/WebKit and Android.
+`GlassContainer` batches the header's three controls; no list row or diff body
+gets glass. The sidebar/inspector toggles now use Octicons, and the unused
+FontAwesome registration is gone. C4's wide-header note is recorded. C1b
+(composer) remains a review decision; C3 diff verification remains.
 
-- the glass token family / `GlassSurface` abstraction;
-- the official diff palette with the diff pages;
-- the icon audit (Ionicons/Octicons vocabulary);
-- the header/chrome decision: keep our custom header and split, or adopt the
-  official glass capsule. The review states the layout consequences first.
+It found that the foundation is narrower than the earlier bullet list:
+
+- **glass was the real gap.** `FloatingOverlay` was the only `BlurView`, and
+  it was iOS-only; web/Tauri fell back to an opaque surface. The phone header
+  circles/capsule, the home compose button and the composer were opaque
+  `surface` fills. C1a replaces the first three with the native material; the
+  composer keeps its readable input surface until C1b.
+- **the diff palette is already aligned.** `theme.ts`'s `diff` values match
+  Desktop's `--diff-*` tokens exactly in light and dark. The remaining work
+  is a colour-role decision for diff stats/letters and a visual baseline, not
+  a palette port.
+- **the icon audit is a cleanup.** Product UI is already Ionicons/Octicons;
+  only the two sidebar toggles use `MaterialCommunityIcons`, and the
+  FontAwesome font registration has no remaining product use.
+- **the wide header stays flat.** The glass capsule is the phone header;
+  Desktop's wide header is a flat header with a rail toggle. That closes the
+  old question.
 
 ### Batch D — Native client migration (go/no-go)
 
@@ -298,14 +382,35 @@ independently.
 
 ## 7. Verification
 
-Status 2026-12-06 (Batch F review). The web loop is green at 25/25 and the iOS
-lane plus all chat/visual flows now pass. The flows were made language-
-independent where they previously asserted English copy:
+Status 2026-12-07 (Batch C C1a). `yarn typecheck` passes. The web dev-loop
+suite ran **33 passed / 1 skipped** (34 cases; the skipped case is the opt-in
+2,000-message lane). With `HAPPY_DEV_LOOP_LARGE=1` that lane passes: the
+session opened in **392 ms** and scrolled in **516–571 ms** rounds, the same
+range as Batch F. The new web assertion checks that the glass menu's computed
+`backdrop-filter` is not `none`.
+
+On the iOS 27.2 simulator, `chat-header` passes in light and dark,
+`chat-surface` passes (attach/model menus), and `new-session-dialog` passes.
+Screenshots: `.dev-loop/artifacts/ios-chat-header-glass-{light,dark}.png` and
+`ios-glass-attach-menu.png`. The other Batch A iOS flows were not re-run in
+this batch.
+
+The 2026-12-06 full pass below remains the older baseline; it covered 25 web
+cases and 7 Maestro flows. New or updated flows since then: `chat-header`,
+`new-session-dialog`, `new-session-target`, `file-viewer-fixture`,
+`diff-view-fixture`, `inspector-fixture` and `real-file-route`; the last needs
+the dev daemon workspace seeded (`demo.ts`, `large.txt`) and is not a
+server-only fixture.
+
+Status 2026-12-06 (Batch F review, last full pass). The web loop was green at
+25/25 and the iOS lane plus all chat/visual flows passed. The flows were made
+language-independent where they previously asserted English copy:
 
 - `yarn typecheck` passes; the focused unit suites pass (turn state,
   thinking boundaries, cache identity, activity tasks).
-- Web dev-loop: **25/25** in the isolated account, including the cache,
-  queued-prompt, injected-turn and background-task fixtures.
+- Web dev-loop: **25/25** in the isolated account (last full pass; the suite
+  has since grown to 34 cases), including the cache, queued-prompt,
+  injected-turn and background-task fixtures.
 - iOS: `scripts/ios-sim-loop.mjs` restores the isolated account and captures
   `.dev-loop/artifacts/ios-home.png`. Maestro passes: `home-layout`,
   `activity-rail-fixture`, `inspector-fixture`, `settings-surface`,
@@ -348,13 +453,19 @@ Open items carried inside Batch F:
   the mark until restarted;
 - no CHANGELOG entry in this repository, per the plan.
 
-Next after these measurements: Batch A (remaining page surfaces).
+Batch A is now implemented (A1–A4), and Batch C is the chosen next batch;
+its review and implementation order are in
+[`plans/batch-c-visual-foundations.md`](plans/batch-c-visual-foundations.md).
+The remaining Batch A follow-ups and the open decisions are in section 8.
 
 ## 8. Questions for review
 
-1. Confirm that **only** Project/Workspace/Worktree grouping and the memory
-   graph are indefinitely deferred, and everything else in section 6 is active.
-2. What order should the batches take, and which batch is first?
+1. **Confirmed in review:** only Project/Workspace/Worktree grouping and the
+   memory graph are indefinitely deferred; everything else in section 6 is
+   active.
+2. Batch C is the chosen next batch; its review is in
+   [`plans/batch-c-visual-foundations.md`](plans/batch-c-visual-foundations.md).
+   Should Batch B (attachments) follow C, or wait for another trigger?
 3. Is native-client migration a review item now (Batch D), or should that
    review wait for a specific trigger?
 4. Should desktop integration (Batch E) be reviewed as reference-only vs

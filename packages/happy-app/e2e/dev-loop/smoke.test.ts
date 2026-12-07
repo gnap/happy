@@ -218,6 +218,17 @@ test('the chat surface keeps the flat transcript rhythm', async ({ context, page
     await page.getByTestId('composer-attach').click();
     await expect(page.getByTestId('attach-photos')).toBeVisible();
     await expect(page.getByTestId('attach-files')).toBeVisible();
+    // The menu is the platform material, not an opaque surface: Chromium gets
+    // the browser's backdrop-filter from the shared glass surface.
+    const glass = page.getByTestId('floating-overlay-glass');
+    await expect(glass).toBeVisible();
+    const glassFilter = await glass.evaluate((element) => {
+        const style = getComputedStyle(element);
+        return (style as CSSStyleDeclaration & { webkitBackdropFilter?: string }).backdropFilter
+            || (style as CSSStyleDeclaration & { webkitBackdropFilter?: string }).webkitBackdropFilter
+            || 'none';
+    });
+    expect(glassFilter).not.toBe('none');
     await page.mouse.click(8, 8);
 
     // One control opens a two-level menu: Model and (only for a model that
@@ -566,7 +577,10 @@ test('the right sidebar hosts the session, files and diff panes as tabs', async 
     await page.getByTestId('inspector-tab-session').click();
     const sessionPanel = page.getByTestId('inspector-session');
     await expect(sessionPanel).toBeVisible();
-    await expect(sessionPanel.getByText('/tmp/happy-dev-session', { exact: true })).toBeVisible();
+    // macOS resolves /tmp to /private/tmp; the fixture may carry either spelling.
+    await expect(
+        sessionPanel.getByText(/^\/(private\/)?tmp\/happy-dev-session$/),
+    ).toBeVisible();
 
     await page.getByTestId('inspector-tab-files').click();
     await expect(page.getByTestId('inspector-files')).toBeVisible();

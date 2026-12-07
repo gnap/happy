@@ -10,7 +10,7 @@ appId: ${APP_ID}
       id: "home-account-pill"
     timeout: 120000
 - tapOn:
-    id: "session-row-cmx9yj18t00h1ogoilrv5coqy"
+    id: "session-row-.*"
 - extendedWaitUntil:
     visible:
       id: "composer-input"
@@ -18,6 +18,8 @@ appId: ${APP_ID}
 - waitForAnimationToEnd
 - assertVisible:
     id: "chat-title"
+- assertVisible:
+    id: "chat-title-glass"
 - assertVisible:
     id: "chat-model"
 - assertVisible:

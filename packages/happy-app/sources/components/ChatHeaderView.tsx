@@ -1,13 +1,14 @@
 import * as React from 'react';
 import { View, Text, StyleSheet, Platform, Pressable, useWindowDimensions } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import { Ionicons, MaterialCommunityIcons } from '@expo/vector-icons';
+import { Ionicons, Octicons } from '@expo/vector-icons';
 import { useRouter } from 'expo-router';
 import { Avatar } from '@/components/Avatar';
 import { Typography } from '@/constants/Typography';
 import { useHeaderHeight, useHasSidebar } from '@/utils/responsive';
 import { useUnistyles } from 'react-native-unistyles';
 import { useSidebar } from './SidebarContext';
+import { GlassGroup, GlassSurface } from './GlassSurface';
 import { t } from '@/text';
 
 interface ChatHeaderViewProps {
@@ -82,18 +83,17 @@ export const ChatHeaderView: React.FC<ChatHeaderViewProps> = ({
     if (Platform.OS === 'ios' && !hasSidebar) {
         return (
             <View style={[styles.phoneContainer, { paddingTop: landscape ? 0 : insets.top }]}>
-                <View style={styles.phoneRow}>
+                <GlassGroup spacing={0} style={styles.phoneRow}>
                     <Pressable
                         onPress={handleBackPress}
-                        style={[styles.phoneCircle, {
-                            backgroundColor: theme.colors.surface,
-                            borderColor: theme.colors.divider,
-                        }]}
+                        style={styles.phoneButton}
                         hitSlop={8}
                         accessibilityRole="button"
                         accessibilityLabel={t('common.back')}
                     >
-                        <Ionicons name="chevron-back" size={22} color={theme.colors.text} />
+                        <GlassSurface radius={20} style={styles.phoneCircle}>
+                            <Ionicons name="chevron-back" size={22} color={theme.colors.text} />
+                        </GlassSurface>
                     </Pressable>
 
                     <View pointerEvents="box-none" style={styles.phoneTitleWrap}>
@@ -101,19 +101,21 @@ export const ChatHeaderView: React.FC<ChatHeaderViewProps> = ({
                             testID="chat-title"
                             onPress={onAvatarPress}
                             disabled={!onAvatarPress}
-                            style={[styles.phoneTitleCapsule, {
-                                backgroundColor: theme.colors.surface,
-                                borderColor: theme.colors.divider,
-                            }]}
                             accessibilityRole="button"
                             accessibilityLabel={title}
                         >
-                            <Text numberOfLines={1} ellipsizeMode="tail" style={[styles.phoneTitle, { color: theme.colors.text }]}>
-                                {title}
-                            </Text>
-                            <Text style={[styles.phoneStatus, { color: isLive ? theme.colors.success : theme.colors.textSecondary }]}>
-                                {isLive ? t('status.online') : t('status.offline')}
-                            </Text>
+                            <GlassSurface
+                                testID="chat-title-glass"
+                                radius={18}
+                                style={styles.phoneTitleCapsule}
+                            >
+                                <Text numberOfLines={1} ellipsizeMode="tail" style={[styles.phoneTitle, { color: theme.colors.text }]}>
+                                    {title}
+                                </Text>
+                                <Text style={[styles.phoneStatus, { color: isLive ? theme.colors.success : theme.colors.textSecondary }]}>
+                                    {isLive ? t('status.online') : t('status.offline')}
+                                </Text>
+                            </GlassSurface>
                         </Pressable>
                     </View>
 
@@ -129,15 +131,12 @@ export const ChatHeaderView: React.FC<ChatHeaderViewProps> = ({
                             </Text>
                         ) : null}
                         {rightActions ? (
-                            <View style={[styles.phoneCircle, {
-                                backgroundColor: theme.colors.surface,
-                                borderColor: theme.colors.divider,
-                            }]}>
+                            <GlassSurface radius={20} style={styles.phoneCircle}>
                                 {rightActions}
-                            </View>
+                            </GlassSurface>
                         ) : null}
                     </View>
-                </View>
+                </GlassGroup>
             </View>
         );
     }
@@ -150,9 +149,9 @@ export const ChatHeaderView: React.FC<ChatHeaderViewProps> = ({
             accessibilityRole="button"
             accessibilityLabel={t('sidebar.toggle')}
         >
-            <MaterialCommunityIcons
-                name="page-layout-sidebar-left"
-                size={24}
+            <Octicons
+                name={sidebar.isCollapsed ? 'sidebar-expand' : 'sidebar-collapse'}
+                size={20}
                 color={theme.colors.header.tint}
                 style={{ opacity: sidebar.isCollapsed ? 0.55 : 1 }}
             />
@@ -301,18 +300,20 @@ const styles = StyleSheet.create({
         justifyContent: 'space-between',
         paddingHorizontal: 12,
     },
-    phoneCircle: {
+    phoneButton: {
         width: 40,
         height: 40,
-        borderRadius: 20,
-        alignItems: 'center',
-        justifyContent: 'center',
-        borderWidth: StyleSheet.hairlineWidth,
         shadowColor: '#000',
         shadowOffset: { width: 0, height: 2 },
         shadowOpacity: 0.12,
         shadowRadius: 8,
         elevation: 4,
+    },
+    phoneCircle: {
+        width: 40,
+        height: 40,
+        alignItems: 'center',
+        justifyContent: 'center',
     },
     phoneRight: {
         flexDirection: 'row',
@@ -340,8 +341,6 @@ const styles = StyleSheet.create({
         alignItems: 'center',
         paddingHorizontal: 16,
         paddingVertical: 4,
-        borderRadius: 18,
-        borderWidth: StyleSheet.hairlineWidth,
     },
     phoneTitle: {
         fontSize: 16,

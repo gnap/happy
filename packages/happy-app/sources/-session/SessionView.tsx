@@ -34,7 +34,7 @@ import { useSessionChannel } from '@/hooks/useSessionChannel';
 import { formatPathRelativeToHome, getSessionAvatarId, getSessionName, useSessionStatus } from '@/utils/sessionUtils';
 import { getActiveGoal } from '@/utils/goalUtils';
 import { isVersionSupported, MINIMUM_CLI_VERSION } from '@/utils/versionUtils';
-import { Ionicons, MaterialCommunityIcons } from '@expo/vector-icons';
+import { Ionicons, Octicons } from '@expo/vector-icons';
 import { useEffect } from 'react';
 import { useRouter, useFocusEffect } from 'expo-router';
 import * as React from 'react';
@@ -264,11 +264,16 @@ export const SessionView = React.memo((props: { id: string }) => {
                                     justifyContent: 'center',
                                 }}
                             >
-                                <MaterialCommunityIcons
-                                    name="page-layout-sidebar-right"
-                                    size={22}
+                                <Octicons
+                                    name={(activityRailShown || (activityDrawerAvailable && activityDrawerOpen))
+                                        ? 'sidebar-collapse'
+                                        : 'sidebar-expand'}
+                                    size={20}
                                     color={theme.colors.header.tint}
-                                    style={{ opacity: (activityRailShown || (activityDrawerAvailable && activityDrawerOpen)) ? 1 : 0.55 }}
+                                    style={{
+                                        opacity: (activityRailShown || (activityDrawerAvailable && activityDrawerOpen)) ? 1 : 0.55,
+                                        transform: [{ scaleX: -1 }],
+                                    }}
                                 />
                             </Pressable>
                         ) : undefined}
