@@ -210,8 +210,8 @@ Before saying a UI change is done:
   stuck-tool and out-of-window turns, steering, task-end, cache hydration/scrollback, dev pages,
   the tabbed inspector fixture, the file-viewer fixture, the diff gutter fixture in light and
   dark, the seeded tool row opening its full diff detail, the archive divider revealing the
-  archived fixture, the project/flat grouping switch, and the experimental Antigravity picker
-  and session effort scale.
+  archived fixture, the project/flat grouping switch, the experimental Antigravity picker, the
+  Antigravity profile type, and the Antigravity session effort scale.
 - iOS: `.maestro/activity-rail-fixture.yml` — Settings → Developer Tools → Unit Tests → Activity
   Rail Fixture, with screenshots.
 - iOS: `.maestro/chat-header.yml` — the phone conversation header: title/info capsule, model,
@@ -234,3 +234,5 @@ Before saying a UI change is done:
   project's header, flat folds it away, and project grouping is restored afterwards.
 - iOS: `.maestro/new-session-antigravity.yml` — enable experiments, open the new-session
   compose, pick Antigravity in the harness sheet and assert the Gemini 4 Neon catalog.
+- iOS: `.maestro/profile-antigravity.yml` — Settings → Profiles → Add Profile, choose
+  Antigravity in the agent picker and assert the field shows it.

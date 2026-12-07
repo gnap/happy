@@ -6,8 +6,9 @@ CLI harness maps `agy`, authenticates with `gemini-api-key` when the profile
 supplies a key, applies the ACP `thought_level` alongside model and mode, and
 the daemon can spawn it. The App detects `agy`, offers Antigravity behind the
 experiments flag, publishes its model/permission catalogs, recognizes the
-`agy` session flavor and uses the advertised effort values. The official
-installer placed `agy` **1.5.25** at `~/.local/bin/agy` (checksum verified);
+`agy` session flavor and uses the advertised effort values. Profiles can be
+saved as the Antigravity type (or stay Gemini-family). The official installer
+placed `agy` **1.5.25** at `~/.local/bin/agy` (checksum verified);
 its ACP `initialize` answers protocol 1 as "Antigravity ACP Server" and
 advertises `oauth-personal`, `oauth-business`, `gemini-api-key` and
 `agent-platform`. The CLI resolves that install path and enforces >= 1.5.5.
@@ -158,11 +159,11 @@ Implemented 2026-12-07 (CLI `db0ca11eb` / `3acb057cd`, App `884cf8c1b`):
 - the dev loop seeds `happy-dev-agy` with ACP-shaped metadata; the web suite
   covers the experimental picker and the session's model/effort selector, and
   `.maestro/new-session-antigravity.yml` covers the native picker;
-- verification: App typecheck; 18 targeted App unit tests; full web dev-loop
-  **40 passed / 2 skipped**; CLI typecheck and 60 targeted CLI tests; the iOS
+- verification: App typecheck; targeted App unit tests; full web dev-loop
+  **41 passed / 2 skipped**; CLI typecheck and 64 targeted CLI tests; the iOS
   picker flow passed with `.dev-loop/artifacts/ios-new-session-antigravity.png`;
-- still not run: a real `agy` session (binary not installed, no
-  `GEMINI_API_KEY`), the `>= 1.5.5` preflight, and an end-to-end tool/stop run.
+- still not run: a real authenticated session (no `GEMINI_API_KEY` in this
+  shell) and the end-to-end prompt/tool/stop run.
 
 ### Phase 2b — Profile
 
@@ -173,11 +174,22 @@ Antigravity profile is:
 - `GOOGLE_GEMINI_BASE_URL` = `https://llm-center.modelbest.co`;
 - no `GEMINI_MODEL` (the App's model/effort selection becomes ACP
   `model`/`thought_level`);
-- agent compatibility: **Gemini**, reused for Antigravity via the flavor map,
-  unless the editor is changed to expose a separate Antigravity choice.
+- agent compatibility: **Antigravity** (an explicit `compatibility.agy`), or
+  **Gemini** for profiles written before the field existed; both are accepted
+  for an Antigravity session.
 
-A profile can be created before the harness ships, but it cannot be selected
-for Antigravity until Phase 1 and the App option exist.
+Implemented 2026-12-07 (`773f2631b` CLI, `6f9caa577` App):
+
+- a profile's compatibility map can store `agy`; the profile editor's Agent
+  list now offers **Antigravity** and saving writes `agy: true` with the other
+  agents off;
+- validation keeps the existing Gemini profile working for Antigravity (same
+  key and base URL) while keeping an explicit Antigravity profile out of
+  Gemini sessions; the CLI applies the same rule;
+- `useCLIDetection` also checks `~/.local/bin/agy`, where the official
+  installer puts the binary, because a login shell's PATH may not include it;
+- the web profile test and `.maestro/profile-antigravity.yml` cover selecting
+  the Antigravity type; the profile screen and editor gained stable test ids.
 
 ### Phase 3 — protocol and tests
 

@@ -177,6 +177,14 @@ maestro --device <ios-sim-udid> test -e APP_ID="$APP_ID" \
   packages/happy-app/.maestro/new-session-antigravity.yml
 ```
 
+The profile flow opens Settings → Profiles → Add Profile, opens the Agent picker and selects
+Antigravity:
+
+```bash
+maestro --device <ios-sim-udid> test -e APP_ID="$APP_ID" \
+  packages/happy-app/.maestro/profile-antigravity.yml
+```
+
 It goes Settings → Developer Tools → Session Inspector Fixture by `testID`
 (`settings-developer-tools`, `dev-inspector-fixture`), so it does not depend on Maestro seeing
 `Item` text. The activity flow's Unit Tests stop verifies the in-app test page layout and produces
@@ -320,6 +328,8 @@ Validated screenshots in this worktree:
 | `.dev-loop/artifacts/ios-new-session-antigravity.png` | iOS new session with the Antigravity harness and Gemini 4 Neon |
 | `.dev-loop/artifacts/new-session-antigravity.png` | web new session with Antigravity selected |
 | `.dev-loop/artifacts/session-antigravity-effort.png` | web Antigravity session with the low/high effort menu |
+| `.dev-loop/artifacts/profile-antigravity-type.png` | web profile editor with the Antigravity agent type |
+| `.dev-loop/artifacts/ios-profile-antigravity.png` | iOS profile editor with Antigravity selected |
 
 ### PGlite byte fields
 
