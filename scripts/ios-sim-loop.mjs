@@ -183,8 +183,14 @@ function parseNativePerf(text) {
             })),
         cacheSaves: matchAll(/messageCache: saved (\d+) messages for \S+ .*? in (\d+)ms \(reducer state (\d+)ms\)/g)
             .map((m) => ({ messages: Number(m[1]), totalMs: Number(m[2]), reducerStateMs: Number(m[3]) })),
-        listCacheSaves: matchAll(/sessionsListCache: saved (\d+) sessions .*? in (\d+)ms/g)
-            .map((m) => ({ sessions: Number(m[1]), totalMs: Number(m[2]) })),
+        listCacheSaves: matchAll(/sessionsListCache: saved (\d+) sessions .*? in (\d+)ms(?: \(hot (\d+)ms, db init (\d+)ms, serialize (\d+)ms, write (\d+)ms\))?/g)
+            .map((m) => ({
+                sessions: Number(m[1]), totalMs: Number(m[2]),
+                hotMs: m[3] ? Number(m[3]) : null,
+                initMs: m[4] ? Number(m[4]) : null,
+                serializeMs: m[5] ? Number(m[5]) : null,
+                writeMs: m[6] ? Number(m[6]) : null,
+            })),
         frameProbes: matchAll(/(?<!ui)frameProbe (\S+): elapsed=(\d+)ms frames=(\d+) p50=([\d.]+) p95=([\d.]+) max=([\d.]+)(?: maxAt=(\d+))? dropped=(\d+) ratio=([\d.]+)/g)
             .map((m) => ({
                 sessionId: m[1], elapsedMs: Number(m[2]), frames: Number(m[3]),
@@ -259,6 +265,10 @@ function writeNativePerfReport(runs, bundleId) {
                 : '—';
         return `| ${run.label} | ${read ? `${read.totalMs}ms (hydrate ${read.hydrateMs}ms, ${read.messages} msgs)` : '—'} | ${cache} | ${fetch ? `${fetch.totalMs}ms (keys ${fetch.keyDecryptMs} + meta ${fetch.metadataDecryptMs}, yield ${fetch.yieldMs})` : '—'} | ${formatFrame(frame)} | ${formatFrame(uiFrame)} |`;
     });
+    const saveRows = runs.flatMap((run) => run.parsed.listCacheSaves.map((save, index) => (
+        `| ${run.label}${index > 0 ? ` (${index + 1})` : ''} | ${save.totalMs} ms | ` +
+        `${save.hotMs ?? '—'} | ${save.initMs ?? '—'} | ${save.serializeMs ?? '—'} | ${save.writeMs ?? '—'} |`
+    )));
     const markdown = [
         `# iOS performance lane ${report.generatedAt}`,
         '',
@@ -267,6 +277,14 @@ function writeNativePerfReport(runs, bundleId) {
         '| Run | Message read | Cache | fetchSessions | Frames (JS rAF) | Frames (UI thread) |',
         '| --- | ---: | --- | ---: | --- | --- |',
         ...rows,
+        ...(saveRows.length > 0 ? [
+            '',
+            'Session-list cache save (ms):',
+            '',
+            '| Run | total | hot copy | db init | serialize | write |',
+            '| --- | ---: | ---: | ---: | ---: | ---: |',
+            ...saveRows,
+        ] : []),
         '',
         'Raw phase lines are in `ios-perf-latest.json`; screenshots are in the Maestro test output and',
         'under `.dev-loop/artifacts/` when the flow captured them.',

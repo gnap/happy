@@ -1,7 +1,8 @@
 # Performance automation
 
-Status: web, iOS, home-list and Hermes-profile lanes implemented, 2026-12-07.
-The performance-optimization work itself is deliberately deferred; this document
+Status: web, iOS, home-list, streaming-while-scrolling, production-bundle and
+Hermes-profile lanes implemented, 2026-12-08. The remaining item is the
+scroll-time Fabric commit path (measured and documented below); this document
 is the durable method and tool index.
 
 ## Tooling at a glance
@@ -9,6 +10,8 @@ is the durable method and tool index.
 | Tool | Command | Answers |
 | --- | --- | --- |
 | Web lane | `node scripts/dev-loop.mjs --perf` | cold/warm open, cache, paging, JS frames, heap, budgets |
+| Streaming lane | `HAPPY_DEV_LOOP_STREAM=1` on the running loop | frame pacing with live messages appended while scrolling |
+| Production lane | `node scripts/dev-loop.mjs --perf-production` | the exported minified bundle on the same fixtures and budgets |
 | iOS lane | `node scripts/ios-sim-loop.mjs --perf` | native phase timings, JS + UI frame probes, cache save |
 | Hermes CPU profile | `node scripts/ios-hermes-profile.mjs` | which functions own the JS self-time during a scripted scroll |
 | Frame Probe | Settings → Developer Tools → Frame Probe | live `frameProbe` / `uiFrameProbe` lines in Metro |
@@ -33,6 +36,18 @@ node scripts/dev-loop.mjs --perf
 # same, but leave the server + web App running for inspection
 node scripts/dev-loop.mjs --perf --keep
 
+# the exported, minified web bundle instead of the dev server
+node scripts/dev-loop.mjs --perf-production
+
+# streaming-while-scrolling against a kept loop
+cd packages/happy-app
+HAPPY_DEV_LOOP_STREAM=1 \
+HAPPY_DEV_LOOP_ACCOUNT=../../.dev-loop/account.json \
+HAPPY_DEV_LOOP_SERVER_URL=http://127.0.0.1:3305 \
+HAPPY_DEV_LOOP_ARTIFACTS=../../.dev-loop/artifacts \
+npx playwright test -c playwright.dev-loop.config.ts e2e/dev-loop/perf.test.ts \
+  -g "scrolling through history"
+
 # against a loop that is already running
 cd packages/happy-app
 HAPPY_DEV_LOOP_ACCOUNT=../../.dev-loop/account.json \
@@ -43,7 +58,10 @@ yarn test:e2e:perf
 `--perf` implies `HAPPY_DEV_LOOP_LARGE=1` and runs only
 `e2e/dev-loop/perf.test.ts`; the normal dev-loop suite is unchanged. The perf
 test skips itself when the large fixture is not requested, so the default
-suite stays light.
+suite stays light. `--perf-production` also exports the web bundle and serves
+it statically on `HAPPY_DEV_LOOP_WEB_PORT` (use a port other than the running
+dev server's 8082); the same-machine baseline is dev-bundle-only and is turned
+off there.
 
 ## What is measured
 
@@ -179,6 +197,35 @@ pages), accumulates the rows, and applies them once; the App log reports
 `250 sessions (full, 2 pages)`. The lane's oldest-fixture assertion keeps the
 truncation from returning.
 
+## Streaming while scrolling
+
+The `happy-dev-stream` fixture starts with 400 settled messages. The test opens
+it, moves off the newest edge so the reader is scrolling history, then appends
+**80 live messages** one at a time through the server API (`POST
+/v3/sessions/:id/messages`) every 40 ms while it scrolls between the current
+position and the older edge. Returning to the newest edge proves the live rows
+were applied, not dropped while away. The report tests the interaction the
+native assessment calls the ceiling: a turn arriving while the reader scrolls.
+
+First run: frame p50/p95 **15.5/21.2 ms**, **1/193 dropped (0.5%)**, all 80
+live messages applied. Artifacts: `perf-stream-latest.{json,md}`.
+
+## Production-bundle lane
+
+`node scripts/dev-loop.mjs --perf-production` exports the web App with
+`expo export --platform web`, serves it from `scripts/static-web-server.mjs`,
+and runs the same perf spec. Use `HAPPY_DEV_LOOP_WEB_PORT` (e.g. 8084) when the
+dev web is still on 8082. The production build strips the App's phase logs, so
+cache/message/fetch columns are empty; frame pacing, heap, cold/warm open and
+the hard budgets still apply. The same-machine baseline is a dev-bundle number
+and is disabled for this lane.
+
+First run: cold open **145 ms**, warm reload **420 ms**, frame p50/p95
+**19.5/30.2 ms**, **17/387 dropped (4.4%)**, heap **18.4 → 36.8 MB**, 30
+scroll rounds reached message **1544** (the dev lane reached ~1600). The
+minified bundle is lighter on heap but its reload boot is slower than the
+already-hot dev server; both are far inside the cold/warm budgets.
+
 ## Artifacts
 
 Every run writes:
@@ -188,7 +235,9 @@ Every run writes:
 - `.dev-loop/artifacts/perf-latest.md` — the same summary a human reads;
 - `.dev-loop/artifacts/perf-large-open.png` — the opened session;
 - `.dev-loop/artifacts/perf-home-latest.{json,md}` — the home-list lane's render,
-  frame and reach results.
+  frame and reach results;
+- `.dev-loop/artifacts/perf-stream-latest.{json,md}` — the streaming-while-scrolling
+  lane's frame pacing and sent-message count.
 
 Most numbers are also printed to the Playwright console.
 
@@ -221,9 +270,10 @@ trade-off; commit the new file with the change that moved the number.
   CDP's `TaskDuration`/`ScriptDuration` read 0 in this setup. Frame pacing and
   the App's phase logs are the signals that currently work. Do not add a
   long-task budget until the probe is proven.
-- **One fixture shape per lane.** The message lane covers a long conversation;
-  the home-list lane below covers a large grouped list. Streaming-while-scrolling
-  and background tasks are still separate scenarios, not seeded here.
+- **One fixture shape per lane.** The message lane covers a long conversation,
+  the home-list lane a large grouped list, and the streaming lane live appends
+  while scrolling. Background tasks are still their own scenario, not seeded
+  here.
 
 ## Hermes CPU profile (iOS)
 
@@ -257,8 +307,35 @@ window** (~10 s); the re-profile removed that hotspot. Lesson: a probe has to be
 budget it measures.
 
 After the fix the JS max is still ~250–276 ms, so it is real, not probe overhead: a cluster of
-Fabric commits, context propagation and young-gen GC during the scroll. The next optimization is
+Fabric commits, context propagation and young-gen GC during the scroll. The next optimization was
 the list/row update path (window recycling), not a crypto or cache change.
+
+### Window-recycling evaluation (2026-12-08)
+
+Both recycling lists already in the dependency tree were tried on the chat and reverted; the
+current FlatList remains the better measured choice:
+
+- **FlashList 2.0.2** has no `inverted` prop. A non-inverted configuration
+  (`data` oldest→newest, `maintainVisibleContentPosition` with
+  `startRenderingFromBottom`/autoscroll, `onStartReached`) worked, but on the web
+  lane it measured p95 **34.5–34.7 ms** and **5.4–6.5%** dropped (the FlatList
+  lane: p95 ~29.7, 2.2%) and left **84 MB** of JS heap after the scroll (49 MB);
+  the iOS open path spiked to **197.6/253.9 ms** (FlatList spike is later, in
+  the scroll) and warm message read rose to **455 ms** (270 ms). The Hermes
+  profile showed less `createTask`/`completeRoot`/`appendChild` per second but
+  added `measureLayout`/`reportMeasure`, left context propagation unchanged,
+  and the 12-swipe run paged more history per swipe, so the workloads were not
+  comparable enough to call it a win.
+- **LegendList 2.0.0-beta.3** also requires a non-inverted chat and, with this
+  App's row components on React 19/RN 0.86, hit a hook-order crash (`Rendered
+  fewer hooks than expected`); its web build also imports
+  `unstable_batchedUpdates`, which react-native-web 0.21 no longer exports. It
+  is not a drop-in replacement for this list without a larger rewrite.
+
+The remaining cost is the Fabric commit/context-propagation path in the rows
+themselves (`createTask` and `completeRoot` still lead the profile), not the
+number of mounted cells. That needs a row-level context/memoization change,
+measured with the same Hermes profile.
 
 ## What the lane has found
 
@@ -288,20 +365,21 @@ crypto. The lane now separates **work** from **yield wait**: the warm fetch is
 other work (hot window, render), not decryption. The same split was applied to
 the web report.
 
-The session-list cache save measured **1.1–1.3 s** in both runs. That is wall
-time waiting behind the SQLite preload/queue (the preload itself is ~1.2 s on
-the simulator), not the 7-session JSON write; it is still worth tracing, but it
-is not a crypto cost.
+The session-list cache save measured **1.1–1.3 s** in both runs. Splitting the
+save into its phases confirmed where it goes: cold **1383 ms = hot copy 1 +
+SQLite init 1353 + serialize 0 + write 29**; warm **1493 ms = hot 0 + init
+1445 + write 48**; the second save in each run is ~150 ms (init 108–115, write
+43–44). The cost is the cold-start SQLite open/schema exec, not the list write.
+The save is fire-and-forget and runs alongside startup, so this wait is not UI
+time; the lane now reports the phases and the iOS report has a separate save
+table.
 
 ## Next slices
 
-1. Reduce the scroll-time Fabric commit/row-update cost — the Hermes profile
-   puts `completeRoot` at ~782 ms and context propagation at ~398 ms over the
-   run. Window recycling (the `FlashList`/`LegendList` swap already in the
-   dependency tree) is the first candidate; re-run the profile to prove it.
-2. Trace the native session-list cache save (**1.1–1.3 s**): it waits on the
-   SQLite preload/queue, not the 7-session write.
-3. A streaming-while-scrolling scenario; this is the interaction the native
-   performance assessment calls the ceiling.
-4. A production-bundle web run, so the budget is not measured only against the
-   dev bundle.
+1. The Hermes profile now leads with `createTask` (~989 ms / 137 s) and
+   `completeRoot` (~696 ms), with `propagateParentContextChanges` (~652 ms)
+   unchanged by the list swap. Attack the row-level context propagation and
+   commit scope (memoized provider values, narrower subscriptions) and re-run
+   `node scripts/ios-hermes-profile.mjs` against the same flow.
+2. A native (release-build) streaming-while-scrolling lane and a release iOS
+   timing run; the web streaming and production lanes now cover the web half.

@@ -124,6 +124,7 @@ export async function saveSessionsListCache(sessions: SessionListEntry[], encryp
     // Synchronous copy first: the next cold start draws the list from it, and the database write
     // below is the archive rather than the source of the first frame.
     const store = getSyncStore();
+    const hotStartedAt = Date.now();
     if (store) {
         const hotJson = JSON.stringify({
             sessions,
@@ -142,16 +143,29 @@ export async function saveSessionsListCache(sessions: SessionListEntry[], encryp
             // The archive below still has it; the next start pays the asynchronous path.
         }
     }
+    const hotMs = Date.now() - hotStartedAt;
     try {
         const db = getSessionCacheDB();
+        // On native this is the cold-start SQLite open/schema exec. The save is fire-and-forget,
+        // so this wait is not UI time; splitting it out keeps the lane from reading 1.4s of
+        // database startup as a 1.4s write.
+        const initStartedAt = Date.now();
+        await db.initialize();
+        const initMs = Date.now() - initStartedAt;
+        const serializeStartedAt = Date.now();
+        const sessionsJson = JSON.stringify(sessions);
+        const serializeMs = Date.now() - serializeStartedAt;
+        const writeStartedAt = Date.now();
         await db.saveSessionsListCache({
-            sessionsJson: JSON.stringify(sessions),
+            sessionsJson,
             cachedAt,
             encryptionKeysJson: keysJson,
         });
+        const writeMs = Date.now() - writeStartedAt;
         console.warn(
             `📦 sessionsListCache: saved ${sessions.length} sessions ` +
-            `(keys=${encryptionKeys ? Object.keys(encryptionKeys).length : 0}) in ${Date.now() - startedAt}ms`
+            `(keys=${encryptionKeys ? Object.keys(encryptionKeys).length : 0}) in ${Date.now() - startedAt}ms ` +
+            `(hot ${hotMs}ms, db init ${initMs}ms, serialize ${serializeMs}ms, write ${writeMs}ms)`
         );
     } catch (err) {
         console.warn(`📦 sessionsListCache: save error: ${err}`);
