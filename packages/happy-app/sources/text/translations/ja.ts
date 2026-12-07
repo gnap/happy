@@ -417,6 +417,9 @@ export const ja: TranslationStructure = {
         showLess: '表示を減らす',
         showArchived: 'アーカイブを表示',
         hideArchived: 'アーカイブを非表示',
+        groupingTitle: 'グループ化',
+        flatList: 'フラットリスト',
+        groupByProject: 'プロジェクト別',
     },
 
     commandPalette: {

@@ -1,0 +1,66 @@
+appId: ${APP_ID}
+---
+# The home filter: project grouping shows the seeded project's header, flat keeps the session
+# row but folds the project (and machine) lines away. Voice is deliberately absent.
+#
+#   PROJECT_SESSION_ID=$(cat .dev-loop/happy-dev-project-id)
+#   maestro --device <ios-sim-udid> test -e APP_ID="$APP_ID" \
+#     -e PROJECT_SESSION_ID="$PROJECT_SESSION_ID" test packages/happy-app/.maestro/home-filter.yml
+- stopApp
+- launchApp:
+    stopApp: true
+- extendedWaitUntil:
+    visible:
+      id: "home-account-pill"
+    timeout: 120000
+# Start from project grouping, whatever the last run left behind.
+- tapOn:
+    id: "home-filter"
+- extendedWaitUntil:
+    visible:
+      id: "home-filter-menu"
+    timeout: 30000
+- takeScreenshot: "home-filter-menu"
+- tapOn:
+    id: "filter-group-project"
+- scrollUntilVisible:
+    element:
+      id: "session-row-${PROJECT_SESSION_ID}"
+    direction: DOWN
+    timeout: 30000
+- assertVisible:
+    id: "project-group-~/happy-dev-project"
+- takeScreenshot: "home-filter-project"
+# Flat keeps the same row and folds the project header away.
+- tapOn:
+    id: "home-filter"
+- extendedWaitUntil:
+    visible:
+      id: "home-filter-menu"
+    timeout: 30000
+- tapOn:
+    id: "filter-group-flat"
+- scrollUntilVisible:
+    element:
+      id: "session-row-${PROJECT_SESSION_ID}"
+    direction: DOWN
+    timeout: 30000
+- assertNotVisible:
+    id: "project-group-~/happy-dev-project"
+- takeScreenshot: "home-filter-flat"
+# Leave the home in project grouping.
+- tapOn:
+    id: "home-filter"
+- extendedWaitUntil:
+    visible:
+      id: "home-filter-menu"
+    timeout: 30000
+- tapOn:
+    id: "filter-group-project"
+- scrollUntilVisible:
+    element:
+      id: "project-group-~/happy-dev-project"
+    direction: DOWN
+    timeout: 30000
+- assertVisible:
+    id: "project-group-~/happy-dev-project"

@@ -361,6 +361,9 @@ export const zhHans: TranslationStructure = {
         showLess: '收起',
         showArchived: '显示已归档',
         hideArchived: '隐藏已归档',
+        groupingTitle: '分组',
+        flatList: '平铺列表',
+        groupByProject: '按项目分组',
     },
 
     commandPalette: {

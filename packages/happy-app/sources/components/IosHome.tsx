@@ -9,7 +9,7 @@ import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { SessionsListWrapper } from './SessionsListWrapper';
 import { Typography } from '@/constants/Typography';
 import { layout } from './layout';
-import { useProfile } from '@/sync/storage';
+import { useProfile, useSettingMutable } from '@/sync/storage';
 import { getDisplayName } from '@/sync/profile';
 import { t } from '@/text';
 
@@ -26,6 +26,8 @@ export const IosHome = React.memo(() => {
     const insets = useSafeAreaInsets();
     const profile = useProfile();
     const accountName = getDisplayName(profile) ?? t('sidebar.sessionsTitle');
+    const [grouping, setGrouping] = useSettingMutable('sessionListGrouping');
+    const [filterOpen, setFilterOpen] = React.useState(false);
 
     return (
         <View style={[styles.container, { paddingTop: insets.top + 8 }]}>
@@ -51,6 +53,15 @@ export const IosHome = React.memo(() => {
 
                 <View style={styles.actionsPill}>
                     <Pressable
+                        testID="home-filter"
+                        onPress={() => setFilterOpen((open) => !open)}
+                        style={({ pressed }) => [styles.iconButton, { opacity: pressed ? 0.6 : 1 }]}
+                        accessibilityRole="button"
+                        accessibilityLabel={t('session.groupingTitle')}
+                    >
+                        <Ionicons name="filter-outline" size={20} color={theme.colors.text} />
+                    </Pressable>
+                    <Pressable
                         testID="home-settings"
                         onPress={() => router.push('/settings')}
                         style={({ pressed }) => [styles.iconButton, { opacity: pressed ? 0.6 : 1 }]}
@@ -61,6 +72,42 @@ export const IosHome = React.memo(() => {
                     </Pressable>
                 </View>
             </View>
+
+            {filterOpen && (
+                <>
+                    <Pressable
+                        testID="home-filter-backdrop"
+                        onPress={() => setFilterOpen(false)}
+                        style={styles.filterBackdrop}
+                    />
+                    <View testID="home-filter-menu" style={[styles.filterMenu, { top: insets.top + 60 }]}>
+                        <Text style={styles.filterMenuTitle}>{t('session.groupingTitle')}</Text>
+                        {([
+                            { key: 'flat' as const, label: t('session.flatList') },
+                            { key: 'project' as const, label: t('session.groupByProject') },
+                        ]).map((option) => (
+                            <Pressable
+                                key={option.key}
+                                testID={`filter-group-${option.key}`}
+                                onPress={() => {
+                                    setGrouping(option.key);
+                                    setFilterOpen(false);
+                                }}
+                                accessibilityRole="button"
+                                accessibilityState={{ selected: grouping === option.key }}
+                                style={({ pressed }) => [styles.filterOption, { opacity: pressed ? 0.6 : 1 }]}
+                            >
+                                <View style={styles.filterCheckSlot}>
+                                    {grouping === option.key && (
+                                        <Ionicons name="checkmark" size={16} color={theme.colors.text} />
+                                    )}
+                                </View>
+                                <Text style={styles.filterOptionLabel}>{option.label}</Text>
+                            </Pressable>
+                        ))}
+                    </View>
+                </>
+            )}
 
             <View style={styles.list}>
                 <SessionsListWrapper />
@@ -134,6 +181,53 @@ const stylesheet = StyleSheet.create((theme) => ({
         alignItems: 'center',
         justifyContent: 'center',
         borderRadius: 18,
+    },
+    /** The home filter's popover, under the actions pill; the backdrop dismisses it. */
+    filterBackdrop: {
+        ...StyleSheet.absoluteFillObject,
+        zIndex: 10,
+    },
+    filterMenu: {
+        position: 'absolute',
+        right: 16,
+        width: 224,
+        zIndex: 11,
+        paddingVertical: 6,
+        borderRadius: 16,
+        borderWidth: StyleSheet.hairlineWidth,
+        borderColor: theme.colors.divider,
+        backgroundColor: theme.colors.surface,
+        shadowColor: theme.colors.shadow.color,
+        shadowOffset: { width: 0, height: 6 },
+        shadowOpacity: 0.16,
+        shadowRadius: 16,
+        elevation: 8,
+    },
+    filterMenuTitle: {
+        paddingHorizontal: 14,
+        paddingTop: 8,
+        paddingBottom: 6,
+        fontSize: 11,
+        letterSpacing: 0.6,
+        textTransform: 'uppercase',
+        color: theme.colors.textSecondary,
+        ...Typography.ui('semiBold'),
+    },
+    filterOption: {
+        flexDirection: 'row',
+        alignItems: 'center',
+        gap: 8,
+        height: 40,
+        paddingHorizontal: 14,
+    },
+    filterCheckSlot: {
+        width: 16,
+        alignItems: 'center',
+    },
+    filterOptionLabel: {
+        fontSize: 15,
+        color: theme.colors.text,
+        ...Typography.ui('medium'),
     },
     list: {
         flex: 1,

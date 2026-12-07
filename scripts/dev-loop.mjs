@@ -42,6 +42,8 @@ const artifactsDir = path.join(loopDir, 'artifacts');
 const fixtureSessionIdFile = path.join(loopDir, 'happy-dev-session-id');
 /** The archived fixture's id, for the iOS archive-toggle flow. */
 const archivedSessionIdFile = path.join(loopDir, 'happy-dev-archived-id');
+/** The project fixture's id, for the iOS grouping flow. */
+const projectSessionIdFile = path.join(loopDir, 'happy-dev-project-id');
 
 const serverPort = Number(process.env.HAPPY_DEV_LOOP_SERVER_PORT ?? 3305);
 const webPort = Number(process.env.HAPPY_DEV_LOOP_WEB_PORT ?? 8082);
@@ -495,6 +497,73 @@ async function seedArchivedSession(account) {
 }
 
 /**
+ * One session inside a project, so the grouping filter has a real project header to show and
+ * fold away. The path and home dir are the shape the list normalizes (`~/happy-dev-project`).
+ */
+async function seedProjectSession(account) {
+    const secret = Buffer.from(account.secret, 'base64url');
+    const now = Date.now();
+    const metadata = {
+        path: '/tmp/happy-dev-project',
+        projectPath: '/tmp/happy-dev-project',
+        homeDir: '/tmp',
+        host: 'dev-loop',
+        version: 'dev-loop',
+        os: 'darwin',
+        machineId: '00000000-0000-4000-8000-000000000000',
+        flavor: 'claude',
+        isWorktree: false,
+        lastTurnEndAt: now,
+        lastMeaningfulMessageAt: now,
+    };
+    const seal = (record) => {
+        const nonce = randomBytes(nacl.secretbox.nonceLength);
+        const ciphertext = nacl.secretbox(Buffer.from(JSON.stringify(record)), nonce, secret);
+        return Buffer.concat([nonce, Buffer.from(ciphertext)]).toString('base64');
+    };
+    const sessionResponse = await fetch(`${serverUrl}/v1/sessions`, {
+        method: 'POST',
+        headers: {
+            authorization: `Bearer ${account.token}`,
+            'content-type': 'application/json',
+        },
+        body: JSON.stringify({ tag: 'happy-dev-project', metadata: seal(metadata), agentState: null }),
+    });
+    if (!sessionResponse.ok) {
+        fail(`project fixture creation failed: ${sessionResponse.status} ${await sessionResponse.text()}`);
+    }
+    const sessionId = (await sessionResponse.json())?.session?.id;
+    if (typeof sessionId !== 'string') {
+        fail('project fixture creation returned no session id');
+    }
+
+    const localId = 'happy-dev-project-1';
+    const message = {
+        role: 'session',
+        content: {
+            id: localId,
+            time: now,
+            role: 'user',
+            ev: { t: 'text', text: 'A session inside a project' },
+        },
+        meta: { sentFrom: 'cli' },
+    };
+    const messageResponse = await fetch(`${serverUrl}/v3/sessions/${encodeURIComponent(sessionId)}/messages`, {
+        method: 'POST',
+        headers: {
+            authorization: `Bearer ${account.token}`,
+            'content-type': 'application/json',
+        },
+        body: JSON.stringify({ messages: [{ content: seal(message), localId }] }),
+    });
+    if (!messageResponse.ok) {
+        fail(`project fixture message failed: ${messageResponse.status} ${await messageResponse.text()}`);
+    }
+    await fsp.writeFile(projectSessionIdFile, `${sessionId}\n`, { mode: 0o600 });
+    log('seeded the happy-dev-project fixture');
+}
+
+/**
  * A session with enough history to exercise cache hydration and scrollback.
  *
  * The single-message layout fixture proves the row and the bubble rhythm; it cannot prove that
@@ -637,6 +706,7 @@ async function main() {
     const account = await ensureAccount();
     await seedDevSession(account);
     await seedArchivedSession(account);
+    await seedProjectSession(account);
     await seedCacheSession(account, { tag: 'happy-dev-cache-claude', flavor: 'claude', count: 260 });
     await seedCacheSession(account, { tag: 'happy-dev-cache-codex', flavor: 'codex', count: 160 });
     // Opt-in large session for the Batch F scrolling measurement. The normal suite stays light.

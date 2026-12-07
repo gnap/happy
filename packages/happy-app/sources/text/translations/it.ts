@@ -414,6 +414,9 @@ export const it: TranslationStructure = {
         showLess: 'Mostra meno',
         showArchived: 'Mostra archiviate',
         hideArchived: 'Nascondi archiviate',
+        groupingTitle: 'Raggruppamento',
+        flatList: 'Elenco piatto',
+        groupByProject: 'Raggruppa per progetto',
     },
 
     commandPalette: {

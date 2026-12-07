@@ -380,6 +380,8 @@ export function SessionsList() {
     const carded = Platform.OS === 'ios' && !hasSidebar;
     const navigateToSession = useNavigateToSession();
     const compactSessionView = useSetting('compactSessionView');
+    const sessionListGrouping = useSetting('sessionListGrouping');
+    const grouped = sessionListGrouping === 'project';
     const router = useRouter();
     const selectable = hasSidebar;
     const experiments = useSetting('experiments');
@@ -481,14 +483,15 @@ export function SessionsList() {
 
     const renderSectionHeader = React.useCallback(({ section }: { section: { header: SessionListViewItem & { selected?: boolean } | null } }) => {
         if (!section.header) return null;
-        // The phone home is session-first: the official list has date headers, not a
-        // project path section over a card.
-        if (carded) return null;
+        // Flat grouping is the same rows with their project and machine lines folded away;
+        // the project grouping is the filter's other choice, on every width.
+        if (!grouped) return null;
         const item = section.header;
         if (item.type !== 'worktree-group') return null;
         const isCollapsed = collapsedProjects.has(item.projectPath);
         return (
             <Pressable
+                testID={`project-group-${item.projectPath}`}
                 onPress={() => setCollapsedProjects(prev => {
                     const next = new Set(prev);
                     if (next.has(item.projectPath)) next.delete(item.projectPath);
@@ -511,7 +514,7 @@ export function SessionsList() {
                 </Text>
             </Pressable>
         );
-    }, [collapsedProjects, carded, hasSidebar, styles.projectGroup, styles.projectGroupTitle]);
+    }, [collapsedProjects, carded, grouped, hasSidebar, styles.projectGroup, styles.projectGroupTitle]);
 
         // Request review
     React.useEffect(() => {
@@ -571,7 +574,7 @@ export function SessionsList() {
                 );
 
             case 'project-group':
-                if (carded) return null;
+                if (!grouped) return null;
                 return (
                     <View style={[styles.projectGroup, carded && styles.projectGroupCarded, hasSidebar && styles.projectGroupSidebar]}>
                         <Text style={[styles.projectGroupTitle, hasSidebar && styles.projectGroupTitleSidebar]}>
@@ -585,6 +588,7 @@ export function SessionsList() {
 
 
             case 'host-group': {
+                if (!grouped) return null;
                 const hostKey = item.projectPath + '|' + item.host;
                 const isHidingOffline = hiddenOfflineHosts.has(hostKey);
                 const hasOffline = item.totalCount > item.onlineCount;
@@ -669,7 +673,7 @@ export function SessionsList() {
             default:
                 return null;
         }
-    }, [pathname, shownData, compactSessionView, collapsedProjects, hiddenOfflineHosts, hasSidebar, carded, showArchived, theme.colors.textSecondary]);
+    }, [pathname, shownData, compactSessionView, grouped, collapsedProjects, hiddenOfflineHosts, hasSidebar, carded, showArchived, theme.colors.textSecondary]);
 
 
     // Remove this section as we'll use FlatList for all items now

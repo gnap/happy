@@ -493,6 +493,9 @@ export const ru: TranslationStructure = {
         showLess: 'Показать меньше',
         showArchived: 'Показать архив',
         hideArchived: 'Скрыть архив',
+        groupingTitle: 'Группировка',
+        flatList: 'Плоский список',
+        groupByProject: 'Группировать по проектам',
     },
 
     commandPalette: {

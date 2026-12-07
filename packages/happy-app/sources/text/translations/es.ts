@@ -359,6 +359,9 @@ export const es: TranslationStructure = {
         showLess: 'Mostrar menos',
         showArchived: 'Mostrar archivadas',
         hideArchived: 'Ocultar archivadas',
+        groupingTitle: 'Agrupación',
+        flatList: 'Lista plana',
+        groupByProject: 'Agrupar por proyecto',
     },
 
     commandPalette: {

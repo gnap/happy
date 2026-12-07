@@ -195,13 +195,16 @@ Before saying a UI change is done:
 - `happy-dev-archived` — one session stamped `lifecycleState: 'archived'` with a three-day-old
   turn-end, id in `.dev-loop/happy-dev-archived-id`; the home's archive divider and day group
   are tested against it.
+- `happy-dev-project` — one session with a `projectPath`/`homeDir`, id in
+  `.dev-loop/happy-dev-project-id`; the project header in the grouping filter is tested
+  against it.
 - `/dev/activity-rail-demo` — populated rail (goal, scheduled, background tasks, sub-agents).
 - Web: `e2e/dev-loop/smoke.test.ts` — authenticated shell, sidebar row rhythm, resizable
   sidebars, chat/composer surface, session info, stop control, settings, settled-turn summaries,
   stuck-tool and out-of-window turns, steering, task-end, cache hydration/scrollback, dev pages,
   the tabbed inspector fixture, the file-viewer fixture, the diff gutter fixture in light and
-  dark, the seeded tool row opening its full diff detail, and the archive divider revealing the
-  archived fixture.
+  dark, the seeded tool row opening its full diff detail, the archive divider revealing the
+  archived fixture, and the project/flat grouping switch.
 - iOS: `.maestro/activity-rail-fixture.yml` — Settings → Developer Tools → Unit Tests → Activity
   Rail Fixture, with screenshots.
 - iOS: `.maestro/chat-header.yml` — the phone conversation header: title/info capsule, model,
@@ -220,3 +223,5 @@ Before saying a UI change is done:
   choose Medium and assert the control reads `Default · Medium`.
 - iOS: `.maestro/archive-toggle.yml` — the home's archive divider: the archived fixture is
   absent, opening the divider reveals it under its day header, collapsing hides it again.
+- iOS: `.maestro/home-filter.yml` — the home filter: project grouping shows the seeded
+  project's header, flat folds it away, and project grouping is restored afterwards.

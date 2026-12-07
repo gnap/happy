@@ -1,11 +1,11 @@
 # Batch A — remaining page surfaces
 
-Status: implementation in progress, 2026-12-07. A0 audit complete, with its
-composer effort presentation and archived-session treatment done; A1 new
-session re-ported; A2 profile head/tiles and section order in; A3 file viewer
-complete; A4 diff frame and the real tool-row flow in. Each section's
-remaining items are listed where they are, and every completed step has a
-web-dev-loop assertion and/or a Maestro flow. Follows the rule in `docs/upstream-port-assessment.md`: a batch
+Status: implementation in progress, 2026-12-07. A0 complete: its composer
+effort presentation, archived-session treatment and project/flat filter are
+in; A1 new session re-ported; A2 profile head/tiles and section order in; A3
+file viewer complete; A4 diff frame and the real tool-row flow in. Each
+section's remaining items are listed where they are, and every completed step
+has a web-dev-loop assertion and/or a Maestro flow. Follows the rule in `docs/upstream-port-assessment.md`: a batch
 is reviewed, refined into small steps, then verified in the dev loop.
 
 Sources of truth for visual/interaction comparison:
@@ -89,12 +89,17 @@ Implemented 2026-12-07:
 - the phone home already suppresses the project path header/project groups and
   does not render diff stats; the update banner rides the list header.
 
-Remaining in A0: the **filter** action and a home-level **voice** entry. The
-native filter chooses flat/project grouping and reaches appearance settings; our
-phone list is deliberately flat, so the filter's grouping half needs a design
-decision before porting. Voice in our App is session-scoped (the composer's
-voice action), so a home call entry is a deliberate difference unless a
-cross-session call target is added.
+- the home **filter** sits beside settings and chooses **project grouping** or
+  a **flat list**. Project grouping is the default: project headers and their
+  machine lines render on the phone, and collapse/expand as before. Flat keeps
+  the same rows and folds those lines away. The choice is the synced
+  `sessionListGrouping` setting (the same key the native client uses), also
+  reachable from Settings → Appearance. Covered by the web grouping test and
+  `.maestro/home-filter.yml` against the seeded `happy-dev-project` session.
+
+A0 is complete. Deliberate difference: the native home's **voice/call** entry is
+not ported. Voice in our App is session-scoped (the composer's voice action),
+and the product does not want a home-level call entry.
 
 Acceptance: each corrected surface has the official source file named and a
 native screenshot with the isolated account; web geometry and an iOS flow

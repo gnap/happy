@@ -360,6 +360,9 @@ export const zhHant: TranslationStructure = {
         showLess: '收合',
         showArchived: '顯示已封存',
         hideArchived: '隱藏已封存',
+        groupingTitle: '分組',
+        flatList: '平面列表',
+        groupByProject: '依專案分組',
     },
 
     commandPalette: {

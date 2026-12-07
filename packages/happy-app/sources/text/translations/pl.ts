@@ -370,6 +370,9 @@ export const pl: TranslationStructure = {
         showLess: 'Pokaż mniej',
         showArchived: 'Pokaż zarchiwizowane',
         hideArchived: 'Ukryj zarchiwizowane',
+        groupingTitle: 'Grupowanie',
+        flatList: 'Płaska lista',
+        groupByProject: 'Grupuj według projektu',
     },
 
     commandPalette: {

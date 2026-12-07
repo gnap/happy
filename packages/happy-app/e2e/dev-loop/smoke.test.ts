@@ -172,6 +172,31 @@ test('archived sessions wait behind the archive divider', async ({ context, page
     await expect(toggle).toContainText('Show archived');
 });
 
+test('the home list can group by project or stay flat', async ({ context, page }) => {
+    await seedIsolatedAuth(context);
+    await page.goto('/settings/appearance');
+    const grouping = page.getByTestId('settings-appearance-grouping');
+    await expect(grouping).toBeVisible({ timeout: 60_000 });
+    // Project grouping is the default: the seeded project has its own header.
+    await expect(grouping).toContainText('Group by project');
+    await page.goto('/');
+    const projectHeader = page.getByTestId('project-group-~/happy-dev-project');
+    await expect(projectHeader).toBeVisible({ timeout: 60_000 });
+
+    // Flat keeps the rows but folds the project and machine lines away.
+    await page.goto('/settings/appearance');
+    await grouping.click();
+    await expect(grouping).toContainText('Flat list');
+    await page.goto('/');
+    await expect(projectHeader).toHaveCount(0);
+
+    await page.goto('/settings/appearance');
+    await grouping.click();
+    await page.goto('/');
+    await expect(projectHeader).toBeVisible({ timeout: 60_000 });
+    await screenshot(page, 'home-project-grouping');
+});
+
 test('the desktop sidebars are resizable', async ({ context, page }) => {
     await page.setViewportSize({ width: 1400, height: 900 });
     await seedIsolatedAuth(context);
