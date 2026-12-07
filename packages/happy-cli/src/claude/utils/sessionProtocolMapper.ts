@@ -576,10 +576,11 @@ function maybeEmitSubagentStart(
     }
 
     const title = getSubagentTitles(state).get(subagent);
+    const taskCall = getTaskCallBySubagent(state).get(subagent);
     envelopes.push(createEnvelope('agent', {
         t: 'start',
         ...(title ? { title } : {}),
-    }, { turn, subagent }));
+    }, { turn, subagent, ...(taskCall ? { taskCall } : {}) }));
     started.add(subagent);
     getActiveSubagents(state).add(subagent);
 }
@@ -595,7 +596,8 @@ function maybeEmitSubagentStop(
         return;
     }
 
-    envelopes.push(createEnvelope('agent', { t: 'stop' }, { turn, subagent }));
+    const taskCall = getTaskCallBySubagent(state).get(subagent);
+    envelopes.push(createEnvelope('agent', { t: 'stop' }, { turn, subagent, ...(taskCall ? { taskCall } : {}) }));
     active.delete(subagent);
 }
 

@@ -31,25 +31,13 @@ export type CodexTerminalActivity = {
     startedAt: number;
 };
 
-/** A collaborator that is still running. */
-export type CodexAgentActivity = {
-    id: string;
-    description: string;
-    agentType?: string;
-    status: string;
-    startedAt: number;
-};
-
 /**
  * Build the list in a stable order.
  *
  * A Map's iteration order is insertion order, which changes when a task is removed and re-added.
  * The App's activity bubble is keyed by this list, so the order must not depend on that history.
  */
-export function activityTasksFor(
-    terminals: Iterable<CodexTerminalActivity>,
-    agents: Iterable<CodexAgentActivity>,
-): CodexBackgroundTask[] {
+export function activityTasksFor(terminals: Iterable<CodexTerminalActivity>): CodexBackgroundTask[] {
     const tasks: CodexBackgroundTask[] = [];
     for (const terminal of terminals) {
         const command = terminal.command.trim();
@@ -60,16 +48,6 @@ export function activityTasksFor(
             description: command.length > 0 ? command : 'Background command',
             ...(command.length > 0 ? { command } : {}),
             startedAt: terminal.startedAt,
-        });
-    }
-    for (const agent of agents) {
-        tasks.push({
-            id: `agent:${agent.id}`,
-            type: 'subagent',
-            status: agent.status,
-            description: agent.description,
-            ...(agent.agentType ? { agentType: agent.agentType } : {}),
-            startedAt: agent.startedAt,
         });
     }
     return tasks.sort((a, b) => a.id.localeCompare(b.id));
