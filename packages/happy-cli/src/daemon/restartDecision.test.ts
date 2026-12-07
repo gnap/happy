@@ -54,6 +54,12 @@ describe('restartDecision', () => {
         expect(decide({ currentGeneration: 0, expectGeneration: 4 })).toEqual({ kind: 'proceed', generation: 4 });
     });
 
+    it('treats a caller generation of zero as unknown once the machine has a generation', () => {
+        // A server-imported or local-first row reports 0 because it has no generation, not because
+        // the process is at zero. Refusing it as "already applied" left the session un-restartable.
+        expect(decide({ currentGeneration: 3, expectGeneration: 0 })).toEqual({ kind: 'proceed', generation: 4 });
+    });
+
     it('refuses a request ahead of this machine', () => {
         expect(decide({ expectGeneration: 4 })).toEqual({ kind: 'refuse-ahead', currentGeneration: 3 });
     });

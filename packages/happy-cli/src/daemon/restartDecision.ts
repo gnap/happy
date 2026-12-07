@@ -49,8 +49,15 @@ export function restartDecision(input: {
     const window = input.repeatWindowMs ?? RESTART_REPEAT_WINDOW_MS;
     const current = input.currentGeneration;
     const desired = input.desiredGeneration ?? current;
+    // A client that holds no generation reports 0 (a server-imported or local-first row). Once
+    // this machine has actually observed a generation, 0 is "unknown", not a stale repeat; treating
+    // it as stale made every restart from such a row answer "already applied" without replacing
+    // the process. Zero stays meaningful only while this machine has no generation either.
+    const expectGeneration = input.expectGeneration === 0 && current > 0
+        ? undefined
+        : input.expectGeneration;
 
-    if (input.expectGeneration !== undefined && input.expectGeneration > current) {
+    if (expectGeneration !== undefined && expectGeneration > current) {
         // The caller knows about a want this machine does not. That is only refused when it is
         // genuinely ahead of the desired spec; if the want is already on disk but not observed by
         // the process, this restart is exactly what realizes it.
@@ -61,9 +68,9 @@ export function restartDecision(input: {
             if (input.inFlight) {
                 return { kind: 'in-flight', generation: desired };
             }
-            return { kind: 'proceed', generation: Math.max(1, desired, input.expectGeneration) };
+            return { kind: 'proceed', generation: Math.max(1, desired, expectGeneration) };
         }
-        if (input.expectGeneration <= desired) {
+        if (expectGeneration <= desired) {
             return { kind: 'proceed', generation: desired };
         }
         return { kind: 'refuse-ahead', currentGeneration: current };
@@ -76,7 +83,7 @@ export function restartDecision(input: {
         return { kind: 'in-flight', generation: Math.max(current, desired) };
     }
 
-    if (input.expectGeneration !== undefined && input.expectGeneration < current) {
+    if (expectGeneration !== undefined && expectGeneration < current) {
         return { kind: 'already-applied', generation: current };
     }
 
