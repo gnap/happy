@@ -186,14 +186,17 @@ function inferProfileAgent(profile: AIBackendProfile): 'claude' | 'codex' | 'cur
 }
 
 // Helper functions matching the happy app exactly
-export function validateProfileForAgent(profile: AIBackendProfile, agent: 'claude' | 'codex' | 'gemini' | 'cursor' | 'cursor-acp' | 'acp-cursor'): boolean {
+export function validateProfileForAgent(profile: AIBackendProfile, agent: 'claude' | 'codex' | 'gemini' | 'agy' | 'cursor' | 'cursor-acp' | 'acp-cursor'): boolean {
   // cursor / cursor-acp / acp-cursor: profile compat doesn't filter cursor sessions — always allow
   if (agent === 'cursor' || agent === 'cursor-acp' || agent === 'acp-cursor') return true;
+  // Antigravity is the Gemini-family harness; the LLMCenter/profile setup is the same, so an
+  // Antigravity session reuses the profile's Gemini compatibility.
+  const compatAgent = agent === 'agy' ? 'gemini' : agent;
   const enabled = (['claude', 'codex', 'cursor', 'gemini'] as const).filter((key) => profile.compatibility[key]);
-  if (enabled.length === 1) return enabled[0] === agent;
-  if (profile.isBuiltIn) return profile.compatibility[agent];
+  if (enabled.length === 1) return enabled[0] === compatAgent;
+  if (profile.isBuiltIn) return profile.compatibility[compatAgent];
   const inferred = inferProfileAgent(profile);
-  return inferred !== undefined ? inferred === agent : profile.compatibility[agent];
+  return inferred !== undefined ? inferred === compatAgent : profile.compatibility[compatAgent];
 }
 
 export function getProfileEnvironmentVariables(profile: AIBackendProfile): Record<string, string> {

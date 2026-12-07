@@ -158,7 +158,7 @@ export async function archiveDaemonSession(sessionId: string): Promise<boolean> 
  */
 export async function spawnDaemonSession(opts: {
   directory: string;
-  agent?: 'claude' | 'codex' | 'cursor' | 'gemini';
+  agent?: 'claude' | 'codex' | 'cursor' | 'gemini' | 'agy';
   environmentVariables?: Record<string, string>;
   resumeSessionTag?: string;
   sandboxConfig?: unknown;

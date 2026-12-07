@@ -145,7 +145,7 @@ export interface TrackedSession {
   /** Happy server session tag (UUID) for reconnecting to the same server session */
   sessionTag?: string;
   /** Agent type used when spawning */
-  agent?: 'claude' | 'codex' | 'cursor' | 'cursor-acp' | 'acp-cursor' | 'gemini';
+  agent?: 'claude' | 'codex' | 'cursor' | 'cursor-acp' | 'acp-cursor' | 'gemini' | 'agy';
   /**
    * Spawned by Happy Sidecar inside the user's desktop session, because the session needs the
    * login keychain or another desktop-only facility. Such a session cannot start before a user

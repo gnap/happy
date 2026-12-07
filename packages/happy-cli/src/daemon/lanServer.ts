@@ -1012,7 +1012,7 @@ export async function startLanServer(opts: LanServerOptions): Promise<LanServerH
       return reply.code(404).send({ error: 'this daemon does not start sessions' });
     }
     const agent = body?.agent === 'codex' || body?.agent === 'claude' || body?.agent === 'cursor'
-      || body?.agent === 'cursor-acp' || body?.agent === 'gemini'
+      || body?.agent === 'cursor-acp' || body?.agent === 'gemini' || body?.agent === 'agy'
       ? body.agent
       : undefined;
     const environmentVariables = body?.environmentVariables && typeof body.environmentVariables === 'object' && !Array.isArray(body.environmentVariables)
