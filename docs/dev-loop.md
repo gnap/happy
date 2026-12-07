@@ -124,6 +124,14 @@ maestro --device <ios-sim-udid> test -e APP_ID="$APP_ID" -e SESSION_ID="$SESSION
   packages/happy-app/.maestro/diff-tool-row.yml
 ```
 
+The composer-effort flow opens the same session, opens the selector's Effort level and chooses
+Medium; the one control then reads `Default · Medium`:
+
+```bash
+maestro --device <ios-sim-udid> test -e APP_ID="$APP_ID" -e SESSION_ID="$SESSION_ID" \
+  packages/happy-app/.maestro/composer-effort.yml
+```
+
 It goes Settings → Developer Tools → Session Inspector Fixture by `testID`
 (`settings-developer-tools`, `dev-inspector-fixture`), so it does not depend on Maestro seeing
 `Item` text. The activity flow's Unit Tests stop verifies the in-app test page layout and produces
@@ -250,6 +258,7 @@ Validated screenshots in this worktree:
 | `.dev-loop/artifacts/ios-real-file-viewer-large.png` | iOS real file route: 20,000-line preview, gutter and truncation notice |
 | `.dev-loop/artifacts/ios-diff-tool-detail.png` | iOS tool row → Edit diff detail: fixed old/new gutters, hunk bands, add/remove rows |
 | `.dev-loop/artifacts/ios-diff-tool-detail-scrolled.png` | the same diff after the vertical scroll |
+| `.dev-loop/artifacts/ios-composer-effort.png` | iOS composer: the one selector reads `Default · Medium` |
 
 ### PGlite byte fields
 

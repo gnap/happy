@@ -211,7 +211,6 @@ test('the chat surface keeps the flat transcript rhythm', async ({ context, page
     const modelSelector = page.getByTestId('composer-model-selector');
     await expect(modelSelector).toBeVisible();
     await expect(modelSelector).toContainText('Default');
-    // Default defers to the CLI, so it has no effort to show.
     await expect(modelSelector).not.toContainText('Auto');
     await expect(page.getByTestId('composer-attach')).toBeVisible();
     await expect(page.getByTestId('composer-profile')).toHaveCount(0);
@@ -220,15 +219,21 @@ test('the chat surface keeps the flat transcript rhythm', async ({ context, page
     await expect(page.getByTestId('attach-files')).toBeVisible();
     await page.mouse.click(8, 8);
 
-    // One control opens a two-level menu: Model and (only for a model that
-    // supports it) Effort. Permission is not part of either level.
+    // One control opens a two-level menu: Model and Effort. Claude's effort
+    // scale belongs to the harness, so Default still offers it; the selector
+    // then reads `Default · Medium`, as the new iOS composer does.
     await modelSelector.click();
     await expect(page.getByTestId('model-menu-profile')).toBeVisible();
     await expect(page.getByTestId('model-menu-model')).toBeVisible();
-    await expect(page.getByTestId('model-menu-effort')).toHaveCount(0);
+    await expect(page.getByTestId('model-menu-effort')).toBeVisible();
     await expect(page.getByText('PERMISSION MODE', { exact: true })).toHaveCount(0);
+    await page.getByTestId('model-menu-effort').click();
+    await page.getByTestId('effort-option-medium').click();
+    await expect(modelSelector).toContainText('Default · Medium');
+
     // The profile list is a leaf of the same menu, with the current profile
     // checked rather than repeated in the first-level row.
+    await modelSelector.click();
     await page.getByTestId('model-menu-profile').click();
     await expect(page.getByTestId('profile-option-none')).toContainText('No Profile');
     await expect(page.getByTestId('profile-manage')).toBeVisible();
@@ -236,13 +241,11 @@ test('the chat surface keeps the flat transcript rhythm', async ({ context, page
     await expect(page.getByTestId('model-menu-model')).toBeVisible();
     await page.getByTestId('model-menu-model').click();
     await page.getByTestId('model-option-opus').click();
+    await expect(modelSelector).toContainText('Opus · Medium');
     await modelSelector.click();
-    await expect(page.getByTestId('model-menu-effort')).toBeVisible();
-    await expect(modelSelector).toContainText('Opus');
-    await expect(modelSelector).not.toContainText('Auto');
     await page.getByTestId('model-menu-model').click();
     await page.getByTestId('model-option-default').click();
-    await expect(modelSelector).toContainText('Default');
+    await expect(modelSelector).toContainText('Default · Medium');
 
     const bubble = page.locator('[data-testid^="user-message-bubble-"]').first();
     await expect(bubble).toBeVisible();

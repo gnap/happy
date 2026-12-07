@@ -558,16 +558,15 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
     const isCursor = props.metadata?.flavor === 'cursor' || props.metadata?.flavor === 'acp-cursor' || props.agentType === 'cursor' || props.agentType === 'cursor-acp';
     const isGemini = props.metadata?.flavor === 'gemini' || props.agentType === 'gemini';
     /**
-     * Effort belongs to a concrete model, not to the composer: a Default model
-     * that defers to CLI settings, and Adaptive Usage which routes per turn,
-     * have no effort to pick.
+     * Claude's effort scale belongs to the harness, not to one model: Default
+     * defers the model choice to the CLI but still takes an effort, which is
+     * why the selector can read `Default · Medium`. The other harnesses have
+     * no effort to pick.
      */
     const modelSupportsEffort = isClaude
         && props.onThinkingLevelChange !== undefined
         && props.modelMode !== null
-        && props.modelMode !== undefined
-        && props.modelMode.key !== 'default'
-        && props.modelMode.key !== 'adaptiveUsage';
+        && props.modelMode !== undefined;
     const currentEffortLabel = (props.thinkingLevel ?? 'auto').replace(/^./, (c) => c.toUpperCase());
     const displayPermissionMode = React.useMemo(() => (
         props.permissionMode ? hackMode(props.permissionMode) : null

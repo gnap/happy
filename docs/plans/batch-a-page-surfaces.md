@@ -1,10 +1,11 @@
 # Batch A — remaining page surfaces
 
-Status: implementation in progress, 2026-12-07. A0 audit complete; A1 new
-session re-ported; A2 profile head/tiles and section order in; A3 file viewer
-complete; A4 diff frame and the real tool-row flow in. Each section's
-remaining items are listed where they are, and every completed step has a
-web-dev-loop assertion and/or a Maestro flow. Follows the rule in `docs/upstream-port-assessment.md`: a batch
+Status: implementation in progress, 2026-12-07. A0 audit complete and its
+composer effort presentation done; A1 new session re-ported; A2 profile
+head/tiles and section order in; A3 file viewer complete; A4 diff frame and
+the real tool-row flow in. Each section's remaining items are listed where
+they are, and every completed step has a web-dev-loop assertion and/or a
+Maestro flow. Follows the rule in `docs/upstream-port-assessment.md`: a batch
 is reviewed, refined into small steps, then verified in the dev loop.
 
 Sources of truth for visual/interaction comparison:
@@ -65,9 +66,11 @@ Findings and work:
    open the inspector; the wide header keeps its rail toggle. The official
    compose/edit circle is not ported because new session has its own dedicated
    surface. Recorded in the reference map.
-5. **Chat composer.** Align the control row with the new-design composer:
-   `+`, placeholder, `Default · Medium`, send; the effort presentation is the
-   visible gap.
+5. **Chat composer.** Aligned with the new-design composer: `+`, placeholder,
+   `Default · Medium`, send. Claude's effort scale belongs to the harness, not
+   to one model, so Default offers it too; choosing Medium makes the single
+   selector read `Default · Medium`. Covered by the web composer test and
+   `.maestro/composer-effort.yml`.
 6. **Session info (A2) and file/diff (A3/A4) references.** Use the native
    `SessionInfoViewController` for phone session info (profile head + tiles +
    Settings cards), not Desktop's compact details. Use

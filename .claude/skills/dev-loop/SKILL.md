@@ -212,3 +212,5 @@ Before saying a UI change is done:
 - iOS: `.maestro/diff-tool-row.yml` — the seeded `happy-dev-session`: show a settled turn's
   traces → open the Edit tool row → full diff detail → scroll → back. Takes `SESSION_ID` from
   `.dev-loop/happy-dev-session-id`.
+- iOS: `.maestro/composer-effort.yml` — the same session: open the selector's Effort level,
+  choose Medium and assert the control reads `Default · Medium`.
