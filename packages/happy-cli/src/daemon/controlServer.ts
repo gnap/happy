@@ -220,7 +220,7 @@ export function startDaemonControlServer({
         body: z.object({
           directory: z.string(),
           sessionId: z.string().optional(),
-          agent: z.enum(['claude', 'codex', 'cursor', 'cursor-acp', 'gemini']).optional(),
+          agent: z.enum(['claude', 'codex', 'cursor', 'cursor-acp', 'gemini', 'agy']).optional(),
           environmentVariables: z.record(z.string()).optional(),
           resumeSessionTag: z.string().optional(),
           sandboxConfig: z.any().optional(),

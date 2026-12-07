@@ -23,7 +23,7 @@ import { BUILD_VERSION } from '../version';
 /**
  * Backend flavor identifier for session metadata.
  */
-export type BackendFlavor = 'claude' | 'codex' | 'gemini' | 'cursor' | 'cursor-acp' | 'acp-cursor' | 'opencode' | 'acp';
+export type BackendFlavor = 'claude' | 'codex' | 'gemini' | 'agy' | 'cursor' | 'cursor-acp' | 'acp-cursor' | 'opencode' | 'acp';
 
 /**
  * Options for creating session metadata.

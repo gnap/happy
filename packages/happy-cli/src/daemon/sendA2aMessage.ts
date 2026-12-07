@@ -21,7 +21,16 @@ function getSessionKeyPrefix(agent?: string): 'cursor' | 'claude' | null {
 
 export async function readDaemonSessionKey(sessionId: string): Promise<Uint8Array | null> {
   const state = await readDaemonState();
-  const sessionEntry = state?.sessions?.[sessionId];
+  const sessions = state?.sessions ?? {};
+  // A local-first session is stored under its local address, while callers address it by the
+  // server id; look through both names before falling back to the stale agent key files. Without
+  // this an ACP session (agy/gemini) picked up a cursor key and the trigger decrypted to null.
+  const sessionEntry = sessions[sessionId]
+    ?? Object.values(sessions).find((entry) =>
+      entry.serverSessionId === sessionId ||
+      entry.sessionUid === sessionId ||
+      entry.sessionId === sessionId,
+    );
   const agent = sessionEntry?.agent;
   const knownPrefix = getSessionKeyPrefix(agent);
   const cursorTagFallback = existsSync(join(configuration.happyHomeDir, 'cursor-session-tag'))

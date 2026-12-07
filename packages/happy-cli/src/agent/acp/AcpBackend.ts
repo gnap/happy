@@ -33,6 +33,7 @@ import type {
 } from '../core';
 import { logger } from '@/ui/logger';
 import { delay } from '@/utils/time';
+import { checkAntigravityVersion } from './antigravityVersion';
 import packageJson from '../../../package.json';
 
 /**
@@ -87,6 +88,26 @@ function summarizeSessionMetadataPayload(payload: unknown): string {
         : 0)
     : 0;
   return `configOptions=${configOptions} modes=${modes} models=${models}`;
+}
+
+/**
+ * Antigravity's ACP `initialize` advertises `gemini-api-key` beside its OAuth methods. When the
+ * profile supplies a key, authenticate with it before `session/new`; without one, `agy` falls
+ * back to its own cached OAuth login. Other agents keep the previous behaviour and skip the
+ * explicit authenticate call.
+ */
+export function resolveAcpApiKeyAuthMethod(
+  agentName: string,
+  authMethods: ReadonlyArray<{ id: string }> | undefined,
+  apiKey: string | undefined,
+): string | null {
+  if (agentName !== 'agy' && agentName !== 'antigravity') {
+    return null;
+  }
+  if (!apiKey || !apiKey.trim()) {
+    return null;
+  }
+  return authMethods?.some((method) => method.id === 'gemini-api-key') ? 'gemini-api-key' : null;
 }
 import {
   type TransportHandler,
@@ -385,6 +406,13 @@ export class AcpBackend implements AgentBackend {
 
     try {
       logger.debug(`[AcpBackend] Starting session: ${sessionId}`);
+      if (this.options.agentName === 'agy' || this.options.agentName === 'antigravity') {
+        const check = checkAntigravityVersion(this.options.command);
+        if (!check.ok) {
+          throw new Error(check.error);
+        }
+        logger.debug(`[AcpBackend] Antigravity CLI version ${check.version}`);
+      }
       // Spawn the ACP agent process
       const args = this.options.args || [];
       
@@ -793,6 +821,16 @@ export class AcpBackend implements AgentBackend {
         logAcpBackendMuted(
           `Incoming initialize response from ${this.options.agentName}: ${summarizeSessionMetadataPayload(initializeResponse)}`,
         );
+      }
+
+      const authMethodId = resolveAcpApiKeyAuthMethod(
+        this.options.agentName,
+        initializeResponse.authMethods,
+        process.env.GEMINI_API_KEY,
+      );
+      if (authMethodId) {
+        logger.debug(`[AcpBackend] Authenticating ${this.options.agentName} with ${authMethodId}`);
+        await this.connection!.authenticate({ methodId: authMethodId });
       }
 
       // Create a new session with retry

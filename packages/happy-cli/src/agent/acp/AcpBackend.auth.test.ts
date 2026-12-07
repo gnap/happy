@@ -1,0 +1,29 @@
+import { describe, expect, it } from 'vitest';
+import { resolveAcpApiKeyAuthMethod } from './AcpBackend';
+
+const antigravityMethods = [
+  { id: 'oauth-personal' },
+  { id: 'gemini-api-key' },
+];
+
+describe('resolveAcpApiKeyAuthMethod', () => {
+  it('selects the API-key method for Antigravity when a key is present', () => {
+    expect(resolveAcpApiKeyAuthMethod('agy', antigravityMethods, 'key-123')).toBe('gemini-api-key');
+    expect(resolveAcpApiKeyAuthMethod('antigravity', antigravityMethods, 'key-123')).toBe('gemini-api-key');
+  });
+
+  it('leaves OAuth alone when the key is absent or blank', () => {
+    expect(resolveAcpApiKeyAuthMethod('agy', antigravityMethods, undefined)).toBeNull();
+    expect(resolveAcpApiKeyAuthMethod('agy', antigravityMethods, '   ')).toBeNull();
+  });
+
+  it('does not add authentication to other ACP agents', () => {
+    expect(resolveAcpApiKeyAuthMethod('gemini', antigravityMethods, 'key-123')).toBeNull();
+    expect(resolveAcpApiKeyAuthMethod('cursor', antigravityMethods, 'key-123')).toBeNull();
+  });
+
+  it('does nothing when the agent does not advertise the API-key method', () => {
+    expect(resolveAcpApiKeyAuthMethod('agy', [{ id: 'oauth-personal' }], 'key-123')).toBeNull();
+    expect(resolveAcpApiKeyAuthMethod('agy', undefined, 'key-123')).toBeNull();
+  });
+});

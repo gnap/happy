@@ -278,6 +278,7 @@ function formatEnvelopeForServerLog(agentName: string, envelope: SessionEnvelope
 type AcpSwitchMode = {
   permissionMode?: string;
   model?: string | null;
+  effort?: string | null;
 };
 
 type AcpSelectableOption = {
@@ -330,7 +331,7 @@ function flattenSelectOptions(options: unknown): AcpSelectableOption[] {
 
 function extractConfigSelector(
   configOptions: SessionConfigOption[],
-  category: 'mode' | 'model',
+  category: 'mode' | 'model' | 'thought_level',
 ): AcpConfigSelector | null {
   const optionMatchesCategory = (option: SessionConfigOption): boolean => {
     if (option.category === category) {
@@ -341,6 +342,11 @@ function extractConfigSelector(
     const name = normalizeComparable(option.name);
     if (category === 'model') {
       return id.includes('model') || name.includes('model');
+    }
+    if (category === 'thought_level') {
+      const matchesEffort = (value: string) =>
+        value.includes('thought') || value.includes('effort') || value.includes('reasoning');
+      return matchesEffort(id) || matchesEffort(name);
     }
     return id.includes('mode') || id.includes('permission') || name.includes('mode') || name.includes('permission');
   };
@@ -360,6 +366,25 @@ function extractConfigSelector(
 
 function normalizeComparable(value: string): string {
   return value.trim().toLowerCase();
+}
+
+/**
+ * Antigravity's legacy `models` list names effort-suffixed variants (`gemini-3.1-pro-low`) while
+ * its `model` config option takes the base model and a separate `thought_level`. A request that
+ * still names a variant is split so both settings can be applied.
+ */
+export function splitAgyModelEffort(
+  agentName: string,
+  model: string,
+): { model: string; effort?: string } {
+  if (agentName !== 'agy' && agentName !== 'antigravity') {
+    return { model };
+  }
+  const match = model.match(/^(.*)-(low|medium|high|xhigh)$/);
+  if (!match) {
+    return { model };
+  }
+  return { model: match[1], effort: match[2] };
 }
 
 function resolveRequestedCode(options: AcpSelectableOption[], requested: string): string | null {
@@ -411,6 +436,20 @@ function buildPermissionModeCandidates(agentName: string, requestedMode: string)
     } else if (normalized === 'read-only') {
       unique.add('ask');
       unique.add('plan');
+    }
+  }
+
+  // Antigravity advertises `accept-edits` while the App's key is `acceptEdits`. Its other
+  // permissive modes are not separate ACP modes, so they fall back to `default`.
+  if (agentName === 'agy' || agentName === 'antigravity') {
+    if (normalized === 'acceptedits') {
+      unique.add('accept-edits');
+    } else if (
+      normalized === 'bypasspermissions' ||
+      normalized === 'yolo' ||
+      normalized === 'safe-yolo'
+    ) {
+      unique.add('default');
     }
   }
 
@@ -508,9 +547,14 @@ type PendingTurn = {
   timeout: NodeJS.Timeout;
 };
 
-function resolveSessionFlavor(agentName: string): 'gemini' | 'opencode' | 'acp-cursor' | 'acp' {
+function resolveSessionFlavor(agentName: string): 'gemini' | 'agy' | 'opencode' | 'acp-cursor' | 'acp' {
   if (agentName === 'gemini') {
     return 'gemini';
+  }
+  // Antigravity is the Gemini-family harness, but keeps its own flavor so the App can show the
+  // Antigravity label and its `low`/`high` effort scale.
+  if (agentName === 'agy' || agentName === 'antigravity') {
+    return 'agy';
   }
   if (agentName === 'opencode') {
     return 'opencode';
@@ -636,8 +680,10 @@ export async function runAcp(opts: RunAcpOptions): Promise<void> {
   const messageQueue = new MessageQueue2<AcpSwitchMode>((mode) => hashObject(mode));
   let currentPermissionMode: string | undefined = initialPermissionMode;
   let currentModel: string | null | undefined = initialModel ?? undefined;
+  let currentEffort: string | null | undefined;
   let modeSelector: AcpConfigSelector | null = null;
   let modelSelector: AcpConfigSelector | null = null;
+  let effortSelector: AcpConfigSelector | null = null;
   let legacyModes: SessionModeState | null = null;
   let legacyModels: SessionModelState | null = null;
   let appliedInitialPermissionMode = false;
@@ -873,6 +919,33 @@ export async function runAcp(opts: RunAcpOptions): Promise<void> {
     }
   };
 
+  /**
+   * Apply the App's requested thinking effort through the ACP `thought_level` config option.
+   * Agents that expose the option advertise their own values (Antigravity currently offers
+   * low/high); an unknown value is ignored rather than guessed, so the App can keep a wider
+   * scale for other harnesses.
+   */
+  const switchEffortIfRequested = async (requestedEffort: string): Promise<void> => {
+    if (!requestedEffort || !effortSelector) {
+      return;
+    }
+    const resolved = resolveRequestedCode(effortSelector.options, requestedEffort);
+    if (!resolved) {
+      logger.debug(`[${opts.agentName}] Ignoring unknown ACP effort request: ${requestedEffort}`);
+      return;
+    }
+    if (resolved === effortSelector.currentCode) {
+      return;
+    }
+    const switched =
+      'setSessionConfigOption' in backend && typeof (backend as { setSessionConfigOption?: (id: string, value: string) => Promise<boolean> }).setSessionConfigOption === 'function'
+        ? await (backend as { setSessionConfigOption: (id: string, value: string) => Promise<boolean> }).setSessionConfigOption(effortSelector.configId, resolved)
+        : false;
+    if (switched) {
+      effortSelector.currentCode = resolved;
+    }
+  };
+
   const onBackendMessage = (msg: AgentMessage) => {
     if (verbose) {
       logAcp('muted', `Outgoing raw backend message from ${opts.agentName}: ${formatUnknownForConsole(msg, ACP_RAW_PREVIEW_CHARS)}`);
@@ -911,6 +984,7 @@ export async function runAcp(opts: RunAcpOptions): Promise<void> {
 
         modeSelector = extractConfigSelector(configOptions, 'mode');
         modelSelector = extractConfigSelector(configOptions, 'model');
+        effortSelector = extractConfigSelector(configOptions, 'thought_level');
         if (verbose) {
           if (modeSelector) {
             sawModes = true;
@@ -929,6 +1003,14 @@ export async function runAcp(opts: RunAcpOptions): Promise<void> {
             }
           } else {
             logAcp('muted', `Outgoing model options from ${opts.agentName}: not reported in config options`);
+          }
+          if (effortSelector) {
+            logAcp('muted', `Outgoing effort options from ${opts.agentName} (${effortSelector.options.length}), current=${effortSelector.currentCode}:`);
+            for (const option of effortSelector.options) {
+              logAcp('muted', `  effort=${option.code} label=${option.value}`);
+            }
+          } else {
+            logAcp('muted', `Outgoing effort options from ${opts.agentName}: not reported in config options`);
           }
         }
         session.updateMetadata((currentMetadata) =>
@@ -977,9 +1059,15 @@ export async function runAcp(opts: RunAcpOptions): Promise<void> {
             logAcp('muted', `  model=${model.modelId} name=${model.name}`);
           }
         }
-        session.updateMetadata((currentMetadata) =>
-          mergeAcpSessionConfigIntoMetadata(currentMetadata, { models }),
-        );
+        // ACP agents (Antigravity) publish both `models` with effort-suffixed variants and a
+        // `model` config option with the base models plus a separate `thought_level`. The config
+        // option is the one the App should choose from; a legacy `models` update must not
+        // overwrite it with variants the config cannot select.
+        if (!modelSelector) {
+          session.updateMetadata((currentMetadata) =>
+            mergeAcpSessionConfigIntoMetadata(currentMetadata, { models }),
+          );
+        }
         if (opts.agentName === 'cursor' && currentModel && !appliedInitialModel) {
           appliedInitialModel = true;
           void switchModelIfRequested(currentModel);
@@ -1065,9 +1153,15 @@ export async function runAcp(opts: RunAcpOptions): Promise<void> {
       logger.debug(`[${opts.agentName}] Requested ACP model: ${currentModel ?? 'null'}`);
     }
 
+    if (message.meta && Object.prototype.hasOwnProperty.call(message.meta, 'effort')) {
+      currentEffort = message.meta.effort ?? null;
+      logger.debug(`[${opts.agentName}] Requested ACP effort: ${currentEffort ?? 'null'}`);
+    }
+
     const mode = {
       permissionMode: currentPermissionMode,
       model: currentModel,
+      effort: currentEffort,
     };
     const isA2A = (message.meta as { origin?: string } | undefined)?.origin === 'a2a';
     if (isA2A) {
@@ -1172,8 +1266,17 @@ export async function runAcp(opts: RunAcpOptions): Promise<void> {
           currentPermissionMode = batch.mode.permissionMode;
           await switchPermissionModeIfRequested(batch.mode.permissionMode);
         }
+        let effortFromModel: string | undefined;
         if (typeof batch.mode.model === 'string' && batch.mode.model.length > 0) {
-          await switchModelIfRequested(batch.mode.model);
+          const requested = splitAgyModelEffort(opts.agentName, batch.mode.model);
+          effortFromModel = requested.effort;
+          await switchModelIfRequested(requested.model);
+        }
+        const requestedEffort = typeof batch.mode.effort === 'string' && batch.mode.effort.length > 0
+          ? batch.mode.effort
+          : effortFromModel;
+        if (requestedEffort) {
+          await switchEffortIfRequested(requestedEffort);
         }
         await backend.sendPrompt(acpSessionId, batch.message);
         await turnEnded;

@@ -1,5 +1,7 @@
 import { execSync } from 'node:child_process';
 import { existsSync } from 'node:fs';
+import { homedir } from 'node:os';
+import { join } from 'node:path';
 
 export type AcpAgentConfig = {
   command: string;
@@ -26,9 +28,34 @@ function resolveCursorAgentPath(): string {
   return 'cursor-agent';
 }
 
+/**
+ * Locate the Antigravity CLI. The official installer writes `~/.local/bin/agy`, which a daemon
+ * started by launchd may not have on PATH, so check the known install locations before `which`.
+ */
+function resolveAntigravityPath(): string {
+  const envPath = process.env.ANTIGRAVITY_CLI_PATH;
+  if (envPath) return envPath;
+  const preferred = [
+    join(homedir(), '.local/bin/agy'),
+    '/opt/homebrew/bin/agy',
+    '/usr/local/bin/agy',
+  ];
+  const found = preferred.find((candidate) => existsSync(candidate));
+  if (found) return found;
+  try {
+    const fromWhich = execSync('which agy', { encoding: 'utf8' }).trim();
+    if (fromWhich) return fromWhich;
+  } catch { /* not in PATH */ }
+  return 'agy';
+}
+
 export const KNOWN_ACP_AGENTS: Record<string, AcpAgentConfig> = {
   gemini: { command: 'gemini', args: ['--experimental-acp'] },
   opencode: { command: 'opencode', args: ['acp'] },
+  // Antigravity replaced the retired Gemini CLI as the Gemini-family harness. `antigravity`
+  // is accepted as the same agent's name for callers that spell the product out.
+  get agy() { return { command: resolveAntigravityPath(), args: ['acp'] }; },
+  get antigravity() { return { command: resolveAntigravityPath(), args: ['acp'] }; },
   get cursor() { return { command: resolveCursorAgentPath(), args: ['acp'] }; },
 };
 

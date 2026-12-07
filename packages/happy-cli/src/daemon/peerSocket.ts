@@ -35,7 +35,7 @@ type PeerSocketCandidate = {
 };
 
 /** Agents that do not speak Claude Code's peer protocol never have an inbox socket. */
-const NON_CLAUDE_AGENTS = new Set(['cursor', 'cursor-acp', 'acp-cursor', 'codex', 'gemini', 'acp']);
+const NON_CLAUDE_AGENTS = new Set(['cursor', 'cursor-acp', 'acp-cursor', 'codex', 'gemini', 'agy', 'acp']);
 
 function claudeSessionsDir(): string {
     const configDir = process.env.CLAUDE_CONFIG_DIR || join(homedir(), '.claude');

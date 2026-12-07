@@ -83,6 +83,8 @@ const ProfileCompatibilitySchema = z.object({
   codex: z.boolean().default(true),
   cursor: z.boolean().default(true),
   gemini: z.boolean().default(true),
+  /** Antigravity; absent on profiles written before the harness existed. */
+  agy: z.boolean().optional(),
 });
 
 export const SandboxConfigSchema = z.object({
@@ -186,14 +188,25 @@ function inferProfileAgent(profile: AIBackendProfile): 'claude' | 'codex' | 'cur
 }
 
 // Helper functions matching the happy app exactly
-export function validateProfileForAgent(profile: AIBackendProfile, agent: 'claude' | 'codex' | 'gemini' | 'cursor' | 'cursor-acp' | 'acp-cursor'): boolean {
+export function validateProfileForAgent(profile: AIBackendProfile, agent: 'claude' | 'codex' | 'gemini' | 'agy' | 'cursor' | 'cursor-acp' | 'acp-cursor'): boolean {
   // cursor / cursor-acp / acp-cursor: profile compat doesn't filter cursor sessions — always allow
   if (agent === 'cursor' || agent === 'cursor-acp' || agent === 'acp-cursor') return true;
-  const enabled = (['claude', 'codex', 'cursor', 'gemini'] as const).filter((key) => profile.compatibility[key]);
-  if (enabled.length === 1) return enabled[0] === agent;
-  if (profile.isBuiltIn) return profile.compatibility[agent];
+  const enabled = (['claude', 'codex', 'cursor', 'gemini', 'agy'] as const).filter((key) => profile.compatibility[key]);
+  if (agent === 'agy') {
+    // An explicit Antigravity profile, or a Gemini-family profile written before the field
+    // existed; both use the same key and base URL.
+    if (enabled.length === 1) return enabled[0] === 'agy' || enabled[0] === 'gemini';
+    if (profile.isBuiltIn) return profile.compatibility.agy === true || profile.compatibility.gemini;
+    const inferred = inferProfileAgent(profile);
+    return inferred !== undefined
+      ? inferred === 'gemini'
+      : profile.compatibility.agy === true || profile.compatibility.gemini;
+  }
+  const compatAgent = agent;
+  if (enabled.length === 1) return enabled[0] === compatAgent;
+  if (profile.isBuiltIn) return profile.compatibility[compatAgent];
   const inferred = inferProfileAgent(profile);
-  return inferred !== undefined ? inferred === agent : profile.compatibility[agent];
+  return inferred !== undefined ? inferred === compatAgent : profile.compatibility[compatAgent];
 }
 
 export function getProfileEnvironmentVariables(profile: AIBackendProfile): Record<string, string> {
