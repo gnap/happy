@@ -475,6 +475,7 @@ export const ja: TranslationStructure = {
             codex: 'Codex',
             cursor: 'Cursor',
             gemini: 'Gemini',
+            agy: 'Antigravity',
         },
         failedToCopyClaudeCodeSessionId: 'Claude Code Session IDのコピーに失敗しました',
         metadataCopied: 'メタデータがクリップボードにコピーされました',
@@ -583,6 +584,7 @@ export const ja: TranslationStructure = {
             cursor: 'Cursor',
             cursorAcp: 'Cursor ACP',
             gemini: 'Gemini',
+            agy: 'Antigravity',
         },
         model: {
             title: 'モデル',

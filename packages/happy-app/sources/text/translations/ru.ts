@@ -343,6 +343,7 @@ export const ru: TranslationStructure = {
             codex: 'Codex',
             cursor: 'Cursor',
             gemini: 'Gemini',
+            agy: 'Antigravity',
         },
         failedToCopyClaudeCodeSessionId: 'Не удалось скопировать ID сессии Claude Code',
         metadataCopied: 'Метаданные скопированы в буфер обмена',
@@ -535,6 +536,7 @@ export const ru: TranslationStructure = {
             cursor: 'Cursor',
             cursorAcp: 'Cursor ACP',
             gemini: 'Gemini',
+            agy: 'Antigravity',
         },
         model: {
             title: 'МОДЕЛЬ',

@@ -28,6 +28,7 @@ export default function FeaturesSettingsScreen() {
                     icon={<Ionicons name="flask-outline" size={29} color="#5856D6" />}
                     rightElement={
                         <Switch
+                            testID="settings-features-experiments"
                             value={experiments}
                             onValueChange={setExperiments}
                         />

@@ -189,7 +189,7 @@ export interface SpawnSessionOptions {
     spawnRequestId?: string;
     approvedNewDirectoryCreation?: boolean;
     token?: string;
-    agent?: 'codex' | 'claude' | 'cursor' | 'cursor-acp' | 'gemini';
+    agent?: 'codex' | 'claude' | 'cursor' | 'cursor-acp' | 'gemini' | 'agy';
     // Environment variables from AI backend profile
     // Accepts any environment variables - daemon will pass them to the agent process
     // Common variables include:
@@ -233,7 +233,7 @@ export async function machineSpawnNewSession(options: SpawnSessionOptions): Prom
             directory: string
             approvedNewDirectoryCreation?: boolean,
             token?: string,
-            agent?: 'codex' | 'claude' | 'cursor' | 'cursor-acp' | 'gemini',
+            agent?: 'codex' | 'claude' | 'cursor' | 'cursor-acp' | 'gemini' | 'agy',
             environmentVariables?: Record<string, string>;
             proxyViaRelay?: boolean;
             sandboxConfig?: typeof sandboxConfig;

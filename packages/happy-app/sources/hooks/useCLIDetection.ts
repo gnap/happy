@@ -6,6 +6,7 @@ interface CLIAvailability {
     codex: boolean | null;
     cursor: boolean | null;
     gemini: boolean | null;
+    agy: boolean | null;
     isDetecting: boolean; // Explicit loading state
     timestamp: number; // When detection completed
     error?: string; // Detection error message (for debugging)
@@ -39,13 +40,14 @@ export function useCLIDetection(machineId: string | null): CLIAvailability {
         codex: null,
         cursor: null,
         gemini: null,
+        agy: null,
         isDetecting: false,
         timestamp: 0,
     });
 
     useEffect(() => {
         if (!machineId) {
-            setAvailability({ claude: null, codex: null, cursor: null, gemini: null, isDetecting: false, timestamp: 0 });
+            setAvailability({ claude: null, codex: null, cursor: null, gemini: null, agy: null, isDetecting: false, timestamp: 0 });
             return;
         }
 
@@ -63,7 +65,8 @@ export function useCLIDetection(machineId: string | null): CLIAvailability {
                     '(command -v claude >/dev/null 2>&1 && echo "claude:true" || echo "claude:false") && ' +
                     '(command -v codex >/dev/null 2>&1 && echo "codex:true" || echo "codex:false") && ' +
                     '((command -v cursor-agent >/dev/null 2>&1 || command -v agent >/dev/null 2>&1 || ([ -n "$CURSOR_AGENT_PATH" ] && test -x "$CURSOR_AGENT_PATH")) && echo "cursor:true" || echo "cursor:false") && ' +
-                    '(command -v gemini >/dev/null 2>&1 && echo "gemini:true" || echo "gemini:false")';
+                    '(command -v gemini >/dev/null 2>&1 && echo "gemini:true" || echo "gemini:false") && ' +
+                    '(command -v agy >/dev/null 2>&1 && echo "agy:true" || echo "agy:false")';
                 const result = await machineBash(
                     machineId,
                     `bash -l -c ${JSON.stringify(inner)}`,
@@ -76,12 +79,12 @@ export function useCLIDetection(machineId: string | null): CLIAvailability {
                 if (result.success && result.exitCode === 0) {
                     // Parse output: "claude:true\ncodex:false\ncursor:false\ngemini:false"
                     const lines = result.stdout.trim().split('\n');
-                    const cliStatus: { claude?: boolean; codex?: boolean; cursor?: boolean; gemini?: boolean } = {};
+                    const cliStatus: { claude?: boolean; codex?: boolean; cursor?: boolean; gemini?: boolean; agy?: boolean } = {};
 
                     lines.forEach(line => {
                         const [cli, status] = line.split(':');
                         if (cli && status) {
-                            cliStatus[cli.trim() as 'claude' | 'codex' | 'cursor' | 'gemini'] = status.trim() === 'true';
+                            cliStatus[cli.trim() as 'claude' | 'codex' | 'cursor' | 'gemini' | 'agy'] = status.trim() === 'true';
                         }
                     });
 
@@ -91,6 +94,7 @@ export function useCLIDetection(machineId: string | null): CLIAvailability {
                         codex: cliStatus.codex ?? null,
                         cursor: cliStatus.cursor ?? null,
                         gemini: cliStatus.gemini ?? null,
+                        agy: cliStatus.agy ?? null,
                         isDetecting: false,
                         timestamp: Date.now(),
                     });
@@ -102,6 +106,7 @@ export function useCLIDetection(machineId: string | null): CLIAvailability {
                         codex: null,
                         cursor: null,
                         gemini: null,
+                        agy: null,
                         isDetecting: false,
                         timestamp: 0,
                         error: `Detection failed: ${result.stderr || 'Unknown error'}`,
@@ -117,6 +122,7 @@ export function useCLIDetection(machineId: string | null): CLIAvailability {
                     codex: null,
                     cursor: null,
                     gemini: null,
+                    agy: null,
                     isDetecting: false,
                     timestamp: 0,
                     error: error instanceof Error ? error.message : 'Detection error',

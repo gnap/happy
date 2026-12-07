@@ -206,9 +206,10 @@ function SessionInfoContent({ session }: { session: Session }) {
     const flavor = session.metadata?.flavor;
     const agentType = flavor === 'codex' ? 'codex'
         : flavor === 'gemini' ? 'gemini'
-            : flavor === 'cursor' || flavor === 'cursor-acp' ? flavor
-                : flavor === 'claude' ? 'claude'
-                    : undefined;
+            : flavor === 'agy' ? 'agy'
+                : flavor === 'cursor' || flavor === 'cursor-acp' ? flavor
+                    : flavor === 'claude' ? 'claude'
+                        : undefined;
     const availableProfiles = getProfilesForAgent(customProfiles, agentType);
     const currentProfile = session.profileId
         ? availableProfiles.find((profile) => profile.id === session.profileId)
@@ -781,6 +782,7 @@ function SessionInfoContent({ session }: { session: Session }) {
                                 if (flavor === 'claude') return t('sessionInfo.aiProviderName.claude');
                                 if (flavor === 'cursor' || flavor === 'acp-cursor') return t('sessionInfo.aiProviderName.cursor');
                                 if (flavor === 'gemini') return t('sessionInfo.aiProviderName.gemini');
+                                if (flavor === 'agy') return t('sessionInfo.aiProviderName.agy');
                                 if (flavor === 'codex' || flavor === 'gpt' || flavor === 'openai') return t('sessionInfo.aiProviderName.codex');
                                 return session.metadata.flavor ?? 'Claude';
                             })()}

@@ -417,6 +417,7 @@ export const es: TranslationStructure = {
             codex: 'Codex',
             cursor: 'Cursor',
             gemini: 'Gemini',
+            agy: 'Antigravity',
         },
         failedToCopyClaudeCodeSessionId: 'Falló al copiar ID de sesión de Claude Code',
         metadataCopied: 'Metadatos copiados al portapapeles',
@@ -525,6 +526,7 @@ export const es: TranslationStructure = {
             cursor: 'Cursor',
             cursorAcp: 'Cursor ACP',
             gemini: 'Gemini',
+            agy: 'Antigravity',
         },
         model: {
             title: 'MODELO',

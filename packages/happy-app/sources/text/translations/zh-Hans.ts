@@ -419,6 +419,7 @@ export const zhHans: TranslationStructure = {
             codex: 'Codex',
             cursor: 'Cursor',
             gemini: 'Gemini',
+            agy: 'Antigravity',
         },
         failedToCopyClaudeCodeSessionId: '复制 Claude Code 会话 ID 失败',
         metadataCopied: '元数据已复制到剪贴板',
@@ -527,6 +528,7 @@ export const zhHans: TranslationStructure = {
             cursor: 'Cursor',
             cursorAcp: 'Cursor ACP',
             gemini: 'Gemini',
+            agy: 'Antigravity',
         },
         model: {
             title: '模型',

@@ -229,9 +229,10 @@ export function effectiveProfileAgent(profile: AIBackendProfile): ProfileAgentKe
     return inferAgentFromProfile(profile);
 }
 
-export function validateProfileForAgent(profile: AIBackendProfile, agent: 'claude' | 'codex' | 'cursor' | 'cursor-acp' | 'gemini'): boolean {
-    // cursor-acp uses the same cursor-agent binary so reuse cursor compatibility
-    const compatKey = agent === 'cursor-acp' ? 'cursor' : agent;
+export function validateProfileForAgent(profile: AIBackendProfile, agent: 'claude' | 'codex' | 'cursor' | 'cursor-acp' | 'gemini' | 'agy'): boolean {
+    // cursor-acp uses the same cursor-agent binary so reuse cursor compatibility;
+    // Antigravity is the Gemini-family harness, so it reuses the Gemini profile compatibility.
+    const compatKey = agent === 'cursor-acp' ? 'cursor' : agent === 'agy' ? 'gemini' : agent;
     const effective = effectiveProfileAgent(profile);
     return effective !== undefined ? effective === compatKey : profile.compatibility[compatKey];
 }

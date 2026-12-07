@@ -59,6 +59,8 @@ interface AgentInputProps {
     onModelModeChange?: (mode: ModelMode) => void;
     thinkingLevel?: 'auto' | 'low' | 'medium' | 'high' | 'xhigh' | 'max' | null;
     onThinkingLevelChange?: (level: 'auto' | 'low' | 'medium' | 'high' | 'xhigh' | 'max' | null) => void;
+    /** The effort values the harness advertises; absent keeps the shared scale. */
+    availableEffortLevels?: Array<'auto' | 'low' | 'medium' | 'high' | 'xhigh' | 'max'>;
     maxMode?: boolean;
     onMaxModeChange?: (enabled: boolean) => void;
     metadata?: Metadata | null;
@@ -131,7 +133,7 @@ interface AgentInputProps {
     };
     alwaysShowContextSize?: boolean;
     maxContextSize?: number;
-    agentType?: 'claude' | 'codex' | 'cursor' | 'cursor-acp' | 'gemini';
+    agentType?: 'claude' | 'codex' | 'cursor' | 'cursor-acp' | 'gemini' | 'agy';
     onAgentClick?: () => void;
     machineName?: string | null;
     onMachineClick?: () => void;
@@ -560,16 +562,21 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
     const isCodex = props.metadata?.flavor === 'codex' || props.agentType === 'codex';
     const isCursor = props.metadata?.flavor === 'cursor' || props.metadata?.flavor === 'acp-cursor' || props.agentType === 'cursor' || props.agentType === 'cursor-acp';
     const isGemini = props.metadata?.flavor === 'gemini' || props.agentType === 'gemini';
+    const isAgy = props.metadata?.flavor === 'agy' || props.agentType === 'agy';
     /**
      * Claude's effort scale belongs to the harness, not to one model: Default
      * defers the model choice to the CLI but still takes an effort, which is
-     * why the selector can read `Default · Medium`. The other harnesses have
-     * no effort to pick.
+     * why the selector can read `Default · Medium`. Antigravity publishes its
+     * own `thought_level` values, so it uses the same selector with the levels
+     * the session advertises.
      */
-    const modelSupportsEffort = isClaude
+    const modelSupportsEffort = (isClaude || isAgy)
         && props.onThinkingLevelChange !== undefined
         && props.modelMode !== null
         && props.modelMode !== undefined;
+    const effortLevels = props.availableEffortLevels && props.availableEffortLevels.length > 0
+        ? props.availableEffortLevels
+        : THINKING_LEVELS;
     const currentEffortLabel = (props.thinkingLevel ?? 'auto').replace(/^./, (c) => c.toUpperCase());
     const displayPermissionMode = React.useMemo(() => (
         props.permissionMode ? hackMode(props.permissionMode) : null
@@ -1103,7 +1110,7 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
                                                     </Pressable>
                                                 );
                                             })
-                                            : THINKING_LEVELS.map((level) => {
+                                            : effortLevels.map((level) => {
                                                 const selected = (props.thinkingLevel ?? null) === level || (props.thinkingLevel == null && level === 'auto');
                                                 return (
                                                     <Pressable
@@ -2005,7 +2012,7 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
                                             fontWeight: '600',
                                             ...Typography.default('semiBold'),
                                         }}>
-                                            {props.agentType === 'claude' ? t('agentInput.agent.claude') : props.agentType === 'codex' ? t('agentInput.agent.codex') : props.agentType === 'cursor-acp' ? t('agentInput.agent.cursorAcp') : props.agentType === 'cursor' ? t('agentInput.agent.cursor') : t('agentInput.agent.gemini')}
+                                            {props.agentType === 'claude' ? t('agentInput.agent.claude') : props.agentType === 'codex' ? t('agentInput.agent.codex') : props.agentType === 'cursor-acp' ? t('agentInput.agent.cursorAcp') : props.agentType === 'cursor' ? t('agentInput.agent.cursor') : props.agentType === 'agy' ? t('agentInput.agent.agy') : t('agentInput.agent.gemini')}
                                         </Text>
                                     </Pressable>
                                 )}

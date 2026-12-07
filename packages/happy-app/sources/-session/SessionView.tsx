@@ -471,13 +471,23 @@ function SessionViewLoaded({ sessionId, session, activityInRail, onOpenActivity 
         if (session.thinkingLevel !== undefined && session.thinkingLevel !== null) {
             return session.thinkingLevel;
         }
-        // Fall back to CLI's metadata.currentEffort (written at turn start)
-        const mdEffort = session.metadata?.currentEffort;
+        // Fall back to the CLI's metadata: `currentEffort` for Claude, the ACP
+        // `currentThoughtLevelCode` for Antigravity and other ACP agents.
+        const mdEffort = session.metadata?.currentEffort ?? session.metadata?.currentThoughtLevelCode;
         if (mdEffort === 'low' || mdEffort === 'medium' || mdEffort === 'high' || mdEffort === 'xhigh' || mdEffort === 'max') {
             return mdEffort;
         }
         return null;
-    }, [session.thinkingLevel, session.metadata?.currentEffort]);
+    }, [session.thinkingLevel, session.metadata?.currentEffort, session.metadata?.currentThoughtLevelCode]);
+
+    /** The effort values this harness advertises (Antigravity's `thought_level`, for example). */
+    const availableEffortLevels = React.useMemo(() => {
+        const levels = (session.metadata?.thoughtLevels ?? [])
+            .map((option) => option.code)
+            .filter((code): code is 'auto' | 'low' | 'medium' | 'high' | 'xhigh' | 'max' =>
+                ['auto', 'low', 'medium', 'high', 'xhigh', 'max'].includes(code));
+        return levels.length > 0 ? levels : undefined;
+    }, [session.metadata?.thoughtLevels]);
 
     const sessionStatus = useSessionStatus(session);
     const sessionChannel = useSessionChannel(sessionId);
@@ -544,9 +554,10 @@ function SessionViewLoaded({ sessionId, session, activityInRail, onOpenActivity 
         storage.getState().updateSessionSandboxIsolation(sessionId, isolation);
     }, [sessionId]);
 
-    const agentTypeForProfile = React.useMemo((): 'claude' | 'codex' | 'cursor' | 'cursor-acp' | 'gemini' | undefined => {
+    const agentTypeForProfile = React.useMemo((): 'claude' | 'codex' | 'cursor' | 'cursor-acp' | 'gemini' | 'agy' | undefined => {
         if (flavor === 'codex') return 'codex';
         if (flavor === 'gemini') return 'gemini';
+        if (flavor === 'agy') return 'agy';
         if (flavor === 'cursor' || flavor === 'cursor-acp') return flavor;
         if (flavor === 'claude') return 'claude';
         return undefined;
@@ -622,6 +633,7 @@ function SessionViewLoaded({ sessionId, session, activityInRail, onOpenActivity 
             onMaxModeChange={updateMaxMode}
             thinkingLevel={thinkingLevel}
             onThinkingLevelChange={updateThinkingLevel}
+            availableEffortLevels={availableEffortLevels}
             agentType={agentTypeForProfile}
             profileId={sessionProfileId}
             onProfileChange={updateProfileId}

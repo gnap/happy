@@ -24,6 +24,8 @@ const flavorIcons: Record<string, number> = {
     cursor: require('@/assets/images/icon-cursor.png'),
     'acp-cursor': require('@/assets/images/icon-cursor.png'),
     gemini: require('@/assets/images/icon-gemini.png'),
+    // Antigravity is the Gemini-family harness.
+    agy: require('@/assets/images/icon-gemini.png'),
 };
 
 const styles = StyleSheet.create((theme) => ({

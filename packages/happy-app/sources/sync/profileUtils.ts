@@ -1,7 +1,7 @@
 import { AIBackendProfile, effectiveProfileAgent, validateProfileForAgent } from './settings';
 
 /** The agent names a profile's `compatibility` map is keyed by. */
-export type ProfileAgent = 'claude' | 'codex' | 'cursor' | 'cursor-acp' | 'gemini';
+export type ProfileAgent = 'claude' | 'codex' | 'cursor' | 'cursor-acp' | 'gemini' | 'agy';
 
 /** The agents a profile can be assigned to. Cursor covers `cursor-acp`; a profile serves one. */
 export const PROFILE_AGENTS = ['claude', 'codex', 'cursor', 'gemini'] as const;
@@ -450,7 +450,7 @@ export function getAllEnvProfiles(customProfiles: AIBackendProfile[]): AIBackend
 
 export function getProfilesForAgent(
     customProfiles: AIBackendProfile[],
-    agent: 'claude' | 'codex' | 'cursor' | 'cursor-acp' | 'gemini' | undefined,
+    agent: 'claude' | 'codex' | 'cursor' | 'cursor-acp' | 'gemini' | 'agy' | undefined,
 ): AIBackendProfile[] {
     const all = getAllEnvProfiles(customProfiles);
     if (!agent) {

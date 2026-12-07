@@ -1,9 +1,12 @@
 import { describe, expect, it } from 'vitest';
 import {
+    getAgyModelModes,
+    getAgyPermissionModes,
     getAvailableModels,
     getAvailablePermissionModes,
     getCodexModelModes,
     getClaudePermissionModes,
+    getDefaultModelKey,
     mapMetadataOptions,
     resolveCurrentOption,
 } from './modelModeOptions';
@@ -65,6 +68,31 @@ describe('modelModeOptions', () => {
             { key: 'build', name: 'Build', description: 'Do build steps' },
             { key: 'plan', name: 'Plan', description: 'Plan first' },
         ]);
+    });
+
+    it('offers Antigravity its own model and permission catalogs', () => {
+        expect(getAgyModelModes().map((model) => model.key)).toEqual([
+            'gemini-4-neon',
+            'gemini-4-carbon',
+            'gemini-4-hydrogen',
+            'gemini-4-argon',
+            'gemini-3.8-flash',
+            'gemini-3.7-flash',
+            'gemini-3.6-flash',
+            'gemini-3.1-pro',
+        ]);
+        expect(getDefaultModelKey('agy')).toBe('gemini-4-neon');
+        expect(getAgyPermissionModes(translate).map((mode) => mode.key)).toEqual([
+            'default',
+            'acceptEdits',
+            'plan',
+        ]);
+        expect(getAvailablePermissionModes('agy', null, translate).map((mode) => mode.key)).toEqual([
+            'default',
+            'acceptEdits',
+            'plan',
+        ]);
+        expect(getAvailableModels('agy', null, translate).map((model) => model.key)[0]).toBe('gemini-4-neon');
     });
 
     it('resolves the first matching preferred key', () => {

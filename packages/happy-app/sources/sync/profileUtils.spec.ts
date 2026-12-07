@@ -32,6 +32,12 @@ describe('compatibilityForAgent', () => {
         expect(validateProfileForAgent(profile({ compatibility }), 'cursor-acp')).toBe(true);
         expect(validateProfileForAgent(profile({ compatibility }), 'claude')).toBe(false);
     });
+
+    it('covers Antigravity with the Gemini choice', () => {
+        const compatibility = compatibilityForAgent('gemini');
+        expect(validateProfileForAgent(profile({ compatibility }), 'agy')).toBe(true);
+        expect(validateProfileForAgent(profile({ compatibility }), 'claude')).toBe(false);
+    });
 });
 
 describe('legacy multi-agent profiles', () => {

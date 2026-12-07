@@ -1,0 +1,54 @@
+appId: ${APP_ID}
+---
+# Antigravity is an experimental harness: enable experiments, open the new-session compose, pick
+# Antigravity in the harness sheet and check the pre-session model catalog is Antigravity's.
+#
+#   maestro --device <ios-sim-udid> test -e APP_ID="$APP_ID" \
+#     test packages/happy-app/.maestro/new-session-antigravity.yml
+- stopApp
+- launchApp:
+    stopApp: true
+- extendedWaitUntil:
+    visible:
+      id: "home-account-pill"
+    timeout: 120000
+- tapOn:
+    id: "home-settings"
+- scrollUntilVisible:
+    element:
+      id: "settings-features"
+    direction: DOWN
+    timeout: 30000
+- tapOn:
+    id: "settings-features"
+- extendedWaitUntil:
+    visible:
+      id: "settings-features-experiments"
+    timeout: 30000
+# The account may already have experiments on (the web lane syncs the same setting).
+- runFlow:
+    when:
+      visible: "仅使用稳定功能|Using stable features only"
+    commands:
+      - tapOn:
+          id: "settings-features-experiments"
+- tapOn:
+    id: "BackButton"
+- tapOn:
+    id: "BackButton"
+- tapOn:
+    id: "home-compose"
+- extendedWaitUntil:
+    visible:
+      id: "new-session-dialog"
+    timeout: 30000
+- tapOn:
+    id: "new-session-row-agent"
+- extendedWaitUntil:
+    visible: "Antigravity"
+    timeout: 15000
+- tapOn: "Antigravity"
+- extendedWaitUntil:
+    visible: ".*Gemini 4 Neon.*"
+    timeout: 15000
+- takeScreenshot: "new-session-antigravity"

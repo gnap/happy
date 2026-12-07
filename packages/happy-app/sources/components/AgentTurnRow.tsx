@@ -26,6 +26,8 @@ export function agentPresentation(flavor: string | null | undefined): {
             return { name: 'Cursor', icon: require('@/assets/images/icon-cursor.png'), tint: null };
         case 'gemini':
             return { name: 'Gemini', icon: require('@/assets/images/icon-gemini.png'), tint: null };
+        case 'agy':
+            return { name: 'Antigravity', icon: require('@/assets/images/icon-gemini.png'), tint: null };
         case 'opencode':
             return { name: 'OpenCode', icon: null, tint: null };
         case 'acp':

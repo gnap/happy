@@ -571,6 +571,85 @@ async function seedProjectSession(account) {
 }
 
 /**
+ * One Antigravity session, so the App's agy model/effort surfaces can be checked without the
+ * `agy` binary. Its metadata has the shape `runAcp` publishes from ACP config options.
+ */
+async function seedAgySession(account) {
+    const secret = Buffer.from(account.secret, 'base64url');
+    const now = Date.now();
+    const metadata = {
+        path: '/tmp/happy-dev-agy',
+        host: 'dev-loop',
+        version: 'dev-loop',
+        os: 'darwin',
+        machineId: '00000000-0000-4000-8000-000000000000',
+        flavor: 'agy',
+        models: [
+            { code: 'gemini-4-neon', value: 'Gemini 4 Neon' },
+            { code: 'gemini-4-carbon', value: 'Gemini 4 Carbon' },
+        ],
+        currentModelCode: 'gemini-4-neon',
+        thoughtLevels: [
+            { code: 'low', value: 'Low' },
+            { code: 'high', value: 'High' },
+        ],
+        currentThoughtLevelCode: 'high',
+        operatingModes: [
+            { code: 'default', value: 'Default' },
+            { code: 'accept-edits', value: 'Accept edits' },
+            { code: 'plan', value: 'Plan' },
+        ],
+        currentOperatingModeCode: 'default',
+        lastTurnEndAt: now,
+        lastMeaningfulMessageAt: now,
+    };
+    const seal = (record) => {
+        const nonce = randomBytes(nacl.secretbox.nonceLength);
+        const ciphertext = nacl.secretbox(Buffer.from(JSON.stringify(record)), nonce, secret);
+        return Buffer.concat([nonce, Buffer.from(ciphertext)]).toString('base64');
+    };
+    const sessionResponse = await fetch(`${serverUrl}/v1/sessions`, {
+        method: 'POST',
+        headers: {
+            authorization: `Bearer ${account.token}`,
+            'content-type': 'application/json',
+        },
+        body: JSON.stringify({ tag: 'happy-dev-agy', metadata: seal(metadata), agentState: null }),
+    });
+    if (!sessionResponse.ok) {
+        fail(`agy fixture creation failed: ${sessionResponse.status} ${await sessionResponse.text()}`);
+    }
+    const sessionId = (await sessionResponse.json())?.session?.id;
+    if (typeof sessionId !== 'string') {
+        fail('agy fixture creation returned no session id');
+    }
+
+    const localId = 'happy-dev-agy-1';
+    const message = {
+        role: 'session',
+        content: {
+            id: localId,
+            time: now,
+            role: 'user',
+            ev: { t: 'text', text: 'An Antigravity session' },
+        },
+        meta: { sentFrom: 'cli' },
+    };
+    const messageResponse = await fetch(`${serverUrl}/v3/sessions/${encodeURIComponent(sessionId)}/messages`, {
+        method: 'POST',
+        headers: {
+            authorization: `Bearer ${account.token}`,
+            'content-type': 'application/json',
+        },
+        body: JSON.stringify({ messages: [{ content: seal(message), localId }] }),
+    });
+    if (!messageResponse.ok) {
+        fail(`agy fixture message failed: ${messageResponse.status} ${await messageResponse.text()}`);
+    }
+    log('seeded the happy-dev-agy fixture');
+}
+
+/**
  * A session with enough history to exercise cache hydration and scrollback.
  *
  * The single-message layout fixture proves the row and the bubble rhythm; it cannot prove that
@@ -717,6 +796,7 @@ async function main() {
     await seedDevSession(account);
     await seedArchivedSession(account);
     await seedProjectSession(account);
+    await seedAgySession(account);
     await seedCacheSession(account, { tag: 'happy-dev-cache-claude', flavor: 'claude', count: 260 });
     await seedCacheSession(account, { tag: 'happy-dev-cache-codex', flavor: 'codex', count: 160 });
     // Opt-in large session for the Batch F scrolling measurement. The normal suite stays light.

@@ -987,6 +987,66 @@ test('the new-session composer is the App Store compose screen, not a page shell
     await expect(dialog).toHaveCount(0);
 });
 
+test('Antigravity is an experimental harness with its own model fallback', async ({ context, page }) => {
+    await page.setViewportSize({ width: 700, height: 900 });
+    await seedIsolatedAuth(context);
+    await page.goto('/settings/features');
+    await expect(page.getByText(/Experimental features enabled|Using stable features only/)).toBeVisible();
+    // The setting is account-wide and another lane may have left it on; only flip it when off
+    // and put it back before the test ends so the rest of the suite sees the original state.
+    const wasDisabled = await page.getByText('Using stable features only').count() > 0;
+    if (wasDisabled) {
+        await page.getByTestId('settings-features-experiments').click();
+    }
+    await expect(page.getByText('Experimental features enabled')).toBeVisible();
+
+    await page.goto('/new');
+    await expect(page.getByTestId('new-session-dialog')).toBeVisible({ timeout: 60_000 });
+    const agentRow = page.getByTestId('new-session-row-agent');
+    await agentRow.click();
+    await expect(page.getByText('Antigravity', { exact: true })).toBeVisible();
+    await page.getByText('Antigravity', { exact: true }).click();
+
+    await expect(agentRow).toContainText('Antigravity');
+    // The pre-session catalog is Antigravity's, not the retired Gemini 2.5 fallback.
+    await expect(page.getByTestId('composer-model-selector')).toContainText('Gemini 4 Neon');
+    await screenshot(page, 'new-session-antigravity');
+
+    if (wasDisabled) {
+        await page.goto('/settings/features');
+        await page.getByTestId('settings-features-experiments').click();
+        await expect(page.getByText('Using stable features only')).toBeVisible();
+    }
+});
+
+test('an Antigravity session uses its own model and effort scale', async ({ context, page }) => {
+    await seedIsolatedAuth(context);
+    await page.goto('/');
+    const row = page
+        .getByTestId('sessions-list')
+        .locator('[data-testid^="session-row-"]')
+        .filter({ hasText: 'happy-dev-agy' })
+        .first();
+    await expect(row).toBeVisible({ timeout: 60_000 });
+    await row.click();
+    await expect(page.getByPlaceholder('Type a message ...')).toBeVisible({ timeout: 60_000 });
+
+    const selector = page.getByTestId('composer-model-selector');
+    await expect(selector).toContainText('Gemini 4 Neon · High');
+
+    // The menu advertises only the levels Antigravity published (low/high), not the shared scale.
+    await selector.click();
+    await expect(page.getByTestId('model-menu-effort')).toBeVisible();
+    await page.getByTestId('model-menu-effort').click();
+    await expect(page.getByTestId('effort-option-low')).toBeVisible();
+    await expect(page.getByTestId('effort-option-high')).toBeVisible();
+    await expect(page.getByTestId('effort-option-medium')).toHaveCount(0);
+    await expect(page.getByTestId('effort-option-xhigh')).toHaveCount(0);
+    await page.getByTestId('effort-option-low').click();
+    await expect(selector).toContainText('Gemini 4 Neon · Low');
+    await screenshot(page, 'session-antigravity-effort');
+});
+
 test('the file viewer keeps a line gutter and a wrap switch', async ({ context, page }) => {
     await seedIsolatedAuth(context);
     await page.goto('/dev/file-viewer');

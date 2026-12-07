@@ -68,6 +68,37 @@ export function getGeminiPermissionModes(translate: Translate): PermissionMode[]
     ];
 }
 
+/**
+ * Antigravity's ACP permission modes: `default`/`accept-edits`/`plan`. The App's keys stay in the
+ * Claude vocabulary (`acceptEdits`); the ACP runner maps them to the agent's hyphenated value.
+ */
+export function getAgyPermissionModes(translate: Translate): PermissionMode[] {
+    return [
+        { key: 'default', name: translate('agentInput.permissionMode.default'), description: null },
+        { key: 'acceptEdits', name: translate('agentInput.permissionMode.acceptEdits'), description: null },
+        { key: 'plan', name: translate('agentInput.permissionMode.plan'), description: null },
+    ];
+}
+
+/**
+ * Antigravity's model catalog. Active sessions replace this with the list `session/new`
+ * advertises; this is the pre-session fallback.
+ */
+const AGY_MODELS: ModelMode[] = [
+    { key: 'gemini-4-neon', name: 'Gemini 4 Neon', description: null },
+    { key: 'gemini-4-carbon', name: 'Gemini 4 Carbon', description: null },
+    { key: 'gemini-4-hydrogen', name: 'Gemini 4 Hydrogen', description: null },
+    { key: 'gemini-4-argon', name: 'Gemini 4 Argon', description: null },
+    { key: 'gemini-3.8-flash', name: 'Gemini 3.8 Flash', description: null },
+    { key: 'gemini-3.7-flash', name: 'Gemini 3.7 Flash', description: null },
+    { key: 'gemini-3.6-flash', name: 'Gemini 3.6 Flash', description: null },
+    { key: 'gemini-3.1-pro', name: 'Gemini 3.1 Pro', description: null },
+];
+
+export function getAgyModelModes(): ModelMode[] {
+    return AGY_MODELS;
+}
+
 export function getClaudeModelModes(): ModelMode[] {
     return [
         { key: 'default', name: 'Default', description: 'Use CLI settings' },
@@ -215,6 +246,9 @@ export function getHardcodedPermissionModes(flavor: AgentFlavor, translate: Tran
     if (flavor === 'gemini') {
         return getGeminiPermissionModes(translate);
     }
+    if (flavor === 'agy') {
+        return getAgyPermissionModes(translate);
+    }
     return getClaudePermissionModes(translate);
 }
 
@@ -227,6 +261,9 @@ export function getHardcodedModelModes(flavor: AgentFlavor, translate: Translate
     }
     if (flavor === 'gemini') {
         return getGeminiModelModes();
+    }
+    if (flavor === 'agy') {
+        return getAgyModelModes();
     }
     return getClaudeModelModes();
 }
@@ -289,6 +326,9 @@ export function getDefaultModelKey(flavor: AgentFlavor): string {
     }
     if (flavor === 'gemini') {
         return 'gemini-2.5-pro';
+    }
+    if (flavor === 'agy') {
+        return 'gemini-4-neon';
     }
     return 'default';
 }
