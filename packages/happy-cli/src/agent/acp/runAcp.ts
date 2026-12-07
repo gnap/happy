@@ -420,6 +420,20 @@ function buildPermissionModeCandidates(agentName: string, requestedMode: string)
     }
   }
 
+  // Antigravity advertises `accept-edits` while the App's key is `acceptEdits`. Its other
+  // permissive modes are not separate ACP modes, so they fall back to `default`.
+  if (agentName === 'agy' || agentName === 'antigravity') {
+    if (normalized === 'acceptedits') {
+      unique.add('accept-edits');
+    } else if (
+      normalized === 'bypasspermissions' ||
+      normalized === 'yolo' ||
+      normalized === 'safe-yolo'
+    ) {
+      unique.add('default');
+    }
+  }
+
   return Array.from(unique);
 }
 
@@ -514,11 +528,14 @@ type PendingTurn = {
   timeout: NodeJS.Timeout;
 };
 
-function resolveSessionFlavor(agentName: string): 'gemini' | 'opencode' | 'acp-cursor' | 'acp' {
-  // Antigravity is the Gemini-family harness. Until the App has its own agent entry, the
-  // session carries the Gemini flavor; its ACP config still supplies the real model list.
-  if (agentName === 'gemini' || agentName === 'agy' || agentName === 'antigravity') {
+function resolveSessionFlavor(agentName: string): 'gemini' | 'agy' | 'opencode' | 'acp-cursor' | 'acp' {
+  if (agentName === 'gemini') {
     return 'gemini';
+  }
+  // Antigravity is the Gemini-family harness, but keeps its own flavor so the App can show the
+  // Antigravity label and its `low`/`high` effort scale.
+  if (agentName === 'agy' || agentName === 'antigravity') {
+    return 'agy';
   }
   if (agentName === 'opencode') {
     return 'opencode';
