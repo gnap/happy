@@ -16,6 +16,7 @@ import { PermissionResult } from "./sdk/types";
 import type { JsRuntime } from "./runClaude";
 import { normalizeClaudeModelForSdk } from "./utils/model";
 import { cronIdFromCreateResult } from "./utils/cronResult";
+import { claudeUserContent, type MessageFile } from "./utils/attachments";
 
 /** Quiet window before a deferred stop fires, so a wrap-up turn that immediately
  *  spawns the next background task can re-claim the session. */
@@ -782,15 +783,12 @@ export class ClaudeSession {
 
     // Push initial message
     let messages = new PushableAsyncIterable<SDKUserMessage>();
-    const initialFiles = (initial as any).files;
+    const initialFiles = (initial as any).files as MessageFile[] | undefined;
     messages.push({
         type: 'user',
         message: {
             role: 'user',
-            content: initialFiles && initialFiles.length > 0
-                ? [{ type: 'text', text: initial.message },
-                   ...initialFiles.map((f: any) => ({ type: 'image', source: { type: 'base64', media_type: f.mimeType, data: f.data } }))]
-                : initial.message,
+            content: claudeUserContent(initial.message, initialFiles),
         },
     });
 
@@ -1046,16 +1044,13 @@ export class ClaudeSession {
             currentGeneration = latestGeneration;
             mode = next.mode;
             updateThinking(true);
-            const nextFiles = (next as any).files;
+            const nextFiles = (next as any).files as MessageFile[] | undefined;
             const meta = next.meta as Record<string, unknown> | undefined;
             const msg: Record<string, unknown> = {
                 type: 'user',
                 message: {
                     role: 'user',
-                    content: nextFiles && nextFiles.length > 0
-                        ? [{ type: 'text', text: next.message },
-                           ...nextFiles.map((f: any) => ({ type: 'image', source: { type: 'base64', media_type: f.mimeType, data: f.data } }))]
-                        : next.message,
+                    content: claudeUserContent(next.message, nextFiles),
                 },
             };
             // Plumb cron metadata through so the SDK and the session protocol
