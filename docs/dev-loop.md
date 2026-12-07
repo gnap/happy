@@ -74,7 +74,7 @@ localStorage['mmkv.default\\local-settings'] = JSON.stringify({ channelPriority:
 
 The second entry is what keeps the test off the production relay and off the user's LAN daemons. Screenshots land in `.dev-loop/artifacts/`.
 
-The runner also seeds one layout fixture through the server API: an encrypted session whose path ends in `happy-dev-session`, one user prompt and a settled Edit turn (turn-start, `tool-call-start`, `tool-call-end`, turn-end) in the session-protocol shape. The tag and message local ids are stable, so re-runs load the same row instead of stacking fixtures; the turn sits far enough in the past to settle on first render. The runner writes its session id to `.dev-loop/happy-dev-session-id`, which the iOS flow uses because a fresh database changes the id. A second fixture, `happy-dev-archived`, carries the CLI's `lifecycleState: 'archived'` and a three-day-old turn-end; its id is written to `.dev-loop/happy-dev-archived-id`. A third, `happy-dev-project`, has a `projectPath` and `homeDir`, so the grouping filter has a real project header (`project-group-~/happy-dev-project`) to show and fold away; its id is written to `.dev-loop/happy-dev-project-id`. This is what lets the dev-loop suite assert the sidebar, chat, composer, turn, tool-diff, archive and grouping surfaces without a paired daemon.
+The runner also seeds one layout fixture through the server API: an encrypted session whose path ends in `happy-dev-session`, one user prompt and a settled Edit turn (turn-start, `tool-call-start`, `tool-call-end`, turn-end) in the session-protocol shape. The tag and message local ids are stable, so re-runs load the same row instead of stacking fixtures; the turn sits far enough in the past to settle on first render. The runner writes its session id to `.dev-loop/happy-dev-session-id`, which the iOS flow uses because a fresh database changes the id. A second fixture, `happy-dev-archived`, carries the CLI's `lifecycleState: 'archived'` and a three-day-old turn-end; its id is written to `.dev-loop/happy-dev-archived-id`. A third, `happy-dev-project`, has a `projectPath` and `homeDir`, so the grouping filter has a real project header (`project-group-~/happy-dev-project`) to show and fold away; its id is written to `.dev-loop/happy-dev-project-id`. A fourth, `happy-dev-agy`, carries the `agy` flavor and the ACP-shaped model/thought-level/operating-mode metadata, so the Antigravity session surface can be checked without the `agy` binary. This is what lets the dev-loop suite assert the sidebar, chat, composer, turn, tool-diff, archive, grouping and Antigravity surfaces without a paired daemon.
 
 ## iOS lane
 
@@ -167,6 +167,14 @@ grouping:
 PROJECT_SESSION_ID=$(cat .dev-loop/happy-dev-project-id)
 maestro --device <ios-sim-udid> test -e APP_ID="$APP_ID" \
   -e PROJECT_SESSION_ID="$PROJECT_SESSION_ID" packages/happy-app/.maestro/home-filter.yml
+```
+
+The Antigravity flow enables experiments, opens the new-session compose, picks Antigravity in the
+harness sheet and checks the pre-session model catalog (Gemini 4 Neon):
+
+```bash
+maestro --device <ios-sim-udid> test -e APP_ID="$APP_ID" \
+  packages/happy-app/.maestro/new-session-antigravity.yml
 ```
 
 It goes Settings → Developer Tools → Session Inspector Fixture by `testID`
@@ -309,6 +317,9 @@ Validated screenshots in this worktree:
 | `.dev-loop/artifacts/ios-home-filter-menu.png` | iOS home filter: Grouping / Flat list / Group by project |
 | `.dev-loop/artifacts/ios-home-filter-project.png` | iOS home in project grouping: project header, machine line and row |
 | `.dev-loop/artifacts/ios-home-filter-flat.png` | iOS home in flat grouping: the same row without those lines |
+| `.dev-loop/artifacts/ios-new-session-antigravity.png` | iOS new session with the Antigravity harness and Gemini 4 Neon |
+| `.dev-loop/artifacts/new-session-antigravity.png` | web new session with Antigravity selected |
+| `.dev-loop/artifacts/session-antigravity-effort.png` | web Antigravity session with the low/high effort menu |
 
 ### PGlite byte fields
 

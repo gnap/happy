@@ -1,13 +1,14 @@
 # Antigravity harness — Gemini 4 first
 
-Status: Phase 1 implemented 2026-12-07. Antigravity (`agy acp`) is the
+Status: Phases 1 and 2 implemented 2026-12-07. Antigravity (`agy acp`) is the
 preferred Gemini-family harness instead of the retired Google Gemini CLI. The
-ACP path and LLMCenter authentication were validated end to end; the CLI
-harness now maps `agy`, authenticates with `gemini-api-key` when the profile
-supplies a key, and applies the ACP `thought_level` alongside model and mode.
-Phase 2 (App surface/daemon routing) and Phase 3 (end-to-end) remain. `agy` is
-not installed on this host, so the end-to-end acceptance has not been re-run
-here.
+CLI harness maps `agy`, authenticates with `gemini-api-key` when the profile
+supplies a key, applies the ACP `thought_level` alongside model and mode, and
+the daemon can spawn it. The App detects `agy`, offers Antigravity behind the
+experiments flag, publishes its model/permission catalogs, recognizes the
+`agy` session flavor and uses the advertised effort values. Phase 3
+(end-to-end) and the version preflight remain. `agy` is not installed on this
+host, so the real-binary acceptance has not been re-run here.
 
 ## Why Antigravity
 
@@ -133,6 +134,31 @@ Antigravity option touches:
 The model label must come from the selected model, not from the legacy Gemini
 fallback. The profile's key/base URL are account configuration; the model is a
 session choice.
+
+Implemented 2026-12-07 (CLI `db0ca11eb` / `3acb057cd`, App `884cf8c1b`):
+
+- the daemon accepts the `agy` agent in spawn, control, LAN and persisted-session
+  types, starts it as `happy acp agy` (tmux: `acp agy`), and keeps the
+  resume-session tag on a daemon respawn;
+- CLI profile validation maps `agy` to the profile's Gemini compatibility, so
+  the LLMCenter key/base-URL profile needs no new fields;
+- the CLI publishes the `agy` session flavor (not `gemini`) and maps the App's
+  `acceptEdits` permission key to Antigravity's `accept-edits` mode;
+- the App detects `agy` with the other CLIs and adds Antigravity to the
+  harness picker behind the experiments flag. The pre-session fallback list is
+  Gemini 4 Neon/Carbon/Hydrogen/Argon and 3.8/3.7/3.6 Flash/3.1 Pro, with
+  default/accept-edits/plan permissions;
+- the App recognizes the `agy` flavor in the avatar, turn identity and Session
+  Info provider label, and the composer uses the `thought_level` values the
+  session advertises (low/high) instead of the shared effort scale;
+- the dev loop seeds `happy-dev-agy` with ACP-shaped metadata; the web suite
+  covers the experimental picker and the session's model/effort selector, and
+  `.maestro/new-session-antigravity.yml` covers the native picker;
+- verification: App typecheck; 18 targeted App unit tests; full web dev-loop
+  **40 passed / 2 skipped**; CLI typecheck and 60 targeted CLI tests; the iOS
+  picker flow passed with `.dev-loop/artifacts/ios-new-session-antigravity.png`;
+- still not run: a real `agy` session (binary not installed, no
+  `GEMINI_API_KEY`), the `>= 1.5.5` preflight, and an end-to-end tool/stop run.
 
 ### Phase 2b — Profile
 
