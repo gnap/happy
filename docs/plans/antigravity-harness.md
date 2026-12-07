@@ -1,9 +1,13 @@
 # Antigravity harness — Gemini 4 first
 
-Status: direction chosen 2026-12-07. Antigravity (`agy acp`) is the preferred
-Gemini-family harness instead of the retired Google Gemini CLI. The ACP path and
-LLMCenter authentication were validated end to end; no product code has been
-written yet.
+Status: Phase 1 implemented 2026-12-07. Antigravity (`agy acp`) is the
+preferred Gemini-family harness instead of the retired Google Gemini CLI. The
+ACP path and LLMCenter authentication were validated end to end; the CLI
+harness now maps `agy`, authenticates with `gemini-api-key` when the profile
+supplies a key, and applies the ACP `thought_level` alongside model and mode.
+Phase 2 (App surface/daemon routing) and Phase 3 (end-to-end) remain. `agy` is
+not installed on this host, so the end-to-end acceptance has not been re-run
+here.
 
 ## Why Antigravity
 
@@ -79,6 +83,28 @@ Add an `agy`/`antigravity` backend alongside the existing Gemini runner:
 6. Handle `session/request_permission` with our permission modes; stop/cancel
    with `session/cancel`; support steering as an interrupted turn, as Happy
    Agent does for plain ACP agents.
+
+Implemented 2026-12-07 (CLI, `704f2c208` on `feature/cursor-agent`):
+
+- `happy acp agy` and `happy acp antigravity` resolve to `agy acp` through the
+  generic ACP runner;
+- the ACP backend calls `authenticate({ methodId: 'gemini-api-key' })` when the
+  agent advertises that method and `GEMINI_API_KEY` is set; otherwise it leaves
+  `agy` to its cached OAuth login. Other ACP agents are unchanged;
+- the user-message meta schema now carries `effort` (it was being dropped);
+  the runner selects the ACP `thought_level` config option and applies it with
+  model and permission mode before each prompt. Unknown effort values are
+  ignored, and the session keeps the `gemini` flavor until the App has a
+  distinct Antigravity agent — its model/permission options already come from
+  the session's ACP config;
+- `yarn typecheck` passes; 26 targeted ACP/API tests cover the command mapping,
+  API-key auth selection, effort switching and the meta passthrough. The full
+  CLI suite has 11 unrelated environment failures on this machine (system
+  ripgrep output, a missing difftastic binary, sandbox path fixtures and the
+  logger's `logsDir` under the new worktree);
+- not done yet: `agy` is not installed on this host, so no fresh end-to-end
+  run; the `>= 1.5.5` version preflight is not enforced; the App option, daemon
+  spawn routing and Phase 3 end-to-end remain.
 
 ### Phase 2 — App surface
 
