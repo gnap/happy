@@ -231,6 +231,7 @@ export const MessageMetaSchema = z.object({
   cursorCompactTurn: z.boolean().optional(), // Internal scheduler: run one interactive cursor-agent /compress turn
   permissionMode: z.enum(['default', 'acceptEdits', 'bypassPermissions', 'plan', 'read-only', 'safe-yolo', 'yolo', 'ask', 'force']).optional(), // Permission mode for this message
   model: z.string().nullable().optional(), // Model name for this message (null = reset)
+  effort: z.string().nullable().optional(), // Thinking/reasoning effort for this message (null = reset)
   maxMode: z.boolean().optional(), // Cursor max mode for this message (cli-config.json snapshot at spawn)
   environmentVariables: z.record(z.string(), z.string()).optional(), // Resolved env vars (${VAR} expanded at spawn), applied only when profileId changes
   proxyViaRelay: z.boolean().optional(), // Send this profile's traffic through the relay (hop or straight out); absent keeps the current choice

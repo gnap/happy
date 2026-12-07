@@ -2,12 +2,14 @@ import { describe, expect, it } from 'vitest';
 import { KNOWN_ACP_AGENTS, resolveAcpAgentConfig } from './acpAgentConfig';
 
 describe('KNOWN_ACP_AGENTS', () => {
-  it('defines built-in Gemini, OpenCode and Cursor command mappings', () => {
+  it('defines built-in Gemini, OpenCode, Antigravity and Cursor command mappings', () => {
     expect(KNOWN_ACP_AGENTS.gemini).toEqual({ command: 'gemini', args: ['--experimental-acp'] });
     expect(KNOWN_ACP_AGENTS.opencode).toEqual({ command: 'opencode', args: ['acp'] });
+    expect(KNOWN_ACP_AGENTS.agy).toEqual({ command: 'agy', args: ['acp'] });
+    expect(KNOWN_ACP_AGENTS.antigravity).toEqual({ command: 'agy', args: ['acp'] });
     expect(KNOWN_ACP_AGENTS.cursor.args).toEqual(['acp']);
     expect(typeof KNOWN_ACP_AGENTS.cursor.command).toBe('string');
-    expect(Object.keys(KNOWN_ACP_AGENTS).sort()).toEqual(['cursor', 'gemini', 'opencode']);
+    expect(Object.keys(KNOWN_ACP_AGENTS).sort()).toEqual(['agy', 'antigravity', 'cursor', 'gemini', 'opencode']);
   });
 });
 
@@ -25,6 +27,19 @@ describe('resolveAcpAgentConfig', () => {
       agentName: 'opencode',
       command: 'opencode',
       args: ['acp', '--foo'],
+    });
+  });
+
+  it('resolves Antigravity from either name to `agy acp`', () => {
+    expect(resolveAcpAgentConfig(['agy'])).toEqual({
+      agentName: 'agy',
+      command: 'agy',
+      args: ['acp'],
+    });
+    expect(resolveAcpAgentConfig(['antigravity', '--verbose'])).toEqual({
+      agentName: 'antigravity',
+      command: 'agy',
+      args: ['acp', '--verbose'],
     });
   });
 

@@ -590,6 +590,73 @@ describe('runAcp', () => {
     expect(mocks.backendState.setModelCalls).toEqual([]);
   });
 
+  it('switches ACP effort through the thought_level config option', async () => {
+    mocks.backendState.startSessionMessages = [
+      {
+        type: 'event',
+        name: 'config_options_update',
+        payload: {
+          configOptions: [
+            {
+              type: 'select',
+              id: 'model',
+              name: 'Model',
+              category: 'model',
+              currentValue: 'gemini-4-neon',
+              options: [
+                { value: 'gemini-4-neon', name: 'Gemini 4 Neon' },
+                { value: 'gemini-4-carbon', name: 'Gemini 4 Carbon' },
+              ],
+            },
+            {
+              type: 'select',
+              id: 'thought_level',
+              name: 'Thought level',
+              category: 'thought_level',
+              currentValue: 'low',
+              options: [
+                { value: 'low', name: 'Low' },
+                { value: 'high', name: 'High' },
+              ],
+            },
+          ],
+        },
+      },
+    ];
+
+    const runPromise = runAcp({
+      credentials: { token: 'token', encryption: { type: 'legacy', secret: new Uint8Array(32) } },
+      agentName: 'agy',
+      command: 'agy',
+      args: ['acp'],
+    });
+
+    await vi.waitFor(() => {
+      expect(mocks.getUserMessageHandler()).toBeTypeOf('function');
+    });
+
+    mocks.getUserMessageHandler()!({
+      role: 'user',
+      content: { type: 'text', text: 'Run on Antigravity' },
+      meta: {
+        model: 'gemini-4-carbon',
+        effort: 'high',
+      },
+    });
+
+    await vi.waitFor(() => {
+      expect(mocks.backendState.prompts).toHaveLength(1);
+    });
+
+    await mocks.getKillHandler()!();
+    await runPromise;
+
+    expect(mocks.backendState.setConfigOptionCalls).toEqual([
+      { configId: 'model', value: 'gemini-4-carbon' },
+      { configId: 'thought_level', value: 'high' },
+    ]);
+  });
+
   it('ignores ACP model and permission mode requests when values do not match advertised options', async () => {
     mocks.backendState.startSessionMessages = [
       {

@@ -29,6 +29,10 @@ function resolveCursorAgentPath(): string {
 export const KNOWN_ACP_AGENTS: Record<string, AcpAgentConfig> = {
   gemini: { command: 'gemini', args: ['--experimental-acp'] },
   opencode: { command: 'opencode', args: ['acp'] },
+  // Antigravity replaced the retired Gemini CLI as the Gemini-family harness. `antigravity`
+  // is accepted as the same agent's name for callers that spell the product out.
+  agy: { command: 'agy', args: ['acp'] },
+  antigravity: { command: 'agy', args: ['acp'] },
   get cursor() { return { command: resolveCursorAgentPath(), args: ['acp'] }; },
 };
 

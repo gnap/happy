@@ -278,6 +278,7 @@ function formatEnvelopeForServerLog(agentName: string, envelope: SessionEnvelope
 type AcpSwitchMode = {
   permissionMode?: string;
   model?: string | null;
+  effort?: string | null;
 };
 
 type AcpSelectableOption = {
@@ -330,7 +331,7 @@ function flattenSelectOptions(options: unknown): AcpSelectableOption[] {
 
 function extractConfigSelector(
   configOptions: SessionConfigOption[],
-  category: 'mode' | 'model',
+  category: 'mode' | 'model' | 'thought_level',
 ): AcpConfigSelector | null {
   const optionMatchesCategory = (option: SessionConfigOption): boolean => {
     if (option.category === category) {
@@ -341,6 +342,11 @@ function extractConfigSelector(
     const name = normalizeComparable(option.name);
     if (category === 'model') {
       return id.includes('model') || name.includes('model');
+    }
+    if (category === 'thought_level') {
+      const matchesEffort = (value: string) =>
+        value.includes('thought') || value.includes('effort') || value.includes('reasoning');
+      return matchesEffort(id) || matchesEffort(name);
     }
     return id.includes('mode') || id.includes('permission') || name.includes('mode') || name.includes('permission');
   };
@@ -509,7 +515,9 @@ type PendingTurn = {
 };
 
 function resolveSessionFlavor(agentName: string): 'gemini' | 'opencode' | 'acp-cursor' | 'acp' {
-  if (agentName === 'gemini') {
+  // Antigravity is the Gemini-family harness. Until the App has its own agent entry, the
+  // session carries the Gemini flavor; its ACP config still supplies the real model list.
+  if (agentName === 'gemini' || agentName === 'agy' || agentName === 'antigravity') {
     return 'gemini';
   }
   if (agentName === 'opencode') {
@@ -636,8 +644,10 @@ export async function runAcp(opts: RunAcpOptions): Promise<void> {
   const messageQueue = new MessageQueue2<AcpSwitchMode>((mode) => hashObject(mode));
   let currentPermissionMode: string | undefined = initialPermissionMode;
   let currentModel: string | null | undefined = initialModel ?? undefined;
+  let currentEffort: string | null | undefined;
   let modeSelector: AcpConfigSelector | null = null;
   let modelSelector: AcpConfigSelector | null = null;
+  let effortSelector: AcpConfigSelector | null = null;
   let legacyModes: SessionModeState | null = null;
   let legacyModels: SessionModelState | null = null;
   let appliedInitialPermissionMode = false;
@@ -873,6 +883,33 @@ export async function runAcp(opts: RunAcpOptions): Promise<void> {
     }
   };
 
+  /**
+   * Apply the App's requested thinking effort through the ACP `thought_level` config option.
+   * Agents that expose the option advertise their own values (Antigravity currently offers
+   * low/high); an unknown value is ignored rather than guessed, so the App can keep a wider
+   * scale for other harnesses.
+   */
+  const switchEffortIfRequested = async (requestedEffort: string): Promise<void> => {
+    if (!requestedEffort || !effortSelector) {
+      return;
+    }
+    const resolved = resolveRequestedCode(effortSelector.options, requestedEffort);
+    if (!resolved) {
+      logger.debug(`[${opts.agentName}] Ignoring unknown ACP effort request: ${requestedEffort}`);
+      return;
+    }
+    if (resolved === effortSelector.currentCode) {
+      return;
+    }
+    const switched =
+      'setSessionConfigOption' in backend && typeof (backend as { setSessionConfigOption?: (id: string, value: string) => Promise<boolean> }).setSessionConfigOption === 'function'
+        ? await (backend as { setSessionConfigOption: (id: string, value: string) => Promise<boolean> }).setSessionConfigOption(effortSelector.configId, resolved)
+        : false;
+    if (switched) {
+      effortSelector.currentCode = resolved;
+    }
+  };
+
   const onBackendMessage = (msg: AgentMessage) => {
     if (verbose) {
       logAcp('muted', `Outgoing raw backend message from ${opts.agentName}: ${formatUnknownForConsole(msg, ACP_RAW_PREVIEW_CHARS)}`);
@@ -911,6 +948,7 @@ export async function runAcp(opts: RunAcpOptions): Promise<void> {
 
         modeSelector = extractConfigSelector(configOptions, 'mode');
         modelSelector = extractConfigSelector(configOptions, 'model');
+        effortSelector = extractConfigSelector(configOptions, 'thought_level');
         if (verbose) {
           if (modeSelector) {
             sawModes = true;
@@ -929,6 +967,14 @@ export async function runAcp(opts: RunAcpOptions): Promise<void> {
             }
           } else {
             logAcp('muted', `Outgoing model options from ${opts.agentName}: not reported in config options`);
+          }
+          if (effortSelector) {
+            logAcp('muted', `Outgoing effort options from ${opts.agentName} (${effortSelector.options.length}), current=${effortSelector.currentCode}:`);
+            for (const option of effortSelector.options) {
+              logAcp('muted', `  effort=${option.code} label=${option.value}`);
+            }
+          } else {
+            logAcp('muted', `Outgoing effort options from ${opts.agentName}: not reported in config options`);
           }
         }
         session.updateMetadata((currentMetadata) =>
@@ -1065,9 +1111,15 @@ export async function runAcp(opts: RunAcpOptions): Promise<void> {
       logger.debug(`[${opts.agentName}] Requested ACP model: ${currentModel ?? 'null'}`);
     }
 
+    if (message.meta && Object.prototype.hasOwnProperty.call(message.meta, 'effort')) {
+      currentEffort = message.meta.effort ?? null;
+      logger.debug(`[${opts.agentName}] Requested ACP effort: ${currentEffort ?? 'null'}`);
+    }
+
     const mode = {
       permissionMode: currentPermissionMode,
       model: currentModel,
+      effort: currentEffort,
     };
     const isA2A = (message.meta as { origin?: string } | undefined)?.origin === 'a2a';
     if (isA2A) {
@@ -1174,6 +1226,9 @@ export async function runAcp(opts: RunAcpOptions): Promise<void> {
         }
         if (typeof batch.mode.model === 'string' && batch.mode.model.length > 0) {
           await switchModelIfRequested(batch.mode.model);
+        }
+        if (typeof batch.mode.effort === 'string' && batch.mode.effort.length > 0) {
+          await switchEffortIfRequested(batch.mode.effort);
         }
         await backend.sendPrompt(acpSessionId, batch.message);
         await turnEnded;
