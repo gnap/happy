@@ -4,18 +4,8 @@ appId: ${APP_ID}
 # Usage: maestro test -e BACKUP_KEY=XXXXX-... .maestro/restore-dev-account.yml
 - launchApp:
     clearState: false
-# First launch of a development build shows the dev-client launcher. Point it at the isolated
-# Metro server; later launches remember the URL.
-- runFlow:
-    when:
-      visible: "Enter URL manually"
-    commands:
-      - tapOn: "Enter URL manually"
-      - tapOn: "http://"
-      - inputText: "http://localhost:8083"
-      - tapOn: "Connect"
-# A fresh simulator shows the developer-menu onboarding once. Dismissing it is the other one-time
-# step this flow used to leave to a person.
+# A fresh install shows the developer-menu onboarding over the dev-client launcher. Dismiss it
+# before touching the launcher: its sheet intercepts every later tap.
 - runFlow:
     when:
       visible: ".*This is the developer menu.*"
@@ -36,8 +26,18 @@ appId: ${APP_ID}
       visible: "Toggle performance monitor"
     commands:
       - tapOn:
-          point: "92%,16%"
+          point: "90%,48%"
       - waitForAnimationToEnd
+# First launch of a development build shows the dev-client launcher. Point it at the isolated
+# Metro server; later launches remember the URL.
+- runFlow:
+    when:
+      visible: "Enter URL manually"
+    commands:
+      - tapOn: "Enter URL manually"
+      - tapOn: "http://"
+      - inputText: "http://localhost:8083"
+      - tapOn: "Connect"
 # A fresh account gets the one-time App Store review prompt over the home screen; it follows the
 # device language, and this simulator is Chinese.
 - runFlow:
@@ -71,10 +71,13 @@ appId: ${APP_ID}
       visible:
         id: "welcome-link-or-restore"
     commands:
-      - tapOn:
-          id: "welcome-link-or-restore"
-      # The control's title is hardcoded English; tapping the id on this RoundButton
-      # did not activate it on the dev simulator.
+      # The control's title is localized and tapping testID on this RoundButton does not
+      # activate it on the dev simulator. Match the visible title instead; the simulator runs
+      # English or Chinese, and the next screen's control is hardcoded English.
+      - tapOn: "Link or restore account|链接或恢复账户"
+      - extendedWaitUntil:
+          visible: "Restore with Secret Key Instead"
+          timeout: 15000
       - tapOn: "Restore with Secret Key Instead"
       - waitForAnimationToEnd
       - extendedWaitUntil:

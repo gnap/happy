@@ -359,12 +359,26 @@ async function main() {
         log('perf run: uninstalling the app to clear its caches');
         run('xcrun', ['simctl', 'uninstall', udid, bundleId]);
     }
+    // `simctl uninstall` keeps the simulator's Keychain, so an auth token restored by an earlier
+    // run survives a reinstall; the App then skips the restore screen and stays on that stale
+    // account while the server fixtures live under the current `.dev-loop/account.json` user.
+    // This device is dedicated to the loop, so clear its credentials before every install.
+    run('xcrun', ['simctl', 'keychain', udid, 'reset']);
     log(`installing ${app} (${bundleId})`);
     const installed = run('xcrun', ['simctl', 'install', udid, app]);
     if (installed.status !== 0) fail(installed.stderr || 'install failed');
     // The Expo dev build's floating Tools button sits over the home settings gear and swallows
     // taps meant for the App. It is a UserDefaults preference; turn it off for the loop device.
     run('xcrun', ['simctl', 'spawn', udid, 'defaults', 'write', bundleId, 'EXDevMenuShowFloatingActionButton', '-bool', 'false']);
+    // A fresh install opens the developer-menu onboarding asynchronously, after Maestro's first
+    // screen check; the sheet then intercepts the restore and perf taps. Expo reads these
+    // UserDefaults keys on launch, so mark onboarding finished and keep the menu from opening at
+    // launch (its default is true on iOS). The gesture interceptors are disabled too: Maestro's
+    // swipes otherwise open the menu mid-flow.
+    run('xcrun', ['simctl', 'spawn', udid, 'defaults', 'write', bundleId, 'EXDevMenuIsOnboardingFinished', '-bool', 'true']);
+    run('xcrun', ['simctl', 'spawn', udid, 'defaults', 'write', bundleId, 'EXDevMenuShowsAtLaunch', '-bool', 'false']);
+    run('xcrun', ['simctl', 'spawn', udid, 'defaults', 'write', bundleId, 'EXDevMenuTouchGestureEnabled', '-bool', 'false']);
+    run('xcrun', ['simctl', 'spawn', udid, 'defaults', 'write', bundleId, 'EXDevMenuMotionGestureEnabled', '-bool', 'false']);
 
     await ensureMetro();
 
