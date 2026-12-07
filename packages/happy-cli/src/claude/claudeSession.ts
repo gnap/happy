@@ -16,6 +16,7 @@ import { PermissionResult } from "./sdk/types";
 import type { JsRuntime } from "./runClaude";
 import { normalizeClaudeModelForSdk } from "./utils/model";
 import { cronIdFromCreateResult } from "./utils/cronResult";
+import { claudeUserContent, type MessageFile } from "./utils/attachments";
 
 /** Quiet window before a deferred stop fires, so a wrap-up turn that immediately
  *  spawns the next background task can re-claim the session. */
@@ -103,6 +104,8 @@ export function backgroundTaskFromStarted(
         status: 'running',
         description: started.description ?? '',
         startedAt: now,
+        // The tool call joins this task to its sub-agent's session-protocol stream.
+        ...(started.tool_use_id !== undefined ? { taskCall: started.tool_use_id } : {}),
         ...(deadlineAt !== undefined ? { deadlineAt } : {}),
     };
 }
@@ -153,6 +156,12 @@ export function mergeTask(
     task: BackgroundTaskForApp,
 ): BackgroundTaskForApp {
     if (!known) return task;
+    // A snapshot at turn end knows the task id and status but not the tool call that started it;
+    // the incremental event did. The tool call is what joins this summary to the sub-agent's
+    // stream, so it must survive the replace.
+    if (task.taskCall === undefined && known.taskCall !== undefined) {
+        task = { ...task, taskCall: known.taskCall };
+    }
     // The Stop hook's snapshot knows what is running, but not when it started or when it stops:
     // the deadline came from the tool call, which only the incremental set saw. Keep it.
     // Identity is kept when there is nothing to add: a merge that changes nothing should not
@@ -234,6 +243,8 @@ export type BackgroundTaskForApp = {
     description: string;
     /** Shell tasks: the command line. */
     command?: string;
+    /** The tool call that started the task, when the SDK reports it. */
+    taskCall?: string;
     /** Subagent tasks: which agent definition it runs. */
     agentType?: string;
     /** Monitor / MCP tasks: where it watches. */
@@ -716,6 +727,9 @@ export class ClaudeSession {
                         status: task.status,
                         description: task.description,
                         command: task.command,
+                        ...(toolUseIdByTaskId.get(task.id) !== undefined
+                            ? { taskCall: toolUseIdByTaskId.get(task.id) as string }
+                            : {}),
                         agentType: task.agent_type,
                         server: task.server,
                         tool: task.tool,
@@ -769,15 +783,12 @@ export class ClaudeSession {
 
     // Push initial message
     let messages = new PushableAsyncIterable<SDKUserMessage>();
-    const initialFiles = (initial as any).files;
+    const initialFiles = (initial as any).files as MessageFile[] | undefined;
     messages.push({
         type: 'user',
         message: {
             role: 'user',
-            content: initialFiles && initialFiles.length > 0
-                ? [{ type: 'text', text: initial.message },
-                   ...initialFiles.map((f: any) => ({ type: 'image', source: { type: 'base64', media_type: f.mimeType, data: f.data } }))]
-                : initial.message,
+            content: claudeUserContent(initial.message, initialFiles),
         },
     });
 
@@ -892,6 +903,8 @@ export class ClaudeSession {
     emitDisplayCrons();
     /** Which tool each `tool_use` call was, so a task can be attributed to the tool that started it. */
     const toolNamesByCallId = new Map<string, string>();
+    /** Which tool call started a task, so a later snapshot can still name its sub-agent stream. */
+    const toolUseIdByTaskId = new Map<string, string>();
     /** When each call's task will stop on its own, where the tool said so. */
     const toolDeadlineByCallId = new Map<string, number>();
 
@@ -1031,16 +1044,13 @@ export class ClaudeSession {
             currentGeneration = latestGeneration;
             mode = next.mode;
             updateThinking(true);
-            const nextFiles = (next as any).files;
+            const nextFiles = (next as any).files as MessageFile[] | undefined;
             const meta = next.meta as Record<string, unknown> | undefined;
             const msg: Record<string, unknown> = {
                 type: 'user',
                 message: {
                     role: 'user',
-                    content: nextFiles && nextFiles.length > 0
-                        ? [{ type: 'text', text: next.message },
-                           ...nextFiles.map((f: any) => ({ type: 'image', source: { type: 'base64', media_type: f.mimeType, data: f.data } }))]
-                        : next.message,
+                    content: claudeUserContent(next.message, nextFiles),
                 },
             };
             // Plumb cron metadata through so the SDK and the session protocol
@@ -1198,7 +1208,10 @@ export class ClaudeSession {
                     // in it is live. Reading the wrong field gave every entry an empty kind, and
                     // an empty status made the App's rail treat a live task as not running.
                     const tasks = (message as Record<string, unknown>).tasks as BackgroundTasksChangedEntry[] | undefined;
-                    applyBackgroundTasks(backgroundTasksFromChangedFrame(tasks));
+                    applyBackgroundTasks(backgroundTasksFromChangedFrame(tasks).map((task) => {
+                        const taskCall = toolUseIdByTaskId.get(task.id);
+                        return taskCall !== undefined ? { ...task, taskCall } : task;
+                    }));
                 }
 
                 opts.onMessage(message);
@@ -1248,6 +1261,9 @@ export class ClaudeSession {
                     );
                     if (task) {
                         liveBackgroundTasks.add(task.id);
+                        if (started.tool_use_id !== undefined) {
+                            toolUseIdByTaskId.set(task.id, started.tool_use_id);
+                        }
                         backgroundTaskSummaries.set(task.id, task);
                         emitBackgroundTasks();
                     }

@@ -33,6 +33,7 @@ import { resolveSessionLastSeq } from './sessionLastSeq';
 import { sessionEnvelopeForWire } from './sessionWireCompat';
 import { loadOutbox, outboxPath, pruneOutboxes, saveOutbox } from './outboxPersistence';
 import { appendSessionLog, pruneSessionLogs, sessionLogDir, sessionLogIdentity, type SessionLogEntry } from './sessionLog';
+import { SubagentRegistry, type SubagentPatch } from './subagents';
 import { rememberSessionMetadata } from './sessionBinding';
 import {
     buildAgentMessagePayload,
@@ -475,6 +476,15 @@ export class ApiSessionClient extends EventEmitter {
      * the log will simply carry untagged.
      */
     private logIdentityByLocalId = new Map<string, { subagent?: string; taskCall?: string }>();
+    /**
+     * The canonical sub-agent list this process publishes in `agentState.subagents`.
+     *
+     * Envelopes supply the stream id; the runners supply the readable metadata by `taskCall`.
+     * The same record is mirrored beside the log entries, so the agents page and the transcript
+     * name one thing instead of two.
+     */
+    private readonly subagents = new SubagentRegistry();
+    private subagentTracking = false;
     /** Trigger ids already drained; blocks fetch/reconnect replay from re-opening the inbox. */
     private consumedA2ATriggerIds = new Set<string>();
     private a2aInboxStateSyncTimer: ReturnType<typeof setTimeout> | null = null;
@@ -1216,13 +1226,15 @@ export class ApiSessionClient extends EventEmitter {
         // them, so a message that arrives on the socket fast path and is later re-fetched over
         // HTTP would otherwise be logged twice.
         if (incoming.ct) {
+            const identity = incoming.localId ? this.logIdentityByLocalId.get(incoming.localId) : undefined;
             const entry: SessionLogEntry = {
                 id: incoming.id ?? incoming.localId ?? String(seq ?? ''),
                 localId: incoming.localId ?? null,
                 dir: 'in',
                 at: Date.now(),
                 c: incoming.ct,
-                ...(incoming.localId ? this.logIdentityByLocalId.get(incoming.localId) ?? {} : {}),
+                ...(identity ?? {}),
+                ...(identity?.subagent !== undefined ? this.subagents.logMetadata(identity.subagent) ?? {} : {}),
             };
             const anchor = appendSessionLog(this.sid, this.site, entry);
             this.noteLogHead(anchor);
@@ -1956,6 +1968,7 @@ export class ApiSessionClient extends EventEmitter {
             at: Date.now(),
             c: encrypted,
             ...identity,
+            ...(identity.subagent !== undefined ? this.subagents.logMetadata(identity.subagent) ?? {} : {}),
         };
         // Same synchronous block and the same ciphertext string as the outbox push, so the two
         // stores can never disagree about what the bytes were.
@@ -2259,6 +2272,13 @@ export class ApiSessionClient extends EventEmitter {
             } catch { /* ignore */ }
         }
         this.recordMainTurnEnd(finalEnvelope);
+        // Observe before the log write: the registry's metadata is mirrored beside this entry.
+        // Tracking is lazy so a session that never had a sub-agent neither pays for an extra
+        // agentState write nor changes the client's constructor behaviour.
+        if (finalEnvelope.subagent !== undefined) {
+            this.ensureSubagentTracking();
+            this.subagents.observeEnvelope(finalEnvelope);
+        }
         this.enqueueSessionProtocolEnvelope(finalEnvelope, true, extraMeta);
     }
 
@@ -2622,6 +2642,32 @@ export class ApiSessionClient extends EventEmitter {
      * Update session agent state
      * @param handler - Handler function that returns the updated agent state
      */
+    /** Publish or update one canonical sub-agent record (Codex collab calls, external providers). */
+    updateSubagent(record: import('./types').SubagentState): void {
+        this.ensureSubagentTracking();
+        this.subagents.upsert(record);
+    }
+
+    /** Join provider task metadata to a sub-agent stream by the tool call that spawned it. */
+    updateSubagentByTaskCall(taskCall: string | undefined, patch: SubagentPatch): void {
+        this.ensureSubagentTracking();
+        this.subagents.updateByTaskCall(taskCall, patch);
+    }
+
+    /** Drop every record; a new conversation or a new process has no sub-agents yet. */
+    clearSubagents(): void {
+        this.ensureSubagentTracking();
+        this.subagents.clear();
+    }
+
+    private ensureSubagentTracking(): void {
+        if (this.subagentTracking) return;
+        this.subagentTracking = true;
+        this.subagents.setListener((subagents) => {
+            this.updateAgentState((state) => ({ ...state, subagents }));
+        });
+    }
+
     updateAgentState(handler: (metadata: AgentState) => AgentState) {
         logger.debugLargeJson('Updating agent state', this.agentState);
         this.agentStateLock.inLock(async () => {

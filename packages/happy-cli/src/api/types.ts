@@ -551,6 +551,26 @@ export function buildSyncedSessionMetadata(current: Metadata | null, next: Metad
   };
 }
 
+/**
+ * The canonical view of one sub-agent, shared by the activity badge and the agents page.
+ *
+ * `id` is the same id the session log stamps on the sub-agent's entries and the daemon filters
+ * history by, so the list, the badge and the transcript all name the same thing.
+ */
+export type SubagentStatus = 'running' | 'completed' | 'failed' | 'interrupted'
+
+export type SubagentState = {
+  id: string
+  /** The tool call that spawned it, when the agent tells us. */
+  taskCall?: string
+  agentType?: string
+  description: string
+  status: SubagentStatus
+  startedAt: number
+  updatedAt: number
+  model?: string
+}
+
 export type AgentState = {
   controlledByUser?: boolean | null | undefined
   /** Cursor chat ID for resuming cursor-agent conversation across restarts */
@@ -598,6 +618,14 @@ export type AgentState = {
    * server, so it arrives in time. Absent means an older session, which must stay on the server.
    */
   lanSocket?: boolean
+  /**
+   * The sub-agents this session knows about, running or settled.
+   *
+   * This is the single list both the activity badge and the agents page read. The same `id` is
+   * written into the session log beside the sub-agent's entries, so the transcript is found by
+   * the id that is displayed rather than by a second, provider-specific key.
+   */
+  subagents?: SubagentState[]
   /** Latest known status of the session's /goal condition (mirrored from goal_status attachments), so a client can query it without replaying the event stream. */
   activeGoal?: {
     condition: string

@@ -15,6 +15,7 @@ import { CodexPermissionHandler } from './utils/permissionHandler';
 import { ReasoningProcessor } from './utils/reasoningProcessor';
 import { DiffProcessor } from './utils/diffProcessor';
 import { randomUUID } from 'node:crypto';
+import { createId } from '@paralleldrive/cuid2';
 import { logger } from '@/ui/logger';
 import { Credentials, readSettings, writeSessionPidFile, removeSessionPidFile, SandboxConfig } from '@/persistence';
 import { initialMachineMetadata } from '@/daemon/run';
@@ -540,30 +541,126 @@ export async function runCodex(opts: {
 
     // ─── Background work ───────────────────────────────────────────────────
     //
-    // The App already draws `agentState.backgroundTasks`: Claude writes shell tasks, subagents,
-    // monitors and wakeups there, and the activity badge is what tells a quiet session apart from
-    // one that is waiting on something. Codex exposes the same facts in its own vocabulary — a
-    // thread's background terminals and its collab agents — so this list is the bridge.
+    // Two shapes, one owner. A background terminal is shell work that lasts beyond the turn and
+    // still belongs in `backgroundTasks`; a collaborator is a sub-agent and belongs in the
+    // canonical `agentState.subagents` list that the agents page reads. The page and the badge
+    // must not describe the same agent from two different summaries.
     const backgroundTerminals = new Map<string, { processId: string; command: string; startedAt: number }>();
-    const backgroundAgents = new Map<string, {
+    /**
+     * Local bookkeeping for a Codex child: its description, and whether its start/stop lifecycle
+     * has already been written to the log. The record itself lives in the session's registry.
+     */
+    /**
+     * Codex names a child by its thread id (a UUID); the session protocol addresses sub-agent
+     * streams by a cuid2. This is the one mapping between them, kept for the process's lifetime.
+     */
+    const codexSubagentIds = new Map<string, string>();
+    /**
+     * The mapper owns the same provider-id -> session-id mapping that the registry uses.
+     * Seeding it here keeps a collaborator's log stream and its App row on one id.
+     */
+    let codexProviderSubagentToSessionSubagent = new Map<string, string>();
+    const canonicalSubagentIdForProvider = (providerKey: string): string => {
+        const existing = codexProviderSubagentToSessionSubagent.get(providerKey);
+        if (existing !== undefined) return existing;
+        const created = createId();
+        codexProviderSubagentToSessionSubagent.set(providerKey, created);
+        return created;
+    };
+    const canonicalSubagentId = (agentThreadId: string): string => {
+        const existing = codexSubagentIds.get(agentThreadId);
+        if (existing !== undefined) return existing;
+        const created = createId();
+        codexSubagentIds.set(agentThreadId, created);
+        codexProviderSubagentToSessionSubagent.set(agentThreadId, created);
+        return created;
+    };
+    const codexSubagents = new Map<string, {
         id: string;
+        /** The provider (call or thread) id the mapper keys this collaborator by. */
+        providerKey?: string;
+        /** The turn the start belonged to, so a late stop still names a turn. */
+        turnId?: string;
+        taskCall?: string;
         description: string;
         agentType?: string;
-        status: string;
+        status: 'running' | 'completed' | 'failed' | 'interrupted';
         startedAt: number;
+        started: boolean;
+        stopped: boolean;
     }>();
     let publishedActivityJson = '';
     const emitBackgroundTasks = (): void => {
-        const tasks = activityTasksFor(backgroundTerminals.values(), backgroundAgents.values());
+        const tasks = activityTasksFor(backgroundTerminals.values());
         const json = JSON.stringify(tasks);
         if (json === publishedActivityJson) return;
         publishedActivityJson = json;
         session.updateAgentState((state) => ({ ...state, backgroundTasks: tasks }));
     };
-    const clearBackgroundActivity = (): void => {
-        backgroundTerminals.clear();
-        backgroundAgents.clear();
-        emitBackgroundTasks();
+    const writeSubagent = (track: NonNullable<ReturnType<typeof codexSubagents.get>>): void => {
+        session.updateSubagent({
+            id: track.id,
+            ...(track.taskCall !== undefined ? { taskCall: track.taskCall } : {}),
+            ...(track.agentType !== undefined ? { agentType: track.agentType } : {}),
+            description: track.description,
+            status: track.status,
+            startedAt: track.startedAt,
+            updatedAt: Date.now(),
+        });
+    };
+    /**
+     * A collaborator envelope with no turn is dropped by the App. The app-server can report a
+     * collab event without announcing a turn first, so mint one exactly as the mapper does.
+     */
+    const ensureSubagentTurn = (): string => {
+        if (currentTurnId) return currentTurnId;
+        currentTurnId = createId();
+        session.sendSessionProtocolMessage(createEnvelope('agent', { t: 'turn-start' }, {
+            turn: currentTurnId,
+        }));
+        return currentTurnId;
+    };
+    const announceSubagent = (track: NonNullable<ReturnType<typeof codexSubagents.get>>): void => {
+        // Metadata first: the client mirrors the registry's values beside this log entry.
+        writeSubagent(track);
+        if (track.started) return;
+        track.started = true;
+        track.turnId = ensureSubagentTurn();
+        session.sendSessionProtocolMessage(createEnvelope('agent', { t: 'start' }, {
+            turn: track.turnId,
+            subagent: track.id,
+            ...(track.taskCall !== undefined ? { taskCall: track.taskCall } : {}),
+            time: track.startedAt,
+        }));
+    };
+    const settleSubagent = (track: NonNullable<ReturnType<typeof codexSubagents.get>>): void => {
+        writeSubagent(track);
+        if (!track.started || track.stopped) return;
+        track.stopped = true;
+        const turn = currentTurnId ?? track.turnId ?? ensureSubagentTurn();
+        session.sendSessionProtocolMessage(createEnvelope('agent', { t: 'stop' }, {
+            turn,
+            subagent: track.id,
+            ...(track.taskCall !== undefined ? { taskCall: track.taskCall } : {}),
+        }));
+    };
+    /**
+     * The mapper clears its provider map at every turn-start. Existing collaborator tracks
+     * outlive that boundary, so put their provider keys back before their next message.
+     */
+    const reseedSubagentProviderKeys = (): void => {
+        for (const track of codexSubagents.values()) {
+            if (track.providerKey !== undefined) {
+                codexProviderSubagentToSessionSubagent.set(track.providerKey, track.id);
+            }
+        }
+    };
+    /** Map a Codex terminal status onto the canonical list's vocabulary. */
+    const subagentStatusFor = (status: string | undefined): 'completed' | 'failed' | 'interrupted' | undefined => {
+        if (!isTerminalAgentStatus(status)) return undefined;
+        if (status === 'completed') return 'completed';
+        if (status === 'errored') return 'failed';
+        return 'interrupted';
     };
     const applyCollabAgentEvent = (msg: Record<string, unknown>): void => {
         const states = (msg.agents_states ?? msg.agentsStates ?? {}) as Record<string, { status?: string }>;
@@ -577,10 +674,27 @@ export async function runCodex(opts: {
         const prompt = typeof msg.prompt === 'string' ? msg.prompt : undefined;
         const model = typeof msg.model === 'string' ? msg.model : undefined;
         const tool = typeof msg.tool === 'string' ? msg.tool : 'Agent';
+        const taskCall = typeof msg.call_id === 'string'
+            ? msg.call_id
+            : typeof msg.callId === 'string' ? msg.callId : undefined;
         for (const id of receivers) {
+            // The mapper keys child messages by the parent call id, so the registry must use
+            // that same key; the thread id is only an alias of it.
+            const agentId = taskCall !== undefined
+                ? canonicalSubagentIdForProvider(taskCall)
+                : canonicalSubagentId(id);
+            codexSubagentIds.set(id, agentId);
+            if (taskCall !== undefined) {
+                codexProviderSubagentToSessionSubagent.set(id, agentId);
+            }
             const status = states[id]?.status;
-            if (isTerminalAgentStatus(status)) {
-                backgroundAgents.delete(id);
+            const terminal = subagentStatusFor(status);
+            if (terminal !== undefined) {
+                const track = codexSubagents.get(agentId);
+                if (track) {
+                    track.status = terminal;
+                    settleSubagent(track);
+                }
                 continue;
             }
             // A call that failed before the child existed leaves no state to read; do not invent
@@ -589,54 +703,102 @@ export async function runCodex(opts: {
             if (!status
                 && eventType === 'collab_agent_end'
                 && (callStatus === 'failed' || callStatus === 'interrupted')) {
-                backgroundAgents.delete(id);
+                const failedTrack = codexSubagents.get(agentId);
+                if (failedTrack) {
+                    failedTrack.status = callStatus === 'failed' ? 'failed' : 'interrupted';
+                    settleSubagent(failedTrack);
+                }
                 continue;
             }
-            const existing = backgroundAgents.get(id);
+            const existing = codexSubagents.get(agentId);
             const agentType = existing?.agentType ?? model;
-            backgroundAgents.set(id, {
-                id,
-                description: existing?.description
-                    ?? agentDescription(prompt, `${tool} · ${id.slice(0, 8)}`),
+            const track = existing ?? {
+                id: agentId,
+                providerKey: taskCall ?? id,
+                ...(taskCall !== undefined ? { taskCall } : {}),
+                description: agentDescription(prompt, `${tool} · ${agentId.slice(0, 8)}`),
                 ...(agentType !== undefined ? { agentType } : {}),
-                status: 'running',
-                startedAt: existing?.startedAt ?? Date.now(),
-            });
+                status: 'running' as const,
+                startedAt: Date.now(),
+                started: false,
+                stopped: false,
+            };
+            if (existing === undefined) {
+                codexSubagents.set(agentId, track);
+            } else {
+                if (existing.providerKey === undefined) {
+                    existing.providerKey = taskCall ?? id;
+                }
+                if (existing.taskCall === undefined && taskCall !== undefined) {
+                    existing.taskCall = taskCall;
+                }
+            }
+            // A resumed agent is live again; its stream needs a new start after the stop that
+            // ended the previous turn.
+            if (track.stopped) {
+                track.stopped = false;
+                track.started = false;
+            }
+            track.status = 'running';
+            announceSubagent(track);
         }
-        emitBackgroundTasks();
     };
     const applySubagentActivity = (msg: Record<string, unknown>): void => {
-        const id = typeof msg.agent_thread_id === 'string'
+        const agentThreadId = typeof msg.agent_thread_id === 'string'
             ? msg.agent_thread_id
             : typeof msg.agentThreadId === 'string' ? msg.agentThreadId : undefined;
-        if (!id) return;
+        if (!agentThreadId) return;
+        const id = canonicalSubagentId(agentThreadId);
         const kind = typeof msg.kind === 'string' ? msg.kind : '';
+        const existing = codexSubagents.get(id);
         if (kind === 'completed' || kind === 'interrupted') {
-            if (backgroundAgents.delete(id)) emitBackgroundTasks();
+            if (existing) {
+                existing.status = kind === 'completed' ? 'completed' : 'interrupted';
+                settleSubagent(existing);
+            }
             return;
         }
-        const existing = backgroundAgents.get(id);
         const agentType = existing?.agentType
             ?? (typeof msg.model === 'string' ? msg.model : undefined);
         const agentPath = typeof msg.agent_path === 'string'
             ? msg.agent_path
             : typeof msg.agentPath === 'string' ? msg.agentPath : undefined;
-        backgroundAgents.set(id, {
+        const track = existing ?? {
             id,
-            description: existing?.description ?? agentDescription(agentPath, `Sub-agent ${id.slice(0, 8)}`),
+            providerKey: agentThreadId,
+            description: agentDescription(agentPath, `Sub-agent ${id.slice(0, 8)}`),
             ...(agentType !== undefined ? { agentType } : {}),
-            status: 'running',
-            startedAt: existing?.startedAt ?? Date.now(),
-        });
-        emitBackgroundTasks();
+            status: 'running' as const,
+            startedAt: Date.now(),
+            started: false,
+            stopped: false,
+        };
+        if (existing === undefined) {
+            codexSubagents.set(id, track);
+        } else if (existing.providerKey === undefined) {
+            existing.providerKey = agentThreadId;
+        }
+        if (track.stopped) {
+            track.stopped = false;
+            track.started = false;
+        }
+        track.status = 'running';
+        announceSubagent(track);
     };
-    // Whatever a previous process left behind is not running in this one. Publish the empty list
-    // at birth, the way Claude clears its in-process crons, instead of waiting for a turn to
-    // replace stale entries.
+    const clearBackgroundActivity = (): void => {
+        backgroundTerminals.clear();
+        codexSubagents.clear();
+        codexSubagentIds.clear();
+        codexProviderSubagentToSessionSubagent.clear();
+        emitBackgroundTasks();
+        // The records are process-lived; history stays in the daemon's log listing.
+        session.clearSubagents();
+    };
+    // Whatever a previous process left behind is not running in this one.
     emitBackgroundTasks();
+    session.clearSubagents();
     let codexStartedSubagents = new Set<string>();
     let codexActiveSubagents = new Set<string>();
-    let codexProviderSubagentToSessionSubagent = new Map<string, string>();
 
     const sendReady = () => {
         session.sendSessionEvent({ type: 'ready' });
@@ -1210,6 +1372,9 @@ export async function runCodex(opts: {
             currentTurnId = mapped.currentTurnId;
             if (mapped.envelopes.some((envelope) => envelope.ev.t === 'turn-start')) {
                 currentTurnPromptId = null;
+                // The mapper clears its provider map at every turn-start; the registry's
+                // process-lived tracks must keep the same ids for the next turn.
+                reseedSubagentProviderKeys();
             }
             codexStartedSubagents = mapped.startedSubagents;
             codexActiveSubagents = mapped.activeSubagents;

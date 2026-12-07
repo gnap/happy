@@ -51,6 +51,16 @@ describe('mergeTask', () => {
         expect(mergeTask(undefined, only)).toBe(only);
         expect(mergeTask(task({ description: '' }), only)).toBe(only);
     });
+
+    it('keeps the tool call that started the task when a turn-end snapshot omits it', () => {
+        // The tool call is what joins this summary to the sub-agent's stream. The Stop hook knows
+        // the task id and status but not the call; losing it here would leave the agents page with
+        // a record it cannot connect to its transcript.
+        expect(mergeTask(
+            task({ type: 'subagent', description: 'Review', taskCall: 'call-1' }),
+            task({ type: 'subagent', description: 'Review', status: 'completed' }),
+        )).toMatchObject({ taskCall: 'call-1', status: 'completed' });
+    });
 });
 
 describe('the vocabulary a task is named in', () => {

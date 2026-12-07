@@ -1,5 +1,6 @@
 import { render } from "ink";
 import { Session } from "./session";
+import { normalizeSubagentStatus } from '@/api/subagents';
 import { MessageBuffer } from "@/ui/ink/messageBuffer";
 import { readBridgeTurnMeta } from "@/bridge/protocol";
 
@@ -128,6 +129,9 @@ let hasDrivenRemoteLauncher = false;
 export async function claudeRemoteLauncher(session: Session): Promise<'switch' | 'exit'> {
     logger.debug('[claudeRemoteLauncher] Starting remote launcher');
 
+    /** Sub-agent task calls seen by the previous background snapshot, so a disappearance is settled. */
+    let previousSubagentTaskCalls = new Set<string>();
+
     if (!hasDrivenRemoteLauncher) {
         hasDrivenRemoteLauncher = true;
         // The schedules on the server belong to the process that wrote them. This process's list
@@ -136,6 +140,9 @@ export async function claudeRemoteLauncher(session: Session): Promise<'switch' |
         // six crons of a process that had been SIGTERMed, keyed by tool-call ids no live list
         // would ever contain again.
         session.client.updateAgentState((s) => ({ ...s, crons: {} }));
+        // Sub-agents, like crons, belong to the process that ran them. A restarted process has
+        // none running, even if the server still holds the previous list.
+        session.client.clearSubagents();
     }
 
     // Check if we have a TTY for UI rendering
@@ -1068,11 +1075,6 @@ export async function claudeRemoteLauncher(session: Session): Promise<'switch' |
                         logger.debug(`[remote] stored ${crons.length} crons from Stop hook`);
                     },
                     onBackgroundTasks: (tasks) => {
-                        // Rides in agentState because that is what the App already subscribes to and
-                        // keeps current. Without it a turn that reported itself finished while the
-                        // SDK stream stays open for background work is indistinguishable from an
-                        // idle session that has stopped answering.
-                        //
                         // A task past the deadline its tool declared is not running, whatever the
                         // snapshot says: a missed completion event left two such shell entries in
                         // this session's agentState for days, and every client drew them as live.
@@ -1082,7 +1084,27 @@ export async function claudeRemoteLauncher(session: Session): Promise<'switch' |
                             && typeof task.deadlineAt === 'number'
                             && task.deadlineAt + 60_000 < now
                         ));
-                        session.client.updateAgentState(s => ({ ...s, backgroundTasks: fresh }));
+                        // Sub-agents have their own canonical list. The background list keeps only
+                        // the work that is not addressable as an agent (shells, monitors, wakeups),
+                        // so the badge and the agents page cannot disagree about what a sub-agent is.
+                        const subagentCalls = new Set<string>();
+                        for (const task of fresh) {
+                            if (task.type !== 'subagent' || !task.taskCall) continue;
+                            subagentCalls.add(task.taskCall);
+                            session.client.updateSubagentByTaskCall(task.taskCall, {
+                                description: task.description,
+                                ...(task.agentType !== undefined ? { agentType: task.agentType } : {}),
+                                status: normalizeSubagentStatus(task.status),
+                            });
+                        }
+                        for (const call of previousSubagentTaskCalls) {
+                            if (!subagentCalls.has(call)) {
+                                session.client.updateSubagentByTaskCall(call, { status: 'completed' });
+                            }
+                        }
+                        previousSubagentTaskCalls = subagentCalls;
+                        const backgroundOnly = fresh.filter((task) => task.type !== 'subagent');
+                        session.client.updateAgentState(s => ({ ...s, backgroundTasks: backgroundOnly }));
                     },
                     onBeforeStop: () => { turnStopping = true; },
                     tryConsumeInboxTurn: () => {
