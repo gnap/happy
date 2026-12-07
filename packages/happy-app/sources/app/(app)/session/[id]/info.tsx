@@ -384,9 +384,14 @@ function SessionInfoContent({ session }: { session: Session }) {
         // instead of replacing the process a second time. It is the *observed* generation, not the
         // log's newest want — during a restart the want is one ahead of the process, and sending
         // that would read as a caller ahead of the machine.
+        //
+        // Zero means this device has no generation (a server-imported or local-first row), not
+        // "the process is at generation zero". Sending it to a machine that has actually observed
+        // generation 4 reads as a stale repeat and is refused as already applied.
+        const observedGeneration = runtime?.observedGeneration;
         const result = await sessionRestart(session.id, session.metadata.machineId, {
             ...(inDesktop ? { requiresDesktop: true } : {}),
-            ...(runtime?.observedGeneration !== undefined ? { generation: runtime.observedGeneration } : {}),
+            ...(observedGeneration !== undefined && observedGeneration > 0 ? { generation: observedGeneration } : {}),
         });
         if (!result.success) {
             throw new HappyError(result.error || t('sessionInfo.failedToRestartSession'), false);
