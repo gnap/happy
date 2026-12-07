@@ -33,6 +33,7 @@ import type {
 } from '../core';
 import { logger } from '@/ui/logger';
 import { delay } from '@/utils/time';
+import { checkAntigravityVersion } from './antigravityVersion';
 import packageJson from '../../../package.json';
 
 /**
@@ -405,6 +406,13 @@ export class AcpBackend implements AgentBackend {
 
     try {
       logger.debug(`[AcpBackend] Starting session: ${sessionId}`);
+      if (this.options.agentName === 'agy' || this.options.agentName === 'antigravity') {
+        const check = checkAntigravityVersion(this.options.command);
+        if (!check.ok) {
+          throw new Error(check.error);
+        }
+        logger.debug(`[AcpBackend] Antigravity CLI version ${check.version}`);
+      }
       // Spawn the ACP agent process
       const args = this.options.args || [];
       

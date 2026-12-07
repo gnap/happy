@@ -5,8 +5,11 @@ describe('KNOWN_ACP_AGENTS', () => {
   it('defines built-in Gemini, OpenCode, Antigravity and Cursor command mappings', () => {
     expect(KNOWN_ACP_AGENTS.gemini).toEqual({ command: 'gemini', args: ['--experimental-acp'] });
     expect(KNOWN_ACP_AGENTS.opencode).toEqual({ command: 'opencode', args: ['acp'] });
-    expect(KNOWN_ACP_AGENTS.agy).toEqual({ command: 'agy', args: ['acp'] });
-    expect(KNOWN_ACP_AGENTS.antigravity).toEqual({ command: 'agy', args: ['acp'] });
+    // The command may be an absolute path on a host with the official install.
+    expect(KNOWN_ACP_AGENTS.agy.command.endsWith('agy')).toBe(true);
+    expect(KNOWN_ACP_AGENTS.agy.args).toEqual(['acp']);
+    expect(KNOWN_ACP_AGENTS.antigravity.command.endsWith('agy')).toBe(true);
+    expect(KNOWN_ACP_AGENTS.antigravity.args).toEqual(['acp']);
     expect(KNOWN_ACP_AGENTS.cursor.args).toEqual(['acp']);
     expect(typeof KNOWN_ACP_AGENTS.cursor.command).toBe('string');
     expect(Object.keys(KNOWN_ACP_AGENTS).sort()).toEqual(['agy', 'antigravity', 'cursor', 'gemini', 'opencode']);
@@ -31,16 +34,15 @@ describe('resolveAcpAgentConfig', () => {
   });
 
   it('resolves Antigravity from either name to `agy acp`', () => {
-    expect(resolveAcpAgentConfig(['agy'])).toEqual({
-      agentName: 'agy',
-      command: 'agy',
-      args: ['acp'],
-    });
-    expect(resolveAcpAgentConfig(['antigravity', '--verbose'])).toEqual({
-      agentName: 'antigravity',
-      command: 'agy',
-      args: ['acp', '--verbose'],
-    });
+    const agy = resolveAcpAgentConfig(['agy']);
+    expect(agy.agentName).toBe('agy');
+    expect(agy.command.endsWith('agy')).toBe(true);
+    expect(agy.args).toEqual(['acp']);
+
+    const antigravity = resolveAcpAgentConfig(['antigravity', '--verbose']);
+    expect(antigravity.agentName).toBe('antigravity');
+    expect(antigravity.command.endsWith('agy')).toBe(true);
+    expect(antigravity.args).toEqual(['acp', '--verbose']);
   });
 
   it('strips legacy --acp for opencode compatibility', () => {
