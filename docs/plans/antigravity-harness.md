@@ -6,9 +6,13 @@ CLI harness maps `agy`, authenticates with `gemini-api-key` when the profile
 supplies a key, applies the ACP `thought_level` alongside model and mode, and
 the daemon can spawn it. The App detects `agy`, offers Antigravity behind the
 experiments flag, publishes its model/permission catalogs, recognizes the
-`agy` session flavor and uses the advertised effort values. Phase 3
-(end-to-end) and the version preflight remain. `agy` is not installed on this
-host, so the real-binary acceptance has not been re-run here.
+`agy` session flavor and uses the advertised effort values. The official
+installer placed `agy` **1.5.25** at `~/.local/bin/agy` (checksum verified);
+its ACP `initialize` answers protocol 1 as "Antigravity ACP Server" and
+advertises `oauth-personal`, `oauth-business`, `gemini-api-key` and
+`agent-platform`. The CLI resolves that install path and enforces >= 1.5.5.
+The remaining Phase 3 item is the authenticated end-to-end run; no
+`GEMINI_API_KEY` is available in this shell.
 
 ## Why Antigravity
 
@@ -176,6 +180,23 @@ A profile can be created before the harness ships, but it cannot be selected
 for Antigravity until Phase 1 and the App option exist.
 
 ### Phase 3 — protocol and tests
+
+Implemented 2026-12-07:
+
+- installed `agy` **1.5.25** with the official installer at
+  `~/.local/bin/agy`; the download was SHA-512 verified by the installer;
+- a direct ACP `initialize` against `agy acp` returned protocol version 1,
+  `agentInfo: { name: "Antigravity ACP Server", version: "1.5.25" }` and auth
+  methods `oauth-personal`, `oauth-business`, `gemini-api-key`,
+  `agent-platform`;
+- the CLI resolves `ANTIGRAVITY_CLI_PATH`, the known install paths and `which`
+  before spawning, and `AcpBackend.startSession` runs `agy --version` once,
+  failing with an install/update hint when it is missing or < 1.5.5
+  (`7b3d44cce`); the pure version parser/comparator is unit-tested;
+- not yet run: `authenticate` with a profile key, `session/new`, a prompt, a
+  tool call and stop/steering. These need `GEMINI_API_KEY` and
+  `GOOGLE_GEMINI_BASE_URL` from the LLMCenter profile; neither is set in this
+  shell.
 
 - The harness emits session envelopes; the existing session-protocol send flag
   then works without a special fallback. Keep the ACP fallback in `typesRaw`
