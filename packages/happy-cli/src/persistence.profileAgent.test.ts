@@ -22,4 +22,14 @@ describe('validateProfileForAgent with Antigravity', () => {
     const profile = geminiOnlyProfile();
     expect(validateProfileForAgent(profile, 'codex')).toBe(false);
   });
+
+  it('keeps an explicit Antigravity profile distinct from Gemini', () => {
+    const profile = AIBackendProfileSchema.parse({
+      id: randomUUID(),
+      name: 'Antigravity LLMCenter',
+      compatibility: { claude: false, codex: false, cursor: false, gemini: false, agy: true },
+    });
+    expect(validateProfileForAgent(profile, 'agy')).toBe(true);
+    expect(validateProfileForAgent(profile, 'gemini')).toBe(false);
+  });
 });
