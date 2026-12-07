@@ -555,15 +555,32 @@ export async function runCodex(opts: {
      * streams by a cuid2. This is the one mapping between them, kept for the process's lifetime.
      */
     const codexSubagentIds = new Map<string, string>();
+    /**
+     * The mapper owns the same provider-id -> session-id mapping that the registry uses.
+     * Seeding it here keeps a collaborator's log stream and its App row on one id.
+     */
+    let codexProviderSubagentToSessionSubagent = new Map<string, string>();
+    const canonicalSubagentIdForProvider = (providerKey: string): string => {
+        const existing = codexProviderSubagentToSessionSubagent.get(providerKey);
+        if (existing !== undefined) return existing;
+        const created = createId();
+        codexProviderSubagentToSessionSubagent.set(providerKey, created);
+        return created;
+    };
     const canonicalSubagentId = (agentThreadId: string): string => {
         const existing = codexSubagentIds.get(agentThreadId);
         if (existing !== undefined) return existing;
         const created = createId();
         codexSubagentIds.set(agentThreadId, created);
+        codexProviderSubagentToSessionSubagent.set(agentThreadId, created);
         return created;
     };
     const codexSubagents = new Map<string, {
         id: string;
+        /** The provider (call or thread) id the mapper keys this collaborator by. */
+        providerKey?: string;
+        /** The turn the start belonged to, so a late stop still names a turn. */
+        turnId?: string;
         taskCall?: string;
         description: string;
         agentType?: string;
@@ -591,12 +608,26 @@ export async function runCodex(opts: {
             updatedAt: Date.now(),
         });
     };
+    /**
+     * A collaborator envelope with no turn is dropped by the App. The app-server can report a
+     * collab event without announcing a turn first, so mint one exactly as the mapper does.
+     */
+    const ensureSubagentTurn = (): string => {
+        if (currentTurnId) return currentTurnId;
+        currentTurnId = createId();
+        session.sendSessionProtocolMessage(createEnvelope('agent', { t: 'turn-start' }, {
+            turn: currentTurnId,
+        }));
+        return currentTurnId;
+    };
     const announceSubagent = (track: NonNullable<ReturnType<typeof codexSubagents.get>>): void => {
         // Metadata first: the client mirrors the registry's values beside this log entry.
         writeSubagent(track);
         if (track.started) return;
         track.started = true;
+        track.turnId = ensureSubagentTurn();
         session.sendSessionProtocolMessage(createEnvelope('agent', { t: 'start' }, {
+            turn: track.turnId,
             subagent: track.id,
             ...(track.taskCall !== undefined ? { taskCall: track.taskCall } : {}),
             time: track.startedAt,
@@ -606,10 +637,23 @@ export async function runCodex(opts: {
         writeSubagent(track);
         if (!track.started || track.stopped) return;
         track.stopped = true;
+        const turn = currentTurnId ?? track.turnId ?? ensureSubagentTurn();
         session.sendSessionProtocolMessage(createEnvelope('agent', { t: 'stop' }, {
+            turn,
             subagent: track.id,
             ...(track.taskCall !== undefined ? { taskCall: track.taskCall } : {}),
         }));
+    };
+    /**
+     * The mapper clears its provider map at every turn-start. Existing collaborator tracks
+     * outlive that boundary, so put their provider keys back before their next message.
+     */
+    const reseedSubagentProviderKeys = (): void => {
+        for (const track of codexSubagents.values()) {
+            if (track.providerKey !== undefined) {
+                codexProviderSubagentToSessionSubagent.set(track.providerKey, track.id);
+            }
+        }
     };
     /** Map a Codex terminal status onto the canonical list's vocabulary. */
     const subagentStatusFor = (status: string | undefined): 'completed' | 'failed' | 'interrupted' | undefined => {
@@ -634,7 +678,15 @@ export async function runCodex(opts: {
             ? msg.call_id
             : typeof msg.callId === 'string' ? msg.callId : undefined;
         for (const id of receivers) {
-            const agentId = canonicalSubagentId(id);
+            // The mapper keys child messages by the parent call id, so the registry must use
+            // that same key; the thread id is only an alias of it.
+            const agentId = taskCall !== undefined
+                ? canonicalSubagentIdForProvider(taskCall)
+                : canonicalSubagentId(id);
+            codexSubagentIds.set(id, agentId);
+            if (taskCall !== undefined) {
+                codexProviderSubagentToSessionSubagent.set(id, agentId);
+            }
             const status = states[id]?.status;
             const terminal = subagentStatusFor(status);
             if (terminal !== undefined) {
@@ -662,6 +714,7 @@ export async function runCodex(opts: {
             const agentType = existing?.agentType ?? model;
             const track = existing ?? {
                 id: agentId,
+                providerKey: taskCall ?? id,
                 ...(taskCall !== undefined ? { taskCall } : {}),
                 description: agentDescription(prompt, `${tool} · ${agentId.slice(0, 8)}`),
                 ...(agentType !== undefined ? { agentType } : {}),
@@ -672,8 +725,13 @@ export async function runCodex(opts: {
             };
             if (existing === undefined) {
                 codexSubagents.set(agentId, track);
-            } else if (track.taskCall === undefined && taskCall !== undefined) {
-                track.taskCall = taskCall;
+            } else {
+                if (existing.providerKey === undefined) {
+                    existing.providerKey = taskCall ?? id;
+                }
+                if (existing.taskCall === undefined && taskCall !== undefined) {
+                    existing.taskCall = taskCall;
+                }
             }
             // A resumed agent is live again; its stream needs a new start after the stop that
             // ended the previous turn.
@@ -707,6 +765,7 @@ export async function runCodex(opts: {
             : typeof msg.agentPath === 'string' ? msg.agentPath : undefined;
         const track = existing ?? {
             id,
+            providerKey: agentThreadId,
             description: agentDescription(agentPath, `Sub-agent ${id.slice(0, 8)}`),
             ...(agentType !== undefined ? { agentType } : {}),
             status: 'running' as const,
@@ -716,6 +775,8 @@ export async function runCodex(opts: {
         };
         if (existing === undefined) {
             codexSubagents.set(id, track);
+        } else if (existing.providerKey === undefined) {
+            existing.providerKey = agentThreadId;
         }
         if (track.stopped) {
             track.stopped = false;
@@ -728,6 +789,7 @@ export async function runCodex(opts: {
         backgroundTerminals.clear();
         codexSubagents.clear();
         codexSubagentIds.clear();
+        codexProviderSubagentToSessionSubagent.clear();
         emitBackgroundTasks();
         // The records are process-lived; history stays in the daemon's log listing.
         session.clearSubagents();
@@ -737,7 +799,6 @@ export async function runCodex(opts: {
     session.clearSubagents();
     let codexStartedSubagents = new Set<string>();
     let codexActiveSubagents = new Set<string>();
-    let codexProviderSubagentToSessionSubagent = new Map<string, string>();
 
     const sendReady = () => {
         session.sendSessionEvent({ type: 'ready' });
@@ -1311,6 +1372,9 @@ export async function runCodex(opts: {
             currentTurnId = mapped.currentTurnId;
             if (mapped.envelopes.some((envelope) => envelope.ev.t === 'turn-start')) {
                 currentTurnPromptId = null;
+                // The mapper clears its provider map at every turn-start; the registry's
+                // process-lived tracks must keep the same ids for the next turn.
+                reseedSubagentProviderKeys();
             }
             codexStartedSubagents = mapped.startedSubagents;
             codexActiveSubagents = mapped.activeSubagents;
