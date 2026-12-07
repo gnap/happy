@@ -140,6 +140,38 @@ test('the sidebar session row keeps the desktop rhythm', async ({ context, page 
     await screenshot(page, 'home-flat');
 });
 
+test('archived sessions wait behind the archive divider', async ({ context, page }) => {
+    await seedIsolatedAuth(context);
+    await page.goto('/');
+
+    const list = page.getByTestId('sessions-list');
+    await expect(list).toBeVisible({ timeout: 60_000 });
+    const archivedRow = list
+        .locator('[data-testid^="session-row-"]')
+        .filter({ hasText: 'happy-dev-archived' });
+    // The archived fixture is in the account, but the live list must not show it.
+    await expect(archivedRow).toHaveCount(0);
+
+    const toggle = page.getByTestId('archive-toggle');
+    for (let i = 0; i < 6 && await toggle.count() === 0; i += 1) {
+        await list.evaluate((element) => {
+            element.scrollTop = element.scrollHeight;
+        });
+        await page.waitForTimeout(400);
+    }
+    await expect(toggle).toBeVisible();
+    await expect(toggle).toContainText('Show archived');
+    await toggle.click();
+    await expect(archivedRow).toBeVisible();
+    await expect(toggle).toContainText('Hide archived');
+    await screenshot(page, 'home-archive');
+
+    // Pressing it again returns the live list to its own length.
+    await toggle.click();
+    await expect(archivedRow).toHaveCount(0);
+    await expect(toggle).toContainText('Show archived');
+});
+
 test('the desktop sidebars are resizable', async ({ context, page }) => {
     await page.setViewportSize({ width: 1400, height: 900 });
     await seedIsolatedAuth(context);

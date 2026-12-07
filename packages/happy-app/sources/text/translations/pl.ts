@@ -368,6 +368,8 @@ export const pl: TranslationStructure = {
         loadOlder: 'Wczytaj starsze',
         earlierToolCalls: ({ count }: { count: number }) => `${count} wcześniejszych wywołań`,
         showLess: 'Pokaż mniej',
+        showArchived: 'Pokaż zarchiwizowane',
+        hideArchived: 'Ukryj zarchiwizowane',
     },
 
     commandPalette: {

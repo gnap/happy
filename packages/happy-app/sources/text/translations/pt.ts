@@ -357,6 +357,8 @@ export const pt: TranslationStructure = {
         loadOlder: 'Carregar mensagens anteriores',
         earlierToolCalls: ({ count }: { count: number }) => `${count} chamadas anteriores`,
         showLess: 'Mostrar menos',
+        showArchived: 'Mostrar arquivadas',
+        hideArchived: 'Ocultar arquivadas',
     },
 
     commandPalette: {

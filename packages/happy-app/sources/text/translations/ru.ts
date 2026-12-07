@@ -491,6 +491,8 @@ export const ru: TranslationStructure = {
         loadOlder: 'Загрузить более старые',
         earlierToolCalls: ({ count }: { count: number }) => `Предыдущих вызовов: ${count}`,
         showLess: 'Показать меньше',
+        showArchived: 'Показать архив',
+        hideArchived: 'Скрыть архив',
     },
 
     commandPalette: {

@@ -415,6 +415,8 @@ export const ja: TranslationStructure = {
         loadOlder: '以前のメッセージを読み込む',
         earlierToolCalls: ({ count }: { count: number }) => `以前の呼び出し ${count} 件`,
         showLess: '表示を減らす',
+        showArchived: 'アーカイブを表示',
+        hideArchived: 'アーカイブを非表示',
     },
 
     commandPalette: {

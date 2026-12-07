@@ -357,6 +357,8 @@ export const ca: TranslationStructure = {
         loadOlder: 'Carrega missatges anteriors',
         earlierToolCalls: ({ count }: { count: number }) => `${count} crides anteriors`,
         showLess: 'Mostra menys',
+        showArchived: 'Mostra les archivades',
+        hideArchived: 'Amaga les archivades',
     },
 
     commandPalette: {

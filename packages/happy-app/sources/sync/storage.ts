@@ -8,6 +8,7 @@ import { Message } from "./typesMessage";
 import { collapseDuplicateMessages, mergePageIntoWindow } from "./messageIdentity";
 import { visibleWindow } from "./reducer/standIns";
 import { sessionActivityAt } from './sessionActivity';
+import { isSessionArchived } from './sessionArchive';
 import { NormalizedMessage } from "./typesRaw";
 import type { DaemonRoute, LanSighting, RelayEndpoint, SessionChannel, SessionDivergence } from './lan/types';
 import { daemonSessionListSignature, daemonSessionRows, dropDeletedDaemonSessionRows, isStaleSessionRuntimeStatement, keepPendingDaemonSessionRows, mergeSessionRuntime, type DaemonSessionEntry, type DaemonSessionReport, type SessionRuntimeEntry, type SessionRuntimeReport } from './daemonSessionList';
@@ -142,6 +143,11 @@ export type SessionListViewItem =
     | { type: 'project-group'; displayPath: string; machine: Machine }
     | { type: 'worktree-group'; projectPath: string; homeDir?: string; branch?: string }
     | { type: 'host-group'; projectPath: string; host: string; machineId?: string; onlineCount: number; totalCount: number }
+    /**
+     * The archive divider at the end of the live list. The archived rows follow it; the list
+     * hides them until the divider is pressed, so they are never mixed into the date groups.
+     */
+    | { type: 'archive-toggle' }
     | {
         type: 'session';
         session: Session;
@@ -671,12 +677,17 @@ function buildSessionListViewData(
         return item;
     };
 
-    // Separate active and inactive sessions
+    // Separate active, inactive and archived sessions. Archived rows leave the live list
+    // entirely and are emitted at the end behind the archive divider; a stopped-but-live session
+    // must never sort next to an archived one.
     const activeSessions: Session[] = [];
     const inactiveSessions: Session[] = [];
+    const archivedSessions: Session[] = [];
 
     Object.values(sessions).forEach(session => {
-        if (reached(session)) {
+        if (isSessionArchived(session)) {
+            archivedSessions.push(session);
+        } else if (reached(session)) {
             activeSessions.push(session);
         } else {
             inactiveSessions.push(session);
@@ -856,6 +867,19 @@ function buildSessionListViewData(
     const today = new Date(now.getFullYear(), now.getMonth(), now.getDate());
     const yesterday = new Date(today.getTime() - 24 * 60 * 60 * 1000);
 
+    /** "Today", "Yesterday" or "N days ago" above a date's rows. */
+    const dateHeaderTitle = (date: Date): string => {
+        const day = new Date(date.getFullYear(), date.getMonth(), date.getDate());
+        if (day.getTime() === today.getTime()) {
+            return 'Today';
+        }
+        if (day.getTime() === yesterday.getTime()) {
+            return 'Yesterday';
+        }
+        const diffDays = Math.floor((today.getTime() - day.getTime()) / (1000 * 60 * 60 * 24));
+        return `${diffDays} days ago`;
+    };
+
     let currentDateGroup: Session[] = [];
     let currentDateString: string | null = null;
 
@@ -866,20 +890,7 @@ function buildSessionListViewData(
         if (currentDateString !== dateString) {
             // Process previous group
             if (currentDateGroup.length > 0 && currentDateString) {
-                const groupDate = new Date(currentDateString);
-                const sessionDateOnly = new Date(groupDate.getFullYear(), groupDate.getMonth(), groupDate.getDate());
-
-                let headerTitle: string;
-                if (sessionDateOnly.getTime() === today.getTime()) {
-                    headerTitle = 'Today';
-                } else if (sessionDateOnly.getTime() === yesterday.getTime()) {
-                    headerTitle = 'Yesterday';
-                } else {
-                    const diffTime = today.getTime() - sessionDateOnly.getTime();
-                    const diffDays = Math.floor(diffTime / (1000 * 60 * 60 * 24));
-                    headerTitle = `${diffDays} days ago`;
-                }
-
+                const headerTitle = dateHeaderTitle(new Date(currentDateString));
                 listData.push(groupItem(`header:${headerTitle}`, { type: 'header', title: headerTitle }));
                 emitSessionGroup(currentDateGroup);
             }
@@ -894,22 +905,26 @@ function buildSessionListViewData(
 
     // Process final group
     if (currentDateGroup.length > 0 && currentDateString) {
-        const groupDate = new Date(currentDateString);
-        const sessionDateOnly = new Date(groupDate.getFullYear(), groupDate.getMonth(), groupDate.getDate());
-
-        let headerTitle: string;
-        if (sessionDateOnly.getTime() === today.getTime()) {
-            headerTitle = 'Today';
-        } else if (sessionDateOnly.getTime() === yesterday.getTime()) {
-            headerTitle = 'Yesterday';
-        } else {
-            const diffTime = today.getTime() - sessionDateOnly.getTime();
-            const diffDays = Math.floor(diffTime / (1000 * 60 * 60 * 24));
-            headerTitle = `${diffDays} days ago`;
-        }
-
+        const headerTitle = dateHeaderTitle(new Date(currentDateString));
         listData.push(groupItem(`header:${headerTitle}`, { type: 'header', title: headerTitle }));
         emitSessionGroup(currentDateGroup);
+    }
+
+    // The archive divider and its rows, oldest groups last. The component keeps them collapsed
+    // until the divider is pressed; the data still carries them so the toggle can reveal them
+    // without a second fetch.
+    if (archivedSessions.length > 0) {
+        listData.push(groupItem('archive-toggle', { type: 'archive-toggle' }));
+        archivedSessions.sort((a, b) => sessionActivityAt(b) - sessionActivityAt(a));
+        let currentArchiveHeader: string | null = null;
+        for (const session of archivedSessions) {
+            const headerTitle = dateHeaderTitle(new Date(sessionActivityAt(session)));
+            if (headerTitle !== currentArchiveHeader) {
+                currentArchiveHeader = headerTitle;
+                listData.push(groupItem(`archive-header:${headerTitle}`, { type: 'header', title: headerTitle }));
+            }
+            listData.push(sessionRow(session));
+        }
     }
 
     // Every row above was taken from the last build when it still says the same thing. If that

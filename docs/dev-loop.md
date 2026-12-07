@@ -65,7 +65,7 @@ localStorage['mmkv.default\\local-settings'] = JSON.stringify({ channelPriority:
 
 The second entry is what keeps the test off the production relay and off the user's LAN daemons. Screenshots land in `.dev-loop/artifacts/`.
 
-The runner also seeds one layout fixture through the server API: an encrypted session whose path ends in `happy-dev-session`, one user prompt and a settled Edit turn (turn-start, `tool-call-start`, `tool-call-end`, turn-end) in the session-protocol shape. The tag and message local ids are stable, so re-runs load the same row instead of stacking fixtures; the turn sits far enough in the past to settle on first render. The runner writes its session id to `.dev-loop/happy-dev-session-id`, which the iOS flow uses because a fresh database changes the id. This is what lets the dev-loop suite assert the sidebar, chat, composer, turn and tool-diff surfaces without a paired daemon.
+The runner also seeds one layout fixture through the server API: an encrypted session whose path ends in `happy-dev-session`, one user prompt and a settled Edit turn (turn-start, `tool-call-start`, `tool-call-end`, turn-end) in the session-protocol shape. The tag and message local ids are stable, so re-runs load the same row instead of stacking fixtures; the turn sits far enough in the past to settle on first render. The runner writes its session id to `.dev-loop/happy-dev-session-id`, which the iOS flow uses because a fresh database changes the id. A second fixture, `happy-dev-archived`, carries the CLI's `lifecycleState: 'archived'` and a three-day-old turn-end; its id is written to `.dev-loop/happy-dev-archived-id`. This is what lets the dev-loop suite assert the sidebar, chat, composer, turn, tool-diff and archive surfaces without a paired daemon.
 
 ## iOS lane
 
@@ -130,6 +130,15 @@ Medium; the one control then reads `Default · Medium`:
 ```bash
 maestro --device <ios-sim-udid> test -e APP_ID="$APP_ID" -e SESSION_ID="$SESSION_ID" \
   packages/happy-app/.maestro/composer-effort.yml
+```
+
+The archive flow scrolls the home to the archive divider, checks the archived row is absent, opens
+it, checks the row appears under its day header, and collapses it again:
+
+```bash
+ARCHIVED_SESSION_ID=$(cat .dev-loop/happy-dev-archived-id)
+maestro --device <ios-sim-udid> test -e APP_ID="$APP_ID" \
+  -e ARCHIVED_SESSION_ID="$ARCHIVED_SESSION_ID" packages/happy-app/.maestro/archive-toggle.yml
 ```
 
 It goes Settings → Developer Tools → Session Inspector Fixture by `testID`
@@ -259,6 +268,8 @@ Validated screenshots in this worktree:
 | `.dev-loop/artifacts/ios-diff-tool-detail.png` | iOS tool row → Edit diff detail: fixed old/new gutters, hunk bands, add/remove rows |
 | `.dev-loop/artifacts/ios-diff-tool-detail-scrolled.png` | the same diff after the vertical scroll |
 | `.dev-loop/artifacts/ios-composer-effort.png` | iOS composer: the one selector reads `Default · Medium` |
+| `.dev-loop/artifacts/ios-home-archive.png` | iOS home: the archive divider, day header and faded archived row |
+| `.dev-loop/artifacts/home-archive.png` | web home: the same archive treatment in the sidebar |
 
 ### PGlite byte fields
 

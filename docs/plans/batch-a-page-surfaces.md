@@ -1,11 +1,11 @@
 # Batch A — remaining page surfaces
 
-Status: implementation in progress, 2026-12-07. A0 audit complete and its
-composer effort presentation done; A1 new session re-ported; A2 profile
-head/tiles and section order in; A3 file viewer complete; A4 diff frame and
-the real tool-row flow in. Each section's remaining items are listed where
-they are, and every completed step has a web-dev-loop assertion and/or a
-Maestro flow. Follows the rule in `docs/upstream-port-assessment.md`: a batch
+Status: implementation in progress, 2026-12-07. A0 audit complete, with its
+composer effort presentation and archived-session treatment done; A1 new
+session re-ported; A2 profile head/tiles and section order in; A3 file viewer
+complete; A4 diff frame and the real tool-row flow in. Each section's
+remaining items are listed where they are, and every completed step has a
+web-dev-loop assertion and/or a Maestro flow. Follows the rule in `docs/upstream-port-assessment.md`: a batch
 is reviewed, refined into small steps, then verified in the dev loop.
 
 Sources of truth for visual/interaction comparison:
@@ -76,6 +76,25 @@ Findings and work:
    Settings cards), not Desktop's compact details. Use
    `WorkspaceFileViewController`/`DiffFileView` for phone files/diffs; Desktop
    remains the wide reference.
+
+Implemented 2026-12-07:
+
+- **archived sessions** leave the live date groups and wait behind a
+  `Show archived` / `Hide archived` divider at the end of the list, grouped by
+  day and faded, sourced from the CLI's `metadata.lifecycleState === 'archived'`
+  (the same field the native client reads). The store carries the archived rows
+  after the divider; the list reveals them by render, so the toggle needs no
+  fetch. Covered by the web `home-archive` test and `.maestro/archive-toggle.yml`
+  against the seeded `happy-dev-archived` session.
+- the phone home already suppresses the project path header/project groups and
+  does not render diff stats; the update banner rides the list header.
+
+Remaining in A0: the **filter** action and a home-level **voice** entry. The
+native filter chooses flat/project grouping and reaches appearance settings; our
+phone list is deliberately flat, so the filter's grouping half needs a design
+decision before porting. Voice in our App is session-scoped (the composer's
+voice action), so a home call entry is a deliberate difference unless a
+cross-session call target is added.
 
 Acceptance: each corrected surface has the official source file named and a
 native screenshot with the isolated account; web geometry and an iOS flow

@@ -359,6 +359,8 @@ export const zhHans: TranslationStructure = {
         loadOlder: '加载更早的消息',
         earlierToolCalls: ({ count }: { count: number }) => `之前的 ${count} 次调用`,
         showLess: '收起',
+        showArchived: '显示已归档',
+        hideArchived: '隐藏已归档',
     },
 
     commandPalette: {

@@ -412,6 +412,8 @@ export const it: TranslationStructure = {
         loadOlder: 'Carica messaggi precedenti',
         earlierToolCalls: ({ count }: { count: number }) => `${count} chiamate precedenti`,
         showLess: 'Mostra meno',
+        showArchived: 'Mostra archiviate',
+        hideArchived: 'Nascondi archiviate',
     },
 
     commandPalette: {

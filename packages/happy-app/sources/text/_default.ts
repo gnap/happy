@@ -347,6 +347,8 @@ export const en = {
         loadOlder: 'Load older messages',
         earlierToolCalls: ({ count }: { count: number }) => `${count} earlier calls`,
         showLess: 'Show less',
+        showArchived: 'Show archived',
+        hideArchived: 'Hide archived',
         sessionSettings: 'Session settings',
         activityPanel: 'Activity panel',
         activityOnce: 'once',

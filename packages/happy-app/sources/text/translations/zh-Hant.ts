@@ -358,6 +358,8 @@ export const zhHant: TranslationStructure = {
         loadOlder: '載入更早的訊息',
         earlierToolCalls: ({ count }: { count: number }) => `之前的 ${count} 次呼叫`,
         showLess: '收合',
+        showArchived: '顯示已封存',
+        hideArchived: '隱藏已封存',
     },
 
     commandPalette: {

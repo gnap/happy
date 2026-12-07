@@ -1,0 +1,14 @@
+import type { Session } from './storageTypes';
+
+/**
+ * Whether the session was archived on its machine, not merely stopped or offline.
+ *
+ * The CLI writes `lifecycleState: 'archived'` into the session's encrypted metadata when the
+ * person archives it (and in the archived-by-harness paths). Stopped and paused sessions keep
+ * their place in the live list; archived ones move behind the archive toggle.
+ */
+export function isSessionArchived(
+    session: Pick<Session, 'metadata'> | null | undefined,
+): boolean {
+    return session?.metadata?.lifecycleState === 'archived';
+}

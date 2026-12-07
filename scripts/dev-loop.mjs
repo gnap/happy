@@ -40,6 +40,8 @@ const webPidFile = path.join(loopDir, 'web.pid');
 const artifactsDir = path.join(loopDir, 'artifacts');
 /** The layout fixture's id changes with a fresh database, so the iOS flow reads it here. */
 const fixtureSessionIdFile = path.join(loopDir, 'happy-dev-session-id');
+/** The archived fixture's id, for the iOS archive-toggle flow. */
+const archivedSessionIdFile = path.join(loopDir, 'happy-dev-archived-id');
 
 const serverPort = Number(process.env.HAPPY_DEV_LOOP_SERVER_PORT ?? 3305);
 const webPort = Number(process.env.HAPPY_DEV_LOOP_WEB_PORT ?? 8082);
@@ -424,6 +426,75 @@ async function seedDevSession(account) {
 }
 
 /**
+ * One archived session, so the home can prove the archive divider without waiting for a person
+ * to archive something on a machine. It carries the CLI's own lifecycle stamp and a turn-end
+ * three days back, which is the date group the archived row draws under.
+ */
+async function seedArchivedSession(account) {
+    const secret = Buffer.from(account.secret, 'base64url');
+    const archivedAt = Date.now() - 3 * 24 * 60 * 60 * 1000;
+    const metadata = {
+        path: '/tmp/happy-dev-archived',
+        host: 'dev-loop',
+        version: 'dev-loop',
+        os: 'darwin',
+        machineId: '00000000-0000-4000-8000-000000000000',
+        flavor: 'claude',
+        lifecycleState: 'archived',
+        lifecycleStateSince: archivedAt,
+        archivedBy: 'cli',
+        lastTurnEndAt: archivedAt,
+        lastMeaningfulMessageAt: archivedAt,
+    };
+    const seal = (record) => {
+        const nonce = randomBytes(nacl.secretbox.nonceLength);
+        const ciphertext = nacl.secretbox(Buffer.from(JSON.stringify(record)), nonce, secret);
+        return Buffer.concat([nonce, Buffer.from(ciphertext)]).toString('base64');
+    };
+    const sessionResponse = await fetch(`${serverUrl}/v1/sessions`, {
+        method: 'POST',
+        headers: {
+            authorization: `Bearer ${account.token}`,
+            'content-type': 'application/json',
+        },
+        body: JSON.stringify({ tag: 'happy-dev-archived', metadata: seal(metadata), agentState: null }),
+    });
+    if (!sessionResponse.ok) {
+        fail(`archived fixture creation failed: ${sessionResponse.status} ${await sessionResponse.text()}`);
+    }
+    const sessionId = (await sessionResponse.json())?.session?.id;
+    if (typeof sessionId !== 'string') {
+        fail('archived fixture creation returned no session id');
+    }
+
+    const localId = 'happy-dev-archived-1';
+    const message = {
+        role: 'session',
+        content: {
+            id: localId,
+            time: archivedAt,
+            role: 'user',
+            ev: { t: 'text', text: 'Archived conversation' },
+        },
+        meta: { sentFrom: 'cli' },
+    };
+    const messageResponse = await fetch(`${serverUrl}/v3/sessions/${encodeURIComponent(sessionId)}/messages`, {
+        method: 'POST',
+        headers: {
+            authorization: `Bearer ${account.token}`,
+            'content-type': 'application/json',
+        },
+        body: JSON.stringify({ messages: [{ content: seal(message), localId }] }),
+    });
+    if (!messageResponse.ok) {
+        fail(`archived fixture message failed: ${messageResponse.status} ${await messageResponse.text()}`);
+    }
+
+    await fsp.writeFile(archivedSessionIdFile, `${sessionId}\n`, { mode: 0o600 });
+    log('seeded the happy-dev-archived fixture');
+}
+
+/**
  * A session with enough history to exercise cache hydration and scrollback.
  *
  * The single-message layout fixture proves the row and the bubble rhythm; it cannot prove that
@@ -565,6 +636,7 @@ async function main() {
     const server = await ensureServer(secret);
     const account = await ensureAccount();
     await seedDevSession(account);
+    await seedArchivedSession(account);
     await seedCacheSession(account, { tag: 'happy-dev-cache-claude', flavor: 'claude', count: 260 });
     await seedCacheSession(account, { tag: 'happy-dev-cache-codex', flavor: 'codex', count: 160 });
     // Opt-in large session for the Batch F scrolling measurement. The normal suite stays light.

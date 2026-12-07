@@ -106,9 +106,9 @@ leaving behind.
 | Surface | Current state | Verdict |
 | --- | --- | --- |
 | New session | Re-ported to the App Store compose (`LegacyComposeStart`/`NewWorkPanel`); white surface, back chevron, 256 block, 44pt capsules, status chip, `Ask <harness>` | Matches the unified design; composer control details remain (permission chip vs gear/image configuration) |
-| Phone home | Figtree direction is right; account pill + floating compose are right. Still missing the new-design action set (filter/voice/settings), update banner/archive treatment; shows a project path header and diff stats the official home does not; row content differs | Structure needs correction against the current App Store home |
+| Phone home | Figtree direction is right; account pill + floating compose are right. Archived sessions now wait behind the `Show archived` divider, grouped by day and faded; the update banner rides the list header; the phone list keeps date groups, not project path sections. Still missing the filter action and a home voice entry | Structure matches except the filter/voice action set; voice is session-scoped in our App |
 | Session rows | Figtree direction right; title/path/last-active content and project header are not the official new-design rows | Row content/grouping needs correction |
 | Chat header | Adopted the new glass capsule on phone: back circle, centred title + status, the session's actual model, and the inspector toggle at the top right. The right-edge swipe opens the same inspector. No compose/new-session action: that is the dedicated new-session surface | Matches the unified header; the model label and toggle are our capability |
 | Chat composer | Rounded card with `+`, `Default · Medium`, send; Claude's effort applies to Default too | Matches the unified composer; the control row and effort presentation are aligned |
-| Session info | Plain grouped settings page | Not ported; use `SessionInfoViewController` new design |
-| File viewer / diff | Not ported | Use the new-design native screens for phone; Desktop for wide |
+| Session info | Unified profile head, model/created tiles, settings order and a last Connection group | Ported on phone; the usage block decision and glass page header remain |
+| File viewer / diff | File header with line count, wrap and change state; fixed gutter; shared diff frame with hunk bands, old/new columns, stats, wrap and expand | Ported on phone and wide; palette values await Batch C |

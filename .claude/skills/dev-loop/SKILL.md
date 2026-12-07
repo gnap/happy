@@ -192,12 +192,16 @@ Before saying a UI change is done:
   turn-end). Stable tag/local ids, so it is idempotent; the runner writes the row id to
   `.dev-loop/happy-dev-session-id` for flows that need it. The web suite's sidebar, chat,
   composer, turn, settings and tool-diff tests run against it without a paired daemon.
+- `happy-dev-archived` — one session stamped `lifecycleState: 'archived'` with a three-day-old
+  turn-end, id in `.dev-loop/happy-dev-archived-id`; the home's archive divider and day group
+  are tested against it.
 - `/dev/activity-rail-demo` — populated rail (goal, scheduled, background tasks, sub-agents).
 - Web: `e2e/dev-loop/smoke.test.ts` — authenticated shell, sidebar row rhythm, resizable
   sidebars, chat/composer surface, session info, stop control, settings, settled-turn summaries,
   stuck-tool and out-of-window turns, steering, task-end, cache hydration/scrollback, dev pages,
   the tabbed inspector fixture, the file-viewer fixture, the diff gutter fixture in light and
-  dark, and the seeded tool row opening its full diff detail.
+  dark, the seeded tool row opening its full diff detail, and the archive divider revealing the
+  archived fixture.
 - iOS: `.maestro/activity-rail-fixture.yml` — Settings → Developer Tools → Unit Tests → Activity
   Rail Fixture, with screenshots.
 - iOS: `.maestro/chat-header.yml` — the phone conversation header: title/info capsule, model,
@@ -214,3 +218,5 @@ Before saying a UI change is done:
   `.dev-loop/happy-dev-session-id`.
 - iOS: `.maestro/composer-effort.yml` — the same session: open the selector's Effort level,
   choose Medium and assert the control reads `Default · Medium`.
+- iOS: `.maestro/archive-toggle.yml` — the home's archive divider: the archived fixture is
+  absent, opening the divider reveals it under its day header, collapsing hides it again.
