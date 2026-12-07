@@ -657,6 +657,92 @@ async function seedAgySession(account) {
  * These sessions are deliberately long and stable: the localId of every message is derived from
  * its position, so a re-run is a no-op rather than a second copy.
  */
+/**
+ * Many project-grouped sessions for the home-list performance lane.
+ *
+ * They are deliberately older than the cache fixtures (January 2025 vs January 2026), so the
+ * 2,000-message session stays near the top of the list while these fill the scrolled region.
+ * Every eighth session is archived, so the archive divider and its revealed rows are exercised
+ * at the same scale.
+ */
+/** Delete every `happy-home-*` fixture this account has. The v1 list caps at 150. */
+async function clearHomeSessions(account) {
+    let removed = 0;
+    for (let pass = 0; pass < 8; pass += 1) {
+        const listed = await fetch(`${serverUrl}/v1/sessions`, {
+            headers: { authorization: `Bearer ${account.token}` },
+        });
+        if (!listed.ok) break;
+        const sessions = (await listed.json()).sessions ?? [];
+        const home = sessions.filter((session) => typeof session.tag === 'string' && session.tag.startsWith('happy-home-'));
+        if (home.length === 0) break;
+        for (const session of home) {
+            const deleted = await fetch(`${serverUrl}/v1/sessions/${encodeURIComponent(session.id)}`, {
+                method: 'DELETE',
+                headers: { authorization: `Bearer ${account.token}` },
+            });
+            if (deleted.ok) removed += 1;
+        }
+    }
+    if (removed > 0) {
+        log(`removed ${removed} old home-list sessions`);
+    }
+}
+
+async function seedHomeSessions(account, count = 150) {
+    const secret = Buffer.from(account.secret, 'base64url');
+    const baseTime = Date.UTC(2025, 0, 1);
+    await clearHomeSessions(account);
+    const seal = (record) => {
+        const nonce = randomBytes(nacl.secretbox.nonceLength);
+        const ciphertext = nacl.secretbox(Buffer.from(JSON.stringify(record)), nonce, secret);
+        return Buffer.concat([nonce, Buffer.from(ciphertext)]).toString('base64');
+    };
+    const create = async (index) => {
+        const tag = `happy-home-${String(index).padStart(4, '0')}`;
+        const project = `project-${String(index % 12).padStart(2, '0')}`;
+        const archived = index % 8 === 0;
+        const metadata = {
+            name: tag,
+            path: `/tmp/happy-home/${project}/session-${index}`,
+            projectPath: `/tmp/happy-home/${project}`,
+            homeDir: '/tmp',
+            host: 'dev-loop',
+            version: 'dev-loop',
+            os: 'darwin',
+            machineId: '00000000-0000-4000-8000-000000000000',
+            flavor: 'claude',
+            isWorktree: index % 3 === 0,
+            ...(archived
+                ? {
+                    lifecycleState: 'archived',
+                    lifecycleStateSince: baseTime + index * 1000,
+                    archivedBy: 'cli',
+                }
+                : {}),
+            lastTurnEndAt: baseTime + index * 1000,
+            lastMeaningfulMessageAt: baseTime + index * 1000,
+        };
+        const response = await fetch(`${serverUrl}/v1/sessions`, {
+            method: 'POST',
+            headers: {
+                authorization: `Bearer ${account.token}`,
+                'content-type': 'application/json',
+            },
+            body: JSON.stringify({ tag, metadata: seal(metadata), agentState: null }),
+        });
+        if (!response.ok) {
+            fail(`home fixture ${tag} creation failed: ${response.status} ${await response.text()}`);
+        }
+    };
+
+    // A small concurrency window keeps the old PGlite server responsive.
+    for (let start = 0; start < count; start += 12) {
+        await Promise.all(Array.from({ length: Math.min(12, count - start) }, (_, offset) => create(start + offset)));
+    }
+    log(`seeded ${count} home-list sessions`);
+}
+
 async function seedCacheSession(account, { tag, flavor, count }) {
     const secret = Buffer.from(account.secret, 'base64url');
     const metadata = {
@@ -802,6 +888,13 @@ async function main() {
     // Opt-in large session for the Batch F scrolling measurement. The normal suite stays light.
     if (process.env.HAPPY_DEV_LOOP_LARGE === '1') {
         await seedCacheSession(account, { tag: 'happy-dev-large', flavor: 'claude', count: 2000 });
+    }
+    if (process.env.HAPPY_DEV_LOOP_HOME_LARGE === '1') {
+        await seedHomeSessions(account);
+    } else {
+        // The normal and large-message lanes must not carry the home-list fixtures from an
+        // earlier run; they compete for the 200-row session page.
+        await clearHomeSessions(account);
     }
 
     if (serverOnly) {

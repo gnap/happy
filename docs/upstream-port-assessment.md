@@ -501,8 +501,19 @@ array every 3 s. It now keeps a 600-frame rolling window, and the re-profile
 removed that hotspot. The remaining ~250 ms JS max is real: a cluster of Fabric
 commits, context propagation and GC during scroll. The next optimization is the
 list/row update path (window recycling), then session-list save tracing,
-streaming-while-scrolling, a large home-list fixture and a production-bundle
-web run.
+streaming-while-scrolling and a production-bundle web run.
+
+A home-list half of the web lane now seeds 150 project-grouped sessions (every
+eighth archived), scrolls from the top to the archive divider, and measures the
+warm first row, frame pacing and reachability. First run: cold boot **1553 ms**,
+warm home render **775 ms**, frame p50/p95 **20.4/31.2 ms**, **22/601** dropped
+(3.7%); a home project group and an archived row were both reached. The fixture
+also exposed a real limit: the App requests `GET /v2/sessions?limit=200` and the
+server caps the page at 200, so with 240 home fixtures the sessions beyond that
+page — including `happy-dev-large` — disappeared from the list. The perf
+fixture is 150 for now; **session-list pagination** is an open Batch F item. The
+lane is documented in [`performance-automation.md`](performance-automation.md)
+and runs with `HAPPY_DEV_LOOP_HOME_LARGE=1`.
 
 The two items in section 5 are the only current non-goals. Artifacts,
 project-level permissions, task graphs and Happy Agent integration follow from
@@ -512,16 +523,11 @@ independently.
 ## 7. Verification
 
 Status 2026-12-07 (after Batch A/B/C implementation). `yarn typecheck` passes.
-The last full web dev-loop run before syncing the preview branch was **34
-passed / 1 skipped** (35 cases; the skipped case is the opt-in 2,000-message
-lane). The automated perf spec is also opt-in, so a default run now reports a
-second skip; `node scripts/dev-loop.mjs --perf` is its lane. With
-`HAPPY_DEV_LOOP_LARGE=1` the large-session regression test passes: the session
-opened in **392 ms** and scrolled in **516–571 ms** rounds, the same range as
-Batch F.
-The fast-forward that brought the preview branch's home filter/archive and
-tool-row flow into this worktree was typechecked but its added flows were not
-re-run here.
+The full web dev-loop on the App line is **41 passed / 2 skipped** (the
+2,000-message lane and the opt-in perf spec are the skips). The message perf
+lane passes, and the new home-list lane passes with the figures above. The
+preview branch's home filter/archive/tool-row and the Antigravity
+profile/new-session flows were re-run against the dev simulator.
 
 On the iOS 27.2 simulator, `chat-surface` passes (glass composer, permission
 entry, Photos/Camera/Files), `composer-effort` passes, and `chat-header` passes

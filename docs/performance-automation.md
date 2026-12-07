@@ -1,6 +1,6 @@
 # Performance automation
 
-Status: web and iOS lanes implemented, plus a Hermes CPU profile, 2026-12-07.
+Status: web, iOS, home-list and Hermes-profile lanes implemented, 2026-12-07.
 The performance-optimization work itself is deliberately deferred; this document
 is the durable method and tool index.
 
@@ -130,6 +130,47 @@ Limits:
   the parser sees nothing.
 - The build is a dev bundle on the simulator, not a release device build.
 
+## Home-list lane
+
+The message lane opens one conversation; this lane fills the home with 150
+project-grouped sessions (every eighth session archived) and scrolls from the
+top to the archive divider. It shares the web harness and writes its own report
+instead of stretching the message scenario.
+
+```bash
+# seed the home fixtures (and the normal small fixtures) against the kept loop
+HAPPY_DEV_LOOP_HOME_LARGE=1 node scripts/dev-loop.mjs --server-only
+
+cd packages/happy-app
+HAPPY_DEV_LOOP_HOME_LARGE=1 \
+HAPPY_DEV_LOOP_ACCOUNT=../../.dev-loop/account.json \
+HAPPY_DEV_LOOP_ARTIFACTS=../../.dev-loop/artifacts \
+npx playwright test -c playwright.dev-loop.config.ts \
+  e2e/dev-loop/perf.test.ts -g "large home list"
+```
+
+The fixtures carry January 2025 activity and are removed on every normal or
+`--perf` seed, so they never compete with `happy-dev-large` for the App's
+session page. The test measures the warm reload's first rendered row (the cold
+navigation pays the dev bundle boot), samples frames while the list scrolls,
+and checks that a home project group and an archived row are reachable.
+
+First run on this machine:
+
+| Metric | Value |
+| --- | ---: |
+| cold boot (first navigation) | 1553 ms |
+| home render (warm reload) | 775 ms |
+| frame p50 / p95 | 20.4 / 31.2 ms |
+| dropped frames | 22 / 601 (3.7%) |
+| project groups reached | yes |
+| archive divider revealed | yes |
+
+The lane also exposed a real limit: the App requests `GET /v2/sessions?limit=200`
+and the server caps that page at 200. With 240 home fixtures, the sessions
+beyond that page — including `happy-dev-large` — disappeared from the list. The
+fixture is 150 for now; **session-list pagination** is an open Batch F item.
+
 ## Artifacts
 
 Every run writes:
@@ -137,7 +178,9 @@ Every run writes:
 - `.dev-loop/artifacts/perf-latest.json` — the full report, including every
   parsed cache load/save and message read;
 - `.dev-loop/artifacts/perf-latest.md` — the same summary a human reads;
-- `.dev-loop/artifacts/perf-large-open.png` — the opened session.
+- `.dev-loop/artifacts/perf-large-open.png` — the opened session;
+- `.dev-loop/artifacts/perf-home-latest.{json,md}` — the home-list lane's render,
+  frame and reach results.
 
 Most numbers are also printed to the Playwright console.
 
@@ -170,9 +213,9 @@ trade-off; commit the new file with the change that moved the number.
   CDP's `TaskDuration`/`ScriptDuration` read 0 in this setup. Frame pacing and
   the App's phase logs are the signals that currently work. Do not add a
   long-task budget until the probe is proven.
-- **One fixture shape.** The lane covers a long conversation. A home list with
-  hundreds of sessions, streaming-while-scrolling and background tasks are not
-  seeded yet; add them as separate scenarios rather than stretching this one.
+- **One fixture shape per lane.** The message lane covers a long conversation;
+  the home-list lane below covers a large grouped list. Streaming-while-scrolling
+  and background tasks are still separate scenarios, not seeded here.
 
 ## Hermes CPU profile (iOS)
 

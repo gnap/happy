@@ -336,6 +336,20 @@ test('the large session opens and scrolls within the performance budget', async 
     await installProbes(context);
 
     await page.goto('/');
+    // The large home fixture can leave the list's scroll at its own position; the large row is
+    // among the newest sessions at the top.
+    const homeList = page.getByTestId('sessions-list');
+    await expect(homeList).toBeVisible({ timeout: 60_000 });
+    const homeBox = await homeList.boundingBox();
+    if (homeBox) {
+        await page.mouse.move(homeBox.x + homeBox.width / 2, homeBox.y + homeBox.height / 2);
+        await page.mouse.wheel(0, -20_000);
+        await page.waitForTimeout(500);
+    }
+    await homeList.evaluate((element) => {
+        element.scrollTop = 0;
+    });
+    await page.waitForTimeout(300);
     await expect(largeRow(page)).toBeVisible({ timeout: 60_000 });
     const heapBeforeMb = await heapMb(page);
 
@@ -352,6 +366,17 @@ test('the large session opens and scrolls within the performance budget', async 
     // Warm: reload the App, then open the same session; this is the tap's first-frame path, which
     // reads the hot window synchronously. The SQLite path answers only when it misses.
     await page.reload();
+    await expect(homeList).toBeVisible({ timeout: 60_000 });
+    const warmBox = await homeList.boundingBox();
+    if (warmBox) {
+        await page.mouse.move(warmBox.x + warmBox.width / 2, warmBox.y + warmBox.height / 2);
+        await page.mouse.wheel(0, -20_000);
+        await page.waitForTimeout(500);
+    }
+    await homeList.evaluate((element) => {
+        element.scrollTop = 0;
+    });
+    await page.waitForTimeout(300);
     await expect(largeRow(page)).toBeVisible({ timeout: 60_000 });
     const warmOpenMs = await openLarge(page);
     const heapAfterMb = await heapMb(page);
@@ -423,4 +448,96 @@ test('the large session opens and scrolls within the performance budget', async 
             expect(report.metrics.frame.droppedRatio).toBeLessThan(Math.max(0.05, previousFrame.droppedRatio * tolerance));
         }
     }
+});
+
+/**
+ * The home-list half of the lane: 240 project-grouped sessions, a quarter of them archived,
+ * scrolled from the newest rows to the archive divider. It measures the list's own render and
+ * scroll cost, which the message lane never touches because it opens one conversation.
+ */
+test('the large home list opens and scrolls within the performance budget', async ({ context, page }) => {
+    test.skip(process.env.HAPPY_DEV_LOOP_HOME_LARGE !== '1', 'run with HAPPY_DEV_LOOP_HOME_LARGE=1 and seed the home fixtures');
+
+    await seedIsolatedAuth(context);
+    await installProbes(context);
+
+    const coldStartedAt = Date.now();
+    await page.goto('/');
+    const list = page.getByTestId('sessions-list');
+    await expect(list).toBeVisible({ timeout: 60_000 });
+    await expect(page.locator('[data-testid^="session-row-"]').first()).toBeVisible({ timeout: 60_000 });
+    const coldBootMs = Date.now() - coldStartedAt;
+
+    // The first navigation pays the dev server's bundle/data boot. Reload after it so the number
+    // describes the home list itself, with the hot caches a second entry has.
+    const warmStartedAt = Date.now();
+    await page.reload();
+    await expect(list).toBeVisible({ timeout: 60_000 });
+    await expect(page.locator('[data-testid^="session-row-"]').first()).toBeVisible({ timeout: 60_000 });
+    const homeRenderMs = Date.now() - warmStartedAt;
+
+    const listBox = await list.boundingBox();
+    expect(listBox).not.toBeNull();
+    await page.mouse.move(listBox!.x + listBox!.width / 2, listBox!.y + listBox!.height / 2);
+
+    await startFrameProbe(page);
+    let reachedHome = false;
+    for (let round = 0; round < 40; round += 1) {
+        await page.mouse.wheel(0, 600);
+        await page.waitForTimeout(300);
+        if (!reachedHome && await page.getByTestId('project-group-~/happy-home/project-04').count() > 0) {
+            reachedHome = true;
+        }
+    }
+    const { frames } = await stopFrameProbe(page);
+
+    // The archive divider is after the live rows; reveal it and check an archived fixture.
+    const toggle = page.getByTestId('archive-toggle');
+    await expect(toggle).toBeVisible({ timeout: 30_000 });
+    await toggle.scrollIntoViewIfNeeded();
+    await toggle.click();
+    await page.waitForTimeout(500);
+    let archivedRevealed = false;
+    for (let round = 0; round < 20; round += 1) {
+        if (await page.getByText('session-120', { exact: true }).count() > 0) {
+            archivedRevealed = true;
+            break;
+        }
+        await list.evaluate((element) => {
+            element.scrollTop = element.scrollHeight;
+        });
+        await page.waitForTimeout(150);
+    }
+
+    const report = {
+        generatedAt: new Date().toISOString(),
+        fixture: 'happy-home-*',
+        metrics: {
+            coldBootMs,
+            homeRenderMs,
+            frame: frameStats(frames),
+            reachedHome,
+            archivedRevealed,
+        },
+    };
+    fs.writeFileSync(path.join(REPORT_DIR, 'perf-home-latest.json'), JSON.stringify(report, null, 2) + '\n');
+    const summary = [
+        '# Home-list performance',
+        '',
+        `- cold boot: ${coldBootMs} ms`,
+        `- home render (warm reload): ${homeRenderMs} ms`,
+        `- frame p50/p95: ${report.metrics.frame.p50}/${report.metrics.frame.p95} ms`,
+        `- dropped: ${report.metrics.frame.dropped}/${report.metrics.frame.count}`,
+        `- reached live home rows: ${reachedHome}`,
+        `- revealed archived home rows: ${archivedRevealed}`,
+        '',
+    ].join('\n');
+    fs.writeFileSync(path.join(REPORT_DIR, 'perf-home-latest.md'), summary + '\n');
+    console.log(summary);
+
+    expect(homeRenderMs).toBeLessThan(BUDGET.warmOpenMs);
+    expect(report.metrics.frame.p95).toBeLessThan(BUDGET.frameP95Ms);
+    expect(report.metrics.frame.droppedRatio).toBeLessThan(BUDGET.droppedFrameRatio);
+    expect(reachedHome).toBe(true);
+    expect(archivedRevealed).toBe(true);
 });
