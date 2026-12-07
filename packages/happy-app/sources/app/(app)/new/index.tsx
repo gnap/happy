@@ -903,7 +903,7 @@ function NewSessionWizard() {
             name: '',
             anthropicConfig: {},
             environmentVariables: [],
-            compatibility: compatibilityForAgent(agentType === 'cursor-acp' ? 'cursor' : agentType === 'agy' ? 'gemini' : agentType),
+            compatibility: compatibilityForAgent(agentType === 'cursor-acp' ? 'cursor' : agentType),
             isBuiltIn: false,
             createdAt: Date.now(),
             updatedAt: Date.now(),

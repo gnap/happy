@@ -96,6 +96,7 @@ export function ProfileEditForm({
         { value: 'codex' as const, label: t('sessionInfo.aiProviderName.codex') },
         { value: 'cursor' as const, label: t('sessionInfo.aiProviderName.cursor') },
         { value: 'gemini' as const, label: t('sessionInfo.aiProviderName.gemini') },
+        { value: 'agy' as const, label: t('sessionInfo.aiProviderName.agy') },
     ]), []);
     const selectedAgentLabel = agentOptions.find((option) => option.value === agent)?.label ?? '';
 
@@ -280,6 +281,7 @@ export function ProfileEditForm({
                         <View style={{ height: 8 }} />
                         <View style={formStyles.routeFieldBlock}>
                             <Pressable
+                                testID="profile-agent-picker"
                                 style={formStyles.routeField}
                                 onPress={() => setAgentPickerOpen((open) => !open)}
                             >
@@ -299,6 +301,7 @@ export function ProfileEditForm({
                                         return (
                                             <Pressable
                                                 key={option.value}
+                                                testID={`profile-agent-${option.value}`}
                                                 style={[formStyles.routeOption, selected && formStyles.routeOptionActive]}
                                                 onPress={() => {
                                                     setAgent(option.value);

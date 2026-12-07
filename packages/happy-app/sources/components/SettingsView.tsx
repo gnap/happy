@@ -379,6 +379,7 @@ export const SettingsView = React.memo(function SettingsView() {
                     onPress={() => router.push('/settings/features')}
                 />
                 <Item
+                    testID="settings-profiles"
                     title={t('settings.profiles')}
                     subtitle={t('settings.profilesSubtitle')}
                     icon={<Ionicons name="person-outline" size={29} color="#AF52DE" />}

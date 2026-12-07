@@ -114,6 +114,8 @@ const ProfileCompatibilitySchema = z.object({
     codex: z.boolean().default(true),
     cursor: z.boolean().default(true),
     gemini: z.boolean().default(true),
+    /** Antigravity; absent on profiles written before the harness existed. */
+    agy: z.boolean().optional(),
 });
 
 export const AIBackendProfileSchema = z.object({
@@ -174,8 +176,8 @@ export const AIBackendProfileSchema = z.object({
 export type AIBackendProfile = z.infer<typeof AIBackendProfileSchema>;
 
 // Helper functions for profile validation and compatibility
-type ProfileAgentKey = 'claude' | 'codex' | 'cursor' | 'gemini';
-const PROFILE_AGENT_KEYS: readonly ProfileAgentKey[] = ['claude', 'codex', 'cursor', 'gemini'];
+type ProfileAgentKey = 'claude' | 'codex' | 'cursor' | 'gemini' | 'agy';
+const PROFILE_AGENT_KEYS: readonly ProfileAgentKey[] = ['claude', 'codex', 'cursor', 'gemini', 'agy'];
 
 /**
  * Which agent a legacy profile was actually written for.
@@ -230,10 +232,17 @@ export function effectiveProfileAgent(profile: AIBackendProfile): ProfileAgentKe
 }
 
 export function validateProfileForAgent(profile: AIBackendProfile, agent: 'claude' | 'codex' | 'cursor' | 'cursor-acp' | 'gemini' | 'agy'): boolean {
-    // cursor-acp uses the same cursor-agent binary so reuse cursor compatibility;
-    // Antigravity is the Gemini-family harness, so it reuses the Gemini profile compatibility.
-    const compatKey = agent === 'cursor-acp' ? 'cursor' : agent === 'agy' ? 'gemini' : agent;
     const effective = effectiveProfileAgent(profile);
+    if (agent === 'agy') {
+        // A profile can be explicitly Antigravity (`agy`) or a Gemini-family profile written
+        // before the field existed (`gemini`); both use the same key and base URL.
+        if (effective !== undefined) {
+            return effective === 'agy' || effective === 'gemini';
+        }
+        return profile.compatibility.agy === true || profile.compatibility.gemini;
+    }
+    // cursor-acp uses the same cursor-agent binary so reuse cursor compatibility.
+    const compatKey = agent === 'cursor-acp' ? 'cursor' : agent;
     return effective !== undefined ? effective === compatKey : profile.compatibility[compatKey];
 }
 

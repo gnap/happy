@@ -298,6 +298,7 @@ function ProfileManager({ onProfileSelect, selectedProfileId }: ProfileManagerPr
 
                     {/* Add profile button */}
                     <Pressable
+                        testID="profiles-add"
                         style={{
                             backgroundColor: theme.colors.surface,
                             borderRadius: 12,

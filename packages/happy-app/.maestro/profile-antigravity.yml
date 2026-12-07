@@ -1,0 +1,42 @@
+appId: ${APP_ID}
+---
+# Add a profile and choose the Antigravity agent type in the Metro app.
+#
+#   maestro --device <ios-sim-udid> test -e APP_ID="$APP_ID" \
+#     test packages/happy-app/.maestro/profile-antigravity.yml
+- stopApp
+- launchApp:
+    stopApp: true
+- extendedWaitUntil:
+    visible:
+      id: "home-account-pill"
+    timeout: 120000
+- tapOn:
+    id: "home-settings"
+- scrollUntilVisible:
+    element:
+      id: "settings-profiles"
+    direction: DOWN
+    timeout: 30000
+- tapOn:
+    id: "settings-profiles"
+- extendedWaitUntil:
+    visible:
+      id: "profiles-add"
+    timeout: 30000
+- tapOn:
+    id: "profiles-add"
+- extendedWaitUntil:
+    visible:
+      id: "profile-agent-picker"
+    timeout: 30000
+- tapOn:
+    id: "profile-agent-picker"
+- extendedWaitUntil:
+    visible:
+      id: "profile-agent-agy"
+    timeout: 15000
+- tapOn:
+    id: "profile-agent-agy"
+- assertVisible: ".*Antigravity.*"
+- takeScreenshot: "profile-antigravity"

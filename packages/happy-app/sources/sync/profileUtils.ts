@@ -4,7 +4,7 @@ import { AIBackendProfile, effectiveProfileAgent, validateProfileForAgent } from
 export type ProfileAgent = 'claude' | 'codex' | 'cursor' | 'cursor-acp' | 'gemini' | 'agy';
 
 /** The agents a profile can be assigned to. Cursor covers `cursor-acp`; a profile serves one. */
-export const PROFILE_AGENTS = ['claude', 'codex', 'cursor', 'gemini'] as const;
+export const PROFILE_AGENTS = ['claude', 'codex', 'cursor', 'gemini', 'agy'] as const;
 export type ProfileAgentChoice = typeof PROFILE_AGENTS[number];
 
 /**
@@ -21,6 +21,7 @@ export function compatibilityForAgent(agent: ProfileAgentChoice): AIBackendProfi
         codex: agent === 'codex',
         cursor: agent === 'cursor',
         gemini: agent === 'gemini',
+        agy: agent === 'agy',
     };
 }
 
@@ -54,6 +55,8 @@ export function agentKindFromFlavor(flavor: string | null | undefined): ProfileA
             return 'codex';
         case 'gemini':
             return 'gemini';
+        case 'agy':
+            return 'agy';
         case 'cursor':
             return 'cursor';
         case 'cursor-acp':

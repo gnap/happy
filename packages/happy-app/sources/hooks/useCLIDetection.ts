@@ -66,7 +66,9 @@ export function useCLIDetection(machineId: string | null): CLIAvailability {
                     '(command -v codex >/dev/null 2>&1 && echo "codex:true" || echo "codex:false") && ' +
                     '((command -v cursor-agent >/dev/null 2>&1 || command -v agent >/dev/null 2>&1 || ([ -n "$CURSOR_AGENT_PATH" ] && test -x "$CURSOR_AGENT_PATH")) && echo "cursor:true" || echo "cursor:false") && ' +
                     '(command -v gemini >/dev/null 2>&1 && echo "gemini:true" || echo "gemini:false") && ' +
-                    '(command -v agy >/dev/null 2>&1 && echo "agy:true" || echo "agy:false")';
+                    // The official installer writes ~/.local/bin/agy, which a login shell's PATH
+                    // may not include; check the known install location too.
+                    '((command -v agy >/dev/null 2>&1 || test -x "$HOME/.local/bin/agy" || test -x /opt/homebrew/bin/agy) && echo "agy:true" || echo "agy:false")';
                 const result = await machineBash(
                     machineId,
                     `bash -l -c ${JSON.stringify(inner)}`,

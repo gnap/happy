@@ -1019,6 +1019,30 @@ test('Antigravity is an experimental harness with its own model fallback', async
     }
 });
 
+test('a profile can be changed to the Antigravity type', async ({ context, page }) => {
+    await seedIsolatedAuth(context);
+    const profile = {
+        id: '11111111-1111-4111-8111-111111111111',
+        name: 'LLMCenter',
+        environmentVariables: [],
+        compatibility: { claude: false, codex: false, cursor: false, gemini: true },
+        isBuiltIn: false,
+        createdAt: 0,
+        updatedAt: 0,
+        version: '1.0.0',
+    };
+    await page.goto(`/new/pick/profile-edit?profileData=${encodeURIComponent(JSON.stringify(profile))}`);
+
+    const picker = page.getByTestId('profile-agent-picker');
+    await expect(picker).toBeVisible({ timeout: 60_000 });
+    await expect(picker).toContainText('Gemini');
+    await picker.click();
+    await expect(page.getByTestId('profile-agent-agy')).toBeVisible();
+    await page.getByTestId('profile-agent-agy').click();
+    await expect(picker).toContainText('Antigravity');
+    await screenshot(page, 'profile-antigravity-type');
+});
+
 test('an Antigravity session uses its own model and effort scale', async ({ context, page }) => {
     await seedIsolatedAuth(context);
     await page.goto('/');
