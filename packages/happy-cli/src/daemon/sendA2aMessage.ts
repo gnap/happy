@@ -4,13 +4,48 @@ import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { configuration, serverHttpsAgent } from '@/configuration';
 import { encrypt, encodeBase64 } from '@/api/encryption';
-import { readCredentials, readDaemonState } from '@/persistence';
+import { readCredentials, readDaemonState, type PersistedSession } from '@/persistence';
 import { readSessionKey as readPersistedSessionKey } from '@/api/sessionKeyPersistence';
 import { sendA2aOverPeerSocket } from './peerSocket';
 
 type SendA2AOptions = {
   title?: string;
 };
+
+/**
+ * Agents that run an A2A inbox turn.
+ *
+ * Only Claude and the native Cursor runner implement the inbox turn controller: they pick an
+ * unread trigger up, hand it to the agent, and mark it read. The ACP runners (agy, gemini,
+ * cursor-acp) and Codex only ingest the trigger into the inbox, which leaves the message
+ * unconsumed forever. A missing entry means a cloud session or an older daemon and keeps the
+ * historical server path, because such a session may be Claude on a machine this one does not
+ * track.
+ */
+const A2A_INBOX_TURN_AGENTS = new Set(['claude', 'cursor']);
+
+export function agentConsumesA2AInbox(agent: string | undefined): boolean {
+  if (!agent) {
+    return true;
+  }
+  return A2A_INBOX_TURN_AGENTS.has(agent);
+}
+
+function findDaemonSessionEntry(
+  state: Awaited<ReturnType<typeof readDaemonState>>,
+  sessionId: string,
+): PersistedSession | undefined {
+  const sessions = state?.sessions ?? {};
+  // A local-first session is stored under its local address, while callers address it by the
+  // server id; look through both names before falling back to the stale agent key files. Without
+  // this an ACP session (agy/gemini) picked up a cursor key and the trigger decrypted to null.
+  return sessions[sessionId]
+    ?? Object.values(sessions).find((entry) =>
+      entry.serverSessionId === sessionId ||
+      entry.sessionUid === sessionId ||
+      entry.sessionId === sessionId,
+    );
+}
 
 function getSessionKeyPrefix(agent?: string): 'cursor' | 'claude' | null {
   if (!agent) return null;
@@ -21,16 +56,7 @@ function getSessionKeyPrefix(agent?: string): 'cursor' | 'claude' | null {
 
 export async function readDaemonSessionKey(sessionId: string): Promise<Uint8Array | null> {
   const state = await readDaemonState();
-  const sessions = state?.sessions ?? {};
-  // A local-first session is stored under its local address, while callers address it by the
-  // server id; look through both names before falling back to the stale agent key files. Without
-  // this an ACP session (agy/gemini) picked up a cursor key and the trigger decrypted to null.
-  const sessionEntry = sessions[sessionId]
-    ?? Object.values(sessions).find((entry) =>
-      entry.serverSessionId === sessionId ||
-      entry.sessionUid === sessionId ||
-      entry.sessionId === sessionId,
-    );
+  const sessionEntry = findDaemonSessionEntry(state, sessionId);
   const agent = sessionEntry?.agent;
   const knownPrefix = getSessionKeyPrefix(agent);
   const cursorTagFallback = existsSync(join(configuration.happyHomeDir, 'cursor-session-tag'))
@@ -106,6 +132,16 @@ export async function sendA2aMessage(sessionId: string, text: string, options: S
     }
   } catch {
     // The socket path is best-effort. Falling through keeps every target reachable.
+  }
+
+  // Refuse a delivery this machine knows will never be consumed. The server fallback writes a
+  // trigger row; an agent without an inbox turn controller would leave it unread forever.
+  const localAgent = findDaemonSessionEntry(await readDaemonState(), sessionId)?.agent;
+  if (!agentConsumesA2AInbox(localAgent)) {
+    return {
+      success: false,
+      error: `agent '${localAgent}' does not consume the A2A inbox; this message would never be read`,
+    };
   }
 
   const credentials = await readCredentials();
