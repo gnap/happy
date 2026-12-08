@@ -4,8 +4,10 @@ const mocks = vi.hoisted(() => {
   const sessionHandlers = new Map<string, (params: any) => Promise<any> | any>();
   let userMessageHandler: ((message: any) => void) | null = null;
   let killHandler: (() => Promise<void>) | null = null;
+  let agentState: Record<string, unknown> = {};
 
   const mockSession = {
+    sessionId: 'session-1',
     onUserMessage: vi.fn((handler: (message: any) => void) => {
       userMessageHandler = handler;
     }),
@@ -18,7 +20,7 @@ const mocks = vi.hoisted(() => {
     flush: vi.fn(async () => {}),
     close: vi.fn(async () => {}),
     updateAgentState: vi.fn((handler: (state: Record<string, unknown>) => Record<string, unknown>) => {
-      handler({});
+      agentState = handler(agentState);
     }),
     rpcHandlerManager: {
       registerHandler: vi.fn((name: string, handler: (params: any) => Promise<any> | any) => {
@@ -56,6 +58,10 @@ const mocks = vi.hoisted(() => {
     mockKillRegister: vi.fn((_rpc: unknown, handler: () => Promise<void>) => {
       killHandler = handler;
     }),
+    mockStartUnixSocketClient: vi.fn(() => vi.fn()),
+    mockReportLanDelivery: vi.fn(),
+    getAgentState: () => agentState,
+    resetAgentState: () => { agentState = {}; },
     mockLoggerDebug: vi.fn(),
     mockConsoleLog: vi.spyOn(console, 'log').mockImplementation(() => {}),
     sessionHandlers,
@@ -96,6 +102,11 @@ vi.mock('@/utils/setupOfflineReconnection', () => ({
 
 vi.mock('@/daemon/controlClient', () => ({
   notifyDaemonSessionStarted: mocks.mockNotifyDaemonSessionStarted,
+}));
+
+vi.mock('@/daemon/unixSocketClient', () => ({
+  startUnixSocketClient: mocks.mockStartUnixSocketClient,
+  reportLanDelivery: mocks.mockReportLanDelivery,
 }));
 
 vi.mock('@/claude/registerKillSessionHandler', () => ({
@@ -206,6 +217,7 @@ describe('runAcp', () => {
     mocks.sessionHandlers.clear();
     mocks.setUserMessageHandler(null);
     mocks.setKillHandler(null);
+    mocks.resetAgentState();
     mocks.backendState.listeners = [];
     mocks.backendState.prompts = [];
     mocks.backendState.setConfigOptionCalls = [];
@@ -278,6 +290,28 @@ describe('runAcp', () => {
       'Tool: ReadFile completed (callId=tool-1)',
       'Status: idle',
     ]));
+  });
+
+  it('joins the daemon LAN socket and declares lanSocket', async () => {
+    const runPromise = runAcp({
+      credentials: { token: 'token', encryption: { type: 'legacy', secret: new Uint8Array(32) } },
+      agentName: 'agy',
+      command: 'agy',
+      args: ['acp'],
+    });
+
+    await vi.waitFor(() => {
+      expect(mocks.mockStartUnixSocketClient).toHaveBeenCalled();
+    });
+    expect((mocks.mockStartUnixSocketClient.mock.calls[0] as unknown[])[0]).toMatchObject({
+      sessionId: 'session-1',
+      pid: process.pid,
+      sessionTag: expect.any(String),
+    });
+    expect(mocks.getAgentState()).toMatchObject({ lanSocket: true });
+
+    await mocks.getKillHandler()!();
+    await runPromise;
   });
 
   it('registers abort handler that cancels the ACP backend session', async () => {
