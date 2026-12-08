@@ -197,6 +197,32 @@ export const sessionGoalStatusEventSchema = z.object({
   tokens: z.number().int().nonnegative().optional(),
 });
 
+/**
+ * A provider safeguard refused a request and the harness kept going.
+ *
+ * Claude Code writes these into the transcript as `system` records: `model_refusal_fallback`
+ * names the refused model, the fallback model and the refusal category; an `informational`
+ * record immediately before it says the response was stopped and retried once. The mapper used
+ * to drop both, so the user only noticed the header's model changing, with no explanation.
+ */
+export const sessionSafeguardEventSchema = z.object({
+  t: z.literal('safeguard'),
+  /** `stopped`: the response above was halted and retried once. `fallback`: another model answers. */
+  kind: z.enum(['stopped', 'fallback']),
+  /** Provider model code that was refused, e.g. "claude-opus-5-5". */
+  originalModel: z.string().optional(),
+  /** Provider model code that answers instead (fallback only), e.g. "claude-opus-5". */
+  fallbackModel: z.string().optional(),
+  /** Provider refusal category, e.g. "frontier_llm". */
+  category: z.string().optional(),
+  /** Provider explanation of why the request was refused. */
+  explanation: z.string().optional(),
+  /** Whether the refusal covered the whole session or only the one message. */
+  scope: z.enum(['session', 'message']).optional(),
+  /** The provider's own notice text, kept verbatim. */
+  detail: z.string().optional(),
+});
+
 export const sessionEventSchema = z.discriminatedUnion('t', [
   sessionTextEventSchema,
   sessionServiceMessageEventSchema,
@@ -211,6 +237,7 @@ export const sessionEventSchema = z.discriminatedUnion('t', [
   sessionPermissionResultEventSchema,
   sessionPermissionRequestEventSchema,
   sessionGoalStatusEventSchema,
+  sessionSafeguardEventSchema,
 ]);
 
 export type SessionEvent = z.infer<typeof sessionEventSchema>;
@@ -307,6 +334,13 @@ export const sessionEnvelopeSchema = z
       ctx.addIssue({
         code: z.ZodIssueCode.custom,
         message: 'goal-status events must use role "agent"',
+        path: ['role'],
+      });
+    }
+    if (envelope.ev.t === 'safeguard' && envelope.role !== 'agent') {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        message: 'safeguard events must use role "agent"',
         path: ['role'],
       });
     }

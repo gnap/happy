@@ -326,6 +326,9 @@ export default function RootLayout() {
                 options={{
                     headerTitle: '',
                     headerBackTitle: t('common.back'),
+                    // A picker is a short-lived choice over the compose screen,
+                    // not a page the reader navigates into.
+                    ...(Platform.OS === 'ios' ? { presentation: 'modal' as const } : {}),
                 }}
             />
             <Stack.Screen
@@ -333,6 +336,7 @@ export default function RootLayout() {
                 options={{
                     headerTitle: '',
                     headerBackTitle: t('common.back'),
+                    ...(Platform.OS === 'ios' ? { presentation: 'modal' as const } : {}),
                 }}
             />
             <Stack.Screen

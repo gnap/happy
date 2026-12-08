@@ -1,18 +1,13 @@
 appId: ${APP_ID}
 ---
-# Per-turn closing lines, trace folding and the capped tool run, on the
-# simulator. Reached through Settings → Developer Tools.
+# The new iOS settled-turn fold: one Worked for line per turn, expanded in
+# place; the final answer is never inside it. Reached through Settings →
+# Developer Tools.
 - stopApp
 - launchApp:
     stopApp: true
-- runFlow:
-    when:
-      visible: "Enter URL manually"
-    commands:
-      - tapOn: "Enter URL manually"
-      - tapOn: "http://"
-      - inputText: "http://localhost:8083"
-      - tapOn: "Connect"
+# The dedicated loop simulator remembers http://localhost:8083; a fresh one can
+# be pointed there once by hand, rather than racing the launcher here.
 - extendedWaitUntil:
     visible:
       id: "home-settings"
@@ -35,20 +30,17 @@ appId: ${APP_ID}
     id: "dev-chat-turns"
 - extendedWaitUntil:
     visible:
-      id: "turn-summary"
+      id: "work-group-header"
     timeout: 60000
-- extendedWaitUntil:
-    visible: "Claude"
-    timeout: 15000
 - waitForAnimationToEnd
-# Settled turns hide their tool rows by default.
-- takeScreenshot: "chat-turns-traces-hidden"
-# Showing a turn's traces brings back only its rows.
+# Settled turns hide their intermediate work by default.
+- takeScreenshot: "chat-turns-work-hidden"
+# Opening the fold brings back only the turn's hidden rows.
 - tapOn:
-    id: "agent-turn-traces"
+    id: "work-group-header"
 - waitForAnimationToEnd
-- takeScreenshot: "chat-turns-traces-shown"
+- takeScreenshot: "chat-turns-work-shown"
 - tapOn:
-    id: "agent-turn-traces"
+    id: "work-group-header"
 - waitForAnimationToEnd
-- takeScreenshot: "chat-turns-traces-hidden-again"
+- takeScreenshot: "chat-turns-work-hidden-again"

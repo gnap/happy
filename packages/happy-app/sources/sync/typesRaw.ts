@@ -103,6 +103,15 @@ const agentEventSchema = z.discriminatedUnion('type', [z.object({
     call: z.string(),
     tool: z.string(),
     input: z.unknown().optional(),
+}), z.object({
+    type: z.literal('safeguard'),
+    kind: z.enum(['stopped', 'fallback']),
+    originalModel: z.string().optional(),
+    fallbackModel: z.string().optional(),
+    category: z.string().optional(),
+    explanation: z.string().optional(),
+    scope: z.enum(['session', 'message']).optional(),
+    detail: z.string().optional(),
 })]);
 export type AgentEvent = z.infer<typeof agentEventSchema>;
 
@@ -267,6 +276,23 @@ const sessionGoalStatusEventSchema = z.object({
     tokens: z.number().int().nonnegative().optional(),
 });
 
+/**
+ * A provider safeguard refused a request and the harness kept going. Mirrors
+ * `sessionSafeguardEventSchema` in @slopus/happy-wire. Claude records these as `system`
+ * messages (`model_refusal_fallback` and the informational notice before it); without this
+ * envelope the App only saw the header's model change, with no explanation.
+ */
+const sessionSafeguardEventSchema = z.object({
+    t: z.literal('safeguard'),
+    kind: z.enum(['stopped', 'fallback']),
+    originalModel: z.string().optional(),
+    fallbackModel: z.string().optional(),
+    category: z.string().optional(),
+    explanation: z.string().optional(),
+    scope: z.enum(['session', 'message']).optional(),
+    detail: z.string().optional(),
+});
+
 const sessionEventSchema = z.discriminatedUnion('t', [
     sessionTextEventSchema,
     sessionServiceMessageEventSchema,
@@ -281,6 +307,7 @@ const sessionEventSchema = z.discriminatedUnion('t', [
     sessionPermissionResultEventSchema,
     sessionPermissionRequestEventSchema,
     sessionGoalStatusEventSchema,
+    sessionSafeguardEventSchema,
 ]);
 
 const sessionEnvelopeSchema = z.object({
@@ -1174,6 +1201,28 @@ function normalizeSessionEnvelopeContent(
                 call: envelope.ev.call,
                 tool: envelope.ev.tool,
                 input: envelope.ev.input,
+            },
+            meta,
+        } satisfies NormalizedMessage;
+    }
+
+    if (envelope.ev.t === 'safeguard') {
+        const ev = envelope.ev;
+        return {
+            id: messageId,
+            localId,
+            createdAt: messageCreatedAt,
+            role: 'event',
+            isSidechain: false,
+            content: {
+                type: 'safeguard',
+                kind: ev.kind,
+                ...(ev.originalModel ? { originalModel: ev.originalModel } : {}),
+                ...(ev.fallbackModel ? { fallbackModel: ev.fallbackModel } : {}),
+                ...(ev.category ? { category: ev.category } : {}),
+                ...(ev.explanation ? { explanation: ev.explanation } : {}),
+                ...(ev.scope ? { scope: ev.scope } : {}),
+                ...(ev.detail ? { detail: ev.detail } : {}),
             },
             meta,
         } satisfies NormalizedMessage;

@@ -462,6 +462,10 @@ export function reducer(state: ReducerState, messages: NormalizedMessage[], agen
                 cacheRead: 0,
                 contextSize: 0,
                 contextWindowTokens: state.latestUsage?.contextWindowTokens,
+                // The reset clears the context numbers, not which model the provider was using.
+                // Dropping it here made the header fall back to the session's configured model
+                // until the next inference reported itself — a visible flicker mid-session.
+                model: state.latestUsage?.model,
                 timestamp: msg.createdAt  // Use message timestamp to avoid blocking older usage data
             };
             // Don't continue - let the event be processed normally to create a message
@@ -477,6 +481,8 @@ export function reducer(state: ReducerState, messages: NormalizedMessage[], agen
                 cacheRead: 0,
                 contextSize: 0,
                 contextWindowTokens: state.latestUsage?.contextWindowTokens,
+                // Compaction replaces the context, not the provider model that produced it.
+                model: state.latestUsage?.model,
                 timestamp: msg.createdAt  // Use message timestamp to avoid blocking older usage data
             };
             // Don't continue - let the event be processed normally to create a message
@@ -1757,6 +1763,26 @@ function trackTaskFromToolInput(
     }
 }
 
+/** A model name without its `[...]` opt-in suffix. */
+function modelBaseName(name: string): string {
+    return name.replace(/\[[^\]]*\]$/, '');
+}
+
+/**
+ * Which spelling of the provider model the header should keep.
+ *
+ * The live assistant message reports the bare name (`claude-opus-5-5`), while the turn-end
+ * rollup names the configured spelling (`claude-opus-5-5[1m]`) its tokens were accounted under.
+ * Those are the same model; letting the turn-end overwrite the live spelling flipped the header
+ * at every turn boundary. A genuinely different model — a safeguard fallback, or a switch the
+ * user made — keeps its new name.
+ */
+function stableModelName(previous: string | undefined, reported: string | undefined): string | undefined {
+    if (reported === undefined || reported.length === 0) return previous;
+    if (previous && modelBaseName(previous) === modelBaseName(reported)) return previous;
+    return reported;
+}
+
 function processUsageData(state: ReducerState, usage: UsageData, timestamp: number) {
     // Only update if this is newer than the current latest usage
     if (!state.latestUsage || timestamp > state.latestUsage.timestamp) {
@@ -1773,9 +1799,10 @@ function processUsageData(state: ReducerState, usage: UsageData, timestamp: numb
             } : state.latestUsage?.cacheCreationBreakdown,
             contextSize: usage.contextSize ?? ((usage.cache_creation_input_tokens || 0) + (usage.cache_read_input_tokens || 0) + usage.input_tokens),
             contextWindowTokens: usage.context_window_tokens ?? state.latestUsage?.contextWindowTokens,
-            // Carry forward the real provider-reported model from prior turns
-            // so it persists until a new turn reports a different model.
-            model: usage.model ?? state.latestUsage?.model,
+            // Carry forward the real provider-reported model from prior turns so it persists
+            // until the provider actually names a different model. Same model under another
+            // spelling (the `[1m]` opt-in suffix) is not a change.
+            model: stableModelName(state.latestUsage?.model, usage.model),
             timestamp: timestamp
         };
     }

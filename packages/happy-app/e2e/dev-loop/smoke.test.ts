@@ -660,6 +660,25 @@ test('a non-image attachment renders as a file card', async ({ context, page }) 
     await screenshot(page, 'message-file-attachment');
 });
 
+test('safeguard events render the model, fallback and reason', async ({ context, page }) => {
+    await seedIsolatedAuth(context);
+    await page.goto('/dev/messages-demo');
+
+    // The informational notice names the refused model by display name.
+    await expect(page.getByText(
+        "Opus 5.5's safeguards stopped the response; continuing once with that noted.",
+    )).toBeVisible({ timeout: 60_000 });
+    // The fallback names both provider models and says the turn continues.
+    await expect(page.getByText(
+        'Safeguards flagged claude-opus-5-5; claude-opus-5 is answering instead and the turn continues.',
+    )).toBeVisible();
+    // The provider's reason travels with the row.
+    await expect(page.getByText(
+        'Reason: This request was blocked as our automated systems flagged a policy restriction.',
+    )).toBeVisible();
+    await screenshot(page, 'message-safeguard-events');
+});
+
 test('the isolated context can open a dev page', async ({ context, page }) => {
     await seedIsolatedAuth(context);
     await page.goto('/dev/timeline-demo');

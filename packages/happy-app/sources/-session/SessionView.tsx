@@ -33,6 +33,7 @@ import { isRunningOnMac } from '@/utils/platform';
 import { useDeviceType, useHasSidebar, useHeaderHeight, useIsLandscape, useIsTablet } from '@/utils/responsive';
 import { useSessionChannel } from '@/hooks/useSessionChannel';
 import { formatPathRelativeToHome, getSessionAvatarId, getSessionName, useSessionStatus } from '@/utils/sessionUtils';
+import { resolveSessionModelLabel } from '@/utils/sessionModelLabel';
 import { getActiveGoal } from '@/utils/goalUtils';
 import { isVersionSupported, MINIMUM_CLI_VERSION } from '@/utils/versionUtils';
 import { Ionicons, Octicons } from '@expo/vector-icons';
@@ -236,14 +237,18 @@ export const SessionView = React.memo((props: { id: string }) => {
         return {
             title: getSessionName(session),
             subtitle: session.metadata?.path ? formatPathRelativeToHome(session.metadata.path, session.metadata?.homeDir) : undefined,
-            rightSubtitle: sessionUsage?.model || getSessionModelName(session.metadata, session.modelMode, t) || undefined,
+            rightSubtitle: resolveSessionModelLabel({
+                usageModel: sessionUsage?.model,
+                contextModel: sessionUsage?.contextModel,
+                configuredModel: session.metadata?.sessionModel,
+            }),
             avatarId: getSessionAvatarId(session),
             onAvatarPress: () => router.push(`/session/${sessionId}/info`),
             isLive,
             flavor: session.metadata?.flavor || null,
             tintColor: isLive ? '#000' : '#8E8E93'
         };
-    }, [session, sessionUsage?.model, waitingForFirstData, sessionId, router, isSessionOnline, sessionRuntime?.phase]);
+    }, [session, sessionUsage?.model, sessionUsage?.contextModel, waitingForFirstData, sessionId, router, isSessionOnline, sessionRuntime?.phase]);
 
     const conversationColumn = (
         <View style={{ flex: 1, minWidth: 0 }}>

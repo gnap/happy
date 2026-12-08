@@ -101,6 +101,8 @@ export interface PersistedReducerState {
         cacheRead: number;
         contextSize: number;
         contextWindowTokens?: number;
+        /** Provider-reported model, kept so a cold start does not fall back to the configured one. */
+        model?: string;
         timestamp: number;
     };
 }

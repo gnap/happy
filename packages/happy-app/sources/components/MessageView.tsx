@@ -18,7 +18,7 @@ import { Ionicons } from '@expo/vector-icons';
 import { useRouter } from 'expo-router';
 import { encodeFilePathParam } from '@/utils/filePathParam';
 import { formatMessageTime } from '@/sync/messageDividers';
-import { MessageCopyMenu, CopyMenuAnchor } from './MessageCopyMenu';
+import { MessageHoldOverlay, HoldAnchor } from './MessageHoldOverlay';
 import { hapticsLight } from './haptics';
 
 const IMAGE_ATTACHMENT_MIME_TYPES = new Set([
@@ -73,7 +73,7 @@ export const MessageView = React.memo(function MessageView(props: {
   getMessageById?: (id: string) => Message | null;
 }) {
   const [hovered, setHovered] = React.useState(false);
-  const [copyMenu, setCopyMenu] = React.useState<{ text: string; anchor: CopyMenuAnchor } | null>(null);
+  const [hold, setHold] = React.useState<{ text: string; anchor: HoldAnchor } | null>(null);
   const showTime = Platform.OS !== 'web' || hovered;
   const hoverProps = Platform.OS === 'web'
     ? ({
@@ -81,12 +81,26 @@ export const MessageView = React.memo(function MessageView(props: {
         onPointerLeave: () => setHovered(false),
       } as any)
     : undefined;
-  const onLongPressCopy = React.useCallback((text: string, event: any) => {
+  const containerRef = React.useRef<View>(null);
+  const onLongPressCopy = React.useCallback((text: string, eventOrAnchor: any) => {
     if (!text) return;
     hapticsLight();
-    setCopyMenu({
-      text,
-      anchor: { x: event.nativeEvent.pageX, y: event.nativeEvent.pageY },
+    const given = eventOrAnchor && typeof eventOrAnchor.x === 'number' && typeof eventOrAnchor.y === 'number'
+      ? eventOrAnchor as HoldAnchor
+      : null;
+    const fallback: HoldAnchor = given ?? {
+      x: eventOrAnchor?.nativeEvent?.pageX ?? 0,
+      y: eventOrAnchor?.nativeEvent?.pageY ?? 0,
+      width: 0,
+      height: 0,
+    };
+    setHold({ text, anchor: fallback });
+    if (given) return;
+    const node = containerRef.current;
+    if (!node) return;
+    node.measureInWindow((x, y, width, height) => {
+      if (width <= 0 || height <= 0) return;
+      setHold({ text, anchor: { x, y, width, height } });
     });
   }, []);
   if (props.message.kind === 'tool-call') {
@@ -96,7 +110,7 @@ export const MessageView = React.memo(function MessageView(props: {
     }
   }
   return (
-    <View style={styles.messageContainer} renderToHardwareTextureAndroid={true} {...hoverProps}>
+    <View ref={containerRef} style={[styles.messageContainer, hold !== null && { opacity: 0 }]} renderToHardwareTextureAndroid={true} {...hoverProps}>
       <View style={styles.messageContent}>
         <RenderBlock
           message={props.message}
@@ -107,11 +121,12 @@ export const MessageView = React.memo(function MessageView(props: {
           onLongPressCopy={onLongPressCopy}
         />
       </View>
-      <MessageCopyMenu
-        visible={copyMenu !== null}
-        text={copyMenu?.text ?? ''}
-        anchor={copyMenu?.anchor ?? { x: 0, y: 0 }}
-        onClose={() => setCopyMenu(null)}
+      <MessageHoldOverlay
+        visible={hold !== null}
+        text={hold?.text ?? ''}
+        anchor={hold?.anchor ?? { x: 0, y: 0, width: 0, height: 0 }}
+        align={props.message.kind === 'user-text' ? 'right' : 'left'}
+        onClose={() => setHold(null)}
       />
     </View>
   );
@@ -161,6 +176,17 @@ function UserTextBlock(props: {
   const outbox = useOutboxEntry(props.message.localId);
   const onFilePress = useFilePress(props.sessionId);
   const copyText = props.message.displayText || props.message.text || '';
+  const bubbleRef = React.useRef<View>(null);
+  const handleLongPress = React.useCallback((event: any) => {
+    const node = bubbleRef.current;
+    if (!node) {
+      props.onLongPressCopy(copyText, event);
+      return;
+    }
+    node.measureInWindow((x, y, width, height) => {
+      props.onLongPressCopy(copyText, { x, y, width, height });
+    });
+  }, [copyText, props.onLongPressCopy]);
   const isSending = outbox?.status === 'sending';
   const isAcked = outbox?.status === 'acked';
   const isDelivered = outbox?.status === 'delivered';
@@ -190,9 +216,10 @@ function UserTextBlock(props: {
     <View style={styles.userMessageContainer}>
       <View style={styles.userMessageRow}>
         <Pressable
+          ref={bubbleRef}
           testID={`user-message-bubble-${props.message.id}`}
-          onLongPress={(event) => props.onLongPressCopy(copyText, event)}
-          delayLongPress={450}
+          onLongPress={handleLongPress}
+          delayLongPress={400}
           style={[styles.userMessageBubble, isSending && styles.userMessageBubbleSending]}
         >
           {props.message.meta?.origin === 'peer' && (
@@ -335,13 +362,27 @@ function AgentTextBlock(props: {
     );
   }
 
+  const blockRef = React.useRef<View>(null);
+  const handleLongPress = React.useCallback((event: any) => {
+    const node = blockRef.current;
+    if (!node) {
+      props.onLongPressCopy(props.message.text, event);
+      return;
+    }
+    node.measureInWindow((x, y, width, height) => {
+      props.onLongPressCopy(props.message.text, { x, y, width, height });
+    });
+  }, [props.message.text, props.onLongPressCopy]);
   return (
     <Pressable
+      ref={blockRef}
       testID={`agent-message-block-${props.message.id}`}
-      onLongPress={(event) => props.onLongPressCopy(props.message.text, event)}
-      delayLongPress={450}
+      onLongPress={handleLongPress}
+      delayLongPress={400}
       style={[styles.agentMessageContainer, props.message.isThinking && { opacity: 0.3 }]}
     >
+      {/* The hold menu carries Copy and Select; Select opens the in-place
+          selection card, not a pushed page. */}
       <MarkdownView
         markdown={props.message.text}
         onOptionPress={handleOptionPress}
@@ -385,6 +426,28 @@ function AgentEventBlock(props: {
     return (
       <View style={styles.agentEventContainer}>
         <Text style={styles.agentEventText}>{props.event.message}</Text>
+      </View>
+    );
+  }
+  if (props.event.type === 'safeguard') {
+    const ev = props.event;
+    const unknownModel = t('message.safeguardUnknownModel');
+    const headline = ev.kind === 'fallback'
+      ? t('message.safeguardFallback', {
+          original: ev.originalModel ?? unknownModel,
+          fallback: ev.fallbackModel ?? unknownModel,
+        })
+      : ev.originalModel
+        ? t('message.safeguardStopped', { model: ev.originalModel })
+        : ev.detail ?? t('message.safeguardStoppedUnknown');
+    return (
+      <View style={styles.agentEventContainer}>
+        <Text style={styles.agentEventText}>{headline}</Text>
+        {ev.explanation ? (
+          <Text style={styles.agentEventDetail}>
+            {t('message.safeguardReason', { reason: ev.explanation })}
+          </Text>
+        ) : null}
       </View>
     );
   }
@@ -436,6 +499,17 @@ function ToolCallBlock(props: {
 }
 
 const styles = StyleSheet.create((theme) => ({
+  /** The native Copy card lifts the message it belongs to; the row stays in
+      place for layout, but reads as raised while the card is open. */
+  messageLifted: {
+    transform: [{ scale: 1.02 }],
+    zIndex: 10,
+    shadowColor: '#000',
+    shadowOffset: { width: 0, height: 8 },
+    shadowOpacity: 0.12,
+    shadowRadius: 16,
+    elevation: 8,
+  },
   messageContainer: {
     flexDirection: 'row',
     justifyContent: 'center',
@@ -534,6 +608,14 @@ const styles = StyleSheet.create((theme) => ({
   agentEventText: {
     color: theme.colors.agentEventText,
     fontSize: 14,
+    textAlign: 'center',
+  },
+  agentEventDetail: {
+    color: theme.colors.agentEventText,
+    fontSize: 12,
+    marginTop: 4,
+    textAlign: 'center',
+    opacity: 0.75,
   },
   toolContainer: {
     marginHorizontal: 8,

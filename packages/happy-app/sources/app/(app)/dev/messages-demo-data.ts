@@ -69,6 +69,34 @@ export const debugMessages: Message[] = [
         ],
     },
 
+    // Provider safeguard events: the refused model, the fallback, and the reason.
+    {
+        id: 'agent-safeguard-stopped',
+        createdAt: Date.now() - 185000,
+        kind: 'agent-event',
+        event: {
+            type: 'safeguard',
+            kind: 'stopped',
+            originalModel: 'Opus 5.5',
+            detail: "Opus 5.5's safeguards stopped the response above · continuing once with that noted",
+        },
+    },
+    {
+        id: 'agent-safeguard-fallback',
+        createdAt: Date.now() - 184000,
+        kind: 'agent-event',
+        event: {
+            type: 'safeguard',
+            kind: 'fallback',
+            originalModel: 'claude-opus-5-5',
+            fallbackModel: 'claude-opus-5',
+            category: 'frontier_llm',
+            explanation: 'This request was blocked as our automated systems flagged a policy restriction.',
+            scope: 'session',
+            detail: "Opus 5.5's safeguards flagged this session.",
+        },
+    },
+
     // Agent message
     {
         id: 'agent-1',
