@@ -1,7 +1,6 @@
 import React from 'react';
 import { useCoalesced } from '@/hooks/useCoalesced';
 import { View, Pressable, SectionList, Platform, ActivityIndicator, RefreshControl } from 'react-native';
-import { Swipeable } from 'react-native-gesture-handler';
 import { Text } from '@/components/StyledText';
 import { usePathname } from 'expo-router';
 import { SessionListViewItem, useSessionIsFetching, useSessionNeedsRestart, useMachinePresenceMap } from '@/sync/storage';
@@ -32,7 +31,7 @@ import { useRouter } from 'expo-router';
 import { Item } from './Item';
 import { ItemGroup } from './ItemGroup';
 import { useHappyAction } from '@/hooks/useHappyAction';
-import { sessionDelete } from '@/sync/ops';
+import { sessionArchive, sessionDelete } from '@/sync/ops';
 import { sync } from '@/sync/sync';
 import { HappyError } from '@/utils/errors';
 import { Modal } from '@/modal';
@@ -48,7 +47,9 @@ const stylesheet = StyleSheet.create((theme) => ({
     },
     /** The phone's home ground is the page; the rows are cards on it. */
     containerCarded: {
-        backgroundColor: theme.colors.groupped.background,
+        // The native home is light cards on the page, the reverse of Settings' grouped page:
+        // cards are the grouped fill and the page behind them is the plain background.
+        backgroundColor: theme.colors.surface,
     },
     containerSidebar: {
         backgroundColor: 'transparent',
@@ -64,7 +65,7 @@ const stylesheet = StyleSheet.create((theme) => ({
         paddingBottom: 7,
     },
     headerSectionCarded: {
-        backgroundColor: theme.colors.groupped.background,
+        backgroundColor: theme.colors.surface,
         paddingHorizontal: 16,
     },
     headerSectionSidebar: {
@@ -131,7 +132,7 @@ const stylesheet = StyleSheet.create((theme) => ({
         paddingHorizontal: 16,
         paddingTop: 24,
         paddingBottom: 7,
-        backgroundColor: theme.colors.groupped.background,
+        backgroundColor: theme.colors.surface,
     },
     projectGroupSidebar: {
         backgroundColor: 'transparent',
@@ -172,7 +173,7 @@ const stylesheet = StyleSheet.create((theme) => ({
         alignItems: 'center',
     },
     hostGroupCarded: {
-        backgroundColor: theme.colors.groupped.background,
+        backgroundColor: theme.colors.surface,
         paddingHorizontal: 16,
         justifyContent: 'flex-start',
     },
@@ -226,19 +227,13 @@ const stylesheet = StyleSheet.create((theme) => ({
     },
     sessionItemContainerCarded: {
         marginHorizontal: 16,
-        backgroundColor: theme.colors.surface,
+        marginBottom: 8,
+        borderRadius: 26,
+        backgroundColor: theme.colors.groupped.background,
     },
     sessionItemContainerSidebar: {
         marginHorizontal: 8,
         backgroundColor: 'transparent',
-    },
-    sessionItemFirstCarded: {
-        borderTopLeftRadius: 26,
-        borderTopRightRadius: 26,
-    },
-    sessionItemLastCarded: {
-        borderBottomLeftRadius: 26,
-        borderBottomRightRadius: 26,
     },
     sessionItemDivider: {
         borderBottomWidth: StyleSheet.hairlineWidth,
@@ -276,8 +271,8 @@ const stylesheet = StyleSheet.create((theme) => ({
         ...Typography.default('semiBold'),
     },
     sessionTitleCarded: {
-        fontSize: 17,
-        lineHeight: 22,
+        fontSize: 15,
+        lineHeight: 20,
     },
     sessionTitleSidebar: {
         fontSize: 13,
@@ -345,20 +340,6 @@ const stylesheet = StyleSheet.create((theme) => ({
         paddingHorizontal: 16,
         paddingBottom: 12,
         backgroundColor: theme.colors.groupped.background,
-    },
-    swipeAction: {
-        width: 112,
-        height: '100%',
-        alignItems: 'center',
-        justifyContent: 'center',
-        backgroundColor: theme.colors.status.error,
-    },
-    swipeActionText: {
-        marginTop: 4,
-        fontSize: 12,
-        color: '#FFFFFF',
-        textAlign: 'center',
-        ...Typography.default('semiBold'),
     },
     fetchingIndicator: {
         marginLeft: 6,
@@ -660,20 +641,10 @@ export function SessionsList() {
                 );
 
             case 'session':
-                // Determine card styling based on position within date group
-                const nextItem = index < (shownData?.length || 0) - 1 && shownData ? shownData[index + 1] : null;
-
-                const isGroupBoundary = (type: string) => type === 'header' || type === 'host-group' || type === 'worktree-group' || type === 'active-sessions' || type === 'archive-toggle';
-                const isLast = nextItem ? isGroupBoundary(nextItem.type) : true;
-                const previousItem = index > 0 && shownData ? shownData[index - 1] : null;
-                const isFirst = !previousItem || previousItem.type !== 'session';
-
                 return (
                     <SessionItem
                         session={item.session}
                         selected={item.selected}
-                        isFirst={isFirst}
-                        isLast={isLast}
                         carded={carded}
                         sidebar={hasSidebar}
                     />
@@ -742,11 +713,9 @@ export function SessionsList() {
 }
 
 // Sub-component that handles session message logic
-const SessionItem = React.memo(({ session, selected, isFirst, isLast, carded, sidebar }: {
+const SessionItem = React.memo(({ session, selected, carded, sidebar }: {
     session: Session;
     selected?: boolean;
-    isFirst?: boolean;
-    isLast?: boolean;
     carded?: boolean;
     sidebar?: boolean;
 }) => {
@@ -757,13 +726,26 @@ const SessionItem = React.memo(({ session, selected, isFirst, isLast, carded, si
     const sessionName = getSessionName(session);
     const isFetching = useSessionIsFetching(session.id);
     const sessionSubtitle = getSessionSubtitle(session);
-    const isWorktree = session.metadata?.isWorktree === true;
     const archived = isSessionArchived(session);
-    const avatarSize = isWorktree ? 32 : 42;
     const navigateToSession = useNavigateToSession();
     const hasSidebar = useHasSidebar();
-    const swipeableRef = React.useRef<Swipeable | null>(null);
-    const swipeEnabled = Platform.OS !== 'web';
+
+    const [archivingSession, performArchive] = useHappyAction(async () => {
+        const machineId = session.metadata?.machineId;
+        if (!machineId) {
+            throw new HappyError(t('sessionInfo.failedToArchiveSession'), false);
+        }
+        const result = await sessionArchive(session.id, machineId);
+        if (!result.success) {
+            throw new HappyError(
+                result.message
+                    ?? (result.reason === 'unsupported'
+                        ? t('sessionInfo.archiveUnsupported')
+                        : t('sessionInfo.failedToArchiveSession')),
+                false,
+            );
+        }
+    });
 
     const [deletingSession, performDelete] = useHappyAction(async () => {
         const result = await sessionDelete(session.id);
@@ -772,21 +754,40 @@ const SessionItem = React.memo(({ session, selected, isFirst, isLast, carded, si
         }
     });
 
-    const handleDelete = React.useCallback(() => {
-        swipeableRef.current?.close();
+    /**
+     * A live session is archived first; deleting is only offered for a session that is already
+     * archived. This keeps the destructive action behind the recoverable one, as the native
+     * client does.
+     */
+    const handleLongPress = React.useCallback(() => {
+        if (archived) {
+            Modal.alert(
+                t('sessionInfo.deleteSession'),
+                t('sessionInfo.deleteSessionWarning'),
+                [
+                    { text: t('common.cancel'), style: 'cancel' },
+                    {
+                        text: t('sessionInfo.deleteSession'),
+                        style: 'destructive',
+                        onPress: performDelete,
+                    },
+                ],
+            );
+            return;
+        }
         Modal.alert(
-            t('sessionInfo.deleteSession'),
-            t('sessionInfo.deleteSessionWarning'),
+            t('sessionInfo.archiveSession'),
+            t('sessionInfo.archiveSessionConfirm'),
             [
                 { text: t('common.cancel'), style: 'cancel' },
                 {
-                    text: t('sessionInfo.deleteSession'),
-                    style: 'destructive',
-                    onPress: performDelete
-                }
-            ]
+                    text: t('sessionInfo.archiveSession'),
+                    style: 'default',
+                    onPress: performArchive,
+                },
+            ],
         );
-    }, [performDelete]);
+    }, [archived, performArchive, performDelete]);
 
     const avatarId = React.useMemo(() => {
         return getSessionAvatarId(session);
@@ -802,19 +803,13 @@ const SessionItem = React.memo(({ session, selected, isFirst, isLast, carded, si
                 sidebar && selected && styles.sessionItemSelectedSidebar,
             ]}
             testID={`session-row-${session.id}`}
-            onPressIn={() => {
-                if (hasSidebar) {
-                    navigateToSession(session.id);
-                }
-            }}
-            onPress={() => {
-                if (!hasSidebar) {
-                    navigateToSession(session.id);
-                }
-            }}
+            onPress={() => navigateToSession(session.id)}
+            onLongPress={handleLongPress}
+            delayLongPress={400}
+            disabled={archivingSession || deletingSession}
         >
             <View style={[styles.avatarContainer, sidebar && styles.avatarContainerSidebar, archived && styles.archivedContent]}>
-                <Avatar id={avatarId} size={carded ? 40 : sidebar ? 22 : avatarSize} monochrome={!sessionStatus.isLive} flavor={session.metadata?.flavor} />
+                <Avatar id={avatarId} size={carded ? 40 : sidebar ? 22 : 42} monochrome={!sessionStatus.isLive} flavor={session.metadata?.flavor} />
                 {session.draft && (
                     <View style={styles.draftIconContainer}>
                         <Ionicons
@@ -833,7 +828,6 @@ const SessionItem = React.memo(({ session, selected, isFirst, isLast, carded, si
                         carded && styles.sessionTitleCarded,
                         sessionStatus.isLive ? styles.sessionTitleConnected : styles.sessionTitleDisconnected,
                         sidebar && styles.sessionTitleSidebar,
-                        isWorktree && { fontSize: 13 }
                     ]} numberOfLines={1}>
                         {sessionName}
                     </Text>
@@ -852,7 +846,7 @@ const SessionItem = React.memo(({ session, selected, isFirst, isLast, carded, si
 
                 {/* Subtitle line */}
                 {!sidebar && (
-                    <Text style={[styles.sessionSubtitle, isWorktree && { fontSize: 11 }]} numberOfLines={1}>
+                    <Text style={styles.sessionSubtitle} numberOfLines={1}>
                         {sessionSubtitle}
                     </Text>
                 )}
@@ -880,43 +874,13 @@ const SessionItem = React.memo(({ session, selected, isFirst, isLast, carded, si
     const containerStyles = [
         styles.sessionItemContainer,
         carded && styles.sessionItemContainerCarded,
-        carded && isFirst && styles.sessionItemFirstCarded,
-        carded && isLast && styles.sessionItemLastCarded,
         sidebar && styles.sessionItemContainerSidebar,
-        !isLast && !sidebar && styles.sessionItemDivider,
+        !carded && !sidebar && styles.sessionItemDivider,
     ];
 
-    if (!swipeEnabled) {
-        return (
-            <View style={containerStyles}>
-                {itemContent}
-            </View>
-        );
-    }
-
-    const renderRightActions = () => (
-        <Pressable
-            style={styles.swipeAction}
-            onPress={handleDelete}
-            disabled={deletingSession}
-        >
-            <Ionicons name="trash-outline" size={20} color="#FFFFFF" />
-            <Text style={styles.swipeActionText} numberOfLines={2}>
-                {t('sessionInfo.deleteSession')}
-            </Text>
-        </Pressable>
-    );
-
     return (
-        <View style={containerStyles}>
-            <Swipeable
-                ref={swipeableRef}
-                renderRightActions={renderRightActions}
-                overshootRight={false}
-                enabled={!deletingSession}
-            >
-                {itemContent}
-            </Swipeable>
+        <View testID={`session-card-${session.id}`} style={containerStyles}>
+            {itemContent}
         </View>
     );
 });

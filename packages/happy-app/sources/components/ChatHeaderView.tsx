@@ -9,12 +9,16 @@ import { useHeaderHeight, useHasSidebar } from '@/utils/responsive';
 import { useUnistyles } from 'react-native-unistyles';
 import { useSidebar } from './SidebarContext';
 import { GlassGroup, GlassSurface } from './GlassSurface';
+import { StatusDot } from './StatusDot';
+import { CHANNEL_ICONS } from '@/sync/machinePresence';
+import type { SessionChannel } from '@/sync/lan/types';
 import { t } from '@/text';
 
 interface ChatHeaderViewProps {
     title: string;
     subtitle?: string;
-    rightSubtitle?: string;
+    /** The model actually answering; shown at the capsule's right. */
+    modelLabel?: string;
     onBackPress?: () => void;
     onAvatarPress?: () => void;
     avatarId?: string;
@@ -30,6 +34,8 @@ interface ChatHeaderViewProps {
      */
     isLive?: boolean;
     flavor?: string | null;
+    /** How the session is being reached, shown beside the online state in the capsule. */
+    channel?: { kind: SessionChannel; pinned: boolean; link?: 'connected' | 'connecting' | 'off' | null } | null;
 }
 
 /**
@@ -44,13 +50,14 @@ interface ChatHeaderViewProps {
 export const ChatHeaderView: React.FC<ChatHeaderViewProps> = ({
     title,
     subtitle,
-    rightSubtitle,
+    modelLabel,
     onBackPress,
     onAvatarPress,
     avatarId,
     rightActions,
     isLive = true,
     flavor,
+    channel,
 }) => {
     const { theme } = useUnistyles();
     const router = useRouter();
@@ -74,6 +81,13 @@ export const ChatHeaderView: React.FC<ChatHeaderViewProps> = ({
     }, [sidebar]);
 
     const hasAvatar = !!(avatarId && onAvatarPress);
+    const channelLink = channel?.link ?? null;
+    const channelTint = channelLink === 'connected' ? theme.colors.status.connected
+        : channelLink === 'connecting' ? theme.colors.status.connecting
+            : channelLink === 'off' ? theme.colors.status.disconnected
+                : null;
+    /** The model's natural width, mirrored on the left so the capsule stays centred. */
+    const [modelWidth, setModelWidth] = React.useState(0);
 
     /**
      * The phone chat header of the unified design: a glass back circle, the centred title
@@ -87,6 +101,7 @@ export const ChatHeaderView: React.FC<ChatHeaderViewProps> = ({
         return (
             <View style={[styles.phoneContainer, { paddingTop: landscape ? Math.max(insets.top, 20) : insets.top }]}>
                 <GlassGroup spacing={0} style={styles.phoneRow}>
+                    <View style={styles.phoneLeft}>
                     {hasSidebar && sidebar ? (
                         <Pressable
                             onPress={handleSidebarToggle}
@@ -116,6 +131,10 @@ export const ChatHeaderView: React.FC<ChatHeaderViewProps> = ({
                             </GlassSurface>
                         </Pressable>
                     )}
+                    {/* Mirror the model's width on the left so the capsule stays centred while
+                        the model sits to the left of the sidebar toggle. */}
+                    {modelLabel ? <View style={{ width: modelWidth + 2 }} /> : null}
+                    </View>
 
                     <View pointerEvents="box-none" style={styles.phoneTitleWrap}>
                         <Pressable
@@ -133,22 +152,34 @@ export const ChatHeaderView: React.FC<ChatHeaderViewProps> = ({
                                 <Text numberOfLines={1} ellipsizeMode="tail" style={[styles.phoneTitle, { color: theme.colors.text }]}>
                                     {title}
                                 </Text>
-                                <Text style={[styles.phoneStatus, { color: isLive ? theme.colors.success : theme.colors.textSecondary }]}>
-                                    {isLive ? t('status.online') : t('status.offline')}
-                                </Text>
+                                <View style={styles.phoneStatusRow}>
+                                    {channel ? (
+                                        <View style={styles.phoneChannelGlyph}>
+                                            <StatusDot
+                                                color={channelTint ?? (isLive ? theme.colors.success : theme.colors.textSecondary)}
+                                                isPulsing={channelLink === 'connecting'}
+                                                size={12}
+                                                icon={CHANNEL_ICONS[channel.kind]}
+                                            />
+                                        </View>
+                                    ) : null}
+                                    <Text style={[styles.phoneStatus, { color: isLive ? theme.colors.success : theme.colors.textSecondary }]}>
+                                        {isLive ? t('status.online') : t('status.offline')}
+                                    </Text>
+                                </View>
                             </GlassSurface>
                         </Pressable>
                     </View>
 
                     <View style={styles.phoneRight}>
-                        {rightSubtitle ? (
+                        {modelLabel ? (
                             <Text
                                 testID="chat-model"
                                 numberOfLines={1}
-                                ellipsizeMode="tail"
+                                onLayout={(event) => setModelWidth(Math.ceil(event.nativeEvent.layout.width))}
                                 style={[styles.phoneModel, { color: theme.colors.textSecondary }]}
                             >
-                                {rightSubtitle}
+                                {modelLabel}
                             </Text>
                         ) : null}
                         {rightActions ? (
@@ -202,7 +233,7 @@ export const ChatHeaderView: React.FC<ChatHeaderViewProps> = ({
             >
                 {title}
             </Text>
-            {(subtitle || rightSubtitle) && (
+            {subtitle && (
                 <View style={styles.subtitleRow}>
                     {subtitle && (
                         <Text
@@ -219,21 +250,6 @@ export const ChatHeaderView: React.FC<ChatHeaderViewProps> = ({
                             ]}
                         >
                             {subtitle}
-                        </Text>
-                    )}
-                    {rightSubtitle && (
-                        <Text
-                            numberOfLines={1}
-                            style={[
-                                styles.subtitle,
-                                {
-                                    color: theme.colors.header.tint,
-                                    opacity: 0.5,
-                                    ...Typography.default()
-                                }
-                            ]}
-                        >
-                            {rightSubtitle}
                         </Text>
                     )}
                 </View>
@@ -321,6 +337,11 @@ const styles = StyleSheet.create({
         justifyContent: 'space-between',
         paddingHorizontal: 12,
     },
+    phoneLeft: {
+        flexDirection: 'row',
+        alignItems: 'center',
+        flexShrink: 0,
+    },
     phoneButton: {
         width: 40,
         height: 40,
@@ -339,15 +360,12 @@ const styles = StyleSheet.create({
     phoneRight: {
         flexDirection: 'row',
         alignItems: 'center',
-        gap: 8,
+        justifyContent: 'flex-end',
+        gap: 2,
         flexShrink: 0,
-    },
-    phoneModel: {
-        maxWidth: 96,
-        textAlign: 'right',
-        fontSize: 11,
-        lineHeight: 15,
-        ...Typography.default('regular'),
+        // Match the left control's width so the title capsule sits in the screen's centre even
+        // when the activity toggle is absent.
+        minWidth: 40,
     },
     phoneTitleWrap: {
         flex: 1,
@@ -357,20 +375,43 @@ const styles = StyleSheet.create({
         paddingHorizontal: 8,
     },
     phoneTitleCapsule: {
-        maxWidth: 240,
+        maxWidth: 200,
         minWidth: 96,
         alignItems: 'center',
-        paddingHorizontal: 16,
+        paddingHorizontal: 8,
         paddingVertical: 4,
     },
     phoneTitle: {
-        fontSize: 16,
-        lineHeight: 20,
+        fontSize: 15,
+        lineHeight: 19,
+        textAlign: 'center',
         ...Typography.default('semiBold'),
+    },
+    phoneModel: {
+        flexShrink: 0,
+        fontSize: 10,
+        lineHeight: 14,
+        textAlign: 'right',
+        ...Typography.default('regular'),
+    },
+    phoneStatusRow: {
+        height: 14,
+        flexDirection: 'row',
+        alignItems: 'center',
+        justifyContent: 'center',
+        gap: 4,
+    },
+    /** A fixed 12×14 box centres the glyph's line box on the status text's. */
+    phoneChannelGlyph: {
+        width: 12,
+        height: 14,
+        alignItems: 'center',
+        justifyContent: 'center',
     },
     phoneStatus: {
         fontSize: 11,
         lineHeight: 14,
+        textAlign: 'center',
         ...Typography.default('regular'),
     },
 });

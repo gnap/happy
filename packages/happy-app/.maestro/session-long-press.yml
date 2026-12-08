@@ -1,0 +1,42 @@
+appId: ${APP_ID}
+---
+# A live session long-presses to Archive; only an archived row long-presses to Delete.
+- stopApp
+- launchApp:
+    stopApp: true
+- setOrientation: PORTRAIT
+- extendedWaitUntil:
+    visible:
+      id: "home-account-pill"
+    timeout: 120000
+- extendedWaitUntil:
+    visible:
+      id: "session-row-.*"
+    timeout: 60000
+- longPressOn:
+    id: "session-row-.*"
+    index: 0
+- extendedWaitUntil:
+    visible: "归档会话|Archive Session"
+    timeout: 15000
+- takeScreenshot: "session-long-press-archive"
+- tapOn: "取消|Cancel"
+- scrollUntilVisible:
+    element:
+      id: "archive-toggle"
+    direction: DOWN
+    timeout: 60000
+- tapOn:
+    id: "archive-toggle"
+- waitForAnimationToEnd
+- scrollUntilVisible:
+    element:
+      text: "happy-dev-archived.*"
+    direction: DOWN
+    timeout: 60000
+- longPressOn: "happy-dev-archived.*"
+- extendedWaitUntil:
+    visible: "删除会话|Delete Session"
+    timeout: 15000
+- takeScreenshot: "session-long-press-delete"
+- tapOn: "取消|Cancel"
