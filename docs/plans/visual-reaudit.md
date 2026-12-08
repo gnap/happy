@@ -1,7 +1,7 @@
 # iOS / Tauri 视觉重新对拍
 
-Status: audit, 2026-12-08. 这条线只处理**等价功能**的视觉与布局，不新增功能，不改协议、
-daemon 或 server。
+Status: RA1–RA4 implemented, RA5 pending, 2026-12-08. 这条线只处理**等价功能**的视觉与布局，
+不新增功能，不改协议、daemon 或 server。
 
 ## 进度快照（2026-12-08）
 
