@@ -698,6 +698,8 @@ export async function runAcp(opts: RunAcpOptions): Promise<void> {
   let currentPermissionMode: string | undefined = initialPermissionMode;
   let currentModel: string | null | undefined = initialModel ?? undefined;
   let currentEffort: string | null | undefined;
+  /** True while a prompt is being sent/awaited, so a steering message can interrupt it. */
+  let turnInFlight = false;
   let modeSelector: AcpConfigSelector | null = null;
   let modelSelector: AcpConfigSelector | null = null;
   let effortSelector: AcpConfigSelector | null = null;
@@ -796,9 +798,16 @@ export async function runAcp(opts: RunAcpOptions): Promise<void> {
       ? `${opts.agentName} backend ${status}: ${detail}`
       : `${opts.agentName} backend ${status}`;
     if (status === 'stopped') {
-      // stopped = current operation cancelled; backend will be restarted for next message
-      logger.debug(`[${opts.agentName}] ${reason}; will restart backend for next message`);
-      backendStopped = true;
+      if (turnInFlight) {
+        // The current operation was cancelled; the backend will be restarted for the next turn.
+        logger.debug(`[${opts.agentName}] ${reason}; will restart backend for next message`);
+        backendStopped = true;
+      } else {
+        // A stop pressed just after the turn ended is a no-op, not a request to replace an
+        // idle backend: leaving the flag set made the next prompt run on a stopped backend and
+        // prevented a following steering prompt from interrupting it.
+        logger.debug(`[${opts.agentName}] ${reason}; no turn in flight, keeping the backend`);
+      }
     } else {
       logger.debug(`[${opts.agentName}] ${reason}; stopping ACP runner`);
       shouldExit = true;
@@ -1186,6 +1195,15 @@ export async function runAcp(opts: RunAcpOptions): Promise<void> {
     } else {
       messageQueue.push(getUserMessageText(message), mode, message.meta);
     }
+
+    // The App marks a prompt sent into a running turn as steering. ACP agents have no
+    // "append to the current turn" operation, so the honest equivalent is an interrupted turn:
+    // cancel the prompt, then run the new one as the next turn.
+    const wantsSteering = (message.meta as { steering?: boolean } | undefined)?.steering === true;
+    if (wantsSteering && turnInFlight && !backendStopped) {
+      logger.debug(`[${opts.agentName}] Steering prompt interrupts the running turn`);
+      void handleAbort();
+    }
   };
   session.onUserMessage(userMessageHandler);
   writeSessionPidFile(session.sessionId);
@@ -1278,6 +1296,9 @@ export async function runAcp(opts: RunAcpOptions): Promise<void> {
       logger.debug(`[${opts.agentName}] Sending turn-start and starting backend`);
       sendEnvelopes(sessionManager.startTurn());
       const turnEnded = waitForTurnEnd();
+      // A cancel can reject this before the loop reaches `await turnEnded` (sendPrompt is
+      // still unwinding). Keep that rejection observed; the await below still gets it.
+      void turnEnded.catch(() => {});
       try {
         if (typeof batch.mode.permissionMode === 'string' && batch.mode.permissionMode.length > 0) {
           currentPermissionMode = batch.mode.permissionMode;
@@ -1295,8 +1316,17 @@ export async function runAcp(opts: RunAcpOptions): Promise<void> {
         if (requestedEffort) {
           await switchEffortIfRequested(requestedEffort);
         }
+        turnInFlight = true;
         await backend.sendPrompt(acpSessionId, batch.message);
         await turnEnded;
+        turnInFlight = false;
+        // A stop that landed while the prompt was unwinding had no turn left to cancel. The
+        // turn completed normally, so the backend is still usable; leaving the flag set would
+        // make the next prompt run on a "stopped" backend and swallow a steering interrupt.
+        if (backendStopped) {
+          logger.debug(`[${opts.agentName}] Stop arrived after the turn ended; keeping the backend`);
+          backendStopped = false;
+        }
         if (backend instanceof AcpCursorBackend) {
           backend.flushPendingOnTurnEnd();
         }
@@ -1307,10 +1337,12 @@ export async function runAcp(opts: RunAcpOptions): Promise<void> {
           logAcp('muted', `Outgoing prompt completion from ${opts.agentName}`);
         }
       } catch (error) {
+        turnInFlight = false;
         if (backendStopped && !opts.backend) {
           // agent stopped due to cancellation; dispose old backend and restart for next message
           backendStopped = false;
-          sendEnvelopes(sessionManager.endTurn('failed'));
+          // A cancelled turn is not a failed one: the App draws the stop state from this status.
+          sendEnvelopes(sessionManager.endTurn('cancelled'));
           await session.flush().catch(() => {});
           try {
             backend.offMessage?.(onBackendMessage);
