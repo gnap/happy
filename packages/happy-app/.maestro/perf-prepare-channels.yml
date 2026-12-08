@@ -12,7 +12,7 @@ appId: ${APP_ID}
       visible: "Toggle performance monitor"
     commands:
       - tapOn:
-          point: "92%,16%"
+          point: "90%,48%"
       - waitForAnimationToEnd
 - extendedWaitUntil:
     visible:

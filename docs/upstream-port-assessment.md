@@ -501,8 +501,44 @@ array every 3 s. It now keeps a 600-frame rolling window, and the re-profile
 removed that hotspot. The remaining ~250 ms JS max is real: a cluster of Fabric
 commits, context propagation and GC during scroll. The next optimization is the
 list/row update path (window recycling), then session-list save tracing,
-streaming-while-scrolling, a large home-list fixture and a production-bundle
-web run.
+streaming-while-scrolling and a production-bundle web run.
+
+A home-list half of the web lane now seeds 240 project-grouped sessions (every
+eighth archived), scrolls from the top to the archive divider, and measures the
+warm first row, frame pacing and reachability. First run with 240: cold boot
+**1250 ms**, warm home render **832 ms**, frame p50/p95 **20.6/31.3 ms**,
+**26/564** dropped (4.6%); a home project group, an archived row, and the
+oldest fixture were all reached. The fixture also exposed a real limit: the App
+requested one `GET /v2/sessions?limit=200` page and the server caps a page at
+200, so with 240 home fixtures the sessions beyond that page — including
+`happy-dev-large` — disappeared from the list. `sync.fetchSessions` now follows
+the server's `nextCursor` until `hasNext` is false (up to 50 pages), accumulates
+the rows and applies them once; the log reports `250 sessions (full, 2 pages)`.
+The lane asserts that the oldest fixture, which sorts past the first page, is
+reachable, so the truncation cannot return silently. The lane is documented in
+[`performance-automation.md`](performance-automation.md) and runs with
+`HAPPY_DEV_LOOP_HOME_LARGE=1`.
+
+The deferred performance slices were then closed on 2026-12-08:
+
+- the native session-list cache save was traced: cold **1383 ms = hot copy 1 +
+  SQLite init 1353 + serialize 0 + write 29**, warm **1493 ms = init 1445 +
+  write 48**. The 1.1–1.3 s was SQLite startup, not the list write; the save is
+  fire-and-forget, and the iOS report now has a phase table;
+- a **streaming-while-scrolling** lane appends 80 live messages through the
+  server API while the reader scrolls history. First run: frame p50/p95
+  **15.5/21.2 ms**, **1/193 dropped (0.5%)**, all 80 applied;
+- a **production-bundle web** lane exports and statically serves the minified
+  App. First run: cold **145 ms**, warm reload **420 ms**, p95 **30.2 ms**,
+  **17/387 dropped (4.4%)**, heap **18.4 → 36.8 MB**, 30 rounds reached message
+  **1544** (the dev lane reached ~1600);
+- **window recycling was evaluated and reverted.** FlashList 2 has no inverted
+  list; a non-inverted configuration measured worse on the web lane (p95
+  **34.5–34.7 ms**, **5.4–6.5%** dropped, 84 MB heap) and moved the iOS spike to
+  the open path (197.6/253.9 ms). LegendList beta.3 requires the same rewrite
+  and hit a React 19 hook-order crash on this App. The tuned FlatList remains;
+  the next target is row-level context propagation/commit scope, which the
+  Hermes profile puts at ~652 ms per 137 s run.
 
 The two items in section 5 are the only current non-goals. Artifacts,
 project-level permissions, task graphs and Happy Agent integration follow from
@@ -511,17 +547,19 @@ independently.
 
 ## 7. Verification
 
-Status 2026-12-07 (after Batch A/B/C implementation). `yarn typecheck` passes.
-The last full web dev-loop run before syncing the preview branch was **34
-passed / 1 skipped** (35 cases; the skipped case is the opt-in 2,000-message
-lane). The automated perf spec is also opt-in, so a default run now reports a
-second skip; `node scripts/dev-loop.mjs --perf` is its lane. With
-`HAPPY_DEV_LOOP_LARGE=1` the large-session regression test passes: the session
-opened in **392 ms** and scrolled in **516–571 ms** rounds, the same range as
-Batch F.
-The fast-forward that brought the preview branch's home filter/archive and
-tool-row flow into this worktree was typechecked but its added flows were not
-re-run here.
+Status 2026-12-08 (after Batch A/B/C, session-list pagination and the deferred
+performance slices). `yarn typecheck` passes. The full web dev-loop on the App
+line is **41 passed / 4 skipped** (the 2,000-message case and the opt-in
+message/home/stream perf specs are the skips). The dev message lane passes with
+cold open **194 ms**, warm **86 ms**, frame p50/p95 **19.7/28.5 ms**,
+**18/391** dropped (4.6%), and 30 rounds reaching message **1548**. The
+home-list lane passes at 240 sessions with **1205 ms** cold boot, **742 ms**
+warm render, p50/p95 **20.8/31.9 ms**, **23/599** dropped, and the oldest
+fixture past the first 200-row page reached. The streaming lane is **15.5/21.2
+ms**, **1/193** dropped; the production bundle is **145/420 ms** open, p95
+**30.2 ms**, **17/387** dropped. The preview branch's home filter/archive/tool-row
+and the Antigravity profile/new-session flows were re-run against the dev
+simulator.
 
 On the iOS 27.2 simulator, `chat-surface` passes (glass composer, permission
 entry, Photos/Camera/Files), `composer-effort` passes, and `chat-header` passes
@@ -594,7 +632,9 @@ Open items carried inside Batch F:
 - no CHANGELOG entry in this repository, per the plan.
 
 Batch A, B and C are implemented; Batch D is closed as no-go now and Batch E is
-closed as reference-only. What remains is Batch F (verification/performance).
+closed as reference-only. Batch F's verification lanes and the deferred
+performance measurements/scenarios are implemented; the one measured follow-up
+is the row-level context-propagation/commit scope on the chat list.
 
 ## 8. Questions for review
 

@@ -11,7 +11,7 @@ appId: ${APP_ID}
       visible: "Toggle performance monitor"
     commands:
       - tapOn:
-          point: "92%,16%"
+          point: "90%,48%"
       - waitForAnimationToEnd
 - extendedWaitUntil:
     visible:
@@ -22,8 +22,10 @@ appId: ${APP_ID}
       id: "session-row-.*"
     timeout: 60000
 - waitForAnimationToEnd
+# Other seeded sessions can sort above the large fixture; target it by its name instead of
+# assuming it is the first row.
 - tapOn:
-    id: "session-row-.*"
+    text: ".*happy-dev-large.*"
     index: 0
     waitUntilVisible: true
     retryTapIfNoChange: true

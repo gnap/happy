@@ -1,7 +1,8 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import nacl from 'tweetnacl';
 import { expect, test, type BrowserContext, type Page } from '@playwright/test';
-import { seedIsolatedAuth } from './auth';
+import { devLoopAccount, seedIsolatedAuth } from './auth';
 
 /**
  * The repeatable performance lane.
@@ -33,6 +34,8 @@ import { seedIsolatedAuth } from './auth';
 test.describe.configure({ mode: 'serial' });
 
 const LARGE_TAG = 'happy-dev-large';
+const STREAM_TAG = 'happy-dev-stream';
+const SERVER_URL = process.env.HAPPY_DEV_LOOP_SERVER_URL ?? 'http://127.0.0.1:3305';
 const REPORT_DIR = process.env.HAPPY_DEV_LOOP_ARTIFACTS ?? 'test-results';
 const BASELINE_PATH = path.join(__dirname, 'perf-baseline.json');
 
@@ -106,6 +109,58 @@ function frameStats(frames: number[]): FrameStats {
         dropped,
         droppedRatio: samples.length === 0 ? 0 : Math.round((dropped / samples.length) * 1000) / 1000,
     };
+}
+
+/**
+ * Append live session messages over the server API while a test scrolls.
+ *
+ * This is the same wire shape `scripts/dev-loop.mjs` seeds, posted one message at a time after the
+ * App is already connected, so the sync socket delivers each row as a live update rather than a
+ * page of history.
+ */
+async function postStreamMessages(
+    token: string,
+    secretBase64: string,
+    sessionId: string,
+    count: number,
+    intervalMs: number,
+): Promise<{ sent: number; lastText: string }> {
+    const secret = Buffer.from(secretBase64, 'base64url');
+    const runId = Date.now().toString(36);
+    let sent = 0;
+    let lastText = '';
+    for (let index = 0; index < count; index += 1) {
+        const localId = `stream-${runId}-${String(index).padStart(3, '0')}`;
+        const text = `${STREAM_TAG} live ${runId}-${String(index).padStart(4, '0')}`;
+        const envelope = {
+            role: 'session',
+            content: {
+                id: localId,
+                time: Date.now(),
+                role: 'agent',
+                ev: { t: 'text', text },
+            },
+            meta: { sentFrom: 'cli' },
+        };
+        const nonce = nacl.randomBytes(nacl.secretbox.nonceLength);
+        const ciphertext = nacl.secretbox(Buffer.from(JSON.stringify(envelope)), nonce, secret);
+        const content = Buffer.concat([Buffer.from(nonce), Buffer.from(ciphertext)]).toString('base64');
+        const response = await fetch(`${SERVER_URL}/v3/sessions/${encodeURIComponent(sessionId)}/messages`, {
+            method: 'POST',
+            headers: {
+                authorization: `Bearer ${token}`,
+                'content-type': 'application/json',
+            },
+            body: JSON.stringify({ messages: [{ content, localId }] }),
+        });
+        if (!response.ok) {
+            throw new Error(`stream message ${index} failed: ${response.status} ${await response.text()}`);
+        }
+        sent += 1;
+        lastText = text;
+        await new Promise((resolve) => setTimeout(resolve, intervalMs));
+    }
+    return { sent, lastText };
 }
 
 async function startFrameProbe(page: Page): Promise<void> {
@@ -336,6 +391,20 @@ test('the large session opens and scrolls within the performance budget', async 
     await installProbes(context);
 
     await page.goto('/');
+    // The large home fixture can leave the list's scroll at its own position; the large row is
+    // among the newest sessions at the top.
+    const homeList = page.getByTestId('sessions-list');
+    await expect(homeList).toBeVisible({ timeout: 60_000 });
+    const homeBox = await homeList.boundingBox();
+    if (homeBox) {
+        await page.mouse.move(homeBox.x + homeBox.width / 2, homeBox.y + homeBox.height / 2);
+        await page.mouse.wheel(0, -20_000);
+        await page.waitForTimeout(500);
+    }
+    await homeList.evaluate((element) => {
+        element.scrollTop = 0;
+    });
+    await page.waitForTimeout(300);
     await expect(largeRow(page)).toBeVisible({ timeout: 60_000 });
     const heapBeforeMb = await heapMb(page);
 
@@ -352,6 +421,17 @@ test('the large session opens and scrolls within the performance budget', async 
     // Warm: reload the App, then open the same session; this is the tap's first-frame path, which
     // reads the hot window synchronously. The SQLite path answers only when it misses.
     await page.reload();
+    await expect(homeList).toBeVisible({ timeout: 60_000 });
+    const warmBox = await homeList.boundingBox();
+    if (warmBox) {
+        await page.mouse.move(warmBox.x + warmBox.width / 2, warmBox.y + warmBox.height / 2);
+        await page.mouse.wheel(0, -20_000);
+        await page.waitForTimeout(500);
+    }
+    await homeList.evaluate((element) => {
+        element.scrollTop = 0;
+    });
+    await page.waitForTimeout(300);
     await expect(largeRow(page)).toBeVisible({ timeout: 60_000 });
     const warmOpenMs = await openLarge(page);
     const heapAfterMb = await heapMb(page);
@@ -423,4 +503,192 @@ test('the large session opens and scrolls within the performance budget', async 
             expect(report.metrics.frame.droppedRatio).toBeLessThan(Math.max(0.05, previousFrame.droppedRatio * tolerance));
         }
     }
+});
+
+/**
+ * The home-list half of the lane: 240 project-grouped sessions, a quarter of them archived,
+ * scrolled from the newest rows to the archive divider. It measures the list's own render and
+ * scroll cost, which the message lane never touches because it opens one conversation.
+ */
+test('the large home list opens and scrolls within the performance budget', async ({ context, page }) => {
+    test.skip(process.env.HAPPY_DEV_LOOP_HOME_LARGE !== '1', 'run with HAPPY_DEV_LOOP_HOME_LARGE=1 and seed the home fixtures');
+
+    await seedIsolatedAuth(context);
+    await installProbes(context);
+
+    const coldStartedAt = Date.now();
+    await page.goto('/');
+    const list = page.getByTestId('sessions-list');
+    await expect(list).toBeVisible({ timeout: 60_000 });
+    await expect(page.locator('[data-testid^="session-row-"]').first()).toBeVisible({ timeout: 60_000 });
+    const coldBootMs = Date.now() - coldStartedAt;
+
+    // The first navigation pays the dev server's bundle/data boot. Reload after it so the number
+    // describes the home list itself, with the hot caches a second entry has.
+    const warmStartedAt = Date.now();
+    await page.reload();
+    await expect(list).toBeVisible({ timeout: 60_000 });
+    await expect(page.locator('[data-testid^="session-row-"]').first()).toBeVisible({ timeout: 60_000 });
+    const homeRenderMs = Date.now() - warmStartedAt;
+
+    const listBox = await list.boundingBox();
+    expect(listBox).not.toBeNull();
+    await page.mouse.move(listBox!.x + listBox!.width / 2, listBox!.y + listBox!.height / 2);
+
+    await startFrameProbe(page);
+    let reachedHome = false;
+    for (let round = 0; round < 40; round += 1) {
+        await page.mouse.wheel(0, 600);
+        await page.waitForTimeout(300);
+        if (!reachedHome && await page.getByTestId('project-group-~/happy-home/project-04').count() > 0) {
+            reachedHome = true;
+        }
+    }
+    const { frames } = await stopFrameProbe(page);
+
+    // The archive divider is after the live rows; reveal it and check an archived fixture.
+    const toggle = page.getByTestId('archive-toggle');
+    await expect(toggle).toBeVisible({ timeout: 30_000 });
+    await toggle.scrollIntoViewIfNeeded();
+    await toggle.click();
+    await page.waitForTimeout(500);
+    let archivedRevealed = false;
+    // The oldest fixture is the last archived row. It is beyond the server's first 200-row page,
+    // so reaching it also proves the App followed the session-list cursor instead of showing a
+    // silently truncated account.
+    let oldestHomeReached = false;
+    for (let round = 0; round < 20; round += 1) {
+        if (await page.getByText('session-120', { exact: true }).count() > 0) {
+            archivedRevealed = true;
+        }
+        if (await page.getByText('session-0', { exact: true }).count() > 0) {
+            oldestHomeReached = true;
+        }
+        if (archivedRevealed && oldestHomeReached) break;
+        await list.evaluate((element) => {
+            element.scrollTop = element.scrollHeight;
+        });
+        await page.waitForTimeout(150);
+    }
+
+    const report = {
+        generatedAt: new Date().toISOString(),
+        fixture: 'happy-home-*',
+        metrics: {
+            coldBootMs,
+            homeRenderMs,
+            frame: frameStats(frames),
+            reachedHome,
+            archivedRevealed,
+            oldestHomeReached,
+        },
+    };
+    fs.writeFileSync(path.join(REPORT_DIR, 'perf-home-latest.json'), JSON.stringify(report, null, 2) + '\n');
+    const summary = [
+        '# Home-list performance',
+        '',
+        `- cold boot: ${coldBootMs} ms`,
+        `- home render (warm reload): ${homeRenderMs} ms`,
+        `- frame p50/p95: ${report.metrics.frame.p50}/${report.metrics.frame.p95} ms`,
+        `- dropped: ${report.metrics.frame.dropped}/${report.metrics.frame.count}`,
+        `- reached live home rows: ${reachedHome}`,
+        `- revealed archived home rows: ${archivedRevealed}`,
+        `- reached the oldest fixture (past the first 200-row page): ${oldestHomeReached}`,
+        '',
+    ].join('\n');
+    fs.writeFileSync(path.join(REPORT_DIR, 'perf-home-latest.md'), summary + '\n');
+    console.log(summary);
+
+    expect(homeRenderMs).toBeLessThan(BUDGET.warmOpenMs);
+    expect(report.metrics.frame.p95).toBeLessThan(BUDGET.frameP95Ms);
+    expect(report.metrics.frame.droppedRatio).toBeLessThan(BUDGET.droppedFrameRatio);
+    expect(reachedHome).toBe(true);
+    expect(archivedRevealed).toBe(true);
+    expect(oldestHomeReached).toBe(true);
+});
+
+/**
+ * The interaction the native performance assessment calls the ceiling: a turn is streaming while
+ * the reader is scrolling through history. The App must apply live rows without yanking the
+ * viewport away from the reader, and the list must keep its frame pacing under both loads.
+ */
+test('scrolling through history stays smooth while a turn streams', async ({ context, page }) => {
+    test.skip(process.env.HAPPY_DEV_LOOP_STREAM !== '1', 'run with HAPPY_DEV_LOOP_STREAM=1');
+
+    const account = devLoopAccount();
+    await seedIsolatedAuth(context);
+    await installProbes(context);
+    await page.goto('/');
+
+    const row = page
+        .getByTestId('sessions-list')
+        .locator('[data-testid^="session-row-"]')
+        .filter({ hasText: STREAM_TAG })
+        .first();
+    await expect(row).toBeVisible({ timeout: 60_000 });
+    const testId = await row.getAttribute('data-testid');
+    if (!testId) throw new Error('the streaming fixture row has no session id');
+    const sessionId = testId.slice('session-row-'.length);
+
+    await row.click();
+    await expect(page.getByPlaceholder('Type a message ...')).toBeVisible({ timeout: 60_000 });
+    await expect(page.getByTestId('chat-list')).toBeVisible({ timeout: 60_000 });
+    // Earlier streaming runs append live rows, so the newest page is not necessarily a seeded
+    // message; any row proves the transcript is mounted before the probe starts.
+    await expect(page.getByText(new RegExp(STREAM_TAG)).first()).toBeVisible({ timeout: 60_000 });
+
+    const list = page.getByTestId('chat-list');
+    // Leave the newest edge first: a reader who is scrolling history must not be pulled back down
+    // by the first streamed message.
+    await list.evaluate((element) => {
+        element.scrollTop = element.scrollHeight;
+    });
+    await page.waitForTimeout(300);
+
+    await startFrameProbe(page);
+    const stream = postStreamMessages(account.token, account.secret, sessionId, 80, 40);
+    for (let round = 0; round < 25; round += 1) {
+        await list.evaluate((element, odd) => {
+            const max = element.scrollHeight - element.clientHeight;
+            element.scrollTop = odd ? max : Math.max(0, max - 600);
+        }, round % 2 === 1);
+        await page.waitForTimeout(120);
+    }
+    const { sent, lastText } = await stream;
+    const { frames } = await stopFrameProbe(page);
+
+    // Returning to the newest message proves the live rows were applied, not just dropped on the
+    // floor while the reader was away from the bottom. Consecutive agent text is drawn as one
+    // contiguous block, so the last live row is a substring of the block.
+    await list.evaluate((element) => {
+        element.scrollTop = 0;
+    });
+    await expect(page.getByText(new RegExp(lastText.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')))).toBeVisible({ timeout: 30_000 });
+
+    const stats = frameStats(frames);
+    const report = {
+        generatedAt: new Date().toISOString(),
+        fixture: STREAM_TAG,
+        metrics: {
+            frame: stats,
+            sent,
+            scrollRounds: 25,
+        },
+    };
+    fs.writeFileSync(path.join(REPORT_DIR, 'perf-stream-latest.json'), JSON.stringify(report, null, 2) + '\n');
+    const summary = [
+        '# Streaming-while-scrolling',
+        '',
+        `- live messages sent: ${sent}`,
+        `- frame p50/p95: ${stats.p50}/${stats.p95} ms`,
+        `- dropped: ${stats.dropped}/${stats.count} (${Math.round(stats.droppedRatio * 1000) / 10}%)`,
+        `- scroll rounds: 25`,
+        '',
+    ].join('\n');
+    fs.writeFileSync(path.join(REPORT_DIR, 'perf-stream-latest.md'), summary + '\n');
+    console.log(summary);
+
+    expect(sent).toBe(80);
+    expect(stats.p95).toBeLessThan(BUDGET.frameP95Ms);
+    expect(stats.droppedRatio).toBeLessThan(BUDGET.droppedFrameRatio);
 });

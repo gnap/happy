@@ -183,8 +183,14 @@ function parseNativePerf(text) {
             })),
         cacheSaves: matchAll(/messageCache: saved (\d+) messages for \S+ .*? in (\d+)ms \(reducer state (\d+)ms\)/g)
             .map((m) => ({ messages: Number(m[1]), totalMs: Number(m[2]), reducerStateMs: Number(m[3]) })),
-        listCacheSaves: matchAll(/sessionsListCache: saved (\d+) sessions .*? in (\d+)ms/g)
-            .map((m) => ({ sessions: Number(m[1]), totalMs: Number(m[2]) })),
+        listCacheSaves: matchAll(/sessionsListCache: saved (\d+) sessions .*? in (\d+)ms(?: \(hot (\d+)ms, db init (\d+)ms, serialize (\d+)ms, write (\d+)ms\))?/g)
+            .map((m) => ({
+                sessions: Number(m[1]), totalMs: Number(m[2]),
+                hotMs: m[3] ? Number(m[3]) : null,
+                initMs: m[4] ? Number(m[4]) : null,
+                serializeMs: m[5] ? Number(m[5]) : null,
+                writeMs: m[6] ? Number(m[6]) : null,
+            })),
         frameProbes: matchAll(/(?<!ui)frameProbe (\S+): elapsed=(\d+)ms frames=(\d+) p50=([\d.]+) p95=([\d.]+) max=([\d.]+)(?: maxAt=(\d+))? dropped=(\d+) ratio=([\d.]+)/g)
             .map((m) => ({
                 sessionId: m[1], elapsedMs: Number(m[2]), frames: Number(m[3]),
@@ -259,6 +265,10 @@ function writeNativePerfReport(runs, bundleId) {
                 : '—';
         return `| ${run.label} | ${read ? `${read.totalMs}ms (hydrate ${read.hydrateMs}ms, ${read.messages} msgs)` : '—'} | ${cache} | ${fetch ? `${fetch.totalMs}ms (keys ${fetch.keyDecryptMs} + meta ${fetch.metadataDecryptMs}, yield ${fetch.yieldMs})` : '—'} | ${formatFrame(frame)} | ${formatFrame(uiFrame)} |`;
     });
+    const saveRows = runs.flatMap((run) => run.parsed.listCacheSaves.map((save, index) => (
+        `| ${run.label}${index > 0 ? ` (${index + 1})` : ''} | ${save.totalMs} ms | ` +
+        `${save.hotMs ?? '—'} | ${save.initMs ?? '—'} | ${save.serializeMs ?? '—'} | ${save.writeMs ?? '—'} |`
+    )));
     const markdown = [
         `# iOS performance lane ${report.generatedAt}`,
         '',
@@ -267,6 +277,14 @@ function writeNativePerfReport(runs, bundleId) {
         '| Run | Message read | Cache | fetchSessions | Frames (JS rAF) | Frames (UI thread) |',
         '| --- | ---: | --- | ---: | --- | --- |',
         ...rows,
+        ...(saveRows.length > 0 ? [
+            '',
+            'Session-list cache save (ms):',
+            '',
+            '| Run | total | hot copy | db init | serialize | write |',
+            '| --- | ---: | ---: | ---: | ---: | ---: |',
+            ...saveRows,
+        ] : []),
         '',
         'Raw phase lines are in `ios-perf-latest.json`; screenshots are in the Maestro test output and',
         'under `.dev-loop/artifacts/` when the flow captured them.',
@@ -359,12 +377,26 @@ async function main() {
         log('perf run: uninstalling the app to clear its caches');
         run('xcrun', ['simctl', 'uninstall', udid, bundleId]);
     }
+    // `simctl uninstall` keeps the simulator's Keychain, so an auth token restored by an earlier
+    // run survives a reinstall; the App then skips the restore screen and stays on that stale
+    // account while the server fixtures live under the current `.dev-loop/account.json` user.
+    // This device is dedicated to the loop, so clear its credentials before every install.
+    run('xcrun', ['simctl', 'keychain', udid, 'reset']);
     log(`installing ${app} (${bundleId})`);
     const installed = run('xcrun', ['simctl', 'install', udid, app]);
     if (installed.status !== 0) fail(installed.stderr || 'install failed');
     // The Expo dev build's floating Tools button sits over the home settings gear and swallows
     // taps meant for the App. It is a UserDefaults preference; turn it off for the loop device.
     run('xcrun', ['simctl', 'spawn', udid, 'defaults', 'write', bundleId, 'EXDevMenuShowFloatingActionButton', '-bool', 'false']);
+    // A fresh install opens the developer-menu onboarding asynchronously, after Maestro's first
+    // screen check; the sheet then intercepts the restore and perf taps. Expo reads these
+    // UserDefaults keys on launch, so mark onboarding finished and keep the menu from opening at
+    // launch (its default is true on iOS). The gesture interceptors are disabled too: Maestro's
+    // swipes otherwise open the menu mid-flow.
+    run('xcrun', ['simctl', 'spawn', udid, 'defaults', 'write', bundleId, 'EXDevMenuIsOnboardingFinished', '-bool', 'true']);
+    run('xcrun', ['simctl', 'spawn', udid, 'defaults', 'write', bundleId, 'EXDevMenuShowsAtLaunch', '-bool', 'false']);
+    run('xcrun', ['simctl', 'spawn', udid, 'defaults', 'write', bundleId, 'EXDevMenuTouchGestureEnabled', '-bool', 'false']);
+    run('xcrun', ['simctl', 'spawn', udid, 'defaults', 'write', bundleId, 'EXDevMenuMotionGestureEnabled', '-bool', 'false']);
 
     await ensureMetro();
 
