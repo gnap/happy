@@ -1063,6 +1063,7 @@ export const ja: TranslationStructure = {
     artifacts: {
         // Artifacts feature
         title: 'アーティファクト',
+        untitled: '無題',
         countSingular: '1件のアーティファクト',
         countPlural: ({ count }: { count: number }) => `${count}件のアーティファクト`,
         empty: 'アーティファクトはまだありません',

@@ -1006,6 +1006,7 @@ export const zhHans: TranslationStructure = {
 
     artifacts: {
         title: '工件',
+        untitled: '无标题',
         countSingular: '1 个工件',
         countPlural: ({ count }: { count: number }) => `${count} 个工件`,
         empty: '暂无工件',

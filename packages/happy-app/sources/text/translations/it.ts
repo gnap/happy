@@ -1060,6 +1060,7 @@ export const it: TranslationStructure = {
     artifacts: {
         // Artifacts feature
         title: 'Artefatti',
+        untitled: 'Senza titolo',
         countSingular: '1 artefatto',
         countPlural: ({ count }: { count: number }) => `${count} artefatti`,
         empty: 'Nessun artefatto',

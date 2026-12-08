@@ -79,22 +79,43 @@ export const ChatHeaderView: React.FC<ChatHeaderViewProps> = ({
      * The phone chat header of the unified design: a glass back circle, the centred title
      * capsule with its online status, and the circular compose action. The activity drawer
      * keeps its own circle beside compose; it is our capability, not in the official header.
+     *
+     * Landscape keeps this header even when the navigation sidebar is out: the split is
+     * Mac-shaped, but the controls are still the iOS ones, not a desktop toolbar.
      */
-    if (Platform.OS === 'ios' && !hasSidebar) {
+    if (Platform.OS === 'ios' && (!hasSidebar || landscape)) {
         return (
-            <View style={[styles.phoneContainer, { paddingTop: landscape ? 0 : insets.top }]}>
+            <View style={[styles.phoneContainer, { paddingTop: landscape ? Math.max(insets.top, 20) : insets.top }]}>
                 <GlassGroup spacing={0} style={styles.phoneRow}>
-                    <Pressable
-                        onPress={handleBackPress}
-                        style={styles.phoneButton}
-                        hitSlop={8}
-                        accessibilityRole="button"
-                        accessibilityLabel={t('common.back')}
-                    >
-                        <GlassSurface radius={20} style={styles.phoneCircle}>
-                            <Ionicons name="chevron-back" size={22} color={theme.colors.text} />
-                        </GlassSurface>
-                    </Pressable>
+                    {hasSidebar && sidebar ? (
+                        <Pressable
+                            onPress={handleSidebarToggle}
+                            style={styles.phoneButton}
+                            hitSlop={8}
+                            accessibilityRole="button"
+                            accessibilityLabel={t('sidebar.toggle')}
+                        >
+                            <GlassSurface radius={20} style={styles.phoneCircle}>
+                                <Octicons
+                                    name={sidebar.isCollapsed ? 'sidebar-expand' : 'sidebar-collapse'}
+                                    size={19}
+                                    color={theme.colors.text}
+                                />
+                            </GlassSurface>
+                        </Pressable>
+                    ) : (
+                        <Pressable
+                            onPress={handleBackPress}
+                            style={styles.phoneButton}
+                            hitSlop={8}
+                            accessibilityRole="button"
+                            accessibilityLabel={t('common.back')}
+                        >
+                            <GlassSurface radius={20} style={styles.phoneCircle}>
+                                <Ionicons name="chevron-back" size={22} color={theme.colors.text} />
+                            </GlassSurface>
+                        </Pressable>
+                    )}
 
                     <View pointerEvents="box-none" style={styles.phoneTitleWrap}>
                         <Pressable
@@ -222,7 +243,7 @@ export const ChatHeaderView: React.FC<ChatHeaderViewProps> = ({
     );
 
     return (
-        <View style={[styles.container, { paddingTop: landscape ? 0 : insets.top, backgroundColor: theme.colors.header.background }]}>
+        <View style={[styles.container, { paddingTop: landscape ? Math.max(insets.top, 20) : insets.top, backgroundColor: theme.colors.header.background }]}>
             <View style={[styles.content, { height: headerHeight }]}>
                 {backControl}
                 {textBlock}

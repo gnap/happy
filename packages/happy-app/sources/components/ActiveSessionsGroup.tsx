@@ -87,12 +87,13 @@ const stylesheet = StyleSheet.create((theme, runtime) => ({
         fontWeight: '600',
     },
     sectionHeaderPathSidebar: {
-        fontSize: 11,
+        // Sentence case, UI face: the same correction as the project headers in
+        // SessionsList — the path names a place, it is not a system label.
+        fontSize: 12,
         lineHeight: 16,
-        letterSpacing: 0.7,
-        textTransform: 'uppercase',
-        color: theme.dark ? '#CAC4D0' : '#49454F',
-        ...Typography.mono('semiBold'),
+        letterSpacing: 0,
+        color: theme.colors.textSecondary,
+        ...Typography.ui('medium'),
     },
     sectionHeaderMachine: {
         ...Typography.default('regular'),
@@ -423,7 +424,9 @@ export function ActiveSessionsGroup({ sessions, selectedSessionId }: ActiveSessi
                                                 <React.Fragment key={session.id}>
                                                     <CompactSessionRow
                                                         session={session}
-                                                        selected={selectedSessionId === session.id}
+                                                        selected={!!selectedSessionId && (selectedSessionId === session.id
+                                                            || selectedSessionId === session.sessionUid
+                                                            || selectedSessionId === session.serverSessionId)}
                                                         carded={carded}
                                                         sidebar={hasSidebar}
                                                         showBorder={!carded && !hasSidebar && showBorder}

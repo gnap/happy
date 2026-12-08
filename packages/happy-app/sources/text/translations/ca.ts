@@ -1004,6 +1004,7 @@ export const ca: TranslationStructure = {
 
     artifacts: {
         title: 'Artefactes',
+        untitled: 'Sense títol',
         countSingular: '1 artefacte',
         countPlural: ({ count }: { count: number }) => `${count} artefactes`,
         empty: 'Encara no hi ha artefactes',

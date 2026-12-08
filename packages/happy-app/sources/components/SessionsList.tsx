@@ -148,12 +148,13 @@ const stylesheet = StyleSheet.create((theme) => ({
         ...Typography.default('semiBold'),
     },
     projectGroupTitleSidebar: {
-        fontSize: 11,
+        // Sentence case and the UI face: the path is a place, not a system
+        // label. The mono uppercase line was the old Desktop sidebar's look.
+        fontSize: 12,
         lineHeight: 16,
-        letterSpacing: 0.7,
-        textTransform: 'uppercase',
-        color: theme.dark ? '#CAC4D0' : '#49454F',
-        ...Typography.mono('semiBold'),
+        letterSpacing: 0,
+        color: theme.colors.textSecondary,
+        ...Typography.ui('medium'),
     },
     projectGroupSubtitle: {
         fontSize: 11,
@@ -185,8 +186,8 @@ const stylesheet = StyleSheet.create((theme) => ({
         ...Typography.default('semiBold'),
     },
     hostGroupTextSidebar: {
-        fontSize: 10,
-        lineHeight: 14,
+        fontSize: 11,
+        lineHeight: 15,
         textAlign: 'left',
         ...Typography.ui('medium'),
     },
@@ -391,7 +392,15 @@ export function SessionsList() {
         if (!selectable || !data) return null;
         return data.map(item => ({
             ...item,
-            selected: pathname.startsWith(`/session/${item.type === 'session' ? item.session.id : ''}`)
+            selected: item.type === 'session'
+                // The route may address the row by any of its names: the row id,
+                // the client-owned uid, or the server's id. Compare all of them,
+                // and at a segment boundary so a prefix never selects a row.
+                ? [item.session.id, item.session.sessionUid, item.session.serverSessionId]
+                    .some(id => id
+                        ? pathname === `/session/${id}` || pathname.startsWith(`/session/${id}/`)
+                        : false)
+                : false
         }));
     }, [selectable, data, pathname]);
     const dataWithSelected = selectable ? dataWithSelectedMemo : data;

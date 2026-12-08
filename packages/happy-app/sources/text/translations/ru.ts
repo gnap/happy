@@ -1015,6 +1015,7 @@ export const ru: TranslationStructure = {
     artifacts: {
         // Artifacts feature
         title: 'Артефакты',
+        untitled: 'Без названия',
         countSingular: '1 артефакт',
         countPlural: ({ count }: { count: number }) => {
             const n = Math.abs(count);
