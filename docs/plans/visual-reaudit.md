@@ -13,8 +13,8 @@ daemon 或 server。
 - RA3 🟡 Profiles、Changelog、User 资料头、Friends 分组间距、Artifacts 列表已统一；
   路由标题补齐。仍未改版：`settings/connect/claude`（占位页）、Restore（仅登出态）、
   Inbox 独立路由（无 UI 入口）、`text-selection`（已不被长按使用）。
-- RA4 🟡 iPhone 横屏（iOS glass header、sidebar 分组头、activity drawer）与 iPad 横屏
-  三栏（288 + chat 632 + 288）已实拍；drawer 的右缘滑动打开未补。
+- RA4 ✅ iPhone 横屏（iOS glass header、sidebar 分组头、activity drawer 右缘滑动）与
+  iPad 横屏三栏（288 + chat 632 + 288）已实拍；drawer 的右缘滑动打开已补。
 - RA5 ⬜ Tauri Desktop shell 未开始。
 - 验证基线：`yarn typecheck`、web dev-loop 42 passed、iOS `chat-turns.yml`；unit 套件
   有 4 个既有失败（reducer ×2、apiGithub、accountProof），与这条线无关。
@@ -294,8 +294,9 @@ exit；长按阈值 400ms。原生 label 用 Plex 15；本仓库未注册 Plex S
     颜色 textSecondary；host 行从 10 提到 11。
   - Activity rail 的 drawer 换成自己的 `ActivityRailDrawer`：`react-native-drawer-layout`
     在 iOS 横屏只停在 ~5% 宽度（按钮和手势都一样，聊天一直变暗）。现在固定 288 + 右
-    safe area，220ms 滑入、backdrop 0.38、header 随面板隐藏；点 backdrop 关闭。旧的
-    右缘滑动打开随第三方 drawer 一起移除，待补。
+    safe area，220ms 滑入、backdrop 0.38、header 随面板隐藏；点 backdrop 关闭。右缘滑动
+    打开已补：`SessionView` 根节点的 20pt `activity-drawer-edge`，左滑 >40pt 打开
+    （`.maestro/activity-rail-drawer.yml`）。
   - 侧栏选中匹配同时比较 row id / sessionUid / serverSessionId，并加 segment 边界；
     之前横屏切换后会出现错误行高亮。
   - iPad 横屏三栏：导航栏/rail 的 safe-area top 不再在 landscape 强制为 0（iPad 的
@@ -309,7 +310,7 @@ exit；长按阈值 400ms。原生 label 用 Plex 15；本仓库未注册 Plex S
     `ios-portrait-after-header-pill.png`（竖屏回归）。
 - 未做：原生 `MessageLiftOverlay` 的 snapshot 预览（当前用 transform 等价）；代码/diff 行
   的系统 callout 逐块对拍；`settings/connect/claude` 是占位页、Restore 页（仅登出态）和
-  Inbox 独立路由未改版（Inbox 路由无 UI 入口）；activity drawer 的右缘滑动打开未补。
+  Inbox 独立路由未改版（Inbox 路由无 UI 入口）。
 
 ## 验证
 
@@ -320,7 +321,9 @@ exit；长按阈值 400ms。原生 label 用 Plex 15；本仓库未注册 Plex S
 - iOS 消息粒度/长按：一个含多轮工具调用的 settled turn 截图，断言只显示最终回答 +
   一个 `Worked for` header（展开前后各一张）；用户气泡、agent 段落、代码行各长按一次，
   分别截取 copy 卡 / 系统 callout / text-selection 屏。
-- iOS 横屏：同一构建旋转后截图；断言侧栏宽度、内容 measure、次级栏宽度。
+- iOS 横屏：同一构建旋转后截图；断言侧栏宽度、内容 measure、次级栏宽度；
+  `.maestro/activity-rail-drawer.yml` 从右侧内容边缘左滑打开 drawer、点 backdrop 关闭，
+  截图 `.dev-loop/artifacts/ios-landscape-activity-drawer-{open,closed}.png`。
 - Tauri/web：`apps/happy-desktop` 1280×792 的几何（rail 56、sidebar 288、content 880、
   pane 340）用 Playwright `boundingBox()` 断言，并保留截图。
 - 每批跑 `yarn typecheck`、相关 web 测试；涉及原生交互的跑 Maestro。
