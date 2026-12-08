@@ -109,6 +109,10 @@ export const zhHant: TranslationStructure = {
         enterSecretKey: '請輸入金鑰',
         invalidSecretKey: '無效的金鑰，請檢查後重試。',
         enterUrlManually: '手動輸入 URL',
+        scanWithOtherPhone: '用你的另一台手機掃描此二維碼。',
+        useSecretKeyInstead: '改用密鑰',
+        restoreInstruction: '輸入你的密鑰以恢復帳戶存取。',
+
     },
 
     settings: {

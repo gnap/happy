@@ -119,6 +119,10 @@ export const pl: TranslationStructure = {
         enterSecretKey: 'Proszę wprowadzić klucz tajny',
         invalidSecretKey: 'Nieprawidłowy klucz tajny. Sprawdź i spróbuj ponownie.',
         enterUrlManually: 'Wprowadź URL ręcznie',
+        scanWithOtherPhone: 'Zeskanuj ten kod innym telefonem.',
+        useSecretKeyInstead: 'Użyj klucza tajnego',
+        restoreInstruction: 'Wprowadź klucz tajny, aby odzyskać dostęp do konta.',
+
     },
 
     settings: {

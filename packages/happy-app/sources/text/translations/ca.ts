@@ -108,6 +108,10 @@ export const ca: TranslationStructure = {
         enterSecretKey: 'Introdueix la teva clau secreta',
         invalidSecretKey: 'Clau secreta no vàlida. Comprova-ho i torna-ho a provar.',
         enterUrlManually: 'Introdueix l\'URL manualment',
+        scanWithOtherPhone: 'Escaneja aquest codi amb el teu altre telèfon.',
+        useSecretKeyInstead: 'Utilitza una clau secreta',
+        restoreInstruction: 'Introdueix la teva clau secreta per recuperar l\'accés al teu compte.',
+
     },
 
     settings: {

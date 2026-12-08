@@ -110,6 +110,10 @@ export const zhHans: TranslationStructure = {
         enterSecretKey: '请输入密钥',
         invalidSecretKey: '无效的密钥，请检查后重试。',
         enterUrlManually: '手动输入 URL',
+        scanWithOtherPhone: '用你的另一台手机扫描此二维码。',
+        useSecretKeyInstead: '改用密钥',
+        restoreInstruction: '输入你的密钥以恢复账户访问。',
+
     },
 
     settings: {

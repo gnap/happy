@@ -166,6 +166,10 @@ export const ja: TranslationStructure = {
         enterSecretKey: 'シークレットキーを入力してください',
         invalidSecretKey: 'シークレットキーが無効です。確認して再試行してください。',
         enterUrlManually: 'URLを手動で入力',
+        scanWithOtherPhone: 'もう一方のスマートフォンでこのコードをスキャンしてください。',
+        useSecretKeyInstead: '秘密鍵を使用する',
+        restoreInstruction: 'アカウントへのアクセスを復元するには、秘密鍵を入力してください。',
+
     },
 
     settings: {

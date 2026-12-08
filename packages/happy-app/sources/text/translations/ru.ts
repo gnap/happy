@@ -78,6 +78,10 @@ export const ru: TranslationStructure = {
         enterSecretKey: 'Пожалуйста, введите секретный ключ',
         invalidSecretKey: 'Неверный секретный ключ. Проверьте и попробуйте снова.',
         enterUrlManually: 'Ввести URL вручную',
+        scanWithOtherPhone: 'Отсканируйте этот код другим телефоном.',
+        useSecretKeyInstead: 'Использовать секретный ключ',
+        restoreInstruction: 'Введите секретный ключ, чтобы восстановить доступ к аккаунту.',
+
     },
 
     settings: {
