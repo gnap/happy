@@ -1,5 +1,6 @@
 import * as React from 'react';
 import { Modal, Pressable, ScrollView, Text, TextInput, View, useWindowDimensions } from 'react-native';
+import { Image } from 'expo-image';
 import { BlurView } from 'expo-blur';
 import * as Clipboard from 'expo-clipboard';
 import { Ionicons } from '@expo/vector-icons';
@@ -25,6 +26,8 @@ export const MessageHoldOverlay = React.memo(function MessageHoldOverlay(props: 
     visible: boolean;
     text: string;
     anchor: HoldAnchor;
+    /** A capture of the row, so the lift keeps its exact message rendering. */
+    snapshot?: { uri: string; width: number; height: number };
     align?: 'left' | 'right';
     onClose: () => void;
 }) {
@@ -107,6 +110,18 @@ export const MessageHoldOverlay = React.memo(function MessageHoldOverlay(props: 
                         },
                     ]}
                 >
+                    {props.snapshot && !selecting ? (
+                        <Image
+                            testID="message-lift-snapshot"
+                            source={{ uri: props.snapshot.uri }}
+                            contentFit="contain"
+                            style={{
+                                width: cardWidth,
+                                height: Math.min(height * 0.4, cardWidth * (props.snapshot.height / Math.max(1, props.snapshot.width))),
+                                backgroundColor: theme.colors.surface,
+                            }}
+                        />
+                    ) : (
                     <ScrollView
                         style={styles.cardScroll}
                         contentContainerStyle={styles.cardContent}
@@ -131,6 +146,7 @@ export const MessageHoldOverlay = React.memo(function MessageHoldOverlay(props: 
                             <Text selectable={false} style={styles.text}>{props.text}</Text>
                         )}
                     </ScrollView>
+                    )}
                 </View>
 
                 {!selecting ? (

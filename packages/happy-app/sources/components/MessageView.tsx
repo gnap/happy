@@ -19,6 +19,7 @@ import { useRouter } from 'expo-router';
 import { encodeFilePathParam } from '@/utils/filePathParam';
 import { formatMessageTime } from '@/sync/messageDividers';
 import { MessageHoldOverlay, HoldAnchor } from './MessageHoldOverlay';
+import { captureRef } from 'react-native-view-shot';
 import { hapticsLight } from './haptics';
 
 const IMAGE_ATTACHMENT_MIME_TYPES = new Set([
@@ -73,7 +74,7 @@ export const MessageView = React.memo(function MessageView(props: {
   getMessageById?: (id: string) => Message | null;
 }) {
   const [hovered, setHovered] = React.useState(false);
-  const [hold, setHold] = React.useState<{ text: string; anchor: HoldAnchor } | null>(null);
+  const [hold, setHold] = React.useState<{ text: string; anchor: HoldAnchor; snapshot?: { uri: string; width: number; height: number } } | null>(null);
   const showTime = Platform.OS !== 'web' || hovered;
   const hoverProps = Platform.OS === 'web'
     ? ({
@@ -82,26 +83,37 @@ export const MessageView = React.memo(function MessageView(props: {
       } as any)
     : undefined;
   const containerRef = React.useRef<View>(null);
-  const onLongPressCopy = React.useCallback((text: string, eventOrAnchor: any) => {
+  const onLongPressCopy = React.useCallback(async (text: string, eventOrAnchor: any) => {
     if (!text) return;
     hapticsLight();
     const given = eventOrAnchor && typeof eventOrAnchor.x === 'number' && typeof eventOrAnchor.y === 'number'
       ? eventOrAnchor as HoldAnchor
       : null;
-    const fallback: HoldAnchor = given ?? {
+    let anchor: HoldAnchor = given ?? {
       x: eventOrAnchor?.nativeEvent?.pageX ?? 0,
       y: eventOrAnchor?.nativeEvent?.pageY ?? 0,
       width: 0,
       height: 0,
     };
-    setHold({ text, anchor: fallback });
-    if (given) return;
     const node = containerRef.current;
-    if (!node) return;
-    node.measureInWindow((x, y, width, height) => {
-      if (width <= 0 || height <= 0) return;
-      setHold({ text, anchor: { x, y, width, height } });
-    });
+    if (!given && node) {
+      anchor = await new Promise<HoldAnchor>((resolve) => {
+        node.measureInWindow((x, y, width, height) => resolve({ x, y, width, height }));
+      });
+    }
+    // The official client lifts a snapshot of the message block, so the lifted card keeps the
+    // exact markdown/tool layout instead of re-rendering a plain text approximation. Capture
+    // before the row is hidden; the transform fallback in the overlay covers web and failures.
+    let snapshot: { uri: string; width: number; height: number } | undefined;
+    if (Platform.OS !== 'web' && node && anchor.width > 0 && anchor.height > 0) {
+      try {
+        const uri = await captureRef(node, { format: 'png', quality: 1, result: 'tmpfile' });
+        snapshot = { uri, width: anchor.width, height: anchor.height };
+      } catch {
+        // Keep the text card; a failed capture must not make the message un-liftable.
+      }
+    }
+    setHold({ text, anchor, snapshot });
   }, []);
   if (props.message.kind === 'tool-call') {
     const name = (props.message as any).tool?.name;
@@ -125,6 +137,7 @@ export const MessageView = React.memo(function MessageView(props: {
         visible={hold !== null}
         text={hold?.text ?? ''}
         anchor={hold?.anchor ?? { x: 0, y: 0, width: 0, height: 0 }}
+        snapshot={hold?.snapshot}
         align={props.message.kind === 'user-text' ? 'right' : 'left'}
         onClose={() => setHold(null)}
       />
