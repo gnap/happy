@@ -118,6 +118,8 @@ export const ca: TranslationStructure = {
         title: 'Configuració',
         connectedAccounts: 'Comptes connectats',
         connectAccount: 'Connectar compte',
+        connectClaude: 'Connecta Claude',
+        connectCommandInstruction: 'Executa aquesta ordre al teu terminal:',
         github: 'GitHub',
         machines: 'Màquines',
         features: 'Funcions',

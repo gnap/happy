@@ -88,6 +88,8 @@ export const ru: TranslationStructure = {
         title: 'Настройки',
         connectedAccounts: 'Подключенные аккаунты',
         connectAccount: 'Подключить аккаунт',
+        connectClaude: 'Подключить Claude',
+        connectCommandInstruction: 'Выполните эту команду в терминале:',
         github: 'GitHub',
         machines: 'Машины',
         features: 'Функции',

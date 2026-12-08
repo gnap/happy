@@ -118,6 +118,44 @@ test('the restore screens use the native centred QR and secret-key layouts', asy
     await screenshot(page, 'restore-secret-key');
 });
 
+
+test('the text-selection screen is a selectable hairline card', async ({ context, page }) => {
+    await seedIsolatedAuth(context);
+    await context.addInitScript(() => {
+        localStorage.setItem(
+            'mmkv.default\\temp_text_selection_test',
+            'The quick brown fox jumps over the lazy dog.',
+        );
+    });
+    await page.goto('/text-selection?textId=selection_test');
+    await expect(page.getByTestId('text-selection-card')).toBeVisible({ timeout: 60_000 });
+    await expect(page.getByText('The quick brown fox jumps over the lazy dog.')).toBeVisible();
+    const sidebarBox = await page.getByTestId('sidebar').boundingBox();
+    const cardBox = await page.getByTestId('text-selection-card').boundingBox();
+    expect(sidebarBox).not.toBeNull();
+    expect(cardBox).not.toBeNull();
+    expect(Math.round(cardBox!.x)).toBe(Math.round(sidebarBox!.width) + 16);
+    expect(Math.round(cardBox!.width)).toBe(1280 - Math.round(sidebarBox!.width) - 32);
+    await expect(page.getByTestId('text-selection-copy')).toBeVisible();
+    await screenshot(page, 'text-selection');
+});
+
+
+test('the connect Claude page shows the CLI command in an iOS card', async ({ context, page }) => {
+    await seedIsolatedAuth(context);
+    await page.goto('/settings/connect/claude');
+    const card = page.getByTestId('connect-claude-card');
+    await expect(card).toBeVisible({ timeout: 60_000 });
+    await expect(page.getByText('Run this command in your terminal:')).toBeVisible();
+    await expect(page.getByText(/happy connect claude/)).toBeVisible();
+    await expect(page.getByTestId('connect-claude-copy')).toBeVisible();
+    const box = await card.boundingBox();
+    expect(box).not.toBeNull();
+    expect(box!.width).toBeGreaterThan(300);
+    expect(Math.round(box!.height)).toBeGreaterThan(50);
+    await screenshot(page, 'connect-claude');
+});
+
 test('the isolated account boots the App shell', async ({ context, page }) => {
     const pageErrors: string[] = [];
     page.on('pageerror', (error) => pageErrors.push(error.message));

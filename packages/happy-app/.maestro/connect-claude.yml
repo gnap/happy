@@ -1,0 +1,26 @@
+appId: ${APP_ID}
+---
+# The unsupported Claude OAuth page is a single iOS card with the CLI command, reached from
+# Settings -> Connected Accounts -> Claude Code.
+- stopApp
+- launchApp:
+    stopApp: true
+- setOrientation: PORTRAIT
+- extendedWaitUntil:
+    visible:
+      id: "home-settings"
+    timeout: 120000
+- tapOn:
+    id: "home-settings"
+- scrollUntilVisible:
+    element:
+      id: "settings-connect-claude"
+    direction: DOWN
+    timeout: 60000
+- tapOn:
+    id: "settings-connect-claude"
+- extendedWaitUntil:
+    visible:
+      id: "connect-claude-card"
+    timeout: 30000
+- takeScreenshot: "connect-claude"

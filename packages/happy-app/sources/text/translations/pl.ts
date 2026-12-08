@@ -129,6 +129,8 @@ export const pl: TranslationStructure = {
         title: 'Ustawienia',
         connectedAccounts: 'Połączone konta',
         connectAccount: 'Połącz konto',
+        connectClaude: 'Połącz Claude',
+        connectCommandInstruction: 'Uruchom tę komendę w terminalu:',
         github: 'GitHub',
         machines: 'Maszyny',
         features: 'Funkcje',

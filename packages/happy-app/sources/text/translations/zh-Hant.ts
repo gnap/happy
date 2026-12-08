@@ -119,6 +119,8 @@ export const zhHant: TranslationStructure = {
         title: '設定',
         connectedAccounts: '已連結帳戶',
         connectAccount: '連結帳戶',
+        connectClaude: '連接 Claude',
+        connectCommandInstruction: '在終端機中執行此命令：',
         github: 'GitHub',
         machines: '裝置',
         features: '功能',

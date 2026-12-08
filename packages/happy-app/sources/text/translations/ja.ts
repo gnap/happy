@@ -176,6 +176,8 @@ export const ja: TranslationStructure = {
         title: '設定',
         connectedAccounts: '接続済みアカウント',
         connectAccount: 'アカウントを接続',
+        connectClaude: 'Claude を接続',
+        connectCommandInstruction: 'ターミナルでこのコマンドを実行してください:',
         github: 'GitHub',
         machines: 'マシン',
         features: '機能',
