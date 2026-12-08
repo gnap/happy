@@ -23,8 +23,12 @@ export function ToolHeader({ tool }: ToolHeaderProps) {
     }
 
     // A harness's own display title/description is friendlier than the
-    // internal tool name; the known-tool mapping below still wins.
-    let toolTitle = tool.title?.trim() || tool.description?.trim() || tool.name;
+    // internal tool name; the known-tool mapping below still wins. MCP calls
+    // sometimes carry the friendly name in their arguments.
+    const titleInput = tool.input as Record<string, unknown> | undefined;
+    const argTitle = typeof titleInput?.title === 'string' ? titleInput.title.trim() : '';
+    const argDescription = typeof titleInput?.description === 'string' ? titleInput.description.trim() : '';
+    let toolTitle = tool.title?.trim() || tool.description?.trim() || argTitle || argDescription || tool.name;
     if (knownTool?.title) {
         if (typeof knownTool.title === 'function') {
             toolTitle = knownTool.title({ tool, metadata: null });

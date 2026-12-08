@@ -91,14 +91,17 @@ export const ToolView = ((props: ToolViewProps) => {
     }
 
     // Handle optional title and function type. A harness that names what the
-    // call is doing (ACP `title`/`description`, a shell's description) reads
-    // better than the tool's internal name; the known-tool mapping below still
-    // has the last word.
-    let toolTitle = tool.title?.trim() || tool.description?.trim() || tool.name;
+    // call is doing (ACP `title`/`description`, a shell's description, an MCP
+    // call's `arguments.title`) reads better than the tool's internal name;
+    // the known-tool mapping below still has the last word.
+    const titleInput = tool.input as Record<string, unknown> | undefined;
+    const argTitle = typeof titleInput?.title === 'string' ? titleInput.title.trim() : '';
+    const argDescription = typeof titleInput?.description === 'string' ? titleInput.description.trim() : '';
+    let toolTitle = tool.title?.trim() || tool.description?.trim() || argTitle || argDescription || tool.name;
     
     // Special handling for MCP tools
     if (tool.name.startsWith('mcp__')) {
-        toolTitle = formatMCPTitle(tool.name);
+        toolTitle = tool.title?.trim() || tool.description?.trim() || argTitle || formatMCPTitle(tool.name);
         icon = <Ionicons name="extension-puzzle-outline" size={18} color={theme.colors.textSecondary} />;
     } else if (knownTool?.title) {
         if (typeof knownTool.title === 'function') {
