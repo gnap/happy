@@ -18,6 +18,7 @@ import { initialMachineMetadata } from '@/daemon/run';
 import { createSessionMetadata } from '@/utils/createSessionMetadata';
 import { setupOfflineReconnection } from '@/utils/setupOfflineReconnection';
 import { notifyDaemonSessionStarted } from '@/daemon/controlClient';
+import { startUnixSocketClient, reportLanDelivery } from '@/daemon/unixSocketClient';
 import { registerKillSessionHandler } from '@/claude/registerKillSessionHandler';
 import { startHappyServer } from '@/claude/utils/startHappyServer';
 import { projectPath } from '@/projectPath';
@@ -655,6 +656,34 @@ export async function runAcp(opts: RunAcpOptions): Promise<void> {
   let permissionHandler: GenericAcpPermissionHandler;
   // Forward reference so onSessionSwap can re-register the callback on the new session.
   let userMessageHandler: ((message: UserMessage) => void) | null = null;
+  /**
+   * The daemon's Unix-socket client, restarted when the session id changes (local-first → server
+   * id). ACP sessions used to start without it: the daemon had liveness over HTTP but no state
+   * mirror, the session never declared `lanSocket`, and the App stayed on the server channel.
+   */
+  const lanSocketRef: { stop: (() => void) | null } = { stop: null };
+  const startLanSocket = () => {
+    lanSocketRef.stop?.();
+    session.updateAgentState((current) => ({ ...current, lanSocket: true }));
+    lanSocketRef.stop = startUnixSocketClient({
+      sessionId: session.sessionId,
+      pid: process.pid,
+      sessionTag,
+      metadata,
+      ...(response?.sessionUid !== undefined ? { sessionUid: response.sessionUid } : {}),
+      ...(response?.serverSessionId !== undefined ? { serverSessionId: response.serverSessionId } : {}),
+      ...(response?.localFirst ? { localFirst: true } : {}),
+    }, () => reportSessionToDaemon(session.sessionId), (payload) => {
+      const delivered = session.deliverLanUserMessage(payload);
+      logger.debug(`[acp] LAN user message ${delivered ? 'routed' : 'rejected (did not decrypt)'}`);
+      reportLanDelivery(payload.localId, delivered);
+    }, (rpc) => {
+      void session.rpcHandlerManager.handleRequest({
+        method: `${session.sessionId}:${rpc.method}`,
+        params: rpc.params ?? '',
+      });
+    }, () => session.getPresence());
+  };
   const { session: initialSession, reconnectionHandle } = setupOfflineReconnection({
     api,
     sessionTag,
@@ -680,6 +709,7 @@ export async function runAcp(opts: RunAcpOptions): Promise<void> {
         await handleAbort();
       });
       reportSessionToDaemon(newSession.sessionId);
+      startLanSocket();
       if (reportToDaemonInterval === null) {
         reportToDaemonInterval = setInterval(() => reportSessionToDaemon(session.sessionId), 60_000);
       }
@@ -1239,6 +1269,12 @@ export async function runAcp(opts: RunAcpOptions): Promise<void> {
     await handleAbort();
   });
 
+  // The daemon reaches an ACP session over this socket just as it does for Claude/Codex:
+  // registration, log mirroring and LAN-delivered user messages. The capability is declared
+  // before the App chooses a channel, over the server, because the LAN cannot be asked first.
+  startLanSocket();
+  process.once('exit', () => lanSocketRef.stop?.());
+
   // Exit signals: exit loop so finally runs (session-end 反注册)
   const triggerExit = () => {
     shouldExit = true;
@@ -1366,6 +1402,7 @@ export async function runAcp(opts: RunAcpOptions): Promise<void> {
     }
   } finally {
     removeSessionPidFile();
+    lanSocketRef.stop?.();
     if (reportToDaemonInterval !== null) {
       clearInterval(reportToDaemonInterval);
     }
