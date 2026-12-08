@@ -1,23 +1,23 @@
 # Antigravity harness — Gemini 4 first
 
-Status: Phases 1 and 2 implemented 2026-12-07. Antigravity (`agy acp`) is the
-preferred Gemini-family harness instead of the retired Google Gemini CLI. The
-CLI harness maps `agy`, authenticates with `gemini-api-key` when the profile
-supplies a key, applies the ACP `thought_level` alongside model and mode, and
-the daemon can spawn it. The App detects `agy`, offers Antigravity behind the
-experiments flag, publishes its model/permission catalogs, recognizes the
-`agy` session flavor and uses the advertised effort values. Profiles can be
-saved as the Antigravity type (or stay Gemini-family). The official installer
-placed `agy` **1.5.25** at `~/.local/bin/agy` (checksum verified);
-its ACP `initialize` answers protocol 1 as "Antigravity ACP Server" and
-advertises `oauth-personal`, `oauth-business`, `gemini-api-key` and
-`agent-platform`. The CLI resolves that install path and enforces >= 1.5.5.
-A live Antigravity session was then created on the stable account
-(`cmxdb4h3nrd9p012affnrwtd7`, cwd `/Users/gnap/Projects/MyAgents`): the
-`gemini-api-key` authentication and ACP `session/new` succeeded. Its first
-prompt failed at agy's network layer because `llm-center.modelbest.co` does
-not resolve from this machine (DNS `curl: (6) Could not resolve host`). The
-model/effort mapping and the A2A delivery key were fixed while iterating.
+Status: Phases 1 and 2 implemented 2026-12-07, live path verified 2026-12-08.
+Antigravity (`agy acp`) is the preferred Gemini-family harness instead of the
+retired Google Gemini CLI. The CLI harness maps `agy`, authenticates with
+`gemini-api-key` when the profile supplies a key, applies the ACP
+`thought_level` alongside model and mode, and the daemon can spawn it. The App
+detects `agy`, offers Antigravity behind the experiments flag, publishes its
+model/permission catalogs, recognizes the `agy` session flavor and uses the
+advertised effort values. Profiles can be saved as the Antigravity type (or
+stay Gemini-family). The official installer placed `agy` **1.5.25** at
+`~/.local/bin/agy` (checksum verified); its ACP `initialize` answers protocol
+1 as "Antigravity ACP Server" and advertises `oauth-personal`,
+`oauth-business`, `gemini-api-key` and `agent-platform`. The CLI resolves that
+install path and enforces >= 1.5.5. On 2026-12-08 a live session on
+`cmxe0mrkwh76s012ar73wgdy3` authenticated through a recovered LLMCenter
+profile, answered a prompt on `gemini-4-neon`/`high`, ran a tool call under
+yolo, and cancelled a turn through ACP (`stopReason: cancelled`). The model
+now surfaces in the App header and Session Info, and the yolo/safe-yolo App
+keys map to Antigravity's modes.
 
 ## Why Antigravity
 
@@ -166,8 +166,12 @@ Implemented 2026-12-07 (CLI `db0ca11eb` / `3acb057cd`, App `884cf8c1b`):
 - verification: App typecheck; targeted App unit tests; full web dev-loop
   **41 passed / 2 skipped**; CLI typecheck and 64 targeted CLI tests; the iOS
   picker flow passed with `.dev-loop/artifacts/ios-new-session-antigravity.png`;
-- still not run: a real authenticated session (no `GEMINI_API_KEY` in this
-  shell) and the end-to-end prompt/tool/stop run.
+- 2026-12-08: Safe YOLO/YOLO are offered in the App's Antigravity permission
+  catalog, including on active sessions whose metadata only reports the three
+  ACP modes, and the header/Session Info model comes from
+  `sessionModel`/`currentModelCode` instead of reading "Default";
+- the real authenticated prompt/tool run, the App's long-press stop and a live
+  mid-turn steering prompt now pass (see the 2026-12-08 live session below).
 
 ### Phase 2b — Profile
 
@@ -231,14 +235,79 @@ Live session, 2026-12-07:
   URL, restart the session to load the new CLI dist, then retest the prompt,
   tool call and stop/steering.
 
+Live session, 2026-12-08 (`cmxe0mrkwh76s012ar73wgdy3`, network restored):
+
+- the first daemon spawn had no profile (`envKeys=(none)`), so `agy` answered
+  `session/new` with JSON-RPC `-32000 Authentication required`; the CLI turned
+  that object into `[object Object]`. `describeAcpError` now keeps the code and
+  message and adds the "GEMINI_API_KEY profile or agy login" hint
+  (`fd53af6c4`);
+- a later user message carried the LLMCenter profile, and a manual
+  `daemon restart-session` recovered it from message seq 2
+  (`profile=recovered`, keys include `GEMINI_API_KEY`/`GOOGLE_GEMINI_BASE_URL`);
+  `authenticate(gemini-api-key)` and `session/new` then succeeded;
+- a user message on `gemini-4-neon` + `thought_level=high` returned `OK`; the
+  session envelopes were `turn-start` → `text` → `turn-end completed` →
+  `ready`, so the App sees a running turn that later settles;
+- an edit tool call under `permissionMode: yolo` produced **no**
+  `request_permission` and wrote the file; the same call in `default` mode
+  produced one permission request, so the App-level yolo key is real;
+- `session/set_mode` rejects `yolo`/`bypass-permissions` (`Unknown mode`) and
+  `auto` (`needs the OS terminal sandbox`); the App catalog therefore offers
+  safe-yolo/yolo as Happy-level modes, with safe-yolo mapped to
+  `accept-edits` and yolo answered by Happy's permission handler
+  (`e2aecd695`);
+- ACP `cancel` during a generated turn returned `{"stopReason":"cancelled"}`
+  in the same second; the App's long-press stop and a mid-turn steering prompt
+  now exercise the same path in the isolated live lane;
+- ACP published only `currentModelCode`, so the App header and Session Info
+  read "Default". `mergeAcpSessionConfigIntoMetadata` now also writes
+  `metadata.sessionModel` with the catalog display name, and the App resolves
+  older sessions through `currentModelCode` (`9d8237796`, `f7dbe9b01`);
+- the A2A inbox is **not consumed by ACP**: `send-a2a` writes a trigger that
+  `runAcp` never turns into a turn, so `sendA2aMessage` now refuses agents
+  without an inbox turn controller (agy/codex/gemini/cursor-acp) instead of
+  leaving an unread row (`c4e07b978`);
+- the isolated end-to-end lane exists: `scripts/antigravity-e2e.mjs` starts a
+  daemon from this checkout, spawns a real `agy acp` session against the
+  dev-loop server, then runs `e2e/dev-loop/antigravity-live.test.ts`
+  (reply, `change_title` through the happy MCP server, and the App's
+  long-press stop). It needs `HAPPY_DEV_LOOP_CLI_HOME`, `GEMINI_API_KEY` and
+  the dev-loop server/web already running; it keeps the key out of output and
+  archives the session afterwards. A fresh-session run on 2026-12-08 passed in
+  **23.7 s** with `log` showing the MCP tool result and the stop arriving as an
+  `abort` RPC / `agy backend stopped: Cancelled by user`;
+- `gemini-4-neon` was quota-limited during this run (agy returned
+  `429 RESOURCE_EXHAUSTED` after retries); the lane uses `gemini-3.8-flash`
+  by default and accepts `HAPPY_DEV_LOOP_AGY_MODEL`/`..._NAME`. Neon had
+  answered the same prompt earlier in the day, so the model path itself works;
+- the lane exposed two App/CLI fixes: selecting a permission mode left the
+  settings backdrop mounted at z-index 999 and swallowed the stop button
+  (it now closes on selection), and a cancelled ACP turn ended as `failed`
+  instead of `cancelled` (now `cancelled`, with the rejection observed while
+  `sendPrompt` unwinds). The wide header also gained the `chat-title` anchor
+  the live spec uses.
+
 - The harness emits session envelopes; the existing session-protocol send flag
   then works without a special fallback. Keep the ACP fallback in `typesRaw`
   for other ACP-only producers, but do not rely on it for Antigravity.
-- Unit-test the ACP mapper (text, reasoning, tool call, permission, stop) with
-  recorded ACP updates.
-- Add an isolated end-to-end flow: start the harness, create a session, send a
-  prompt, assert the assistant text, then exercise a tool call and stop.
-- Web/Maestro fixtures cover the new session model picker and the transcript.
+- The ACP mapper is unit-tested for turn lifecycle, text/thinking, tool calls
+  and ignored permission/terminal messages (`AcpSessionManager.test.ts`);
+  ACP-level cancel and the App's abort path are verified against `agy`.
+- The isolated end-to-end flow is in place (`scripts/antigravity-e2e.mjs` +
+  `e2e/dev-loop/antigravity-live.test.ts`) and passes on a fresh session: real
+  reply, Happy MCP `change_title`, and the App's long-press stop, which now
+  cancels the turn.
+- Mid-turn steering is implemented in `runAcp`: a message carrying the App's
+  `steering: true` cancels the running prompt (the ACP equivalent of
+  interrupt-and-continue) and runs next. Unit-tested with a held prompt and
+  exercised live: a long number-generation turn was interrupted by
+  `STEER-OK`, and the old turn's `OLD-MARKER` never reached the assistant
+  transcript. A stop that lands while the prompt is unwinding no longer leaves
+  the backend marked stopped (which used to swallow the following steering
+  interrupt).
+- Web/Maestro fixtures cover the new session model picker and the transcript;
+  the model/effort/yolo assertions run in the web dev loop.
 
 ## Risks and open questions
 
@@ -250,6 +319,10 @@ Live session, 2026-12-07:
 - Permissions: `agy` runs its own loop and may not ask before MCP calls; map
   its `mode` and `request_permission` to our modes explicitly, as Happy Agent's
   permissions doc describes.
+- Stop cancels the **turn**, not the OS processes a tool already launched. A
+  command agy backgrounded (`sleep`, a build) can finish after the cancel and
+  post a later notification/message; the live stop test therefore asserts the
+  running state clears promptly, not that the command's side effects vanish.
 - Tool presentation: ACP tool calls arrive as provider-owned server calls. Our
   App's tool rows need the same mapping as the existing Gemini/Codex ACP path.
 - Distribution: the official installer is a direct download; keep it out of
@@ -259,7 +332,16 @@ Live session, 2026-12-07:
 
 - A session on `Gemini 4 Neon` started through `agy acp` shows its reply in the
   App with the correct model label, uses `low`/`high` effort, and can run an
-  Antigravity tool call plus a Happy tool call.
+  Antigravity tool call plus a Happy tool call. **Verified 2026-12-08** in the
+  live lane: reply `OK`, `Gemini Neon` label/catalog, an Antigravity `sleep`
+  tool call, and `change_title` through the happy MCP server. The lane ran with
+  `Gemini 3.8 Flash` because Neon was quota-limited (`429`); Neon had answered
+  the same path earlier the same day.
 - Stop and a mid-turn prompt behave as Antigravity's ACP model (interrupt and
-  continue), not as a silent second turn.
+  continue), not as a silent second turn. **Verified live**: the App's
+  long-press sends `abort`, the ACP turn ends as `cancelled`, and its
+  completion marker never arrives; a steering prompt sent during a running
+  turn cancels it and becomes the next turn (`STEER-OK` reply).
 - The LLMCenter profile needs only the key and base URL; no Google sign-in.
+  **Verified** with the recovered profile (`GEMINI_API_KEY` +
+  `GOOGLE_GEMINI_BASE_URL`).
