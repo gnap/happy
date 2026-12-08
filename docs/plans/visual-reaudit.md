@@ -1,6 +1,6 @@
 # iOS / Tauri 视觉重新对拍
 
-Status: RA1–RA4 implemented, RA5 pending, 2026-12-08. 这条线只处理**等价功能**的视觉与布局，
+Status: RA1–RA4 implemented, RA5 deferred until Mac review, 2026-12-08. 这条线只处理**等价功能**的视觉与布局，
 不新增功能，不改协议、daemon 或 server。
 
 ## 进度快照（2026-12-08）
@@ -21,7 +21,9 @@ Status: RA1–RA4 implemented, RA5 pending, 2026-12-08. 这条线只处理**等�
   行盒；实际模型在胶囊外右上、sidebar toggle 左侧（不设宽度上限，完整显示；只有与胶囊相挤时
   才收缩）。composer 左下不再显示 token 数字，
   改为 64×4 的上下文条，点按显示 ~% / tokens 4 秒。
-- RA5 ⬜ Tauri Desktop shell 未开始。
+- RA5 ⏸ Tauri Desktop shell 按用户要求挂起：当前在 iPad 上无法审核桌面产出，等回到 Mac
+  再开始。iPad 可审的残留项：`MessageLiftOverlay` 的 snapshot 预览、代码/diff 行的系统
+  callout 逐块对拍。
 - 验证基线：`yarn typecheck`、web dev-loop 45 passed、iOS `chat-turns.yml`；unit 套件
   有 4 个既有失败（reducer ×2、apiGithub、accountProof），与这条线无关。
 
