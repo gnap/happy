@@ -169,6 +169,7 @@ export const ChatHeaderView: React.FC<ChatHeaderViewProps> = ({
     const textBlock = (
         <View style={styles.titleContainer}>
             <Text
+                testID="chat-title"
                 numberOfLines={1}
                 ellipsizeMode="tail"
                 style={[

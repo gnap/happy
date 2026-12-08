@@ -777,7 +777,9 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
     const handleSettingsSelect = React.useCallback((mode: PermissionMode) => {
         hapticsLight();
         props.onPermissionModeChange?.(mode);
-        // Don't close the settings overlay - let users see the change and potentially switch again
+        // Close the menu after choosing: its backdrop is full-screen and would otherwise keep
+        // intercepting the composer — including the stop button during the next turn.
+        setShowSettings(false);
     }, [props.onPermissionModeChange]);
 
     // Handle abort button press
