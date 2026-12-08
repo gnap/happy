@@ -95,6 +95,7 @@ function applyConfigCategory(
     if (kind === 'model') {
       delete metadata.models;
       delete metadata.currentModelCode;
+      delete metadata.sessionModel;
     } else if (kind === 'mode') {
       delete metadata.operatingModes;
       delete metadata.currentOperatingModeCode;
@@ -111,6 +112,10 @@ function applyConfigCategory(
   if (kind === 'model') {
     metadata.models = values;
     metadata.currentModelCode = currentCode;
+    // The App's header and info page read the reported model name. ACP's equivalent of the
+    // provider-reported model is the display name of the selected catalog entry; without this
+    // an Antigravity/Gemini/Cursor ACP session reads as "Default" on those surfaces.
+    metadata.sessionModel = values.find((entry) => entry.code === currentCode)?.value ?? currentCode;
     return;
   }
 
@@ -200,6 +205,8 @@ export function mergeAcpSessionConfigIntoMetadata(metadata: Metadata, snapshot: 
       ...(model.description !== undefined ? { description: model.description } : {}),
     }));
     next.currentModelCode = snapshot.models.currentModelId;
+    next.sessionModel = next.models.find((model) => model.code === snapshot.models!.currentModelId)?.value
+      ?? snapshot.models.currentModelId;
   }
 
   if (!hasModeFromConfig && snapshot.modes) {
