@@ -90,8 +90,11 @@ export const ToolView = ((props: ToolViewProps) => {
         }
     }
 
-    // Handle optional title and function type
-    let toolTitle = tool.name;
+    // Handle optional title and function type. A harness that names what the
+    // call is doing (ACP `title`/`description`, a shell's description) reads
+    // better than the tool's internal name; the known-tool mapping below still
+    // has the last word.
+    let toolTitle = tool.title?.trim() || tool.description?.trim() || tool.name;
     
     // Special handling for MCP tools
     if (tool.name.startsWith('mcp__')) {

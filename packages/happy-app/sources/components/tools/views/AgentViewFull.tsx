@@ -37,7 +37,7 @@ export const AgentViewFull = React.memo<ToolViewProps>(({ tool, metadata, messag
         if (m.kind === 'tool-call') {
             const knownTool = knownTools[m.tool.name as keyof typeof knownTools] as any;
 
-            let title = m.tool.name;
+            let title = m.tool.title?.trim() || m.tool.description?.trim() || m.tool.name;
             if (knownTool) {
                 if ('extractDescription' in knownTool && typeof knownTool.extractDescription === 'function') {
                     title = knownTool.extractDescription({ tool: m.tool, metadata });
