@@ -175,7 +175,7 @@ export default function RootLayout() {
                 name="restore/index"
                 options={{
                     headerShown: true,
-                    headerTitle: t('navigation.linkNewDevice'),
+                    headerTitle: t('connect.restoreAccount'),
                     headerBackTitle: t('common.back'),
                 }}
             />

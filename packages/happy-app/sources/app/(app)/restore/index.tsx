@@ -1,13 +1,11 @@
 import React, { useState, useEffect, useRef } from 'react';
-import { View, Text, TextInput, ScrollView, ActivityIndicator } from 'react-native';
+import { View, Text, ScrollView, ActivityIndicator, Pressable } from 'react-native';
 import { useRouter } from 'expo-router';
 import { useAuth } from '@/auth/AuthContext';
-import { RoundButton } from '@/components/RoundButton';
 import { Typography } from '@/constants/Typography';
 import { encodeBase64 } from '@/encryption/base64';
 import { generateAuthKeyPair, authQRStart } from '@/auth/authQRStart';
 import { authQRWait } from '@/auth/authQRWait';
-import { layout } from '@/components/layout';
 import { Modal } from '@/modal';
 import { t } from '@/text';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
@@ -16,49 +14,50 @@ import { QRCode } from '@/components/qr/QRCode';
 const stylesheet = StyleSheet.create((theme) => ({
     scrollView: {
         flex: 1,
-        backgroundColor: theme.colors.surface,
+        backgroundColor: theme.colors.groupped.background,
     },
-    container: {
-        flex: 1,
-        alignItems: 'center',
-        paddingHorizontal: 24,
-    },
-    contentWrapper: {
-        width: '100%',
-        maxWidth: layout.maxWidth,
+    content: {
+        flexGrow: 1,
+        justifyContent: 'center',
+        paddingHorizontal: 32,
         paddingVertical: 24,
     },
-    instructionText: {
-        fontSize: 20,
+    instruction: {
+        fontSize: 17,
+        lineHeight: 24,
         color: theme.colors.text,
-        marginBottom: 24,
-        ...Typography.default(),
-    },
-    secondInstructionText: {
-        fontSize: 16,
-        color: theme.colors.textSecondary,
-        marginBottom: 20,
-        marginTop: 30,
-        ...Typography.default(),
-    },
-    qrInstructions: {
-        fontSize: 14,
-        color: theme.colors.textSecondary,
-        marginBottom: 16,
-        lineHeight: 22,
         textAlign: 'center',
+        marginBottom: 8,
         ...Typography.default(),
     },
-    textInput: {
-        backgroundColor: theme.colors.input.background,
-        padding: 16,
-        borderRadius: 8,
-        marginBottom: 24,
-        fontFamily: 'IBMPlexMono-Regular',
-        fontSize: 14,
-        minHeight: 120,
-        textAlignVertical: 'top',
-        color: theme.colors.input.text,
+    path: {
+        fontSize: 17,
+        lineHeight: 24,
+        color: theme.colors.textSecondary,
+        textAlign: 'center',
+        marginBottom: 32,
+        ...Typography.default(),
+    },
+    qrFrame: {
+        alignSelf: 'center',
+        width: 284,
+        height: 284,
+        padding: 12,
+        borderRadius: 16,
+        backgroundColor: '#FFFFFF',
+        alignItems: 'center',
+        justifyContent: 'center',
+    },
+    secretAction: {
+        alignSelf: 'center',
+        marginTop: 32,
+        paddingHorizontal: 16,
+        paddingVertical: 8,
+    },
+    secretActionText: {
+        fontSize: 17,
+        color: theme.colors.textSecondary,
+        ...Typography.default(),
     },
 }));
 
@@ -132,36 +131,35 @@ export default function Restore() {
     }, [keypair]);
 
     return (
-        <ScrollView style={styles.scrollView} contentContainerStyle={{ flexGrow: 1 }}>
-            <View style={styles.container}>
-
-                <View style={{justifyContent: 'flex-end' }}>
-                    <Text style={styles.secondInstructionText}>
-                        1. Open Happy on your mobile device{'\n'}
-                        2. Go to Settings → Account{'\n'}
-                        3. Tap "Link New Device"{'\n'}
-                        4. Scan this QR code
-                    </Text>
-                </View>
-                {!authReady && (
-                    <View style={{ width: 200, height: 200, backgroundColor: theme.colors.surface, alignItems: 'center', justifyContent: 'center' }}>
-                        <ActivityIndicator size="small" color={theme.colors.text} />
+        <ScrollView style={styles.scrollView} contentContainerStyle={styles.content}>
+            <Text style={styles.instruction}>
+                {t('connect.scanWithOtherPhone')}
+            </Text>
+            <Text style={styles.path}>
+                {`Happy › ${t('settings.title')} › ${t('settings.account')} › ${t('navigation.linkNewDevice')}`}
+            </Text>
+            <View testID="restore-qr" style={styles.qrFrame}>
+                {authReady ? (
+                    <View testID="restore-qr-code">
+                        <QRCode
+                            data={'happy:///account?' + encodeBase64(keypair.publicKey, 'base64url')}
+                            size={260}
+                            foregroundColor={'black'}
+                            backgroundColor={'white'}
+                        />
                     </View>
+                ) : (
+                    <ActivityIndicator size="small" color={theme.colors.text} />
                 )}
-                {authReady && (
-                    <QRCode
-                        data={'happy:///account?' + encodeBase64(keypair.publicKey, 'base64url')}
-                        size={300}
-                        foregroundColor={'black'}
-                        backgroundColor={'white'}
-                    />
-                )}
-                <View style={{ flexGrow: 4, paddingTop: 30 }}>
-                    <RoundButton testID="restore-with-secret-key" title="Restore with Secret Key Instead" display='inverted' onPress={() => {
-                        router.push('/restore/manual');
-                    }} />
-                </View>
             </View>
+            <Pressable
+                testID="restore-with-secret-key"
+                accessibilityRole="button"
+                onPress={() => router.push('/restore/manual')}
+                style={styles.secretAction}
+            >
+                <Text style={styles.secretActionText}>{t('connect.useSecretKeyInstead')}</Text>
+            </Pressable>
         </ScrollView>
-    );
+    )
 }

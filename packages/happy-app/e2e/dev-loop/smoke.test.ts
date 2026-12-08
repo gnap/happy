@@ -95,6 +95,29 @@ async function scrollUntilMounted(page: Page, text: string, rounds = 8): Promise
     }
 }
 
+
+test('the restore screens use the native centred QR and secret-key layouts', async ({ page }) => {
+    // No seeded auth: these are the logged-out surfaces.
+    await page.goto('/restore');
+    await expect(page.getByTestId('restore-qr')).toBeVisible({ timeout: 60_000 });
+    await expect(page.getByTestId('restore-qr-code')).toBeVisible({ timeout: 30_000 });
+    await expect(page.getByText('Scan this code with your other phone.')).toBeVisible();
+    await expect(page.getByText(/Happy › Settings › Account › Link New Device/)).toBeVisible();
+    const qrBox = await page.getByTestId('restore-qr').boundingBox();
+    expect(qrBox).not.toBeNull();
+    expect(Math.round(qrBox!.width)).toBe(284);
+    expect(Math.round(qrBox!.height)).toBe(284);
+    await screenshot(page, 'restore-qr');
+
+    await page.getByTestId('restore-with-secret-key').click();
+    await expect(page.getByTestId('restore-secret-input')).toBeVisible({ timeout: 30_000 });
+    await expect(page.getByText('Enter your secret key to restore access to your account.')).toBeVisible();
+    const inputBox = await page.getByTestId('restore-secret-input').boundingBox();
+    expect(inputBox).not.toBeNull();
+    expect(Math.round(inputBox!.height)).toBeGreaterThanOrEqual(120);
+    await screenshot(page, 'restore-secret-key');
+});
+
 test('the isolated account boots the App shell', async ({ context, page }) => {
     const pageErrors: string[] = [];
     page.on('pageerror', (error) => pageErrors.push(error.message));

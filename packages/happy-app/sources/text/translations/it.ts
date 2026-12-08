@@ -163,6 +163,10 @@ export const it: TranslationStructure = {
         enterSecretKey: 'Inserisci la chiave segreta',
         invalidSecretKey: 'Chiave segreta non valida. Controlla e riprova.',
         enterUrlManually: 'Inserisci URL manualmente',
+        scanWithOtherPhone: 'Scansiona questo codice con l\'altro telefono.',
+        useSecretKeyInstead: 'Usa una chiave segreta',
+        restoreInstruction: 'Inserisci la tua chiave segreta per ripristinare l\'accesso al tuo account.',
+
     },
 
     settings: {

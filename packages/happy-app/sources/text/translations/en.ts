@@ -123,6 +123,10 @@ export const en: TranslationStructure = {
         enterSecretKey: 'Please enter a secret key',
         invalidSecretKey: 'Invalid secret key. Please check and try again.',
         enterUrlManually: 'Enter URL manually',
+        scanWithOtherPhone: 'Scan this code with your other phone.',
+        useSecretKeyInstead: 'Use a secret key instead',
+        restoreInstruction: 'Enter your secret key to restore access to your account.',
+
     },
 
     settings: {

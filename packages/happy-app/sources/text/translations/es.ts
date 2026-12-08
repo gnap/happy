@@ -108,6 +108,10 @@ export const es: TranslationStructure = {
         enterSecretKey: 'Ingresa tu clave secreta',
         invalidSecretKey: 'Clave secreta inválida. Verifica e intenta de nuevo.',
         enterUrlManually: 'Ingresar URL manualmente',
+        scanWithOtherPhone: 'Escanea este código con tu otro teléfono.',
+        useSecretKeyInstead: 'Usar una clave secreta',
+        restoreInstruction: 'Introduce tu clave secreta para recuperar el acceso a tu cuenta.',
+
     },
 
     settings: {
