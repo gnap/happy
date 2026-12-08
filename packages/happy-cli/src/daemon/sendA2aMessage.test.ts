@@ -49,7 +49,7 @@ vi.mock('@/configuration', () => ({
   serverHttpsAgent: undefined,
 }));
 
-import { sendA2aMessage } from './sendA2aMessage';
+import { agentConsumesA2AInbox, sendA2aMessage } from './sendA2aMessage';
 
 describe('sendA2aMessage', () => {
   beforeEach(() => {
@@ -128,7 +128,35 @@ describe('sendA2aMessage', () => {
 
   it('finds a local-first session by its server id and uses the tagged content key', async () => {
     const { sessionKeyPath } = await import('@/api/sessionKeyPersistence');
-    const keyPath = sessionKeyPath('tag-agy');
+    const keyPath = sessionKeyPath('tag-claude');
+    mocks.mockReadDaemonState.mockResolvedValue({
+      sessions: {
+        'local-uid': {
+          sessionId: 'local-uid',
+          serverSessionId: 'server-claude',
+          directory: '/work',
+          sessionTag: 'tag-claude',
+          agent: 'claude',
+          pid: 123,
+          status: 'running',
+          lastSeq: 0,
+        },
+      },
+    });
+    mocks.mockExistsSync.mockImplementation((path: string) => path === keyPath);
+
+    const result = await sendA2aMessage('server-claude', 'hello from a2a');
+
+    expect(result).toEqual({
+      success: true,
+      messageId: 'msg-1',
+      seq: 1,
+      transport: 'server',
+    });
+    expect(mocks.mockExistsSync).toHaveBeenCalledWith(keyPath);
+  });
+
+  it('refuses a session whose agent does not implement an A2A inbox turn', async () => {
     mocks.mockReadDaemonState.mockResolvedValue({
       sessions: {
         'local-uid': {
@@ -143,17 +171,23 @@ describe('sendA2aMessage', () => {
         },
       },
     });
-    mocks.mockExistsSync.mockImplementation((path: string) => path === keyPath);
 
     const result = await sendA2aMessage('server-agy', 'hello from a2a');
 
-    expect(result).toEqual({
-      success: true,
-      messageId: 'msg-1',
-      seq: 1,
-      transport: 'server',
-    });
-    expect(mocks.mockExistsSync).toHaveBeenCalledWith(keyPath);
+    expect(result.success).toBe(false);
+    expect(result.error).toContain("agent 'agy' does not consume the A2A inbox");
+    // No snapshot and no trigger row: the message has nowhere to be consumed.
+    expect(mocks.mockWriteFileSync).not.toHaveBeenCalled();
+    expect(mocks.mockAxiosPost).not.toHaveBeenCalled();
+  });
+
+  it('knows which agents run an inbox turn and leaves unknown targets alone', () => {
+    expect(agentConsumesA2AInbox(undefined)).toBe(true);
+    expect(agentConsumesA2AInbox('claude')).toBe(true);
+    expect(agentConsumesA2AInbox('cursor')).toBe(true);
+    for (const agent of ['agy', 'antigravity', 'gemini', 'codex', 'cursor-acp', 'acp-cursor', 'opencode', 'acp']) {
+      expect(agentConsumesA2AInbox(agent)).toBe(false);
+    }
   });
 
   it('uses the Claude session key for Claude sessions', async () => {

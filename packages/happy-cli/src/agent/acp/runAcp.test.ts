@@ -182,7 +182,7 @@ vi.mock('./AcpBackend', () => ({
   },
 }));
 
-import { runAcp } from './runAcp';
+import { isAcpAutoApproveMode, runAcp } from './runAcp';
 
 describe('runAcp', () => {
   const stripAnsi = (line: string) => line.replace(/\u001b\[[0-9;]*m/g, '');
@@ -641,6 +641,70 @@ describe('runAcp', () => {
     expect(mocks.backendState.setConfigOptionCalls).toEqual([
       { configId: 'mode', value: 'accept-edits' },
     ]);
+  });
+
+  it('maps Antigravity safe-yolo to accept-edits', async () => {
+    mocks.backendState.startSessionMessages = [
+      {
+        type: 'event',
+        name: 'config_options_update',
+        payload: {
+          configOptions: [
+            {
+              type: 'select',
+              id: 'mode',
+              name: 'Mode',
+              category: 'mode',
+              currentValue: 'default',
+              options: [
+                { value: 'default', name: 'Default' },
+                { value: 'accept-edits', name: 'Accept edits' },
+                { value: 'plan', name: 'Plan' },
+              ],
+            },
+          ],
+        },
+      },
+    ];
+
+    const runPromise = runAcp({
+      credentials: { token: 'token', encryption: { type: 'legacy', secret: new Uint8Array(32) } },
+      agentName: 'agy',
+      command: 'agy',
+      args: ['acp'],
+    });
+
+    await vi.waitFor(() => {
+      expect(mocks.getUserMessageHandler()).toBeTypeOf('function');
+    });
+
+    mocks.getUserMessageHandler()!({
+      role: 'user',
+      content: { type: 'text', text: 'Edit this' },
+      meta: { permissionMode: 'safe-yolo' },
+    });
+
+    await vi.waitFor(() => {
+      expect(mocks.backendState.prompts).toHaveLength(1);
+    });
+
+    await mocks.getKillHandler()!();
+    await runPromise;
+
+    expect(mocks.backendState.setConfigOptionCalls).toEqual([
+      { configId: 'mode', value: 'accept-edits' },
+    ]);
+  });
+
+  it('treats yolo and bypass permissions as Happy-level auto-approval', () => {
+    expect(isAcpAutoApproveMode('force')).toBe(true);
+    expect(isAcpAutoApproveMode('yolo')).toBe(true);
+    expect(isAcpAutoApproveMode('bypassPermissions')).toBe(true);
+    expect(isAcpAutoApproveMode(' YOLO ')).toBe(true);
+    expect(isAcpAutoApproveMode('safe-yolo')).toBe(false);
+    expect(isAcpAutoApproveMode('acceptEdits')).toBe(false);
+    expect(isAcpAutoApproveMode('default')).toBe(false);
+    expect(isAcpAutoApproveMode(undefined)).toBe(false);
   });
 
   it('splits an Antigravity effort-suffixed model into model + thought_level', async () => {

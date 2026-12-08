@@ -91,6 +91,7 @@ describe('sessionConfigMetadata', () => {
       { code: 'claude-opus', value: 'Claude Opus', description: 'High reasoning quality' },
     ]);
     expect(next.currentModelCode).toBe('claude-sonnet');
+    expect(next.sessionModel).toBe('Claude Sonnet');
 
     expect(next.thoughtLevels).toEqual([
       { code: 'low', value: 'Low' },
@@ -130,6 +131,7 @@ describe('sessionConfigMetadata', () => {
       { code: 'm2', value: 'Model 2', description: 'Reasoning' },
     ]);
     expect(next.currentModelCode).toBe('m2');
+    expect(next.sessionModel).toBe('Model 2');
   });
 
   it('prefers configOptions mode/model selectors over legacy mode/model state', () => {
@@ -166,6 +168,7 @@ describe('sessionConfigMetadata', () => {
     expect(next.currentOperatingModeCode).toBe('code');
     expect(next.models).toEqual([{ code: 'new-model', value: 'New Model' }]);
     expect(next.currentModelCode).toBe('new-model');
+    expect(next.sessionModel).toBe('New Model');
   });
 
   it('extracts configOptions payload from either array or wrapped object', () => {

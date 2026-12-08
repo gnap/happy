@@ -439,17 +439,18 @@ function buildPermissionModeCandidates(agentName: string, requestedMode: string)
     }
   }
 
-  // Antigravity advertises `accept-edits` while the App's key is `acceptEdits`. Its other
-  // permissive modes are not separate ACP modes, so they fall back to `default`.
+  // Antigravity advertises `accept-edits` while the App's key is `acceptEdits`. It has no
+  // ACP-level yolo mode: `auto` is gated on an OS terminal sandbox this account does not have.
+  // Happy answers a yolo session's permission requests itself (isAcpAutoApproveMode), and
+  // `safe-yolo` keeps asking for commands while accepting edits, which is `accept-edits`.
   if (agentName === 'agy' || agentName === 'antigravity') {
-    if (normalized === 'acceptedits') {
-      unique.add('accept-edits');
-    } else if (
+    if (
+      normalized === 'acceptedits' ||
       normalized === 'bypasspermissions' ||
       normalized === 'yolo' ||
       normalized === 'safe-yolo'
     ) {
-      unique.add('default');
+      unique.add('accept-edits');
     }
   }
 
@@ -503,6 +504,22 @@ function resolveRequestedLegacyModelCode(models: SessionModelState, requested: s
   return null;
 }
 
+/**
+ * Permission modes where Happy approves every tool call without asking the App.
+ *
+ * ACP agents have no common yolo mode: Cursor exposes `force`, while Antigravity advertises only
+ * `default`/`accept-edits`/`plan` and rejects `yolo` and `bypass-permissions`. Approving at the
+ * permission handler is what makes the App's yolo key mean the same thing on every agent, and it
+ * keeps working mid-session because the mode travels with each user message.
+ */
+export function isAcpAutoApproveMode(mode: string | undefined): boolean {
+  if (!mode) {
+    return false;
+  }
+  const normalized = mode.trim().toLowerCase();
+  return normalized === 'force' || normalized === 'yolo' || normalized === 'bypasspermissions';
+}
+
 class GenericAcpPermissionHandler extends BasePermissionHandler implements AcpPermissionHandler {
   private readonly logPrefix: string;
   private readonly getCurrentPermissionMode: (() => string | undefined) | undefined;
@@ -523,8 +540,8 @@ class GenericAcpPermissionHandler extends BasePermissionHandler implements AcpPe
 
   async handleToolCall(toolCallId: string, toolName: string, input: unknown): Promise<PermissionResult> {
     const mode = this.getCurrentPermissionMode?.();
-    if (mode === 'force') {
-      logger.debug(`${this.logPrefix} Auto-approving tool (force mode): ${toolName} (${toolCallId})`);
+    if (isAcpAutoApproveMode(mode)) {
+      logger.debug(`${this.logPrefix} Auto-approving tool (${mode} mode): ${toolName} (${toolCallId})`);
       return { decision: 'approved_for_session' };
     }
 
