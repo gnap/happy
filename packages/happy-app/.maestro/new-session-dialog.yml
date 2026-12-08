@@ -41,16 +41,17 @@ appId: ${APP_ID}
     point: "50%,6%"
 - waitForAnimationToEnd
 
-# A row pushes its picker over the compose screen; backing out returns to it.
+# A row opens its target menu in place over the compose screen, not a picker page.
 - tapOn:
     id: "new-session-row-machine"
 - extendedWaitUntil:
     visible:
-      id: "new-session-machine-picker"
+      id: "new-session-target-menu"
     timeout: 15000
-- takeScreenshot: "new-session-machine-picker"
+- takeScreenshot: "new-session-machine-menu"
+# Choosing the current machine closes the menu and leaves the compose screen in place.
 - tapOn:
-    id: "new-session-picker-close"
+    point: "50%,47%"
 - extendedWaitUntil:
     visible:
       id: "new-session-dialog"

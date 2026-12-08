@@ -3,6 +3,7 @@
   "productName": "Happy (dev)",
   "identifier": "com.slopus.happy.dev",
   "build": {
+    "beforeDevCommand": "scripts/tauri-dev-before.sh",
     "runner": {
       "cmd": "scripts/tauri-dev-app-runner.sh",
       "cwd": ".."

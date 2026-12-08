@@ -34,6 +34,7 @@ import { randomUUID } from 'expo-crypto';
 import { useCLIDetection } from '@/hooks/useCLIDetection';
 import { NewSessionTarget } from '@/components/NewSessionTarget';
 import { NewSessionConfigRows } from '@/components/NewSessionConfigRows';
+import { NewSessionTargetMenu, type TargetMenuAnchor, type TargetMenuItem } from '@/components/NewSessionTargetMenu';
 import { newSessionLaunchState } from '@/utils/newSessionLaunch';
 import { useEnvironmentVariables, resolveEnvVarSubstitution, extractEnvVarReferences } from '@/hooks/useEnvironmentVariables';
 import { formatPathRelativeToHome } from '@/utils/sessionUtils';
@@ -564,6 +565,8 @@ function NewSessionWizard() {
     const [selectedPath, setSelectedPath] = React.useState<string>(() => {
         return getRecentPathForMachine(selectedMachineId, recentMachinePaths);
     });
+    /** The machine/folder row whose in-place target menu is open. */
+    const [targetMenu, setTargetMenu] = React.useState<{ kind: 'machine' | 'path'; anchor: TargetMenuAnchor } | null>(null);
     const [sessionPrompt, setSessionPrompt] = React.useState(() => {
         return tempSessionData?.prompt || prompt || persistedDraft?.input || '';
     });
@@ -1099,21 +1102,15 @@ function NewSessionWizard() {
         };
     }, [profiles, setProfiles]);
 
-    const handleMachineClick = React.useCallback(() => {
-        router.push('/new/pick/machine');
-    }, [router]);
+    const handleMachineClick = React.useCallback((anchor: TargetMenuAnchor) => {
+        setTargetMenu({ kind: 'machine', anchor });
+    }, []);
 
-    const handlePathClick = React.useCallback(() => {
+    const handlePathClick = React.useCallback((anchor: TargetMenuAnchor) => {
         if (selectedMachineId) {
-            router.push({
-                pathname: '/new/pick/path',
-                params: {
-                    machineId: selectedMachineId,
-                    selectedPath,
-                },
-            });
+            setTargetMenu({ kind: 'path', anchor });
         }
-    }, [selectedMachineId, selectedPath, router]);
+    }, [selectedMachineId]);
 
     const handleWorktreeClick = React.useCallback(() => {
         Modal.alert(t('newSession.sessionType.title'), undefined, [
@@ -1122,6 +1119,26 @@ function NewSessionWizard() {
             { text: t('common.cancel'), style: 'cancel' },
         ]);
     }, []);
+    const CUSTOM_PATH_KEY = '__custom_path__';
+    const handleTargetMenuSelect = React.useCallback((key: string) => {
+        if (!targetMenu) return;
+        if (targetMenu.kind === 'machine') {
+            setSelectedMachineId(key);
+            setSelectedPath(getRecentPathForMachine(key, recentMachinePaths));
+            return;
+        }
+        if (key === CUSTOM_PATH_KEY) {
+            void Modal.prompt(
+                t('machineLauncher.enterCustomPath'),
+                undefined,
+                { placeholder: '~/project', confirmText: t('common.ok') },
+            ).then((value) => {
+                if (value?.trim()) setSelectedPath(value.trim());
+            });
+            return;
+        }
+        setSelectedPath(key);
+    }, [targetMenu, recentMachinePaths]);
 
     // Session creation
     const handleCreateSession = React.useCallback(async () => {
@@ -1426,6 +1443,42 @@ function NewSessionWizard() {
         };
     }, [sessionPrompt, selectedMachineId, selectedPath, agentType, permissionMode.key, sessionType]);
 
+    const targetMenuItems: TargetMenuItem[] = targetMenu?.kind === 'machine'
+        ? machines.map((machine) => {
+            const online = machineIsReachable(machinePresence[machine.id] ?? 'offline');
+            return {
+                key: machine.id,
+                title: machine.metadata?.displayName || machine.metadata?.host || machine.id,
+                subtitle: online ? t('status.online') : t('status.offline'),
+                icon: (
+                    <View style={{
+                        width: 8,
+                        height: 8,
+                        borderRadius: 4,
+                        backgroundColor: online ? theme.colors.success : theme.colors.textSecondary,
+                    }} />
+                ),
+                checked: machine.id === selectedMachineId,
+            };
+        })
+        : targetMenu?.kind === 'path'
+            ? [
+                ...(selectedMachine?.metadata?.homeDir && !recentPaths.includes(selectedMachine.metadata.homeDir)
+                    ? [selectedMachine.metadata.homeDir, ...recentPaths]
+                    : recentPaths
+                ).map((path) => ({
+                    key: path,
+                    title: formatPathRelativeToHome(path, selectedMachine?.metadata?.homeDir),
+                    checked: path === selectedPath,
+                })),
+                {
+                    key: CUSTOM_PATH_KEY,
+                    title: t('machineLauncher.enterCustomPath'),
+                    icon: <Ionicons name="pencil-outline" size={18} color={theme.colors.text} />,
+                },
+            ]
+            : [];
+
     // ========================================================================
     // CONTROL A: Simpler AgentInput-driven layout (flag OFF)
     // Shows machine/path selection via chips that navigate to picker screens
@@ -1504,6 +1557,14 @@ function NewSessionWizard() {
                         />
                     </View>
                 </KeyboardAvoidingView>
+                <NewSessionTargetMenu
+                    visible={targetMenu !== null}
+                    anchor={targetMenu?.anchor ?? null}
+                    title={targetMenu?.kind === 'machine' ? t('newSession.selectMachine') : t('newSession.selectDirectory')}
+                    items={targetMenuItems}
+                    onSelect={handleTargetMenuSelect}
+                    onClose={() => setTargetMenu(null)}
+                />
             </View>
         );
     }

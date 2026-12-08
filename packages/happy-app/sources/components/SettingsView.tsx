@@ -170,11 +170,12 @@ export const SettingsView = React.memo(function SettingsView() {
     return (
 
         <ItemList style={{ paddingTop: 0 }}>
-            {/* App Info Header */}
+            {/* The unified profile head: the account's picture, name and line
+                on the grouped ground. The old white logo card was the last
+                remnant of the pre-card settings page. */}
             <View style={{ maxWidth: layout.maxWidth, alignSelf: 'center', width: '100%' }}>
-                <View style={{ alignItems: 'center', paddingVertical: 24, backgroundColor: theme.colors.surface, marginTop: 16, borderRadius: 12, marginHorizontal: 16 }}>
+                <View style={{ alignItems: 'center', paddingTop: 24, paddingBottom: 4, paddingHorizontal: 24 }}>
                     {profile.firstName ? (
-                        // Profile view: Avatar + name + version
                         <>
                             <View style={{ marginBottom: 12 }}>
                                 <Avatar
@@ -184,24 +185,21 @@ export const SettingsView = React.memo(function SettingsView() {
                                     thumbhash={profile.avatar?.thumbhash}
                                 />
                             </View>
-                            <Text style={{ fontSize: 20, fontWeight: '600', color: theme.colors.text, marginBottom: bio ? 4 : 8 }}>
+                            <Text style={{ fontSize: 22, lineHeight: 28, fontWeight: '600', color: theme.colors.text, textAlign: 'center' }}>
                                 {displayName}
                             </Text>
                             {bio && (
-                                <Text style={{ fontSize: 14, color: theme.colors.textSecondary, textAlign: 'center', marginBottom: 8, paddingHorizontal: 16 }}>
+                                <Text style={{ fontSize: 13, lineHeight: 18, color: theme.colors.textSecondary, textAlign: 'center', marginTop: 2 }}>
                                     {bio}
                                 </Text>
                             )}
                         </>
                     ) : (
-                        // Logo view: Original logo + version
-                        <>
-                            <Image
-                                source={theme.dark ? require('@/assets/images/logotype-light.png') : require('@/assets/images/logotype-dark.png')}
-                                contentFit="contain"
-                                style={{ width: 300, height: 90, marginBottom: 12 }}
-                            />
-                        </>
+                        <Image
+                            source={theme.dark ? require('@/assets/images/logotype-light.png') : require('@/assets/images/logotype-dark.png')}
+                            contentFit="contain"
+                            style={{ width: 240, height: 72 }}
+                        />
                     )}
                 </View>
             </View>

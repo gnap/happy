@@ -1,5 +1,6 @@
 import * as React from 'react';
 import {
+    Platform,
     View,
     Text,
     StyleProp,
@@ -27,46 +28,65 @@ export interface ItemGroupProps {
     containerStyle?: StyleProp<ViewStyle>;
 }
 
+const isIOS = Platform.OS === 'ios';
+
 const stylesheet = StyleSheet.create((theme, runtime) => ({
     wrapper: {
         alignItems: 'center',
+        /**
+         * The new iOS settings card is inset from the screen, not a full-width
+         * band. The padding lives on the wrapper so the heading, the card and
+         * its footer all share one measure; the card itself is full width of
+         * what remains.
+         */
+        ...(isIOS ? { paddingHorizontal: 16 } : {}),
     },
     container: {
         width: '100%',
         maxWidth: layout.maxWidth,
     },
     header: {
-        paddingTop: 22,
-        paddingBottom: 7,
-        paddingHorizontal: 20,
+        ...(isIOS
+            ? { paddingTop: 24, paddingBottom: 8, paddingHorizontal: 0 }
+            : { paddingTop: 22, paddingBottom: 7, paddingHorizontal: 20 }),
     },
     headerNoTitle: {
-        paddingTop: 16,
+        paddingTop: isIOS ? 24 : 16,
     },
     headerText: {
-        ...Typography.default('semiBold'),
         color: theme.colors.groupped.sectionTitle,
-        fontSize: 11,
-        lineHeight: 16,
-        letterSpacing: 0.7,
         textTransform: 'uppercase',
-        fontWeight: '600',
+        ...(isIOS
+            ? {
+                ...Typography.ui('regular'),
+                fontSize: 13,
+                lineHeight: 18,
+                letterSpacing: 0,
+            }
+            : {
+                ...Typography.default('semiBold'),
+                fontSize: 11,
+                lineHeight: 16,
+                letterSpacing: 0.7,
+                fontWeight: '600',
+            }),
     },
     contentContainer: {
         backgroundColor: theme.colors.surface,
         overflow: 'hidden',
+        /** Telegram's inset card, the new iOS settings and detail language. */
+        ...(isIOS ? { borderRadius: 26 } : {}),
     },
     footer: {
-        paddingTop: 8,
-        paddingBottom: 16,
-        paddingHorizontal: 20,
+        ...(isIOS
+            ? { paddingTop: 8, paddingBottom: 0, paddingHorizontal: 0 }
+            : { paddingTop: 8, paddingBottom: 16, paddingHorizontal: 20 }),
     },
     footerText: {
-        ...Typography.default(),
         color: theme.colors.groupped.sectionTitle,
-        fontSize: 12,
-        lineHeight: 17,
-        letterSpacing: 0,
+        ...(isIOS
+            ? { ...Typography.ui('regular'), fontSize: 13, lineHeight: 18 }
+            : { ...Typography.default(), fontSize: 12, lineHeight: 17, letterSpacing: 0 }),
     },
 }));
 

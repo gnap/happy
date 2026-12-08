@@ -5,12 +5,14 @@ import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { Typography } from '@/constants/Typography';
 import { t } from '@/text';
 
+export type ConfigRowAnchor = { x: number; y: number; width: number; height: number };
+
 type RowProps = {
     testID: string;
     icon: React.ComponentProps<typeof Ionicons>['name'];
     label: string;
     value: string;
-    onPress?: () => void;
+    onPress?: (anchor: ConfigRowAnchor) => void;
     disabled?: boolean;
     /** The machine row's presence chip, straddling the row's top edge. */
     online?: boolean;
@@ -29,11 +31,24 @@ type RowProps = {
 function Row(props: RowProps) {
     const { theme } = useUnistyles();
     const styles = stylesheet;
+    const rowRef = React.useRef<View>(null);
+    const press = React.useCallback(() => {
+        if (!props.onPress) return;
+        const node = rowRef.current;
+        if (!node) {
+            props.onPress({ x: 0, y: 0, width: 0, height: 0 });
+            return;
+        }
+        node.measureInWindow((x, y, width, height) => {
+            props.onPress!({ x, y, width, height });
+        });
+    }, [props.onPress]);
     return (
         <View style={styles.rowWrap}>
             <Pressable
+                ref={rowRef}
                 testID={props.testID}
-                onPress={props.disabled ? undefined : props.onPress}
+                onPress={props.disabled ? undefined : press}
                 disabled={props.disabled}
                 style={({ pressed }) => [
                     styles.row,
@@ -80,13 +95,13 @@ function Row(props: RowProps) {
 export const NewSessionConfigRows = React.memo(function NewSessionConfigRows(props: {
     machineName: string;
     machineOnline: boolean;
-    onMachinePress: () => void;
+    onMachinePress: (anchor: ConfigRowAnchor) => void;
     pathLabel: string;
-    onPathPress: () => void;
+    onPathPress: (anchor: ConfigRowAnchor) => void;
     worktreeLabel?: string;
-    onWorktreePress?: () => void;
+    onWorktreePress?: (anchor: ConfigRowAnchor) => void;
     agentLabel?: string;
-    onAgentPress?: () => void;
+    onAgentPress?: (anchor: ConfigRowAnchor) => void;
 }) {
     return (
         <View testID="new-session-config" style={stylesheet.container}>
