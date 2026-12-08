@@ -2,6 +2,12 @@
   "$schema": "../../node_modules/@tauri-apps/cli/config.schema.json",
   "productName": "Happy (dev)",
   "identifier": "com.slopus.happy.dev",
+  "build": {
+    "runner": {
+      "cmd": "scripts/tauri-dev-app-runner.sh",
+      "cwd": ".."
+    }
+  },
   "app": {
     "windows": [
       {
