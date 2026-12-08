@@ -153,9 +153,9 @@ Connect、Terminal、Usage 等）都会同时偏离新 iOS。
 
 我们的残留与处理：
 
-- 消息长按改为同一张 Copy/Select hold menu；Select 打开就地选择卡
-  （`MessageSelectionOverlay`，Modal 卡片、`Text selectable`），不再 push
-  `/text-selection`。用户气泡与 agent 文本都走这套。
+- 消息长按是一个 hold overlay：消息先从行里提起，Copy/Select 菜单同时出现；按 Select
+  菜单退场，同一个提起的框进入选择态，文字当场全选并出现系统选择柄；不再 push
+  `/text-selection`，也不再先弹菜单、再换一张选择卡。用户气泡与 agent 文本都走这套。
 - Machine / Project 行打开锚定的 `NewSessionTargetMenu`（systemMaterial 卡、行内
   checkmark、machine 的在线点、最近路径、Enter custom path），不再 push
   `/new/pick/*`。两个 picker 路由保留为兼容入口，并改为 iOS modal sheet。
@@ -236,9 +236,8 @@ exit；长按阈值 400ms。原生 label 用 Plex 15；本仓库未注册 Plex S
   自定义 Copy 卡（原生也是 `.copyMenu`）。差异记录：原生在 v2 关闭时给的是
   `UIEditMenuInteraction` 的 Copy-only callout；我们选择 Select Text 屏，因为只弹 Copy
   卡既不像新 iOS 的系统菜单，也不能 select。
-- 实拍补充：`.dev-loop/artifacts/ios-copy-menu-lift.png`、
-  `.dev-loop/artifacts/ios-hold-menu-copy-select.png`、
-  `.dev-loop/artifacts/ios-select-card.png`、
+- 实拍补充：`.dev-loop/artifacts/ios-hold-menu-lifted.png`、
+  `.dev-loop/artifacts/ios-hold-select-selected.png`、
   `.dev-loop/artifacts/ios-new-session-machine-menu.png`、
   `.dev-loop/artifacts/ios-new-session-path-menu.png`。
 - 验证：`yarn typecheck`；web dev-loop 全绿；iOS `chat-turns.yml` 通过；iOS 手动验证

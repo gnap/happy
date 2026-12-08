@@ -22,8 +22,9 @@ export function ToolHeader({ tool }: ToolHeaderProps) {
         }
     }
 
-    // Handle optional title and function type
-    let toolTitle = tool.name;
+    // A harness's own display title/description is friendlier than the
+    // internal tool name; the known-tool mapping below still wins.
+    let toolTitle = tool.title?.trim() || tool.description?.trim() || tool.name;
     if (knownTool?.title) {
         if (typeof knownTool.title === 'function') {
             toolTitle = knownTool.title({ tool, metadata: null });
