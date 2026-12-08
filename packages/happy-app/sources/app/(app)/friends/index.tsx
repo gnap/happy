@@ -153,7 +153,7 @@ export default function FriendsScreen() {
 
 const styles = StyleSheet.create((theme) => ({
     groupStyle: {
-        marginBottom: 16,
+        marginBottom: 0,
     },
     emptyState: {
         alignItems: 'center',

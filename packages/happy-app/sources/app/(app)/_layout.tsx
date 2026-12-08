@@ -130,6 +130,36 @@ export default function RootLayout() {
                 }}
             />
             <Stack.Screen
+                name="settings/profiles"
+                options={{
+                    headerTitle: t('profiles.title'),
+                }}
+            />
+            <Stack.Screen
+                name="settings/language"
+                options={{
+                    headerTitle: t('settingsLanguage.title'),
+                }}
+            />
+            <Stack.Screen
+                name="settings/usage"
+                options={{
+                    headerTitle: t('settings.usage'),
+                }}
+            />
+            <Stack.Screen
+                name="settings/voice"
+                options={{
+                    headerTitle: t('settings.voiceAssistant'),
+                }}
+            />
+            <Stack.Screen
+                name="settings/voice/language"
+                options={{
+                    headerTitle: t('settingsVoice.language.title'),
+                }}
+            />
+            <Stack.Screen
                 name="terminal/connect"
                 options={{
                     headerTitle: t('navigation.connectTerminal'),

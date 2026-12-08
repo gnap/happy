@@ -3,6 +3,22 @@
 Status: audit, 2026-12-08. 这条线只处理**等价功能**的视觉与布局，不新增功能，不改协议、
 daemon 或 server。
 
+## 进度快照（2026-12-08）
+
+- RA1 ✅ 共享 `Item`/`ItemGroup` 的 iOS inset card、30 tile、17/22 字；Settings 全部
+  Item 页随组件生效。
+- RA2 ✅ 透明 header + 动态 scrim；composer 浮层化（消息从下面滚过、底部轻 fade、
+  键盘贴住）；settled turn 只折叠 tool calls / task clusters，assistant text 永不折叠；
+  长按 Copy/Select 在提起框内完成。
+- RA3 🟡 Profiles、Changelog、User 资料头、Friends 分组间距、Artifacts 列表已统一；
+  路由标题补齐。仍未改版：`settings/connect/claude`（占位页）、Restore（仅登出态）、
+  Inbox 独立路由（无 UI 入口）、`text-selection`（已不被长按使用）。
+- RA4 🟡 iPhone 横屏（iOS glass header、sidebar 分组头、activity drawer）与 iPad 横屏
+  三栏（288 + chat 632 + 288）已实拍；drawer 的右缘滑动打开未补。
+- RA5 ⬜ Tauri Desktop shell 未开始。
+- 验证基线：`yarn typecheck`、web dev-loop 42 passed、iOS `chat-turns.yml`；unit 套件
+  有 4 个既有失败（reducer ×2、apiGithub、accountProof），与这条线无关。
+
 ## 目标与边界
 
 三个面分别对拍：
@@ -220,9 +236,10 @@ Connect、Terminal、Usage 等）都会同时偏离新 iOS。
   block frame（右缘对齐、上下 8、屏幕边 12）、190ms enter（scale 0.96、下移 8）/140ms
 exit；长按阈值 400ms。原生 label 用 Plex 15；本仓库未注册 Plex Sans，按 Figtree 15
   regular 对齐字号/行高。
-- iOS settled turn 折叠为 `Worked for <duration>`：最终回答之前的中间 agent text + tool calls
-  隐藏，header 放在最老成员的位置，展开原位恢复；普通 turn 不再画 Desktop 的
-  `AgentTurnRow`/`Completed in`。注入 turn 仍保留 origin 行。
+- iOS settled turn 折叠为 `Worked for <duration>`：只折叠 tool calls / task clusters（包括
+  没有 assistant text 的纯工具 turn），header 放在最老成员的位置，展开原位恢复。**assistant
+  text 永不折叠**——用户裁决：中间 agent 文本是对话本身，不属于“稀薄信息”。
+  普通 turn 不再画 Desktop 的 `AgentTurnRow`/`Completed in`；注入 turn 仍保留 origin 行。
 - iOS 实拍：`.dev-loop/artifacts/ios-settings-cards-ra1.png`（Settings 卡片/tile）、
   `.dev-loop/artifacts/ios-copy-menu-ra1.png`（Copy 卡锚点）、
   `.dev-loop/artifacts/ios-work-group-collapsed.png` / `ios-work-group-expanded.png`
@@ -240,10 +257,59 @@ exit；长按阈值 400ms。原生 label 用 Plex 15；本仓库未注册 Plex S
   `.dev-loop/artifacts/ios-hold-select-selected.png`、
   `.dev-loop/artifacts/ios-new-session-machine-menu.png`、
   `.dev-loop/artifacts/ios-new-session-path-menu.png`。
-- 验证：`yarn typecheck`；web dev-loop 全绿；iOS `chat-turns.yml` 通过；iOS 手动验证
-  用户气泡 Copy 卡 + 提起、agent 文本 Select Text 屏。
+- iOS 会话页改成内容从 chrome 下滚过：竖屏、无侧栏时去掉内容 `paddingTop`，header 透明
+  浮在消息上；`ChatHeaderScrim` 高 `safeArea.top + bar + 34`，fade 80，peak 0.85，presence
+  从滚动 0→8 点 ramp，静止为 0。滚动距离用 `Animated.Value` 传递，不触发整页 re-render。
+- composer 浮层化：`AgentContentView.ios` 的内容绝对铺满，input 绝对贴底并通过 `onLayout`
+  上报高度；`ComposerInsetContext` 把它交给 `ChatList`，在 inverted list 的 visual bottom
+  预留等高 spacer，因此 newest 停在 input 上方、旧消息从 input 下滚过。底部只有
+  `0.55` 的轻 fade，没有第二条 bar。键盘 padding 扣掉已被外层 safe area 覆盖的那一段，
+  收起时 composer 贴住键盘而不是悬空 34pt。
+- 实拍：`.dev-loop/artifacts/ios-composer-at-rest.png`（静止）、
+  `ios-composer-under-scroll.png`（消息从 composer 下经过、底部 fade）、
+  `ios-composer-keyboard.png`（键盘展开后贴住键盘）。
+- 验证：`yarn typecheck`；web dev-loop 42 passed / 4 skipped；iOS `chat-turns.yml` 通过；
+  iOS 手动验证用户气泡 Copy 卡 + 提起、agent 文本 Select Text 屏、header under-scroll
+  与 composer 浮层。
+- RA3 起步：
+  - Profiles 从自定义 ScrollView/大标题/12pt 圆角卡改成 `ItemList + ItemGroup + Item`：
+    26 圆角卡、30 tile、17/22 标题、13/22 副标题、13 大写组头、分隔线 x=62；Add Profile
+    单独一张卡；长按编辑/复制/删除保留。路由头从 `settings/profiles` 改为 `Profiles`。
+    `.dev-loop/artifacts/ios-profiles-ra3.png`。
+  - Changelog 改成 grouped 背景 + 26 圆角卡、17/22 版本头、13 日期、15/22 正文，去掉
+    旧的 12pt surfaceHigh 内嵌卡。`.dev-loop/artifacts/ios-changelog-ra3.png`。
+  - 补齐会显示原始路径的 settings 路由头：`settings/language`、`settings/usage`、
+    `settings/voice`、`settings/voice/language`。
+  - User 页 profile hero 卡改成 26 圆角、22/28 名字、15/20 用户名、15/22 bio；Friends
+    分组去掉额外的 16pt margin，分组间距回到 24。
+  - Artifacts 列表改成 `ItemList + ItemGroup + Item`（26 圆角卡、52 行、document tile），
+    并把 "Untitled" 补成所有语言的 `artifacts.untitled`。该路由当前没有 UI 入口，只做了
+    typecheck，未实拍。
+- RA4 起步（iPhone 横屏）：
+  - 横屏即使有导航侧栏也使用 iOS 手机 header：左侧 glass 圆钮（有侧栏时是 sidebar
+    toggle）、中间标题/online capsule、右侧 model + activity toggle；不再是桌面文本行。
+  - header 顶部 inset 取 `max(safeArea.top, 20)`：iPhone 横屏的 safeArea.top 是 0，但紧凑
+    状态栏仍画时间，之前标题与 19:03 重叠。
+  - 侧栏项目头/Active Sessions 段落头从 11 mono 大写改成 12 UI medium、sentence case，
+    颜色 textSecondary；host 行从 10 提到 11。
+  - Activity rail 的 drawer 换成自己的 `ActivityRailDrawer`：`react-native-drawer-layout`
+    在 iOS 横屏只停在 ~5% 宽度（按钮和手势都一样，聊天一直变暗）。现在固定 288 + 右
+    safe area，220ms 滑入、backdrop 0.38、header 随面板隐藏；点 backdrop 关闭。旧的
+    右缘滑动打开随第三方 drawer 一起移除，待补。
+  - 侧栏选中匹配同时比较 row id / sessionUid / serverSessionId，并加 segment 边界；
+    之前横屏切换后会出现错误行高亮。
+  - iPad 横屏三栏：导航栏/rail 的 safe-area top 不再在 landscape 强制为 0（iPad 的
+    状态栏和 home indicator 仍在），侧栏头与 rail tab 不再被状态栏压住；常驻侧栏默认
+    宽度从 30% 的 358pt 收到桌面同款 288pt，chat 列约 632pt，rail 288pt。
+  - CLI 版本警告 pill 从 `top: 8` 改为 header 下方（safe top + header height + 8），
+    不再压住状态栏/标题 capsule。
+  - 实拍：`.dev-loop/artifacts/ios-landscape-ios-header.png`（iPhone 18 Pro）、
+    `ios-landscape-activity-drawer.png`（iPhone drawer）、
+    `ios-landscape-ipad.png`（iPad Pro 11 M5 三栏）、
+    `ios-portrait-after-header-pill.png`（竖屏回归）。
 - 未做：原生 `MessageLiftOverlay` 的 snapshot 预览（当前用 transform 等价）；代码/diff 行
-  的系统 callout 逐块对拍。
+  的系统 callout 逐块对拍；`settings/connect/claude` 是占位页、Restore 页（仅登出态）和
+  Inbox 独立路由未改版（Inbox 路由无 UI 入口）；activity drawer 的右缘滑动打开未补。
 
 ## 验证
 

@@ -9,6 +9,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { MessageView } from './MessageView';
 import { TaskListView } from './TaskListView';
 import { computeMessageClusters, ClusterOptions, type TaskClusterMessage } from './clusterTimeline';
+import { ComposerInsetContext } from './ComposerInsetContext';
 import { Metadata, Session } from '@/sync/storageTypes';
 import { layout } from './layout';
 import { ChatFooter } from './ChatFooter';
@@ -261,7 +262,7 @@ const NewerMessagesLoader = React.memo(() => {
     );
 });
 
-export const ChatList = React.memo((props: { session: Session }) => {
+export const ChatList = React.memo((props: { session: Session; onScrollOffset?: (offset: number) => void }) => {
     const { messages, hasOlderMessages, isLoadingOlder, isFetching, olderError, olderPaused } = useSessionMessages(props.session.id);
     // The durable session state can still say thinking while the machine is replacing the
     // process. The runtime status knows that period; a transcript must not draw a live turn from
@@ -280,6 +281,7 @@ export const ChatList = React.memo((props: { session: Session }) => {
             tasks={props.session.tasks}
             controlledByUser={props.session.agentState?.controlledByUser || false}
             thinking={sessionThinkingIsFresh(props.session) && status.state === 'thinking'}
+            onScrollOffset={props.onScrollOffset}
         />
     );
 });
@@ -296,8 +298,10 @@ const ChatListInternal = React.memo((props: {
     tasks: Session['tasks'],
     controlledByUser: boolean,
     thinking: boolean,
+    onScrollOffset?: (offset: number) => void,
 }) => {
     useChatFrameProbe(props.sessionId);
+    const composerInset = React.useContext(ComposerInsetContext);
     const flatListRef = useRef<FlatList<ChatRow>>(null);
     /**
      * Settled turns whose traces the reader chose to show. Settled turns hide
@@ -661,17 +665,14 @@ const ChatListInternal = React.memo((props: {
             }
             if (!settled) continue;
 
-            // The final answer is the newest non-thinking agent text of the
-            // turn. Everything older that the reader can see — intermediate
-            // agent prose and tool calls — folds behind one Worked for line.
-            const finalAnswerOffset = replies.findIndex(
-                (node) => node.kind === 'agent-text' && !node.isThinking,
-            );
-            if (finalAnswerOffset < 0) continue;
+            // Only the turn's ephemeral work folds: tool calls and task
+            // clusters, which can run to dozens of rows. Assistant prose is
+            // the conversation itself — never hide it, not even the
+            // intermediate messages between tools.
             const hidden: number[] = [];
-            for (let offset = finalAnswerOffset + 1; offset < replies.length; offset++) {
+            for (let offset = 0; offset < replies.length; offset++) {
                 const node = replies[offset];
-                if (node.kind !== 'agent-text' && node.kind !== 'tool-call' && node.kind !== 'task-cluster') {
+                if (node.kind !== 'tool-call' && node.kind !== 'task-cluster') {
                     continue;
                 }
                 // A question is asking, not reporting: it stays visible.
@@ -916,8 +917,10 @@ const ChatListInternal = React.memo((props: {
         followNewestRef.current = false;
     }, []);
     const handleScroll = useCallback((event: NativeSyntheticEvent<NativeScrollEvent>) => {
-        followNewestRef.current = event.nativeEvent.contentOffset.y <= BOTTOM_FOLLOW_SLOP;
-    }, []);
+        const offset = event.nativeEvent.contentOffset.y;
+        followNewestRef.current = offset <= BOTTOM_FOLLOW_SLOP;
+        props.onScrollOffset?.(offset);
+    }, [props.onScrollOffset]);
     const resumeFollowIfAtBottom = useCallback((event: NativeSyntheticEvent<NativeScrollEvent>) => {
         if (event.nativeEvent.contentOffset.y <= BOTTOM_FOLLOW_SLOP) {
             followNewestRef.current = true;
@@ -951,8 +954,11 @@ const ChatListInternal = React.memo((props: {
             )}
             <QueuedPrompts messages={view.queuedPrompts} count={view.queuedCount} />
             <ListFooter controlledByUser={props.controlledByUser} />
+            {/* The input floats over the end of the transcript; reserve its
+                height so the newest row can rest above it. */}
+            <View style={{ height: composerInset }} />
         </>
-    ), [props.isFetching, props.controlledByUser, liveTurn, view.queuedPrompts, view.queuedCount]);
+    ), [props.isFetching, props.controlledByUser, liveTurn, view.queuedPrompts, view.queuedCount, composerInset]);
 
     const listFooter = useMemo(() => (
         props.isLoadingOlder

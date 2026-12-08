@@ -415,6 +415,7 @@ export const SettingsView = React.memo(function SettingsView() {
                         trackWhatsNewClicked();
                         router.push('/changelog');
                     }}
+                    testID="settings-whats-new"
                 />
                 <Item
                     title={t('settings.github')}

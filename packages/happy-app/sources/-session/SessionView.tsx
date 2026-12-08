@@ -11,8 +11,9 @@ import { getSuggestions } from '@/components/autocomplete/suggestions';
 import { ChatHeaderView } from '@/components/ChatHeaderView';
 import { layout } from '@/components/layout';
 import { ChatList } from '@/components/ChatList';
+import { ChatHeaderScrim } from '@/components/ChatHeaderScrim';
 import { SessionInspector } from '@/components/SessionInspector';
-import { Drawer as DrawerLayout } from 'react-native-drawer-layout';
+import { ActivityRailDrawer } from '@/components/ActivityRailDrawer';
 import { EmptyMessages } from '@/components/EmptyMessages';
 import { VoiceAssistantStatusBar } from '@/components/VoiceAssistantStatusBar';
 import { useDraft } from '@/hooks/useDraft';
@@ -40,7 +41,7 @@ import { useEffect } from 'react';
 import { useRouter, useFocusEffect } from 'expo-router';
 import * as React from 'react';
 import { useMemo } from 'react';
-import { ActivityIndicator, Platform, Pressable, Text, View, PanResponder } from 'react-native';
+import { ActivityIndicator, Animated, Platform, Pressable, Text, View, PanResponder } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useUnistyles } from 'react-native-unistyles';
 import { sessionIsRestarting } from '@/utils/sessionRestart';
@@ -96,7 +97,24 @@ export const SessionView = React.memo((props: { id: string }) => {
     const deviceType = useDeviceType();
     const hasSidebar = useHasSidebar();
     const hideHeader = isLandscape && deviceType === 'phone' && !hasSidebar && Platform.OS !== 'web';
+    /**
+     * The phone's conversation runs under its transparent header, with the
+     * native scrim appearing as it scrolls beneath. Wide panes keep the header
+     * as a real row; landscape phones have their own back control.
+     */
+    const overlayHeader = Platform.OS === 'ios' && !hasSidebar && !isLandscape && !hideHeader;
+    const headerScroll = React.useRef(new Animated.Value(0)).current;
+    const handleHeaderScroll = React.useCallback((offset: number) => {
+        headerScroll.setValue(offset);
+    }, [headerScroll]);
     const headerHeight = useHeaderHeight();
+    /**
+     * Landscape on an iPhone reports a zero top safe area — the notch is on the
+     * side — while the compact status bar still draws its clock across the top.
+     * Reserve enough for it so the conversation header's title starts under the
+     * time instead of through it.
+     */
+    const headerTopInset = isLandscape ? Math.max(safeArea.top, 20) : safeArea.top;
     const realtimeStatus = useRealtimeStatus();
     const isTablet = useIsTablet();
     const showActivityRail = useActivityRailVisible();
@@ -258,8 +276,14 @@ export const SessionView = React.memo((props: { id: string }) => {
                     top: 0,
                     left: 0,
                     right: 0,
-                    zIndex: 1000
-                }}>
+                    zIndex: 1000,
+                    // The activity drawer's backdrop lives inside the column, so
+                    // the header would otherwise stay bright above the dim. Hide
+                    // it while the panel is up; the backdrop tap closes.
+                    opacity: activityDrawerAvailable && activityDrawerOpen ? 0 : 1,
+                }}
+                pointerEvents={activityDrawerAvailable && activityDrawerOpen ? 'none' : 'auto'}
+                >
                     <ChatHeaderView
                         {...headerProps}
                         rightActions={railToggleVisible ? (
@@ -304,8 +328,15 @@ export const SessionView = React.memo((props: { id: string }) => {
                 </View>
             )}
 
+            {overlayHeader && (
+                <ChatHeaderScrim
+                    progress={headerScroll}
+                    height={safeArea.top + headerHeight + (!isTablet && realtimeStatus !== 'disconnected' ? 48 : 0) + 34}
+                />
+            )}
+
             {/* Content based on state */}
-            <View style={{ flex: 1, paddingTop: !hideHeader ? (isLandscape ? 0 : safeArea.top) + headerHeight + (!isTablet && realtimeStatus !== 'disconnected' ? 48 : 0) : 0 }}>
+            <View style={{ flex: 1, paddingTop: !hideHeader ? (overlayHeader ? 0 : headerTopInset + headerHeight + (!isTablet && realtimeStatus !== 'disconnected' ? 48 : 0)) : 0 }}>
                 {waitingForFirstData ? (
                     // Loading state
                     <View style={{ flex: 1, justifyContent: 'center', alignItems: 'center' }}>
@@ -326,6 +357,7 @@ export const SessionView = React.memo((props: { id: string }) => {
                         session={session}
                         activityInRail={activityRailShown}
                         onOpenActivity={activityDrawerAvailable ? () => setActivityDrawerOpen(true) : undefined}
+                        onScrollOffset={handleHeaderScroll}
                     />
                 )}
             </View>
@@ -338,7 +370,7 @@ export const SessionView = React.memo((props: { id: string }) => {
             session={session}
             width={fillHeight ? layout.activityRailWidth : railWidth}
             fillHeight={fillHeight}
-            topInset={isLandscape ? 0 : safeArea.top}
+            topInset={safeArea.top}
             tasks={session.agentState?.backgroundTasks ?? null}
             subagents={session.agentState?.subagents ?? null}
             goal={getActiveGoal(session)}
@@ -368,20 +400,14 @@ export const SessionView = React.memo((props: { id: string }) => {
             {renderInspector(false)}
         </View>
     ) : activityDrawerAvailable && session ? (
-        <DrawerLayout
+        <ActivityRailDrawer
             open={activityDrawerOpen}
-            onOpen={() => setActivityDrawerOpen(true)}
             onClose={() => setActivityDrawerOpen(false)}
-            drawerPosition="right"
-            drawerType="front"
-            swipeEnabled
-            swipeEdgeWidth={32}
-            drawerStyle={{ width: layout.activityRailWidth }}
-            style={{ flex: 1 }}
-            renderDrawerContent={() => renderInspector(true)}
+            width={layout.activityRailWidth}
+            drawer={renderInspector(true)}
         >
             {conversationColumn}
-        </DrawerLayout>
+        </ActivityRailDrawer>
     ) : (
         conversationColumn
     );
@@ -415,7 +441,7 @@ export const SessionView = React.memo((props: { id: string }) => {
 });
 
 
-function SessionViewLoaded({ sessionId, session, activityInRail, onOpenActivity }: { sessionId: string, session: Session, activityInRail: boolean, onOpenActivity?: () => void }) {
+function SessionViewLoaded({ sessionId, session, activityInRail, onOpenActivity, onScrollOffset }: { sessionId: string, session: Session, activityInRail: boolean, onOpenActivity?: () => void, onScrollOffset?: (offset: number) => void }) {
     /** This session runs in the user's desktop session (Happy Sidecar), and whether one is up. */
     const desktopState = useSessionDesktop(sessionId);
     /** Whether anything is reaching the session: a dead process has no schedules to show. */
@@ -426,6 +452,7 @@ function SessionViewLoaded({ sessionId, session, activityInRail, onOpenActivity 
     const isLandscape = useIsLandscape();
     const deviceType = useDeviceType();
     const hasSidebar = useHasSidebar();
+    const chromeHeaderHeight = useHeaderHeight();
     const [message, setMessage] = React.useState('');
     const [attachments, setAttachments] = React.useState<ComposerAttachment[]>([]);
     const { pickImage, pickCamera } = useImagePicker();
@@ -597,7 +624,7 @@ function SessionViewLoaded({ sessionId, session, activityInRail, onOpenActivity 
     let content = (
         <>
             {messages.length > 0 && (
-                <ChatList session={session} />
+                <ChatList session={session} onScrollOffset={onScrollOffset} />
             )}
         </>
     );
@@ -751,7 +778,11 @@ function SessionViewLoaded({ sessionId, session, activityInRail, onOpenActivity 
                     onPress={handleDismissCliWarning}
                     style={{
                         position: 'absolute',
-                        top: 8, // Position at top of content area (padding handled by parent)
+                        // Clear the status bar and the header row: on an iPad in
+                        // landscape the old `top: 8` put this pill over both the
+                        // clock and the session title capsule. This pill is only
+                        // drawn when the header is, so both always exist.
+                        top: (isLandscape ? Math.max(safeArea.top, 20) : safeArea.top) + chromeHeaderHeight + 8,
                         alignSelf: 'center',
                         backgroundColor: '#FFF3CD',
                         borderRadius: 100, // Fully rounded pill

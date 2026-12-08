@@ -1,7 +1,7 @@
 import { ChannelIcons } from '@/components/ChannelIcons';
 import { useProfile } from '@/sync/storage';
 import * as React from 'react';
-import { Text, View, Pressable, Platform, useWindowDimensions } from 'react-native';
+import { Text, View, Pressable, Platform } from 'react-native';
 import { Image } from 'expo-image';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useRouter } from 'expo-router';
@@ -90,8 +90,6 @@ export const SidebarView = React.memo(() => {
     const styles = stylesheet;
     const { theme } = useUnistyles();
     const safeArea = useSafeAreaInsets();
-    const { width, height } = useWindowDimensions();
-    const landscape = width > height;
     const router = useRouter();
     const profile = useProfile();
     const sidebar = useSidebar();
@@ -161,10 +159,13 @@ export const SidebarView = React.memo(() => {
             testID="sidebar"
             onLayout={(event) => { widthRef.current = event.nativeEvent.layout.width; }}
             style={[styles.container, {
-                paddingTop: landscape ? 0 : safeArea.top,
+                // Landscape is not "no safe area" on an iPad: its status bar and
+                // home indicator are still there. On an iPhone in landscape both
+                // are zero, so the same insets do the right thing on each.
+                paddingTop: safeArea.top,
                 paddingLeft: safeArea.left,
                 paddingRight: safeArea.right,
-                paddingBottom: landscape ? 0 : safeArea.bottom,
+                paddingBottom: safeArea.bottom,
             }]}
         >
             <View style={styles.header}>

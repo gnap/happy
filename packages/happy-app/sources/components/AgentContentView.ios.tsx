@@ -1,9 +1,12 @@
 import { useHeaderHeight } from '@/utils/responsive';
 import * as React from 'react';
 import { Keyboard, View } from 'react-native';
+import { LinearGradient } from 'expo-linear-gradient';
 import { useReanimatedKeyboardAnimation } from 'react-native-keyboard-controller';
 import Animated, { useAnimatedStyle, useSharedValue } from 'react-native-reanimated';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { useUnistyles } from 'react-native-unistyles';
+import { ComposerInsetContext } from './ComposerInsetContext';
 
 interface AgentContentViewProps {
     input?: React.ReactNode | null;
@@ -15,6 +18,8 @@ export const AgentContentView: React.FC<AgentContentViewProps> = React.memo(({ i
     const safeArea = useSafeAreaInsets();
     const height = useReanimatedKeyboardAnimation();
     const headerHeight = useHeaderHeight();
+    const { theme } = useUnistyles();
+    const [inputHeight, setInputHeight] = React.useState(0);
     /**
      * The keyboard height as React Native itself reported it, used only when the controller's
      * animation reports nothing.
@@ -57,36 +62,59 @@ export const AgentContentView: React.FC<AgentContentViewProps> = React.memo(({ i
         // composer back under the keyboard. The RN event's height is the fallback for exactly that.
         const reported = height.height.value;
         const h = reported < 0 ? reported : fallbackHeight.value;
-        return { paddingBottom: Math.max(0, -h) };
+        // The screen's own bottom safe area stays as outer padding even while the keyboard is up,
+        // and the keyboard's reported height includes the home-indicator strip. Keeping both
+        // would leave the composer floating a finger above the keyboard; take the overlap out.
+        return { paddingBottom: Math.max(0, -h - safeArea.bottom) };
     });
     return (
         <Animated.View style={[{ flexBasis: 0, flexGrow: 1 }, resizeStyle]}>
-            <View style={{ flexBasis: 0, flexGrow: 1 }}>
-                {content && (
-                    <View style={{ position: 'absolute', top: 0, left: 0, right: 0, bottom: 0 }}>
-                        {content}
-                    </View>
-                )}
-                {placeholder && (
-                    <Animated.ScrollView
-                        style={{ position: 'absolute', top: safeArea.top + headerHeight, left: 0, right: 0, bottom: 0 }}
-                        contentContainerStyle={{ alignItems: 'center', justifyContent: 'center', flex: 1 }}
-                        keyboardShouldPersistTaps="handled"
-                        alwaysBounceVertical={false}
-                    >
-                        {placeholder}
-                    </Animated.ScrollView>
-                )}
-            </View>
-            <View>
-                {input}
+            <View style={{ flex: 1 }}>
+                <ComposerInsetContext.Provider value={inputHeight}>
+                    {content && (
+                        <View style={{ position: 'absolute', top: 0, left: 0, right: 0, bottom: 0 }}>
+                            {content}
+                        </View>
+                    )}
+                    {placeholder && (
+                        <Animated.ScrollView
+                            style={{ position: 'absolute', top: safeArea.top + headerHeight, left: 0, right: 0, bottom: inputHeight }}
+                            contentContainerStyle={{ alignItems: 'center', justifyContent: 'center', flex: 1 }}
+                            keyboardShouldPersistTaps="handled"
+                            alwaysBounceVertical={false}
+                        >
+                            {placeholder}
+                        </Animated.ScrollView>
+                    )}
+                    {/* The input floats over the transcript: a quiet foot fade, not
+                        a second bar, and the list reserves the measured height. */}
+                    {input && inputHeight > 0 && (
+                        <LinearGradient
+                            pointerEvents="none"
+                            colors={['transparent', theme.colors.surface]}
+                            style={{
+                                position: 'absolute',
+                                left: 0,
+                                right: 0,
+                                bottom: 0,
+                                height: inputHeight + 24,
+                                opacity: 0.55,
+                            }}
+                        />
+                    )}
+                    {input && (
+                        <View
+                            onLayout={(event) => {
+                                const next = Math.round(event.nativeEvent.layout.height);
+                                if (next !== inputHeight) setInputHeight(next);
+                            }}
+                            style={{ position: 'absolute', left: 0, right: 0, bottom: 0 }}
+                        >
+                            {input}
+                        </View>
+                    )}
+                </ComposerInsetContext.Provider>
             </View>
         </Animated.View>
     );
 });
-
-// const FallbackKeyboardAvoidingView: React.FC<AgentContentViewProps> = React.memo(({
-//     children,
-// }) => {
-    
-// });

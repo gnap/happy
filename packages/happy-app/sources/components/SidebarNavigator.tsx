@@ -63,7 +63,10 @@ const DrawerLayout = React.memo(() => {
     const drawerWidth = React.useMemo(() => {
         if (!showPermanentDrawer) return 280;
         if (sidebar?.width != null) return sidebar.width;
-        return Math.min(Math.max(Math.floor(windowWidth * 0.3), 250), 360);
+        // Cap at the desktop column's 288: on an iPad in landscape 30% was
+        // 358pt, which took the width out of the conversation. The navigation
+        // column mirrors the inspector now, as it does on a desktop window.
+        return Math.min(Math.max(Math.floor(windowWidth * 0.3), 250), DESKTOP_SIDEBAR_WIDTH);
     }, [windowWidth, showPermanentDrawer, sidebar?.width]);
 
     const drawerNavigationOptions = React.useMemo(() => {
