@@ -100,12 +100,13 @@ const stylesheet = StyleSheet.create((theme, runtime) => ({
     sessionTime: {
         marginLeft: 8,
         fontSize: 13,
+        lineHeight: 22,
         color: theme.colors.textSecondary,
         ...Typography.default('regular'),
     },
     sessionSubtitle: {
-        fontSize: 13,
-        lineHeight: 17,
+        fontSize: 15,
+        lineHeight: 20,
         color: theme.colors.textSecondary,
         ...Typography.default(),
     },

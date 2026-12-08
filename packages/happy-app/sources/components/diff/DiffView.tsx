@@ -205,6 +205,7 @@ export const DiffView: React.FC<DiffViewProps> = ({
                 const lineText = (
                     <Text
                         key={wrapLines ? `line-${hunkIndex}-${lineIndex}` : `line-text-${hunkIndex}-${lineIndex}`}
+                        selectable
                         numberOfLines={wrapLines ? undefined : 1}
                         style={{
                             ...Typography.mono(),

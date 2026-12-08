@@ -1,0 +1,37 @@
+appId: ${APP_ID}
+---
+# A fenced code block owns its long press for native text selection, even inside a message whose
+# normal long press lifts the whole block.
+- stopApp
+- launchApp:
+    stopApp: true
+- extendedWaitUntil:
+    visible:
+      id: "home-settings"
+    timeout: 120000
+- tapOn:
+    id: "home-settings"
+- scrollUntilVisible:
+    element:
+      id: "settings-developer-tools"
+    direction: DOWN
+    timeout: 30000
+- tapOn:
+    id: "settings-developer-tools"
+- scrollUntilVisible:
+    element:
+      id: "dev-message-demos"
+    direction: DOWN
+    timeout: 30000
+- tapOn:
+    id: "dev-message-demos"
+- scrollUntilVisible:
+    element:
+      text: ".*processUserDataWithValidationAndTransformation.*"
+    direction: DOWN
+    timeout: 60000
+- longPressOn: ".*processUserDataWithValidationAndTransformation.*"
+- extendedWaitUntil:
+    visible: "Copy|拷贝|复制"
+    timeout: 15000
+- takeScreenshot: "code-selection"
