@@ -806,9 +806,51 @@ function mapClaudeLogMessageToSessionEnvelopesInternal(
     }
 
     if (message.type === 'system') {
-        const subtype = (message as Record<string, unknown>).subtype;
-        const toolUseId = (message as Record<string, unknown>).tool_use_id;
-        const taskId = (message as Record<string, unknown>).task_id;
+        const system = message as Record<string, unknown>;
+        const subtype = system.subtype;
+        const toolUseId = system.tool_use_id;
+        const taskId = system.task_id;
+        const nonEmptyString = (value: unknown): string | undefined =>
+            typeof value === 'string' && value.length > 0 ? value : undefined;
+
+        /**
+         * A safeguard refusal is an event, not a log line.
+         *
+         * Claude writes `model_refusal_fallback` when its safeguards refuse a request and
+         * another model answers instead; the `informational` notice right before it says the
+         * response above was stopped and retried once. Both used to be dropped here, so the App
+         * only saw the model change in its header with no explanation. They carry no turn of
+         * their own — they happen inside the turn that hit the refusal.
+         */
+        if (subtype === 'model_refusal_fallback') {
+            const scope = system.scope === 'session' || system.scope === 'message' ? system.scope : undefined;
+            envelopes.push(createEnvelope('agent', {
+                t: 'safeguard',
+                kind: 'fallback',
+                ...(nonEmptyString(system.originalModel) ? { originalModel: nonEmptyString(system.originalModel) } : {}),
+                ...(nonEmptyString(system.fallbackModel) ? { fallbackModel: nonEmptyString(system.fallbackModel) } : {}),
+                ...(nonEmptyString(system.apiRefusalCategory) ? { category: nonEmptyString(system.apiRefusalCategory) } : {}),
+                ...(nonEmptyString(system.apiRefusalExplanation) ? { explanation: nonEmptyString(system.apiRefusalExplanation) } : {}),
+                ...(scope ? { scope } : {}),
+                ...(nonEmptyString(system.content) ? { detail: nonEmptyString(system.content) } : {}),
+            }, { turn: state.currentTurnId ?? undefined }));
+            return { currentTurnId: state.currentTurnId, envelopes };
+        }
+        if (subtype === 'informational') {
+            const content = nonEmptyString(system.content);
+            if (content && /safeguards stopped the response/i.test(content)) {
+                // The notice names the model by its display name ("Opus 5.5's safeguards …");
+                // there is no model code on this record, so keep whatever it says.
+                const named = content.match(/^(.+?)'s safeguards stopped the response/i);
+                envelopes.push(createEnvelope('agent', {
+                    t: 'safeguard',
+                    kind: 'stopped',
+                    ...(named ? { originalModel: named[1] } : {}),
+                    detail: content,
+                }, { turn: state.currentTurnId ?? undefined }));
+                return { currentTurnId: state.currentTurnId, envelopes };
+            }
+        }
 
         /**
          * A task lifecycle frame is not a tool result.

@@ -76,6 +76,68 @@ describe('mapClaudeLogMessageToSessionEnvelopes', () => {
         expect(result.envelopes).toHaveLength(0);
     });
 
+    it('maps a model_refusal_fallback system record to a safeguard envelope', () => {
+        const result = mapClaudeLogMessageToSessionEnvelopes({
+            type: 'system',
+            subtype: 'model_refusal_fallback',
+            uuid: 'r-1',
+            content: "Fable 5.1's safeguards flagged this message. Switched to Opus 5.",
+            level: 'warning',
+            trigger: 'refusal',
+            direction: 'retry',
+            scope: 'session',
+            originalModel: 'claude-fable-5-1',
+            fallbackModel: 'claude-opus-5',
+            apiRefusalCategory: 'frontier_llm',
+            apiRefusalExplanation: 'This request was blocked.',
+        } as any, { currentTurnId: null });
+
+        expect(result.currentTurnId).toBeNull();
+        expect(result.envelopes).toHaveLength(1);
+        expect(result.envelopes[0].role).toBe('agent');
+        expect(result.envelopes[0].ev).toEqual({
+            t: 'safeguard',
+            kind: 'fallback',
+            originalModel: 'claude-fable-5-1',
+            fallbackModel: 'claude-opus-5',
+            category: 'frontier_llm',
+            explanation: 'This request was blocked.',
+            scope: 'session',
+            detail: "Fable 5.1's safeguards flagged this message. Switched to Opus 5.",
+        });
+    });
+
+    it('maps the informational safeguard notice to a stopped safeguard envelope', () => {
+        const result = mapClaudeLogMessageToSessionEnvelopes({
+            type: 'system',
+            subtype: 'informational',
+            uuid: 'r-2',
+            content: "Opus 5.5's safeguards stopped the response above · continuing once with that noted",
+            level: 'notice',
+        } as any, { currentTurnId: 'turn-1' });
+
+        expect(result.currentTurnId).toBe('turn-1');
+        expect(result.envelopes).toHaveLength(1);
+        expect(result.envelopes[0].turn).toBe('turn-1');
+        expect(result.envelopes[0].ev).toEqual({
+            t: 'safeguard',
+            kind: 'stopped',
+            originalModel: 'Opus 5.5',
+            detail: "Opus 5.5's safeguards stopped the response above · continuing once with that noted",
+        });
+    });
+
+    it('leaves unrelated informational system records alone', () => {
+        const result = mapClaudeLogMessageToSessionEnvelopes({
+            type: 'system',
+            subtype: 'informational',
+            uuid: 'i-1',
+            content: 'Some unrelated notice',
+        } as any, { currentTurnId: null });
+
+        expect(result.envelopes).toHaveLength(0);
+    });
+
     it('maps user text to a user text envelope', () => {
         const result = mapClaudeLogMessageToSessionEnvelopes({
             type: 'user',

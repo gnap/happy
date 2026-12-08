@@ -1613,6 +1613,65 @@ describe('Zod Transform - WOLOG Content Normalization', () => {
             });
         });
 
+        it('normalizes a safeguard fallback envelope to an event row', () => {
+            const normalized = normalizeRawMessage('db-safeguard-1', null, 1, {
+                role: 'session',
+                content: {
+                    id: 'safeguard-env-1',
+                    time: 1,
+                    role: 'agent',
+                    turn: 'turn-1',
+                    ev: {
+                        t: 'safeguard',
+                        kind: 'fallback',
+                        originalModel: 'claude-opus-5-5',
+                        fallbackModel: 'claude-opus-5',
+                        category: 'frontier_llm',
+                        explanation: 'This request was blocked.',
+                        scope: 'session',
+                        detail: "Opus 5.5's safeguards flagged this session.",
+                    },
+                }
+            } as any);
+
+            expect(normalized?.role).toBe('event');
+            expect(normalized?.content).toEqual({
+                type: 'safeguard',
+                kind: 'fallback',
+                originalModel: 'claude-opus-5-5',
+                fallbackModel: 'claude-opus-5',
+                category: 'frontier_llm',
+                explanation: 'This request was blocked.',
+                scope: 'session',
+                detail: "Opus 5.5's safeguards flagged this session.",
+            });
+        });
+
+        it('leaves optional safeguard fields out of the event row', () => {
+            const normalized = normalizeRawMessage('db-safeguard-2', null, 1, {
+                role: 'session',
+                content: {
+                    id: 'safeguard-env-2',
+                    time: 1,
+                    role: 'agent',
+                    ev: {
+                        t: 'safeguard',
+                        kind: 'stopped',
+                        originalModel: 'Opus 5.5',
+                        detail: "Opus 5.5's safeguards stopped the response above",
+                    },
+                }
+            } as any);
+
+            expect(normalized?.role).toBe('event');
+            expect(normalized?.content).toEqual({
+                type: 'safeguard',
+                kind: 'stopped',
+                originalModel: 'Opus 5.5',
+                detail: "Opus 5.5's safeguards stopped the response above",
+            });
+        });
+
         it('normalizes thinking text events', () => {
             const normalized = normalizeRawMessage('db-2', null, 1, {
                 ...base,

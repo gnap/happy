@@ -41,6 +41,16 @@ describe('session protocol schemas', () => {
         durationMs: 1234,
       },
       { t: 'stop' },
+      {
+        t: 'safeguard',
+        kind: 'fallback',
+        originalModel: 'claude-opus-5-5',
+        fallbackModel: 'claude-opus-5',
+        category: 'frontier_llm',
+        explanation: 'This request was blocked.',
+        scope: 'session',
+      },
+      { t: 'safeguard', kind: 'stopped', detail: 'safeguards stopped the response above' },
     ];
 
     for (const event of events) {
@@ -58,6 +68,8 @@ describe('session protocol schemas', () => {
     expect(sessionEventSchema.safeParse({ t: 'start', title: 1 }).success).toBe(false);
     expect(sessionEventSchema.safeParse({ t: 'service' }).success).toBe(false);
     expect(sessionEventSchema.safeParse({ t: 'not-real' }).success).toBe(false);
+    expect(sessionEventSchema.safeParse({ t: 'safeguard' }).success).toBe(false);
+    expect(sessionEventSchema.safeParse({ t: 'safeguard', kind: 'unknown' }).success).toBe(false);
   });
 
   it('validates envelopes that include turn/subagent', () => {
