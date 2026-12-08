@@ -42,6 +42,7 @@ import { useRouter, useFocusEffect } from 'expo-router';
 import * as React from 'react';
 import { useMemo } from 'react';
 import { ActivityIndicator, Animated, Platform, Pressable, Text, View, PanResponder } from 'react-native';
+import { Gesture, GestureDetector } from 'react-native-gesture-handler';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useUnistyles } from 'react-native-unistyles';
 import { sessionIsRestarting } from '@/utils/sessionRestart';
@@ -178,6 +179,19 @@ export const SessionView = React.memo((props: { id: string }) => {
     const [activityDrawerOpen, setActivityDrawerOpen] = React.useState(false);
     const activityDrawerAvailable = Platform.OS === 'ios' && !activityRailShown;
     const railToggleVisible = !!session && (showActivityRail || activityDrawerAvailable);
+    /**
+     * The drawer's reveal target is a strip at the right edge of the session content. The body is
+     * inset by the landscape safe area, so the visible content edge is where an edge gesture can
+     * start; a strip inside the conversation column missed those touches.
+     */
+    const drawerEdgeSwipe = React.useMemo(() => Gesture.Pan()
+        .runOnJS(true)
+        .enabled(activityDrawerAvailable && !activityDrawerOpen)
+        .activeOffsetX([-10, 10])
+        .failOffsetY([-20, 20])
+        .onEnd((event) => {
+            if (event.translationX < -40) setActivityDrawerOpen(true);
+        }), [activityDrawerAvailable, activityDrawerOpen]);
     React.useEffect(() => {
         setActivityDrawerOpen(false);
     }, [sessionId]);
@@ -361,6 +375,25 @@ export const SessionView = React.memo((props: { id: string }) => {
                     />
                 )}
             </View>
+            {/* Right-edge reveal for the activity drawer: a 20pt strip on the session body's
+                visible right edge, present only while the panel is closed. */}
+            {session && activityDrawerAvailable && !activityDrawerOpen && (
+                <GestureDetector gesture={drawerEdgeSwipe}>
+                    <View
+                        testID="activity-drawer-edge"
+                        collapsable={false}
+                        style={{
+                            position: 'absolute',
+                            top: 0,
+                            bottom: 0,
+                            right: 0,
+                            width: 20,
+                            zIndex: 210,
+                        }}
+                    />
+                </GestureDetector>
+            )}
+
         </View>
     );
 
