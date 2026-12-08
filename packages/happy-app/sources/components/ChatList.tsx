@@ -264,9 +264,16 @@ const ChatListInternal = React.memo((props: {
         const timer = setTimeout(() => setSettleTick((tick) => tick + 1), wait + 50);
         return () => clearTimeout(timer);
     }, [props.messages[0]?.id, props.messages[0]?.createdAt]);
-    // Track whether the user is near the visual bottom (newest messages).
-    // In an inverted FlatList, offset 0 = visual bottom.
-    const isNearBottomRef = useRef(true);
+    /**
+     * Whether the conversation follows new messages.
+     *
+     * Staying at the newest row is only desirable while the reader is actually at the bottom.
+     * A running turn appends a tool row every few seconds; scrolling up to read them used to be
+     * undone by the next append, because "near the bottom" was a distance rather than a choice.
+     * The reader now takes over the moment they drag, and gets the follow back by returning to
+     * the bottom (release or momentum end within a few points of it).
+     */
+    const followNewestRef = useRef(true);
     const prevMessagesLengthRef = useRef(props.messages.length);
     /**
      * Whether the keyboard is up. A new message triggers a scroll to the newest row; doing that
@@ -760,17 +767,34 @@ const ChatListInternal = React.memo((props: {
      * Long enough to read a clock, short enough that it is gone by the time the reader is reading
      * the conversation again — the label is a peek, not a resident.
      */
+    // In an inverted list offset 0 is the visual bottom. These few points are the whole
+    // "at the bottom" band used to hand the follow back; anything looser keeps following
+    // while the reader is reading the last screenful of a running turn.
+    const BOTTOM_FOLLOW_SLOP = 24;
+    // A drag takes the list over at once, before the first scroll event settles. Any scroll that
+    // leaves the bottom band keeps it taken over — including a programmatic position change,
+    // which is what cache hydration uses to reveal older rows.
+    const handleScrollBeginDrag = useCallback(() => {
+        followNewestRef.current = false;
+    }, []);
     const handleScroll = useCallback((event: NativeSyntheticEvent<NativeScrollEvent>) => {
-        isNearBottomRef.current = event.nativeEvent.contentOffset.y < 80;
+        followNewestRef.current = event.nativeEvent.contentOffset.y <= BOTTOM_FOLLOW_SLOP;
+    }, []);
+    const resumeFollowIfAtBottom = useCallback((event: NativeSyntheticEvent<NativeScrollEvent>) => {
+        if (event.nativeEvent.contentOffset.y <= BOTTOM_FOLLOW_SLOP) {
+            followNewestRef.current = true;
+        }
     }, []);
 
-    // Auto-scroll to newest messages when new ones arrive, if already near the bottom.
+    // Follow new messages only while the reader has not taken the list over. Appends during a
+    // running turn are frequent; an animated scroll on each one is what made them look like the
+    // page was jumping. With the follow already at the bottom the offset needs no animation.
     useEffect(() => {
         const prev = prevMessagesLengthRef.current;
         const curr = props.messages.length;
         prevMessagesLengthRef.current = curr;
-        if (curr > prev && isNearBottomRef.current && !keyboardVisible.current) {
-            flatListRef.current?.scrollToOffset({ offset: 0, animated: true });
+        if (curr > prev && followNewestRef.current && !keyboardVisible.current) {
+            flatListRef.current?.scrollToOffset({ offset: 0, animated: false });
         }
     }, [rows]);
 
@@ -825,6 +849,9 @@ const ChatListInternal = React.memo((props: {
             onEndReached={handleEndReached}
             onEndReachedThreshold={0.3}
             onScroll={handleScroll}
+            onScrollBeginDrag={handleScrollBeginDrag}
+            onScrollEndDrag={resumeFollowIfAtBottom}
+            onMomentumScrollEnd={resumeFollowIfAtBottom}
             scrollEventThrottle={100}
             ListHeaderComponent={listHeader}
             ListFooterComponent={listFooter}
