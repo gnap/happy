@@ -38,6 +38,9 @@ const mocks = vi.hoisted(() => {
     cancelCalls: [] as string[],
     disposeCalls: 0,
     constructorArgs: null as any,
+    /** When true, sendPrompt stays pending until releasePrompt is called. */
+    holdPrompt: false,
+    releasePrompt: null as null | (() => void),
   };
 
   return {
@@ -147,6 +150,13 @@ vi.mock('./AcpBackend', () => ({
       mocks.backendState.prompts.push({ sessionId, prompt });
       for (const listener of mocks.backendState.listeners) {
         listener({ type: 'status', status: 'running' });
+      }
+      if (mocks.backendState.holdPrompt) {
+        await new Promise<void>((resolve) => {
+          mocks.backendState.releasePrompt = resolve;
+        });
+      }
+      for (const listener of mocks.backendState.listeners) {
         listener({ type: 'model-output', textDelta: 'hello' });
         listener({ type: 'tool-call', toolName: 'ReadFile', args: { path: 'README.md' }, callId: 'tool-1' });
         listener({ type: 'tool-result', toolName: 'ReadFile', result: { ok: true }, callId: 'tool-1' });
@@ -206,6 +216,8 @@ describe('runAcp', () => {
     mocks.backendState.cancelCalls = [];
     mocks.backendState.disposeCalls = 0;
     mocks.backendState.constructorArgs = null;
+    mocks.backendState.holdPrompt = false;
+    mocks.backendState.releasePrompt = null;
 
     mocks.mockApiCreate.mockResolvedValue({
       getOrCreateMachine: mocks.mockGetOrCreateMachine,
@@ -288,6 +300,98 @@ describe('runAcp', () => {
       expect(mocks.backendState.cancelCalls).toEqual(['acp-session-1']);
     });
 
+    await mocks.getKillHandler()!();
+    await runPromise;
+  });
+
+  it('ends a cancelled turn with status cancelled, not failed', async () => {
+    mocks.backendState.holdPrompt = true;
+    const runPromise = runAcp({
+      credentials: { token: 'token', encryption: { type: 'legacy', secret: new Uint8Array(32) } },
+      agentName: 'agy',
+      command: 'agy',
+      args: ['acp'],
+    });
+
+    await vi.waitFor(() => {
+      expect(mocks.getUserMessageHandler()).toBeTypeOf('function');
+    });
+
+    mocks.getUserMessageHandler()!({
+      role: 'user',
+      content: { type: 'text', text: 'Take a long time' },
+      meta: { permissionMode: 'yolo' },
+    });
+    await vi.waitFor(() => {
+      expect(mocks.backendState.prompts).toHaveLength(1);
+    });
+
+    const abortHandler = mocks.sessionHandlers.get('abort');
+    expect(abortHandler).toBeTypeOf('function');
+    await abortHandler!({});
+    // The real backend resolves sendPrompt when the cancel lands; release the mock the same way.
+    mocks.backendState.releasePrompt?.();
+
+    await vi.waitFor(() => {
+      const statuses = mocks.mockSession.sendSessionProtocolMessage.mock.calls
+        .map((call: any[]) => call[0]?.ev)
+        .filter((ev: any) => ev?.t === 'turn-end')
+        .map((ev: any) => ev.status);
+      expect(statuses).toContain('cancelled');
+      expect(statuses).not.toContain('failed');
+    });
+
+    await mocks.getKillHandler()!();
+    await runPromise;
+  });
+
+  it('interrupts the running turn when the App sends a steering prompt', async () => {
+    mocks.backendState.holdPrompt = true;
+    const runPromise = runAcp({
+      credentials: { token: 'token', encryption: { type: 'legacy', secret: new Uint8Array(32) } },
+      agentName: 'agy',
+      command: 'agy',
+      args: ['acp'],
+    });
+
+    await vi.waitFor(() => {
+      expect(mocks.getUserMessageHandler()).toBeTypeOf('function');
+    });
+
+    mocks.getUserMessageHandler()!({
+      role: 'user',
+      content: { type: 'text', text: 'First prompt' },
+      meta: { permissionMode: 'yolo' },
+    });
+    await vi.waitFor(() => {
+      expect(mocks.backendState.prompts).toHaveLength(1);
+    });
+
+    mocks.getUserMessageHandler()!({
+      role: 'user',
+      content: { type: 'text', text: 'Steering prompt' },
+      meta: { permissionMode: 'yolo', steering: true },
+    });
+
+    await vi.waitFor(() => {
+      expect(mocks.backendState.cancelCalls).toHaveLength(1);
+    });
+
+    // Let the interrupted sendPrompt unwind; the queued steering prompt then becomes a turn.
+    mocks.backendState.releasePrompt?.();
+    await vi.waitFor(() => {
+      expect(mocks.backendState.prompts.map((prompt) => prompt.prompt)).toEqual([
+        'First prompt',
+        'Steering prompt',
+      ]);
+      const statuses = mocks.mockSession.sendSessionProtocolMessage.mock.calls
+        .map((call: any[]) => call[0]?.ev)
+        .filter((ev: any) => ev?.t === 'turn-end')
+        .map((ev: any) => ev.status);
+      expect(statuses).toContain('cancelled');
+    });
+
+    mocks.backendState.releasePrompt?.();
     await mocks.getKillHandler()!();
     await runPromise;
   });
