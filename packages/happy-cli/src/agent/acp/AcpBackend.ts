@@ -109,6 +109,45 @@ export function resolveAcpApiKeyAuthMethod(
   }
   return authMethods?.some((method) => method.id === 'gemini-api-key') ? 'gemini-api-key' : null;
 }
+
+/**
+ * ACP SDK rejections are JSON-RPC error objects, not `Error` instances. `String(error)` turns them
+ * into `[object Object]`, which is how an `Authentication required` session/new failure used to
+ * reach the log and the user. Keep the code and message so the cause survives the retry wrapper.
+ */
+export function describeAcpError(agentName: string, error: unknown): string {
+  let detail: string;
+  if (error instanceof Error) {
+    detail = error.message;
+  } else if (error && typeof error === 'object') {
+    const record = error as { code?: unknown; message?: unknown; data?: unknown };
+    const code = typeof record.code === 'number' || typeof record.code === 'string' ? `code ${record.code}: ` : '';
+    const message = typeof record.message === 'string' && record.message.trim() ? record.message.trim() : '';
+    const data = record.data === undefined ? '' : ` (${formatAcpErrorData(record.data)})`;
+    detail = message || data ? `${code}${message}${data}` : JSON.stringify(error);
+  } else {
+    detail = String(error);
+  }
+
+  if (
+    (agentName === 'agy' || agentName === 'antigravity') &&
+    /authentication required|not authenticated|unauthenticated/i.test(detail)
+  ) {
+    return `${detail} — Antigravity needs GEMINI_API_KEY in its profile, or a Google login in agy`;
+  }
+  return detail;
+}
+
+function formatAcpErrorData(data: unknown): string {
+  if (typeof data === 'string') {
+    return data;
+  }
+  try {
+    return JSON.stringify(data);
+  } catch {
+    return String(data);
+  }
+}
 import {
   type TransportHandler,
   type StderrContext,
@@ -301,6 +340,8 @@ async function withRetry<T>(
     maxDelayMs: number;
     shouldRetry?: (error: Error) => boolean;
     onRetry?: (attempt: number, error: Error) => void;
+    /** Turns a non-Error rejection (ACP sends JSON-RPC error objects) into readable text. */
+    describeError?: (error: unknown) => string;
   }
 ): Promise<T> {
   let lastError: Error | null = null;
@@ -309,7 +350,9 @@ async function withRetry<T>(
     try {
       return await operation();
     } catch (error) {
-      lastError = error instanceof Error ? error : new Error(String(error));
+      lastError = error instanceof Error
+        ? error
+        : new Error(options.describeError ? options.describeError(error) : String(error));
 
       const shouldRetry = options.shouldRetry ? options.shouldRetry(lastError) : true;
       if (attempt < options.maxAttempts && shouldRetry) {
@@ -814,6 +857,7 @@ export class AcpBackend implements AgentBackend {
           baseDelayMs: RETRY_CONFIG.baseDelayMs,
           maxDelayMs: RETRY_CONFIG.maxDelayMs,
           shouldRetry: (error) => !isNonRetryableStartupError(error),
+          describeError: (error) => describeAcpError(this.options.agentName, error),
         }
       );
       logger.debug(`[AcpBackend] Initialize completed`);
@@ -884,6 +928,7 @@ export class AcpBackend implements AgentBackend {
           baseDelayMs: RETRY_CONFIG.baseDelayMs,
           maxDelayMs: RETRY_CONFIG.maxDelayMs,
           shouldRetry: (error) => !isNonRetryableStartupError(error),
+          describeError: (error) => describeAcpError(this.options.agentName, error),
         }
       );
       this.acpSessionId = sessionResponse.sessionId;
@@ -918,10 +963,10 @@ export class AcpBackend implements AgentBackend {
       // Log to file only, not console
       logger.debug('[AcpBackend] Error starting session:', error);
       if (!startupStatusErrorEmitted) {
-        this.emit({ 
-          type: 'status', 
-          status: 'error', 
-          detail: error instanceof Error ? error.message : String(error) 
+        this.emit({
+          type: 'status',
+          status: 'error',
+          detail: error instanceof Error ? error.message : describeAcpError(this.options.agentName, error)
         });
       }
       throw error;
