@@ -1,5 +1,5 @@
 import React from 'react';
-import { View, Text, ScrollView, TextInput, Pressable } from 'react-native';
+import { View, Text, ScrollView, Pressable } from 'react-native';
 import { useRouter, useLocalSearchParams, useNavigation } from 'expo-router';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
@@ -39,6 +39,7 @@ export default function TextSelectionScreen() {
         navigation.setOptions({
             headerRight: () => (
                 <Pressable
+                    testID="text-selection-copy"
                     onPress={handleCopyAll}
                     style={({ pressed }) => [
                         styles.copyButton,
@@ -85,28 +86,24 @@ export default function TextSelectionScreen() {
         );
     }
 
+    // The native TextSelection screen is a read-only selectable text inside a hairline card
+    // (16 margin, 22 radius, 16 padding) on the grouped background. Copy lives in the header.
     return (
-        <View style={[styles.container, { backgroundColor: theme.colors.surface }]}>
-            <ScrollView 
-                style={styles.textContainer} 
-                showsVerticalScrollIndicator={true}
-                contentContainerStyle={[
-                    styles.scrollContent,
-                    { paddingBottom: insets.bottom + 16 }
-                ]}
-            >
-                <TextInput
-                    style={[styles.textInput, { 
-                        color: theme.colors.text,
-                        backgroundColor: 'transparent'
-                    }]}
-                    value={fullText}
-                    multiline={true}
-                    editable={false}
-                    selectTextOnFocus={false}
-                    scrollEnabled={false}
-                />
-            </ScrollView>
+        <View style={[styles.container, { backgroundColor: theme.colors.groupped.background }]}>
+            <View testID="text-selection-card" style={[styles.card, { borderColor: theme.colors.divider }]}>
+                <ScrollView
+                    style={styles.textContainer}
+                    showsVerticalScrollIndicator={true}
+                    contentContainerStyle={[
+                        styles.scrollContent,
+                        { paddingBottom: insets.bottom + 16 },
+                    ]}
+                >
+                    <Text selectable style={[styles.text, { color: theme.colors.text }]}>
+                        {fullText}
+                    </Text>
+                </ScrollView>
+            </View>
         </View>
     );
 }
@@ -114,7 +111,7 @@ export default function TextSelectionScreen() {
 const styles = StyleSheet.create((theme) => ({
     container: {
         flex: 1,
-        backgroundColor: theme.colors.surface,
+        backgroundColor: theme.colors.groupped.background,
     },
     loadingText: {
         ...Typography.default(),
@@ -122,24 +119,25 @@ const styles = StyleSheet.create((theme) => ({
         textAlign: 'center',
         marginTop: 50,
     },
+    card: {
+        flex: 1,
+        margin: 16,
+        borderRadius: 22,
+        borderWidth: StyleSheet.hairlineWidth,
+        backgroundColor: 'transparent',
+        overflow: 'hidden',
+    },
     textContainer: {
         flex: 1,
-        padding: 16,
     },
     scrollContent: {
         flexGrow: 1,
+        padding: 16,
     },
-    textInput: {
-        ...Typography.mono(),
-        fontSize: 14,
-        lineHeight: 20,
-        color: theme.colors.text,
-        minHeight: 200,
-        textAlignVertical: 'top',
-        backgroundColor: 'transparent',
-        borderWidth: 0,
-        paddingHorizontal: 0,
-        paddingVertical: 0,
+    text: {
+        ...Typography.default(),
+        fontSize: 17,
+        lineHeight: 24,
     },
     copyButton: {
         padding: 8,

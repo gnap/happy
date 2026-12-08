@@ -120,6 +120,8 @@ export const zhHans: TranslationStructure = {
         title: '设置',
         connectedAccounts: '已连接账户',
         connectAccount: '连接账户',
+        connectClaude: '连接 Claude',
+        connectCommandInstruction: '在终端中运行此命令：',
         github: 'GitHub',
         machines: '设备',
         features: '功能',

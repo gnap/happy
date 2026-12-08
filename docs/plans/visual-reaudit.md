@@ -10,13 +10,12 @@ daemon 或 server。
 - RA2 ✅ 透明 header + 动态 scrim；composer 浮层化（消息从下面滚过、底部轻 fade、
   键盘贴住）；settled turn 只折叠 tool calls / task clusters，assistant text 永不折叠；
   长按 Copy/Select 在提起框内完成。
-- RA3 🟡 Profiles、Changelog、Restore、User 资料头、Friends 分组间距、Artifacts 列表已统一；
-  路由标题补齐。仍未改版：`settings/connect/claude`（占位页）、`text-selection`（已不被长按使用）。
-  Inbox 按用户决定不做（该路由也没有 UI 入口）。
+- RA3 ✅ Profiles、Changelog、Restore、Connect Claude、Select Text、User 资料头、Friends
+  分组间距、Artifacts 列表已统一；路由标题补齐。Inbox 按用户决定不做（该路由也没有 UI 入口）。
 - RA4 ✅ iPhone 横屏（iOS glass header、sidebar 分组头、activity drawer 右缘滑动）与
   iPad 横屏三栏（288 + chat 632 + 288）已实拍；drawer 的右缘滑动打开已补。
 - RA5 ⬜ Tauri Desktop shell 未开始。
-- 验证基线：`yarn typecheck`、web dev-loop 43 passed、iOS `chat-turns.yml`；unit 套件
+- 验证基线：`yarn typecheck`、web dev-loop 45 passed、iOS `chat-turns.yml`；unit 套件
   有 4 个既有失败（reducer ×2、apiGithub、accountProof），与这条线无关。
 
 ## 目标与边界
@@ -286,6 +285,13 @@ exit；长按阈值 400ms。原生 label 用 Plex 15；本仓库未注册 Plex S
     `connect.scanWithOtherPhone` / `useSecretKeyInstead` / `restoreInstruction` 全语言。
     实拍：`.dev-loop/artifacts/ios-restore-qr.png`、`ios-restore-secret-key.png`；
     web dev-loop 新增 `restore screens` 测试。
+  - Connect Claude 占位页改成一组 iOS inset card：26 圆角、30 深色 terminal tile、
+    monospace 命令、右侧 Copy；标题本地化为 `Connect Claude`。实拍
+    `.dev-loop/artifacts/ios-connect-claude.png`，web 测试 `connect Claude page`。
+  - Select Text 按原生 `TextSelectionViewController` 重做：grouped 背景、16 margin / 22
+    圆角 / 16 padding 的 hairline 卡、17 号正文、header Copy；dev 入口
+    `dev-text-selection` 仅用于验证。实拍 `.dev-loop/artifacts/ios-text-selection.png`，
+    web 测试 `text-selection screen`。
   - User 页 profile hero 卡改成 26 圆角、22/28 名字、15/20 用户名、15/22 bio；Friends
     分组去掉额外的 16pt margin，分组间距回到 24。
   - Artifacts 列表改成 `ItemList + ItemGroup + Item`（26 圆角卡、52 行、document tile），
@@ -315,7 +321,7 @@ exit；长按阈值 400ms。原生 label 用 Plex 15；本仓库未注册 Plex S
     `ios-landscape-ipad.png`（iPad Pro 11 M5 三栏）、
     `ios-portrait-after-header-pill.png`（竖屏回归）。
 - 未做：原生 `MessageLiftOverlay` 的 snapshot 预览（当前用 transform 等价）；代码/diff 行
-  的系统 callout 逐块对拍；`settings/connect/claude` 是占位页。Inbox 按用户决定不做。
+  的系统 callout 逐块对拍。Inbox 按用户决定不做。
 
 ## 验证
 

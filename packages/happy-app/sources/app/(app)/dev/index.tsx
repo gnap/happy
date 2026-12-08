@@ -18,6 +18,7 @@ import { getServerUrl, setServerUrl, validateServerUrl } from '@/sync/serverConf
 import { Switch } from '@/components/Switch';
 import { useUnistyles } from 'react-native-unistyles';
 import { setLastViewedVersion, getLatestVersion } from '@/changelog';
+import { storeTempText } from '@/sync/persistence';
 
 /** One decimal for small rates, none for large: enough to tell "idle" from "working". */
 function formatRate(rate: number | undefined): string {
@@ -345,6 +346,19 @@ export default function DevScreen() {
                     icon={<Ionicons name="layers-outline" size={28} color="#007AFF" />}
                     onPress={() => router.push('/dev/chat-turns')}
                     testID="dev-chat-turns"
+                />
+                <Item
+                    title="Select Text"
+                    subtitle="Read-only selectable text card"
+                    icon={<Ionicons name="text-outline" size={28} color="#007AFF" />}
+                    onPress={() => {
+                        const textId = storeTempText(
+                            'The quick brown fox jumps over the lazy dog.\n\n' +
+                            'Select any part of this text; Copy in the header takes all of it.',
+                        );
+                        router.push(`/text-selection?textId=${textId}`);
+                    }}
+                    testID="dev-text-selection"
                 />
                 <Item
                     title="Inverted List Test"

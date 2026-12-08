@@ -118,6 +118,8 @@ export const es: TranslationStructure = {
         title: 'Configuración',
         connectedAccounts: 'Cuentas conectadas',
         connectAccount: 'Conectar cuenta',
+        connectClaude: 'Conectar Claude',
+        connectCommandInstruction: 'Ejecuta este comando en tu terminal:',
         github: 'GitHub',
         machines: 'Máquinas',
         features: 'Características',

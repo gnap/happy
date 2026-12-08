@@ -117,6 +117,8 @@ export const en = {
         title: 'Settings',
         connectedAccounts: 'Connected Accounts',
         connectAccount: 'Connect account',
+        connectClaude: 'Connect Claude',
+        connectCommandInstruction: 'Run this command in your terminal:',
         github: 'GitHub',
         machines: 'Machines',
         features: 'Features',
