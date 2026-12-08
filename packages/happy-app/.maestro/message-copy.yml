@@ -41,7 +41,7 @@ appId: ${APP_ID}
 - longPressOn: "Can you help me debug my application.*"
 - extendedWaitUntil:
     visible:
-      id: "message-copy-menu"
+      id: "message-hold-menu"
     timeout: 15000
 - takeScreenshot: "copy-menu-user"
 - tapOn:
@@ -51,7 +51,7 @@ appId: ${APP_ID}
 - longPressOn: "I'll help you debug.*"
 - extendedWaitUntil:
     visible:
-      id: "message-copy-menu"
+      id: "message-hold-menu"
     timeout: 15000
 - takeScreenshot: "copy-menu-agent"
 - tapOn:
