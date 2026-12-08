@@ -71,12 +71,19 @@ export function getGeminiPermissionModes(translate: Translate): PermissionMode[]
 /**
  * Antigravity's ACP permission modes: `default`/`accept-edits`/`plan`. The App's keys stay in the
  * Claude vocabulary (`acceptEdits`); the ACP runner maps them to the agent's hyphenated value.
+ *
+ * `safe-yolo` and `yolo` are Happy-level modes, not ACP ones: Antigravity rejects `yolo` on
+ * `session/set_mode`, and its `auto` mode needs an OS terminal sandbox this harness may not have.
+ * The CLI accepts edits for `safe-yolo` and answers every permission request itself for `yolo`,
+ * so both stay in the catalog for active sessions too.
  */
 export function getAgyPermissionModes(translate: Translate): PermissionMode[] {
     return [
         { key: 'default', name: translate('agentInput.permissionMode.default'), description: null },
         { key: 'acceptEdits', name: translate('agentInput.permissionMode.acceptEdits'), description: null },
         { key: 'plan', name: translate('agentInput.permissionMode.plan'), description: null },
+        { key: 'safe-yolo', name: translate('agentInput.geminiPermissionMode.safeYolo'), description: null },
+        { key: 'yolo', name: translate('agentInput.geminiPermissionMode.yolo'), description: null },
     ];
 }
 
@@ -268,6 +275,26 @@ export function getHardcodedModelModes(flavor: AgentFlavor, translate: Translate
     return getClaudeModelModes();
 }
 
+/**
+ * The model name a person should read in the session header and Session Info.
+ *
+ * Claude and Codex report the provider's actual model in `metadata.sessionModel`. ACP harnesses
+ * publish the selected catalog code (`currentModelCode`) instead, so resolve that code through
+ * the same catalog the composer uses rather than showing "Default" for a model that is chosen.
+ */
+export function getSessionModelName(
+    metadata: Metadata | null | undefined,
+    preferredKey: string | null | undefined,
+    translate: Translate,
+): string | undefined {
+    const reported = metadata?.sessionModel?.trim();
+    if (reported) {
+        return reported;
+    }
+    const models = getAvailableModels(metadata?.flavor, metadata, translate);
+    return resolveCurrentOption(models, [preferredKey, metadata?.currentModelCode])?.name;
+}
+
 export function getAvailableModels(
     flavor: AgentFlavor,
     metadata: Metadata | null | undefined,
@@ -294,9 +321,16 @@ export function getAvailablePermissionModes(
         if (metadataModes.length > 0) {
             // ACP names the mode `accept-edits`; the App's message meta uses `acceptEdits`,
             // which the CLI maps back to the ACP value before switching.
-            return hackModes(metadataModes.map((mode) =>
+            const mapped = metadataModes.map((mode) =>
                 mode.key === 'accept-edits' ? { ...mode, key: 'acceptEdits' } : mode,
-            ));
+            );
+            // The ACP catalog cannot report the Happy-level modes. Keep them offered next to the
+            // modes Antigravity actually advertises.
+            const known = new Set(mapped.map((mode) => mode.key));
+            const happyLevelModes = getAgyPermissionModes(translate).filter((mode) =>
+                (mode.key === 'safe-yolo' || mode.key === 'yolo') && !known.has(mode.key),
+            );
+            return hackModes([...mapped, ...happyLevelModes]);
         }
         return hackModes(getAgyPermissionModes(translate));
     }

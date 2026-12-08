@@ -7,6 +7,7 @@ import {
     getCodexModelModes,
     getClaudePermissionModes,
     getDefaultModelKey,
+    getSessionModelName,
     mapMetadataOptions,
     resolveCurrentOption,
 } from './modelModeOptions';
@@ -86,11 +87,15 @@ describe('modelModeOptions', () => {
             'default',
             'acceptEdits',
             'plan',
+            'safe-yolo',
+            'yolo',
         ]);
         expect(getAvailablePermissionModes('agy', null, translate).map((mode) => mode.key)).toEqual([
             'default',
             'acceptEdits',
             'plan',
+            'safe-yolo',
+            'yolo',
         ]);
         expect(getAvailableModels('agy', null, translate).map((model) => model.key)[0]).toBe('gemini-4-neon');
     });
@@ -103,7 +108,26 @@ describe('modelModeOptions', () => {
                 { code: 'plan', value: 'Plan', description: null },
             ],
         } as any, translate);
-        expect(modes.map((mode) => mode.key)).toEqual(['default', 'acceptEdits', 'plan']);
+        expect(modes.map((mode) => mode.key)).toEqual(['default', 'acceptEdits', 'plan', 'safe-yolo', 'yolo']);
+    });
+
+    it('names an ACP session after its selected model, not "Default"', () => {
+        const metadata = {
+            flavor: 'agy',
+            currentModelCode: 'gemini-4-carbon',
+            models: [
+                { code: 'gemini-4-neon', value: 'Gemini 4 Neon', description: null },
+                { code: 'gemini-4-carbon', value: 'Gemini 4 Carbon', description: null },
+            ],
+        } as any;
+        expect(getSessionModelName(metadata, null, translate)).toBe('Gemini 4 Carbon');
+        expect(getSessionModelName(metadata, 'gemini-4-neon', translate)).toBe('Gemini 4 Neon');
+    });
+
+    it('prefers the provider-reported session model over the catalog name', () => {
+        expect(getSessionModelName({ flavor: 'claude', sessionModel: 'deepseek-v4-pro[1m]' } as any, null, translate))
+            .toBe('deepseek-v4-pro[1m]');
+        expect(getSessionModelName({ flavor: 'agy' } as any, null, translate)).toBeUndefined();
     });
 
     it('resolves the first matching preferred key', () => {

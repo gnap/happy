@@ -14,7 +14,7 @@ import { useSessionChannel } from '@/hooks/useSessionChannel';
 import { CHANNEL_ICONS } from '@/sync/machinePresence';
 import { getSessionName, useSessionStatus, formatOSPlatform, formatPathRelativeToHome, getSessionAvatarId, sessionRuntimeStatusText } from '@/utils/sessionUtils';
 import { agentPresentation } from '@/components/AgentTurnRow';
-import { getAvailablePermissionModes, resolveCurrentOption } from '@/components/modelModeOptions';
+import { getAvailablePermissionModes, getSessionModelName, resolveCurrentOption } from '@/components/modelModeOptions';
 import { getBuiltInProfile, getProfilesForAgent } from '@/sync/profileUtils';
 import { SANDBOX_ISOLATION_LABELS, type SandboxIsolationLevel } from '@/components/AgentInput';
 import { sessionRuntimeDisplay } from '@/utils/sessionRuntimeStatus';
@@ -570,7 +570,7 @@ function SessionInfoContent({ session }: { session: Session }) {
                                 <Text numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.6} style={{
                                     fontSize: 24, color: theme.colors.text, ...Typography.ui('semiBold'),
                                 }}>
-                                    {session.metadata?.sessionModel ?? t('profiles.defaultModel')}
+                                    {getSessionModelName(session.metadata, session.modelMode, t) ?? t('profiles.defaultModel')}
                                 </Text>
                                 <Text style={{ fontSize: 13, color: theme.colors.textSecondary, marginTop: 2, ...Typography.ui('regular') }}>
                                     {t('sessionInfo.modelLabel')}

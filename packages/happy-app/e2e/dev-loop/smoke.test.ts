@@ -1044,6 +1044,7 @@ test('a profile can be changed to the Antigravity type', async ({ context, page 
 });
 
 test('an Antigravity session uses its own model and effort scale', async ({ context, page }) => {
+    await page.setViewportSize({ width: 700, height: 900 });
     await seedIsolatedAuth(context);
     await page.goto('/');
     const row = page
@@ -1054,6 +1055,10 @@ test('an Antigravity session uses its own model and effort scale', async ({ cont
     await expect(row).toBeVisible({ timeout: 60_000 });
     await row.click();
     await expect(page.getByPlaceholder('Type a message ...')).toBeVisible({ timeout: 60_000 });
+
+    // The header reads the selected model through metadata.models/currentModelCode even when
+    // the session was created before the CLI published metadata.sessionModel.
+    await expect(page.getByText('Gemini 4 Neon', { exact: true })).toBeVisible();
 
     const selector = page.getByTestId('composer-model-selector');
     await expect(selector).toContainText('Gemini 4 Neon · High');
@@ -1068,7 +1073,20 @@ test('an Antigravity session uses its own model and effort scale', async ({ cont
     await expect(page.getByTestId('effort-option-xhigh')).toHaveCount(0);
     await page.getByTestId('effort-option-low').click();
     await expect(selector).toContainText('Gemini 4 Neon · Low');
+
+    // Antigravity has no ACP-level yolo; these are Happy-level modes the CLI enforces.
+    await page.getByTestId('composer-permission').click();
+    await expect(page.getByText('Safe YOLO', { exact: true })).toBeVisible();
+    await expect(page.getByText('YOLO', { exact: true })).toBeVisible();
+    await page.getByText('YOLO', { exact: true }).click();
+    await expect(page.getByTestId('composer-permission')).toContainText('YOLO');
     await screenshot(page, 'session-antigravity-effort');
+
+    const sessionId = page.url().split('/session/')[1]?.split(/[/?#]/)[0];
+    expect(sessionId).toBeTruthy();
+    await page.goto(`/session/${sessionId}/info`);
+    await expect(page.getByTestId('session-info-tile-model')).toContainText('Gemini 4 Neon');
+    await screenshot(page, 'session-info-antigravity-model');
 });
 
 test('the file viewer keeps a line gutter and a wrap switch', async ({ context, page }) => {
