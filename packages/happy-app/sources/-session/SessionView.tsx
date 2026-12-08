@@ -79,6 +79,7 @@ export const SessionView = React.memo((props: { id: string }) => {
     // Message-derived usage (reducer latestUsage). Declared before the header memo because the
     // header's model subtitle reads the real provider-reported model from it.
     const sessionUsage = useSessionUsage(sessionId);
+    const sessionChannel = useSessionChannel(sessionId);
     // The activity rail is where working-tree changes belong: the composer already carries the
     // controls that belong to writing a message.
     const isDataReady = useIsDataReady();
@@ -269,18 +270,19 @@ export const SessionView = React.memo((props: { id: string }) => {
         return {
             title: getSessionName(session),
             subtitle: session.metadata?.path ? formatPathRelativeToHome(session.metadata.path, session.metadata?.homeDir) : undefined,
-            rightSubtitle: resolveSessionModelLabel({
+            avatarId: getSessionAvatarId(session),
+            onAvatarPress: () => router.push(`/session/${sessionId}/info`),
+            channel: { kind: sessionChannel.channel, pinned: sessionChannel.pinned, link: sessionChannel.link },
+            modelLabel: resolveSessionModelLabel({
                 usageModel: sessionUsage?.model,
                 contextModel: sessionUsage?.contextModel,
                 configuredModel: session.metadata?.sessionModel,
             }),
-            avatarId: getSessionAvatarId(session),
-            onAvatarPress: () => router.push(`/session/${sessionId}/info`),
             isLive,
             flavor: session.metadata?.flavor || null,
             tintColor: isLive ? '#000' : '#8E8E93'
         };
-    }, [session, sessionUsage?.model, sessionUsage?.contextModel, waitingForFirstData, sessionId, router, isSessionOnline, sessionRuntime?.phase]);
+    }, [session, sessionUsage?.model, sessionUsage?.contextModel, waitingForFirstData, sessionId, router, isSessionOnline, sessionRuntime?.phase, sessionChannel]);
 
     const conversationColumn = (
         <View style={{ flex: 1, minWidth: 0 }}>

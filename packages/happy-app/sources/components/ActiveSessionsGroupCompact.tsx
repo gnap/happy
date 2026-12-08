@@ -1,6 +1,5 @@
 import React from 'react';
 import { View, Pressable, Platform } from 'react-native';
-import { Swipeable } from 'react-native-gesture-handler';
 import { Text } from '@/components/StyledText';
 import { router, useRouter } from 'expo-router';
 import { Session, Machine } from '@/sync/storageTypes';
@@ -30,7 +29,7 @@ const stylesheet = StyleSheet.create((theme, runtime) => ({
         paddingTop: 4,
     },
     containerCarded: {
-        backgroundColor: theme.colors.groupped.background,
+        backgroundColor: theme.colors.surface,
         paddingTop: 8,
     },
     containerSidebar: {
@@ -38,12 +37,10 @@ const stylesheet = StyleSheet.create((theme, runtime) => ({
     },
     projectCard: {
         overflow: 'hidden',
-        backgroundColor: theme.colors.surface,
+        backgroundColor: theme.colors.groupped.background,
     },
     projectCardCarded: {
-        marginHorizontal: 16,
-        borderRadius: 26,
-        backgroundColor: theme.colors.surface,
+        backgroundColor: 'transparent',
     },
     sectionHeader: {
         paddingTop: 16,
@@ -156,20 +153,6 @@ const stylesheet = StyleSheet.create((theme, runtime) => ({
         fontSize: 15,
         color: theme.colors.textSecondary,
         ...Typography.default('regular'),
-    },
-    swipeAction: {
-        width: 112,
-        height: '100%',
-        alignItems: 'center',
-        justifyContent: 'center',
-        backgroundColor: theme.colors.status.error,
-    },
-    swipeActionText: {
-        marginTop: 4,
-        fontSize: 12,
-        color: '#FFFFFF',
-        textAlign: 'center',
-        ...Typography.default('semiBold'),
     },
 }));
 
@@ -323,8 +306,6 @@ const CompactSessionRow = React.memo(({ session, selected, showBorder, carded }:
     const sessionName = getSessionName(session);
     const navigateToSession = useNavigateToSession();
     const hasSidebar = useHasSidebar();
-    const swipeableRef = React.useRef<Swipeable | null>(null);
-    const swipeEnabled = Platform.OS !== 'web';
 
     const [archivingSession, performArchive] = useHappyAction(async () => {
         const result = await sessionArchive(session.id, session.metadata?.machineId!);
@@ -340,7 +321,6 @@ const CompactSessionRow = React.memo(({ session, selected, showBorder, carded }:
     });
 
     const handleArchive = React.useCallback(() => {
-        swipeableRef.current?.close();
         Modal.alert(
             t('sessionInfo.archiveSession'),
             t('sessionInfo.archiveSessionConfirm'),
@@ -348,7 +328,7 @@ const CompactSessionRow = React.memo(({ session, selected, showBorder, carded }:
                 { text: t('common.cancel'), style: 'cancel' },
                 {
                     text: t('sessionInfo.archiveSession'),
-                    style: 'destructive',
+                    style: 'default',
                     onPress: performArchive
                 }
             ]
@@ -363,16 +343,9 @@ const CompactSessionRow = React.memo(({ session, selected, showBorder, carded }:
                 showBorder && styles.sessionRowWithBorder,
                 selected && styles.sessionRowSelected
             ]}
-            onPressIn={() => {
-                if (hasSidebar) {
-                    navigateToSession(session.id);
-                }
-            }}
-            onPress={() => {
-                if (!hasSidebar) {
-                    navigateToSession(session.id);
-                }
-            }}
+            onPress={() => navigateToSession(session.id)}
+            onLongPress={handleArchive}
+            delayLongPress={400}
         >
             <View style={styles.sessionContent}>
                 {/* Title line with status */}
@@ -440,31 +413,5 @@ const CompactSessionRow = React.memo(({ session, selected, showBorder, carded }:
         </Pressable>
     );
 
-    if (!swipeEnabled) {
-        return itemContent;
-    }
-
-    const renderRightActions = () => (
-        <Pressable
-            style={styles.swipeAction}
-            onPress={handleArchive}
-            disabled={archivingSession}
-        >
-            <Ionicons name="archive-outline" size={20} color="#FFFFFF" />
-            <Text style={styles.swipeActionText} numberOfLines={2}>
-                {t('sessionInfo.archiveSession')}
-            </Text>
-        </Pressable>
-    );
-
-    return (
-        <Swipeable
-            ref={swipeableRef}
-            renderRightActions={renderRightActions}
-            overshootRight={false}
-            enabled={!archivingSession}
-        >
-            {itemContent}
-        </Swipeable>
-    );
+    return itemContent;
 });

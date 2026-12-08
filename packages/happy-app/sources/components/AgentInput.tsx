@@ -8,8 +8,6 @@ import { MultiTextInput, KeyPressEvent } from './MultiTextInput';
 import { Typography } from '@/constants/Typography';
 import { PermissionMode, ModelMode } from './PermissionModeSelector';
 import { hapticsLight, hapticsError } from './haptics';
-import { StatusDot } from './StatusDot';
-import { CHANNEL_ICONS } from '@/sync/machinePresence';
 import type { GoalStatus } from '@/utils/goalUtils';
 import { SessionActivityBadges } from '@/components/SessionActivityBadges';
 import type { ActivityTask } from '@/utils/activityTasks';
@@ -359,11 +357,6 @@ const stylesheet = StyleSheet.create((theme, runtime) => ({
         fontSize: 11,
         ...Typography.default(),
     },
-    contextWarningText: {
-        fontSize: 11,
-        marginLeft: 8,
-        ...Typography.default(),
-    },
 
     // Button styles
     fileAttachment: {
@@ -467,54 +460,7 @@ const stylesheet = StyleSheet.create((theme, runtime) => ({
     },
 }));
 
-const getContextWarning = (contextSize: number, maxContextSize: number, alwaysShow: boolean = false, theme: Theme, contextPct?: number) => {
-    const percentageRemaining = contextPct
-        ? Math.max(0, Math.min(100, 100 - contextPct))
-        : Math.max(0, Math.min(100, 100 - (contextSize / maxContextSize) * 100));
-
-    if (percentageRemaining <= 5) {
-        return { text: t('agentInput.context.remaining', { percent: Math.round(percentageRemaining) }), color: theme.colors.warningCritical };
-    } else if (percentageRemaining <= 10) {
-        return { text: t('agentInput.context.remaining', { percent: Math.round(percentageRemaining) }), color: theme.colors.warning };
-    } else if (alwaysShow) {
-        return { text: t('agentInput.context.remaining', { percent: Math.round(percentageRemaining) }), color: theme.colors.warning };
-    }
-    return null;
-};
-
 const formatTokens = (n: number) => n >= 1_000_000 ? `${(n / 1_000_000).toFixed(1)}M` : n >= 1000 ? `${Math.round(n / 1000)}K` : String(n);
-
-const BREAKDOWN_LABELS: Record<string, string> = {
-    systemPrompt: 'System Prompt',
-    systemTools: 'System Tools',
-    customAgents: 'Custom Agents',
-    skills: 'Skills',
-    messages: 'Messages',
-    freeSpace: 'Free Space',
-};
-
-const ContextBreakdown = React.memo(({ breakdown }: { breakdown: NonNullable<AgentInputProps['usageData']>['contextBreakdown'] }) => {
-    const { theme } = useUnistyles();
-    if (!breakdown) return null;
-    return (
-        <View style={{ padding: 12, gap: 5 }}>
-            {(Object.keys(BREAKDOWN_LABELS) as (keyof typeof BREAKDOWN_LABELS)[]).map((key) => {
-                const value = (breakdown as Record<string, number>)[key];
-                if (value === undefined) return null;
-                return (
-                    <View key={key} style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}>
-                        <Text style={{ fontSize: 12, color: theme.colors.textSecondary, ...Typography.default() }}>
-                            {BREAKDOWN_LABELS[key]}
-                        </Text>
-                        <Text style={{ fontSize: 12, color: theme.colors.text, ...Typography.mono(), marginLeft: 16 }}>
-                            {formatTokens(value)}
-                        </Text>
-                    </View>
-                );
-            })}
-        </View>
-    );
-});
 
 /** The last summary this logged, so the composer's channel appears once per change. */
 let lastComposerChannelLogged: string | null = null;
@@ -534,10 +480,6 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
      * channel it names is doing.
      */
     const channelLink = props.connectionStatus?.channel?.link ?? null;
-    const channelTint = channelLink === 'connected' ? theme.colors.status.connected
-        : channelLink === 'connecting' ? theme.colors.status.connecting
-            : channelLink === 'off' ? theme.colors.status.disconnected
-                : null;
     // What the glyph beside the composer decided, once per change — the same question the header's
     // icons answer, asked about the session on screen. "The icon is blue and the LAN works" is only
     // diagnosable if the glyph says which channel it named and what that channel's link was.
@@ -632,20 +574,15 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
     // Calculate context warning - use CLI /context pct when available
     const contextPct = props.usageData?.contextPct;
     const effectiveMaxContext = props.usageData?.contextWindowTokens ?? props.maxContextSize ?? DEFAULT_MAX_CONTEXT_SIZE;
-    const contextWarning = props.usageData?.contextSize
-        ? getContextWarning(props.usageData.contextSize, effectiveMaxContext, props.alwaysShowContextSize ?? false, theme, contextPct)
-        : null;
 
     // Progress bar fill level: use contextPct from CLI, or calculate
     const contextFillPct = contextPct ?? (props.usageData?.contextSize && effectiveMaxContext > 0
         ? Math.min(100, (props.usageData.contextSize / effectiveMaxContext) * 100)
         : 0);
-    const showContextBar = contextFillPct > 0 && (props.alwaysShowContextSize || contextFillPct >= 70);
     const contextBarColor = contextFillPct >= 95 ? theme.colors.warningCritical
         : contextFillPct >= 80 ? theme.colors.warning
         : theme.colors.textSecondary;
-    const [showContextBreakdown, setShowContextBreakdown] = React.useState(false);
-    const contextLeaveTimer = React.useRef<ReturnType<typeof setTimeout> | null>(null);
+    const [showContextReadout, setShowContextReadout] = React.useState(false);
 
     const agentInputEnterToSend = useSetting('agentInputEnterToSend');
 
@@ -1374,7 +1311,7 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
                 )}
 
                 {/* Connection status, context warning, and permission mode */}
-                {(props.connectionStatus || contextWarning || props.usageData?.contextSize || displayPermissionMode || props.modelMode) && (
+                {(props.connectionStatus || displayPermissionMode || props.modelMode) && (
                     <View style={{
                         flexDirection: 'row',
                         alignItems: 'center',
@@ -1386,113 +1323,6 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
                         <View style={{ flexDirection: 'row', alignItems: 'center', flex: 1, gap: 11 }}>
                             {props.connectionStatus && (
                                 <>
-                                    <View style={{ flexDirection: 'row', alignItems: 'center', gap: 4 }}>
-                                        <StatusDot
-                                            color={channelTint ?? props.connectionStatus.dotColor}
-                                            isPulsing={props.connectionStatus.isPulsing}
-                                            size={props.connectionStatus.channel ? 12 : 6}
-                                            icon={props.connectionStatus.channel ? CHANNEL_ICONS[props.connectionStatus.channel.kind] : undefined}
-                                        />
-                                        {props.connectionStatus.channel?.pinned && (
-                                            <Ionicons name="pin" size={9} color={channelTint ?? props.connectionStatus.dotColor} />
-                                        )}
-                                        <Text style={{
-                                            fontSize: 11,
-                                            color: props.connectionStatus.color,
-                                            ...Typography.default()
-                                        }}>
-                                            {props.connectionStatus.text}
-                                        </Text>
-                                    </View>
-                                    {/* CLI Status - only shown when provided (wizard only) */}
-                                    {props.connectionStatus.cliStatus && (
-                                        <>
-                                            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 4 }}>
-                                                <Text style={{
-                                                    fontSize: 11,
-                                                    color: props.connectionStatus.cliStatus.claude
-                                                        ? theme.colors.success
-                                                        : theme.colors.textDestructive,
-                                                    ...Typography.default()
-                                                }}>
-                                                    {props.connectionStatus.cliStatus.claude ? '✓' : '✗'}
-                                                </Text>
-                                                <Text style={{
-                                                    fontSize: 11,
-                                                    color: props.connectionStatus.cliStatus.claude
-                                                        ? theme.colors.success
-                                                        : theme.colors.textDestructive,
-                                                    ...Typography.default()
-                                                }}>
-                                                    claude
-                                                </Text>
-                                            </View>
-                                            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 4 }}>
-                                                <Text style={{
-                                                    fontSize: 11,
-                                                    color: props.connectionStatus.cliStatus.codex
-                                                        ? theme.colors.success
-                                                        : theme.colors.textDestructive,
-                                                    ...Typography.default()
-                                                }}>
-                                                    {props.connectionStatus.cliStatus.codex ? '✓' : '✗'}
-                                                </Text>
-                                                <Text style={{
-                                                    fontSize: 11,
-                                                    color: props.connectionStatus.cliStatus.codex
-                                                        ? theme.colors.success
-                                                        : theme.colors.textDestructive,
-                                                    ...Typography.default()
-                                                }}>
-                                                    codex
-                                                </Text>
-                                            </View>
-                                            {props.connectionStatus.cliStatus.cursor !== undefined && (
-                                                <View style={{ flexDirection: 'row', alignItems: 'center', gap: 4 }}>
-                                                    <Text style={{
-                                                        fontSize: 11,
-                                                        color: props.connectionStatus.cliStatus.cursor
-                                                            ? theme.colors.success
-                                                            : theme.colors.textDestructive,
-                                                        ...Typography.default()
-                                                    }}>
-                                                        {props.connectionStatus.cliStatus.cursor ? '✓' : '✗'}
-                                                    </Text>
-                                                    <Text style={{
-                                                        fontSize: 11,
-                                                        color: props.connectionStatus.cliStatus.cursor
-                                                            ? theme.colors.success
-                                                            : theme.colors.textDestructive,
-                                                        ...Typography.default()
-                                                    }}>
-                                                        cursor
-                                                    </Text>
-                                                </View>
-                                            )}
-                                            {props.connectionStatus.cliStatus.gemini !== undefined && (
-                                                <View style={{ flexDirection: 'row', alignItems: 'center', gap: 4 }}>
-                                                    <Text style={{
-                                                        fontSize: 11,
-                                                        color: props.connectionStatus.cliStatus.gemini
-                                                            ? theme.colors.success
-                                                            : theme.colors.textDestructive,
-                                                        ...Typography.default()
-                                                    }}>
-                                                        {props.connectionStatus.cliStatus.gemini ? '✓' : '✗'}
-                                                    </Text>
-                                                    <Text style={{
-                                                        fontSize: 11,
-                                                        color: props.connectionStatus.cliStatus.gemini
-                                                            ? theme.colors.success
-                                                            : theme.colors.textDestructive,
-                                                        ...Typography.default()
-                                                    }}>
-                                                        gemini
-                                                    </Text>
-                                                </View>
-                                            )}
-                                        </>
-                                    )}
                                     {/* Everything the session has in flight — the goal it is aiming
                                         at and the work it started — as one count; the details are a
                                         hover (desktop) or a long press (phone) away. */}
@@ -1508,140 +1338,7 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
                                     ) : null}
                                 </>
                             )}
-                            {(contextWarning || props.usageData?.contextSize) && (
-                                <>
-                                    <View
-                                        {...(Platform.OS === 'web' ? {
-                                            onMouseEnter: () => {
-                                                if (contextLeaveTimer.current) {
-                                                    clearTimeout(contextLeaveTimer.current);
-                                                    contextLeaveTimer.current = null;
-                                                }
-                                                setShowContextBreakdown(true);
-                                            },
-                                            onMouseLeave: () => {
-                                                contextLeaveTimer.current = setTimeout(() => {
-                                                    setShowContextBreakdown(false);
-                                                }, 200);
-                                            },
-                                        } : {})}
-                                    >
-                                        <Pressable
-                                            onLongPress={Platform.OS !== 'web'
-                                                ? () => setShowContextBreakdown(true)
-                                                : undefined}
-                                            delayLongPress={400}
-                                            style={({ pressed }) => ({
-                                                opacity: pressed ? 0.6 : 1,
-                                            })}
-                                        >
-                                            <Text style={{
-                                                fontSize: 11,
-                                                color: contextWarning?.color ?? theme.colors.textSecondary,
-                                                marginLeft: props.connectionStatus ? 8 : 0,
-                                                ...Typography.default()
-                                            }}>
-                                                {!props.usageData?.contextSize && props.connectionStatus ? '• ' : ''}
-                                                {props.usageData?.contextSize
-                                                    ? (props.usageData.contextSize >= 1_000_000
-                                                        ? `${(props.usageData.contextSize / 1_000_000).toFixed(1)}M`
-                                                        : props.usageData.contextSize >= 1000
-                                                        ? `${Math.round(props.usageData.contextSize / 1000)}K`
-                                                        : String(props.usageData.contextSize))
-                                                    : ''}
-                                                {props.usageData?.contextSize && props.usageData?.contextWindowTokens
-                                                    ? ` / ${props.usageData.contextWindowTokens >= 1_000_000
-                                                        ? `${(props.usageData.contextWindowTokens / 1_000_000).toFixed(1)}M`
-                                                        : `${Math.round(props.usageData.contextWindowTokens / 1000)}K`}`
-                                                    : ''}
-                                                {props.usageData?.contextSize && contextPct ? ` (${contextPct}%)` : ''}
-                                            </Text>
-                                        </Pressable>
-                                    </View>
-                                    {showContextBreakdown && (
-                                        <>
-                                            {Platform.OS !== 'web' && (
-                                                <TouchableWithoutFeedback onPress={() => setShowContextBreakdown(false)}>
-                                                    <View style={{
-                                                        position: 'absolute',
-                                                        top: -500, left: -200, right: -200, bottom: -500,
-                                                        zIndex: 1000,
-                                                    }} />
-                                                </TouchableWithoutFeedback>
-                                            )}
-                                            <View style={{
-                                                position: 'absolute',
-                                                bottom: '100%',
-                                                left: 0,
-                                                zIndex: 1001,
-                                                width: Math.min(screenWidth - 32, 320),
-                                                paddingBottom: 4,
-                                            }}
-                                                {...(Platform.OS === 'web' ? {
-                                                    onMouseEnter: () => {
-                                                        if (contextLeaveTimer.current) {
-                                                            clearTimeout(contextLeaveTimer.current);
-                                                            contextLeaveTimer.current = null;
-                                                        }
-                                                    },
-                                                    onMouseLeave: () => {
-                                                        contextLeaveTimer.current = setTimeout(() => {
-                                                            setShowContextBreakdown(false);
-                                                        }, 200);
-                                                    },
-                                                } : {})}
-                                            >
-                                                <FloatingOverlay maxHeight={420}>
-                                                    {/* Per-turn usage stats */}
-                                                    {(props.usageData?.inputTokens != null || props.usageData?.outputTokens != null) && (
-                                                        <View style={{ paddingHorizontal: 12, paddingTop: 12, marginBottom: props.usageData?.contextBreakdown ? 2 : 0 }}>
-                                                            <Text style={{ fontSize: 10, fontWeight: '600', color: theme.colors.textSecondary, marginBottom: 4, ...Typography.default('semiBold') }}>
-                                                                Turn usage
-                                                            </Text>
-                                                            <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6 }}>
-                                                                {props.usageData?.inputTokens != null && (
-                                                                    <Text style={{ fontSize: 10, color: theme.colors.text, ...Typography.default() }}>
-                                                                        in {formatTokens(props.usageData.inputTokens)}
-                                                                    </Text>
-                                                                )}
-                                                                {props.usageData?.outputTokens != null && (
-                                                                    <Text style={{ fontSize: 10, color: theme.colors.text, ...Typography.default() }}>
-                                                                        out {formatTokens(props.usageData.outputTokens)}
-                                                                    </Text>
-                                                                )}
-                                                                {props.usageData?.cacheRead != null && props.usageData.cacheRead > 0 && (
-                                                                    <Text style={{ fontSize: 10, color: theme.colors.textSecondary, ...Typography.default() }}>
-                                                                        cache {formatTokens(props.usageData.cacheRead)}
-                                                                    </Text>
-                                                                )}
-                                                            </View>
-                                                            {props.usageData?.cacheCreationBreakdown && (
-                                                                <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6, marginTop: 4 }}>
-                                                                    <Text style={{ fontSize: 10, color: theme.colors.textSecondary, ...Typography.default() }}>
-                                                                        5m {formatTokens(props.usageData.cacheCreationBreakdown.ephemeral5m)}
-                                                                    </Text>
-                                                                    <Text style={{ fontSize: 10, color: theme.colors.textSecondary, ...Typography.default() }}>
-                                                                        1h {formatTokens(props.usageData.cacheCreationBreakdown.ephemeral1h)}
-                                                                    </Text>
-                                                                </View>
-                                                            )}
-                                                        </View>
-                                                    )}
-                                                    {props.usageData?.contextBreakdown && (
-                                                        <>
-                                                            {(props.usageData?.inputTokens != null) && (
-                                                                <View style={{ borderTopWidth: 0.5, borderTopColor: theme.colors.textSecondary + '40', marginBottom: 8, marginHorizontal: 12 }} />
-                                                            )}
-                                                            <ContextBreakdown breakdown={props.usageData.contextBreakdown} />
-                                                        </>
-                                                    )}
-                                                </FloatingOverlay>
-                                            </View>
-                                        </>
-                                    )}
-                                </>
-                            )}
-                        </View>
+                                                    </View>
                         <View style={{
                             flexDirection: 'column',
                             alignItems: 'flex-end',
@@ -1666,22 +1363,6 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
                         </View>
                     </View>
                 )}
-
-                {/* Context usage progress bar */}
-                {showContextBar ? (
-                    <View style={{
-                        height: 2,
-                        backgroundColor: theme.colors.surfacePressed,
-                        marginHorizontal: 16,
-                        marginBottom: 2,
-                    }}>
-                        <View style={{
-                            height: 2,
-                            width: `${Math.min(100, contextFillPct)}%`,
-                            backgroundColor: contextBarColor,
-                        }} />
-                    </View>
-                ) : null}
 
                 {/* Sandbox isolation picker overlay */}
                 {showSandboxIsolation && (
@@ -2114,6 +1795,41 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
                         </View>
                     </View>
                 </View>
+                {contextFillPct > 0 && (
+                    <View style={{
+                        flexDirection: 'row',
+                        alignItems: 'center',
+                        alignSelf: 'flex-start',
+                        marginLeft: 10,
+                        marginTop: 6,
+                        height: 20,
+                        gap: 6,
+                    }}>
+                        <Pressable
+                            testID="context-meter"
+                            hitSlop={{ top: 12, bottom: 12, left: 12, right: 12 }}
+                            onPress={() => {
+                                setShowContextReadout(true);
+                                setTimeout(() => setShowContextReadout(false), 4000);
+                            }}
+                            style={{ width: 64, height: 4, borderRadius: 2, backgroundColor: theme.colors.divider, overflow: 'hidden' }}
+                        >
+                            <View style={{
+                                width: `${Math.min(100, contextFillPct)}%`,
+                                height: '100%',
+                                borderRadius: 2,
+                                backgroundColor: contextBarColor,
+                                opacity: contextFillPct >= 70 ? 1 : 0.72,
+                            }} />
+                        </Pressable>
+                        {showContextReadout ? (
+                            <Text style={{ fontSize: 11, color: theme.colors.textSecondary, ...Typography.default() }}>
+                                {contextPct ? `~${Math.round(contextPct)}% ` : ''}
+                                {formatTokens(props.usageData?.contextSize ?? 0)} / {formatTokens(props.usageData?.contextWindowTokens ?? effectiveMaxContext)}
+                            </Text>
+                        ) : null}
+                    </View>
+                )}
             </View>
         </View>
     );

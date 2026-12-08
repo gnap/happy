@@ -1,7 +1,7 @@
 appId: ${APP_ID}
 ---
-# The phone conversation header: the centred title/info capsule, the actual model, and the
-# inspector toggle at the top right. Tapping the toggle opens the same inspector as the edge swipe.
+# The phone conversation header: the centred title/online capsule and the inspector toggle at
+# the top right. The actual model now sits in the composer status row.
 - stopApp
 - launchApp:
     stopApp: true
