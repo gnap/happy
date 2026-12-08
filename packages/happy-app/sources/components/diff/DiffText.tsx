@@ -99,6 +99,7 @@ export const DiffText = React.memo(function DiffText({ diffContent, wrapLines = 
                         </View>
                         <Text
                             testID={`diff-line-${index}`}
+                            selectable
                             style={[lineStyle, wrapLines ? { flex: 1 } : { flexShrink: 0 }]}
                         >
                             {line.content || ' '}

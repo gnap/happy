@@ -15,14 +15,15 @@ Status: RA1–RA4 implemented, RA5 deferred until Mac review, 2026-12-08. 这条
 - RA4 ✅ iPhone 横屏（iOS glass header、sidebar 分组头、activity drawer 右缘滑动）与
   iPad 横屏三栏（288 + chat 632 + 288）已实拍；drawer 的右缘滑动打开已补。
 - 会话列表（2026-12-08）：每行一张 16 margin / 26 圆角 / 8 gap 的灰色卡片（白页），
-  40 avatar、15 标题；不再按 worktree/main 分支改行高或字号。长按在线会话 = 归档，
+  40 avatar、15 标题、15/20 副标题、14/18 日期头、13/22 时间、14/18 归档；不再按
+  worktree/main 分支改行高或字号。长按在线会话 = 归档，
   已归档 = 删除（红色）；SessionsList 与 ActiveSessionsGroup 的左滑都已移除。
 - 会话页 chrome（2026-12-08）：标题胶囊居中；胶囊内通道图标 + 在线状态居中且同一 14pt
   行盒；实际模型在胶囊外右上、sidebar toggle 左侧（不设宽度上限，完整显示；只有与胶囊相挤时
   才收缩）。composer 左下不再显示 token 数字，
   改为 64×4 的上下文条，点按显示 ~% / tokens 4 秒。
 - RA5 ⏸ Tauri Desktop shell 按用户要求挂起：当前在 iPad 上无法审核桌面产出，等回到 Mac
-  再开始。iPad 可审的残留项：代码/diff 行的系统 callout 逐块对拍。
+  再开始。iPad 可审的视觉残留项已清空。
 - 验证基线：`yarn typecheck`、web dev-loop 45 passed、iOS `chat-turns.yml`；unit 套件
   有 4 个既有失败（reducer ×2、apiGithub、accountProof），与这条线无关。
 
@@ -328,13 +329,17 @@ exit；长按阈值 400ms。原生 label 用 Plex 15；本仓库未注册 Plex S
     `ios-landscape-activity-drawer.png`（iPhone drawer）、
     `ios-landscape-ipad.png`（iPad Pro 11 M5 三栏）、
     `ios-portrait-after-header-pill.png`（竖屏回归）。
-- 未做：代码/diff 行的系统 callout 逐块对拍。Inbox 按用户决定不做。
+- 未做：无。Inbox 按用户决定不做。
 
 - 会话列表对齐：`SessionsList`/`ActiveSessionsGroup`/`Compact` 统一每行一张卡片（16/26/8，
   灰卡白页）；移除 `isWorktree` 的 32/42 avatar 与 13 号标题分支，行高统一 68、标题 15。
   左滑删除改为长按：未归档会话弹 `Archive Session`（默认色），归档会话弹 `Delete Session`
   （destructive）；活跃组同样只归档。实拍：`.dev-loop/artifacts/ios-home-list-unified.png`、
   `ios-session-long-press-{archive,delete}.png`。
+- 代码/diff 选择：代码块与 diff 行默认 `selectable`，长按显示系统 Copy callout；代码块
+  触碰时会通知 message hold 放弃同一次长按，避免提起整条消息。实拍：
+  `.dev-loop/artifacts/ios-{code,diff}-selection.png`；iOS `code-selection.yml`、
+  `diff-selection.yml` 通过。
 - 长按抬起改为原生同款：`MessageView` 在长按开始时用 `react-native-view-shot` 截取消息
   容器，`MessageHoldOverlay` 的提起卡显示这张 snapshot（保留 markdown/附件/工具行的真实
   排版），不再用纯文本近似；截取失败或 web 仍回退到文本卡。实拍：
@@ -344,7 +349,8 @@ exit；长按阈值 400ms。原生 label 用 Plex 15；本仓库未注册 Plex S
   连接指示与精确 token 数字。上下文条 64×4 放在输入框左下，点按显示 `~% / tokens` 4 秒。
   实拍：`.dev-loop/artifacts/ios-chat-header-unified.png`。
 - 验证：`yarn typecheck`；web dev-loop **45 passed / 4 skipped**；iOS `chat-header.yml`、
-  `session-long-press.yml`、`message-copy.yml`、`restore-dev-account.yml` 通过。
+  `session-long-press.yml`、`message-copy.yml`、`code-selection.yml`、`diff-selection.yml`、
+  `restore-dev-account.yml` 通过。
 
 ## 验证
 

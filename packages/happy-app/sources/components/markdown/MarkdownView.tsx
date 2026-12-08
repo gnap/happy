@@ -13,6 +13,7 @@ import { SimpleSyntaxHighlighter } from '../SimpleSyntaxHighlighter';
 import { Modal } from '@/modal';
 import { useLocalSetting } from '@/sync/storage';
 import { storeTempText } from '@/sync/persistence';
+import { noteCodeBlockTouch } from './codeSelection';
 import { useRouter } from 'expo-router';
 import { MermaidRenderer } from './MermaidRenderer';
 import { MathRenderer } from './MathRenderer';
@@ -274,12 +275,13 @@ function RenderCodeBlock(props: { content: string, language: string | null, firs
     return (
         <View
             style={[style.codeBlock, props.first && style.first, props.last && style.last]}
+            onTouchStart={noteCodeBlockTouch}
             // @ts-ignore - Web only events
             onMouseEnter={() => setIsHovered(true)}
             // @ts-ignore - Web only events
             onMouseLeave={() => setIsHovered(false)}
         >
-            {props.language && <Text selectable={props.selectable} style={style.codeLanguage}>{props.language}</Text>}
+            {props.language && <Text selectable style={style.codeLanguage}>{props.language}</Text>}
             <ScrollView
                 style={{ flexGrow: 0, flexShrink: 0 }}
                 horizontal={true}
@@ -289,7 +291,7 @@ function RenderCodeBlock(props: { content: string, language: string | null, firs
                 <SimpleSyntaxHighlighter
                     code={props.content}
                     language={props.language}
-                    selectable={props.selectable}
+                    selectable
                 />
             </ScrollView>
             <View

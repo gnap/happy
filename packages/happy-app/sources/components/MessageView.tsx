@@ -20,6 +20,7 @@ import { encodeFilePathParam } from '@/utils/filePathParam';
 import { formatMessageTime } from '@/sync/messageDividers';
 import { MessageHoldOverlay, HoldAnchor } from './MessageHoldOverlay';
 import { captureRef } from 'react-native-view-shot';
+import { codeBlockTouchedRecently } from './markdown/codeSelection';
 import { hapticsLight } from './haptics';
 
 const IMAGE_ATTACHMENT_MIME_TYPES = new Set([
@@ -85,6 +86,8 @@ export const MessageView = React.memo(function MessageView(props: {
   const containerRef = React.useRef<View>(null);
   const onLongPressCopy = React.useCallback(async (text: string, eventOrAnchor: any) => {
     if (!text) return;
+    // A code block's long press belongs to native text selection, not the message hold.
+    if (codeBlockTouchedRecently()) return;
     hapticsLight();
     const given = eventOrAnchor && typeof eventOrAnchor.x === 'number' && typeof eventOrAnchor.y === 'number'
       ? eventOrAnchor as HoldAnchor

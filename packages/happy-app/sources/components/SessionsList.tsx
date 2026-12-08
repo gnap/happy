@@ -72,11 +72,11 @@ const stylesheet = StyleSheet.create((theme) => ({
         backgroundColor: 'transparent',
     },
     headerText: {
-        fontSize: 11,
+        fontSize: 14,
+        lineHeight: 18,
         fontWeight: '600',
         color: theme.colors.groupped.sectionTitle,
-        letterSpacing: 0.7,
-        textTransform: 'uppercase',
+        letterSpacing: 0.1,
         ...Typography.default('semiBold'),
     },
     /** "Show archived" / "Hide archived", between two hairlines at the end of the live list. */
@@ -111,7 +111,8 @@ const stylesheet = StyleSheet.create((theme) => ({
         gap: 4,
     },
     archiveToggleLabel: {
-        fontSize: 13,
+        fontSize: 14,
+        lineHeight: 18,
         color: theme.colors.textSecondary,
         ...Typography.default('semiBold'),
     },
@@ -259,6 +260,7 @@ const stylesheet = StyleSheet.create((theme) => ({
     sessionTime: {
         marginLeft: 8,
         fontSize: 13,
+        lineHeight: 22,
         color: theme.colors.textSecondary,
         ...Typography.default('regular'),
     },
@@ -291,8 +293,8 @@ const stylesheet = StyleSheet.create((theme) => ({
         color: theme.colors.textSecondary,
     },
     sessionSubtitle: {
-        fontSize: 13,
-        lineHeight: 17,
+        fontSize: 15,
+        lineHeight: 20,
         color: theme.colors.textSecondary,
         ...Typography.default(),
     },
