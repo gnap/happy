@@ -14,6 +14,11 @@ import { bridgeDir, bridgeLockFile, bridgeMessagesFile, bridgeSocketPath, bridge
 import { isPidAlive } from './registry';
 import { startBridgeServer } from './server';
 import { BridgeStore, writeFileAtomic } from './store';
+import {
+    listFederatedPeers,
+    sendFederatedEvent,
+    sendFederatedMessage,
+} from './federationClient';
 import type { BridgeState } from './types';
 
 export async function runBridge(): Promise<void> {
@@ -30,6 +35,12 @@ export async function runBridge(): Promise<void> {
         store,
         version: BUILD_VERSION,
         describe: () => ({ port, startedAt }),
+        // The client is always present; it answers "offline" until a daemon writes its RPC file.
+        federation: {
+            listRemotePeers: listFederatedPeers,
+            sendMessage: sendFederatedMessage,
+            sendEvent: sendFederatedEvent,
+        },
     }, { socketPath: bridgeSocketPath() });
     port = server.port;
 

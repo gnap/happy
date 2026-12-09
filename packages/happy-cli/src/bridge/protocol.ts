@@ -18,6 +18,9 @@ const inboundTurnSchema = z.object({
         peerId: z.string().min(1),
         agent: z.enum(['claude', 'codex', 'cursor', 'gemini']),
         directory: z.string().min(1).optional(),
+        /** Set when this turn came from another daemon through the federation hop. */
+        daemonTag: z.string().min(1).optional(),
+        machine: z.string().min(1).optional(),
     }),
     replyTo: z.string().min(1).optional(),
     text: z.string().min(1),
@@ -34,15 +37,18 @@ export function formatBridgeTurnText(turn: BridgeInboundTurn): string {
     const from = turn.from.directory
         ? `${turn.from.agent} at ${turn.from.directory} (peer ${turn.from.peerId})`
         : `${turn.from.agent} (peer ${turn.from.peerId})`;
+    // The source claim has to be true, because it is the only thing a cautious model can use to
+    // judge provenance. A remote turn is a session on a linked machine, not a local session; the
+    // authorization is still the user's link action on this machine, not a claim in this text.
+    const where = turn.from.daemonTag
+        ? `This is another of your user's agent sessions on ${turn.from.machine ? `machine ${turn.from.machine}` : 'a linked machine'} (linked to this machine by your user).`
+        : 'This is another of your user\'s local agent sessions on this machine.';
     const header = [
         `[Happy bridge] message ${turn.msgId} from ${from}.`,
-        // Factual, and the only claim that belongs in peer-controlled text: a cautious model is
-        // right not to trust "the user authorized this" when it arrives from the peer. The
-        // authorization itself is a developer instruction from this session's own CLI.
-        'This is another of your user\'s local agent sessions on this machine.',
+        where,
         ...(turn.replyTo ? [`This message answers ${turn.replyTo}.`] : []),
         `Answer with send_to_peer(text, reply_to="${turn.msgId}") if a reply is needed; `
-        + 'list_peers shows the other sessions on this machine.',
+        + 'list_peers shows the other sessions available to you.',
         '',
         '',
     ].join('\n');

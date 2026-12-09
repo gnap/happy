@@ -87,6 +87,51 @@ export async function bridgeControl<T>(
     });
 }
 
+export type BridgeControlAnswer = { status: number; body: unknown };
+
+/**
+ * A control call where the status is part of the answer.
+ *
+ * Federation needs to distinguish "no such peer" from "the bridge is not running" and from a
+ * malformed request; the throwing helper above deliberately collapses those into one string, which
+ * is right for the CLI but loses what the daemon has to tell the other machine.
+ */
+export function bridgeControlRaw(
+    state: BridgeState,
+    method: 'GET' | 'POST',
+    path: string,
+    body?: unknown,
+): Promise<BridgeControlAnswer> {
+    return new Promise<BridgeControlAnswer>((resolve, reject) => {
+        const payload = body === undefined ? null : JSON.stringify(body);
+        const request = http.request({
+            socketPath: state.socketPath,
+            path,
+            method,
+            headers: payload
+                ? { 'content-type': 'application/json', 'content-length': Buffer.byteLength(payload) }
+                : {},
+        }, (response) => {
+            const chunks: Buffer[] = [];
+            response.on('data', (chunk) => chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk)));
+            response.on('end', () => {
+                const raw = Buffer.concat(chunks).toString('utf8');
+                let parsed: unknown = null;
+                try {
+                    parsed = raw ? JSON.parse(raw) : null;
+                } catch {
+                    // The status still tells the caller what happened.
+                }
+                resolve({ status: response.statusCode ?? 0, body: parsed });
+            });
+        });
+        request.on('error', reject);
+        request.setTimeout(10_000, () => request.destroy(new Error('control request timed out')));
+        if (payload) request.write(payload);
+        request.end();
+    });
+}
+
 export function bridgeStatus(state: BridgeState): Promise<BridgeStatus> {
     return bridgeControl<BridgeStatus>(state, 'GET', '/status');
 }

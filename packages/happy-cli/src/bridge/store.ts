@@ -34,6 +34,7 @@ export type CreateMessageInput = {
     text: string;
     replyTo?: string;
     threadId?: string;
+    remoteDaemon?: string;
 };
 
 /** The fields a state transition or an adapter event may change. */
@@ -115,13 +116,16 @@ export class BridgeStore {
 
 const STATUSES: readonly BridgeMessageStatus[] = ['accepted', 'injected', 'running', 'replied', 'failed'];
 
+function isBridgeAgent(value: unknown): value is BridgeMessage['fromAgent'] {
+    return value === 'claude' || value === 'codex' || value === 'cursor' || value === 'gemini';
+}
+
 function asMessage(raw: unknown): BridgeMessage | null {
     if (!raw || typeof raw !== 'object') return null;
     const value = raw as Partial<BridgeMessage>;
     if (typeof value.msgId !== 'string' || value.msgId.length === 0) return null;
     if (typeof value.fromPeerId !== 'string' || typeof value.toPeerId !== 'string') return null;
-    if (value.fromAgent !== 'claude' && value.fromAgent !== 'codex') return null;
-    if (value.toAgent !== 'claude' && value.toAgent !== 'codex') return null;
+    if (!isBridgeAgent(value.fromAgent) || !isBridgeAgent(value.toAgent)) return null;
     if (typeof value.text !== 'string') return null;
     const status = value.status && STATUSES.includes(value.status) ? value.status : 'accepted';
     const createdAt = typeof value.createdAt === 'number' ? value.createdAt : Date.now();
@@ -138,6 +142,7 @@ function asMessage(raw: unknown): BridgeMessage | null {
         ...(typeof value.turnId === 'string' ? { turnId: value.turnId } : {}),
         ...(typeof value.turnCompletedAt === 'number' ? { turnCompletedAt: value.turnCompletedAt } : {}),
         ...(typeof value.error === 'string' ? { error: value.error } : {}),
+        ...(typeof value.remoteDaemon === 'string' ? { remoteDaemon: value.remoteDaemon } : {}),
         createdAt,
         updatedAt: typeof value.updatedAt === 'number' ? value.updatedAt : createdAt,
     };

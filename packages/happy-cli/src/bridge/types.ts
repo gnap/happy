@@ -53,6 +53,11 @@ export type BridgeMessage = {
     /** Set when the target reported the turn finished; a reply may still arrive afterwards. */
     turnCompletedAt?: number;
     error?: string;
+    /**
+     * Set when the other side of this message is a session on another daemon. The value is that
+     * daemon's relay tag, and it is what routes events and replies back through the daemon.
+     */
+    remoteDaemon?: string;
     createdAt: number;
     updatedAt: number;
 };
@@ -62,7 +67,14 @@ export type BridgeEventType = 'turn_started' | 'turn_completed' | 'failed';
 /** One message on its way into a target session's queue. */
 export type BridgeInboundTurn = {
     msgId: string;
-    from: { peerId: string; agent: BridgeAgent; directory?: string };
+    from: {
+        peerId: string;
+        agent: BridgeAgent;
+        directory?: string;
+        /** Present when the peer is on another daemon; absent for the local bus. */
+        daemonTag?: string;
+        machine?: string;
+    };
     replyTo?: string;
     text: string;
 };
@@ -86,6 +98,10 @@ export type BridgePeerView = {
     threadId?: string;
     registeredAt: number;
     alive: boolean;
+    /** A peer on another daemon, as merged from the daemon's federation roster. */
+    remote?: boolean;
+    /** Display name of that daemon; never used for routing. */
+    machine?: string;
 };
 
 export type BridgeStatus = {

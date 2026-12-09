@@ -94,6 +94,8 @@ export type BridgePeer = {
     peerId: string;
     agent: BridgeAgent;
     directory?: string;
+    /** Present for a peer on another daemon; a label, not part of the address. */
+    machine?: string;
 };
 
 export type ListPeersResult =
@@ -142,13 +144,14 @@ export async function listBridgePeers(input: {
         const peers: BridgePeer[] = [];
         for (const raw of body.peers) {
             if (!raw || typeof raw !== 'object') continue;
-            const value = raw as { peerId?: unknown; agent?: unknown; directory?: unknown };
+            const value = raw as { peerId?: unknown; agent?: unknown; directory?: unknown; machine?: unknown };
             if (typeof value.peerId !== 'string' || value.peerId.length === 0) continue;
-            if (value.agent !== 'claude' && value.agent !== 'codex') continue;
+            if (value.agent !== 'claude' && value.agent !== 'codex' && value.agent !== 'cursor' && value.agent !== 'gemini') continue;
             peers.push({
                 peerId: value.peerId,
                 agent: value.agent,
                 ...(typeof value.directory === 'string' ? { directory: value.directory } : {}),
+                ...(typeof value.machine === 'string' ? { machine: value.machine } : {}),
             });
         }
         return { ok: true, peers };
