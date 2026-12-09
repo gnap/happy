@@ -348,6 +348,13 @@ export default function DevScreen() {
                     testID="dev-chat-turns"
                 />
                 <Item
+                    title="Composer Status"
+                    subtitle="Permission, activity badges and the context bar"
+                    icon={<Ionicons name="options-outline" size={28} color="#007AFF" />}
+                    onPress={() => router.push('/dev/composer-stop')}
+                    testID="dev-composer-stop"
+                />
+                <Item
                     title="Select Text"
                     subtitle="Read-only selectable text card"
                     icon={<Ionicons name="text-outline" size={28} color="#007AFF" />}

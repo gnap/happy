@@ -332,9 +332,26 @@ test('the chat surface keeps the flat transcript rhythm', async ({ context, page
             || 'none';
     });
     expect(composerFilter).not.toBe('none');
-    await expect(page.getByTestId('composer-settings')).toBeVisible();
-    // The compact phone chip is not part of the wide composer.
-    await expect(page.getByTestId('composer-permission')).toHaveCount(0);
+    // Sessions have no settings gear: the permission chip in the foot opens the same menu.
+    await expect(page.getByTestId('composer-settings')).toHaveCount(0);
+    // The permission status shares the foot outside the card with the context meter,
+    // on wide/Tauri composers as well as the compact phone one.
+    const permission = page.getByTestId('composer-permission');
+    await expect(permission).toBeVisible();
+    const panelBox = await panel.boundingBox();
+    const permissionBox = await permission.boundingBox();
+    expect(panelBox).not.toBeNull();
+    expect(permissionBox).not.toBeNull();
+    expect(permissionBox!.y).toBeGreaterThan(panelBox!.y + panelBox!.height - 1);
+    const meter = page.getByTestId('context-meter');
+    if (await meter.count()) {
+        const meterBox = await meter.boundingBox();
+        expect(meterBox).not.toBeNull();
+        expect(Math.abs(
+            (permissionBox!.y + permissionBox!.height / 2) - (meterBox!.y + meterBox!.height / 2),
+        )).toBeLessThan(6);
+        expect(permissionBox!.x).toBeLessThan(meterBox!.x);
+    }
 
     // One composer selector carries the model and the thinking effort; permission
     // and profile live in Session info instead.

@@ -43,6 +43,30 @@ export default function ComposerStopDemo() {
                 onModelModeChange={() => undefined}
                 thinkingLevel="auto"
                 onThinkingLevelChange={() => undefined}
+                permissionMode={{ key: 'default', name: 'Default', description: null }}
+                onPermissionModeChange={() => undefined}
+                connectionStatus={{
+                    text: 'online',
+                    color: '#34C759',
+                    dotColor: '#34C759',
+                    backgroundTasks: [{
+                        id: 'bg-build',
+                        type: 'shell',
+                        status: 'running',
+                        description: 'Build all packages',
+                        command: 'bun run build',
+                        startedAt: Date.now() - 60_000,
+                    }],
+                    subagents: [{
+                        id: 'sa-audit',
+                        description: 'Audit the composer',
+                        status: 'running',
+                        startedAt: Date.now() - 30_000,
+                        updatedAt: Date.now() - 5_000,
+                    }],
+                    goal: { status: 'pending', condition: 'Ship the composer layout' },
+                }}
+                usageData={{ contextSize: 120_000, contextWindowTokens: 200_000, contextPct: 60 }}
                 autocompletePrefixes={[]}
                 autocompleteSuggestions={async () => []}
             />
