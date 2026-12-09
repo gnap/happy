@@ -93,6 +93,13 @@ export const sessionTurnEndUsageSchema = z.object({
     cache_creation_input_tokens: z.number().int().nonnegative().optional(),
     context_size: z.number().int().nonnegative().optional(),
     context_window_tokens: z.number().int().nonnegative().optional(),
+    /**
+     * The provider's model-usage key this turn was accounted under. This is the
+     * configured/provider code (`glm-5.3-mb`), while `model` is the display name
+     * the assistant stream echoed (`GLM-5.3`). Compare this with the SDK init
+     * model: the two codes agree when the session did not actually switch.
+     */
+    model_key: z.string().optional(),
     model: z.string().optional(),
 }).passthrough();
 export type SessionTurnEndUsage = z.infer<typeof sessionTurnEndUsageSchema>;
