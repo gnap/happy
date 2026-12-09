@@ -390,6 +390,7 @@ export const ja: TranslationStructure = {
 
     session: {
         inputPlaceholder: 'メッセージを入力...',
+        noneOpen: 'セッションが開かれていません',
         peerMessage: '別の Claude セッションから',
         thinking: '思考中',
         working: '作業中',
@@ -562,6 +563,7 @@ export const ja: TranslationStructure = {
 
     sandbox: {
         isolationTitle: 'Sandbox Isolation',
+        label: 'Sandbox',
         isolation: {
             off: 'Off',
             strict: 'Strict',

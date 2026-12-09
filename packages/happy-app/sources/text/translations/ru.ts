@@ -469,6 +469,7 @@ export const ru: TranslationStructure = {
 
     session: {
         inputPlaceholder: 'Введите сообщение...',
+        noneOpen: 'Сессия не открыта',
         peerMessage: 'От другой сессии Claude',
         thinking: 'Думает',
         working: 'Работает',
@@ -514,6 +515,7 @@ export const ru: TranslationStructure = {
 
     sandbox: {
         isolationTitle: 'Sandbox Isolation',
+        label: 'Sandbox',
         isolation: {
             off: 'Off',
             strict: 'Strict',

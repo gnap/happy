@@ -27,8 +27,37 @@ appId: ${APP_ID}
 - assertVisible:
     id: "new-session-row-agent"
 - assertVisible:
+    id: "new-session-row-sandbox"
+- assertVisible:
     id: "new-session-composer"
+# The compose screen shares the chat composer's foot: permission is a chip
+# under the card, opened from the same control on both screens.
+- assertVisible:
+    id: "composer-permission"
+- assertNotVisible:
+    id: "composer-settings"
 - takeScreenshot: "new-session-dialog"
+- tapOn:
+    id: "composer-permission"
+- extendedWaitUntil:
+    visible:
+      id: "composer-permission-menu"
+    timeout: 15000
+- takeScreenshot: "new-session-permission-menu"
+- tapOn:
+    point: "50%,20%"
+- waitForAnimationToEnd
+# Sandbox is a target row in the same block, with the same anchored menu.
+- tapOn:
+    id: "new-session-row-sandbox"
+- extendedWaitUntil:
+    visible:
+      id: "new-session-target-menu"
+    timeout: 15000
+- takeScreenshot: "new-session-sandbox-menu"
+- tapOn:
+    point: "90%,50%"
+- waitForAnimationToEnd
 
 # With the keyboard up, the block stays above the composer, as the App Store screen does.
 - tapOn:

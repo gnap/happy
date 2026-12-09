@@ -332,6 +332,7 @@ export const ca: TranslationStructure = {
 
     session: {
         inputPlaceholder: 'Escriu un missatge...',
+        noneOpen: 'Cap sessió oberta',
         peerMessage: "D'una altra sessió de Claude",
         thinking: 'Pensant',
         working: 'Treballant',
@@ -504,6 +505,7 @@ export const ca: TranslationStructure = {
 
     sandbox: {
         isolationTitle: 'Sandbox Isolation',
+        label: 'Sandbox',
         isolation: {
             off: 'Off',
             strict: 'Strict',

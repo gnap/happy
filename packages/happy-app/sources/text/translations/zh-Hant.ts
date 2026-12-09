@@ -333,6 +333,7 @@ export const zhHant: TranslationStructure = {
 
     session: {
         inputPlaceholder: '輸入訊息...',
+        noneOpen: '未開啟工作階段',
         peerMessage: '來自另一個 Claude 工作階段',
         thinking: '思考中',
         working: '正在工作',
@@ -505,6 +506,7 @@ export const zhHant: TranslationStructure = {
 
     sandbox: {
         isolationTitle: 'Sandbox Isolation',
+        label: 'Sandbox',
         isolation: {
             off: 'Off',
             strict: 'Strict',

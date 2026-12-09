@@ -334,6 +334,7 @@ export const zhHans: TranslationStructure = {
 
     session: {
         inputPlaceholder: '输入消息...',
+        noneOpen: '未打开会话',
         peerMessage: '来自另一个 Claude 会话',
         thinking: '思考中',
         working: '正在工作',
@@ -506,6 +507,7 @@ export const zhHans: TranslationStructure = {
 
     sandbox: {
         isolationTitle: 'Sandbox Isolation',
+        label: 'Sandbox',
         isolation: {
             off: 'Off',
             strict: 'Strict',

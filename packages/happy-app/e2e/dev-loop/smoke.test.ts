@@ -131,11 +131,18 @@ test('the text-selection screen is a selectable hairline card', async ({ context
     await expect(page.getByTestId('text-selection-card')).toBeVisible({ timeout: 60_000 });
     await expect(page.getByText('The quick brown fox jumps over the lazy dog.')).toBeVisible();
     const sidebarBox = await page.getByTestId('sidebar').boundingBox();
+    const contentBox = await page.getByTestId('desktop-content-card').boundingBox();
     const cardBox = await page.getByTestId('text-selection-card').boundingBox();
     expect(sidebarBox).not.toBeNull();
+    expect(contentBox).not.toBeNull();
     expect(cardBox).not.toBeNull();
-    expect(Math.round(cardBox!.x)).toBe(Math.round(sidebarBox!.width) + 16);
-    expect(Math.round(cardBox!.width)).toBe(1280 - Math.round(sidebarBox!.width) - 32);
+    // Shell: 288 flush sidebar; workspace card inset 8 on the top/right/bottom.
+    expect(Math.round(sidebarBox!.x)).toBe(0);
+    expect(Math.round(sidebarBox!.width)).toBe(288);
+    expect(Math.round(contentBox!.x)).toBe(Math.round(sidebarBox!.x + sidebarBox!.width));
+    expect(Math.round(contentBox!.y)).toBe(8);
+    expect(Math.round(cardBox!.x)).toBe(Math.round(contentBox!.x) + 16);
+    expect(Math.round(cardBox!.width)).toBe(Math.round(contentBox!.width) - 32);
     await expect(page.getByTestId('text-selection-copy')).toBeVisible();
     await screenshot(page, 'text-selection');
 });
@@ -282,10 +289,14 @@ test('the desktop sidebars are resizable', async ({ context, page }) => {
     await devSessionRow(page).click();
     await expect(page.getByPlaceholder('Type a message ...')).toBeVisible({ timeout: 60_000 });
 
+    // The desktop shell's side pane is optional and starts closed.
+    await page.getByTestId('session-activity-toggle').click();
+    await page.waitForTimeout(300);
     const rail = page.getByTestId('session-activity-rail');
     await expect(rail).toBeVisible();
     const railBefore = await rail.boundingBox();
     expect(railBefore).not.toBeNull();
+    expect(Math.abs(railBefore!.width - 302)).toBeLessThanOrEqual(2);
 
     const railHandle = page.getByTestId('activity-rail-resize');
     const railHandleBox = await railHandle.boundingBox();
@@ -353,6 +364,15 @@ test('the chat surface keeps the flat transcript rhythm', async ({ context, page
         expect(permissionBox!.x).toBeLessThan(meterBox!.x);
     }
 
+    // The permission menu hangs from the permission chip's side of the composer,
+    // not from the far right where the model menu lives.
+    await permission.click();
+    const permissionMenuBox = await page.getByTestId('composer-permission-menu').boundingBox();
+    expect(permissionMenuBox).not.toBeNull();
+    expect(Math.abs(permissionMenuBox!.x - permissionBox!.x)).toBeLessThan(16);
+    await page.mouse.click(700, 500);
+    await expect(page.getByTestId('composer-permission-menu')).toHaveCount(0);
+
     // One composer selector carries the model and the thinking effort; permission
     // and profile live in Session info instead.
     const modelSelector = page.getByTestId('composer-model-selector');
@@ -377,7 +397,7 @@ test('the chat surface keeps the flat transcript rhythm', async ({ context, page
             || 'none';
     });
     expect(glassFilter).not.toBe('none');
-    await page.mouse.click(8, 8);
+    await page.mouse.click(700, 500);
 
     // One control opens a two-level menu: Model and Effort. Claude's effort
     // scale belongs to the harness, so Default still offers it; the selector
@@ -386,6 +406,12 @@ test('the chat surface keeps the flat transcript rhythm', async ({ context, page
     await expect(page.getByTestId('model-menu-profile')).toBeVisible();
     await expect(page.getByTestId('model-menu-model')).toBeVisible();
     await expect(page.getByTestId('model-menu-effort')).toBeVisible();
+    // The model menu belongs to the right-hand selector cluster.
+    const selectorBox = await modelSelector.boundingBox();
+    const modelMenuBox = await page.getByTestId('composer-model-menu').boundingBox();
+    expect(selectorBox).not.toBeNull();
+    expect(modelMenuBox).not.toBeNull();
+    expect(modelMenuBox!.x + modelMenuBox!.width).toBeGreaterThanOrEqual(selectorBox!.x + selectorBox!.width - 1);
     await expect(page.getByText('PERMISSION MODE', { exact: true })).toHaveCount(0);
     await page.getByTestId('model-menu-effort').click();
     await page.getByTestId('effort-option-medium').click();
@@ -397,7 +423,7 @@ test('the chat surface keeps the flat transcript rhythm', async ({ context, page
     await page.getByTestId('model-menu-profile').click();
     await expect(page.getByTestId('profile-option-none')).toContainText('No Profile');
     await expect(page.getByTestId('profile-manage')).toBeVisible();
-    await page.mouse.click(8, 8);
+    await page.mouse.click(700, 500);
     await expect(page.getByTestId('model-menu-model')).toBeVisible();
     await page.getByTestId('model-menu-model').click();
     await page.getByTestId('model-option-opus').click();
@@ -770,16 +796,22 @@ test('the right sidebar hosts the session, files and diff panes as tabs', async 
     await page.goto('/');
 
     await devSessionRow(page).click();
+    // The desktop shell's inspector is an optional side pane, closed at first.
     const inspector = page.getByTestId('session-inspector');
+    await expect(page.getByPlaceholder('Type a message ...')).toBeVisible({ timeout: 60_000 });
+    await page.getByTestId('session-activity-toggle').click();
     await expect(inspector).toBeVisible({ timeout: 60_000 });
+    await page.waitForTimeout(300);
 
     for (const tab of ['activity', 'session', 'files', 'diff']) {
         await expect(page.getByTestId(`inspector-tab-${tab}`)).toBeVisible();
     }
     const inspectorBox = await inspector.boundingBox();
+    const contentBox = await page.getByTestId('desktop-content-card').boundingBox();
     expect(inspectorBox).not.toBeNull();
-    // The column ends at the viewport's right edge, like the activity rail it replaced.
-    expect(Math.round(inspectorBox!.x + inspectorBox!.width)).toBe(1400);
+    expect(contentBox).not.toBeNull();
+    // The pane ends at the content card's inner right edge.
+    expect(Math.round(inspectorBox!.x + inspectorBox!.width)).toBe(Math.round(contentBox!.x + contentBox!.width));
 
     await page.getByTestId('inspector-tab-session').click();
     const sessionPanel = page.getByTestId('inspector-session');
@@ -903,9 +935,11 @@ test('the activity rail fixture keeps its sections in order', async ({ context, 
     // conversation column. This is the layout contract the fixture exists to protect.
     const rail = page.getByTestId('session-activity-rail');
     const railBox = await rail.boundingBox();
+    const contentBox = await page.getByTestId('desktop-content-card').boundingBox();
     expect(railBox).not.toBeNull();
+    expect(contentBox).not.toBeNull();
     expect(Math.round(railBox!.width)).toBe(288);
-    expect(Math.round(railBox!.x + railBox!.width)).toBe(1400);
+    expect(Math.round(railBox!.x + railBox!.width)).toBe(Math.round(contentBox!.x + contentBox!.width));
 
     await screenshot(page, 'activity-rail-fixture');
 });
@@ -1070,12 +1104,31 @@ test('the new-session composer is the App Store compose screen, not a page shell
     expect(machine!.height).toBeCloseTo(44, 0);
     await expect(page.getByTestId('new-session-row-machine-status')).toBeVisible();
 
+    // Sandbox is one of the target rows, not a floating shield over the composer.
+    const sandbox = page.getByTestId('new-session-row-sandbox');
+    await expect(sandbox).toBeVisible();
+    await expect(sandbox).toContainText('Off');
+    await sandbox.click();
+    const sandboxMenu = page.getByTestId('new-session-target-menu');
+    await expect(sandboxMenu).toBeVisible();
+    await sandboxMenu.getByText('Workspace', { exact: true }).click();
+    await expect(sandbox).toContainText('Workspace');
+
     // The chat composer sits 12 in from the panel's edges, above the safe area.
+    // Its card ends above the foot, which carries the permission chip.
     const composer = await page.getByTestId('composer-panel').boundingBox();
     expect(composer).not.toBeNull();
     expect(composer!.x).toBeCloseTo(panelLeft + 12, 0);
     expect(composer!.width).toBeCloseTo(panelWidth - 24, 0);
-    expect(composer!.y + composer!.height).toBeGreaterThan(880);
+    expect(composer!.y + composer!.height).toBeGreaterThan(850);
+
+    // New-session and chat share one composer foot: permission is a chip under
+    // the card, not a gear inside it.
+    await expect(page.getByTestId('composer-settings')).toHaveCount(0);
+    const permission = await page.getByTestId('composer-permission').boundingBox();
+    expect(permission).not.toBeNull();
+    expect(permission!.y).toBeGreaterThan(composer!.y + composer!.height - 1);
+    expect(permission!.y + permission!.height).toBeGreaterThan(880);
 
     await screenshot(page, 'new-session-dialog');
 
