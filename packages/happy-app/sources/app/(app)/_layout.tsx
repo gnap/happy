@@ -73,7 +73,16 @@ export default function RootLayout() {
             <Stack.Screen
                 name="session/[id]"
                 options={{
-                    headerShown: false
+                    headerShown: false,
+                    // iOS 26 draws automatic scroll-edge effects on the transcript; the chat
+                    // supplies its own header/composer chrome, so the system shadow is wrong in
+                    // light mode (a hard grey band at the top and bottom of the message list).
+                    scrollEdgeEffects: {
+                        top: 'hidden',
+                        bottom: 'hidden',
+                        left: 'hidden',
+                        right: 'hidden',
+                    },
                 }}
             />
             <Stack.Screen
