@@ -913,3 +913,106 @@ export async function archiveSessionAt(
     }
     return true;
 }
+
+/**
+ * The daemon's federation identity and links.
+ *
+ * Only the App's own machine-key token is needed to read this; installing a link additionally
+ * carries the account proof, exactly like spawn/control. The daemon never returns a private key.
+ */
+export type LanFederationIdentity = {
+    machineId: string;
+    tag: string;
+    signPublicKey: string;
+    boxPublicKey: string;
+};
+
+export type LanFederationLink = {
+    linkId: string;
+    machineId: string;
+    tag: string;
+    signPublicKey: string;
+    boxPublicKey: string;
+    relayUrl: string;
+    name?: string;
+    scope: 'all';
+    linkedAt: number;
+    state: 'pending' | 'active' | 'error';
+    lastHelloAt?: number;
+    lastError?: string;
+    remotePeerCount: number;
+    rosterAt?: number;
+};
+
+export type LanFederationStatus = {
+    identity: LanFederationIdentity;
+    links: LanFederationLink[];
+};
+
+export type LanFederationLinkBody = {
+    linkId: string;
+    relayUrl: string;
+    name?: string;
+    peer: {
+        machineId: string;
+        tag: string;
+        signPublicKey: string;
+        boxPublicKey: string;
+    };
+};
+
+export async function fetchFederationStatus(
+    baseUrl: string,
+    token: string,
+): Promise<LanFederationStatus> {
+    const response = await request(`${baseUrl}/lan/federation/status`, { token });
+    if (!response.ok) {
+        return throwAnswer(response, 'federation status request failed');
+    }
+    const body = await response.json() as Partial<LanFederationStatus>;
+    return {
+        identity: body.identity as LanFederationIdentity,
+        links: Array.isArray(body.links) ? body.links as LanFederationLink[] : [],
+    };
+}
+
+export async function linkFederationAt(
+    baseUrl: string,
+    token: string,
+    body: LanFederationLinkBody,
+    proof?: Record<string, string>,
+): Promise<{ ok: boolean }> {
+    const response = await request(`${baseUrl}/lan/federation/link`, {
+        method: 'POST',
+        token,
+        headers: { 'content-type': 'application/json', ...(proof ?? {}) },
+        body: JSON.stringify(body),
+    });
+    if (!response.ok) {
+        return throwAnswer(response, 'federation link failed');
+    }
+    const answer = await response.json() as { ok?: unknown };
+    return { ok: answer.ok === true };
+}
+
+export async function unlinkFederationAt(
+    baseUrl: string,
+    token: string,
+    tag: string,
+    proof?: Record<string, string>,
+): Promise<{ ok: boolean; existed?: boolean }> {
+    const response = await request(`${baseUrl}/lan/federation/unlink`, {
+        method: 'POST',
+        token,
+        headers: { 'content-type': 'application/json', ...(proof ?? {}) },
+        body: JSON.stringify({ tag }),
+    });
+    if (!response.ok) {
+        return throwAnswer(response, 'federation unlink failed');
+    }
+    const answer = await response.json() as { ok?: unknown; existed?: unknown };
+    return {
+        ok: answer.ok === true,
+        ...(typeof answer.existed === 'boolean' ? { existed: answer.existed } : {}),
+    };
+}
