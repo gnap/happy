@@ -30,7 +30,7 @@ export const ChatHeaderScrim = React.memo(function ChatHeaderScrim(props: {
             ]}
         >
             <LinearGradient
-                colors={[theme.colors.surface, theme.colors.surface, 'transparent']}
+                colors={[theme.colors.surface, theme.colors.surface, `${theme.colors.surface}00`]}
                 locations={[0, 0.55, 1]}
                 style={StyleSheet.absoluteFill}
             />

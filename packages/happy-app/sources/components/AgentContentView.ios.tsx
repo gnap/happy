@@ -91,7 +91,7 @@ export const AgentContentView: React.FC<AgentContentViewProps> = React.memo(({ i
                     {input && inputHeight > 0 && (
                         <LinearGradient
                             pointerEvents="none"
-                            colors={['transparent', theme.colors.surface]}
+                            colors={[`${theme.colors.surface}00`, theme.colors.surface]}
                             style={{
                                 position: 'absolute',
                                 left: 0,

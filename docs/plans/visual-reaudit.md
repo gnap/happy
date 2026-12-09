@@ -352,6 +352,11 @@ exit；长按阈值 400ms。原生 label 用 Plex 15；本仓库未注册 Plex S
   `session-long-press.yml`、`message-copy.yml`、`code-selection.yml`、`diff-selection.yml`、
   `restore-dev-account.yml` 通过。
 
+- 白天模式阴影修正：`ChatHeaderScrim` 与 `AgentContentView.ios` 的渐变末端原来用
+  `transparent`（rgba(0,0,0,0)），在浅色 surface 上插值成灰黑色带；改为 surface 的 0 alpha
+  （`#ffffff00`）后不再有上下阴影。session 路由同时把 iOS 26 的系统 `scrollEdgeEffects`
+  设为 hidden，由 App 自己的 header/composer chrome 负责边缘。实拍：
+  `.dev-loop/artifacts/ios-ipad-chat-light.png`（iPad 横屏浅色）。
 ## 验证
 
 - iOS 竖屏：`node scripts/ios-sim-loop.mjs` + Maestro 截图（Settings、每个 Item 页、
