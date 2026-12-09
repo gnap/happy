@@ -103,6 +103,8 @@ export interface PersistedReducerState {
         contextWindowTokens?: number;
         /** Provider-reported model, kept so a cold start does not fall back to the configured one. */
         model?: string;
+        /** Canonical model-usage key from the result; used for init-vs-result comparison. */
+        modelKey?: string;
         timestamp: number;
     };
 }

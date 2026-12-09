@@ -305,6 +305,8 @@ export interface Session {
         contextWindowTokens?: number;
         /** Real provider-reported model from the assistant message (e.g. "claude-sonnet-5"). */
         model?: string;
+        /** Canonical provider model-usage key from the result (e.g. "glm-5.3-mb"). */
+        modelKey?: string;
         /** /contextUsage snapshot — accurate display value (from turn-end, not estimated). */
         contextPct?: number;
         contextModel?: string;

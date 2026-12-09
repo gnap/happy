@@ -29,6 +29,10 @@ const usageDataSchema = z.object({
     // Real provider-reported model from assistant message (e.g. "claude-sonnet-5").
     // Unlike the configured model code, this reflects what the provider actually used.
     model: z.string().optional(),
+    // The provider's model-usage key the turn was accounted under (the configured
+    // code, e.g. "glm-5.3-mb"). `model` can be a display alias of the same model.
+    model_key: z.string().optional(),
+    modelKey: z.string().optional(),
 });
 
 export type UsageData = z.infer<typeof usageDataSchema>;
@@ -197,6 +201,9 @@ const sessionUsagePayloadSchema = z.object({
     }).optional(),
     // Real provider-reported model from assistant message (e.g. "claude-sonnet-5").
     model: z.string().optional(),
+    // The configured/provider model code the result's modelUsage named.
+    model_key: z.string().optional(),
+    modelKey: z.string().optional(),
 });
 
 const sessionTurnEndEventSchema = z.object({
@@ -858,6 +865,7 @@ function toEnvelopeUsage(raw: z.infer<typeof sessionUsagePayloadSchema>): UsageD
         context_window_tokens: raw.context_window_tokens ?? raw.contextWindowTokens,
         cache_creation: raw.cache_creation,
         ...(raw.model ? { model: raw.model } : {}),
+        ...((raw.model_key ?? raw.modelKey) ? { model_key: raw.model_key ?? raw.modelKey } : {}),
     };
 }
 
@@ -946,6 +954,7 @@ function normalizeSessionEnvelopeContent(
             || contextWindowTokens !== undefined
         );
         const rawModel = (rawUsage as any)?.model as string | undefined;
+        const rawModelKey = ((rawUsage as any)?.model_key ?? (rawUsage as any)?.modelKey) as string | undefined;
         const normalizedUsage: UsageData | undefined = hasUsage
             ? {
                 input_tokens: inputTokens ?? 0,
@@ -959,6 +968,7 @@ function normalizeSessionEnvelopeContent(
                 context_window_tokens: contextWindowTokens,
                 cache_creation: (rawUsage as any)?.cache_creation,
                 ...(rawModel ? { model: rawModel } : {}),
+                ...(rawModelKey ? { model_key: rawModelKey } : {}),
             }
             : undefined;
         return {

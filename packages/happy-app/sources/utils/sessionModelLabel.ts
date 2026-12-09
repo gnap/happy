@@ -1,4 +1,26 @@
 /**
+ * The model names a session knows, and whether they agree.
+ *
+ * The session starts with the SDK's configured model (`system` init), and every
+ * result later reports the model that actually answered. Those are two
+ * different facts: a safeguard fallback, an operator's alias, or a per-turn
+ * switch can make them disagree. Keep both rather than collapsing them into the
+ * one label the header draws.
+ */
+export interface SessionModelIdentity {
+    /** The model the session was configured with at `system` init. */
+    initModel?: string;
+    /** The provider-reported model from the latest result/usage (a display alias). */
+    resultModel?: string;
+    /** The canonical `modelUsage` key from the result, when the CLI reported one. */
+    resultKey?: string;
+    /** What the header should draw: the result, then the context snapshot, then init. */
+    label?: string;
+    /** Both are known and name different models (the `[1m]` spelling is not a difference). */
+    mismatch: boolean;
+}
+
+/**
  * The model name the session header shows.
  *
  * The provider-reported model is the truth: it is what actually answered, including after a
@@ -8,17 +30,50 @@
  *
  * Empty strings count as absent rather than as a model.
  */
+export function resolveSessionModelIdentity(sources: {
+    usageModel?: string | null;
+    /** Canonical `modelUsage` key; preferred over the display alias for comparison. */
+    modelKey?: string | null;
+    contextModel?: string | null;
+    configuredModel?: string | null;
+}): SessionModelIdentity {
+    const initModel = nonEmpty(sources.configuredModel);
+    const resultModel = nonEmpty(sources.usageModel);
+    const resultKey = nonEmpty(sources.modelKey);
+    const contextModel = nonEmpty(sources.contextModel);
+    // The assistant stream can name the same model differently from the SDK init
+    // (`GLM-5.3` vs `glm-5.3-mb[1m]`). Only the result's `modelUsage` key is the
+    // configured/provider code init also speaks; without it (an older CLI) a
+    // display alias cannot prove a mismatch, so we stay quiet rather than flash red.
+    return {
+        initModel,
+        resultModel,
+        resultKey,
+        label: resultModel ?? contextModel ?? initModel ?? undefined,
+        mismatch: initModel !== undefined
+            && resultKey !== undefined
+            && modelBaseName(initModel) !== modelBaseName(resultKey),
+    };
+}
+
 export function resolveSessionModelLabel(sources: {
     usageModel?: string | null;
+    modelKey?: string | null;
     contextModel?: string | null;
     configuredModel?: string | null;
 }): string | undefined {
-    return nonEmpty(sources.usageModel)
-        ?? nonEmpty(sources.contextModel)
-        ?? nonEmpty(sources.configuredModel)
-        ?? undefined;
+    return resolveSessionModelIdentity(sources).label;
 }
 
 function nonEmpty(value: string | null | undefined): string | undefined {
     return typeof value === 'string' && value.trim().length > 0 ? value : undefined;
+}
+
+/**
+ * The same spelling rule the reducer uses for a turn's live and rollup models:
+ * an optional one-million-token `[1m]` suffix is an account of the same model,
+ * not a different one.
+ */
+function modelBaseName(name: string): string {
+    return name.trim().replace(/\[[^\]]*\]$/, '').toLowerCase();
 }

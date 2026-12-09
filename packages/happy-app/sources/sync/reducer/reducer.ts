@@ -216,6 +216,12 @@ export type ReducerState = {
         contextWindowTokens?: number;
         /** Real provider-reported model from the assistant message (e.g. "claude-sonnet-5"). */
         model?: string;
+        /**
+         * Canonical `modelUsage` key from the result (e.g. "glm-5.3-mb"). Unlike `model`,
+         * this is the configured/provider code the SDK init also named, so it is what a
+         * session's init-vs-result comparison should use.
+         */
+        modelKey?: string;
         /** /contextUsage snapshot — accurate display value (from turn-end, not estimated). */
         contextPct?: number;
         contextModel?: string;
@@ -466,6 +472,7 @@ export function reducer(state: ReducerState, messages: NormalizedMessage[], agen
                 // Dropping it here made the header fall back to the session's configured model
                 // until the next inference reported itself — a visible flicker mid-session.
                 model: state.latestUsage?.model,
+                modelKey: state.latestUsage?.modelKey,
                 timestamp: msg.createdAt  // Use message timestamp to avoid blocking older usage data
             };
             // Don't continue - let the event be processed normally to create a message
@@ -483,6 +490,7 @@ export function reducer(state: ReducerState, messages: NormalizedMessage[], agen
                 contextWindowTokens: state.latestUsage?.contextWindowTokens,
                 // Compaction replaces the context, not the provider model that produced it.
                 model: state.latestUsage?.model,
+                modelKey: state.latestUsage?.modelKey,
                 timestamp: msg.createdAt  // Use message timestamp to avoid blocking older usage data
             };
             // Don't continue - let the event be processed normally to create a message
@@ -1803,6 +1811,7 @@ function processUsageData(state: ReducerState, usage: UsageData, timestamp: numb
             // until the provider actually names a different model. Same model under another
             // spelling (the `[1m]` opt-in suffix) is not a change.
             model: stableModelName(state.latestUsage?.model, usage.model),
+            modelKey: usage.model_key ?? usage.modelKey ?? state.latestUsage?.modelKey,
             timestamp: timestamp
         };
     }
