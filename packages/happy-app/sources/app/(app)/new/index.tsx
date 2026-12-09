@@ -465,6 +465,14 @@ function NewSessionWizard() {
         return options;
     }, [experimentsEnabled]);
 
+    /** The sandbox row's choices, in the same order as Session info. */
+    const sandboxOptions = React.useMemo(() => ([
+        { key: 'off' as const, label: t('sandbox.isolation.off') },
+        { key: 'strict' as const, label: t('sandbox.isolation.strict') },
+        { key: 'workspace' as const, label: t('sandbox.isolation.workspace') },
+        { key: 'custom' as const, label: t('sandbox.isolation.custom') },
+    ]), []);
+
     /**
      * The harness row's picker.
      *
@@ -565,8 +573,8 @@ function NewSessionWizard() {
     const [selectedPath, setSelectedPath] = React.useState<string>(() => {
         return getRecentPathForMachine(selectedMachineId, recentMachinePaths);
     });
-    /** The machine/folder row whose in-place target menu is open. */
-    const [targetMenu, setTargetMenu] = React.useState<{ kind: 'machine' | 'path'; anchor: TargetMenuAnchor } | null>(null);
+    /** The machine/folder/sandbox row whose in-place target menu is open. */
+    const [targetMenu, setTargetMenu] = React.useState<{ kind: 'machine' | 'path' | 'sandbox'; anchor: TargetMenuAnchor } | null>(null);
     const [sessionPrompt, setSessionPrompt] = React.useState(() => {
         return tempSessionData?.prompt || prompt || persistedDraft?.input || '';
     });
@@ -1112,6 +1120,10 @@ function NewSessionWizard() {
         }
     }, [selectedMachineId]);
 
+    const handleSandboxRowPress = React.useCallback((anchor: TargetMenuAnchor) => {
+        setTargetMenu({ kind: 'sandbox', anchor });
+    }, []);
+
     const handleWorktreeClick = React.useCallback(() => {
         Modal.alert(t('newSession.sessionType.title'), undefined, [
             { text: t('newSession.noWorktree'), onPress: () => setSessionType('simple') },
@@ -1125,6 +1137,10 @@ function NewSessionWizard() {
         if (targetMenu.kind === 'machine') {
             setSelectedMachineId(key);
             setSelectedPath(getRecentPathForMachine(key, recentMachinePaths));
+            return;
+        }
+        if (targetMenu.kind === 'sandbox') {
+            setSandboxIsolation(key as 'off' | 'strict' | 'workspace' | 'custom');
             return;
         }
         if (key === CUSTOM_PATH_KEY) {
@@ -1414,6 +1430,8 @@ function NewSessionWizard() {
                 ? t('newSession.sessionType.worktree')
                 : t('newSession.noWorktree')}
             onWorktreePress={handleWorktreeClick}
+            sandboxLabel={sandboxOptions.find((option) => option.key === sandboxIsolation)?.label}
+            onSandboxPress={handleSandboxRowPress}
             {...(!machineOnline ? { offlineBody: t('newSession.failedToStart') } : {})}
         />
     );
@@ -1477,7 +1495,13 @@ function NewSessionWizard() {
                     icon: <Ionicons name="pencil-outline" size={18} color={theme.colors.text} />,
                 },
             ]
-            : [];
+            : targetMenu?.kind === 'sandbox'
+                ? sandboxOptions.map((option) => ({
+                    key: option.key,
+                    title: option.label,
+                    checked: option.key === sandboxIsolation,
+                }))
+                : [];
 
     // ========================================================================
     // CONTROL A: Simpler AgentInput-driven layout (flag OFF)
@@ -1552,15 +1576,17 @@ function NewSessionWizard() {
                             onMaxModeChange={handleMaxModeChange}
                             profileId={selectedProfileId}
                             onProfileChange={selectProfile}
-                            sandboxIsolation={sandboxIsolation}
-                            onSandboxIsolationChange={setSandboxIsolation}
                         />
                     </View>
                 </KeyboardAvoidingView>
                 <NewSessionTargetMenu
                     visible={targetMenu !== null}
                     anchor={targetMenu?.anchor ?? null}
-                    title={targetMenu?.kind === 'machine' ? t('newSession.selectMachine') : t('newSession.selectDirectory')}
+                    title={targetMenu?.kind === 'machine'
+                        ? t('newSession.selectMachine')
+                        : targetMenu?.kind === 'sandbox'
+                            ? t('sandbox.isolationTitle')
+                            : t('newSession.selectDirectory')}
                     items={targetMenuItems}
                     onSelect={handleTargetMenuSelect}
                     onClose={() => setTargetMenu(null)}
@@ -2397,8 +2423,6 @@ function NewSessionWizard() {
                             onMaxModeChange={handleMaxModeChange}
                             profileId={selectedProfileId}
                             onProfileChange={selectProfile}
-                            sandboxIsolation={sandboxIsolation}
-                            onSandboxIsolationChange={setSandboxIsolation}
                         />
                     </View>
                 </View>

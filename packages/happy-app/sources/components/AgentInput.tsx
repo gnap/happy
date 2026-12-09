@@ -142,8 +142,6 @@ interface AgentInputProps {
     minHeight?: number;
     profileId?: string | null;
     onProfileChange?: (profileId: string | null) => void;
-    sandboxIsolation?: SandboxIsolationLevel;
-    onSandboxIsolationChange?: (level: SandboxIsolationLevel) => void;
     onAttach?: () => void;
     onAttachCamera?: () => void;
     onAttachFile?: () => void;
@@ -197,7 +195,7 @@ const stylesheet = StyleSheet.create((theme, runtime) => ({
     settingsOverlay: {
         position: 'absolute',
         bottom: '100%',
-        right: 0,
+        left: 0,
         width: 320,
         marginBottom: 8,
         zIndex: 1000,
@@ -582,9 +580,9 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
         : contextFillPct >= 80 ? theme.colors.warning
         : theme.colors.textSecondary;
     const [showContextReadout, setShowContextReadout] = React.useState(false);
-    /** The status foot outside the composer card: permission and activity left, context right. */
-    const showPermissionChip = isSessionComposer
-        && !!displayPermissionMode && !!props.onPermissionModeChange;
+    /** The status foot outside the composer card: permission and activity left, context right.
+        New-session and chat composers share it, so permission is never a gear inside the card. */
+    const showPermissionChip = !!displayPermissionMode && !!props.onPermissionModeChange;
     const showActivityBadges = !!props.connectionStatus && !props.activityInRail;
     const showComposerFoot = showPermissionChip || showActivityBadges || contextFillPct > 0;
 
@@ -699,20 +697,6 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
         setModelPanel('main');
         setShowModelMenu(prev => !prev);
     };
-
-    // Sandbox isolation picker state
-    const [showSandboxIsolation, setShowSandboxIsolation] = React.useState(false);
-
-    const handleSandboxIsolationPress = React.useCallback(() => {
-        hapticsLight();
-        setShowSandboxIsolation(prev => !prev);
-    }, []);
-
-    const handleSandboxIsolationSelect = React.useCallback((level: SandboxIsolationLevel) => {
-        hapticsLight();
-        props.onSandboxIsolationChange?.(level);
-        setShowSandboxIsolation(false);
-    }, [props.onSandboxIsolationChange]);
 
     // Handle settings selection
     const handleSettingsSelect = React.useCallback((mode: PermissionMode) => {
@@ -946,7 +930,7 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
                         <TouchableWithoutFeedback onPress={() => modelPanel === 'main' ? setShowModelMenu(false) : setModelPanel('main')}>
                             <View style={styles.overlayBackdrop} />
                         </TouchableWithoutFeedback>
-                        <View style={[styles.modelOverlay, { width: Math.min(240, screenWidth - 16) }]}>
+                        <View testID="composer-model-menu" style={[styles.modelOverlay, { width: Math.min(240, screenWidth - 16) }]}>
                             <FloatingOverlay variant="glass" maxHeight={420} keyboardShouldPersistTaps="always">
                                 {modelPanel === 'main' ? (
                                     <>
@@ -979,6 +963,21 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
                                                 <Text style={styles.modelMenuLabel}>{t('agentInput.effortLabel')}</Text>
                                                 <Ionicons name="chevron-forward" size={13} color={theme.colors.textSecondary} />
                                             </Pressable>
+                                        )}
+                                        {/* Max mode is a model switch, not a permission
+                                            mode: keep it with the selector instead of
+                                            duplicating model controls in the gear. */}
+                                        {isCursor && props.onMaxModeChange && (
+                                            <View testID="model-menu-max-mode" style={[styles.modelMenuRow, { justifyContent: 'space-between' }]}>
+                                                <Text style={styles.modelMenuLabel}>{t('agentInput.model.maxMode')}</Text>
+                                                <Switch
+                                                    value={props.maxMode ?? false}
+                                                    onValueChange={(value) => {
+                                                        hapticsLight();
+                                                        props.onMaxModeChange?.(value);
+                                                    }}
+                                                />
+                                            </View>
                                         )}
                                     </>
                                 ) : (
@@ -1088,7 +1087,7 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
                         <TouchableWithoutFeedback onPress={() => setShowSettings(false)}>
                             <View style={styles.overlayBackdrop} />
                         </TouchableWithoutFeedback>
-                        <View style={[
+                        <View testID="composer-permission-menu" style={[
                             styles.settingsOverlay,
                             {
                                 width: Math.min(250, screenWidth - 16),
@@ -1154,269 +1153,32 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
                                     })}
                                 </View>
 
-                                {/* A session's model and effort live in the one selector
-                                    below the composer; the gear is permission only. The
-                                    wizard still needs them in its settings sheet. */}
-                                {!isSessionComposer && (
-                                <>
-                                {/* Divider */}
-                                <View style={{
-                                    height: 1,
-                                    backgroundColor: theme.colors.divider,
-                                    marginHorizontal: 16
-                                }} />
-
-                                {/* Model Section */}
-                                <View style={{ paddingVertical: 6 }}>
-                                    <View style={{
-                                        flexDirection: 'row',
-                                        alignItems: 'center',
-                                        justifyContent: 'space-between',
-                                        paddingHorizontal: 16,
-                                        paddingBottom: 3,
-                                    }}>
-                                        <Text style={{
-                                            fontSize: 11,
-                                            fontWeight: '600',
-                                            color: theme.colors.textSecondary,
-                                            letterSpacing: 0.7,
-                                            ...Typography.default('semiBold')
-                                        }}>
-                                            {t('agentInput.model.title')}
-                                        </Text>
-                                        {isCursor && props.onMaxModeChange && (
-                                            <View style={{
-                                                flexDirection: 'row',
-                                                alignItems: 'center',
-                                                gap: 8,
-                                            }}>
-                                                <Text style={{
-                                                    fontSize: 12,
-                                                    color: theme.colors.textSecondary,
-                                                    ...Typography.default()
-                                                }}>
-                                                    {t('agentInput.model.maxMode')}
-                                                </Text>
-                                                <Switch
-                                                    value={props.maxMode ?? false}
-                                                    onValueChange={(value) => {
-                                                        hapticsLight();
-                                                        props.onMaxModeChange?.(value);
-                                                    }}
-                                                />
-                                            </View>
-                                        )}
-                                    </View>
-                                    {availableModels.length > 0 ? (
-                                        availableModels.map((model) => {
-                                            const isSelected = props.modelMode?.key === model.key;
-
-                                            return (
-                                                <Pressable
-                                                    key={model.key}
-                                                    onPress={() => {
-                                                        hapticsLight();
-                                                        props.onModelModeChange?.(model);
-                                                    }}
-                                                    style={({ pressed }) => ({
-                                                        flexDirection: 'row',
-                                                        alignItems: 'center',
-                                                        paddingHorizontal: 16,
-                                                        paddingVertical: 9,
-                                                        backgroundColor: pressed ? theme.colors.surfacePressed : 'transparent'
-                                                    })}
-                                                >
-                                                    <View style={{
-                                                        width: 18,
-                                                        height: 18,
-                                                        alignItems: 'center',
-                                                        justifyContent: 'center',
-                                                        marginRight: 8
-                                                    }}>
-                                                        {isSelected && (
-                                                            <Ionicons name="checkmark" size={15} color={theme.colors.text} />
-                                                        )}
-                                                    </View>
-                                                    <Text style={{
-                                                        flex: 1,
-                                                        fontSize: 15,
-                                                        fontWeight: isSelected ? '600' : '400',
-                                                        color: theme.colors.text,
-                                                        ...Typography.default(isSelected ? 'semiBold' : undefined)
-                                                    }} numberOfLines={1}>
-                                                        {model.name}
-                                                    </Text>
-                                                </Pressable>
-                                            );
-                                        })
-                                    ) : (
-                                        <Text style={{
-                                            fontSize: 13,
-                                            color: theme.colors.textSecondary,
-                                            paddingHorizontal: 16,
-                                            paddingVertical: 8,
-                                            ...Typography.default()
-                                        }}>
-                                            {t('agentInput.model.configureInCli')}
-                                        </Text>
-                                    )}
-                                </View>
-
-                                {modelSupportsEffort && (
-                                    <>
-                                        <View style={{
-                                            height: 1,
-                                            backgroundColor: theme.colors.divider,
-                                            marginHorizontal: 16
-                                        }} />
-                                        <View style={{ paddingVertical: 6 }}>
-                                            <Text style={{
-                                                fontSize: 11,
-                                                fontWeight: '600',
-                                                color: theme.colors.textSecondary,
-                                                paddingHorizontal: 16,
-                                                paddingBottom: 3,
-                                                letterSpacing: 0.7,
-                                                textTransform: 'uppercase',
-                                                ...Typography.default('semiBold')
-                                            }}>
-                                                {t('agentInput.thinkingEffort')}
-                                            </Text>
-                                            <View style={{ flexDirection: 'row', gap: 8, flexWrap: 'wrap', paddingHorizontal: 16 }}>
-                                                {(['auto', 'low', 'medium', 'high', 'xhigh', 'max'] as const).map((level) => {
-                                                    const isActive = (props.thinkingLevel ?? null) === level || (props.thinkingLevel == null && level === 'auto');
-                                                    return (
-                                                        <Pressable
-                                                            key={level}
-                                                            onPress={() => props.onThinkingLevelChange?.(isActive ? null : level)}
-                                                            hitSlop={{ top: 6, bottom: 6, left: 4, right: 4 }}
-                                                        >
-                                                            <Text style={{
-                                                                fontSize: 12,
-                                                                fontWeight: isActive ? '600' : '400',
-                                                                color: isActive ? theme.colors.text : theme.colors.textSecondary,
-                                                                ...Typography.default(isActive ? 'semiBold' : undefined),
-                                                            }}>
-                                                                {level.replace(/^./, (c) => c.toUpperCase())}
-                                                            </Text>
-                                                        </Pressable>
-                                                    );
-                                                })}
-                                            </View>
-                                        </View>
-                                    </>
-                                )}
-                                </>
-                                )}
+                                {/* Model and effort live in the selector below the
+                                    composer; this sheet is permission-only. Sandbox
+                                    isolation is a target row on the new-session block. */}
 
                             </FloatingOverlay>
                         </View>
                     </>
                 )}
 
-                {/* Connection status, context warning, and permission mode */}
-                {(props.connectionStatus || displayPermissionMode || props.modelMode) && (
+                {props.desktopState?.required && (
                     <View style={{
                         flexDirection: 'row',
                         alignItems: 'center',
-                        justifyContent: 'space-between',
+                        justifyContent: 'flex-end',
                         paddingHorizontal: 16,
                         paddingBottom: 4,
-                        minHeight: 20, // Fixed minimum height to prevent jumping
+                        minHeight: 20,
                     }}>
-                        <View style={{ flex: 1 }} />
-                        <View style={{
-                            flexDirection: 'column',
-                            alignItems: 'flex-end',
-                            flexShrink: 0,
-                        }}>
-                            {/* Desktop session, sandbox shield and permission mode in one row */}
-                            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 2 }}>
-                                {props.desktopState?.required ? (
-                                    <Ionicons
-                                        name="desktop-outline"
-                                        size={13}
-                                        color={props.desktopState.available ? theme.colors.textSecondary : '#FF9500'}
-                                    />
-                                ) : null}
-                                {!isSessionComposer && (
-                                    <SandboxIndicatorButton
-                                        isolation={props.sandboxIsolation ?? 'off'}
-                                        onPress={props.onSandboxIsolationChange ? handleSandboxIsolationPress : undefined}
-                                    />
-                                )}
-                            </View>
-                        </View>
+                        <Ionicons
+                            name="desktop-outline"
+                            size={13}
+                            color={props.desktopState.available ? theme.colors.textSecondary : '#FF9500'}
+                        />
                     </View>
                 )}
 
-                {/* Sandbox isolation picker overlay */}
-                {showSandboxIsolation && (
-                    <>
-                        <TouchableWithoutFeedback onPress={() => setShowSandboxIsolation(false)}>
-                            <View style={styles.overlayBackdrop} />
-                        </TouchableWithoutFeedback>
-                        <View style={[
-                            styles.settingsOverlay,
-                            {
-                                width: Math.min(250, screenWidth - 16),
-                                paddingHorizontal: screenWidth > 700 ? 0 : 8,
-                            }
-                        ]}>
-                            <FloatingOverlay maxHeight={300} keyboardShouldPersistTaps="always">
-                                <View style={styles.overlaySection}>
-                                    <Text style={styles.overlaySectionTitle}>
-                                        {t('sandbox.isolationTitle') ?? 'Sandbox Isolation'}
-                                    </Text>
-                                    {(Object.entries(SANDBOX_ISOLATION_LABELS) as [SandboxIsolationLevel, string][]).map(([level, label]) => {
-                                        const isSelected = (props.sandboxIsolation ?? 'off') === level;
-                                        return (
-                                            <Pressable
-                                                key={level}
-                                                onPress={() => handleSandboxIsolationSelect(level)}
-                                                style={({ pressed }) => ({
-                                                    flexDirection: 'row',
-                                                    alignItems: 'center',
-                                                    paddingHorizontal: 16,
-                                                    paddingVertical: 10,
-                                                    backgroundColor: pressed ? theme.colors.surfacePressed : 'transparent',
-                                                    borderRadius: 8,
-                                                })}
-                                            >
-                                                <View style={{
-                                                    width: 16,
-                                                    height: 16,
-                                                    borderRadius: 8,
-                                                    borderWidth: 2,
-                                                    borderColor: isSelected ? theme.colors.radio.active : theme.colors.radio.inactive,
-                                                    alignItems: 'center',
-                                                    justifyContent: 'center',
-                                                    marginRight: 12,
-                                                }}>
-                                                    {isSelected && (
-                                                        <View style={{
-                                                            width: 8,
-                                                            height: 8,
-                                                            borderRadius: 4,
-                                                            backgroundColor: theme.colors.radio.active,
-                                                        }} />
-                                                    )}
-                                                </View>
-                                                <Text style={{
-                                                    fontSize: 15,
-                                                    fontWeight: isSelected ? '600' : '400',
-                                                    color: isSelected ? theme.colors.text : theme.colors.textSecondary,
-                                                }}>
-                                                    {label}
-                                                </Text>
-                                            </Pressable>
-                                        );
-                                    })}
-                                </View>
-                            </FloatingOverlay>
-                        </View>
-                    </>
-                )}
 
                 {/* Box 1: Context Information (Machine + Path) - Only show if either exists */}
                 {(props.machineName !== undefined || props.currentPath) && (
@@ -1587,30 +1349,6 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
                             {/* Row 1: Settings, Profile (FIRST), Agent, Abort, Git Status */}
                             <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' }}>
                                 <View style={styles.actionButtonsLeft}>
-
-                                {!isSessionComposer && props.onPermissionModeChange && (
-                                    <Pressable
-                                        testID="composer-settings"
-                                        onPress={handleSettingsPress}
-                                        hitSlop={{ top: 5, bottom: 10, left: 0, right: 0 }}
-                                        style={(p) => ({
-                                            flexDirection: 'row',
-                                            alignItems: 'center',
-                                            borderRadius: Platform.select({ default: 16, android: 20 }),
-                                            paddingHorizontal: 8,
-                                            paddingVertical: 6,
-                                            justifyContent: 'center',
-                                            height: 32,
-                                            opacity: p.pressed ? 0.7 : 1,
-                                        })}
-                                    >
-                                        <Octicons
-                                            name={'gear'}
-                                            size={16}
-                                            color={theme.colors.button.secondary.tint}
-                                        />
-                                    </Pressable>
-                                )}
 
                                 {/* Agent selector button */}
                                 {props.agentType && props.onAgentClick && (
@@ -1837,37 +1575,3 @@ export const SANDBOX_ISOLATION_LABELS: Record<SandboxIsolationLevel, string> = {
     'workspace': 'Workspace',
     'custom': 'Custom',
 };
-
-/** Sandbox indicator button — green shield-check when active, grey outline when off.
- *  In wizard mode (onPress provided), it opens the isolation picker.
- *  In session view (no onPress), it's a read-only status indicator. */
-function SandboxIndicatorButton({ isolation, onPress }: { isolation: SandboxIsolationLevel; onPress?: () => void }) {
-    const { theme } = useUnistyles();
-    const isActive = isolation !== 'off';
-    const interactive = !!onPress;
-
-    return (
-        <Pressable
-            style={(p) => ({
-                flexDirection: 'row',
-                alignItems: 'center',
-                paddingHorizontal: 2,
-                paddingVertical: 0,
-                height: 14,
-                opacity: p.pressed ? 0.7 : 1,
-            })}
-            hitSlop={{ top: 5, bottom: 5, left: 2, right: 2 }}
-            disabled={!interactive}
-            onPress={interactive ? () => {
-                hapticsLight();
-                onPress();
-            } : undefined}
-        >
-            <Octicons
-                name={isActive ? "shield-check" : "shield"}
-                size={12}
-                color={isActive ? theme.colors.success : theme.colors.button.secondary.tint}
-            />
-        </Pressable>
-    );
-}

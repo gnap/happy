@@ -102,6 +102,8 @@ export const NewSessionConfigRows = React.memo(function NewSessionConfigRows(pro
     onWorktreePress?: (anchor: ConfigRowAnchor) => void;
     agentLabel?: string;
     onAgentPress?: (anchor: ConfigRowAnchor) => void;
+    sandboxLabel?: string;
+    onSandboxPress?: (anchor: ConfigRowAnchor) => void;
 }) {
     return (
         <View testID="new-session-config" style={stylesheet.container}>
@@ -139,6 +141,15 @@ export const NewSessionConfigRows = React.memo(function NewSessionConfigRows(pro
                     label={t('newSession.harnessLabel')}
                     value={props.agentLabel}
                     onPress={props.onAgentPress}
+                />
+            ) : null}
+            {props.sandboxLabel !== undefined && props.onSandboxPress ? (
+                <Row
+                    testID="new-session-row-sandbox"
+                    icon="shield-outline"
+                    label={t('sandbox.label')}
+                    value={props.sandboxLabel}
+                    onPress={props.onSandboxPress}
                 />
             ) : null}
         </View>

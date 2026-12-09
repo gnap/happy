@@ -1,5 +1,5 @@
 import { AgentContentView } from '@/components/AgentContentView';
-import { AgentInput, type SandboxIsolationLevel } from '@/components/AgentInput';
+import { AgentInput } from '@/components/AgentInput';
 import {
     getAvailableModels,
     getAvailablePermissionModes,
@@ -42,7 +42,7 @@ import { useEffect } from 'react';
 import { useRouter, useFocusEffect } from 'expo-router';
 import * as React from 'react';
 import { useMemo } from 'react';
-import { ActivityIndicator, Animated, Platform, Pressable, Text, View, PanResponder } from 'react-native';
+import { ActivityIndicator, Animated, Platform, Pressable, Text, View, PanResponder, useWindowDimensions } from 'react-native';
 import { Gesture, GestureDetector } from 'react-native-gesture-handler';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useUnistyles } from 'react-native-unistyles';
@@ -121,13 +121,20 @@ export const SessionView = React.memo((props: { id: string }) => {
     const realtimeStatus = useRealtimeStatus();
     const isTablet = useIsTablet();
     const showActivityRail = useActivityRailVisible();
-    const [activityRailOpen, setActivityRailOpen] = React.useState(true);
+    const { width: windowWidth } = useWindowDimensions();
+    /**
+     * The Tauri/desktop shell is a card layout with an optional side pane, not
+     * a permanent third column. The rail starts closed there; the header's
+     * toggle opens the 340pt pane and the chat takes the full card otherwise.
+     */
+    const desktopShell = (Platform.OS === 'web' || isRunningOnMac()) && windowWidth >= 1000;
+    const [activityRailOpen, setActivityRailOpen] = React.useState(!desktopShell);
     const activityRailShown = showActivityRail && activityRailOpen;
-    const [railWidth, setRailWidth] = React.useState(layout.activityRailWidth);
+    const [railWidth, setRailWidth] = React.useState(desktopShell ? 302 : layout.activityRailWidth);
     const railWidthRef = React.useRef(railWidth);
     railWidthRef.current = railWidth;
     const railHandleRef = React.useRef<View>(null);
-    const railDragStart = React.useRef(layout.activityRailWidth);
+    const railDragStart = React.useRef(desktopShell ? 302 : layout.activityRailWidth);
     React.useEffect(() => {
         if (Platform.OS !== 'web') return;
         const node = railHandleRef.current as unknown as HTMLElement | null;
@@ -163,7 +170,7 @@ export const SessionView = React.memo((props: { id: string }) => {
             node.removeEventListener('pointerdown', down);
             up();
         };
-    }, []);
+    }, [activityRailShown]);
     const railResize = React.useMemo(() => PanResponder.create({
         onStartShouldSetPanResponder: () => true,
         onMoveShouldSetPanResponder: (_, gesture) => Math.abs(gesture.dx) > 2,
@@ -620,14 +627,6 @@ function SessionViewLoaded({ sessionId, session, activityInRail, onOpenActivity,
         sync.applySettings({ lastUsedProfile: profileId });
     }, [sessionId]);
 
-    // `session.sandboxIsolation` is persisted as a plain string; the values only ever come
-    // from the picker in AgentInput, so narrow to its union here rather than widening the
-    // stored type.
-    const sandboxIsolation = (session.sandboxIsolation ?? 'off') as SandboxIsolationLevel;
-    const updateSandboxIsolation = React.useCallback((isolation: SandboxIsolationLevel) => {
-        storage.getState().updateSessionSandboxIsolation(sessionId, isolation);
-    }, [sessionId]);
-
     const agentTypeForProfile = React.useMemo((): 'claude' | 'codex' | 'cursor' | 'cursor-acp' | 'gemini' | 'agy' | undefined => {
         if (flavor === 'codex') return 'codex';
         if (flavor === 'gemini') return 'gemini';
@@ -711,8 +710,6 @@ function SessionViewLoaded({ sessionId, session, activityInRail, onOpenActivity,
             agentType={agentTypeForProfile}
             profileId={sessionProfileId}
             onProfileChange={updateProfileId}
-            sandboxIsolation={sandboxIsolation}
-            onSandboxIsolationChange={updateSandboxIsolation}
             metadata={session.metadata}
             isSendDisabled={!sync.encryption.getSessionEncryption(sessionId)}
             connectionStatus={(() => {

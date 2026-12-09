@@ -331,6 +331,7 @@ export const en = {
 
     session: {
         inputPlaceholder: 'Type a message ...',
+        noneOpen: 'No session open',
         peerMessage: 'From another Claude session',
         thinking: 'Thinking',
         working: 'Working',
@@ -606,6 +607,7 @@ export const en = {
 
     sandbox: {
         isolationTitle: 'Sandbox Isolation',
+        label: 'Sandbox',
         isolation: {
             off: 'Off',
             strict: 'Strict',

@@ -5,6 +5,7 @@ import { useHasSidebar } from '@/utils/responsive';
 import { SidebarView } from './SidebarView';
 import { Slot } from 'expo-router';
 import { Platform, View, useWindowDimensions } from 'react-native';
+import { useUnistyles } from 'react-native-unistyles';
 import { useSidebar } from './SidebarContext';
 
 // Shared constant — also imported by ChatHeaderView for the Tauri resize delta.
@@ -25,22 +26,55 @@ export const DESKTOP_SIDEBAR_WIDTH = 288;
 const DesktopLayout = React.memo(() => {
     const auth = useAuth();
     const sidebar = useSidebar();
+    const { theme } = useUnistyles();
+    const { width } = useWindowDimensions();
     const isCollapsed = sidebar?.isCollapsed ?? false;
     const sidebarWidth = sidebar?.width ?? DESKTOP_SIDEBAR_WIDTH;
+    // The desktop shell needs room for a rail plus a workable conversation.
+    // Narrow browser windows keep the previous flat split.
+    const shell = width >= 1000;
 
     if (!auth.isAuthenticated) {
         return <Slot />;
     }
 
+    if (!shell) {
+        return (
+            <View style={{ flex: 1, flexDirection: 'row' }}>
+                {!isCollapsed && (
+                    <View style={{ width: sidebarWidth }}>
+                        <SidebarView />
+                    </View>
+                )}
+                <View style={{ flex: 1 }}>
+                    <Slot />
+                </View>
+            </View>
+        );
+    }
+
     return (
-        <View style={{ flex: 1, flexDirection: 'row' }}>
+        <View style={{ flex: 1, flexDirection: 'row', backgroundColor: theme.colors.surfaceHighest }}>
             {!isCollapsed && (
                 <View style={{ width: sidebarWidth }}>
                     <SidebarView />
                 </View>
             )}
-            <View style={{ flex: 1 }}>
-                <Slot />
+            {/*
+             * The official desktop's 56pt left rail is a list of Happy Agent
+             * connections. We don't have that connection model yet, so the
+             * sidebar starts at the window edge instead of inventing a rail of
+             * app destinations. The workspace keeps the card inset and radius.
+             */}
+            <View style={{ flex: 1, paddingTop: 8, paddingRight: 8, paddingBottom: 8, paddingLeft: 0 }}>
+                <View testID="desktop-content-card" style={{
+                    flex: 1,
+                    borderRadius: 10,
+                    overflow: 'hidden',
+                    backgroundColor: theme.colors.surface,
+                }}>
+                    <Slot />
+                </View>
             </View>
         </View>
     );

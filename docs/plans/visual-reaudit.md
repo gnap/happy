@@ -28,15 +28,20 @@ Status: RA1–RA4 implemented, RA5 deferred until Mac review, 2026-12-08. 这条
   行盒；实际模型在胶囊外右上、sidebar toggle 左侧（不设宽度上限，完整显示；只有与胶囊相挤时
   才收缩）。composer 左下不再显示 token 数字，
   改为 64×4 的上下文条，点按显示 ~% / tokens 4 秒。
-- composer 底部重排（2026-12-09）：状态移出输入框卡片，放在卡片外与上下文条同一行：
+- composer 底部与菜单（2026-12-09）：状态移出输入框卡片，放在卡片外与上下文条同一行：
   左侧是权限 chip + 后台任务 / subagents / goal / crons 徽标，右侧是 64×4 上下文条。
-  宽屏 / Tauri composer 也显示权限 chip；session 的 settings gear 移除（权限 chip 打开同一菜单），
-  wizard 仍保留 gear。
-  实拍 `.dev-loop/artifacts/ios-composer-status-bottom-left.png`；web 几何断言
-  `permissionBox.y > panel.bottom`、与 context-meter 同一水平线且在其左侧。
-- RA5 🟡 Tauri Desktop shell：分层契约已记录（共享原子 / iOS shell / Tauri shell），
-  改动点 P0–P2 已列出，待实现。Desktop 只作 shell 参考，使用独立 fork
-  `~/Projects/happy-desktop`；共享组件不反向改 iOS。
+  新建会话与 chat 共用同一 foot：权限 chip 在左下，卡片内的 settings gear 全部移除；两侧的
+  gear 菜单都只保留权限模式，模型/effort 只在右下 selector（Cursor 的 Max 开关移入模型菜单）。
+  菜单按触发点锚定：权限菜单左下、模型菜单右下、attach 菜单贴 “+”。
+  Sandbox 不再浮在 composer 右下：它是新建会话中间 target block 的一行，和
+  Machine / Project / Worktree / Harness 同一列，点开同一个 anchored 菜单。
+  实拍 `.dev-loop/artifacts/new-composer-1280.png`、
+  `composer-permission-menu-1280.png`、`new-session-sandbox-menu-1280.png`、
+  `new-session-permission-menu-ios.png`；web 几何断言
+  `permissionBox.y > panel.bottom`、权限菜单左边贴 chip、与 context-meter 同一水平线且在其左侧。
+- RA5 🟡 Tauri Desktop shell：P0（feature rail / card panes / 可选 side pane）和
+  desktop 空状态已实现；P1 的 sidebar 搜索/密度与浮动 header 待做。Desktop 只作 shell
+  参考，使用独立 fork `~/Projects/happy-desktop`；共享组件不反向改 iOS。
 - 验证基线：`yarn typecheck`、web dev-loop 45 passed、iOS `chat-turns.yml`；unit 套件
   有 4 个既有失败（reducer ×2、apiGithub、accountProof），与这条线无关。
 
@@ -250,7 +255,7 @@ Connect、Terminal、Usage 等）都会同时偏离新 iOS。
 |---|---|---|---|
 | A 共享原子 | Figtree/字号、inset card（26）、tile、glass/capsule、消息 block 与 `Worked for`、长按 Copy/Select、init/result model 比较、**composer foot（权限 + 活动徽标在左、context 在右）** | 所有平台共用 | 改 A 必须同时过 iOS 手机截图和 Tauri/web 宽屏；不能为了像 desktop 改掉 A |
 | B iOS shell | 手机 drawer、glass header、activity drawer、68pt 会话卡、`projectGroupCarded` 紧凑头 | iOS 独占 | Tauri 的 desktop 借鉴不得动 B；iOS 已对拍过的密度不重开 |
-| C Tauri shell | feature rail 56、288 sidebar、内容 pane 卡片、880 内容列、可选 340 side pane、桌面 header、compact 导航 | Tauri 独占 | 只在这层借鉴 desktop；宽度门控 ≥1000，窄窗退回现有布局 |
+| C Tauri shell | 官方 desktop：56 connections rail、288 flush sidebar、workspace 8 inset、pane card radius 10、可选 302 side pane；我们的 Tauri 先不放伪 rail | Tauri 独占 | 只在这层借鉴 desktop；宽度门控 ≥1000，窄窗退回现有布局 |
 
 三条硬规则：
 
@@ -262,9 +267,9 @@ Connect、Terminal、Usage 等）都会同时偏离新 iOS。
 
 **P0 — shell**
 
-- 新增 56px feature rail（Home / Activity / Artifacts / Settings），与 288 sidebar 并列；仅在宽窗出现。
-- 三个 pane 做成灰底上的圆角 card：sidebar / chat content / side pane，8pt gap、inset、16–20 圆角；内容列 max 880。
-- 取消 Tauri wide 的常驻 288 activity rail，改为可选 side pane（默认 340，可关闭、可调宽、记忆状态），toggle 放桌面 header；复用 `SessionInspector`，iOS drawer 不动。
+- 官方 desktop 的 56pt rail 是 **connections**（Happy Agent/机器的连接头像），不是 Home/Inbox 导航。我们没有连接模型，先不放 rail；sidebar 从窗口左缘开始，宽 288。
+- workspace 从 sidebar 右侧开始，top/right/bottom 8pt inset、left 0；内容 pane 白卡 radius 10；sidebar 与 rail 不套圆角卡。
+- 取消 Tauri wide 的常驻 activity rail，改为可选 side pane：默认关闭、302pt、可拖拽调宽，toggle 放 header；复用 `SessionInspector`，iOS drawer 不动。
 
 **P1 — navigation / empty state / header**
 
@@ -277,6 +282,22 @@ Connect、Terminal、Usage 等）都会同时偏离新 iOS。
 - Composer 继续用 A 层的 foot；只借 desktop 的大卡宽度、`@`/`+` 入口、模型选择器文案格式；不加第二层 chrome。
 - C 层导航/面板可以使用 desktop 的 13/14 字号和更紧的密度；聊天正文、卡片、气泡仍用 A 层 iOS 字号。
 - 暂不借：Desktop 的 Bots/Projects 持久实体模型、蓝色用户气泡、Lottie/GenUI 视觉、桌面专属状态层。
+
+#### 已完成（2026-12-09）
+
+- Web/Tauri `SidebarNavigator` 宽度 ≥1000 时切成 desktop shell：sidebar 288 flush
+  （官方有 56 connections rail，我们暂无连接模型所以不放伪 rail）；content workspace
+  top/right/bottom 8 inset、left 0，白卡 radius 10。
+- Tauri/web wide 的 activity rail 改成可选 side pane：默认关闭，header toggle 打开，
+  302pt、可拖拽调宽；拖拽监听在 rail 打开时重新挂载。iOS drawer 未动。
+- 首页 detail pane 空状态：图标 + “No session open” + Start New Session；
+  `session.noneOpen` 已补全语言。
+- side pane 目前画在 content card 内，是内面板而不是独立 pane card；官方是 workspace
+  内与 main pane 并列的 302 卡，独立 card 留到下一轮拆。
+- 实拍：`.dev-loop/artifacts/ours-home-1280.png`、`ours-session-1280.png`、
+  `ours-sidepane-open-1280.png`、`shell-1024-session.png`。
+- 测试：web dev-loop 40 passed / 6 skipped，唯一失败仍是既有的 Antigravity 模型测试；
+  text-selection/sidebar/resizable/side-pane/inspector 几何断言已按新 shell 更新。
 
 #### 验证
 
