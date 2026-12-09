@@ -139,7 +139,11 @@ const stylesheet = StyleSheet.create((theme) => ({
         backgroundColor: theme.colors.surface,
     },
     projectGroupSidebar: {
-        backgroundColor: 'transparent',
+        // Sticky section header: it must paint the sidebar's ground, not be
+        // transparent. With a transparent fill the rows scrolling under it
+        // (and the next project header) showed through the project title.
+        // Keep this in step with SidebarView.container.
+        backgroundColor: theme.dark ? '#1E1E1E' : '#F5F5F5',
         paddingHorizontal: 16,
         paddingTop: 12,
         paddingBottom: 4,

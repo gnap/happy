@@ -20,7 +20,10 @@ Status: RA1–RA4 implemented, RA5 deferred until Mac review, 2026-12-08. 这条
   已归档 = 删除（红色）；SessionsList 与 ActiveSessionsGroup 的左滑都已移除。
 - 会话列表 project 分组（2026-12-09）：carded 头从 paddingTop 24 / bottom 7 收到
   12 / 4，machine 子行从 7 / 3 收到 4 / 2；日期头已经提供分组间距，避免每个 project
-  先浪费近 50pt。实拍 `.dev-loop/artifacts/ios-project-groups-tight.png`。
+  先浪费近 50pt。侧栏的 sticky project 头补上与 SidebarView 相同的底色，
+  修掉滚动时 session / 下一个 project 头从透明背景穿过的重叠。
+  实拍 `.dev-loop/artifacts/ios-project-groups-tight.png`、
+  `.dev-loop/artifacts/sidebar-sticky-after.png`。
 - 会话页 chrome（2026-12-08）：标题胶囊居中；胶囊内通道图标 + 在线状态居中且同一 14pt
   行盒；实际模型在胶囊外右上、sidebar toggle 左侧（不设宽度上限，完整显示；只有与胶囊相挤时
   才收缩）。composer 左下不再显示 token 数字，
@@ -31,8 +34,9 @@ Status: RA1–RA4 implemented, RA5 deferred until Mac review, 2026-12-08. 这条
   wizard 仍保留 gear。
   实拍 `.dev-loop/artifacts/ios-composer-status-bottom-left.png`；web 几何断言
   `permissionBox.y > panel.bottom`、与 context-meter 同一水平线且在其左侧。
-- RA5 ⏸ Tauri Desktop shell 按用户要求挂起：当前在 iPad 上无法审核桌面产出，等回到 Mac
-  再开始。iPad 可审的视觉残留项已清空。
+- RA5 🟡 Tauri Desktop shell：分层契约已记录（共享原子 / iOS shell / Tauri shell），
+  改动点 P0–P2 已列出，待实现。Desktop 只作 shell 参考，使用独立 fork
+  `~/Projects/happy-desktop`；共享组件不反向改 iOS。
 - 验证基线：`yarn typecheck`、web dev-loop 45 passed、iOS `chat-turns.yml`；unit 套件
   有 4 个既有失败（reducer ×2、apiGithub、accountProof），与这条线无关。
 
@@ -240,9 +244,45 @@ Connect、Terminal、Usage 等）都会同时偏离新 iOS。
 
 ### RA5 — Tauri Desktop shell
 
-- feature rail + 288 侧栏 + 880 内容列 + 340 次级栏 + 桌面标题栏。
-- 对拍 `apps/happy-desktop` 的 shell 与 composer；Tauri 不套用 iOS 卡片/胶囊。
-- 原生 Mac spike 只作为辅助证据，不作为完整参考。
+#### 分层契约（2026-12-09）
+
+| 层 | 内容 | 归属 | 改动规则 |
+|---|---|---|---|
+| A 共享原子 | Figtree/字号、inset card（26）、tile、glass/capsule、消息 block 与 `Worked for`、长按 Copy/Select、init/result model 比较、**composer foot（权限 + 活动徽标在左、context 在右）** | 所有平台共用 | 改 A 必须同时过 iOS 手机截图和 Tauri/web 宽屏；不能为了像 desktop 改掉 A |
+| B iOS shell | 手机 drawer、glass header、activity drawer、68pt 会话卡、`projectGroupCarded` 紧凑头 | iOS 独占 | Tauri 的 desktop 借鉴不得动 B；iOS 已对拍过的密度不重开 |
+| C Tauri shell | feature rail 56、288 sidebar、内容 pane 卡片、880 内容列、可选 340 side pane、桌面 header、compact 导航 | Tauri 独占 | 只在这层借鉴 desktop；宽度门控 ≥1000，窄窗退回现有布局 |
+
+三条硬规则：
+
+1. Desktop 只作为 **C 层**参考，来源是独立 fork `~/Projects/happy-desktop`；不把 desktop 组件/代码搬进共享层。
+2. “像 desktop”不等于删掉 composer foot：权限/后台/subagents/goal 的状态行属于 A，是用户裁决，保留。
+3. 气泡颜色、卡片密度这类已经和 iOS 对齐的 A/B 选择，不在 Tauri 里顺手改；需要改就单独立项。
+
+#### Tauri 改动点
+
+**P0 — shell**
+
+- 新增 56px feature rail（Home / Activity / Artifacts / Settings），与 288 sidebar 并列；仅在宽窗出现。
+- 三个 pane 做成灰底上的圆角 card：sidebar / chat content / side pane，8pt gap、inset、16–20 圆角；内容列 max 880。
+- 取消 Tauri wide 的常驻 288 activity rail，改为可选 side pane（默认 340，可关闭、可调宽、记忆状态），toggle 放桌面 header；复用 `SessionInspector`，iOS drawer 不动。
+
+**P1 — navigation / empty state / header**
+
+- Sidebar 顶部补 Search、New session；导航行按 desktop 的 32px 密度收敛（仅 C 层；iOS 68pt carded 行不动）。
+- 未选会话/无项目时给空状态：图标 + 标题 + 说明 + primary action（Open session / New session），不再空白。
+- 宽窗 header 改成浮动胶囊控件（side pane toggle、回退/前进、搜索入口），去掉静态标题栏；和新 iOS 的 glass 方向一致。
+
+**P2 — composer / density**
+
+- Composer 继续用 A 层的 foot；只借 desktop 的大卡宽度、`@`/`+` 入口、模型选择器文案格式；不加第二层 chrome。
+- C 层导航/面板可以使用 desktop 的 13/14 字号和更紧的密度；聊天正文、卡片、气泡仍用 A 层 iOS 字号。
+- 暂不借：Desktop 的 Bots/Projects 持久实体模型、蓝色用户气泡、Lottie/GenUI 视觉、桌面专属状态层。
+
+#### 验证
+
+- Tauri/web 1280 与 1024 各一张：pane card 几何、feature rail、side pane 开/关、空状态。
+- iOS 手机同 commit 回归：composer foot、`Worked for` 不折 assistant text、project group 高度、modelKey 红标、glass header。
+- 非回归清单：任何 C 层改动不得让 `composer-permission` 回到卡片内、不得恢复常驻 activity rail、不得把 iOS 的会话卡改成 32px 行。
 
 ## 已实现 / 已验证（2026-12-08）
 
