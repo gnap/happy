@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import type { AddressInfo } from 'node:net';
 import http from 'node:http';
 import { describe, expect, it } from 'vitest';
-import { startBridgeServer, type BridgeServerHandle } from './server';
+import { startBridgeServer, type BridgeServerHandle, type BridgeFederation } from './server';
 import { BridgeStore } from './store';
 
 type AdapterRequest = { token: string | undefined; body: Record<string, unknown> };
@@ -47,7 +47,7 @@ async function startAdapter(): Promise<Adapter> {
     };
 }
 
-async function startEnv(): Promise<Env> {
+async function startEnv(federation?: BridgeFederation): Promise<Env> {
     const dir = mkdtempSync(join(tmpdir(), 'happy-bridge-server-'));
     const store = new BridgeStore({ messages: join(dir, 'messages.jsonl') });
     store.load();
@@ -57,6 +57,7 @@ async function startEnv(): Promise<Env> {
         store,
         version: 'test-version',
         describe: () => ({ port, startedAt: 1_700_000_000_000 }),
+        ...(federation ? { federation } : {}),
     }, { socketPath: join(dir, 'bridge.sock') });
     port = bridge.port;
 
@@ -412,6 +413,85 @@ describe('turn events', () => {
             const bystander = await register(env, { peerId: 'claude-2', agent: 'claude' });
 
             expect(await event(env, 'claude-2', bystander.token!, { msgId: sent.body.msgId, type: 'turn_started' })).toBe(403);
+        } finally {
+            await env.close();
+        }
+    });
+});
+
+describe('cross-daemon routing', () => {
+    it('lists remote peers, sends to them, and dedupes an inbound turn', async () => {
+        const sent: Array<{ msgId: string; toPeerId: string; toDaemonTag: string; text: string }> = [];
+        const env = await startEnv({
+            listRemotePeers: async () => [{
+                peerId: 'a-tag:remote-1',
+                agent: 'claude',
+                pid: 0,
+                registeredAt: 0,
+                alive: true,
+                remote: true,
+                machine: 'machine-a',
+            }],
+            sendMessage: async (input) => {
+                sent.push(input);
+                return { ok: true, status: 'injected' };
+            },
+            sendEvent: async () => undefined,
+        });
+        try {
+            const local = await register(env, { peerId: 'local-1', agent: 'claude', directory: '/work/local' });
+            expect(local.status).toBe(200);
+
+            const listed = await fetch(`http://127.0.0.1:${env.bridge.port}/peers`, {
+                headers: { 'x-bridge-token': local.token! },
+            });
+            const peers = (await listed.json() as { peers: Array<{ peerId: string; machine?: string; remote?: boolean }> }).peers;
+            expect(peers).toContainEqual(expect.objectContaining({ peerId: 'a-tag:remote-1', machine: 'machine-a', remote: true }));
+
+            const answer = await send(env, 'local-1', local.token!, {
+                toPeerId: 'a-tag:remote-1',
+                text: 'cross the relay',
+            });
+            expect(answer.status).toBe(200);
+            expect(answer.body.status).toBe('injected');
+            expect(sent).toHaveLength(1);
+            expect(sent[0]).toMatchObject({
+                toDaemonTag: 'a-tag',
+                toPeerId: 'remote-1',
+                text: 'cross the relay',
+            });
+
+            const inbound = {
+                msgId: 'in-1',
+                from: { daemonTag: 'a-tag', peerId: 'remote-1', agent: 'claude', directory: '/work/remote', machine: 'machine-a' },
+                toPeerId: 'local-1',
+                text: 'from across the relay',
+            };
+            const first = await control(env.bridge, 'POST', '/federation/deliver', inbound);
+            expect(first.status).toBe(200);
+            expect(first.data).toMatchObject({ ok: true, status: 'injected' });
+            expect(env.adapter.requests).toHaveLength(1);
+            expect(env.adapter.requests[0]?.body).toMatchObject({
+                msgId: 'in-1',
+                from: { daemonTag: 'a-tag', peerId: 'a-tag:remote-1', machine: 'machine-a' },
+            });
+
+            const duplicate = await control(env.bridge, 'POST', '/federation/deliver', inbound);
+            expect(duplicate.status).toBe(200);
+            expect(duplicate.data).toMatchObject({ duplicate: true, status: 'injected' });
+            expect(env.adapter.requests).toHaveLength(1);
+
+            // A reply from the remote peer closes the outbound record on this side even though the
+            // original's toPeerId is the qualified remote address, not this local session.
+            const reply = await control(env.bridge, 'POST', '/federation/deliver', {
+                msgId: 'in-2',
+                from: { daemonTag: 'a-tag', peerId: 'remote-1', agent: 'claude', machine: 'machine-a' },
+                toPeerId: 'local-1',
+                replyTo: answer.body.msgId,
+                text: 'the answer',
+            });
+            expect(reply.status).toBe(200);
+            expect(env.store.getMessage(answer.body.msgId!)?.status).toBe('replied');
         } finally {
             await env.close();
         }

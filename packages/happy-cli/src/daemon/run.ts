@@ -35,6 +35,8 @@ import { stripProfileManagedEnv } from '@/utils/profileEnv';
 import { fetchSessionProfileMeta, PROFILE_META_DEADLINE_MS } from './fetchSessionProfileMeta';
 import { delay } from '@/utils/time';
 import { startLanServer, accountFingerprintOf, type LanServerHandle, type LanSessionSummary } from './lanServer';
+import { createFederationService, type FederationService } from '@/federation/service';
+import { deriveFederationIdentity } from '@/federation/identity';
 import { SidecarHub } from './sidecarHub';
 import { RESTARTING_TTL_MS, expiredRestarting } from './restartTracker';
 import { restartDecision } from './restartDecision';
@@ -2935,6 +2937,7 @@ export async function startDaemon(): Promise<void> {
      * registering with this daemon before the LAN half has finished starting.
      */
     let lanServer: LanServerHandle | null = null;
+    let federationService: FederationService | null = null;
     let sidecarHub: SidecarHub | null = null;
     let relayClient: RelayClientHandle | null = null;
     /** Only has to make the envelope's `id` unique; the App does not key on it. */
@@ -4121,6 +4124,15 @@ export async function startDaemon(): Promise<void> {
           return live || sessions[sessionId]?.directory || null;
         };
 
+        // Federation lives beside the LAN API: the App installs links over the same channel, and
+        // linked peers reach the daemon through the relay onto the same port. It is built before
+        // the server so its routes can delegate to a live service from the first request.
+        const federation = createFederationService({
+          identity: deriveFederationIdentity(machineId, credentials.encryption.machineKey),
+          relayUrl: configuration.relayUrl ?? '',
+        });
+        federationService = federation;
+
         const started = await startLanServer({
             secret: credentials.encryption.machineKey,
             machineId,
@@ -4229,6 +4241,13 @@ export async function startDaemon(): Promise<void> {
                   }
                 }
               },
+            },
+            federation: {
+              identity: () => federation.identity(),
+              status: () => federation.status(),
+              link: (body) => federation.link(body),
+              unlink: (body) => federation.unlink(body),
+              peer: (body) => federation.peer(body),
             },
             lifecycle: {
               revision: () => lifecycleLog.revision(),
@@ -4597,6 +4616,7 @@ export async function startDaemon(): Promise<void> {
           }
           lanDiscovery = await startLanDiscovery({ port: started.port, machineId, accountFingerprint });
           logger.debug(`[DAEMON RUN] LAN API listening on port ${started.port}`);
+          await federation.start();
 
           // Publish the endpoint so a client can cache it while the server is healthy and
           // fall back to it when the server is not. Change-driven: it recomputes on a slow
@@ -4627,6 +4647,8 @@ export async function startDaemon(): Promise<void> {
           relayClient?.stop();
           relayClient = null;
           relayEndpoint = null;
+          await federationService?.stop().catch(() => undefined);
+          federationService = null;
           await lanServer?.stop().catch(() => undefined);
           await lanDiscovery?.stop().catch(() => undefined);
           lanServer = null;
@@ -5248,6 +5270,8 @@ export async function startDaemon(): Promise<void> {
       await Promise.all(routeProxies.map((proxy) => proxy.stop().catch(() => undefined)));
       routeProxies.length = 0;
       relayClient?.stop();
+      await federationService?.stop().catch(() => undefined);
+      federationService = null;
       await lanDiscovery?.stop().catch(() => undefined);
       await lanServer?.stop().catch(() => undefined);
       sidecarHub?.stop();
