@@ -497,7 +497,6 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
     /** A live session's composer, where session-level settings live in its info page. */
     const isSessionComposer = Boolean(props.sessionId);
     /** The native split: compact card below 700 points, desktop controls above. */
-    const isWideComposer = screenWidth > 700;
 
     // Use metadata.flavor for existing sessions, agentType prop for new sessions
     const isClaude = props.metadata?.flavor === 'claude' || props.agentType === 'claude';
@@ -583,6 +582,11 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
         : contextFillPct >= 80 ? theme.colors.warning
         : theme.colors.textSecondary;
     const [showContextReadout, setShowContextReadout] = React.useState(false);
+    /** The status foot outside the composer card: permission and activity left, context right. */
+    const showPermissionChip = isSessionComposer
+        && !!displayPermissionMode && !!props.onPermissionModeChange;
+    const showActivityBadges = !!props.connectionStatus && !props.activityInRail;
+    const showComposerFoot = showPermissionChip || showActivityBadges || contextFillPct > 0;
 
     const agentInputEnterToSend = useSetting('agentInputEnterToSend');
 
@@ -1320,25 +1324,7 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
                         paddingBottom: 4,
                         minHeight: 20, // Fixed minimum height to prevent jumping
                     }}>
-                        <View style={{ flexDirection: 'row', alignItems: 'center', flex: 1, gap: 11 }}>
-                            {props.connectionStatus && (
-                                <>
-                                    {/* Everything the session has in flight — the goal it is aiming
-                                        at and the work it started — as one count; the details are a
-                                        hover (desktop) or a long press (phone) away. */}
-                                    {!props.activityInRail ? (
-                                        <SessionActivityBadges
-                                            tasks={props.connectionStatus.backgroundTasks}
-                                            subagents={props.connectionStatus.subagents}
-                                            goal={props.connectionStatus.goal}
-                                            crons={props.connectionStatus.crons}
-                                            interactive
-                                            onOpen={props.onOpenActivity}
-                                        />
-                                    ) : null}
-                                </>
-                            )}
-                                                    </View>
+                        <View style={{ flex: 1 }} />
                         <View style={{
                             flexDirection: 'column',
                             alignItems: 'flex-end',
@@ -1602,45 +1588,7 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
                             <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' }}>
                                 <View style={styles.actionButtonsLeft}>
 
-                                {/* The compact card carries the permission as a chip, as
-                                    the new iOS composer does. Wide/desktop keeps one
-                                    settings gear instead; the wizard also needs the gear
-                                    for model and effort. */}
-                                {isSessionComposer && !isWideComposer && displayPermissionMode && props.onPermissionModeChange && (
-                                    <Pressable
-                                        testID="composer-permission"
-                                        onPress={handleSettingsPress}
-                                        hitSlop={{ top: 5, bottom: 10, left: 0, right: 0 }}
-                                        style={(p) => ({
-                                            flexDirection: 'row',
-                                            alignItems: 'center',
-                                            gap: 4,
-                                            maxWidth: 128,
-                                            paddingHorizontal: 8,
-                                            height: 32,
-                                            borderRadius: Platform.select({ default: 16, android: 20 }),
-                                            opacity: p.pressed ? 0.7 : 1,
-                                        })}
-                                    >
-                                        <Ionicons
-                                            name="shield-checkmark-outline"
-                                            size={14}
-                                            color={theme.colors.button.secondary.tint}
-                                        />
-                                        <Text
-                                            numberOfLines={1}
-                                            style={{
-                                                flexShrink: 1,
-                                                fontSize: 12,
-                                                color: theme.colors.button.secondary.tint,
-                                                ...Typography.default('semiBold'),
-                                            }}
-                                        >
-                                            {displayPermissionMode.name}
-                                        </Text>
-                                    </Pressable>
-                                )}
-                                {(!isSessionComposer || isWideComposer) && props.onPermissionModeChange && (
+                                {!isSessionComposer && props.onPermissionModeChange && (
                                     <Pressable
                                         testID="composer-settings"
                                         onPress={handleSettingsPress}
@@ -1795,39 +1743,87 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
                         </View>
                     </View>
                 </View>
-                {contextFillPct > 0 && (
+                {showComposerFoot && (
                     <View style={{
                         flexDirection: 'row',
                         alignItems: 'center',
-                        alignSelf: 'flex-start',
-                        marginLeft: 10,
+                        justifyContent: 'space-between',
                         marginTop: 6,
-                        height: 20,
-                        gap: 6,
+                        paddingHorizontal: 10,
+                        minHeight: 20,
+                        gap: 8,
                     }}>
-                        <Pressable
-                            testID="context-meter"
-                            hitSlop={{ top: 12, bottom: 12, left: 12, right: 12 }}
-                            onPress={() => {
-                                setShowContextReadout(true);
-                                setTimeout(() => setShowContextReadout(false), 4000);
-                            }}
-                            style={{ width: 64, height: 4, borderRadius: 2, backgroundColor: theme.colors.divider, overflow: 'hidden' }}
-                        >
-                            <View style={{
-                                width: `${Math.min(100, contextFillPct)}%`,
-                                height: '100%',
-                                borderRadius: 2,
-                                backgroundColor: contextBarColor,
-                                opacity: contextFillPct >= 70 ? 1 : 0.72,
-                            }} />
-                        </Pressable>
-                        {showContextReadout ? (
-                            <Text style={{ fontSize: 11, color: theme.colors.textSecondary, ...Typography.default() }}>
-                                {contextPct ? `~${Math.round(contextPct)}% ` : ''}
-                                {formatTokens(props.usageData?.contextSize ?? 0)} / {formatTokens(props.usageData?.contextWindowTokens ?? effectiveMaxContext)}
-                            </Text>
-                        ) : null}
+                        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8, flex: 1, overflow: 'hidden' }}>
+                            {showPermissionChip && displayPermissionMode && (
+                                <Pressable
+                                    testID="composer-permission"
+                                    onPress={handleSettingsPress}
+                                    hitSlop={{ top: 8, bottom: 8, left: 0, right: 0 }}
+                                    style={(p) => ({
+                                        flexDirection: 'row',
+                                        alignItems: 'center',
+                                        gap: 3,
+                                        maxWidth: 128,
+                                        height: 20,
+                                        opacity: p.pressed ? 0.7 : 1,
+                                    })}
+                                >
+                                    <Ionicons
+                                        name="shield-checkmark-outline"
+                                        size={12}
+                                        color={theme.colors.button.secondary.tint}
+                                    />
+                                    <Text
+                                        numberOfLines={1}
+                                        style={{
+                                            flexShrink: 1,
+                                            fontSize: 11,
+                                            color: theme.colors.button.secondary.tint,
+                                            ...Typography.default('semiBold'),
+                                        }}
+                                    >
+                                        {displayPermissionMode.name}
+                                    </Text>
+                                </Pressable>
+                            )}
+                            {showActivityBadges && props.connectionStatus && (
+                                <SessionActivityBadges
+                                    tasks={props.connectionStatus.backgroundTasks}
+                                    subagents={props.connectionStatus.subagents}
+                                    goal={props.connectionStatus.goal}
+                                    crons={props.connectionStatus.crons}
+                                    interactive
+                                    onOpen={props.onOpenActivity}
+                                />
+                            )}
+                        </View>
+                        {contextFillPct > 0 && (
+                            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6, flexShrink: 0 }}>
+                                {showContextReadout ? (
+                                    <Text style={{ fontSize: 11, color: theme.colors.textSecondary, ...Typography.default() }}>
+                                        {contextPct ? `~${Math.round(contextPct)}% ` : ''}
+                                        {formatTokens(props.usageData?.contextSize ?? 0)} / {formatTokens(props.usageData?.contextWindowTokens ?? effectiveMaxContext)}
+                                    </Text>
+                                ) : null}
+                                <Pressable
+                                    testID="context-meter"
+                                    hitSlop={{ top: 12, bottom: 12, left: 12, right: 12 }}
+                                    onPress={() => {
+                                        setShowContextReadout(true);
+                                        setTimeout(() => setShowContextReadout(false), 4000);
+                                    }}
+                                    style={{ width: 64, height: 4, borderRadius: 2, backgroundColor: theme.colors.divider, overflow: 'hidden' }}
+                                >
+                                    <View style={{
+                                        width: `${Math.min(100, contextFillPct)}%`,
+                                        height: '100%',
+                                        borderRadius: 2,
+                                        backgroundColor: contextBarColor,
+                                        opacity: contextFillPct >= 70 ? 1 : 0.72,
+                                    }} />
+                                </Pressable>
+                            </View>
+                        )}
                     </View>
                 )}
             </View>

@@ -131,8 +131,11 @@ const stylesheet = StyleSheet.create((theme) => ({
     },
     projectGroupCarded: {
         paddingHorizontal: 16,
-        paddingTop: 24,
-        paddingBottom: 7,
+        // A project header sits inside a date group. The date row already carries
+        // the separation; 24 more points here made every project cost ~50pt of
+        // chrome before its first session, and read as a blank sticky band.
+        paddingTop: 12,
+        paddingBottom: 4,
         backgroundColor: theme.colors.surface,
     },
     projectGroupSidebar: {
@@ -176,6 +179,10 @@ const stylesheet = StyleSheet.create((theme) => ({
     hostGroupCarded: {
         backgroundColor: theme.colors.surface,
         paddingHorizontal: 16,
+        // The machine line belongs to the project header above it, not a section
+        // of its own; keep it visually attached.
+        paddingTop: 4,
+        paddingBottom: 2,
         justifyContent: 'flex-start',
     },
     hostGroupSidebar: {

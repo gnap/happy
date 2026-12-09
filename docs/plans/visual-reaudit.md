@@ -18,10 +18,19 @@ Status: RA1–RA4 implemented, RA5 deferred until Mac review, 2026-12-08. 这条
   40 avatar、15 标题、15/20 副标题、14/18 日期头、13/22 时间、14/18 归档；不再按
   worktree/main 分支改行高或字号。长按在线会话 = 归档，
   已归档 = 删除（红色）；SessionsList 与 ActiveSessionsGroup 的左滑都已移除。
+- 会话列表 project 分组（2026-12-09）：carded 头从 paddingTop 24 / bottom 7 收到
+  12 / 4，machine 子行从 7 / 3 收到 4 / 2；日期头已经提供分组间距，避免每个 project
+  先浪费近 50pt。实拍 `.dev-loop/artifacts/ios-project-groups-tight.png`。
 - 会话页 chrome（2026-12-08）：标题胶囊居中；胶囊内通道图标 + 在线状态居中且同一 14pt
   行盒；实际模型在胶囊外右上、sidebar toggle 左侧（不设宽度上限，完整显示；只有与胶囊相挤时
   才收缩）。composer 左下不再显示 token 数字，
   改为 64×4 的上下文条，点按显示 ~% / tokens 4 秒。
+- composer 底部重排（2026-12-09）：状态移出输入框卡片，放在卡片外与上下文条同一行：
+  左侧是权限 chip + 后台任务 / subagents / goal / crons 徽标，右侧是 64×4 上下文条。
+  宽屏 / Tauri composer 也显示权限 chip；session 的 settings gear 移除（权限 chip 打开同一菜单），
+  wizard 仍保留 gear。
+  实拍 `.dev-loop/artifacts/ios-composer-status-bottom-left.png`；web 几何断言
+  `permissionBox.y > panel.bottom`、与 context-meter 同一水平线且在其左侧。
 - RA5 ⏸ Tauri Desktop shell 按用户要求挂起：当前在 iPad 上无法审核桌面产出，等回到 Mac
   再开始。iPad 可审的视觉残留项已清空。
 - 验证基线：`yarn typecheck`、web dev-loop 45 passed、iOS `chat-turns.yml`；unit 套件
