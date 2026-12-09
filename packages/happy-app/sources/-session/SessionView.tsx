@@ -34,7 +34,7 @@ import { isRunningOnMac } from '@/utils/platform';
 import { useDeviceType, useHasSidebar, useHeaderHeight, useIsLandscape, useIsTablet } from '@/utils/responsive';
 import { useSessionChannel } from '@/hooks/useSessionChannel';
 import { formatPathRelativeToHome, getSessionAvatarId, getSessionName, useSessionStatus } from '@/utils/sessionUtils';
-import { resolveSessionModelLabel } from '@/utils/sessionModelLabel';
+import { resolveSessionModelIdentity } from '@/utils/sessionModelLabel';
 import { getActiveGoal } from '@/utils/goalUtils';
 import { isVersionSupported, MINIMUM_CLI_VERSION } from '@/utils/versionUtils';
 import { Ionicons, Octicons } from '@expo/vector-icons';
@@ -267,22 +267,25 @@ export const SessionView = React.memo((props: { id: string }) => {
         const isLive = isSessionOnline
             || runtimeInFlight
             || (sessionRuntime?.phase === undefined && sessionIsRestarting(session));
+        const modelIdentity = resolveSessionModelIdentity({
+            usageModel: sessionUsage?.model,
+            modelKey: sessionUsage?.modelKey,
+            contextModel: sessionUsage?.contextModel,
+            configuredModel: session.metadata?.sessionModel,
+        });
         return {
             title: getSessionName(session),
             subtitle: session.metadata?.path ? formatPathRelativeToHome(session.metadata.path, session.metadata?.homeDir) : undefined,
             avatarId: getSessionAvatarId(session),
             onAvatarPress: () => router.push(`/session/${sessionId}/info`),
             channel: { kind: sessionChannel.channel, pinned: sessionChannel.pinned, link: sessionChannel.link },
-            modelLabel: resolveSessionModelLabel({
-                usageModel: sessionUsage?.model,
-                contextModel: sessionUsage?.contextModel,
-                configuredModel: session.metadata?.sessionModel,
-            }),
+            modelLabel: modelIdentity.label,
+            modelMismatch: modelIdentity.mismatch,
             isLive,
             flavor: session.metadata?.flavor || null,
             tintColor: isLive ? '#000' : '#8E8E93'
         };
-    }, [session, sessionUsage?.model, sessionUsage?.contextModel, waitingForFirstData, sessionId, router, isSessionOnline, sessionRuntime?.phase, sessionChannel]);
+    }, [session, sessionUsage?.model, sessionUsage?.modelKey, sessionUsage?.contextModel, waitingForFirstData, sessionId, router, isSessionOnline, sessionRuntime?.phase, sessionChannel]);
 
     const conversationColumn = (
         <View style={{ flex: 1, minWidth: 0 }}>

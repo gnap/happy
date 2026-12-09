@@ -306,6 +306,18 @@ exit；长按阈值 400ms。原生 label 用 Plex 15；本仓库未注册 Plex S
   - Artifacts 列表改成 `ItemList + ItemGroup + Item`（26 圆角卡、52 行、document tile），
     并把 "Untitled" 补成所有语言的 `artifacts.untitled`。该路由当前没有 UI 入口，只做了
     typecheck，未实拍。
+- 会话模型身份（2026-12-09）：`resolveSessionModelIdentity` 同时保留 init
+  （`metadata.sessionModel`）与 result（`latestUsage.model`）；header 画 result，Session
+  Info 的 model tile 画 init，并在两者不一致时把 header 的 result、info 的 init 与
+  `→ result` 一起标红。比较用的是 result 的 **canonical `modelUsage` key**
+  （`latestUsage.modelKey`，CLI 在 turn-end usage 新增 `model_key`），不是 assistant
+  stream 的显示别名：真实会话里 init 是 `glm-5.3-mb[1m]`、assistant 报 `GLM-5.3`、
+  result 的 modelUsage 是 `glm-5.3-mb`，三者应视为同一模型。CLI 没报 key 的旧 result
+  不做红标（显示别名不足以证明切换），避免一闪而过的误报。`[1m]` 后缀不算不同。
+  header 的 model 文本加了随窗口增长的最大宽度，避免长 provider id 压住标题 capsule。
+  实拍 `.dev-loop/artifacts/ios-model-mismatch-header.png`、`ios-model-mismatch-info.png`；
+  单测 `sessionModelLabel.test.ts` 12 条、CLI `claudeTurnUsage.test.ts` 10 条；
+  web dev-loop 45 passed。
 - RA4 起步（iPhone 横屏）：
   - 横屏即使有导航侧栏也使用 iOS 手机 header：左侧 glass 圆钮（有侧栏时是 sidebar
     toggle）、中间标题/online capsule、右侧 model + activity toggle；不再是桌面文本行。

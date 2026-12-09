@@ -36,6 +36,13 @@ export interface ClaudeTurnUsagePayload {
     context_window_tokens: number;
     /** Best-effort identifier of the model the values are reported for (for App display). */
     model?: string;
+    /**
+     * The `modelUsage` key the turn was accounted under — the configured/provider
+     * model code. The assistant stream's `message.model` may be a display alias
+     * (`GLM-5.3` vs `glm-5.3-mb`); this key is what the SDK init named and what a
+     * session-model comparison should use.
+     */
+    model_key?: string;
 }
 
 /** Usage of the last main-thread API call seen in the turn, collected while streaming assistant messages. */
@@ -139,5 +146,6 @@ export function buildClaudeTurnUsagePayload(
         context_size: total > 0 ? total : undefined,
         context_window_tokens: contextWindow,
         model: primary?.name,
+        model_key: primary?.name,
     };
 }

@@ -133,6 +133,22 @@ describe('buildClaudeTurnUsagePayload', () => {
         expect(usage?.model).toBe('deepseek-flash-thinking[1m]');
     });
 
+    it('reports the canonical modelUsage key beside the assistant display alias', () => {
+        // Real session shape: the SDK init named `glm-5.3-mb[1m]`, the assistant stream echoed
+        // `GLM-5.3`, and the result's modelUsage accounted the turn under `glm-5.3-mb`. The
+        // canonical key lets the App compare against init without a false model-switch warning.
+        const usage = buildClaudeTurnUsagePayload({
+            num_turns: 2,
+            usage: { input_tokens: 1_000, output_tokens: 100 },
+            modelUsage: {
+                'glm-5.3-mb': { inputTokens: 900_000, contextWindow: 200_000 },
+            },
+        }, { ...lastInference, model: 'GLM-5.3' });
+
+        expect(usage?.model).toBe('glm-5.3-mb');
+        expect(usage?.model_key).toBe('glm-5.3-mb');
+    });
+
     it('passes the per-TTL cache creation breakdown through', () => {
         const usage = buildClaudeTurnUsagePayload({
             num_turns: 2,

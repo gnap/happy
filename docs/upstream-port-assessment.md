@@ -624,6 +624,23 @@ newest page. The same session stalled at message 1800 before the fix; it now
 pages continuously. The lane is opt-in (`HAPPY_DEV_LOOP_LARGE=1`) so the normal
 suite stays light.
 
+A second paging defect was fixed on 2026-12-09. The cache hydrates only its hot
+window (for example rows 141–200), while the read that follows is anchored at
+the session's latest page (rows 103–202). The incremental path preserved the
+cache's `oldestSeq` and `hasOlderMessages`, so the store showed older rows that
+it claimed not to have and the list stopped paging — some conversations left a
+blank stretch when scrolled back. The window floor now comes from the server
+seq actually held (`pagingWindow.ts`). The same day, daemon exhaustion was made
+to fall through to the server's durable history: a restarted CLI's log is only
+what that process saw, so the daemon window re-anchors on the newest server page
+(merged by message identity) and then walks the server's older pages. A pin to
+the daemon still never falls through. Unit tests cover the window-edge rules;
+the web smoke suite passes 45/45 runnable and the 2,000-message lane reaches
+message 503 after 60 rounds. On iPad, scrollback reached the first message of a
+200-message conversation through both the server and a short daemon log. On
+iPhone, the 2,000-message fixture paged back to 18xx after sixteen swipes and
+the 260-message cache fixture to 00xx.
+
 Open items carried inside Batch F:
 
 - the stale-session restart mark (`session.metadata.version` kept from

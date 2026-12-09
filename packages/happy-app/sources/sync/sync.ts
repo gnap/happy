@@ -88,6 +88,7 @@ import { MAX_CACHED_MESSAGES } from './cache/limits';
 import { preloadSessionsListCache, loadSessionsListCache, saveSessionsListCache, clearSessionsListCache } from './cache/sessionsListCache';
 import { olderAfterSeq } from './cacheSegment';
 import { messageIdentityKey } from './messageIdentity';
+import { resolveWindowEdges } from './pagingWindow';
 import { overrideSessionCacheDB, IndexedDBSessionCacheDB } from './cache/sessionCacheDB';
 import {
     getSessionThinkingPatchFromMessageContent,
@@ -4358,21 +4359,19 @@ class Sync {
 
                 this.sessionLastSeq.set(sessionId, maxSeq);
 
-                // Determine pagination state.
-                // - Incremental update (cachedLastSeq > 0): new messages arrive at the top;
-                //   the bottom of our loaded window (oldestSeq) does NOT change.
-                //   Preserve whatever applyHydratedCache already set.
-                // - Cold start (cachedLastSeq = 0): compute from this page's min seq.
-                let oldestSeq: number;
-                let hasOlderMessages: boolean;
-                if (cachedLastSeq > 0) {
-                    const existingState = getSessionMessages(sessionId);
-                    oldestSeq = existingState?.oldestSeq ?? 0;
-                    hasOlderMessages = existingState?.hasOlderMessages ?? false;
-                } else {
-                    oldestSeq = messages.length > 0 ? minSeqInPage : 1;
-                    hasOlderMessages = oldestSeq > 1;
-                }
+                // Determine pagination state. A cached hot window and this read's anchor need not
+                // meet: the cache may hold rows 141-200 while the latest page carries 103-202, in
+                // which case the held window really did grow older and the cache's previous edges
+                // are now too narrow. `resolveWindowEdges` takes the floor from what is actually
+                // held; see its comment for why preserving the cache's answer stalls scrollback.
+                const stateAfterMerge = getSessionMessages(sessionId);
+                const { oldestSeq, hasOlderMessages } = resolveWindowEdges({
+                    heldMessages: stateAfterMerge?.messages ?? [],
+                    previousOldestSeq: stateAfterMerge?.oldestSeq ?? 0,
+                    previousHasOlderMessages: stateAfterMerge?.hasOlderMessages ?? false,
+                    pageMinSeq: messages.length > 0 ? minSeqInPage : 0,
+                    coldStart: cachedLastSeq === 0,
+                });
 
                 log.log(
                     `💬 fetchMessages completed for ${sessionId}: ${normalizedMessages.length} messages, ` +
@@ -4395,12 +4394,12 @@ class Sync {
                     }
                 }
 
-                // Only patch store for cold-start path; incremental path already has correct values.
-                if (cachedLastSeq === 0) {
-                    const stateAfter = getSessionMessages(sessionId);
-                    if (stateAfter) {
-                        storage.getState().applyOlderMessages(sessionId, [], oldestSeq, hasOlderMessages);
-                    }
+                // Patch the window edges when this read established different ones. The hydrated
+                // cache can be narrower (or claim less history) than the page just read, so the
+                // cold/incremental distinction no longer decides whether the store needs the
+                // correction; the empty patch is a no-op when both values already agree.
+                if (stateAfterMerge) {
+                    storage.getState().applyOlderMessages(sessionId, [], oldestSeq, hasOlderMessages);
                 }
 
                 // Update the high-water mark for the progress bar.
@@ -4483,12 +4482,21 @@ class Sync {
      */
     fetchOlderMessages = async (sessionId: string, opts?: { force?: boolean }): Promise<void> => {
         const stateNow = getSessionMessages(sessionId);
+        const preferred = this.preferredChannel(sessionId);
+        const pinned = storage.getState().channelOverride[sessionId] !== undefined;
+        // A daemon log is only what its process saw. When it runs out, the server's copy may
+        // still hold the rest of the conversation, so a daemon window is allowed to continue
+        // through the server even though its own `hasOlderMessages` is false. A pin keeps the
+        // daemon channel deliberate and does not fall through.
+        const mayFallBackToServer = preferred !== 'server' && !pinned;
         log.log(
             `💬 fetchOlderMessages: ${sessionId} ` +
             `(hasOlder=${stateNow?.hasOlderMessages ?? false} loading=${stateNow?.isLoadingOlder ?? false} ` +
-            `paused=${stateNow?.olderPaused ?? false} channel=${this.preferredChannel(sessionId)})`,
+            `paused=${stateNow?.olderPaused ?? false} channel=${preferred})`,
         );
-        if (!stateNow?.hasOlderMessages || stateNow.isLoadingOlder) return;
+        if (!stateNow) return;
+        if (stateNow.isLoadingOlder) return;
+        if (!stateNow.hasOlderMessages && !mayFallBackToServer) return;
         if (stateNow.olderPaused && !opts?.force) return;
         if (opts?.force) {
             storage.getState().resumeOlder(sessionId);
@@ -4536,12 +4544,15 @@ class Sync {
             }
         }
 
-        // A session on a daemon channel scrolls back through the daemon's log, not the server's.
-        // Same window, same prepend, different transport — the window fields and the UI gate are
-        // shared, so only the page request differs.
-        if (this.preferredChannel(sessionId) !== 'server') {
-            await this.fetchOlderViaDaemon(sessionId);
-            return;
+        // A session on a daemon channel scrolls back through the daemon's log first. Same window,
+        // same prepend, different transport — the window fields and the UI gate are shared, so
+        // only the page request differs. That log is not the durable history: when it has no more
+        // pages, the server still might, and the window continues there below.
+        if (preferred !== 'server') {
+            const outcome = await this.fetchOlderViaDaemon(sessionId);
+            if (outcome === 'has-older' || pinned) {
+                return;
+            }
         }
 
         storage.getState().setLoadingOlder(sessionId, true);
@@ -4553,22 +4564,37 @@ class Sync {
                 const encryption = this.encryption.getSessionEncryption(sessionId);
                 if (!encryption) throw new Error(`Session encryption not ready for ${sessionId}`);
 
-                const currentState = getSessionMessages(sessionId);
-                if (!currentState?.hasOlderMessages) return;
+                let currentState = getSessionMessages(sessionId);
+                if (!currentState) return;
 
                 // The server cursor is a property of the oldest message we actually hold,
                 // not of a cache row: the cache is ordered by our own message identity, and
                 // its rows may have come from the daemon, where server seqs do not exist.
-                // When the boundary has no server coordinate, reload the latest server page
-                // first so the local window gains one; never ask for `after_seq=0`.
-                const oldestLoaded = currentState.messages[currentState.messages.length - 1];
-                const oldestSeq = oldestLoaded && typeof oldestLoaded.seq === 'number'
+                // A daemon window that has run out of its own log has no cursor either; read the
+                // server's newest page, merge it by identity into that window, and take the floor
+                // of that page as the cursor. Refusing this left a restarted CLI's conversation
+                // with a handful of messages and no way back into the server's older history.
+                let oldestLoaded: Message | undefined = currentState.messages[currentState.messages.length - 1];
+                let oldestSeq = oldestLoaded && typeof oldestLoaded.seq === 'number'
                     ? oldestLoaded.seq
                     : 0;
                 if (oldestSeq === 0) {
-                    log.log(`💬 fetchOlderMessages: no server cursor at the local boundary for ${sessionId}; reloading the latest page`);
-                    this.getMessagesSync(sessionId)?.invalidate();
-                    return;
+                    log.log(`💬 fetchOlderMessages: no server cursor at the local boundary for ${sessionId}; reading the newest server page to anchor history`);
+                    oldestSeq = await this.fetchServerAnchorPage(sessionId);
+                    currentState = getSessionMessages(sessionId);
+                    if (!currentState) return;
+                    oldestLoaded = currentState.messages[currentState.messages.length - 1];
+                    if (oldestSeq === 0) {
+                        // The newest server page did not overlap the held window, so joining them
+                        // would hide the range between. Stop paging here instead of spinning.
+                        storage.getState().applyOlderMessages(
+                            sessionId,
+                            [],
+                            currentState?.oldestSeq ?? 0,
+                            false,
+                        );
+                        return;
+                    }
                 }
                 if (oldestSeq <= 1) {
                     storage.getState().applyOlderMessages(sessionId, [], oldestSeq, false);
@@ -4730,6 +4756,114 @@ class Sync {
     }
 
     /**
+     * Puts a server cursor on a window that only carries daemon messages.
+     *
+     * The daemon's log is not the durable history: a CLI process that restarted holds only what
+     * it has seen since. Its page has no server `seq`, so the App cannot ask the server for the
+     * rows behind it. Reading the newest server page — addressed by the session's server seq —
+     * and merging it by message identity gives the window those coordinates and, when the page
+     * overlaps what is held, makes the rest of the server history reachable through the ordinary
+     * older-page path.
+     *
+     * Returns the page's floor, or 0 when no page can be joined. A page with no shared message is
+     * never merged: joining two disjoint ranges would hide everything between them.
+     */
+    private async fetchServerAnchorPage(sessionId: string): Promise<number> {
+        const session = getSession(sessionId);
+        const serverSeq = this.serverAxisSeq(sessionId, session?.seq ?? 0);
+        if (serverSeq <= 0) {
+            return 0;
+        }
+        const encryption = this.encryption.getSessionEncryption(sessionId);
+        if (!encryption) {
+            return 0;
+        }
+        const afterSeq = Math.max(0, serverSeq - 100);
+        const serverSessionId = this.serverIdForRow(sessionId);
+        const response = await apiSocket.request(
+            `/v3/sessions/${serverSessionId}/messages?after_seq=${afterSeq}&limit=100`,
+            this.serverReadOptions(),
+        );
+        if (!response.ok) {
+            throw new Error(`Failed to anchor older messages for ${sessionId}: ${response.status}`);
+        }
+        const data = await response.json() as V3GetSessionMessagesResponse;
+        const raw = Array.isArray(data.messages) ? data.messages : [];
+        if (raw.length === 0) {
+            return 0;
+        }
+
+        const decryptedMessages = await encryption.decryptMessages(raw);
+        const normalized: NormalizedMessage[] = [];
+        for (let i = 0; i < decryptedMessages.length; i++) {
+            const decrypted = decryptedMessages[i];
+            if (!decrypted) continue;
+            let message = normalizeRawMessage(decrypted.id, decrypted.localId, decrypted.createdAt, decrypted.content);
+            if (!message) continue;
+            message = { ...message, seq: raw[i]?.seq };
+            if (message.role === 'user') {
+                const previewText = message.content.type === 'text' ? message.content.text : '';
+                const claimedLocalId = this.resolveLocalIdForIncoming(sessionId, message.id, previewText, decrypted.localId);
+                if (claimedLocalId) {
+                    message = { ...message, localId: claimedLocalId };
+                }
+            }
+            normalized.push(message);
+            if ((i + 1) % 25 === 0) {
+                await yieldTask();
+            }
+        }
+        if (normalized.length === 0) {
+            return 0;
+        }
+
+        const held = getSessionMessages(sessionId)?.messages ?? [];
+        if (held.length > 0) {
+            const heldIdentities = new Set(held.map((message) => messageIdentityKey(message)));
+            const overlaps = normalized.some((message) => heldIdentities.has(messageIdentityKey(message)));
+            if (!overlaps) {
+                log.log(`💬 fetchServerAnchorPage: newest server page does not overlap the held window for ${sessionId}; not joining`);
+                return 0;
+            }
+        }
+
+        const pageMinSeq = minSeqOf(normalized);
+        const pageMaxSeq = maxSeqOf(normalized);
+        storage.getState().applyWindow(sessionId, normalized, pageMinSeq, pageMaxSeq, pageMinSeq > 1);
+        this.serverNewestSeq.set(sessionId, Math.max(this.serverNewestSeq.get(sessionId) ?? 0, pageMaxSeq));
+        this.serverSessionSeq.set(sessionId, Math.max(this.serverSessionSeq.get(sessionId) ?? 0, pageMaxSeq));
+        const merged = getSessionMessages(sessionId);
+        void this.saveSessionCache(sessionId, {
+            lastSeq: Math.max(this.sessionLastSeq.get(sessionId) ?? 0, pageMaxSeq),
+            oldestSeq: merged?.oldestSeq ?? pageMinSeq,
+            hasOlderMessages: merged?.hasOlderMessages ?? pageMinSeq > 1,
+        });
+        log.log(`💬 fetchServerAnchorPage: merged ${normalized.length} server messages into ${sessionId} (floor ${pageMinSeq})`);
+        return pageMinSeq;
+    }
+
+    /**
+     * Whether the server may hold history this daemon window does not.
+     *
+     * True only while the window has no server coordinate: once a server page has been merged,
+     * its floor answers the question on the server's own axis. A session that has never reached
+     * the server (seq 0) has nowhere else to read.
+     */
+    private serverProbablyHasOlder(sessionId: string): boolean {
+        const state = getSessionMessages(sessionId);
+        if (!state || state.oldestSeq > 0) {
+            return false;
+        }
+        return this.serverMayHaveHistory(sessionId);
+    }
+
+    /** Whether this session has ever reached the server, so its durable copy may hold history. */
+    private serverMayHaveHistory(sessionId: string): boolean {
+        const session = getSession(sessionId);
+        return this.serverAxisSeq(sessionId, session?.seq ?? 0) > 0;
+    }
+
+    /**
      * Scrolls back one page through the daemon's log.
      *
      * The anchor comes from the read that established the window — every daemon page carries both
@@ -4738,8 +4872,9 @@ class Sync {
      * whose window came from the cache and has never been read in this process has no anchor yet,
      * so the first scroll reads the newest page to establish one before walking back from it.
      */
-    private async fetchOlderViaDaemon(sessionId: string): Promise<void> {
+    private async fetchOlderViaDaemon(sessionId: string): Promise<'has-older' | 'exhausted' | 'unavailable'> {
         storage.getState().setLoadingOlder(sessionId, true);
+        let outcome: 'has-older' | 'exhausted' | 'unavailable' = 'unavailable';
         const lock = this.getSessionMessageLock(sessionId);
         await lock.inLock(async () => {
             const slot = await this.acquireMessageFetchSlot();
@@ -4749,7 +4884,13 @@ class Sync {
                 }
                 const link = this.daemonLinks.get(sessionId);
                 const machineKey = link ? this.getMachineKey(link.machineId) : null;
-                if (!link || !link.hasOlder || !machineKey) {
+                if (!link || !machineKey) {
+                    outcome = 'unavailable';
+                    return;
+                }
+                if (!link.hasOlder) {
+                    // The daemon's own log is spent. The caller may continue on the server.
+                    outcome = 'exhausted';
                     return;
                 }
                 // Paging back stays on the route the window was read over — that is the address
@@ -4775,6 +4916,7 @@ class Sync {
                     storage.getState().candidateSucceeded(link.machineId, attempt.read.connection.route, attempt.read.connection.baseUrl);
                 }
                 if (!read) {
+                    outcome = 'unavailable';
                     return;
                 }
                 this.daemonLinks.set(sessionId, { ...link, older: read.older, hasOlder: read.hasOlder });
@@ -4784,6 +4926,10 @@ class Sync {
                         this.backfillMessageGaps(sessionId, gaps);
                     }
                 }
+                // A daemon page has no server seq. When its own log ends, the window is not
+                // necessarily the whole conversation — the server's durable copy may continue
+                // behind it — so the gate stays open until a server page supplies a floor.
+                const hasOlder = read.hasOlder || this.serverProbablyHasOlder(sessionId);
                 const oldestSeq = read.messages.length > 0
                     ? minSeqOf(read.messages)
                     : getSessionMessages(sessionId)?.oldestSeq ?? 0;
@@ -4793,21 +4939,24 @@ class Sync {
                     // range of its own, not a predecessor of the held window; replacing is
                     // the only merge that cannot leave a hole between the two.
                     const newestSeq = maxSeqOf(read.messages);
-                    storage.getState().replaceWindow(sessionId, read.messages, oldestSeq, newestSeq, read.hasOlder);
+                    storage.getState().replaceWindow(sessionId, read.messages, oldestSeq, newestSeq, hasOlder);
                 } else {
-                    storage.getState().applyOlderMessages(sessionId, read.messages, oldestSeq, read.hasOlder);
+                    storage.getState().applyOlderMessages(sessionId, read.messages, oldestSeq, hasOlder);
                 }
                 const afterVisible = getSessionMessages(sessionId)?.messages.length ?? beforeVisible;
                 storage.getState().noteOlderPage(sessionId, afterVisible > beforeVisible);
                 void this.saveSessionCache(
                     sessionId,
-                    { lastSeq: this.sessionLastSeq.get(sessionId) ?? 0, oldestSeq, hasOlderMessages: read.hasOlder },
+                    { lastSeq: this.sessionLastSeq.get(sessionId) ?? 0, oldestSeq, hasOlderMessages: hasOlder },
+                    // The anchor describes the daemon's own log, not the server fallback gate.
                     { machineId: link.machineId, cursor: link.cursor, floor: read.older, hasOlder: read.hasOlder },
                 );
-                log.log(`📡 fetchOlderViaDaemon: ${read.messages.length} older read for ${sessionId} (hasOlder=${read.hasOlder})`);
+                outcome = read.hasOlder ? 'has-older' : 'exhausted';
+                log.log(`📡 fetchOlderViaDaemon: ${read.messages.length} older read for ${sessionId} (hasOlder=${read.hasOlder}, serverFallback=${hasOlder && !read.hasOlder})`);
             } catch (error) {
                 log.log(`📡 fetchOlderViaDaemon failed for ${sessionId}: ${String(error)}`);
                 storage.getState().setOlderError(sessionId, error instanceof Error ? error.message : String(error));
+                outcome = 'unavailable';
             } finally {
                 // Every outcome clears the gate: a successful page used to
                 // leave it set, so the next `onEndReached` returned early and
@@ -4816,6 +4965,7 @@ class Sync {
                 this.releaseMessageFetchSlot(slot);
             }
         });
+        return outcome;
     }
 
     private registerPushToken = async () => {
@@ -6102,17 +6252,21 @@ class Sync {
             : [];
         const oldestSeq = minSeqOf(read.messages);
         const newestSeq = maxSeqOf(read.messages);
+        // A replacement discards the previous window's server edges, so the daemon's own
+        // `hasOlder` cannot be the only answer: the server may hold the history behind this
+        // page. Keeping the gate open lets the first scroll-back anchor on the server.
+        const daemonWindowHasOlder = read.hasOlder || (replace && this.serverMayHaveHistory(sessionId));
         if (replace && !keepWindow) {
             // The page becomes the window: everything before it is "older", reachable by scrolling.
             // The daemon window's own older messages are carried rather than thrown away; the two
             // spans may not abut, and paging back is what closes the gap.
-            storage.getState().replaceWindow(sessionId, read.messages, oldestSeq, newestSeq, read.hasOlder);
+            storage.getState().replaceWindow(sessionId, read.messages, oldestSeq, newestSeq, daemonWindowHasOlder);
             if (carried.length > 0) {
                 storage.getState().applyCachedOlderMessages(
                     sessionId,
                     carried,
                     minSeqOf(carried),
-                    read.hasOlder,
+                    daemonWindowHasOlder,
                 );
             }
             // A replacement window bypasses `ingestChannelRead`, and its newest boundary is the
@@ -6151,7 +6305,10 @@ class Sync {
                     lastSeq: newestSeq,
                     // The cache now holds the carried older messages too, so its floor is theirs.
                     oldestSeq: carried.length > 0 ? minSeqOf(carried) : oldestSeq,
-                    hasOlderMessages: read.hasOlder,
+                    // A follow page says nothing about the window's history behind it.
+                    hasOlderMessages: replace
+                        ? daemonWindowHasOlder
+                        : getSessionMessages(sessionId)?.hasOlderMessages ?? read.hasOlder,
                 },
                 { machineId: read.machineId, cursor: window.cursor, floor: window.older, hasOlder: window.hasOlder },
             );

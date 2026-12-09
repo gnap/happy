@@ -19,6 +19,7 @@ import { getBuiltInProfile, getProfilesForAgent } from '@/sync/profileUtils';
 import { SANDBOX_ISOLATION_LABELS, type SandboxIsolationLevel } from '@/components/AgentInput';
 import { sessionRuntimeDisplay } from '@/utils/sessionRuntimeStatus';
 import { sessionIsRestarting } from '@/utils/sessionRestart';
+import { resolveSessionModelIdentity } from '@/utils/sessionModelLabel';
 import * as Clipboard from 'expo-clipboard';
 import { Modal } from '@/modal';
 import { sessionArchive, sessionDelete, sessionRestart } from '@/sync/ops';
@@ -509,6 +510,17 @@ function SessionInfoContent({ session }: { session: Session }) {
         }
     }, []);
 
+    /**
+     * The two model facts the session holds: what the SDK was configured with
+     * at init, and what the latest result says actually answered. The header
+     * draws the result; this page is where both are visible together.
+     */
+    const modelIdentity = resolveSessionModelIdentity({
+        usageModel: session.latestUsage?.model,
+        modelKey: session.latestUsage?.modelKey,
+        configuredModel: session.metadata?.sessionModel,
+    });
+
     return (
         <>
             <Stack.Screen
@@ -568,12 +580,27 @@ function SessionInfoContent({ session }: { session: Session }) {
                                 paddingHorizontal: 16, justifyContent: 'center',
                             }}>
                                 <Text numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.6} style={{
-                                    fontSize: 24, color: theme.colors.text, ...Typography.ui('semiBold'),
+                                    fontSize: 24,
+                                    color: modelIdentity.mismatch ? theme.colors.textDestructive : theme.colors.text,
+                                    ...Typography.ui('semiBold'),
                                 }}>
                                     {getSessionModelName(session.metadata, session.modelMode, t) ?? t('profiles.defaultModel')}
                                 </Text>
-                                <Text style={{ fontSize: 13, color: theme.colors.textSecondary, marginTop: 2, ...Typography.ui('regular') }}>
-                                    {t('sessionInfo.modelLabel')}
+                                <Text
+                                    testID={modelIdentity.mismatch ? 'session-info-model-mismatch' : undefined}
+                                    numberOfLines={1}
+                                    adjustsFontSizeToFit
+                                    minimumFontScale={0.7}
+                                    style={{
+                                        fontSize: 13,
+                                        color: modelIdentity.mismatch ? theme.colors.textDestructive : theme.colors.textSecondary,
+                                        marginTop: 2,
+                                        ...Typography.ui('regular'),
+                                    }}
+                                >
+                                    {modelIdentity.mismatch && (modelIdentity.resultKey ?? modelIdentity.resultModel)
+                                        ? `→ ${modelIdentity.resultKey ?? modelIdentity.resultModel}`
+                                        : t('sessionInfo.modelLabel')}
                                 </Text>
                             </View>
                             <View testID="session-info-tile-created" style={{

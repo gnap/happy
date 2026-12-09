@@ -19,6 +19,8 @@ interface ChatHeaderViewProps {
     subtitle?: string;
     /** The model actually answering; shown at the capsule's right. */
     modelLabel?: string;
+    /** The answering model differs from the configured (init) one; draw it as a warning. */
+    modelMismatch?: boolean;
     onBackPress?: () => void;
     onAvatarPress?: () => void;
     avatarId?: string;
@@ -51,6 +53,7 @@ export const ChatHeaderView: React.FC<ChatHeaderViewProps> = ({
     title,
     subtitle,
     modelLabel,
+    modelMismatch,
     onBackPress,
     onAvatarPress,
     avatarId,
@@ -177,7 +180,12 @@ export const ChatHeaderView: React.FC<ChatHeaderViewProps> = ({
                                 testID="chat-model"
                                 numberOfLines={1}
                                 onLayout={(event) => setModelWidth(Math.ceil(event.nativeEvent.layout.width))}
-                                style={[styles.phoneModel, { color: theme.colors.textSecondary }]}
+                                style={[styles.phoneModel, {
+                                    color: modelMismatch ? theme.colors.textDestructive : theme.colors.textSecondary,
+                                    // A long provider id must give way to the title capsule; the
+                                    // cap grows with the window but never squeezes the 96pt capsule.
+                                    maxWidth: Math.min(160, Math.max(96, Math.round(width * 0.22))),
+                                }]}
                             >
                                 {modelLabel}
                             </Text>
@@ -389,7 +397,8 @@ const styles = StyleSheet.create({
         ...Typography.default('semiBold'),
     },
     phoneModel: {
-        flexShrink: 0,
+        flexShrink: 1,
+        minWidth: 0,
         fontSize: 10,
         lineHeight: 14,
         textAlign: 'right',

@@ -506,6 +506,7 @@ function sameUsage(previous: Session['latestUsage'], next: Session['latestUsage'
         && previous.contextSize === next.contextSize
         && previous.contextWindowTokens === next.contextWindowTokens
         && previous.model === next.model
+        && previous.modelKey === next.modelKey
         && previous.timestamp === next.timestamp
         && previous.cacheCreationBreakdown === next.cacheCreationBreakdown;
 }
