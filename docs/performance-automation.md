@@ -374,6 +374,29 @@ The save is fire-and-forget and runs alongside startup, so this wait is not UI
 time; the lane now reports the phases and the iOS report has a separate save
 table.
 
+### 2026-12-09 scroll-context pass
+
+A fresh Hermes profile of the 12-swipe large-session flow put Fabric commit work back at the
+top (`completeRoot` 713 ms, `createTask` 470 ms, `propagateParentContextChanges` 172 ms, 4.4k
+samples). Experiments were measured with the same lane:
+
+- `updateCellsBatchingPeriod` 50→100 ms: `completeRoot` 713→529/646 ms, `createTask`
+  470→409/418 ms across two runs; frame p95 stayed 16.8–17.0 and the iPhone flow passed.
+  Kept, with the comment on the FlatList.
+- memoizing `SessionViewLoaded`: idle heartbeat renders fell, but
+  `propagateParentContextChanges` rose in the scroll window (172→315 ms); reverted.
+- `windowSize` 5 and 9, a router-singleton refactor, runtime-entry phase selectors and a
+  memoized `SidebarContext` value were each measured and reverted; none moved the target
+  cleanly.
+- The pass found `SessionView` re-rendering every 20 s with no tracked value changing.
+  Session, metadata, usage, runtime phase, dimensions, safe area, sidebar and navigation were
+  ruled out by removal. The trigger was `useSessionChannel`: it built the link badge through
+  `useMachineBadgeInputs`, whose subscription covers the whole channel state (a session
+  snapshot or socket heartbeat replaced it every 20 s) even when the returned channel was
+  identical. The inputs are now derived inside the same shallow-compared selector, so only a
+  changed `{channel, reason, pinned, link}` re-renders. SessionView went from one 16 ms render
+  every 20 s to three renders at open and none over the following 50 s.
+
 ## Next slices
 
 1. The Hermes profile now leads with `createTask` (~989 ms / 137 s) and
