@@ -3395,7 +3395,7 @@ export function useRealtimeMode(): 'idle' | 'speaking' {
  * a fact about the channel layer, and a hook that named a different subset would be answering from
  * a different picture of the same store.
  */
-const selectChannelState = (state: StorageState): ChannelState => ({
+export const selectChannelState = (state: StorageState): ChannelState => ({
     socketStatus: state.socketStatus,
     // Non-reactive on purpose: the callers of this selector ask machine-level questions (badges,
     // links, presence), where a session's own answer is never read. The snapshot is taken here

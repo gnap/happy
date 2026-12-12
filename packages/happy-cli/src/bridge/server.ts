@@ -20,20 +20,48 @@ import { logger } from '@/ui/logger';
 import { SessionRegistry } from './registry';
 import { BridgeStore } from './store';
 import type {
+    BridgeAgent,
     BridgeMessage,
     BridgePeerView,
     BridgeStatus,
     RegisteredSession,
 } from './types';
+import type { FederatedSendResult } from './federationClient';
 
 const MAX_BODY_BYTES = 64 * 1024;
 const DELIVERY_TIMEOUT_MS = 10_000;
+
+/** The daemon-side federation API, as the bridge sees it. Absent when no daemon is running. */
+export type BridgeFederation = {
+    listRemotePeers: () => Promise<BridgePeerView[]>;
+    sendMessage: (input: {
+        toDaemonTag: string;
+        fromPeerId: string;
+        fromAgent: BridgeAgent;
+        toPeerId: string;
+        msgId: string;
+        text: string;
+        replyTo?: string;
+        directory?: string;
+    }) => Promise<FederatedSendResult>;
+    sendEvent: (input: {
+        toDaemonTag: string;
+        peerId: string;
+        msgId: string;
+        type: 'turn_started' | 'turn_completed' | 'failed';
+        threadId?: string;
+        turnId?: string;
+        error?: string;
+    }) => Promise<void>;
+};
 
 export type BridgeServerDeps = {
     store: BridgeStore;
     version: string;
     /** The control interface reports where the bridge actually listens. */
     describe: () => { port: number; startedAt: number };
+    /** Cross-daemon federation, when a daemon is running beside this bridge. */
+    federation?: BridgeFederation;
 };
 
 export type BridgeServerHandle = {
@@ -78,6 +106,38 @@ const sendBody = z.object({
 });
 
 const eventBody = z.object({
+    msgId: z.string().min(1),
+    type: z.enum(['turn_started', 'turn_completed', 'failed']),
+    threadId: z.string().min(1).optional(),
+    turnId: z.string().min(1).optional(),
+    error: z.string().optional(),
+});
+
+const federatedAgent = z.enum(['claude', 'codex', 'cursor', 'gemini']);
+
+/**
+ * A turn the daemon already verified, signed and decrypted.
+ *
+ * The bridge does not repeat the crypto: the daemon is the party with the machine key and the
+ * trust store. What is checked here is the part the bridge owns — that this is a well-formed turn
+ * for a live local session, and that its msgId has not already been injected.
+ */
+const federatedDeliverBody = z.object({
+    msgId: z.string().min(1),
+    from: z.object({
+        daemonTag: z.string().min(1),
+        peerId: z.string().min(1),
+        agent: federatedAgent,
+        directory: z.string().min(1).optional(),
+        machine: z.string().min(1).optional(),
+    }),
+    toPeerId: z.string().min(1),
+    replyTo: z.string().min(1).optional(),
+    text: z.string().min(1).max(32_000),
+});
+
+const federatedEventBody = z.object({
+    daemonTag: z.string().min(1),
     msgId: z.string().min(1),
     type: z.enum(['turn_started', 'turn_completed', 'failed']),
     threadId: z.string().min(1).optional(),
@@ -158,6 +218,18 @@ async function handleApi(req: IncomingMessage, res: ServerResponse, deps: FullDe
 
     if (method === 'POST' && url.pathname === '/peers/register') {
         const body = registerBody.parse(await readBody(req));
+        // Adapter endpoints are loopback by construction. Accepting a remote URL would turn this
+        // local bus into an SSRF target and let a registration point deliveries at another host.
+        const inbound = new URL(body.inboundUrl);
+        if (inbound.hostname !== '127.0.0.1' && inbound.hostname !== 'localhost' && inbound.hostname !== '::1') {
+            throw new HttpError(400, 'inboundUrl must be loopback', 'bad_inbound');
+        }
+        // A live peer id belongs to the process that already owns it. Without this, any local
+        // process can take over a running session's address and receive its turns.
+        const existing = deps.registry.get(body.peerId);
+        if (existing && existing.pid !== body.pid && deps.registry.isAlive(existing.pid)) {
+            throw new HttpError(409, `peer ${body.peerId} is still attached`, 'peer_in_use');
+        }
         const session = deps.registry.register(body);
         logger.info(`[bridge] peer registered: ${body.agent} ${body.peerId} pid=${body.pid}${body.threadId ? ` thread=${body.threadId}` : ''}${body.directory ? ` dir=${body.directory}` : ''}`);
         return sendJson(res, 200, { inboundToken: session.token });
@@ -178,10 +250,18 @@ async function handleApi(req: IncomingMessage, res: ServerResponse, deps: FullDe
         if (!caller) {
             throw new HttpError(401, 'unknown peer or bad token');
         }
-        const peers = deps.registry.listLive()
+        const local = deps.registry.listLive()
             .filter((session) => session.peerId !== caller.peerId)
             .map((session) => peerView(session, true));
-        return sendJson(res, 200, { peers });
+        const remote = deps.federation
+            ? await deps.federation.listRemotePeers().catch(() => [])
+            : [];
+        return sendJson(res, 200, {
+            peers: [
+                ...local,
+                ...remote.filter((peer) => peer.peerId !== caller.peerId),
+            ],
+        });
     }
 
     if (method === 'POST' && url.pathname === '/send') {
@@ -204,6 +284,59 @@ async function handleSend(req: IncomingMessage, res: ServerResponse, deps: FullD
     }
 
     const targetPeerId = resolveTargetPeerId(deps, sender, body);
+    const remote = parseRemotePeerId(targetPeerId);
+
+    // A remote target leaves the local registry entirely: the daemon signs and carries it, and the
+    // target daemon's bridge does the injection. The only local work is the message record and the
+    // reply correlation it needs when an answer comes back.
+    if (remote) {
+        if (!deps.federation) {
+            throw new HttpError(503, 'cross-daemon federation is not available', 'federation_offline');
+        }
+        const remotePeers = await deps.federation.listRemotePeers().catch(() => []);
+        const roster = remotePeers.find((peer) => peer.peerId === targetPeerId);
+        // A reply may target a peer whose roster entry has just expired; the original message
+        // still names the sender's agent, which is all the record needs.
+        const originalAgent = body.replyTo ? deps.store.getMessage(body.replyTo)?.fromAgent : undefined;
+        const toAgent: BridgeAgent | undefined = roster?.agent ?? originalAgent;
+        if (!toAgent) {
+            throw new HttpError(404, `no peer ${targetPeerId} on a linked daemon`, 'unknown_target');
+        }
+
+        const message = deps.store.createMessage({
+            msgId: randomUUID(),
+            fromPeerId: sender.peerId,
+            fromAgent: sender.agent,
+            toPeerId: targetPeerId,
+            toAgent,
+            ...(body.replyTo ? { replyTo: body.replyTo } : {}),
+            remoteDaemon: remote.daemonTag,
+            text: body.text,
+        });
+
+        const sent = await deps.federation.sendMessage({
+            toDaemonTag: remote.daemonTag,
+            fromPeerId: sender.peerId,
+            fromAgent: sender.agent,
+            toPeerId: remote.peerId,
+            msgId: message.msgId,
+            text: body.text,
+            ...(body.replyTo ? { replyTo: body.replyTo } : {}),
+            ...(sender.directory ? { directory: sender.directory } : {}),
+        });
+        if (sent.ok) {
+            const status = sent.status || 'injected';
+            deps.store.updateMessage(message.msgId, { status: 'injected' });
+            if (body.replyTo) markReplied(deps.store, body.replyTo, sender);
+            logger.info(`[bridge] ${message.fromAgent} ${message.fromPeerId} → ${message.toAgent} ${message.toPeerId} ${message.msgId} remote ${status}${message.replyTo ? ` (reply to ${message.replyTo})` : ''}`);
+            return sendJson(res, 200, { msgId: message.msgId, status });
+        }
+
+        deps.store.updateMessage(message.msgId, { status: 'failed', error: sent.error });
+        logger.warn(`[bridge] ${message.fromAgent} ${message.fromPeerId} → ${message.toAgent} ${message.toPeerId} ${message.msgId} remote failed: ${sent.error}`);
+        return sendJson(res, 200, { msgId: message.msgId, status: 'failed', error: sent.error });
+    }
+
     // Registered first, alive second: a peer whose process is gone is a different answer from a
     // peer id that was never on the bus.
     const registered = deps.registry.get(targetPeerId);
@@ -237,6 +370,13 @@ async function handleSend(req: IncomingMessage, res: ServerResponse, deps: FullD
     deps.store.updateMessage(message.msgId, { status: 'failed', error: delivery.error });
     logger.warn(`[bridge] ${message.fromAgent} ${message.fromPeerId} → ${message.toAgent} ${message.toPeerId} ${message.msgId} failed: ${delivery.error}`);
     return sendJson(res, 200, { msgId: message.msgId, status: 'failed', error: delivery.error });
+}
+
+/** Splits `daemonTag:sessionTag`; a bare session tag is local. */
+function parseRemotePeerId(peerId: string): { daemonTag: string; peerId: string } | null {
+    const at = peerId.indexOf(':');
+    if (at <= 0 || at === peerId.length - 1) return null;
+    return { daemonTag: peerId.slice(0, at), peerId: peerId.slice(at + 1) };
 }
 
 /**
@@ -295,44 +435,75 @@ async function handleEvent(
         throw new HttpError(403, 'message was not addressed to this session');
     }
 
+    applyMessageEvent(deps.store, message, body);
+    // An inbound remote message is executed here, but its sender is waiting for these events on
+    // the origin daemon. A local message's events need no forwarding: nothing outside this bridge
+    // asked for them.
+    if (message.remoteDaemon && message.fromPeerId.includes(':')) {
+        void deps.federation?.sendEvent({
+            toDaemonTag: message.remoteDaemon,
+            peerId: message.toPeerId,
+            msgId: message.msgId,
+            type: body.type,
+            ...(body.threadId ? { threadId: body.threadId } : {}),
+            ...(body.turnId ? { turnId: body.turnId } : {}),
+            ...(body.error ? { error: body.error } : {}),
+        });
+    }
+    return sendJson(res, 200, { ok: true });
+}
+
+function applyMessageEvent(
+    store: BridgeStore,
+    message: BridgeMessage,
+    body: z.infer<typeof eventBody>,
+): void {
     if (body.type === 'failed') {
         if (message.status !== 'replied') {
-            deps.store.updateMessage(message.msgId, {
+            store.updateMessage(message.msgId, {
                 status: 'failed',
                 error: body.error ?? 'target reported failure',
                 ...(body.turnId ? { turnId: body.turnId } : {}),
             });
         }
-        return sendJson(res, 200, { ok: true });
+        return;
     }
 
     if (body.type === 'turn_started') {
         if (message.status === 'accepted' || message.status === 'injected' || message.status === 'running') {
-            deps.store.updateMessage(message.msgId, {
+            store.updateMessage(message.msgId, {
                 status: 'running',
                 ...(body.turnId ? { turnId: body.turnId } : {}),
                 ...(body.threadId ? { threadId: body.threadId } : {}),
             });
         }
-        return sendJson(res, 200, { ok: true });
+        return;
     }
 
     // turn_completed: the target ran the turn. It may still choose to reply through the bridge,
     // so the message stays `running` and the completion is recorded as a timestamp.
     if (message.status !== 'failed' && message.status !== 'replied') {
-        deps.store.updateMessage(message.msgId, {
+        store.updateMessage(message.msgId, {
             status: 'running',
             turnCompletedAt: Date.now(),
             ...(body.turnId ? { turnId: body.turnId } : {}),
             ...(body.threadId ? { threadId: body.threadId } : {}),
         });
     }
-    return sendJson(res, 200, { ok: true });
 }
 
 async function handleControl(req: IncomingMessage, res: ServerResponse, deps: FullDeps): Promise<void> {
     const url = new URL(req.url ?? '/', 'http://bridge.invalid');
     const method = req.method ?? 'GET';
+
+    // The control socket is 0600 and the daemon is the only writer. It has already verified the
+    // remote signature and decrypted the envelope; these routes are the last local hop.
+    if (method === 'POST' && url.pathname === '/federation/deliver') {
+        return handleFederatedDeliver(req, res, deps);
+    }
+    if (method === 'POST' && url.pathname === '/federation/event') {
+        return handleFederatedEvent(req, res, deps);
+    }
 
     if (method === 'GET' && url.pathname === '/status') {
         const { port, startedAt } = deps.describe();
@@ -359,11 +530,97 @@ async function handleControl(req: IncomingMessage, res: ServerResponse, deps: Fu
     throw new HttpError(404, 'not found');
 }
 
+/** One turn from a linked daemon, already verified by this machine's daemon. */
+async function handleFederatedDeliver(
+    req: IncomingMessage,
+    res: ServerResponse,
+    deps: FullDeps,
+): Promise<void> {
+    const body = federatedDeliverBody.parse(await readBody(req));
+    const existing = deps.store.getMessage(body.msgId);
+    if (existing) {
+        // Retries cross a relay and may arrive twice; the second one must not become a second turn.
+        return sendJson(res, 200, {
+            ok: existing.status !== 'failed',
+            status: existing.status,
+            duplicate: true,
+            ...(existing.error ? { error: existing.error } : {}),
+        });
+    }
+
+    const target = deps.registry.getLive(body.toPeerId);
+    if (!target) {
+        return sendJson(res, 409, {
+            ok: false,
+            error: `peer ${body.toPeerId} is not attached to the bridge`,
+            code: 'peer_offline',
+        });
+    }
+
+    const message = deps.store.createMessage({
+        msgId: body.msgId,
+        fromPeerId: `${body.from.daemonTag}:${body.from.peerId}`,
+        fromAgent: body.from.agent,
+        toPeerId: target.peerId,
+        toAgent: target.agent,
+        ...(body.replyTo ? { replyTo: body.replyTo } : {}),
+        ...(target.threadId ? { threadId: target.threadId } : {}),
+        remoteDaemon: body.from.daemonTag,
+        text: body.text,
+    });
+
+    const delivery = await deliverTurn(
+        target,
+        message,
+        body.from.directory,
+        body.from.daemonTag,
+        body.from.machine,
+    );
+    if (delivery.ok) {
+        deps.store.updateMessage(message.msgId, { status: 'injected' });
+        // On the origin daemon the message being answered was sent *to* this remote peer, so its
+        // `toPeerId` is the qualified remote address — not this local target. A local markReplied
+        // would look for the wrong side and leave the sender's record running forever.
+        if (body.replyTo) {
+            const original = deps.store.getMessage(body.replyTo);
+            if (original && original.toPeerId === message.fromPeerId && original.status !== 'replied') {
+                deps.store.updateMessage(original.msgId, { status: 'replied' });
+            }
+        }
+        logger.info(`[bridge] remote ${message.fromAgent} ${message.fromPeerId} → ${message.toAgent} ${message.toPeerId} ${message.msgId} injected`);
+        return sendJson(res, 200, { ok: true, status: 'injected' });
+    }
+
+    deps.store.updateMessage(message.msgId, { status: 'failed', error: delivery.error });
+    logger.warn(`[bridge] remote ${message.fromAgent} ${message.fromPeerId} → ${message.toAgent} ${message.toPeerId} ${message.msgId} failed: ${delivery.error}`);
+    return sendJson(res, 200, { ok: false, status: 'failed', error: delivery.error });
+}
+
+/** A turn event for a message that originated on a linked daemon. */
+async function handleFederatedEvent(
+    req: IncomingMessage,
+    res: ServerResponse,
+    deps: FullDeps,
+): Promise<void> {
+    const body = federatedEventBody.parse(await readBody(req));
+    const message = deps.store.getMessage(body.msgId);
+    if (!message) {
+        return sendJson(res, 404, { ok: false, error: 'unknown message' });
+    }
+    if (message.remoteDaemon !== body.daemonTag) {
+        return sendJson(res, 403, { ok: false, error: 'event is from a different daemon' });
+    }
+    applyMessageEvent(deps.store, message, body);
+    return sendJson(res, 200, { ok: true });
+}
+
 /** Posts one turn to the target's adapter. A refusal is a failed message, not a bridge error. */
 async function deliverTurn(
     target: RegisteredSession,
     message: BridgeMessage,
     fromDirectory: string | undefined,
+    fromDaemonTag?: string,
+    fromMachine?: string,
 ): Promise<{ ok: boolean; error?: string }> {
     const url = `${target.inboundUrl.replace(/\/+$/, '')}/bridge/turn`;
     try {
@@ -379,6 +636,8 @@ async function deliverTurn(
                     peerId: message.fromPeerId,
                     agent: message.fromAgent,
                     ...(fromDirectory ? { directory: fromDirectory } : {}),
+                    ...(fromDaemonTag ? { daemonTag: fromDaemonTag } : {}),
+                    ...(fromMachine ? { machine: fromMachine } : {}),
                 },
                 ...(message.replyTo ? { replyTo: message.replyTo } : {}),
                 text: message.text,

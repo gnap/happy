@@ -42,7 +42,7 @@ import { AsyncLock } from '@/utils/lock';
 import { voiceHooks } from '@/realtime/hooks/voiceHooks';
 import { Message } from './typesMessage';
 import { EncryptionCache } from './encryption/encryptionCache';
-import { fetchIdentity, LanRequestError, archiveSessionAt, deleteSessionAt, deleteSessionAtLegacy, fetchSessionSubagents, restartAskBody, restartSessionAt, sessionControlAt, type LanRestartVerdict, type RestartAsk } from './lan/client';
+import { fetchIdentity, LanRequestError, archiveSessionAt, deleteSessionAt, deleteSessionAtLegacy, fetchSessionSubagents, restartAskBody, restartSessionAt, sessionControlAt, fetchFederationStatus, linkFederationAt, unlinkFederationAt, type LanFederationStatus, type LanFederationLinkBody, type LanRestartVerdict, type RestartAsk } from './lan/client';
 import { accountProofHeaders } from '@/auth/accountProof';
 import { getLanCredential } from './lan/credentials';
 import { readSessionOverLan, listSessionsOverLan, toNormalizedMessages, type LanConnection, type LanSessionRead } from './lan/sessionChannel';
@@ -52,6 +52,7 @@ import { openLanSocket, type LanSocketHandle } from './lan/socket';
 import { RelayHub, relayHubUrl, type HubMachine, type SocketLike } from './lan/relayHub';
 import type { RelayDirectoryEntry } from './lan/relayDirectory';
 import { normalizeChannelPriority, pickChannel } from './lan/channelOrder';
+import { federationKeysFor } from './lan/federationKeys';
 import { channelEnabled, enabledChannels } from '@/utils/enabledChannels';
 import { channelDrivers as buildChannelDrivers, relayOriginFrom } from './channels/measure';
 import { channelAvailability } from './channels/resolve';
@@ -186,6 +187,22 @@ type MachineLifecycleVerdict = {
     message?: string;
     generation?: number;
 };
+
+/** The one sentence the link dialog can show for a carry that did not finish. */
+function federationFailure(outcome: CarryOutcome<unknown>): string {
+    if (outcome.kind === 'bad-request') {
+        return outcome.body || `The machine rejected the request (${outcome.status}).`;
+    }
+    if (outcome.kind === 'refused') {
+        return outcome.reason === 'unsupported'
+            ? 'One of these machines cannot carry federation requests.'
+            : outcome.body || `The machine refused the request (${outcome.status ?? 'refused'}).`;
+    }
+    if (outcome.kind === 'unreachable') {
+        return 'No reachable channel answered the machine.';
+    }
+    return 'The machine did not confirm the link.';
+}
 
 class Sync {
     private static readonly BACKGROUND_SEND_TIMEOUT_MS = 30_000;
@@ -7369,6 +7386,143 @@ class Sync {
         }
         log.log(`🔄 restart ${sessionId}: no channel could carry it`);
         return null;
+    }
+
+    /**
+     * The links a machine's daemon currently holds.
+     *
+     * Read-only, over the same channel ladder as every other machine question. A machine that is
+     * offline or predates the route answers with null; the UI says "unknown", not "no links".
+     */
+    async federationStatus(machineId: string): Promise<LanFederationStatus | null> {
+        const outcome = await this.carryAtDaemon<LanFederationStatus>({
+            machineId,
+            operation: 'federation',
+            run: (baseUrl, token) => fetchFederationStatus(baseUrl, token),
+        });
+        return outcome.kind === 'done' ? outcome.value : null;
+    }
+
+    /**
+     * Links two daemons, as one user action.
+     *
+     * Both directions are installed by the App, because the trust record lives on the daemon that
+     * has to verify the other's signature. If the second install fails the first is removed again:
+     * a half-link would show as "linked" in one machine's status and refuse every message it tries
+     * to send. The account proof is the consent; the machine token is the channel.
+     */
+    async linkFederation(machineA: string, machineB: string): Promise<{ ok: boolean; error?: string }> {
+        if (machineA === machineB) {
+            return { ok: false, error: 'Choose two different machines.' };
+        }
+        const keyA = this.getMachineKey(machineA);
+        const keyB = this.getMachineKey(machineB);
+        if (!keyA || !keyB) {
+            return { ok: false, error: 'Both machines must be paired with this account.' };
+        }
+        const crypto = this.federationCrypto();
+        const [keysA, keysB] = await Promise.all([
+            federationKeysFor(keyA, crypto),
+            federationKeysFor(keyB, crypto),
+        ]);
+        const relayUrl = relayOriginFrom(storage.getState().relayEndpoints);
+        const nameOf = (id: string): string => {
+            const machine = storage.getState().machines[id];
+            return machine?.metadata?.displayName || machine?.metadata?.host || id;
+        };
+        const linkId = randomUUID();
+        const bodyFor = (
+            peer: { machineId: string; tag: string; signPublicKey: string; boxPublicKey: string },
+            name: string,
+        ): LanFederationLinkBody => ({
+            linkId,
+            relayUrl,
+            name,
+            peer,
+        });
+        const installedA = await this.carryAtDaemon<{ ok: boolean }>({
+            machineId: machineA,
+            operation: 'federation',
+            proofAction: { operation: 'federation-link', target: keysB.tag },
+            run: (baseUrl, token, proof) => linkFederationAt(
+                baseUrl,
+                token,
+                bodyFor({ machineId: machineB, ...keysB }, nameOf(machineB)),
+                proof ?? undefined,
+            ),
+        });
+        if (installedA.kind !== 'done' || installedA.value.ok !== true) {
+            return { ok: false, error: federationFailure(installedA) };
+        }
+
+        const installedB = await this.carryAtDaemon<{ ok: boolean }>({
+            machineId: machineB,
+            operation: 'federation',
+            proofAction: { operation: 'federation-link', target: keysA.tag },
+            run: (baseUrl, token, proof) => linkFederationAt(
+                baseUrl,
+                token,
+                bodyFor({ machineId: machineA, ...keysA }, nameOf(machineA)),
+                proof ?? undefined,
+            ),
+        });
+        if (installedB.kind !== 'done' || installedB.value.ok !== true) {
+            // Leave neither side half-linked. Best effort: the failure that caused this is the one
+            // worth reporting, and the user can retry either way.
+            await this.carryAtDaemon<{ ok: boolean }>({
+                machineId: machineA,
+                operation: 'federation',
+                proofAction: { operation: 'federation-unlink', target: keysB.tag },
+                run: (baseUrl, token, proof) => unlinkFederationAt(baseUrl, token, keysB.tag, proof ?? undefined),
+            }).catch(() => undefined);
+            return { ok: false, error: federationFailure(installedB) };
+        }
+        log.log(`🔗 federation linked ${machineA} ↔ ${machineB} (${linkId})`);
+        return { ok: true };
+    }
+
+    /** Removes both directions; a machine that is offline simply has nothing to remove. */
+    async unlinkFederation(machineA: string, machineB: string): Promise<{ ok: boolean; error?: string }> {
+        const keyA = this.getMachineKey(machineA);
+        const keyB = this.getMachineKey(machineB);
+        if (!keyA || !keyB) {
+            return { ok: false, error: 'Both machines must be paired with this account.' };
+        }
+        const crypto = this.federationCrypto();
+        const [keysA, keysB] = await Promise.all([
+            federationKeysFor(keyA, crypto),
+            federationKeysFor(keyB, crypto),
+        ]);
+        const results = await Promise.all([
+            this.carryAtDaemon<{ ok: boolean }>({
+                machineId: machineA,
+                operation: 'federation',
+                proofAction: { operation: 'federation-unlink', target: keysB.tag },
+                run: (baseUrl, token, proof) => unlinkFederationAt(baseUrl, token, keysB.tag, proof ?? undefined),
+            }),
+            this.carryAtDaemon<{ ok: boolean }>({
+                machineId: machineB,
+                operation: 'federation',
+                proofAction: { operation: 'federation-unlink', target: keysA.tag },
+                run: (baseUrl, token, proof) => unlinkFederationAt(baseUrl, token, keysA.tag, proof ?? undefined),
+            }),
+        ]);
+        const failed = results.find((result) => result.kind !== 'done');
+        if (failed) return { ok: false, error: federationFailure(failed) };
+        const refused = results.find((result) => result.kind === 'done' && result.value.ok !== true);
+        return refused
+            ? { ok: false, error: 'The machine did not confirm the unlink.' }
+            : { ok: true };
+    }
+
+    /** The derivation inputs the App already holds for the relay tag. */
+    private federationCrypto() {
+        return {
+            hmacSha256: hmac_sha256,
+            sha256: async (data: Uint8Array) => new Uint8Array(await Crypto.digest(Crypto.CryptoDigestAlgorithm.SHA256, new Uint8Array(data))),
+            signKeyPairFromSeed: (seed: Uint8Array) => sodium.crypto_sign_seed_keypair(seed),
+            boxKeyPairFromSeed: (seed: Uint8Array) => sodium.crypto_box_seed_keypair(seed),
+        };
     }
 
     /**

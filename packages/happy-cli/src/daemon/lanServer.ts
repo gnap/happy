@@ -464,6 +464,20 @@ export type LanServerOptions = {
     rememberNonce: (nonce: string) => void;
   };
   /**
+   * Cross-daemon links, when the daemon runs a federation service.
+   *
+   * The App's own routes are authorised like spawn/control (machine token + account proof); the
+   * peer route is authorised by the envelope signature inside the service, because its caller is
+   * another daemon, not the App.
+   */
+  federation?: {
+    identity: () => unknown;
+    status: () => Promise<unknown> | unknown;
+    link: (body: unknown) => Promise<{ status: number; body: unknown }>;
+    unlink: (body: unknown) => Promise<{ status: number; body: unknown }>;
+    peer: (body: unknown) => Promise<{ status: number; body: unknown }>;
+  };
+  /**
    * This machine's lifecycle log: which sessions it has started and archived, in order.
    *
    * A reader replays it at its own pace — that is what the cursor is for — so the App can be told
@@ -783,6 +797,85 @@ export async function startLanServer(opts: LanServerOptions): Promise<LanServerH
       // Which build this machine is running, and whether the one on disk is a different one.
       versions: opts.versionState?.(),
     });
+  });
+
+  /**
+   * The daemon's federation identity, for the App's link dialog and for diagnostics.
+   *
+   * Public keys only. The private halves are derived from the machine key and are never exported.
+   */
+  app.get('/lan/federation/identity', async (request, reply) => {
+    if (!requireToken(request)) {
+      return reply.code(401).send({ error: 'unauthorized' });
+    }
+    if (!opts.federation) {
+      return reply.code(404).send({ error: 'this daemon has no federation service' });
+    }
+    return reply.send({ v: LAN_PROTOCOL_VERSION, ...(opts.federation.identity() as Record<string, unknown>) });
+  });
+
+  app.get('/lan/federation/status', async (request, reply) => {
+    if (!requireToken(request)) {
+      return reply.code(401).send({ error: 'unauthorized' });
+    }
+    if (!opts.federation) {
+      return reply.code(404).send({ error: 'this daemon has no federation service' });
+    }
+    return reply.send({ v: LAN_PROTOCOL_VERSION, ...(await opts.federation.status() as Record<string, unknown>) });
+  });
+
+  /**
+   * Install one direction of a link.
+   *
+   * The App names the peer's public keys; the daemon verifies the account's proof over this action
+   * before storing them. It does not ask the server whether the peer exists — the two daemons prove
+   * each other's key possession with a signed hello after this returns.
+   */
+  app.post('/lan/federation/link', { bodyLimit: CONTROL_BODY_LIMIT_BYTES }, async (request, reply) => {
+    if (!requireToken(request)) {
+      return reply.code(401).send({ error: 'unauthorized' });
+    }
+    if (!opts.federation) {
+      return reply.code(404).send({ error: 'this daemon has no federation service' });
+    }
+    const body = request.body as { peer?: { tag?: unknown } } | null;
+    const target = typeof body?.peer?.tag === 'string' ? body.peer.tag : '';
+    if (!requireAccountProof(request, { operation: 'federation-link', target })) {
+      return reply.code(403).send({ error: 'account proof required' });
+    }
+    const answer = await opts.federation.link(body);
+    return reply.code(answer.status).send(answer.body);
+  });
+
+  app.post('/lan/federation/unlink', { bodyLimit: CONTROL_BODY_LIMIT_BYTES }, async (request, reply) => {
+    if (!requireToken(request)) {
+      return reply.code(401).send({ error: 'unauthorized' });
+    }
+    if (!opts.federation) {
+      return reply.code(404).send({ error: 'this daemon has no federation service' });
+    }
+    const body = request.body as { tag?: unknown } | null;
+    const target = typeof body?.tag === 'string' ? body.tag : '';
+    if (!requireAccountProof(request, { operation: 'federation-unlink', target })) {
+      return reply.code(403).send({ error: 'account proof required' });
+    }
+    const answer = await opts.federation.unlink(body);
+    return reply.code(answer.status).send(answer.body);
+  });
+
+  /**
+   * One request from a linked daemon, through the relay.
+   *
+   * There is deliberately no bearer token here: the caller is another daemon, and its proof is the
+   * signed envelope. The service selects the trust record by `fromTag`, rejects replays, and only
+   * then decrypts the payload.
+   */
+  app.post('/lan/federation/peer', { bodyLimit: CONTROL_BODY_LIMIT_BYTES }, async (request, reply) => {
+    if (!opts.federation) {
+      return reply.code(404).send({ error: 'this daemon has no federation service' });
+    }
+    const answer = await opts.federation.peer(request.body ?? null);
+    return reply.code(answer.status).send(answer.body);
   });
 
   /**

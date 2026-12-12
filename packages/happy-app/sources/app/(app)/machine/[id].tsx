@@ -1,4 +1,4 @@
-import React, { useState, useMemo, useCallback, useRef } from 'react';
+import React, { useEffect, useState, useMemo, useCallback, useRef } from 'react';
 import { View, Text, ScrollView, ActivityIndicator, RefreshControl, Platform, Pressable, TextInput } from 'react-native';
 import { useLocalSearchParams, useRouter, Stack } from 'expo-router';
 import { Item } from '@/components/Item';
@@ -7,7 +7,8 @@ import { ItemList } from '@/components/ItemList';
 import { Typography } from '@/constants/Typography';
 import { useSessions, useAllMachines, useMachine, useDaemonVersions, useMachinePresence } from '@/sync/storage';
 import { Ionicons, Octicons } from '@expo/vector-icons';
-import type { Session } from '@/sync/storageTypes';
+import type { Machine, Session } from '@/sync/storageTypes';
+import type { LanFederationStatus } from '@/sync/lan/client';
 import { machineStopDaemon, machineUpdateMetadata } from '@/sync/ops';
 import { Modal } from '@/modal';
 import { formatPathRelativeToHome, getSessionName, getSessionSubtitle } from '@/utils/sessionUtils';
@@ -87,6 +88,118 @@ export default function MachineDetailScreen() {
     const [isSpawning, setIsSpawning] = useState(false);
     const inputRef = useRef<MultiTextInputHandle>(null);
     const [showAllPaths, setShowAllPaths] = useState(false);
+    const machines = useAllMachines();
+    const [federation, setFederation] = useState<LanFederationStatus | null>(null);
+    const [federationLoading, setFederationLoading] = useState(false);
+    const [federationBusy, setFederationBusy] = useState<string | null>(null);
+
+    const otherMachines = useMemo(
+        () => machines.filter((candidate) => candidate.id !== machineId),
+        [machines, machineId],
+    );
+
+    const machineNameOf = useCallback((candidate: Machine | null | undefined): string => (
+        candidate?.metadata?.displayName || candidate?.metadata?.host || candidate?.id || ''
+    ), []);
+
+    /**
+     * The daemon's links, read when the screen opens and after every link change.
+     *
+     * Null is "this machine did not answer", not "no links": a machine on a build that predates the
+     * route and a machine that is offline look the same here, and neither may be drawn as an empty
+     * list that says the feature is off.
+     */
+    const loadFederation = useCallback(async () => {
+        if (!machineId || !reachable) {
+            setFederation(null);
+            return;
+        }
+        setFederationLoading(true);
+        try {
+            setFederation(await sync.federationStatus(machineId));
+        } finally {
+            setFederationLoading(false);
+        }
+    }, [machineId, reachable]);
+
+    useEffect(() => {
+        void loadFederation();
+    }, [loadFederation]);
+
+    // A link is pending until the two daemons finish their signed hello. Poll while that is true;
+    // the pull-to-refresh is for the rest of the page, not for a state that resolves in seconds.
+    useEffect(() => {
+        if (!federation?.links.some((link) => link.state === 'pending')) return;
+        const timer = setInterval(() => void loadFederation(), 3_000);
+        return () => clearInterval(timer);
+    }, [federation, loadFederation]);
+
+    // The LAN route becomes available a moment after the screen mounts (discovery/token). A failed
+    // first read must not leave the section permanently saying the machine did not answer.
+    useEffect(() => {
+        if (!reachable) return;
+        const timer = setInterval(() => void loadFederation(), 10_000);
+        return () => clearInterval(timer);
+    }, [reachable, loadFederation]);
+
+    const runFederationAction = useCallback(async (
+        other: Machine,
+        action: 'link' | 'unlink',
+    ) => {
+        if (!machineId) return;
+        const name = machineNameOf(other);
+        setFederationBusy(other.id);
+        try {
+            const result = action === 'link'
+                ? await sync.linkFederation(machineId, other.id)
+                : await sync.unlinkFederation(machineId, other.id);
+            if (!result.ok) {
+                Modal.alert(t('common.error'), result.error ?? t('machine.federationError'));
+                return;
+            }
+            await loadFederation();
+        } finally {
+            setFederationBusy(null);
+        }
+    }, [machineId, machineNameOf, loadFederation]);
+
+    /**
+     * One row per other machine, not a picker page.
+     *
+     * A daemon link is a fact about a pair of machines this App already lists, so the pair is the
+     * interaction: tapping the row links it, tapping a linked row asks to unlink it.
+     */
+    const handleFederationRow = useCallback((other: Machine) => {
+        const link = federation?.links.find((candidate) => candidate.machineId === other.id);
+        const name = machineNameOf(other);
+        if (link?.state === 'active') {
+            Modal.alert(
+                t('machine.unlinkFederationTitle'),
+                t('machine.unlinkFederationBody', { machine: name }),
+                [
+                    { text: t('common.cancel'), style: 'cancel' },
+                    {
+                        text: t('machine.unlinkDaemon'),
+                        style: 'destructive',
+                        onPress: () => void runFederationAction(other, 'unlink'),
+                    },
+                ],
+            );
+            return;
+        }
+        Modal.alert(
+            t('machine.linkFederationTitle'),
+            t('machine.linkFederationBody', { machine: name }),
+            [
+                { text: t('common.cancel'), style: 'cancel' },
+                {
+                    text: t('machine.linkDaemon'),
+                    onPress: () => void runFederationAction(other, 'link'),
+                },
+            ],
+        );
+    }, [federation, machineNameOf, runFederationAction]);
+
     // Variant D only
 
     const machineSessions = useMemo(() => {
@@ -173,6 +286,7 @@ export default function MachineDetailScreen() {
         setIsRefreshing(true);
         try {
             await sync.refreshMachines();
+            await loadFederation();
         } finally {
             setIsRefreshing(false);
         }
@@ -523,6 +637,58 @@ export default function MachineDetailScreen() {
                             title={t('machine.daemonStateVersion')}
                             subtitle={String(machine.daemonStateVersion)}
                         />
+                </ItemGroup>
+
+                {/* Daemon links */}
+                <ItemGroup title={t('machine.federation')}>
+                    {federationLoading && !federation ? (
+                        <Item
+                            title={t('machine.federationPending')}
+                            showChevron={false}
+                            rightElement={<ActivityIndicator size="small" color={theme.colors.textSecondary} />}
+                        />
+                    ) : !reachable || !federation ? (
+                        <Item
+                            title={t('machine.federationUnavailable')}
+                            subtitleLines={0}
+                            showChevron={false}
+                        />
+                    ) : otherMachines.length === 0 ? (
+                        <Item
+                            title={t('machine.noOtherMachines')}
+                            subtitleLines={0}
+                            showChevron={false}
+                        />
+                    ) : (
+                        otherMachines.map((other) => {
+                            const link = federation.links.find((candidate) => candidate.machineId === other.id);
+                            const stateLabel = link?.state === 'active'
+                                ? t('machine.federationLinked')
+                                : link?.state === 'error'
+                                    ? t('machine.federationError')
+                                    : t('machine.federationPending');
+                            return (
+                                <Item
+                                    key={other.id}
+                                    title={machineNameOf(other)}
+                                    subtitle={link
+                                        ? `${stateLabel} · ${t('machine.linkedPeers', { count: link.remotePeerCount })}`
+                                        : t('machine.linkDaemon')}
+                                    onPress={federationBusy ? undefined : () => handleFederationRow(other)}
+                                    disabled={!!federationBusy}
+                                    rightElement={federationBusy === other.id ? (
+                                        <ActivityIndicator size="small" color={theme.colors.textSecondary} />
+                                    ) : (
+                                        <Ionicons
+                                            name={link?.state === 'active' ? 'unlink-outline' : 'link-outline'}
+                                            size={20}
+                                            color={link?.state === 'active' ? '#FF9500' : theme.colors.textSecondary}
+                                        />
+                                    )}
+                                />
+                            );
+                        })
+                    )}
                 </ItemGroup>
 
                 {/* Previous Sessions (debug view) */}

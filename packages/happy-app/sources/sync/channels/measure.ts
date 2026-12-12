@@ -64,6 +64,9 @@ const DAEMON_OPERATIONS: ReadonlySet<ChannelOperation> = new Set([
     // lifecycle log, and the server only names the session afterwards. Listing it here is what
     // lets a new session be created while the server channel is down.
     'spawn',
+    // Links are installed by the machine and verified by its account proof; the server has no
+    // concept of them.
+    'federation',
 ]);
 
 /**

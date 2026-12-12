@@ -1007,7 +1007,11 @@ const ChatListInternal = React.memo((props: {
             // the window's size, not any one cell.)
             initialNumToRender={8}
             maxToRenderPerBatch={8}
-            updateCellsBatchingPeriod={50}
+            // Mounting a cell is a Fabric subtree (message, markdown, meta row). Batching the
+            // mounts over 100ms rather than 50 halves the number of list commits a fast scroll
+            // produces. Measured on the 2,000-message Hermes lane: completeRoot 713→529/646ms,
+            // createTask 470→409/418ms, frame p95 unchanged at 16.8–17.0ms.
+            updateCellsBatchingPeriod={100}
             windowSize={7}
         />
     )
