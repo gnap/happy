@@ -397,12 +397,23 @@ samples). Experiments were measured with the same lane:
   changed `{channel, reason, pinned, link}` re-renders. SessionView went from one 16 ms render
   every 20 s to three renders at open and none over the following 50 s.
 
+### 2026-12-12 follow-up
+
+The row-level context/commit slice is closed:
+
+- `useSessionChannel` no longer subscribes through `useMachineBadgeInputs`; badge
+  inputs are derived inside its own shallow-compared selector. `SessionView` went from a
+  ~16 ms render every 20 s to three renders at open and none over the next 50 s.
+- `updateCellsBatchingPeriod` 50→100 ms reduced `completeRoot` 713→529/646 ms and
+  `createTask` 470→409/418 ms on the 2,000-message lane; frame p95 stayed 16.8–17.0 ms.
+
+Both landed in `37da0f201` / `a002f9edb` (`happy-cursor-ios`). No measured follow-up
+remains in this slice.
+
 ## Next slices
 
-1. The Hermes profile now leads with `createTask` (~989 ms / 137 s) and
-   `completeRoot` (~696 ms), with `propagateParentContextChanges` (~652 ms)
-   unchanged by the list swap. Attack the row-level context propagation and
-   commit scope (memoized provider values, narrower subscriptions) and re-run
-   `node scripts/ios-hermes-profile.mjs` against the same flow.
-2. A native (release-build) streaming-while-scrolling lane and a release iOS
-   timing run; the web streaming and production lanes now cover the web half.
+1. A native (release-build) streaming-while-scrolling lane and a release iOS timing run;
+   the web streaming and production lanes now cover the web half. Re-profile the same
+   12-swipe flow on the release build to see whether Fabric commit work is still the lead.
+2. Re-run the Hermes profile after the channel fix to refresh the same-machine baseline;
+   the previous baseline predates the 20 s-render fix.
