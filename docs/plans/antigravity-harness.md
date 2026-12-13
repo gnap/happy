@@ -1,6 +1,6 @@
 # Antigravity harness — Gemini 4 first
 
-Status: Phases 1 and 2 implemented 2026-12-07, live path verified 2026-12-08.
+Status: Phases 1, 2 and 3 implemented 2026-12-07, live path verified 2026-12-08.
 Antigravity (`agy acp`) is the preferred Gemini-family harness instead of the
 retired Google Gemini CLI. The CLI harness maps `agy`, authenticates with
 `gemini-api-key` when the profile supplies a key, applies the ACP
@@ -18,6 +18,17 @@ profile, answered a prompt on `gemini-4-neon`/`high`, ran a tool call under
 yolo, and cancelled a turn through ACP (`stopReason: cancelled`). The model
 now surfaces in the App header and Session Info, and the yolo/safe-yolo App
 keys map to Antigravity's modes.
+
+## Hardening (2026-12-13)
+
+- The version preflight now requires a clean `agy --version` exit. A binary that prints a
+  version-looking string and exits non-zero is reported with its exit status instead of being
+  trusted; tests cover supported, too-old and failed invocations against a throwaway executable.
+- The ACP metadata projection has a test that publishes a model code the App has never seen
+  (`gemini-6.3-astra`). New catalog values pass through unchanged; only the pre-session picker
+  fallback in the App is static.
+- Operational limits remain by design: stopping cancels the ACP turn, not OS processes a tool
+  already launched; the official installer and the LLMCenter route still live outside the repo.
 
 ## Why Antigravity
 

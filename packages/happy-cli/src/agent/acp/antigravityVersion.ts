@@ -48,6 +48,14 @@ export function checkAntigravityVersion(command: string): {
     };
   }
   const output = `${result.stdout ?? ''}\n${result.stderr ?? ''}`;
+  // A failed invocation can still print a version-looking string in its error text; that is not
+  // a usable CLI. Require a clean exit before trusting the banner.
+  if (result.status !== 0) {
+    return {
+      ok: false,
+      error: `Antigravity CLI check failed (exit ${result.status ?? 'unknown'}): ${output.trim().slice(0, 200) || 'no output'}. Reinstall or update it from https://antigravity.google/cli/install.sh`,
+    };
+  }
   const parsed = parseAntigravityVersion(output);
   if (!parsed) {
     return {

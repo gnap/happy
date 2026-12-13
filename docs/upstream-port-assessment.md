@@ -650,8 +650,11 @@ Open items carried inside Batch F:
 
 Batch A, B and C are implemented; Batch D is closed as no-go now and Batch E is
 closed as reference-only. Batch F's verification lanes and the deferred
-performance measurements/scenarios are implemented; the one measured follow-up
-is the row-level context-propagation/commit scope on the chat list.
+performance measurements/scenarios are implemented. Its last measured follow-up —
+the row-level context-propagation/commit scope — closed on 2026-12-12: the
+channel-heartbeat re-render was removed and cell mounts are batched over 100 ms
+(`37da0f201`, merged as `a002f9edb`). The only remaining performance work is the
+native release-build timing/streaming lanes.
 
 ## 8. Questions for review
 

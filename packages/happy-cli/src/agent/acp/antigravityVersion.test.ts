@@ -1,9 +1,20 @@
+import { chmodSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import {
   antigravityVersionIsSupported,
   checkAntigravityVersion,
   parseAntigravityVersion,
 } from './antigravityVersion';
+
+/** A throwaway executable that answers `--version` the way the test needs. */
+function fakeAgy(dir: string, body: string): string {
+  const path = join(dir, 'agy');
+  writeFileSync(path, `#!/bin/sh\n${body}\n`, { mode: 0o755 });
+  chmodSync(path, 0o755);
+  return path;
+}
 
 describe('parseAntigravityVersion', () => {
   it('reads the version from a CLI banner', () => {
@@ -37,5 +48,39 @@ describe('checkAntigravityVersion', () => {
     expect(check.ok).toBe(false);
     expect(check.error).toContain('Antigravity CLI');
     expect(check.error).toContain('install.sh');
+  });
+
+  it.skipIf(process.platform === 'win32')('accepts a supported binary', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'agy-version-'));
+    try {
+      const check = checkAntigravityVersion(fakeAgy(dir, 'echo "agy 1.5.25"'));
+      expect(check).toEqual({ ok: true, version: '1.5.25' });
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it.skipIf(process.platform === 'win32')('rejects a version older than the minimum', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'agy-version-'));
+    try {
+      const check = checkAntigravityVersion(fakeAgy(dir, 'echo "agy 1.5.4"'));
+      expect(check.ok).toBe(false);
+      expect(check.version).toBe('1.5.4');
+      expect(check.error).toContain('older than the required 1.5.5');
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it.skipIf(process.platform === 'win32')('does not trust a version printed by a failed invocation', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'agy-version-'));
+    try {
+      const check = checkAntigravityVersion(fakeAgy(dir, 'echo "1.5.25: cannot start" >&2; exit 7'));
+      expect(check.ok).toBe(false);
+      expect(check.error).toContain('exit 7');
+      expect(check.version).toBeUndefined();
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 });
