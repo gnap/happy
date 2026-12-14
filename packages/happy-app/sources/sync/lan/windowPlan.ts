@@ -70,6 +70,32 @@ export function judgeStaleAnchor(args: { hasWindow: boolean }): PageVerdict {
 }
 
 /**
+ * The older-history edge a daemon read leaves on the link.
+ *
+ * A normal follow read advances only the forward cursor: the page it returns starts at the link's
+ * cursor and says nothing about the history behind the window, so the link's existing `older` and
+ * `hasOlder` stand. A replacement adopts the page's edges. A stale persisted anchor that was
+ * re-read from the tail is the case that used to be wrong: its edges describe a log position that
+ * no longer exists (commonly `older: "0:0", hasOlder: false` after a reset), so preserving them
+ * made Load older skip the daemon log entirely. The tail page's edges are the truth there.
+ */
+export function daemonWindowEdges(args: {
+    replace: boolean;
+    staleReRead: boolean;
+    anchor?: { older: string; hasOlder: boolean };
+    read: { older: string; hasOlder: boolean };
+}): { older: string; hasOlder: boolean } {
+    if (args.replace) {
+        return { older: args.read.older, hasOlder: args.read.hasOlder };
+    }
+    const anchor = args.staleReRead ? undefined : args.anchor;
+    return {
+        older: anchor?.older ?? args.read.older,
+        hasOlder: anchor?.hasOlder ?? args.read.hasOlder,
+    };
+}
+
+/**
  * What to do with the page a daemon read returned.
  *
  * Three rules, each of which costs a conversation when it is got wrong, and each of which was

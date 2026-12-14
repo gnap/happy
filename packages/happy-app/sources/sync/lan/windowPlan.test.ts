@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { carryOlderThanPage, judgeDaemonPage, judgeStaleAnchor, pageMovedTheLog, planDaemonRead } from './windowPlan';
+import { carryOlderThanPage, daemonWindowEdges, judgeDaemonPage, judgeStaleAnchor, pageMovedTheLog, planDaemonRead } from './windowPlan';
 
 describe('planDaemonRead', () => {
     it('continues from the window it already holds', () => {
@@ -39,6 +39,38 @@ describe('judgeStaleAnchor', () => {
 
     it('replaces when there is no window to keep', () => {
         expect(judgeStaleAnchor({ hasWindow: false })).toEqual({ kind: 'replace' });
+    });
+});
+
+describe('daemonWindowEdges', () => {
+    it('keeps the link floor across a normal follow read', () => {
+        expect(daemonWindowEdges({
+            replace: false,
+            staleReRead: false,
+            anchor: { older: '0:400', hasOlder: true },
+            read: { older: '0:900', hasOlder: false },
+        })).toEqual({ older: '0:400', hasOlder: true });
+    });
+
+    it('adopts the tail edges after a stale persisted anchor was re-read', () => {
+        // The persisted floor claimed the log started at 0 with nothing older. The stale cursor
+        // was re-read from the tail, whose page knows the real older edge; keeping the dead
+        // anchor made Load older skip the daemon's own history.
+        expect(daemonWindowEdges({
+            replace: false,
+            staleReRead: true,
+            anchor: { older: '0:0', hasOlder: false },
+            read: { older: '0:1279335', hasOlder: true },
+        })).toEqual({ older: '0:1279335', hasOlder: true });
+    });
+
+    it('takes the page edges for a replacement', () => {
+        expect(daemonWindowEdges({
+            replace: true,
+            staleReRead: false,
+            anchor: { older: '0:400', hasOlder: true },
+            read: { older: '0:900', hasOlder: true },
+        })).toEqual({ older: '0:900', hasOlder: true });
     });
 });
 
