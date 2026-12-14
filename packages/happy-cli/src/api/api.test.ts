@@ -429,6 +429,26 @@ describe('Api server error handling', () => {
             expect(sanitized.lastTurnEndAt).toBe(1_700_000_000_000);
         });
 
+        it('publishes the safeguard fallback pair', () => {
+            // The App compares the answering model with the refused one; the sanitizer is the
+            // last place either direction can lose that pair.
+            const sanitized = sanitizeSessionMetadataForApp({
+                ...testMetadata,
+                modelFallback: {
+                    originalModel: 'claude-opus-5-5',
+                    fallbackModel: 'claude-opus-4-8',
+                    at: 1_700_000_000_000,
+                    scope: 'session',
+                },
+            });
+            expect(sanitized.modelFallback).toEqual({
+                originalModel: 'claude-opus-5-5',
+                fallbackModel: 'claude-opus-4-8',
+                at: 1_700_000_000_000,
+                scope: 'session',
+            });
+        });
+
         it('keeps the working tree the session publishes', () => {
             // The sanitizer is a whitelist applied on every write *and* on every received push: a
             // field missing from it is silently dropped in both directions, which is exactly the

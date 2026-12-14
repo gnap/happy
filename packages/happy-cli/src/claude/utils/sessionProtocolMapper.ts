@@ -748,6 +748,33 @@ export function closeClaudeTurnWithStatus(
     };
 }
 
+/**
+ * The models a safeguard fallback names, under either spelling the SDK has used.
+ *
+ * The stream-json record carries `original_model`/`fallback_model`; some wrappers and older
+ * fixtures use camelCase. Reading only one spelling loses the pair and leaves the App with a
+ * generic safeguard notice it cannot compare against the answering model.
+ */
+export function readModelRefusalFallback(system: Record<string, unknown>): {
+    originalModel?: string;
+    fallbackModel?: string;
+    scope?: 'session' | 'message';
+} | undefined {
+    const stringField = (value: unknown): string | undefined =>
+        typeof value === 'string' && value.length > 0 ? value : undefined;
+    const originalModel = stringField(system.originalModel) ?? stringField(system.original_model);
+    const fallbackModel = stringField(system.fallbackModel) ?? stringField(system.fallback_model);
+    const scope = system.scope === 'session' || system.scope === 'message' ? system.scope : undefined;
+    if (originalModel === undefined && fallbackModel === undefined && scope === undefined) {
+        return undefined;
+    }
+    return {
+        ...(originalModel !== undefined ? { originalModel } : {}),
+        ...(fallbackModel !== undefined ? { fallbackModel } : {}),
+        ...(scope !== undefined ? { scope } : {}),
+    };
+}
+
 export function mapClaudeLogMessageToSessionEnvelopes(
     message: RawJSONLines,
     state: ClaudeSessionProtocolState,
@@ -823,15 +850,15 @@ function mapClaudeLogMessageToSessionEnvelopesInternal(
          * their own — they happen inside the turn that hit the refusal.
          */
         if (subtype === 'model_refusal_fallback') {
-            const scope = system.scope === 'session' || system.scope === 'message' ? system.scope : undefined;
+            const fallback = readModelRefusalFallback(system);
             envelopes.push(createEnvelope('agent', {
                 t: 'safeguard',
                 kind: 'fallback',
-                ...(nonEmptyString(system.originalModel) ? { originalModel: nonEmptyString(system.originalModel) } : {}),
-                ...(nonEmptyString(system.fallbackModel) ? { fallbackModel: nonEmptyString(system.fallbackModel) } : {}),
+                ...(fallback?.originalModel ? { originalModel: fallback.originalModel } : {}),
+                ...(fallback?.fallbackModel ? { fallbackModel: fallback.fallbackModel } : {}),
                 ...(nonEmptyString(system.apiRefusalCategory) ? { category: nonEmptyString(system.apiRefusalCategory) } : {}),
                 ...(nonEmptyString(system.apiRefusalExplanation) ? { explanation: nonEmptyString(system.apiRefusalExplanation) } : {}),
-                ...(scope ? { scope } : {}),
+                ...(fallback?.scope ? { scope: fallback.scope } : {}),
                 ...(nonEmptyString(system.content) ? { detail: nonEmptyString(system.content) } : {}),
             }, { turn: state.currentTurnId ?? undefined }));
             return { currentTurnId: state.currentTurnId, envelopes };

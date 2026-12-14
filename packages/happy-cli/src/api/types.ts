@@ -350,8 +350,22 @@ export type Metadata = {
   lastTurnEndAt?: number,
   machineId?: string,
   claudeSessionId?: string, // Claude Code session ID
-  sessionModel?: string, // Model name from SDK init (e.g. "deepseek-v4-pro[1m]")
+  sessionModel?: string, // Model name from the latest SDK init (e.g. "deepseek-v4-pro[1m]")
   sessionProvider?: string, // Provider version from SDK init (e.g. "Claude Code 2.1.169")
+  /**
+   * The last safeguard fallback reported by the provider.
+   *
+   * `sessionModel` follows every SDK init, including the one a fallback emits after the switch.
+   * Keeping the pair here lets a reader compare the answering model with the model that was
+   * refused, instead of with the fallback itself. Written by the Claude runner when the SDK
+   * emits `model_refusal_fallback`.
+   */
+  modelFallback?: {
+    originalModel: string,
+    fallbackModel: string,
+    at: number,
+    scope?: string,
+  },
   projectPath?: string, // Main repo path (worktree: main repo; main repo: own cwd)
   branchName?: string, // Current git branch name
   isWorktree?: boolean, // True for worktree sessions, false for main repo
@@ -458,6 +472,7 @@ export function sanitizeSessionMetadataForApp(metadata: Metadata): AppCompatible
     claudeSessionId,
     sessionModel,
     sessionProvider,
+    modelFallback,
     projectPath,
     branchName,
     isWorktree,
@@ -495,6 +510,7 @@ export function sanitizeSessionMetadataForApp(metadata: Metadata): AppCompatible
     ...(claudeSessionId !== undefined ? { claudeSessionId } : {}),
     ...(sessionModel !== undefined ? { sessionModel } : {}),
     ...(sessionProvider !== undefined ? { sessionProvider } : {}),
+    ...(modelFallback !== undefined ? { modelFallback } : {}),
     ...(projectPath !== undefined ? { projectPath } : {}),
     ...(branchName !== undefined ? { branchName } : {}),
     ...(isWorktree !== undefined ? { isWorktree } : {}),
