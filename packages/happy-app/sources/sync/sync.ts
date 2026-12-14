@@ -69,7 +69,7 @@ import { sendBatch, type SendResult } from './channels/ops';
 import type { ChannelReason } from './channels/types';
 import { FetchSlots } from './fetchSlots';
 import { DaemonConnections, type DaemonTarget } from './lan/daemonConnections';
-import { carryOlderThanPage, judgeDaemonPage, judgeStaleAnchor, pageMovedTheLog, planDaemonRead } from './lan/windowPlan';
+import { carryOlderThanPage, daemonWindowEdges, judgeDaemonPage, judgeStaleAnchor, pageMovedTheLog, planDaemonRead } from './lan/windowPlan';
 import type { DaemonRoute, LanSessionLogEntry, LanSessionSummary, LanSubagentSummary, SessionChannel } from './lan/types';
 import { parseLanEndpoints, parseRelayEndpoint } from './lan/relay';
 import { fetchWithTimeout } from '@/utils/fetchWithTimeout';
@@ -6295,17 +6295,13 @@ class Sync {
         }
         this.daemonReadOutcome.delete(sessionId);
         this.settleReceivedMessages(read.received);
-        const window = replace
-            ? { cursor: read.cursor, older: read.older, hasOlder: read.hasOlder }
-            : {
-                // A follow read advances the forward anchor only. Its `older` edge belongs to the
-                // page it read, which is newer than the window the user may have scrolled back to:
-                // taking it would point the next "load older" at entries already on screen. The
-                // window's own floor is what stands, wherever it was recovered from.
-                cursor: read.cursor,
-                older: anchor?.older ?? read.older,
-                hasOlder: anchor?.hasOlder ?? read.hasOlder,
-            };
+        const edges = daemonWindowEdges({
+            replace,
+            staleReRead: stalePersistedAnchor,
+            ...(anchor ? { anchor } : {}),
+            read,
+        });
+        const window = { cursor: read.cursor, ...edges };
         this.daemonLinks.set(sessionId, {
             machineId: read.machineId,
             ...window,
