@@ -68,10 +68,14 @@ quit_dev() {
 trap quit_dev EXIT INT TERM
 
 quit_dev
-# -W keeps this runner alive while the app runs (tauri dev kills it on rebuild); -n allows a
-# relaunch even if LaunchServices still considers the previous instance alive.
+# `-n` allows a relaunch even if LaunchServices still considers the previous instance alive.
+# We wait on the process instead of using `open -W`: under tmux (a session without a GUI bootstrap
+# of its own) `open -W` fails with `kqueue() failed: Result too large` even though the app starts.
 if [[ ${#app_args[@]} -gt 0 ]]; then
-    open -W -n "$BUNDLE" --args "${app_args[@]}"
+    open -n "$BUNDLE" --args "${app_args[@]}"
 else
-    open -W -n "$BUNDLE"
+    open -n "$BUNDLE"
 fi
+while pgrep -f "$BIN" >/dev/null 2>&1; do
+    sleep 1
+done
