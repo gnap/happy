@@ -280,13 +280,19 @@ export const SessionView = React.memo((props: { id: string }) => {
             contextModel: sessionUsage?.contextModel,
             configuredModel: session.metadata?.sessionModel,
         });
+        // Before the first turn reports usage, the header still has to name the model the
+        // composer is set to. The provider's real result (when it exists) wins in `modelIdentity`;
+        // this is only the selected option's display name.
+        const selectedModelName = session.metadata?.models?.find(
+            (model) => model.code === session.metadata?.currentModelCode,
+        )?.value;
         return {
             title: getSessionName(session),
             subtitle: session.metadata?.path ? formatPathRelativeToHome(session.metadata.path, session.metadata?.homeDir) : undefined,
             avatarId: getSessionAvatarId(session),
             onAvatarPress: () => router.push(`/session/${sessionId}/info`),
             channel: { kind: sessionChannel.channel, pinned: sessionChannel.pinned, link: sessionChannel.link },
-            modelLabel: modelIdentity.label,
+            modelLabel: modelIdentity.label ?? selectedModelName,
             modelMismatch: modelIdentity.mismatch,
             isLive,
             flavor: session.metadata?.flavor || null,

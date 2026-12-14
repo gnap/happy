@@ -91,6 +91,13 @@ export const ChatHeaderView: React.FC<ChatHeaderViewProps> = ({
                 : null;
     /** The model's natural width, mirrored on the left so the capsule stays centred. */
     const [modelWidth, setModelWidth] = React.useState(0);
+    /** The right cluster's width, mirrored on the left so the desktop title is column-centred. */
+    const [desktopRightWidth, setDesktopRightWidth] = React.useState(0);
+    /**
+     * Below this the model chip would starve the centred title of width. The chip drops out and
+     * the selected model stays in the composer's selector; the title keeps the centre.
+     */
+    const compactDesktopHeader = width < 900;
 
     /**
      * The phone chat header of the unified design: a glass back circle, the centred title
@@ -226,66 +233,120 @@ export const ChatHeaderView: React.FC<ChatHeaderViewProps> = ({
         </Pressable>
     );
 
-    const textBlock = (
-        <View style={styles.titleContainer}>
-            <Text
-                testID="chat-title"
-                numberOfLines={1}
-                ellipsizeMode="tail"
-                style={[
-                    styles.title,
-                    {
-                        color: theme.colors.header.tint,
-                        ...Typography.default('semiBold')
-                    }
-                ]}
-            >
-                {title}
-            </Text>
-            {subtitle && (
-                <View style={styles.subtitleRow}>
-                    {subtitle && (
-                        <Text
-                            numberOfLines={1}
-                            ellipsizeMode="tail"
-                            style={[
-                                styles.subtitle,
-                                { flex: 1 },
-                                {
-                                    color: theme.colors.header.tint,
-                                    opacity: 0.7,
-                                    ...Typography.default()
-                                }
-                            ]}
-                        >
-                            {subtitle}
-                        </Text>
-                    )}
-                </View>
-            )}
-        </View>
-    );
+    const statusColor = isLive ? theme.colors.success : theme.colors.textSecondary;
+    const statusGlyphColor = channelTint ?? statusColor;
 
     return (
-        <View style={[styles.container, { paddingTop: landscape ? Math.max(insets.top, 20) : insets.top, backgroundColor: theme.colors.header.background }]}>
+        <View
+            testID="chat-header"
+            style={[styles.container, {
+                // The web/Tauri content card already starts below the window chrome; the
+                // browser's safe-area inset here was adding 20px of dead band above the bubble.
+                paddingTop: Platform.OS === 'web'
+                    ? 0
+                    : (landscape ? Math.max(insets.top, 20) : insets.top),
+                // The title bubble and the model chip are the chrome; the column's own surface
+                // shows through instead of a separate header band painted over it.
+                backgroundColor: 'transparent',
+            }]}
+        >
             <View style={[styles.content, { height: headerHeight }]}>
-                {backControl}
-                {textBlock}
-                {hasAvatar ? (
+                <View style={[styles.desktopLeft, { width: Math.max(36, desktopRightWidth) }]}>
+                    <GlassSurface radius={18} style={styles.desktopActionCircle}>
+                        {backControl}
+                    </GlassSurface>
+                </View>
+                <View style={styles.desktopTitleWrap}>
                     <Pressable
+                        testID="chat-title"
                         onPress={onAvatarPress}
-                        hitSlop={15}
-                        style={styles.avatarButton}
+                        disabled={!onAvatarPress}
+                        accessibilityRole="button"
+                        accessibilityLabel={title}
+                        style={styles.desktopTitlePressable}
                     >
-                        <Avatar
-                            id={avatarId!}
-                            size={32}
-                            monochrome={!isLive}
-                            flavor={flavor}
-                        />
+                        <GlassSurface
+                            testID="chat-title-glass"
+                            radius={22}
+                            style={styles.desktopTitleCapsule}
+                        >
+                            <View style={styles.desktopTitleRow}>
+                                {hasAvatar ? (
+                                    <Avatar
+                                        id={avatarId!}
+                                        size={24}
+                                        monochrome={!isLive}
+                                        flavor={flavor}
+                                    />
+                                ) : null}
+                                <Text
+                                    numberOfLines={1}
+                                    ellipsizeMode="tail"
+                                    style={[styles.desktopTitle, { color: theme.colors.header.tint }]}
+                                >
+                                    {title}
+                                </Text>
+                                <View testID="chat-status" style={styles.desktopStatus}>
+                                    {channel ? (
+                                        <StatusDot
+                                            color={statusGlyphColor}
+                                            isPulsing={channelLink === 'connecting'}
+                                            size={12}
+                                            icon={CHANNEL_ICONS[channel.kind]}
+                                        />
+                                    ) : (
+                                        <StatusDot color={statusColor} size={6} />
+                                    )}
+                                    <Text style={[styles.desktopStatusText, { color: statusColor }]}>
+                                        {isLive ? t('status.online') : t('status.offline')}
+                                    </Text>
+                                </View>
+                            </View>
+                            {subtitle ? (
+                                <Text
+                                    numberOfLines={1}
+                                    ellipsizeMode="tail"
+                                    style={[styles.desktopSubtitle, {
+                                        color: theme.colors.header.tint,
+                                        marginLeft: hasAvatar ? 32 : 0,
+                                    }]}
+                                >
+                                    {subtitle}
+                                </Text>
+                            ) : null}
+                        </GlassSurface>
                     </Pressable>
-                ) : null}
-                {rightActions}
+                </View>
+                <View
+                    style={styles.desktopRight}
+                    onLayout={(event) => setDesktopRightWidth(Math.ceil(event.nativeEvent.layout.width))}
+                >
+                    {!compactDesktopHeader && modelLabel ? (
+                        <View
+                            testID="chat-model"
+                            style={[styles.desktopModelChip, { backgroundColor: theme.colors.surfacePressed }]}
+                        >
+                            <Ionicons
+                                name="hardware-chip-outline"
+                                size={13}
+                                color={modelMismatch ? theme.colors.textDestructive : theme.colors.textSecondary}
+                            />
+                            <Text
+                                numberOfLines={1}
+                                style={[styles.desktopModelText, {
+                                    color: modelMismatch ? theme.colors.textDestructive : theme.colors.textSecondary,
+                                }]}
+                            >
+                                {modelLabel}
+                            </Text>
+                        </View>
+                    ) : null}
+                    {rightActions ? (
+                        <GlassSurface radius={18} style={styles.desktopActionCircle}>
+                            {rightActions}
+                        </GlassSurface>
+                    ) : null}
+                </View>
             </View>
         </View>
     );
@@ -303,7 +364,89 @@ const styles = StyleSheet.create({
         width: '100%',
     },
     backButton: {
-        marginRight: 8,
+        marginRight: 0,
+    },
+    desktopLeft: {
+        flexDirection: 'row',
+        alignItems: 'center',
+        flexShrink: 0,
+    },
+    desktopTitleWrap: {
+        flex: 1,
+        minWidth: 0,
+        alignItems: 'center',
+        justifyContent: 'center',
+        paddingHorizontal: 8,
+    },
+    desktopTitlePressable: {
+        maxWidth: '100%',
+    },
+    desktopTitleCapsule: {
+        maxWidth: 560,
+        minHeight: 44,
+        paddingHorizontal: 12,
+        paddingVertical: 5,
+        justifyContent: 'center',
+        gap: 1,
+        flexShrink: 1,
+    },
+    desktopTitleRow: {
+        flexDirection: 'row',
+        alignItems: 'center',
+        gap: 8,
+        minWidth: 0,
+    },
+    desktopTitle: {
+        fontSize: 15,
+        lineHeight: 19,
+        flexShrink: 1,
+        ...Typography.default('semiBold'),
+    },
+    desktopStatus: {
+        flexDirection: 'row',
+        alignItems: 'center',
+        gap: 3,
+        flexShrink: 0,
+    },
+    desktopStatusText: {
+        fontSize: 11,
+        lineHeight: 14,
+        ...Typography.default('regular'),
+    },
+    desktopSubtitle: {
+        fontSize: 11,
+        lineHeight: 14,
+        opacity: 0.65,
+        ...Typography.default('regular'),
+    },
+    desktopRight: {
+        flexDirection: 'row',
+        alignItems: 'center',
+        gap: 8,
+        marginLeft: 8,
+        minWidth: 36,
+        flexShrink: 0,
+    },
+    desktopModelChip: {
+        flexDirection: 'row',
+        alignItems: 'center',
+        gap: 5,
+        height: 28,
+        borderRadius: 14,
+        paddingHorizontal: 9,
+        maxWidth: 190,
+    },
+    desktopModelText: {
+        fontSize: 12,
+        lineHeight: 16,
+        flexShrink: 1,
+        ...Typography.default('regular'),
+    },
+    desktopActionCircle: {
+        width: 36,
+        height: 36,
+        alignItems: 'center',
+        justifyContent: 'center',
     },
     titleContainer: {
         flex: 1,

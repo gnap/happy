@@ -24,6 +24,9 @@ bridge/daemon 路径。第二台机器随后作为真实 machine 出现在 App �
 unlink → link，双方 trust 变为 `active`（linkId 相同）。演示脚本：
 `.dev-loop/federation-demo.mjs`。
 
+**2026-12-14：用户在 clawbox-05 ↔ spark-21 的真实会话上完成 E2E，P5 通过。**
+剩余的是 P4 的韧性与安全项，以及少量清理（例如成功推送 roster 后清掉陈旧的 `lastError`）。
+
 ## 0. 一句话
 
 用 daemon 现有的 relay Ed25519 identity 当“daemon 公钥”，由 App 在用户操作下把两台 daemon 的
@@ -384,7 +387,7 @@ Roster（每 5s 检查，变化或 30s 推送）
 4. **P3 消息**：签名+加密信封、relay 投递、bridge 远端路由、事件回传、回复关联、状态 `sent`。
 5. **P4 韧性**：重试/离线 outbox、TTL 裁剪、限流、per-session scope、诊断页。
 6. **P5 真机 E2E**：两台主机 + 公网 relay；再决定是否开放 LAN 直连（同一 `/lan/federation`
-   路径，只是换 base URL，不需要新协议）。
+   路径，只是换 base URL，不需要新协议）。✅ 2026-12-14 用户实测通过。
 
 **建议 feature flag**：`HAPPY_BRIDGE_FEDERATION=1` 控制 daemon 的 federation service；
 关闭时 bridge 完全保持单机行为。

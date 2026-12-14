@@ -322,6 +322,22 @@ test('the chat surface keeps the flat transcript rhythm', async ({ context, page
     const composer = page.getByPlaceholder('Type a message ...');
     await expect(composer).toBeVisible({ timeout: 60_000 });
 
+    // The desktop header is one band: a glass title/status bubble on the left, the
+    // provider-reported model (when known) on the right. The status is part of the
+    // bubble, not a separate bare icon.
+    const headerBox = await page.getByTestId('chat-header').boundingBox();
+    const titleGlassBox = await page.getByTestId('chat-title-glass').boundingBox();
+    await expect(page.getByTestId('chat-header')).toBeVisible();
+    await expect(page.getByTestId('chat-title-glass')).toBeVisible();
+    await expect(page.getByTestId('chat-status')).toContainText(/online|offline/i);
+    expect(headerBox).not.toBeNull();
+    expect(titleGlassBox).not.toBeNull();
+    // The desktop header keeps the title bubble on the column's centre line, not left-aligned
+    // against the back control.
+    expect(Math.abs(
+        (headerBox!.x + headerBox!.width / 2) - (titleGlassBox!.x + titleGlassBox!.width / 2),
+    )).toBeLessThan(6);
+
     const panel = page.getByTestId('composer-panel');
     const restingBorder = await panel.evaluate(
         (element) => getComputedStyle(element).borderTopColor,
@@ -1194,7 +1210,7 @@ test('a profile can be changed to the Antigravity type', async ({ context, page 
 });
 
 test('an Antigravity session uses its own model and effort scale', async ({ context, page }) => {
-    await page.setViewportSize({ width: 700, height: 900 });
+    await page.setViewportSize({ width: 1400, height: 900 });
     await seedIsolatedAuth(context);
     await page.goto('/');
     const row = page
@@ -1208,7 +1224,13 @@ test('an Antigravity session uses its own model and effort scale', async ({ cont
 
     // The header reads the selected model through metadata.models/currentModelCode even when
     // the session was created before the CLI published metadata.sessionModel.
-    await expect(page.getByText('Gemini 4 Neon', { exact: true })).toBeVisible();
+    const headerModel = page.getByTestId('chat-model');
+    await expect(headerModel).toContainText('Gemini 4 Neon');
+    const headerTitle = await page.getByTestId('chat-title-glass').boundingBox();
+    const headerModelBox = await headerModel.boundingBox();
+    expect(headerTitle).not.toBeNull();
+    expect(headerModelBox).not.toBeNull();
+    expect(headerModelBox!.x).toBeGreaterThan(headerTitle!.x + headerTitle!.width);
 
     const selector = page.getByTestId('composer-model-selector');
     await expect(selector).toContainText('Gemini 4 Neon · High');
