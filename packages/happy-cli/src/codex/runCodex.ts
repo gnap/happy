@@ -1427,8 +1427,11 @@ export async function runCodex(opts: {
     const bridgeCommand = join(projectPath(), 'bin', 'happy-mcp.mjs');
     const mcpServers = {
         happy: {
-            command: bridgeCommand,
-            args: ['--url', happyServer.url]
+            // Run the launcher with the runtime that owns this process instead of letting the OS
+            // honor the script's `#!/usr/bin/env node` shebang: bun-only hosts have no node, and
+            // the failed launch leaves the model without any Happy tool (bridge replies included).
+            command: process.execPath,
+            args: [bridgeCommand, '--url', happyServer.url]
         }
     } as const;
     const storedThreadIdAtStart = readStoredThreadId();
