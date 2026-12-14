@@ -429,6 +429,36 @@ describe('Api server error handling', () => {
             expect(sanitized.lastTurnEndAt).toBe(1_700_000_000_000);
         });
 
+        it('publishes the safeguard fallback pair', () => {
+            // The App compares the answering model with the refused one; the sanitizer is the
+            // last place either direction can lose that pair.
+            const sanitized = sanitizeSessionMetadataForApp({
+                ...testMetadata,
+                modelFallback: {
+                    originalModel: 'claude-opus-5-5',
+                    fallbackModel: 'claude-opus-4-8',
+                    at: 1_700_000_000_000,
+                    scope: 'session',
+                },
+            });
+            expect(sanitized.modelFallback).toEqual({
+                originalModel: 'claude-opus-5-5',
+                fallbackModel: 'claude-opus-4-8',
+                at: 1_700_000_000_000,
+                scope: 'session',
+            });
+        });
+
+        it('publishes the expected session status', () => {
+            const sanitized = sanitizeSessionMetadataForApp({
+                ...testMetadata,
+                expectedStatus: 'offline',
+                expectedStatusSince: 1_700_000_000_000,
+            });
+            expect(sanitized.expectedStatus).toBe('offline');
+            expect(sanitized.expectedStatusSince).toBe(1_700_000_000_000);
+        });
+
         it('keeps the working tree the session publishes', () => {
             // The sanitizer is a whitelist applied on every write *and* on every received push: a
             // field missing from it is silently dropped in both directions, which is exactly the
@@ -489,6 +519,23 @@ describe('Api server error handling', () => {
             const current = { ...testMetadata, sessionUid: 'uid-1' };
             expect(shouldSyncSessionMetadata(current, testMetadata)).toBe(false);
             expect(buildSyncedSessionMetadata(current, testMetadata).sessionUid).toBe('uid-1');
+        });
+
+        it('resumes a paused session with the new process expected online', () => {
+            const current = { ...testMetadata, expectedStatus: 'offline' as const, expectedStatusSince: 10 };
+            const next = { ...testMetadata, expectedStatus: 'online' as const, expectedStatusSince: 20 };
+            expect(shouldSyncSessionMetadata(current, next)).toBe(true);
+            expect(buildSyncedSessionMetadata(current, next).expectedStatus).toBe('online');
+            expect(buildSyncedSessionMetadata(current, next).expectedStatusSince).toBe(20);
+            // Once the process itself reports offline, a reconnect does not undo that.
+            expect(shouldSyncSessionMetadata(
+                { ...current, expectedStatus: 'offline' },
+                { ...next, expectedStatus: 'offline', expectedStatusSince: 30 },
+            )).toBe(false);
+            expect(buildSyncedSessionMetadata(
+                { ...current, expectedStatus: 'offline' },
+                { ...next, expectedStatus: 'offline', expectedStatusSince: 30 },
+            ).expectedStatus).toBe('offline');
         });
 
         it('does not rename a lineage when the process carries a different uid', () => {

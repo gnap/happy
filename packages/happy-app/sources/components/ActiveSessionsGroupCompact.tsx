@@ -9,6 +9,7 @@ import { Avatar } from './Avatar';
 import { Typography } from '@/constants/Typography';
 import { SessionStatusDot } from './SessionStatusDot';
 import { useAllMachines, useSetting } from '@/sync/storage';
+import { collectMachineChoices, machineChoiceFor } from '@/sync/machineChoices';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { machineSpawnNewSession, sessionArchive } from '@/sync/ops';
 import { resolveAbsolutePath } from '@/utils/pathUtils';
@@ -176,6 +177,7 @@ export function ActiveSessionsGroupCompact({ sessions, selectedSessionId }: Acti
         });
         return map;
     }, [machines]);
+    const machineChoices = React.useMemo(() => collectMachineChoices(machines), [machines]);
 
     // Group sessions by project, then associate with machine
     const projectGroups = React.useMemo(() => {
@@ -192,13 +194,20 @@ export function ActiveSessionsGroupCompact({ sessions, selectedSessionId }: Acti
         sessions.forEach(session => {
             const projectPath = session.metadata?.path || '';
             const unknownText = t('status.unknown');
-            const machineId = session.metadata?.machineId || unknownText;
+            const rawMachineId = session.metadata?.machineId || unknownText;
+            const choice = rawMachineId !== unknownText
+                ? machineChoiceFor(rawMachineId, machineChoices)
+                : undefined;
+            const machineId = choice?.id ?? rawMachineId;
 
-            // Get machine info
-            const machine = machineId !== unknownText ? machinesMap[machineId] : null;
-            const machineName = machine?.metadata?.displayName ||
-                machine?.metadata?.host ||
-                (machineId !== unknownText ? machineId : `<${unknownText}>`);
+            // Get machine info (the computer's Happy CLI machine when the pair has one)
+            const machine = choice
+                ? (choice.happyMachine ?? choice.rigMachine)
+                : (rawMachineId !== unknownText ? machinesMap[rawMachineId] : null);
+            const machineName = choice?.name
+                ?? machine?.metadata?.displayName
+                ?? machine?.metadata?.host
+                ?? (machineId !== unknownText ? machineId : `<${unknownText}>`);
 
             // Get or create project group
             let projectGroup = groups.get(projectPath);
@@ -235,7 +244,7 @@ export function ActiveSessionsGroupCompact({ sessions, selectedSessionId }: Acti
         });
 
         return groups;
-    }, [sessions, machinesMap]);
+    }, [sessions, machinesMap, machineChoices]);
 
     // Sort project groups by display path
     const sortedProjectGroups = React.useMemo(() => {

@@ -540,6 +540,22 @@ describe('MessageQueue2', () => {
         expect(batch?.meta).toEqual({ bridgeTurn: { msgId: 'bridge-1' } });
     });
 
+    it('reports the reduced depth when claiming an inbox turn', () => {
+        // The App renders its queued badge from these frames. A dequeue that did not notify left
+        // the last reported depth in place, so a session with nothing pending kept drawing a
+        // backlog after `tryConsumeIsolated` had already taken the only item.
+        const queue = new MessageQueue2<{ type: string }>((mode) => mode.type);
+        const sizes: number[] = [];
+        queue.setOnSizeChange((size) => sizes.push(size));
+
+        queue.pushIsolated('', { type: 'A' }, { a2aInboxTurn: true });
+        queue.pushIsolated('', { type: 'A' }, { a2aInboxTurn: true });
+        expect(sizes).toEqual([1, 2]);
+
+        expect(queue.tryConsumeIsolated()).not.toBeNull();
+        expect(sizes).toEqual([1, 2, 0]);
+    });
+
     it('should claim only A2A inbox turns and leave the rest queued', async () => {
         const queue = new MessageQueue2<{ type: string }>((mode) => mode.type);
 

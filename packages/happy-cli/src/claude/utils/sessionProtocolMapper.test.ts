@@ -107,6 +107,26 @@ describe('mapClaudeLogMessageToSessionEnvelopes', () => {
         });
     });
 
+    it('reads the snake_case fallback fields the SDK actually emits', () => {
+        const result = mapClaudeLogMessageToSessionEnvelopes({
+            type: 'system',
+            subtype: 'model_refusal_fallback',
+            uuid: 'r-2',
+            content: "Opus 5.5's safeguards flagged this session.",
+            scope: 'session',
+            original_model: 'claude-opus-5-5',
+            fallback_model: 'claude-opus-4-8',
+        } as any, { currentTurnId: null });
+
+        expect(result.envelopes[0].ev).toMatchObject({
+            t: 'safeguard',
+            kind: 'fallback',
+            originalModel: 'claude-opus-5-5',
+            fallbackModel: 'claude-opus-4-8',
+            scope: 'session',
+        });
+    });
+
     it('maps the informational safeguard notice to a stopped safeguard envelope', () => {
         const result = mapClaudeLogMessageToSessionEnvelopes({
             type: 'system',

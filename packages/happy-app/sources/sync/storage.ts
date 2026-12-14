@@ -9,6 +9,7 @@ import { collapseDuplicateMessages, mergePageIntoWindow } from "./messageIdentit
 import { visibleWindow } from "./reducer/standIns";
 import { sessionActivityAt } from './sessionActivity';
 import { isSessionArchived } from './sessionArchive';
+import { getExpectedSessionStatus, getExpectedStatusSince } from './sessionExpectedStatus';
 import { NormalizedMessage } from "./typesRaw";
 import type { DaemonRoute, LanSighting, RelayEndpoint, SessionChannel, SessionDivergence } from './lan/types';
 import { daemonSessionListSignature, daemonSessionRows, dropDeletedDaemonSessionRows, isStaleSessionRuntimeStatement, keepPendingDaemonSessionRows, mergeSessionRuntime, type DaemonSessionEntry, type DaemonSessionReport, type SessionRuntimeEntry, type SessionRuntimeReport } from './daemonSessionList';
@@ -22,6 +23,13 @@ import { machineBadgeInputs, resolveMachinePresence, type MachineCapability, typ
 import { channelLinks } from './channelLinks';
 import { enabledChannels } from '@/utils/enabledChannels';
 import { sessionIsRestarting } from '@/utils/sessionRestart';
+import {
+    getRigModels,
+    getRigPermissionModes,
+    getRigSelectedModelKey,
+    isRigMetadata,
+    normalizeRigPermissionMode,
+} from './rigMetadata';
 import { channelDrivers, type ChannelState } from './channels/measure';
 import { candidateFailed as candidateFailedAt, candidateKey, candidateSucceeded, rearmAll, type CandidateHealth } from './channels/health';
 import type { ChannelDriver, ChannelLinkState, SessionReach } from './channels/types';
@@ -82,7 +90,14 @@ const REALTIME_MODE_DEBOUNCE_MS = 150;
  * Centralized session online state resolver
  * Returns either "online" (string) or a timestamp (number) for last seen
  */
-function resolveSessionOnlineState(session: { active: boolean; activeAt: number }): "online" | number {
+function resolveSessionOnlineState(session: {
+    active: boolean;
+    activeAt: number;
+    metadata?: { expectedStatus?: string; expectedStatusSince?: number } | null;
+}): "online" | number {
+    const expected = getExpectedSessionStatus(session.metadata);
+    if (expected === 'online') return "online";
+    if (expected === 'offline') return getExpectedStatusSince(session.metadata) ?? session.activeAt;
     // Session is online if the active flag is true
     return session.active ? "online" : session.activeAt;
 }
@@ -402,7 +417,7 @@ interface StorageState {
     clearSessionModelMode: (sessionId: string) => void;
     updateSessionMaxMode: (sessionId: string, maxMode: boolean) => void;
     clearSessionMaxMode: (sessionId: string) => void;
-    updateSessionThinkingLevel: (sessionId: string, level: 'auto' | 'low' | 'medium' | 'high' | 'xhigh' | 'max' | null) => void;
+    updateSessionThinkingLevel: (sessionId: string, level: string | null) => void;
     clearSessionThinkingLevel: (sessionId: string) => void;
     updateSessionProfileId: (sessionId: string, profileId: string | null) => void;
     clearSessionProfileId: (sessionId: string) => void;
@@ -1288,13 +1303,37 @@ export const storage = create<StorageState>()((set, get) => {
                 const savedPermissionMode = savedPermissionModes[session.id];
                 const defaultPermissionMode: PermissionModeKey = isSandboxEnabled(session.metadata) ? 'bypassPermissions' : 'default';
                 const metadataPermission = session.metadata?.currentOperatingModeCode?.trim();
-                const resolvedPermissionMode: PermissionModeKey =
-                    (existingPermissionMode && existingPermissionMode !== 'default' ? existingPermissionMode : undefined) ??
-                    (savedPermissionMode && savedPermissionMode !== 'default' ? savedPermissionMode : undefined) ??
-                    (metadataPermission && metadataPermission !== 'default' ? metadataPermission : undefined) ??
-                    (session.permissionMode && session.permissionMode !== 'default' ? session.permissionMode : undefined) ??
-                    (metadataPermission ? metadataPermission : undefined) ??
-                    defaultPermissionMode;
+                const isRig = isRigMetadata(session.metadata);
+                /**
+                 * A rig's permission vocabulary is its own: a retired mode reads as Auto, and a
+                 * stored value it no longer offers (such as a Claude `default` from an older
+                 * build) must not keep the picker blank.
+                 */
+                const rigModeKeys = isRig
+                    ? getRigPermissionModes(session.metadata).map((mode) => mode.key)
+                    : [];
+                const rigPermission = (mode: string | null | undefined): string | undefined => {
+                    if (!isRig) return mode ?? undefined;
+                    const normalized = normalizeRigPermissionMode(mode);
+                    return normalized && (rigModeKeys.length === 0 || rigModeKeys.includes(normalized))
+                        ? normalized
+                        : undefined;
+                };
+                const resolvedPermissionMode: PermissionModeKey = isRig
+                    ? rigPermission(existingPermissionMode)
+                        ?? rigPermission(savedPermissionMode)
+                        ?? rigPermission(metadataPermission)
+                        ?? rigPermission(session.metadata?.permissionMode)
+                        ?? rigPermission(session.metadata?.session?.permissionMode)
+                        ?? rigPermission(session.permissionMode)
+                        ?? rigModeKeys[0]
+                        ?? 'auto'
+                    : (existingPermissionMode && existingPermissionMode !== 'default' ? existingPermissionMode : undefined) ??
+                        (savedPermissionMode && savedPermissionMode !== 'default' ? savedPermissionMode : undefined) ??
+                        (metadataPermission && metadataPermission !== 'default' ? metadataPermission : undefined) ??
+                        (session.permissionMode && session.permissionMode !== 'default' ? session.permissionMode : undefined) ??
+                        (metadataPermission ? metadataPermission : undefined) ??
+                        defaultPermissionMode;
                 const existing = fullRefresh ? undefined : heldSessions[session.id];
                 const metadataModel = session.metadata?.currentModelCode?.trim();
                 const existingModelMode = existing?.modelMode;
@@ -1302,7 +1341,20 @@ export const storage = create<StorageState>()((set, get) => {
                 // User's explicit local choice (existingModelMode / savedModelMode) takes priority over
                 // server-pushed metadata so a model change in the UI is not immediately overwritten.
                 // metadataModel (what the agent is currently running) is used only as a fallback.
-                const resolvedModelMode = existingModelMode ?? savedModelMode ?? (metadataModel && metadataModel !== '' ? metadataModel : undefined) ?? session.modelMode ?? undefined;
+                //
+                // Rig keys are `providerId:modelId`; an unqualified stored key is not a selection
+                // this catalog can send, so the daemon's own selected pair stands in until the
+                // person picks again.
+                const rigModels = isRig ? getRigModels(session.metadata) : [];
+                const rigModel = (key: string | null | undefined): string | undefined =>
+                    key && rigModels.some((model) => model.key === key) ? key : undefined;
+                const resolvedModelMode = isRig
+                    ? rigModel(existingModelMode)
+                        ?? rigModel(savedModelMode)
+                        ?? getRigSelectedModelKey(session.metadata)
+                        ?? session.modelMode
+                        ?? undefined
+                    : existingModelMode ?? savedModelMode ?? (metadataModel && metadataModel !== '' ? metadataModel : undefined) ?? session.modelMode ?? undefined;
                 const existingMaxMode = existing?.maxMode;
                 const savedMaxMode = savedMaxModes[session.id];
                 const metadataMaxMode = session.metadata?.currentMaxMode;
@@ -1789,8 +1841,13 @@ export const storage = create<StorageState>()((set, get) => {
                 }
             }
 
+            // The older batch is reduced in a fresh state, so the reducer cannot see the
+            // localIds already held by the window. The same prompt paged in from the other
+            // channel (the daemon log and the server count it with different wire ids and
+            // slightly different insert times) would otherwise become a second bubble. Collapse
+            // on the cross-channel identity before projecting; applyWindow already does this.
             const visible = visibleWindow(
-                Object.values(mergedMap).sort((a, b) => b.createdAt - a.createdAt)
+                collapseDuplicateMessages(Object.values(mergedMap).sort((a, b) => b.createdAt - a.createdAt))
             );
 
             const totalSeq = sessionLive.get(sessionId)?.seq ?? 0;
@@ -2057,7 +2114,7 @@ export const storage = create<StorageState>()((set, get) => {
 
             sessionLive.set(sessionId, { ...session, maxMode: undefined });
         },
-        updateSessionThinkingLevel: (sessionId: string, level: 'auto' | 'low' | 'medium' | 'high' | 'xhigh' | 'max' | null) => {
+        updateSessionThinkingLevel: (sessionId: string, level: string | null) => {
             const session = sessionLive.get(sessionId);
             if (!session) return;
 

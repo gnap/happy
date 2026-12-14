@@ -561,6 +561,15 @@ class Sync {
     private sendRetryTimers = new Map<string, ReturnType<typeof setTimeout>>();
     private sendRetryAttempts = new Map<string, number>();
     /**
+     * Session-list reconciliations scheduled after a send.
+     *
+     * A reply is normally pushed over the server socket, and that path applies it immediately.
+     * When a push is missed — the socket is between reconnects, or the list sync is busy — the
+     * visible read keeps comparing against the session's old seq and skips forever. These probes
+     * ask the server list for the seq that advanced, so the reply arrives without a reload.
+     */
+    private replyReconcileTimers = new Map<string, ReturnType<typeof setTimeout>[]>();
+    /**
      * When this App last asked a machine to start a session that had no process.
      *
      * One window, not one attempt forever: a session that exits again has to be wakeable, and two
@@ -1857,7 +1866,7 @@ class Sync {
             return;
         }
 
-        const { permissionMode, model, maxMode, effort, sandboxIsolation } = resolveMessageModeMeta(session);
+        const { permissionMode, model, modelProviderId, maxMode, effort, sandboxIsolation } = resolveMessageModeMeta(session);
         const settings = storage.getState().settings;
         const environmentVariables = resolveMessageProfileEnv(session, settings.profiles ?? []);
         const proxyViaRelay = resolveMessageProxyViaRelay(session, settings.profiles ?? []);
@@ -1932,6 +1941,7 @@ class Sync {
                     : {}),
                 permissionMode,
                 model,
+                ...(modelProviderId ? { modelProviderId } : {}),
                 fallbackModel,
                 appendSystemPrompt: systemPrompt,
                 ...(maxMode !== undefined ? { maxMode } : {}),
@@ -2005,6 +2015,44 @@ class Sync {
 
         this.getSendSync(sessionId).invalidate();
         this.maybeStartBackgroundSendWatchdog();
+        this.scheduleReplyReconcile(sessionId);
+    }
+
+    /**
+     * Ask the server's list for this session's new seq a few times after a send.
+     *
+     * The reply usually arrives by push. If that push is missed, the visible read sees the old
+     * `session.seq`, calls itself up-to-date, and the conversation stays one turn behind until a
+     * reload. A delta list read updates the seq; the visible message read then pulls the reply.
+     * The delays cover a normal turn and a slow one without polling forever.
+     */
+    private scheduleReplyReconcile(sessionId: string): void {
+        const previous = this.replyReconcileTimers.get(sessionId);
+        if (previous) {
+            for (const timer of previous) clearTimeout(timer);
+        }
+        const timers = [5_000, 15_000, 45_000].map((delay) => setTimeout(() => {
+            void (async () => {
+                // `true` bypasses the list's cooldown; after the first fetch this is a delta, not
+                // the 1MB full list. It must not wait behind InteractionManager either: nothing is
+                // being tapped at this point, and the reply is what the reader is waiting for.
+                await this.fetchSessions(true).catch((error) => {
+                    log.log(`🔄 reply reconcile: session list failed for ${sessionId}: ${String(error)}`);
+                });
+                if (this.currentVisibleSessionId === sessionId) {
+                    this.getMessagesSync(sessionId).invalidate();
+                }
+            })();
+        }, delay));
+        this.replyReconcileTimers.set(sessionId, timers);
+    }
+
+    /** The turn's answer arrived by push; the fallback probes are no longer needed. */
+    private cancelReplyReconcile(sessionId: string): void {
+        const timers = this.replyReconcileTimers.get(sessionId);
+        if (!timers) return;
+        for (const timer of timers) clearTimeout(timer);
+        this.replyReconcileTimers.delete(sessionId);
     }
 
     applySettings = (delta: Partial<Settings>) => {
@@ -4078,8 +4126,18 @@ class Sync {
      * one request sat on its thirty-second deadline and the session showed nothing new the whole
      * time. A short deadline lets the next tick try the channel that is actually up.
      */
-    private serverReadOptions(): RequestInit | undefined {
-        if (apiSocket.isConnected) {
+    /**
+     * A short abort for a read taken while the server socket is down — except a cold history
+     * read, which has nowhere else to go and is the one read a person is waiting on.
+     *
+     * The 5s bound exists so a dead server does not hold a session's read lock while the LAN
+     * could answer. A first read has no LAN answer to fall back to (the daemon already said it
+     * has no log), and the server commonly streams a full page for longer than that. Aborting it
+     * left a freshly opened session on a spinner and asked the same slow request again. Its own
+     * 60s deadline is the bound that matters there.
+     */
+    private serverReadOptions(coldStart = false): RequestInit | undefined {
+        if (apiSocket.isConnected || apiSocket.connectionStatus === 'connecting' || coldStart) {
             return undefined;
         }
         const controller = new AbortController();
@@ -4280,7 +4338,8 @@ class Sync {
                 // Using the store's newestSeq (not sessionLastSeq) ensures a missed-message gap
                 // is re-fetched from the last message actually in the list, not from a seq that
                 // was only ever seen over the wire.
-                const latestAnchor = Math.max(0, sessionSeq - 100);
+                const pageLimit = 100;
+                const latestAnchor = Math.max(0, sessionSeq - pageLimit);
                 const afterSeq = storedNewestSeq > 0
                     ? Math.max(storedNewestSeq, latestAnchor)
                     : latestAnchor;
@@ -4297,8 +4356,8 @@ class Sync {
                 const serverSessionId = this.serverIdForRow(sessionId);
                 const read = (async () => {
                     const response = await apiSocket.request(
-                        `/v3/sessions/${serverSessionId}/messages?after_seq=${afterSeq}&limit=100`,
-                        this.serverReadOptions(),
+                        `/v3/sessions/${serverSessionId}/messages?after_seq=${afterSeq}&limit=${pageLimit}`,
+                        this.serverReadOptions(storedNewestSeq === 0),
                     );
                     if (!response.ok) {
                         throw new Error(`Failed to fetch messages for ${sessionId}: ${response.status}`);
@@ -4313,7 +4372,11 @@ class Sync {
                         new Promise<never>((_, reject) => {
                             this.messageReadDeadlines.set(
                                 sessionId,
-                                setTimeout(() => reject(new Error('server read stalled past its deadline')), 35_000),
+                                // The server can spend tens of seconds streaming a full history
+                                // page (measured ~35s for 100 messages on a long session). A
+                                // deadline below that turned a slow answer into a failed read,
+                                // and the retry started the same expensive request again.
+                                setTimeout(() => reject(new Error('server read stalled past its deadline')), 60_000),
                             );
                         }),
                     ]);
@@ -5243,6 +5306,8 @@ class Sync {
                     // The server already received and processed our message(s) — any sending/acked
                     // entries should be removed since the agent turn is now producing output.
                     if (lastMessage && lastMessage.role !== 'user') {
+                        // The answer arrived through the live channel; no reconciliation needed.
+                        this.cancelReplyReconcile(sid);
                         storage.getState().removeOutboxEntriesForSession(sid);
                     }
                 }
@@ -7158,17 +7223,23 @@ class Sync {
         // answers a repeated id with the result it already has, so an answer lost after the process
         // started cannot become a second session on the fallback.
         const spawnRequestId = options.spawnRequestId ?? randomUUID();
+        const clientRequestId = options.clientRequestId ?? spawnRequestId;
         const machineKey = this.getMachineKey(options.machineId);
         const routes = this.daemonRoutesEnabled();
         if (machineKey && (routes.lan || routes.relay)) {
             const body = {
                 directory: options.directory,
                 spawnRequestId,
+                clientRequestId,
                 ...(options.approvedNewDirectoryCreation !== undefined
                     ? { approvedNewDirectoryCreation: options.approvedNewDirectoryCreation }
                     : {}),
                 ...(options.token ? { token: options.token } : {}),
                 ...(options.agent ? { agent: options.agent } : {}),
+                ...(options.providerId ? { providerId: options.providerId } : {}),
+                ...(options.modelId ? { modelId: options.modelId } : {}),
+                ...(options.effort ? { effort: options.effort } : {}),
+                ...(options.permissionMode ? { permissionMode: options.permissionMode } : {}),
                 ...(options.environmentVariables ? { environmentVariables: options.environmentVariables } : {}),
                 ...(options.proxyViaRelay !== undefined ? { proxyViaRelay: options.proxyViaRelay } : {}),
                 ...(options.sandboxConfig ? { sandboxConfig: options.sandboxConfig } : {}),
@@ -7192,6 +7263,12 @@ class Sync {
                         return { type: 'success', sessionId: verdict.sessionId };
                     case 'requestToApproveDirectoryCreation':
                         return { type: 'requestToApproveDirectoryCreation', directory: verdict.directory };
+                    case 'pending':
+                        return {
+                            type: 'pending',
+                            clientRequestId: verdict.clientRequestId,
+                            retryAfterMs: verdict.retryAfterMs,
+                        };
                     case 'accepted':
                         // Only produced for a caller that asks for it. The row is addressable by
                         // uid right away; the server id arrives through the machine's sink and is

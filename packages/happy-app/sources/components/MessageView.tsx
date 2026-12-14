@@ -13,7 +13,7 @@ import { AgentEvent } from "@/sync/typesRaw";
 import { sync } from '@/sync/sync';
 import * as Clipboard from 'expo-clipboard';
 import { Option } from './markdown/MarkdownView';
-import { useSetting, useOutboxEntry, storage } from "@/sync/storage";
+import { useOutboxEntry, storage } from "@/sync/storage";
 import { Ionicons } from '@expo/vector-icons';
 import { useRouter } from 'expo-router';
 import { encodeFilePathParam } from '@/utils/filePathParam';
@@ -354,14 +354,15 @@ function AgentTextBlock(props: {
   onLongPressCopy: (text: string, event: any) => void;
 }) {
   const { theme } = useUnistyles();
-  const experiments = useSetting('experiments');
   const onFilePress = useFilePress(props.sessionId);
   const handleOptionPress = React.useCallback((option: Option) => {
     sync.sendMessage(props.sessionId, option.title);
   }, [props.sessionId]);
 
-  // Hide thinking messages unless experiments is enabled
-  if (props.message.isThinking && !experiments) {
+  // Thinking is private model state. The desktop client does not draw it, and a mobile client
+  // must not spend a reader's screen or bandwidth on it; the transcript's status line already
+  // says the turn is thinking.
+  if (props.message.isThinking) {
     return null;
   }
   if (isHiddenSystemToolResultText(props.message.text)) {

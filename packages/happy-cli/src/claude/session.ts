@@ -182,6 +182,34 @@ export class Session {
         });
         logger.debug(`[Session] Model info stored in metadata: ${info.model}${info.version ? ' v' + info.version : ''}`);
     }
+
+    /**
+     * Keep the safeguard fallback the provider reported.
+     *
+     * `sessionModel` is overwritten by every SDK init, and a fallback emits one for the model
+     * that answered. Without this record, the App only sees init === result and cannot tell the
+     * fallback from a deliberate model choice. The pair also names the model that was refused,
+     * which is what the header compares against.
+     */
+    onModelFallback = (info: { originalModel?: string; fallbackModel?: string; scope?: string }) => {
+        const originalModel = info.originalModel?.trim();
+        const fallbackModel = info.fallbackModel?.trim();
+        if (!originalModel || !fallbackModel) {
+            return;
+        }
+        this.client.updateMetadata((metadata) => ({
+            ...metadata,
+            modelFallback: {
+                originalModel,
+                fallbackModel,
+                at: Date.now(),
+                ...(info.scope ? { scope: info.scope } : {}),
+            },
+        })).catch((error) => {
+            logger.debug('[Session] Failed to persist model fallback', error);
+        });
+        logger.debug(`[Session] Model fallback stored: ${originalModel} -> ${fallbackModel}${info.scope ? ` (${info.scope})` : ''}`);
+    }
     
     /**
      * Register a callback to be notified when session ID is found/changed

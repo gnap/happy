@@ -17,6 +17,8 @@ import type { JsRuntime } from "./runClaude";
 import { normalizeClaudeModelForSdk } from "./utils/model";
 import { cronIdFromCreateResult } from "./utils/cronResult";
 import { claudeUserContent, type MessageFile } from "./utils/attachments";
+import { readModelRefusalFallback } from "./utils/sessionProtocolMapper";
+import { findLastModelFallbackInTranscript } from "./utils/modelFallbackBackfill";
 
 /** Quiet window before a deferred stop fires, so a wrap-up turn that immediately
  *  spawns the next background task can re-claim the session. */
@@ -25,6 +27,9 @@ const DEFERRED_STOP_DEBOUNCE_MS = 2000;
 /** How long to wait for the SDK stream to close after the input stream ended before
  *  forcing it. Only ever reached when background tasks hold the stream open. */
 const STREAM_CLOSE_GRACE_MS = 10_000;
+
+/** Transcripts whose historical safeguard fallback has already been read in this process. */
+const scannedFallbackTranscripts = new Set<string>();
 
 /**
  * The names Claude Code uses for the same kinds of work, folded onto one.
@@ -397,6 +402,8 @@ export type ClaudeSessionOpts = {
     onEnvChanged?: (msg: { message: string; mode: EnhancedMode }) => void;
     /** Called when the SDK emits the system init message with model/capability info. */
     onModelInit?: (info: { model: string; version: string; sessionId: string }) => void;
+    /** Called when the provider reports that safeguards switched the answering model. */
+    onModelFallback?: (info: { originalModel?: string; fallbackModel?: string; scope?: string }) => void;
     /** Per-session sandbox config. When enabled, passed to the SDK as sandbox settings. */
     sandboxConfig?: import('@/persistence').SandboxConfig;
 };
@@ -1216,6 +1223,17 @@ export class ClaudeSession {
 
                 opts.onMessage(message);
 
+                // A safeguard fallback names both models. The SDK then emits a fresh system init
+                // for the fallback model, which would otherwise overwrite the session's model and
+                // hide the switch from the App.
+                if (message.type === 'system'
+                    && (message as Record<string, unknown>).subtype === 'model_refusal_fallback') {
+                    const fallback = readModelRefusalFallback(message as Record<string, unknown>);
+                    if (fallback) {
+                        opts.onModelFallback?.(fallback);
+                    }
+                }
+
                 // System init
                 if (message.type === 'system' && message.subtype === 'init') {
                     const systemInit = message as SDKSystemMessage;
@@ -1237,6 +1255,22 @@ export class ClaudeSession {
                         currentSessionId = systemInit.session_id;
                         opts.onSessionFound(systemInit.session_id);
 
+                        // A resumed or long-lived session may already have hit a safeguard
+                        // fallback before this process started. The transcript is where that
+                        // fact survives; read it once per session, not once per init.
+                        if (found && !scannedFallbackTranscripts.has(systemInit.session_id)) {
+                            scannedFallbackTranscripts.add(systemInit.session_id);
+                            const transcriptPath = join(projectDir, `${systemInit.session_id}.jsonl`);
+                            void findLastModelFallbackInTranscript(transcriptPath)
+                                .then((fallback) => {
+                                    if (fallback) {
+                                        opts.onModelFallback?.(fallback);
+                                    }
+                                })
+                                .catch((error) => {
+                                    logger.debug('[claudeRemote] Could not scan the transcript for a model fallback', error);
+                                });
+                        }
                     }
                 }
 

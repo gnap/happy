@@ -28,6 +28,17 @@ const SESSIONS_LIST_HOT_MAX_BYTES = 1_000_000;
 
 type SessionListEntry = Omit<Session, 'presence'> & { presence?: Session['presence'] };
 
+/**
+ * A session's `thinking` is runtime state of the process that wrote it, not a property of the
+ * conversation. Persisting it made a cold start read the last App's working flag as the current
+ * one; the server's list has no thinking field, so every refresh preserved the stale `true` and a
+ * session that had restarted or finished while the App was away stayed "Working". The cache keeps
+ * everything that describes the session and drops the two fields that describe a process.
+ */
+function withoutRuntimeThinking(session: SessionListEntry): SessionListEntry {
+    return { ...session, thinking: false, thinkingAt: 0 };
+}
+
 /** Cached encryption keys: sessionId → dataEncryptionKey (base64). Keys are immutable per session. */
 export type CachedEncryptionKeys = Record<string, string>;
 
@@ -76,7 +87,7 @@ export async function loadSessionsListCache(): Promise<{ sessions: SessionListEn
                 if (Array.isArray(hot.sessions)) {
                     console.warn(`📦 sessionsListCache: hot copy — ${hot.sessions.length} sessions`);
                     return {
-                        sessions: hot.sessions,
+                        sessions: hot.sessions.map(withoutRuntimeThinking),
                         cachedAt: Number(hot.cachedAt) || 0,
                         encryptionKeys: hot.encryptionKeys ?? {},
                     };
@@ -94,7 +105,7 @@ export async function loadSessionsListCache(): Promise<{ sessions: SessionListEn
             console.warn('📦 sessionsListCache: load — no cache row');
             return null;
         }
-        const sessions = JSON.parse(row.sessionsJson) as SessionListEntry[];
+        const sessions = (JSON.parse(row.sessionsJson) as SessionListEntry[]).map(withoutRuntimeThinking);
         let encryptionKeys: CachedEncryptionKeys = {};
         if (row.encryptionKeysJson) {
             try {

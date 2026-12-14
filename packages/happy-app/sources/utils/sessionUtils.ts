@@ -6,6 +6,7 @@ import { sessionRuntimeDisplay, type SessionRuntimeDisplay } from '@/utils/sessi
 import { hasLiveBackgroundWork } from '@/utils/activityTasks';
 import { t } from '@/text';
 import { isThinkingFresh } from '@/utils/sessionThinking';
+import { getExpectedSessionStatus, getExpectedStatusSince } from '@/sync/sessionExpectedStatus';
 
 export type SessionState = 'disconnected' | 'restarting' | 'applying' | 'blocked' | 'thinking' | 'background' | 'waiting' | 'permission_required';
 
@@ -124,7 +125,14 @@ export function useSessionStatus(session: Session): SessionStatus {
             state: 'disconnected',
             isConnected: false,
             isLive: false,
-            statusText: t('status.lastSeen', { time: formatLastSeen(session.activeAt, false) }),
+            statusText: t('status.lastSeen', {
+                time: formatLastSeen(
+                    getExpectedSessionStatus(session.metadata) === 'offline'
+                        ? getExpectedStatusSince(session.metadata) ?? session.activeAt
+                        : session.activeAt,
+                    false,
+                ),
+            }),
             shouldShowStatus: true,
             statusColor: '#999',
             statusDotColor: '#999'

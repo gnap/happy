@@ -67,8 +67,18 @@ export function deriveTurnState(messages: readonly Message[]): ConversationTurnS
         } else if (message.event.type === 'turn-start' && message.event.prompt) {
             turnStartPrompts.add(message.event.prompt);
             turnByPrompt.set(message.event.prompt, message.event.turn);
-        } else if (message.event.type === 'ready' && message.meta?.turn && message.meta.turnReason) {
-            turnEndReasons.set(message.meta.turn, message.meta.turnReason);
+        } else if (message.event.type === 'ready') {
+            if (message.meta?.turn && message.meta.turnReason) {
+                turnEndReasons.set(message.meta.turn, message.meta.turnReason);
+            }
+            // `ready` is the producer saying it will accept work, which it only does with an empty
+            // queue. A queued mark older than this boundary therefore describes a message the
+            // producer has already taken (or cleared); keeping it drew a permanent Queued badge
+            // when the matching `queue: 0` frame was missed. A queued state newer than the ready
+            // is processed later and survives.
+            for (const [prompt, state] of promptStates) {
+                if (state === 'queued') promptStates.delete(prompt);
+            }
         }
     }
 

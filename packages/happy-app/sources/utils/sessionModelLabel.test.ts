@@ -104,6 +104,43 @@ describe('resolveSessionModelIdentity', () => {
         }).mismatch).toBe(true);
     });
 
+    it('compares the rejected model, not the fallback init, while the fallback answers', () => {
+        // A safeguard switched Opus 5.5 to Opus 4.8 and the SDK emitted a fresh init for 4.8.
+        // The session's `sessionModel` mirror follows that init; the mismatch is against 5.5.
+        const identity = resolveSessionModelIdentity({
+            usageModel: 'claude-opus-4-8',
+            modelKey: 'claude-opus-4-8',
+            configuredModel: 'claude-opus-4-8',
+            fallbackOriginalModel: 'claude-opus-5-5',
+            fallbackModel: 'claude-opus-4-8',
+        });
+        expect(identity.initModel).toBe('claude-opus-4-8');
+        expect(identity.fallbackFrom).toBe('claude-opus-5-5');
+        expect(identity.mismatch).toBe(true);
+    });
+
+    it('ignores a stale fallback once the result names another model', () => {
+        const identity = resolveSessionModelIdentity({
+            usageModel: 'claude-sonnet-5',
+            modelKey: 'claude-sonnet-5',
+            configuredModel: 'claude-sonnet-5',
+            fallbackOriginalModel: 'claude-opus-5-5',
+            fallbackModel: 'claude-opus-4-8',
+        });
+        expect(identity.fallbackFrom).toBeUndefined();
+        expect(identity.mismatch).toBe(false);
+    });
+
+    it('does not use the fallback pair without a canonical result key', () => {
+        const identity = resolveSessionModelIdentity({
+            usageModel: 'claude-opus-4-8',
+            configuredModel: 'claude-opus-4-8',
+            fallbackOriginalModel: 'claude-opus-5-5',
+            fallbackModel: 'claude-opus-4-8',
+        });
+        expect(identity.mismatch).toBe(false);
+    });
+
     it('keeps the configured model in the header until a result names one', () => {
         const identity = resolveSessionModelIdentity({
             contextModel: 'Opus 5.5',

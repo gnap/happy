@@ -421,6 +421,8 @@ export async function runGemini(opts: {
             ...currentMetadata,
             lifecycleState: 'paused',
             lifecycleStateSince: Date.now(),
+            expectedStatus: 'offline',
+            expectedStatusSince: Date.now(),
           }));
         } else {
           await session.updateMetadata((currentMetadata) => ({
@@ -428,7 +430,9 @@ export async function runGemini(opts: {
             lifecycleState: 'archived',
             lifecycleStateSince: Date.now(),
             archivedBy: 'cli',
-            archiveReason: 'User terminated'
+            archiveReason: 'User terminated',
+            expectedStatus: 'offline',
+            expectedStatusSince: Date.now(),
           }));
           session.sendSessionDeath();
         }
@@ -1376,6 +1380,8 @@ export async function runGemini(opts: {
         ...currentMetadata,
         lifecycleState: 'paused',
         lifecycleStateSince: Date.now(),
+        expectedStatus: 'offline',
+        expectedStatusSince: Date.now(),
       }));
       await session.flush();
       await session.close();

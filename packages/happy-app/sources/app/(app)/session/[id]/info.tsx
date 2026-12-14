@@ -519,7 +519,18 @@ function SessionInfoContent({ session }: { session: Session }) {
         usageModel: session.latestUsage?.model,
         modelKey: session.latestUsage?.modelKey,
         configuredModel: session.metadata?.sessionModel,
+        fallbackOriginalModel: session.metadata?.modelFallback?.originalModel,
+        fallbackModel: session.metadata?.modelFallback?.fallbackModel,
     });
+    /** Both sides of a mismatch, not just the model that answered. */
+    const modelMismatchLabel = (() => {
+        const answered = modelIdentity.resultKey ?? modelIdentity.resultModel;
+        if (!modelIdentity.mismatch || !answered) {
+            return t('sessionInfo.modelLabel');
+        }
+        const baseline = modelIdentity.fallbackFrom ?? modelIdentity.initModel;
+        return baseline ? `${baseline} → ${answered}` : `→ ${answered}`;
+    })();
 
     return (
         <>
@@ -598,9 +609,7 @@ function SessionInfoContent({ session }: { session: Session }) {
                                         ...Typography.ui('regular'),
                                     }}
                                 >
-                                    {modelIdentity.mismatch && (modelIdentity.resultKey ?? modelIdentity.resultModel)
-                                        ? `→ ${modelIdentity.resultKey ?? modelIdentity.resultModel}`
-                                        : t('sessionInfo.modelLabel')}
+                                    {modelMismatchLabel}
                                 </Text>
                             </View>
                             <View testID="session-info-tile-created" style={{

@@ -46,6 +46,115 @@ describe('resolveMessageModeMeta', () => {
         });
     });
 
+    describe('Happy Agent (rig) sessions', () => {
+        const metadata = {
+            client: { id: 'rig', name: 'Happy Agent', version: '1.0.0' },
+            rigMetadataVersion: 1,
+            provider: { id: 'deepseek', name: 'DeepSeek', kind: 'custom' },
+            providers: [
+                { id: 'deepseek', name: 'DeepSeek', kind: 'custom' },
+                { id: 'openai', name: 'OpenAI', kind: 'built-in' },
+            ],
+            models: [
+                {
+                    code: 'claude-code/default', value: 'DeepSeek V4', id: 'claude-code/default',
+                    name: 'DeepSeek V4', providerId: 'deepseek', providerName: 'DeepSeek',
+                    thinkingLevels: ['low', 'medium', 'high'], defaultThinkingLevel: 'medium',
+                },
+                {
+                    code: 'gpt-6-astra', value: 'GPT-6 Astra', id: 'gpt-6-astra',
+                    name: 'GPT-6 Astra', providerId: 'openai', providerName: 'OpenAI',
+                    thinkingLevels: ['low', 'high'], defaultThinkingLevel: 'high',
+                },
+            ],
+            operatingModes: [
+                { code: 'auto', value: 'Auto' },
+                { code: 'workspace_write', value: 'Workspace write' },
+                { code: 'read_only', value: 'Read only' },
+                { code: 'full_access', value: 'Full access' },
+            ],
+            currentModelCode: 'claude-code/default',
+            currentModelProviderId: 'deepseek',
+            permissionMode: 'auto',
+            currentOperatingModeCode: 'auto',
+            draft: {
+                effort: 'high',
+                modelId: 'claude-code/default',
+                permissionMode: 'full_access',
+                providerId: 'deepseek',
+                serviceTier: null,
+            },
+        } as any;
+
+        it('sends the model pair, effort and permission the rig accepts', () => {
+            expect(resolveMessageModeMeta({
+                permissionMode: 'full_access',
+                modelMode: 'deepseek:claude-code/default',
+                thinkingLevel: 'low',
+                metadata,
+            } as any)).toEqual({
+                permissionMode: 'full_access',
+                model: 'claude-code/default',
+                modelProviderId: 'deepseek',
+                effort: 'low',
+            });
+        });
+
+        it('falls back to the rig\'s own selection when the local pick is unqualified', () => {
+            expect(resolveMessageModeMeta({
+                permissionMode: 'auto',
+                modelMode: 'claude-code/default',
+                thinkingLevel: 'xhigh',
+                metadata,
+            } as any)).toEqual({
+                permissionMode: 'auto',
+                model: 'claude-code/default',
+                modelProviderId: 'deepseek',
+                effort: 'high',
+            });
+        });
+
+        it('sends a local model from another provider with that provider id', () => {
+            expect(resolveMessageModeMeta({
+                permissionMode: 'auto',
+                modelMode: 'openai:gpt-6-astra',
+                thinkingLevel: 'high',
+                metadata,
+            } as any)).toEqual({
+                permissionMode: 'auto',
+                model: 'gpt-6-astra',
+                modelProviderId: 'openai',
+                effort: 'high',
+            });
+        });
+
+        it('normalizes retired permission modes and rejects keys the rig does not offer', () => {
+            expect(resolveMessageModeMeta({
+                permissionMode: 'read_only',
+                modelMode: null,
+                metadata,
+            } as any)).toMatchObject({ permissionMode: 'auto' });
+
+            expect(resolveMessageModeMeta({
+                permissionMode: 'default',
+                modelMode: null,
+                metadata,
+            } as any)).toMatchObject({ permissionMode: 'auto' });
+        });
+
+        it('never sends Cursor max mode or a sandbox isolation to a rig', () => {
+            const meta = resolveMessageModeMeta({
+                permissionMode: null,
+                modelMode: null,
+                maxMode: true,
+                sandboxIsolation: 'strict',
+                metadata,
+            } as any);
+            expect(meta).not.toHaveProperty('maxMode');
+            expect(meta).not.toHaveProperty('sandboxIsolation');
+        });
+    });
+
     it('sends maxMode from local override or session metadata', () => {
         expect(resolveMessageModeMeta({
             permissionMode: 'default',
@@ -102,6 +211,12 @@ describe('resolveMessageProfileEnv', () => {
     it('returns undefined when no profile is selected', () => {
         expect(resolveMessageProfileEnv({ profileId: null }, [llmCenterProfile])).toBeUndefined();
         expect(resolveMessageProfileEnv({ profileId: undefined }, [llmCenterProfile])).toBeUndefined();
+    });
+
+    it('never carries a Happy CLI environment profile into a Happy Agent session', () => {
+        const rig = { profileId: 'llm-center-test', metadata: { client: { id: 'rig' }, flavor: 'deepseek' } } as any;
+        expect(resolveMessageProfileEnv(rig, [llmCenterProfile])).toBeUndefined();
+        expect(resolveMessageProxyViaRelay(rig, [llmCenterProfile])).toBeUndefined();
     });
 
     it('sends direct by default and follows an explicit relay opt-in', () => {

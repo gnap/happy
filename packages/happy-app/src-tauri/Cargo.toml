@@ -28,6 +28,9 @@ tauri-plugin-websocket = "2"
 tauri-plugin-connector = "0.12"
 tauri-plugin-pilot = { git = "https://github.com/mpiton/tauri-pilot" }
 mdns-sd = "0.21.5"
+# Happy Agent's local API is HTTP over a Unix socket. reqwest is already in the tree through
+# tauri-plugin-http; making it direct here lets the webview ask the daemon without a TCP listener.
+reqwest = { version = "0.12", default-features = false, features = ["json"] }
 
 [profile.release]
 strip = "none"

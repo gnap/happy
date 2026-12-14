@@ -417,6 +417,10 @@ export class MessageQueue2<T> {
             messages.push(this.queue.shift()!.message);
         }
         logger.debug(`[MessageQueue2] tryConsumeIsolated: consumed ${messages.length} inbox turn(s)`);
+        // Shifting here is a dequeue like any other; without this the producer's last reported
+        // depth survives the message it counted, and every reader keeps drawing a backlog that no
+        // longer exists.
+        this.notifySizeChange();
         return { message: messages.join('\n'), mode: item.mode, hash: item.modeHash, meta: item.meta };
     }
 

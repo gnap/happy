@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { channelDrivers, type ChannelState } from './measure';
-import { channelAvailability } from './resolve';
+import { channelAvailability, resolveSessionReach } from './resolve';
 import { pickChannel } from '@/sync/lan/channelOrder';
 import type { ChannelOperation } from './types';
 import { channelsFor, operationSupported } from './resolve';
@@ -294,6 +294,42 @@ describe('what the drivers say about a session', () => {
         expect(sessionOf({ relayDirectory: { 'machine-1': entry } }, 'relay', 1_500)?.reaching).toBe(true);
         expect(sessionOf({ relayDirectory: { 'machine-1': entry } }, 'relay', 1_000 + RESTART_GRACE_MS)?.reaching)
             .toBe(false);
+    });
+
+    it('uses an explicit expected status instead of the server presence timeout', () => {
+        // The server's `active` expires after ten idle minutes even though the owner still has
+        // the session open. The owner's expected status is the fact, not that timeout.
+        const online = {
+            sessions: { 'sess-1': {
+                active: false,
+                activeAt: 10,
+                metadata: { expectedStatus: 'online', expectedStatusSince: 20 },
+            } },
+        };
+        expect(sessionOf(online, 'server')).toEqual({ reaching: true, seenAt: 20 });
+
+        const offline = {
+            sessions: { 'sess-1': {
+                active: true,
+                activeAt: 10,
+                metadata: { expectedStatus: 'offline', expectedStatusSince: 30 },
+            } },
+        };
+        expect(sessionOf(offline, 'server')).toEqual({ reaching: false, fromOwner: true, seenAt: 30 });
+    });
+
+    it("lets the owning machine's observed stop override an expected online status", () => {
+        // The owner states the intent (`online`), the daemon observes the process is gone. The
+        // observation settles the session offline until the owner reconciles the expectation.
+        const drivers = channelDrivers(state({
+            sessions: { 'sess-1': {
+                active: true,
+                activeAt: 10,
+                metadata: { expectedStatus: 'online' },
+            } },
+            daemonSessionList: { 'sess-1': { isAlive: false, via: 'lan', at: 20 } },
+        }), ['lan', 'relay', 'server']);
+        expect(resolveSessionReach('sess-1', 'machine-1', drivers).online).toBe(false);
     });
 });
 

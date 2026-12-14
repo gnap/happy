@@ -18,6 +18,7 @@ import { trackPaywallButtonClicked, trackWhatsNewClicked } from '@/track';
 import { Modal } from '@/modal';
 import { useMultiClick } from '@/hooks/useMultiClick';
 import { useAllMachines, useMachinesMap, useMachinePresenceMap, useLanSightings, useRelayDirectory, useRelayEndpoints, useMachineBadgeInputs } from '@/sync/storage';
+import { collectMachineChoices } from '@/sync/machineChoices';
 import { MachinePresenceBadge } from '@/components/MachinePresenceBadge';
 import { MACHINE_PRESENCE_COLORS } from '@/sync/machinePresence';
 import { machineIsReachable } from '@/utils/machineUtils';
@@ -76,6 +77,8 @@ export const SettingsView = React.memo(function SettingsView() {
         }),
         [machinesById, machinePresence]
     );
+    /** One row per computer: Happy CLI and Happy Agent on the same host are siblings. */
+    const machineChoices = React.useMemo(() => collectMachineChoices(allMachines), [allMachines]);
     const lanSightings = useLanSightings();
     const relayDirectory = useRelayDirectory();
     const relayEndpoints = useRelayEndpoints();
@@ -297,23 +300,25 @@ export const SettingsView = React.memo(function SettingsView() {
             {/* Machines (sorted: online first, then last seen desc) */}
             {allMachines.length > 0 && (
                 <ItemGroup title={t('settings.machines')}>
-                    {[...allMachines].map((machine) => {
+                    {machineChoices.map((choice) => {
                         // Which channel this device would actually use, named. One word cannot say
                         // "on our network" and "reachable some other way" at once, and the whole
                         // question here is whether a machine is on *this* network — so the row says
                         // which channel it is on, and the colour is that channel's own.
-                        const presence = machinePresence[machine.id] ?? 'offline';
+                        const presences = choice.machineIds.map((id) => machinePresence[id] ?? 'offline');
+                        const presence = presences.find((candidate) => candidate !== 'offline') ?? 'offline';
                         const isOnline = presence !== 'offline' && presence !== 'server';
                         const statusLabel = presence === 'lan' ? t('status.lan')
                             : presence === 'relay' ? t('sessionInfo.channelRelay')
                                 : presence === 'server' ? t('sessionInfo.channelServer')
                                     : t('status.offline');
-                        const host = machine.metadata?.host || 'Unknown';
-                        const displayName = machine.metadata?.displayName;
-                        const platform = machine.metadata?.platform || '';
+                        const machine = choice.happyMachine ?? choice.rigMachine;
+                        const host = machine?.metadata?.host || 'Unknown';
+                        const displayName = machine?.metadata?.displayName;
+                        const platform = machine?.metadata?.platform || '';
 
                         // Use displayName if available, otherwise use host
-                        const title = displayName || host;
+                        const title = choice.name;
 
                         // Build subtitle: show hostname if different from title, plus platform and status
                         let subtitle = '';
@@ -327,7 +332,7 @@ export const SettingsView = React.memo(function SettingsView() {
 
                         return (
                             <Item
-                                key={machine.id}
+                                key={choice.id}
                                 title={title}
                                 subtitle={subtitle}
                                 icon={
@@ -339,11 +344,11 @@ export const SettingsView = React.memo(function SettingsView() {
                                 }
                                 rightElement={
                                     <MachinePresenceBadge
-                                        machineId={machine.id}
-                                        {...badgeInputs(machine.id)}
+                                        machineId={choice.id}
+                                        {...badgeInputs(choice.id)}
                                     />
                                 }
-                                onPress={() => router.push(`/machine/${machine.id}`)}
+                                onPress={() => router.push(`/machine/${choice.id}`)}
                             />
                         );
                     })}

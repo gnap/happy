@@ -10,6 +10,13 @@ export const MessageMetaSchema = z.object({
     permissionMode: z.string().optional(), // Permission mode key for this message
     sandboxIsolation: z.string().optional(), // Sandbox isolation level ('off' | 'strict' | 'workspace' | 'custom')
     model: z.string().nullable().optional(), // Model name for this message (null = reset)
+    /**
+     * Happy Agent's model catalog keys a selection by `(providerId, modelId)`; `model` carries the
+     * id, this carries the provider. A Happy CLI harness has one provider per session and omits it.
+     */
+    modelProviderId: z.string().optional(),
+    /** Happy Agent's service tier for this message. */
+    serviceTier: z.string().nullable().optional(),
     maxMode: z.boolean().optional(), // Cursor max mode for this message
     profileId: z.string().nullable().optional(), // Env profile id (null = clear). CLI tracks this to detect changes.
     environmentVariables: z.record(z.string(), z.string()).optional(), // Resolved env vars, applied by CLI when profileId changes
