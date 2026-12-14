@@ -738,13 +738,19 @@ export type LanSpawnVerdict =
         phase: string;
     }
     | { type: 'requestToApproveDirectoryCreation'; directory: string }
+    | { type: 'pending'; clientRequestId: string; retryAfterMs: number }
     | { type: 'error'; errorMessage: string };
 
 export type LanSpawnRequest = {
     directory: string;
     approvedNewDirectoryCreation?: boolean;
     token?: string;
-    agent?: 'codex' | 'claude' | 'cursor' | 'cursor-acp' | 'gemini' | 'agy';
+    agent?: 'codex' | 'claude' | 'cursor' | 'cursor-acp' | 'gemini' | 'agy' | 'rig';
+    clientRequestId?: string;
+    providerId?: string;
+    modelId?: string;
+    effort?: string;
+    permissionMode?: string;
     environmentVariables?: Record<string, string>;
     proxyViaRelay?: boolean;
     sandboxConfig?: unknown;

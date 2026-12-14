@@ -10,6 +10,7 @@ import { Typography } from '@/constants/Typography';
 import { SessionStatusDot } from './SessionStatusDot';
 import { MachinePresenceBadge } from './MachinePresenceBadge';
 import { useMachinesMap, useMachineBadgeInputsFor, useSessionNeedsRestart } from '@/sync/storage';
+import { collectMachineChoices, machineChoiceFor } from '@/sync/machineChoices';
 import { MACHINE_PRESENCE_COLORS } from '@/sync/machinePresence';
 import { StyleSheet } from 'react-native-unistyles';
 import { machineSpawnNewSession, sessionArchive } from '@/sync/ops';
@@ -278,6 +279,14 @@ export function ActiveSessionsGroup({ sessions, selectedSessionId }: ActiveSessi
     // is currently server-inactive may still be sitting on the LAN — and it still needs its real
     // name in the group header rather than a bare machineId.
     const machinesMap = useMachinesMap();
+    /**
+     * A computer that runs both the Happy CLI and Happy Agent is two registrations. Sessions on
+     * both belong to one computer, so the list groups them by the sibling pair, not the raw id.
+     */
+    const machineChoices = React.useMemo(
+        () => collectMachineChoices(Object.values(machinesMap)),
+        [machinesMap],
+    );
 
     // Group sessions by project, then associate with machine
     const projectGroups = React.useMemo(() => {
@@ -293,13 +302,20 @@ export function ActiveSessionsGroup({ sessions, selectedSessionId }: ActiveSessi
 
         sessions.forEach(session => {
             const projectPath = session.metadata?.path || '';
-            const machineId = session.metadata?.machineId || 'unknown';
+            const rawMachineId = session.metadata?.machineId || 'unknown';
+            const choice = rawMachineId !== 'unknown'
+                ? machineChoiceFor(rawMachineId, machineChoices)
+                : undefined;
+            const machineId = choice?.id ?? rawMachineId;
 
-            // Get machine info
-            const machine = machineId !== 'unknown' ? machinesMap[machineId] : null;
-            const machineName = machine?.metadata?.displayName ||
-                machine?.metadata?.host ||
-                (machineId !== 'unknown' ? machineId : '<unknown>');
+            // Get machine info (the computer's Happy CLI machine when the pair has one)
+            const machine = choice
+                ? (choice.happyMachine ?? choice.rigMachine)
+                : (rawMachineId !== 'unknown' ? machinesMap[rawMachineId] : null);
+            const machineName = choice?.name
+                ?? machine?.metadata?.displayName
+                ?? machine?.metadata?.host
+                ?? (machineId !== 'unknown' ? machineId : '<unknown>');
 
             // Get or create project group
             let projectGroup = groups.get(projectPath);
@@ -336,7 +352,7 @@ export function ActiveSessionsGroup({ sessions, selectedSessionId }: ActiveSessi
         });
 
         return groups;
-    }, [sessions, machinesMap]);
+    }, [sessions, machinesMap, machineChoices]);
 
     // Sort project groups by display path
     const sortedProjectGroups = React.useMemo(() => {

@@ -591,6 +591,7 @@ export const it: TranslationStructure = {
             cursorAcp: 'Cursor ACP',
             gemini: 'Gemini',
             agy: 'Antigravity',
+            rig: 'Happy Agent',
         },
         model: {
             title: 'MODELLO',

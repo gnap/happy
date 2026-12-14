@@ -4,14 +4,121 @@ import { z } from "zod";
 // Agent states
 //
 
+/** A Happy Agent provider descriptor (`happy-wire`'s `RigProvider`). */
+export const RigProviderSchema = z.object({
+    id: z.string(),
+    kind: z.string().optional(),
+    name: z.string().optional(),
+}).passthrough();
+
+/**
+ * A Happy Agent model. Happy Agent publishes both its native names (`id`/`name`/`providerId`)
+ * and the legacy aliases the Happy CLI catalog uses (`code`/`value`); a rig model needs the
+ * pair to build the selection a message carries.
+ */
+export const RigModelSchema = z.object({
+    code: z.string(),
+    value: z.string(),
+    description: z.string().nullish(),
+    contextTokens: z.number().optional(),
+    id: z.string().optional(),
+    name: z.string().optional(),
+    providerId: z.string().optional(),
+    providerName: z.string().optional(),
+    providerKind: z.string().optional(),
+    provider: RigProviderSchema.optional(),
+    contextWindow: z.number().optional(),
+    serviceTiers: z.array(z.string()).optional(),
+    thinkingLevels: z.array(z.string()).optional(),
+    defaultThinkingLevel: z.string().nullish(),
+}).passthrough();
+
+/** The composer selection Happy Agent synchronizes in `draft` and `lastMode`. */
+export const RigComposerModeSchema = z.object({
+    effort: z.string().optional(),
+    modelId: z.string().optional(),
+    permissionMode: z.string().optional(),
+    providerId: z.string().optional(),
+    serviceTier: z.string().nullish(),
+}).passthrough();
+
+export const RigCapabilitiesSchema = z.object({
+    abort: z.boolean().optional(),
+    attachments: z.object({
+        enabled: z.boolean().optional(),
+        maxBytes: z.number().optional(),
+        mediaTypes: z.array(z.string()).optional(),
+    }).passthrough().optional(),
+    files: z.object({
+        browse: z.boolean().optional(),
+        read: z.boolean().optional(),
+        search: z.boolean().optional(),
+        write: z.boolean().optional(),
+    }).passthrough().optional(),
+    modelSelection: z.boolean().optional(),
+    permissionModeSelection: z.boolean().optional(),
+    reasoningSelection: z.boolean().optional(),
+    resume: z.boolean().optional(),
+    rpcMethods: z.array(z.string()).optional(),
+    shell: z.boolean().optional(),
+    steering: z.boolean().optional(),
+}).passthrough();
+
+export const RigActivitySchema = z.object({
+    subagents: z.object({
+        running: z.number().optional(),
+        queued: z.number().optional(),
+        total: z.number().optional(),
+    }).passthrough().optional(),
+    workflows: z.object({
+        running: z.number().optional(),
+        total: z.number().optional(),
+    }).passthrough().optional(),
+    processes: z.object({
+        running: z.number().optional(),
+    }).passthrough().optional(),
+    tasks: z.object({
+        pending: z.number().optional(),
+        inProgress: z.number().optional(),
+        completed: z.number().optional(),
+        total: z.number().optional(),
+    }).passthrough().optional(),
+}).passthrough();
+
 export const MetadataSchema = z.object({
-    models: z.array(z.object({
-        code: z.string(),
-        value: z.string(),
-        description: z.string().nullish(),
-        contextTokens: z.number().optional(),
-    })).optional(),
+    models: z.array(RigModelSchema).optional(),
     currentModelCode: z.string().optional(),
+    currentModelProviderId: z.string().optional(),
+    /** Happy Agent's model catalog identity; `id: 'rig'` marks the whole metadata shape. */
+    client: z.object({
+        id: z.string(),
+        name: z.string().optional(),
+        version: z.string().optional(),
+    }).passthrough().optional(),
+    rigMetadataVersion: z.number().optional(),
+    provider: RigProviderSchema.optional(),
+    providers: z.array(RigProviderSchema).optional(),
+    /** The selected provider/model pair, and the open draft or last accepted selection. */
+    model: z.object({
+        providerId: z.string(),
+        id: z.string(),
+    }).passthrough().optional(),
+    draft: RigComposerModeSchema.nullish(),
+    draftUpdatedAt: z.number().nullish(),
+    lastMode: RigComposerModeSchema.nullish(),
+    permissionMode: z.string().optional(),
+    reasoning: z.object({
+        current: z.string().nullish(),
+        levels: z.array(z.string()),
+    }).passthrough().optional(),
+    capabilities: RigCapabilitiesSchema.optional(),
+    activity: RigActivitySchema.optional(),
+    session: z.object({
+        status: z.string().optional(),
+        permissionMode: z.string().optional(),
+        modelLocked: z.boolean().optional(),
+        serviceTier: z.string().optional(),
+    }).passthrough().optional(),
     currentMaxMode: z.boolean().optional(),
     /** Claude Code effort level (low, medium, high, xhigh, max). Written by CLI at turn start. */
     currentEffort: z.string().optional(),
@@ -19,7 +126,9 @@ export const MetadataSchema = z.object({
         code: z.string(),
         value: z.string(),
         description: z.string().nullish(),
-    })).optional(),
+        /** Happy Agent's semantic class (`default`, `read-only`, `safe-yolo`, `yolo`). */
+        kind: z.string().optional(),
+    }).passthrough()).optional(),
     currentOperatingModeCode: z.string().optional(),
     thoughtLevels: z.array(z.object({
         code: z.string(),
@@ -59,8 +168,18 @@ export const MetadataSchema = z.object({
      */
     sessionUid: z.string().optional(),
     claudeSessionId: z.string().optional(), // Claude Code session ID
-    sessionModel: z.string().optional(), // Model name from SDK init (e.g. "deepseek-v4-pro[1m]")
+    sessionModel: z.string().optional(), // Model name from the latest SDK init (e.g. "deepseek-v4-pro[1m]")
     sessionProvider: z.string().optional(), // Provider version from SDK init (e.g. "Claude Code 2.1.169")
+    /**
+     * The last safeguard fallback the provider reported. `sessionModel` follows the fallback's
+     * own init, so this pair is the only way to know which model was refused.
+     */
+    modelFallback: z.object({
+        originalModel: z.string(),
+        fallbackModel: z.string(),
+        at: z.number().optional(),
+        scope: z.string().optional(),
+    }).passthrough().optional(),
     projectPath: z.string().optional(), // Main repo path (worktree: main repo; main repo: own cwd)
     branchName: z.string().optional(), // Current git branch name
     isWorktree: z.boolean().optional(), // True for worktree sessions, false for main repo
@@ -74,6 +193,13 @@ export const MetadataSchema = z.object({
     /** The CLI's session lifecycle; `archived` moves the row behind the home archive toggle. */
     lifecycleState: z.string().optional(),
     lifecycleStateSince: z.number().optional(),
+    /**
+     * The owner's expected online/offline state. This is intent, not a heartbeat report: an
+     * idle session stays online because its owner still expects it to be, and the owner states
+     * `offline` when it pauses, archives or exits.
+     */
+    expectedStatus: z.string().optional(),
+    expectedStatusSince: z.number().optional(),
     archivedBy: z.string().optional(),
     sandbox: z.any().nullish(), // Sandbox config metadata from CLI (or null when disabled)
     currentSandboxIsolation: z.string().optional(), // Current sandbox isolation level written by CLI ('off' | 'strict' | 'workspace' | 'custom')
@@ -286,7 +412,7 @@ export interface Session {
     permissionMode?: string | null; // Local permission mode key, not synced to server
     modelMode?: string | null; // Local model key, not synced to server
     maxMode?: boolean | null; // Local Cursor max mode override, not synced to server
-    thinkingLevel?: 'auto' | 'low' | 'medium' | 'high' | 'xhigh' | 'max' | null; // Local Claude thinking effort level
+    thinkingLevel?: string | null; // Local thinking effort level: the harness's own scale, or Happy Agent's per-model levels
     profileId?: string | null; // Local env profile id (spawn + per-message override), not synced to server
     sandboxIsolation?: string | null; // Local sandbox isolation level ('off' | 'strict' | 'workspace' | 'custom'), sent with message, synced via metadata
     // IMPORTANT: latestUsage is extracted from reducerState.latestUsage after message processing.
@@ -348,6 +474,53 @@ export const MachineMetadataSchema = z.object({
     // Daemon status fields
     daemonLastKnownStatus: z.enum(['running', 'shutting-down']).optional(),
     daemonLastKnownPid: z.number().optional(),
+    /**
+     * What kind of runtime registered this machine. Happy Agent registers a machine of its own
+     * (`machineKind: 'rig'`) beside the Happy CLI daemon that runs on the same computer, and
+     * points back at that sibling with `siblingMachineId`.
+     */
+    machineKind: z.string().optional(),
+    rigOnly: z.boolean().optional(),
+    siblingMachineId: z.string().optional(),
+    client: z.object({
+        id: z.string(),
+        name: z.string().optional(),
+        version: z.string().optional(),
+    }).passthrough().optional(),
+    cliAvailability: z.object({
+        rig: z.boolean().optional(),
+    }).passthrough().optional(),
+    /**
+     * What a Happy Agent machine publishes for starting sessions: its model catalog, its
+     * permission vocabulary, the defaults, and what it can make. Absent on a Happy CLI machine.
+     */
+    rigMetadataVersion: z.number().optional(),
+    providers: z.array(RigProviderSchema).optional(),
+    models: z.array(RigModelSchema).optional(),
+    operatingModes: z.array(z.object({
+        code: z.string(),
+        value: z.string(),
+        description: z.string().nullish(),
+        kind: z.string().optional(),
+    }).passthrough()).optional(),
+    defaults: z.object({
+        effort: z.string().optional(),
+        modelId: z.string(),
+        providerId: z.string(),
+        permissionMode: z.string(),
+    }).passthrough().optional(),
+    capabilities: z.object({
+        newSession: z.boolean().optional(),
+        resume: z.boolean().optional(),
+        bots: z.boolean().optional(),
+        tasks: z.boolean().optional(),
+        worktrees: z.boolean().optional(),
+    }).passthrough().optional(),
+    sessionCreation: z.object({
+        idempotencyKey: z.string().optional(),
+        pendingRetryAfterMs: z.number().optional(),
+        resultKinds: z.array(z.string()).optional(),
+    }).passthrough().optional(),
     shutdownRequestedAt: z.number().optional(),
     shutdownSource: z.enum(['happy-app', 'happy-cli', 'os-signal', 'unknown']).optional(),
     // Named relay routes this machine serves, names only. What a name stands for stays on the

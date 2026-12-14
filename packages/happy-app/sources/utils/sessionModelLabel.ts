@@ -16,6 +16,8 @@ export interface SessionModelIdentity {
     resultKey?: string;
     /** What the header should draw: the result, then the context snapshot, then init. */
     label?: string;
+    /** The model a safeguard fallback refused, when the result still names the fallback. */
+    fallbackFrom?: string;
     /** Both are known and name different models (the `[1m]` spelling is not a difference). */
     mismatch: boolean;
 }
@@ -36,11 +38,27 @@ export function resolveSessionModelIdentity(sources: {
     modelKey?: string | null;
     contextModel?: string | null;
     configuredModel?: string | null;
+    /** The model a safeguard refused; compared against when the result names the fallback. */
+    fallbackOriginalModel?: string | null;
+    /** The model the safeguard switched to. */
+    fallbackModel?: string | null;
 }): SessionModelIdentity {
     const initModel = nonEmpty(sources.configuredModel);
     const resultModel = nonEmpty(sources.usageModel);
     const resultKey = nonEmpty(sources.modelKey);
     const contextModel = nonEmpty(sources.contextModel);
+    const fallbackOriginal = nonEmpty(sources.fallbackOriginalModel);
+    const fallbackTo = nonEmpty(sources.fallbackModel);
+    // A fallback emits its own system init, and the SDK init mirror follows it. When the result
+    // still names the fallback model, the model to compare against is the one the safeguard
+    // refused, not the fallback that replaced it.
+    const fallbackFrom = fallbackOriginal !== undefined
+        && fallbackTo !== undefined
+        && resultKey !== undefined
+        && modelBaseName(resultKey) === modelBaseName(fallbackTo)
+        ? fallbackOriginal
+        : undefined;
+    const baseline = fallbackFrom ?? initModel;
     // The assistant stream can name the same model differently from the SDK init
     // (`GLM-5.3` vs `glm-5.3-mb[1m]`). Only the result's `modelUsage` key is the
     // configured/provider code init also speaks; without it (an older CLI) a
@@ -49,10 +67,11 @@ export function resolveSessionModelIdentity(sources: {
         initModel,
         resultModel,
         resultKey,
+        ...(fallbackFrom !== undefined ? { fallbackFrom } : {}),
         label: resultModel ?? contextModel ?? initModel ?? undefined,
-        mismatch: initModel !== undefined
+        mismatch: baseline !== undefined
             && resultKey !== undefined
-            && modelBaseName(initModel) !== modelBaseName(resultKey),
+            && modelBaseName(baseline) !== modelBaseName(resultKey),
     };
 }
 

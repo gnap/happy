@@ -672,7 +672,7 @@ export async function runAcp(opts: RunAcpOptions): Promise<void> {
       metadata,
       ...(response?.sessionUid !== undefined ? { sessionUid: response.sessionUid } : {}),
       ...(response?.serverSessionId !== undefined ? { serverSessionId: response.serverSessionId } : {}),
-      ...(response?.localFirst ? { localFirst: true } : {}),
+      localFirst: response?.localFirst === true,
     }, () => reportSessionToDaemon(session.sessionId), (payload) => {
       const delivered = session.deliverLanUserMessage(payload);
       logger.debug(`[acp] LAN user message ${delivered ? 'routed' : 'rejected (did not decrypt)'}`);
@@ -1432,6 +1432,8 @@ export async function runAcp(opts: RunAcpOptions): Promise<void> {
         lifecycleStateSince: Date.now(),
         archivedBy: 'cli',
         archiveReason: 'Session ended',
+        expectedStatus: 'offline',
+        expectedStatusSince: Date.now(),
       }));
       session.sendSessionDeath();
       await session.flush();

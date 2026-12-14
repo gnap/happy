@@ -35,6 +35,14 @@ import { useDeviceType, useHasSidebar, useHeaderHeight, useIsLandscape, useIsTab
 import { useSessionChannel } from '@/hooks/useSessionChannel';
 import { formatPathRelativeToHome, getSessionAvatarId, getSessionName, useSessionStatus } from '@/utils/sessionUtils';
 import { resolveSessionModelIdentity } from '@/utils/sessionModelLabel';
+import {
+    getRigCurrentModel,
+    getRigReasoningLevels,
+    getRigReasoningSelection,
+    getRigSelectedModelKey,
+    isRigMetadata,
+    normalizeRigPermissionMode,
+} from '@/sync/rigMetadata';
 import { getActiveGoal } from '@/utils/goalUtils';
 import { isVersionSupported, MINIMUM_CLI_VERSION } from '@/utils/versionUtils';
 import { Ionicons, Octicons } from '@expo/vector-icons';
@@ -279,13 +287,17 @@ export const SessionView = React.memo((props: { id: string }) => {
             modelKey: sessionUsage?.modelKey,
             contextModel: sessionUsage?.contextModel,
             configuredModel: session.metadata?.sessionModel,
+            fallbackOriginalModel: session.metadata?.modelFallback?.originalModel,
+            fallbackModel: session.metadata?.modelFallback?.fallbackModel,
         });
         // Before the first turn reports usage, the header still has to name the model the
         // composer is set to. The provider's real result (when it exists) wins in `modelIdentity`;
         // this is only the selected option's display name.
-        const selectedModelName = session.metadata?.models?.find(
-            (model) => model.code === session.metadata?.currentModelCode,
-        )?.value;
+        const selectedModelName = isRigMetadata(session.metadata)
+            ? getRigCurrentModel(session.metadata)?.name
+            : session.metadata?.models?.find(
+                (model) => model.code === session.metadata?.currentModelCode,
+            )?.value;
         return {
             title: getSessionName(session),
             subtitle: session.metadata?.path ? formatPathRelativeToHome(session.metadata.path, session.metadata?.homeDir) : undefined,
@@ -528,24 +540,35 @@ function SessionViewLoaded({ sessionId, session, activityInRail, onOpenActivity,
         getAvailablePermissionModes(flavor, session.metadata, t)
     ), [flavor, session.metadata]);
 
+    const isRig = isRigMetadata(session.metadata);
+
     const permissionMode = React.useMemo<PermissionMode | null>(() => {
         // ACP names Antigravity's mode `accept-edits`; the App's own vocabulary is `acceptEdits`.
+        // A rig's retired modes (`read_only`, `workspace_write`) are read as Auto.
         const normalize = (key: string | null | undefined) =>
-            flavor === 'agy' && key === 'accept-edits' ? 'acceptEdits' : key;
+            isRig
+                ? normalizeRigPermissionMode(key)
+                : (flavor === 'agy' && key === 'accept-edits' ? 'acceptEdits' : key);
         return resolveCurrentOption(availableModes, [
             normalize(session.permissionMode),
             normalize(session.metadata?.currentOperatingModeCode),
-            getDefaultPermissionModeKey(flavor),
+            isRig ? availableModes[0]?.key : getDefaultPermissionModeKey(flavor),
         ]);
-    }, [availableModes, session.permissionMode, session.metadata?.currentOperatingModeCode, flavor]);
+    }, [availableModes, session.permissionMode, session.metadata?.currentOperatingModeCode, flavor, isRig]);
 
     const modelMode = React.useMemo<ModelMode | null>(() => (
-        resolveCurrentOption(availableModels, [
-            session.modelMode,
-            session.metadata?.currentModelCode,
-            getDefaultModelKey(flavor),
-        ])
-    ), [availableModels, session.modelMode, session.metadata?.currentModelCode, flavor]);
+        resolveCurrentOption(availableModels, isRig
+            ? [
+                session.modelMode,
+                getRigSelectedModelKey(session.metadata),
+                availableModels[0]?.key,
+            ]
+            : [
+                session.modelMode,
+                session.metadata?.currentModelCode,
+                getDefaultModelKey(flavor),
+            ])
+    ), [availableModels, session.modelMode, session.metadata, flavor, isRig]);
 
     const maxMode = React.useMemo(() => {
         if (session.maxMode !== undefined && session.maxMode !== null) {
@@ -554,7 +577,20 @@ function SessionViewLoaded({ sessionId, session, activityInRail, onOpenActivity,
         return session.metadata?.currentMaxMode ?? false;
     }, [session.maxMode, session.metadata?.currentMaxMode]);
 
-    const thinkingLevel = React.useMemo((): 'auto' | 'low' | 'medium' | 'high' | 'xhigh' | 'max' | null => {
+    /** The model's own reasoning levels for a rig, or the session's for an ACP harness. */
+    const rigReasoningLevels = React.useMemo(
+        () => (isRig ? getRigReasoningLevels(session.metadata, modelMode?.key) : []),
+        [isRig, session.metadata, modelMode?.key],
+    );
+
+    const thinkingLevel = React.useMemo((): string | null => {
+        if (isRig) {
+            // A model only accepts its own levels. A local pick it no longer offers falls back to
+            // the daemon's draft/default rather than being sent and refused.
+            return session.thinkingLevel && rigReasoningLevels.includes(session.thinkingLevel)
+                ? session.thinkingLevel
+                : getRigReasoningSelection(session.metadata, modelMode?.key) ?? null;
+        }
         if (session.thinkingLevel !== undefined && session.thinkingLevel !== null) {
             return session.thinkingLevel;
         }
@@ -565,16 +601,18 @@ function SessionViewLoaded({ sessionId, session, activityInRail, onOpenActivity,
             return mdEffort;
         }
         return null;
-    }, [session.thinkingLevel, session.metadata?.currentEffort, session.metadata?.currentThoughtLevelCode]);
+    }, [isRig, session.thinkingLevel, session.metadata, modelMode?.key, rigReasoningLevels]);
 
     /** The effort values this harness advertises (Antigravity's `thought_level`, for example). */
     const availableEffortLevels = React.useMemo(() => {
+        if (isRig) {
+            return rigReasoningLevels.length > 0 ? rigReasoningLevels : undefined;
+        }
         const levels = (session.metadata?.thoughtLevels ?? [])
             .map((option) => option.code)
-            .filter((code): code is 'auto' | 'low' | 'medium' | 'high' | 'xhigh' | 'max' =>
-                ['auto', 'low', 'medium', 'high', 'xhigh', 'max'].includes(code));
+            .filter((code) => ['auto', 'low', 'medium', 'high', 'xhigh', 'max'].includes(code));
         return levels.length > 0 ? levels : undefined;
-    }, [session.metadata?.thoughtLevels]);
+    }, [isRig, rigReasoningLevels, session.metadata?.thoughtLevels]);
 
     const sessionStatus = useSessionStatus(session);
     const sessionChannel = useSessionChannel(sessionId);
@@ -584,14 +622,22 @@ function SessionViewLoaded({ sessionId, session, activityInRail, onOpenActivity,
         if (fromUsage) {
             return fromUsage;
         }
+        if (isRig) {
+            const window = getRigCurrentModel(session.metadata)?.contextWindow;
+            if (window) {
+                return window;
+            }
+        }
         const code = session.metadata?.currentModelCode;
         if (!code || !session.metadata?.models) return undefined;
         return session.metadata.models.find(m => m.code === code)?.contextTokens;
     }, [
         sessionUsage?.contextWindowTokens,
         session.latestUsage?.contextWindowTokens,
+        session.metadata,
         session.metadata?.currentModelCode,
         session.metadata?.models,
+        isRig,
     ]);
     const alwaysShowContextSize = useSetting('alwaysShowContextSize');
 
@@ -623,7 +669,7 @@ function SessionViewLoaded({ sessionId, session, activityInRail, onOpenActivity,
         storage.getState().updateSessionMaxMode(sessionId, enabled);
     }, [sessionId]);
 
-    const updateThinkingLevel = React.useCallback((level: 'auto' | 'low' | 'medium' | 'high' | 'xhigh' | 'max' | null) => {
+    const updateThinkingLevel = React.useCallback((level: string | null) => {
         storage.getState().updateSessionThinkingLevel(sessionId, level);
     }, [sessionId]);
 
@@ -714,8 +760,10 @@ function SessionViewLoaded({ sessionId, session, activityInRail, onOpenActivity,
             onThinkingLevelChange={updateThinkingLevel}
             availableEffortLevels={availableEffortLevels}
             agentType={agentTypeForProfile}
-            profileId={sessionProfileId}
-            onProfileChange={updateProfileId}
+            // A rig runs on Happy Agent's own providers; a Happy CLI environment profile has no
+            // process to configure and no place in its message.
+            profileId={isRig ? null : sessionProfileId}
+            onProfileChange={isRig ? undefined : updateProfileId}
             metadata={session.metadata}
             isSendDisabled={!sync.encryption.getSessionEncryption(sessionId)}
             connectionStatus={(() => {
@@ -771,15 +819,18 @@ function SessionViewLoaded({ sessionId, session, activityInRail, onOpenActivity,
                     trackMessageSent();
                 }
             }}
-            onAttach={async () => {
+            // Happy Agent accepts images, but Happy's legacy message shape carries none of the
+            // envelopes its reader understands. Until the attachment path is ported, hiding the
+            // pickers is better than sending an attachment that the daemon would silently drop.
+            onAttach={isRig ? undefined : async () => {
                 const img = await pickImage();
                 if (img) setAttachments(prev => [...prev, img]);
             }}
-            onAttachCamera={async () => {
+            onAttachCamera={isRig ? undefined : async () => {
                 const img = await pickCamera();
                 if (img) setAttachments(prev => [...prev, img]);
             }}
-            onAttachFile={async () => {
+            onAttachFile={isRig ? undefined : async () => {
                 const file = await pickFile();
                 if (file) setAttachments(prev => [...prev, file]);
             }}

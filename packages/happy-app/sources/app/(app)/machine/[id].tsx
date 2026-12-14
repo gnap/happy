@@ -369,6 +369,9 @@ export default function MachineDetailScreen() {
                     }
                     break;
                 }
+                case 'pending':
+                    Modal.alert(t('common.success'), t('newSession.sessionCreatedPending'));
+                    break;
                 case 'error':
                     Modal.alert(t('common.error'), result.errorMessage);
                     break;

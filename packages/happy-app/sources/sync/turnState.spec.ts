@@ -55,6 +55,26 @@ describe('deriveTurnState', () => {
         expect(state.dispositionFor(prompt, false)).toBe('turn');
     });
 
+    it('drops a queued mark when a ready boundary proves the queue was empty', () => {
+        // The ready event is the producer's durable statement that it is idle. It is newer than
+        // the queued mark, so the missing `queue: 0` frame no longer leaves a permanent badge.
+        const messages = [
+            event('ready', 4, { type: 'ready' }),
+            event('queued', 3, { type: 'prompt-state', prompt: 'p1', state: 'queued' }),
+            user('p1', 2, { delivery: 'pending' }),
+        ];
+        const state = deriveTurnState(messages);
+        expect(state.dispositionFor(user('p1', 2), false)).toBe('turn');
+
+        // A queued mark newer than the ready boundary is still live.
+        const afterReady = deriveTurnState([
+            event('queued', 5, { type: 'prompt-state', prompt: 'p2', state: 'queued' }),
+            event('ready', 4, { type: 'ready' }),
+            user('p2', 3, { delivery: 'pending' }),
+        ]);
+        expect(afterReady.dispositionFor(user('p2', 3), true)).toBe('pending');
+    });
+
     it('carries a turn-end reason by turn id', () => {
         const state = deriveTurnState([
             { ...event('end', 3, { type: 'ready' }), meta: { turn: 't1', turnReason: 'steering' } } as Message,

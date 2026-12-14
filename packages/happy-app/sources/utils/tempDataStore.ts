@@ -9,7 +9,7 @@ export interface NewSessionData {
     prompt?: string;
     machineId?: string;
     path?: string;
-    agentType?: 'claude' | 'codex' | 'cursor' | 'gemini' | 'agy';
+    agentType?: 'claude' | 'codex' | 'cursor' | 'cursor-acp' | 'gemini' | 'agy' | 'rig';
     sessionType?: 'simple' | 'worktree';
     taskId?: string;
     taskTitle?: string;

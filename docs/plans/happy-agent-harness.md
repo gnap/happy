@@ -1,0 +1,377 @@
+# Happy Agent 作为 agent harness 集成 + desktop 兼容 — 可行性
+
+**状态：调研结论，未实现。** 结论先说：**能力上可行，但不应把 Happy Agent 做成 happy-cli 的
+per-session harness。** Happy Agent 是一个拥有自己 daemon、SQLite、provider/harness 栈和会话
+生命周期的运行时；正确落点是把它当作**另一台机器/运行时**接入，而不是塞进 `runClaude` /
+`runCodex` / `runAcp` 这种“一进程一 session”的 runner 里。Desktop 兼容也只在“它自己拥有
+daemon/session”这条路上成立。
+
+---
+
+## 0. 先澄清三个同名物
+
+| 名字 | 是什么 | 在本仓库的位置 |
+|---|---|---|
+| `packages/happy-agent` | 旧 `@slopus/agent`，一个**控制 CLI**（列 session、发消息、读历史、stop），没有 agent loop、provider、daemon | 本仓库，**不是**下面那个 Happy Agent |
+| Happy Agent daemon | 官方新运行时：daemon + SQLite + provider/harness + 自研/外包 agent loop | 独立仓库 `~/Projects/happy-agent`（pnpm workspace） |
+| Happy Agent desktop client | `@slopus/happy-agent-client`，官方 desktop 用它连 daemon 的 `/v0` HTTP/SSE | `~/Projects/happy-desktop` |
+
+本仓库的 `packages/happy-agent` 不要拿来评估；它无法运行 turn，也不能作为 harness。
+
+---
+
+## 1. 两边运行模型的根本差异
+
+### 1.1 happy-cli 的 harness
+
+- daemon `spawnHappyCLI` 起一个 **per-session happy 子进程**；该进程执行 `runClaude` /
+  `runCodex` / `runCursor` / `runGemini` / `runAcp`。
+- 每个 runner 自己拥有：session tag/uid、server create/adoption、消息队列、turn 生命周期、
+  metadata/agentState、权限、bridge adapter、session log/outbox、daemon webhook/LAN socket。
+- 新增 agent 需要改一长串 union/spawn 分支（`daemon/run.ts`、control/LAN spawn、App 的 agent
+  picker/profile/model 目录等）。
+- ACP 是一个通用 seam：`happy acp -- <command>` 已经可以托管任意 stdio ACP agent
+  （`packages/happy-cli/src/agent/acp/acpAgentConfig.ts`、`runAcp.ts`）。
+
+### 1.2 Happy Agent 的运行时
+
+- **一个安装一个 daemon**；所有 agent 在 daemon 进程内运行，durable SQLite 是唯一事实源
+  （`packages/happy-agent-base` 的 `AgentBase`/`AgentSystem`，process lock）。
+- Agent 是 workspace 下的一条持久对话；模型、effort、permission mode 是**每条消息**的
+  `mode: {providerId, modelId, effort, serviceTier, permissionMode}`，不是 session 固有属性。
+- 客户端通过 Unix socket + bearer token 调 `/v0`，用 `/v0/events/stream` SSE + cursor 观察；
+  provider 子进程（Claude Agent SDK、codex app-server、ACP 等）由 daemon 自己起。
+- Provider = 账号（Claude/Codex/Grok/Gemini/…），harness = 谁跑 loop
+  （`happy`、`claude-code`、`codex-cli`、`antigravity`、`opencode`、`acp`）。它本身已经是一个
+  harness runtime，不是一个 harness 子进程。
+
+把一个拥有全局 SQLite、多 agent、多 provider 的 daemon 塞进 happy-cli 的 per-session runner，
+会产生**两套 session 身份/两套 transcript/两套停止语义**；这不是抽象层面的“加一个 agent”。
+
+---
+
+## 2. Happy Agent 已经内置了 Happy 集成
+
+这是整件事的关键：它已经能作为 Happy 机器存在，不需要我们发明 bridge。
+
+- 它会从 `~/.happy/access.key` 导入较新的 Happy 凭据（可用 `HAPPY_HOME_DIR` 改源）。
+- 注册为 `machineKind: "rig"`、`client.id: "rig"` 的机器，并带 `siblingMachineId` 指向同一台
+  电脑上 legacy happy CLI 注册的机器（`createHappyMachineMetadata.ts`）。
+- 发布完整 catalog：providers、models、efforts、contextWindow、默认选择，以及
+  `auto / workspace_write / read_only / full_access` 四种 permission mode（含展示用 `kind`）。
+- 每个 primary session 会实时同步到 Happy 手机端：消息、图片、模型/effort/permission 选择、
+  权限问答、stop、归档；metadata 带 `rigMetadataVersion: 1`、`client`、`provider`、
+  `currentModelProviderId/currentModelCode`、`operatingModes`、capabilities、draft/lastMode。
+- 它实现了 legacy 机器的 `spawn-happy-session` RPC：App 可以用
+  `agent: "rig"` + `spawn-in-directory` 或 `happy-agent-spawn` target 创建 Happy Agent session
+  （`handleHappySpawnSession.ts`）。所以 App 侧不需要经过另一层 happy-cli harness，
+  只要 UI 会发 rig 的 spawn 形状。
+- Happy Agent 的 session payload 使用自己的 per-session key，并按账户内容公钥包裹；
+  App 用账户 secret 可以解开，符合现有 E2E 模型。
+
+也就是说：**App/Tauri 看到 Happy Agent session 的正路是 Happy 协议同步，不是 CLI runner。**
+Desktop 则原生连 Happy Agent daemon。
+
+---
+
+## 3. Desktop 兼容是什么
+
+官方 Electron desktop **只**连 Happy Agent daemon：
+
+- Unix socket `~/.happy/agent/server.sock` + token `~/.happy/agent/token`（或
+  `HAPPY_AGENT_SERVER_SOCKET_PATH` / `..._TOKEN_PATH`）。
+- `GET /v0/health` 要求 protocol ≥ 26、product version ≥ 0.4.44。
+- `GET /v0/bootstrap/desktop`、`/v0/events/stream`、`/v0/agents/:id/{bootstrap,messages,send,abort,question}`。
+- 它不读 happy-wire、不连 legacy server、不持有 legacy 账户内容私钥；legacy session 对它不可见、
+  不可解。
+
+因此：
+
+- **只要 Happy Agent daemon 跑起来，desktop 就原生兼容。** 不需要改 desktop，也不需要改 server。
+- 把 Happy Agent 加进 happy-cli 的 harness 列表**不会**让 desktop 看到它；desktop 只认
+  Happy Agent 自己的 daemon。
+- 如果希望我们的 **Tauri/RN App** 也显示 Happy Agent sessions，最省事的是让它消费 Happy Agent
+  已经同步到 Happy server 的 rig 机器/session，而不是在 Tauri 里再实现一套
+  `@slopus/happy-agent-client`。
+
+---
+
+## 4. 方案矩阵
+
+| 方案 | desktop 不改 | server 不改 | App/CLI 可见 | 事实源 | 主要代价 | 评价 |
+|---|---|---|---|---|---|---|
+| **A. Happy Agent 作为独立机器/运行时**（推荐） | ✓ 原生 | ✓ | 需要 App/Tauri 支持 rig 元数据 | Happy Agent daemon | App 元数据/UI/spawn 适配 | **最合理，最小重复** |
+| **B. happy-cli 新增 `happy-agent` harness，事件镜像进 legacy session** | ✓（它不读 legacy） | ✓ | ✓ | Happy Agent | 双向事件/权限映射、双 session 身份、双写一致性 | 可行但中等偏高，易 split-brain |
+| **C. 写一个 ACP shim，`happy acp -- shim`** | ✓ | ✓ | ✓（flavor 是 acp） | Happy Agent | shim 把 Happy Agent API 转 ACP；identity 仍是 legacy session | 适合原型，不适合产品 |
+| **D. 让 desktop 直接读 legacy session（façade）** | 需要 /v0 façade | ✓ | ✓ | legacy | legacy 内容私钥只在 App；没有 project/workspace/task；需要重实现 `/v0` | **被 key 边界阻塞** |
+| **E. legacy daemon 迁移到 Happy Agent 协议** | ✓ | 可能要 | 重写 App | Happy Agent | 替换生命周期/LAN/relay/local-first/RPC | 产品级迁移，不是 bridge |
+| **F. 双 daemon 双向桥** | ✓ | ✓ | ✓ | 两边 | 排序/去重/归档/权限双向 | 一致性成本最高 |
+
+**关键否证**：D 的 façade 对**任意已有 legacy session**不可行——daemon 只能拿到
+`dataEncryptionKey` 密文，没有账户内容私钥（`docs/encryption-metadata-and-keys.md`）。只有
+自己创建并持有 key 的 session 才能被 façade 暴露，那已经等价于 A/B。
+
+---
+
+## 5. 推荐落点：A + CLI 只做 companion
+
+### 5.1 产品定义
+
+Happy Agent 是一台“另一种机器”：同一台电脑上可以和 legacy happy daemon 并存，注册成独立
+machine，`siblingMachineId` 让 App 把同一台电脑合成一张卡片。Desktop 直接连它；App 通过 Happy
+同步看它的 session。
+
+### 5.2 App/Tauri 需要补的能力
+
+1. **机器元数据**
+   - 接受 `machineKind: "rig"`、`client.id: "rig"`、`siblingMachineId`、`capabilities`、
+     `defaults`、`models/providers/operatingModes`。
+   - 把 rig 机器和 legacy sibling 合并为同一台电脑的一张卡片；不能显示成两台。
+   - 机器 badge/名称/版本/在线状态使用 rig 的 descriptor。
+2. **Session 元数据**
+   - provider-qualified model key：`providerId + modelId`（不要只按 `code` ∪ 去重；
+     `currentModelProviderId` 要参与 key）。
+   - `models[].providerId/id/code/name/thinkingLevels/defaultThinkingLevel`、
+     `currentModelCode`、`currentModelProviderId`、`thoughtLevels`。
+   - `operatingModes[].kind` 只做图标/风险映射；发回给机器的是 `code`（`auto` /
+     `workspace_write` / `read_only` / `full_access`），不能把 kind 当 mode 发回去。
+   - metadata 里的 `session.status`、`summary`、`capabilities`、`draft/lastMode` 按 rig 语义显示；
+     `currentModelCode` 等 deprecated 字段只读兼容。
+3. **New Session**
+   - machine picker 选到 rig 机器时，读它的 catalog 显示 provider/model/effort/permission。
+   - spawn 请求走 Happy 已有的 machine RPC，payload 用 `agent: "rig"` +
+     `happy-agent-spawn { target, clientRequestId, agentConfiguration }`，或 legacy
+     `spawn-in-directory` 形状；不能用 `agent: "claude"`。
+   - 处理 `success / pending / requestToApproveDirectoryCreation / error` 四种结果，
+     `clientRequestId` 幂等，pending 2s 重试。
+4. **控制面**
+   - send 的 `mode` 每次带 provider/model/effort/permission；App 的 session 级 selector 只是
+     下一次 send 的默认值，不是机器状态。
+   - stop/abort、权限问答（pendingQuestionId）、图片附件、模型/effort/permission 选择按 rig
+     capabilities 显示；无能力的操作隐藏或禁用。
+   - 归档和删除按 Happy Agent 语义（归档优先；无 HTTP hard delete）。
+5. **模型选择器**
+   - 不能对未知 flavor 回退 Claude 模型；rig 必须用 metadata catalog。
+   - provider 图标按 `provider.kind` 映射，未知 kind 用通用图标。
+6. **消息/工具/子 agent**
+   - Happy Agent 已映射到 legacy envelope；App 需要确认 text/tool-call/turn 边界、reasoning、
+     pending question 的展示。
+   - `subagents.processes` 等 activity 字段接入现有 activity badge（有则显示）。
+
+### 5.3 CLI 需要补什么
+
+- **不需要新增 harness union**。CLI 只需要一个 companion/launcher：
+  - `happy agent install/start/status/pair`（或 `happy doctor` 检测）确保官方 `happy-agent`
+    daemon 在跑，报告 socket/token/version/protocol，不接管它的 session。
+  - 若要暴露本地 bridge/A2A，另做一个 adapter，把 Happy Agent 的 agent 列表/消息映射到 bridge；
+    这不是 desktop 兼容的前提。
+- 如果硬要“在 happy-cli 里选 Happy Agent 作为 agent”：
+  - 可先做 **ACP shim** 用 `happy acp -- shim` 原型，继承现有 queue/turn/permission/metadata；
+    但 flavor 是 `acp`，session 身份是 legacy，Happy Agent 仍另有一份。
+  - 产品或长期方案是 B：daemon 级 spawn proxy + 单向 mirror。需要新增 union/spawn 分支、
+    `runHappyAgent` adapter、事件/权限/模型映射、双写一致性；不建议在没有明确产品需求时做。
+
+---
+
+## 5.4 只 shim 到一个既有的 Happy Agent agent
+
+这是上面 B/C 的一个更窄形态：**不创建新的 Happy Agent agent，而是 attach 到 daemon 上已经存在
+的一个 `agentId`**，让它在 legacy 侧有一条对应的 Happy session。适合“把这个 Happy Agent 会话也
+放进我们 App/Tauri”的桥接，而不是把 Happy Agent 作为通用 harness。
+
+**可行性：高，API 已经够用。**
+
+- Happy Agent 没有“独占 attach”概念；任何持有 daemon token 的客户端都可以读
+  `GET /v0/agents/:id/{bootstrap,messages}`、订阅 `events/stream`、`POST /send`、`abort`、
+  读/答 `question`。Shim 只是又一个客户端，不改变 desktop 的原生连接。
+- Legacy 身份建议确定性映射：`tag = "happy-agent:" + agentId`，`sessionUid = agentId`（或持久化
+  一张映射表）；daemon/session 重启后按同一 tag reattach，不重复建 session。
+- 必须维护两个游标：Happy Agent 的 event cursor / message id，以及 legacy 已投影到的位置。
+  启动时先 `getAgentBootstrap` + `getMessages` 回填当前/历史 run，再从 event stream 继续；
+  按 `message.id`/run id 去重，不能靠时间。
+
+**投影方向：Happy Agent 是唯一事实源。**
+
+- 入：legacy 用户消息 → `POST /v0/agents/:id/send`，带
+  `mode:{providerId,modelId,effort,permissionMode}`、`delivery`（运行中区分 queue/steer）、
+  `id`/`localId`；stop → `abort`；权限答案 → question answer。
+- 出：`run.started → turn-start`、`message.created/delta → text/reasoning/tool-call`、
+  `run.finished → turn-end`、`question → permission-request` + `agentState.requests`、
+  `agent.updated → metadata/activity`；usage/token 从 run 结果映射。
+- 会话级 selector 只是“下一次 send 的默认 mode”；Happy Agent 的模型/effort/permission 本身是
+  per-message 的，不能把它当成 session 持久状态。
+
+**最主要的产品问题：会多一条会话。**
+
+- 如果该 Happy Agent 安装同时开了 Happy integration，App 本来就会看到 rig session；再 shim
+  一条 legacy session，就是同一对话两行。两种处理：
+  1. 给 shim 用的 Happy Agent 安装设 `[settings] happy_integration = false`（只让 legacy shim
+     进 App，desktop 仍原生）；
+  2. 在 legacy metadata 里带 `shimOfAgentId`，App 把它和 rig session 合并/隐藏一条（要改 App）。
+- 如果只想让 App 看到这个 agent，且 App 已支持 rig，**不需要 shim**；shim 的价值是复用 legacy
+  session 的交互/通道/bridge，或作为 App 支持 rig 之前的过渡。
+
+**边界**
+
+- Desktop 继续原生看到/控制这个 agent；shim 不干扰它。两边同时发消息时由 Happy Agent 的 run
+  循环串行化，但 App 看到的是投影后的 turn，可能比 desktop 的事件流晚一个 batched delta。
+- 只投影 chat；project/workspace/task/artifact/memory/surfaces 不会出现在 legacy session。
+- Happy Agent 归档：shim 应把 legacy session 也归档/结束；不能硬删除 agent。
+- 如果 agent 正在运行，shim 启动时必须先回填当前 run，否则会漏掉已经产生的 assistant/tool
+  消息。
+- 远程 Happy Agent 不能直接用 Unix socket；需要 team/HTTP 模式或隧道，desktop 的本地 UDS 路径
+  不适用。
+
+**最小实现**
+
+- 先写一个 ACP adapter，固定 `--agent <agentId>`，把 ACP `session/new` 当作 attach，而不是
+  创建 agent；用 `happy acp -- node shim.js --agent <id>` 启动。
+  它实现 `initialize`、`session/new`、`session/prompt`、`cancel`、`request_permission` 和
+  `session/update`，内部调 Happy Agent client。
+- 复用 `runAcp` 的 legacy session/queue/turn/permission/metadata；等验证通过后，再决定是否
+  提升为 first-class runner。
+- 这个原型仍然会多一条 legacy session；验证时要同时看 desktop 原生 agent 和 App 的 shim 版本，
+  确认消息不丢、不重复、stop/权限一致。
+
+## 6. 代码改动点（若走推荐 A）
+
+### App（主工作量）
+
+- `sources/sync/storageTypes.ts`：machine/session metadata schema 增加 rig/client/sibling/
+  providers/models/operatingModes kind/capabilities；模型对象保留 providerId/id。
+- `sources/sync/storage.ts` / `machines`：sibling machine 合并，避免同一电脑两张卡。
+- `sources/components/modelModeOptions.ts`：rig flavor/机器不 fallback Claude；provider-qualified
+  key；permission kind 展示。
+- `sources/app/(app)/new/index.tsx`、`new/pick/machine.tsx`：rig machine 的 provider/model/
+  effort/permission 选择与 `agent:"rig"` spawn payload；spawn 结果分支。
+- `sources/sync/ops.ts` / machine RPC：支持 `happy-agent-spawn` 结果和 pending 重试。
+- `sources/-session/SessionView.tsx`、`AgentInput.tsx`、`AgentTurnRow.tsx`、session info：
+  rig client badge、模型/provider 标签、能力开关。
+- 附件/权限问答：按 rig capabilities 走现有消息/RPC。
+
+### CLI（可选 companion）
+
+- 新 `happy agent` 子命令：安装/启动/停止/状态/配对；复用 Happy Agent 的 binary/socket/token；
+  不做 per-session runner。
+- `happy doctor` 检测 `happy-agent` 与 `/v0/health`。
+
+### 不改
+
+- Happy Agent daemon/client（官方 upstream）。
+- Happy server。
+- 官方 desktop。
+
+### 若走 B（literal harness）
+
+- 先加 ACP shim（零 core 改动）；若要 first-class：
+  - `daemon/run.ts` spawn switch/validation/restart/tmux、control/LAN spawn enum、persistence
+    profile compatibility、`createSessionMetadata` flavor、App agent union/picker/profile/
+    model fallback。
+  - 新增 `runHappyAgent`：连 `/v0`，create/attach agent，镜像 envelopes；tag/sessionUid 规则
+    （建议 `tag = "happy-agent:" + agentId`，`sessionUid = agentId`），或反向以 legacy 为权威。
+  - 关闭 Happy Agent 的 Happy sync（避免同一 session 多一条机器/session），或只保留一边。
+  - 详情映射：turn/run、text/reasoning、tool_call、question/permission、usage、subagent、
+    attachment/artifact、archive。
+  - 风险：两套 transcript 权威、事件顺序、权限模式、模型 catalog、双写一致性。
+
+---
+
+## 6.5 App 参考官方新 iOS：移植什么、不移植什么
+
+官方新 iOS（`packages/happy-ios`）和 upstream `happy-wire` 已经有完整的 rig 侧实现；我们的
+RN App 没有。**可以移植，但不是把 Swift 搬进 RN，而是移植 wire 契约和逻辑模式。**
+
+参考位置：
+
+- upstream TS（最适合直接搬）：`happy-wire/src/rigMetadata.ts`（RigMetadataV1、Provider/Model/
+  OperatingMode/Capabilities/Activity/ComposerDraft/MessageMode）、`messageMeta.ts`（
+  `modelProviderId`、`serviceTier`、`delivery`、`expectsAcceptance`）。
+- 官方 iOS 的逻辑样板：`Sources/HappyCore/Composer/RigCatalog.swift`（provider-qualified
+  model key、selected pair、reasoning levels、capability gates）、
+  `Home/RigSessionCreation.swift`（catalog + spawn 校验 + pending retry）、
+  `Composer/ComposerModes.swift`（session pick vs metadata vs defaults）、
+  `Agents/HappyAgentPermission.swift`（auto/full_access，retired read_only/workspace_write）、
+  `Home/SessionStarter.swift`/`NewSessionChoices.swift`、`Agents/UserMessageEncoder.swift`。
+- 官方 iOS 是**直连 Happy Agent `/v0`** 的客户端；我们的 App 现在走 legacy Happy sync。
+  先不搬 transport，只搬 rig metadata → UI/消息的逻辑，能修大部分“映射过来的会话”问题；
+  直连 `/v0` 是另一条架构线（tasks/workspaces/artifacts/live questions 才需要）。
+- 直连的体验路径已经单独落地，见 `docs/plans/happy-agent-direct.md`：Tauri Rust 桥持有
+  Unix socket/token，`/dev/agent-direct` 读取 desktop bootstrap、agent bootstrap 与 run 历史，
+  可显式发送。它**不进入** App 的 channel 机制；多 channel 接入延后。
+
+### 建议的移植顺序
+
+1. **Wire + metadata**：把 `rigMetadata.ts` 搬进我们的 `happy-wire`；App `MetadataSchema` 接受
+   rig 字段（client/pass-through 保留 provider 信息）；`MessageMeta` 加 `modelProviderId`、
+   `serviceTier`、`delivery`。
+2. **Rig catalog / model picker**：provider-qualified key `providerId:modelId`；selected 从
+   `draft`/`lastMode` 再回退 deprecated `currentModelProviderId/currentModelCode`；reasoning
+   levels per model；未知 model 显示为 unavailable，不回退 Claude。
+3. **Permission picker**：只认 `operatingModes[].code`；展示用 `kind`；`read_only`/
+   `workspace_write` 归一化为 `auto`；不再用 Claude 的 hardcoded 模式。
+4. **Machine/session surface**：`siblingMachineId` 合并同一电脑的 rig + legacy 机器；机器/会话
+   badge 用 `client.id=rig`/provider；会话列表/info 显示 provider、model、status/activity；
+   不要把 rig 机器当未知 CLI。
+5. **发送 path**：每条消息带 `mode`（providerId/modelId/effort/serviceTier/permissionMode）；
+   运行中按 capability 使用 queue/steer；stop/权限回答按 rig capability 显示。
+6. **Rig 新建会话**：New Session 读取 rig 机器的 `models/operatingModes/defaults/sessionCreation`，
+   构造 `agent:"rig"` + `happy-agent-spawn`（或 `spawn-in-directory`），处理
+   `success/pending/requestToApproveDirectoryCreation/error` 和 pending retry。
+7. **逐步扩展**：attachments/draft/slash commands/questions；tasks/bots/workspaces/artifacts
+   要么继续不做（App 只做 chat），要么走直连 `/v0` 的大工程。
+
+### 已落地（2026-12-14，第一批）
+
+- `sources/sync/rigMetadata.ts`：rig 识别、provider-qualified key、模型目录、draft/lastMode
+  选择、reasoning levels/selection、permission 归一化、capability gates；配单元测试。
+- `storageTypes.ts`：`MetadataSchema` 保留 `client/providers/provider/models[].provider*`、
+  `draft/lastMode/draftUpdatedAt`、`reasoning`、`operatingModes[].kind`、`capabilities/activity`；
+  `MachineMetadataSchema` 保留 `machineKind/rigOnly/client/cliAvailability/siblingMachineId`。
+- 模型/权限选择器接 rig 目录；不再回退 Claude；`read_only`/`workspace_write` 显示与发送都归一化为
+  `auto`。发送 meta 增加 `modelProviderId`，rig 消息带 `modelId + providerId + effort +
+  permissionMode`（不含 maxMode/sandboxIsolation）。
+- Per-model reasoning：模型切换后本地不再支持的 level 回退到该模型默认，不发送模型不接受的 level。
+- `sources/sync/machineChoices.ts`：按 `siblingMachineId` 双向、传递合并同一电脑的 legacy + rig
+  机器；会话列表、机器选择器、Settings 机器列表按一台电脑显示。
+- 验证：App `yarn typecheck` 干净；48 条 rig/meta/machine 单测通过；新增 `/dev/rig-composer`
+  夹具和 Playwright 用例，验证 provider-qualified 模型、per-model effort、仅 Auto/Full access。
+- 未做（下一批）：rig 新建会话（`agent:"rig"` / `happy-agent-spawn`、pending、目录审批）、
+  capability 门控的附件/问答、serviceTier 选择、status/activity badge 映射、直连 `/v0`。
+
+### 已知会映射失败的 App 行为
+
+- 同一台电脑显示成两台（sibling 未合并）。
+- 模型选择器按 `code` 去重、丢失 provider；selector 可能回退 Claude；模型/effort 选择未必随每条
+  消息发送；reasoning level 不是按 model 过滤。
+- 权限菜单显示 Claude 词表或 retired modes；发送了机器不接受的 permission code。
+- rig 机器上的 New Session 仍发 legacy `agent:"claude"`，Happy Agent 的 spawn RPC 不接受。
+- `status/activity/subagents/processes` 未映射到 App 的 activity badge。
+- `draft/lastMode` 未使用，切换会话/刷新后选择可能回到默认。
+- 图片附件、权限问答、slash commands 没有按 rig capabilities 门控。
+- project/workspace/task/artifact 在 legacy session 里没有对应实体，App 只能显示 chat。
+
+## 7. 结论与建议
+
+1. **“Happy Agent 作为 happy-cli 的 per-session harness” 不推荐**：架构层级不匹配，会制造第二套
+   session/identity/transcript；desktop 也不会因此兼容。
+2. **推荐 A**：Happy Agent 作为独立运行时/机器；官方 desktop 原生使用；我们的 App/Tauri 补 rig
+   metadata、spawn 和控制面；CLI 只做 launcher/doctor。这是唯一同时满足“App 可见 + desktop
+   原生 + server 不动”且不违反 legacy key 边界的方案。
+3. **ACP shim 仅作原型**：`happy acp -- <shim>` 可以今天跑通，但只是把 Happy Agent 包成一个
+   legacy ACP session，不是 desktop 兼容方案。
+4. **B 只在明确需要“happy-cli 自己拥有 Happy Agent session”时做**；成本中等偏高，需先定义
+   单向事实源和双写规则。
+5. 这是对 Batch E “reference-only” 的一次**窄重开**：触发条件是 Happy-Agent-only capability
+   / portable channel core；在动代码前应把决策记录回 `batch-e-desktop-integration.md`。
+
+## 8. 验证计划
+
+- Happy Agent 独立运行：build `~/Projects/happy-agent`，`happy-agent start`，`/v0/health` ready。
+- 同一账户开启 Happy integration，确认它注册为 `rig` 机器、`siblingMachineId` 指向 legacy 机器；
+  App 看到一台电脑（合并）和 rig session。
+- App：机器 catalog、创建 rig session（provider/model/effort/permission）、发消息、stop、
+  权限问答、图片附件；刷新/重启 daemon 后 session 仍在。
+- Desktop：用同一 daemon（CDP 自动化）打开同一 session，确认 App 里的消息/模型/permission 与
+  desktop 一致。
+- 关闭 Happy integration：App 不再看到 rig session；desktop 仍正常。
+- 回归：legacy Claude/Codex/ACP sessions 不受影响；sibling 合并不会隐藏 legacy 机器。

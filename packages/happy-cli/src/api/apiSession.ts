@@ -2461,6 +2461,19 @@ export class ApiSessionClient extends EventEmitter {
      */
     updateMetadata(handler: (metadata: Metadata) => Metadata): Promise<void> {
         this.pendingMetadataWrites.push(handler);
+        const view = this.localMetadataView();
+        if (view?.expectedStatus !== undefined && this.requestedMetadata !== null) {
+            // The process's initial metadata is replayed on reconnects; keep its expectation in
+            // step with a later transition (offline at pause/archive/exit) so a reconnect does
+            // not restore the startup expectation over the newer one.
+            this.requestedMetadata = {
+                ...this.requestedMetadata,
+                expectedStatus: view.expectedStatus,
+                ...(view.expectedStatusSince !== undefined
+                    ? { expectedStatusSince: view.expectedStatusSince }
+                    : {}),
+            };
+        }
         this.publishLocalMetadata();
         this.syncMetadataInBackground();
         return Promise.resolve();

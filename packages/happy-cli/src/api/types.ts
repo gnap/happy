@@ -350,8 +350,22 @@ export type Metadata = {
   lastTurnEndAt?: number,
   machineId?: string,
   claudeSessionId?: string, // Claude Code session ID
-  sessionModel?: string, // Model name from SDK init (e.g. "deepseek-v4-pro[1m]")
+  sessionModel?: string, // Model name from the latest SDK init (e.g. "deepseek-v4-pro[1m]")
   sessionProvider?: string, // Provider version from SDK init (e.g. "Claude Code 2.1.169")
+  /**
+   * The last safeguard fallback reported by the provider.
+   *
+   * `sessionModel` follows every SDK init, including the one a fallback emits after the switch.
+   * Keeping the pair here lets a reader compare the answering model with the model that was
+   * refused, instead of with the fallback itself. Written by the Claude runner when the SDK
+   * emits `model_refusal_fallback`.
+   */
+  modelFallback?: {
+    originalModel: string,
+    fallbackModel: string,
+    at: number,
+    scope?: string,
+  },
   projectPath?: string, // Main repo path (worktree: main repo; main repo: own cwd)
   branchName?: string, // Current git branch name
   isWorktree?: boolean, // True for worktree sessions, false for main repo
@@ -380,6 +394,15 @@ export type Metadata = {
   lifecycleStateSince?: number,
   archivedBy?: string,
   archiveReason?: string,
+  /**
+   * Whether this session's owner expects it to be online.
+   *
+   * This is intent, not liveness: the CLI process writes `online` when it starts and `offline`
+   * when it pauses, archives or exits. The App uses it instead of inferring presence from the
+   * server's heartbeat timeout. Absent on older CLIs, where the App keeps its previous behavior.
+   */
+  expectedStatus?: 'online' | 'offline',
+  expectedStatusSince?: number,
   flavor?: string
   /** Active environment profile ID (synced from App message meta, persisted to session metadata). */
   profileId?: string | null
@@ -458,6 +481,7 @@ export function sanitizeSessionMetadataForApp(metadata: Metadata): AppCompatible
     claudeSessionId,
     sessionModel,
     sessionProvider,
+    modelFallback,
     projectPath,
     branchName,
     isWorktree,
@@ -472,6 +496,8 @@ export function sanitizeSessionMetadataForApp(metadata: Metadata): AppCompatible
     profileId,
     dangerouslySkipPermissions,
     gitStatus,
+    expectedStatus,
+    expectedStatusSince,
   } = metadata;
 
   return {
@@ -495,6 +521,7 @@ export function sanitizeSessionMetadataForApp(metadata: Metadata): AppCompatible
     ...(claudeSessionId !== undefined ? { claudeSessionId } : {}),
     ...(sessionModel !== undefined ? { sessionModel } : {}),
     ...(sessionProvider !== undefined ? { sessionProvider } : {}),
+    ...(modelFallback !== undefined ? { modelFallback } : {}),
     ...(projectPath !== undefined ? { projectPath } : {}),
     ...(branchName !== undefined ? { branchName } : {}),
     ...(isWorktree !== undefined ? { isWorktree } : {}),
@@ -509,6 +536,8 @@ export function sanitizeSessionMetadataForApp(metadata: Metadata): AppCompatible
     ...(sandbox !== undefined ? { sandbox } : {}),
     ...(dangerouslySkipPermissions !== undefined ? { dangerouslySkipPermissions } : {}),
     ...(gitStatus !== undefined ? { gitStatus } : {}),
+    ...(expectedStatus !== undefined ? { expectedStatus } : {}),
+    ...(expectedStatusSince !== undefined ? { expectedStatusSince } : {}),
   } as AppCompatibleSessionMetadata;
 }
 
@@ -521,6 +550,12 @@ export function shouldSyncSessionMetadata(current: Metadata | null, next: Metada
   // but once the record has one, a process that disagrees (its local file was lost and the uid
   // re-minted) does not get to rename the lineage: the server's copy is the first one written.
   if (next.sessionUid !== undefined && current.sessionUid === undefined) {
+    return true;
+  }
+
+  // A restarted process's expected status is newer than the server's record even when its
+  // static fields (host, version, paths) are unchanged: a paused session resumes as online.
+  if (next.expectedStatus !== undefined && current.expectedStatus !== next.expectedStatus) {
     return true;
   }
 
@@ -549,6 +584,14 @@ export function buildSyncedSessionMetadata(current: Metadata | null, next: Metad
     flavor: next.flavor,
     sandbox: next.sandbox,
     dangerouslySkipPermissions: next.dangerouslySkipPermissions,
+    ...(next.expectedStatus !== undefined
+      ? {
+          expectedStatus: next.expectedStatus,
+          ...(next.expectedStatusSince !== undefined
+            ? { expectedStatusSince: next.expectedStatusSince }
+            : {}),
+        }
+      : {}),
   };
 }
 

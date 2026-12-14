@@ -913,6 +913,9 @@ export async function claudeRemoteLauncher(session: Session): Promise<'switch' |
                     onModelInit: (info) => {
                         session.onModelInit(info);
                     },
+                    onModelFallback: (info) => {
+                        session.onModelFallback(info);
+                    },
                     onThinkingChange: (t) => {
                         session.onThinkingChange(t);
                     },

@@ -3,6 +3,18 @@ import type { PermissionModeKey } from '@/components/PermissionModeSelector';
 import type { AIBackendProfile } from './settings';
 import { getProfileEnvironmentVariables, validateProfileForAgent } from './settings';
 import { agentKindFromFlavor, getBuiltInProfile } from './profileUtils';
+import {
+    getRigModels,
+    getRigPermissionModes,
+    getRigReasoningLevels,
+    getRigReasoningSelection,
+    getRigSelectedModelPair,
+    getRigSelectedPermissionMode,
+    isRigMetadata,
+    normalizeRigPermissionMode,
+    parseRigModelKey,
+    rigModelKey,
+} from './rigMetadata';
 
 function isSandboxEnabled(metadata: Session['metadata'] | null | undefined): boolean {
     const sandbox = metadata?.sandbox;
@@ -20,9 +32,14 @@ export function resolveProfileById(
 }
 
 export function resolveMessageProfileEnv(
-    session: Pick<Session, 'profileId'> & { metadata?: { flavor?: string | null } | null },
+    session: Pick<Session, 'profileId'> & {
+        metadata?: { flavor?: string | null; client?: { id?: string } | null } | null;
+    },
     customProfiles: AIBackendProfile[],
 ): Record<string, string> | undefined {
+    if (isRigMetadata(session.metadata)) {
+        return undefined;
+    }
     const profile = profileForSession(session, customProfiles);
     if (!profile) {
         return undefined;
@@ -41,7 +58,9 @@ export function resolveMessageProfileEnv(
  * what sent a Codex-only profile's CODEX_HOME to a Claude session.
  */
 function profileForSession(
-    session: Pick<Session, 'profileId'> & { metadata?: { flavor?: string | null } | null },
+    session: Pick<Session, 'profileId'> & {
+        metadata?: { flavor?: string | null; client?: { id?: string } | null } | null;
+    },
     customProfiles: AIBackendProfile[],
 ): AIBackendProfile | null {
     const profile = resolveProfileById(session.profileId, customProfiles);
@@ -66,9 +85,14 @@ function profileForSession(
  * the current route", which would let a relay choice outlive the profile that made it.
  */
 export function resolveMessageProxyViaRelay(
-    session: Pick<Session, 'profileId'> & { metadata?: { flavor?: string | null } | null },
+    session: Pick<Session, 'profileId'> & {
+        metadata?: { flavor?: string | null; client?: { id?: string } | null } | null;
+    },
     customProfiles: AIBackendProfile[],
 ): boolean | undefined {
+    if (isRigMetadata(session.metadata)) {
+        return undefined;
+    }
     const profile = profileForSession(session, customProfiles);
     if (!profile) {
         return undefined;
@@ -78,7 +102,48 @@ export function resolveMessageProxyViaRelay(
 
 export function resolveMessageModeMeta(
     session: Pick<Session, 'permissionMode' | 'modelMode' | 'maxMode' | 'thinkingLevel' | 'metadata' | 'sandboxIsolation'>,
-): { permissionMode: PermissionModeKey; model: string | null; maxMode?: boolean; effort?: string; sandboxIsolation?: string } {
+): {
+    permissionMode: PermissionModeKey;
+    model: string | null;
+    modelProviderId?: string;
+    maxMode?: boolean;
+    effort?: string;
+    sandboxIsolation?: string;
+} {
+    if (isRigMetadata(session.metadata)) {
+        // Happy Agent's picker key is `providerId:modelId`; the message carries the pair as two
+        // fields. A local pick that is still in the catalog wins, otherwise the daemon's own
+        // selection (draft, then last accepted turn) is what the session is already running.
+        const local = parseRigModelKey(session.modelMode);
+        const localIsListed = !!local
+            && getRigModels(session.metadata).some((model) => model.key === session.modelMode);
+        const pair = (local && (localIsListed || getRigModels(session.metadata).length === 0))
+            ? local
+            : getRigSelectedModelPair(session.metadata);
+        const modelKey = pair ? rigModelKey(pair.providerId, pair.modelId) : undefined;
+
+        // A model with no levels has no effort selection; never send one it does not offer.
+        const levels = getRigReasoningLevels(session.metadata, modelKey);
+        const localEffort = session.thinkingLevel;
+        const effort = localEffort && levels.includes(localEffort)
+            ? localEffort
+            : getRigReasoningSelection(session.metadata, modelKey);
+
+        const offered = getRigPermissionModes(session.metadata).map((mode) => mode.key);
+        const candidate = normalizeRigPermissionMode(session.permissionMode)
+            ?? getRigSelectedPermissionMode(session.metadata);
+        const permissionMode = candidate && (offered.length === 0 || offered.includes(candidate))
+            ? candidate
+            : (offered[0] ?? 'auto');
+
+        return {
+            permissionMode,
+            model: pair?.modelId ?? null,
+            ...(pair ? { modelProviderId: pair.providerId } : {}),
+            ...(effort !== undefined ? { effort } : {}),
+        };
+    }
+
     // Explicit local choice (including 'off') takes priority over stale metadata.
     // This ensures toggling sandbox off immediately affects the permission mode
     // on the next message, even before the CLI processes the metadata update.

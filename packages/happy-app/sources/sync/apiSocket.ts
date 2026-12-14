@@ -281,6 +281,11 @@ class ApiSocket {
         return this.currentStatus === 'connected';
     }
 
+    /** The socket's current phase; `connecting` is not the same fact as `disconnected`. */
+    get connectionStatus(): ConnectionStatus {
+        return this.currentStatus;
+    }
+
     //
     // Message Handling
     //
