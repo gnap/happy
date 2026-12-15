@@ -46,6 +46,10 @@ const fixtureSessionIdFile = path.join(loopDir, 'happy-dev-session-id');
 const archivedSessionIdFile = path.join(loopDir, 'happy-dev-archived-id');
 /** The project fixture's id, for the iOS grouping flow. */
 const projectSessionIdFile = path.join(loopDir, 'happy-dev-project-id');
+/** The second chat in the project's own checkout, and the worktree chat. */
+const projectChat2IdFile = path.join(loopDir, 'happy-dev-project-chat-2-id');
+const projectChat3IdFile = path.join(loopDir, 'happy-dev-project-chat-3-id');
+const projectWorktreeIdFile = path.join(loopDir, 'happy-dev-project-worktree-id');
 
 const serverPort = Number(process.env.HAPPY_DEV_LOOP_SERVER_PORT ?? 3305);
 const webPort = Number(process.env.HAPPY_DEV_LOOP_WEB_PORT ?? 8082);
@@ -508,13 +512,36 @@ async function seedArchivedSession(account) {
 }
 
 /**
- * One session inside a project, so the grouping filter has a real project header to show and
- * fold away. The path and home dir are the shape the list normalizes (`~/happy-dev-project`).
+ * Project fixtures: two chats in one checkout plus one worktree session. The grouping filter has
+ * a real project header to show, the folded checkout row carries more than one chat so the tab
+ * strip can switch between them, and the worktree row proves a repo's worktrees nest under it.
+ * Paths and home dir are the shape the list normalizes (`~/happy-dev-project`).
  */
 async function seedProjectSession(account) {
     const secret = Buffer.from(account.secret, 'base64url');
     const now = Date.now();
-    const metadata = {
+    const seal = (record) => {
+        const nonce = randomBytes(nacl.secretbox.nonceLength);
+        const ciphertext = nacl.secretbox(Buffer.from(JSON.stringify(record)), nonce, secret);
+        return Buffer.concat([nonce, Buffer.from(ciphertext)]).toString('base64');
+    };
+    // Re-seeded as one set: the old runs' project fixtures age differently and
+    // would split one checkout across the active list and several date groups.
+    const listed = await fetch(`${serverUrl}/v1/sessions`, {
+        headers: { authorization: `Bearer ${account.token}` },
+    });
+    if (listed.ok) {
+        const body = await listed.json();
+        for (const session of body.sessions ?? []) {
+            if (typeof session?.tag === 'string' && session.tag.startsWith('happy-dev-project')) {
+                await fetch(`${serverUrl}/v1/sessions/${encodeURIComponent(session.id)}`, {
+                    method: 'DELETE',
+                    headers: { authorization: `Bearer ${account.token}` },
+                });
+            }
+        }
+    }
+    const baseMetadata = {
         path: '/tmp/happy-dev-project',
         projectPath: '/tmp/happy-dev-project',
         homeDir: '/tmp',
@@ -524,54 +551,108 @@ async function seedProjectSession(account) {
         machineId: '00000000-0000-4000-8000-000000000000',
         flavor: 'claude',
         isWorktree: false,
-        lastTurnEndAt: now,
-        lastMeaningfulMessageAt: now,
+        // Observable composer configuration for the tab strip `+` prefill test.
+        profileId: 'deepseek',
+        currentModelCode: 'sonnet',
+        currentOperatingModeCode: 'acceptEdits',
+        currentSandboxIsolation: 'strict',
+        sandbox: { enabled: true, sessionIsolation: 'strict' },
     };
-    const seal = (record) => {
-        const nonce = randomBytes(nacl.secretbox.nonceLength);
-        const ciphertext = nacl.secretbox(Buffer.from(JSON.stringify(record)), nonce, secret);
-        return Buffer.concat([nonce, Buffer.from(ciphertext)]).toString('base64');
+    const createFixture = async ({ tag, metadata, localId, text, idFile }) => {
+        const sessionResponse = await fetch(`${serverUrl}/v1/sessions`, {
+            method: 'POST',
+            headers: {
+                authorization: `Bearer ${account.token}`,
+                'content-type': 'application/json',
+            },
+            body: JSON.stringify({ tag, metadata: seal(metadata), agentState: null }),
+        });
+        if (!sessionResponse.ok) {
+            fail(`project fixture ${tag} creation failed: ${sessionResponse.status} ${await sessionResponse.text()}`);
+        }
+        const sessionId = (await sessionResponse.json())?.session?.id;
+        if (typeof sessionId !== 'string') {
+            fail(`project fixture ${tag} creation returned no session id`);
+        }
+        const message = {
+            role: 'session',
+            content: {
+                id: localId,
+                time: metadata.lastMeaningfulMessageAt ?? now,
+                role: 'user',
+                ev: { t: 'text', text },
+            },
+            meta: { sentFrom: 'cli' },
+        };
+        const messageResponse = await fetch(`${serverUrl}/v3/sessions/${encodeURIComponent(sessionId)}/messages`, {
+            method: 'POST',
+            headers: {
+                authorization: `Bearer ${account.token}`,
+                'content-type': 'application/json',
+            },
+            body: JSON.stringify({ messages: [{ content: seal(message), localId }] }),
+        });
+        if (!messageResponse.ok) {
+            fail(`project fixture ${tag} message failed: ${messageResponse.status} ${await messageResponse.text()}`);
+        }
+        if (idFile) {
+            await fsp.writeFile(idFile, `${sessionId}\n`, { mode: 0o600 });
+        }
+        return sessionId;
     };
-    const sessionResponse = await fetch(`${serverUrl}/v1/sessions`, {
-        method: 'POST',
-        headers: {
-            authorization: `Bearer ${account.token}`,
-            'content-type': 'application/json',
-        },
-        body: JSON.stringify({ tag: 'happy-dev-project', metadata: seal(metadata), agentState: null }),
-    });
-    if (!sessionResponse.ok) {
-        fail(`project fixture creation failed: ${sessionResponse.status} ${await sessionResponse.text()}`);
-    }
-    const sessionId = (await sessionResponse.json())?.session?.id;
-    if (typeof sessionId !== 'string') {
-        fail('project fixture creation returned no session id');
-    }
 
-    const localId = 'happy-dev-project-1';
-    const message = {
-        role: 'session',
-        content: {
-            id: localId,
-            time: now,
-            role: 'user',
-            ev: { t: 'text', text: 'A session inside a project' },
+    await createFixture({
+        tag: 'happy-dev-project',
+        metadata: {
+            ...baseMetadata,
+            summary: { text: 'Project chat one', updatedAt: now },
+            lastTurnEndAt: now,
+            lastMeaningfulMessageAt: now,
         },
-        meta: { sentFrom: 'cli' },
-    };
-    const messageResponse = await fetch(`${serverUrl}/v3/sessions/${encodeURIComponent(sessionId)}/messages`, {
-        method: 'POST',
-        headers: {
-            authorization: `Bearer ${account.token}`,
-            'content-type': 'application/json',
-        },
-        body: JSON.stringify({ messages: [{ content: seal(message), localId }] }),
+        localId: 'happy-dev-project-1',
+        text: 'A session inside a project',
+        idFile: projectSessionIdFile,
     });
-    if (!messageResponse.ok) {
-        fail(`project fixture message failed: ${messageResponse.status} ${await messageResponse.text()}`);
-    }
-    await fsp.writeFile(projectSessionIdFile, `${sessionId}\n`, { mode: 0o600 });
-    log('seeded the happy-dev-project fixture');
+    await createFixture({
+        tag: 'happy-dev-project-chat-2',
+        metadata: {
+            ...baseMetadata,
+            summary: { text: 'Project chat two', updatedAt: now - 1000 },
+            lastTurnEndAt: now - 2000,
+            lastMeaningfulMessageAt: now - 2000,
+        },
+        localId: 'happy-dev-project-2',
+        text: 'A second chat in the same checkout',
+        idFile: projectChat2IdFile,
+    });
+    await createFixture({
+        tag: 'happy-dev-project-chat-3',
+        metadata: {
+            ...baseMetadata,
+            summary: { text: 'Project chat three', updatedAt: now - 1000 },
+            lastTurnEndAt: now - 2000,
+            lastMeaningfulMessageAt: now - 2000,
+        },
+        localId: 'happy-dev-project-3',
+        text: 'A third chat in the same checkout',
+        idFile: projectChat3IdFile,
+    });
+    await createFixture({
+        tag: 'happy-dev-project-worktree',
+        metadata: {
+            ...baseMetadata,
+            path: '/tmp/happy-dev-project/.dev/worktree/feature',
+            branchName: 'feature',
+            isWorktree: true,
+            summary: { text: 'Worktree chat', updatedAt: now - 2000 },
+            lastTurnEndAt: now - 3000,
+            lastMeaningfulMessageAt: now - 3000,
+        },
+        localId: 'happy-dev-project-worktree-1',
+        text: 'A chat in a worktree of the project',
+        idFile: projectWorktreeIdFile,
+    });
+    log('seeded the happy-dev-project fixtures');
 }
 
 /**

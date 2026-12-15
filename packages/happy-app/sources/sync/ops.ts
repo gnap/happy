@@ -481,6 +481,31 @@ export async function sessionDeny(sessionId: string, id: string, mode?: 'default
 }
 
 /**
+ * Answer a Happy Agent question (`agentState.communications`) through its `communication` RPC.
+ * Answers are keyed by question id and carry the chosen labels in `options`, with any free-form
+ * text in `custom`.
+ */
+export async function sessionAnswerCommunication(
+    sessionId: string,
+    id: string,
+    answers: Record<string, { options?: string[]; custom?: string }>,
+): Promise<void> {
+    await apiSocket.sessionRPC(serverSessionIdFor(sessionId), 'communication', {
+        id,
+        answers,
+        status: 'answered',
+    });
+}
+
+/** Dismiss a Happy Agent question without answering it. */
+export async function sessionDismissCommunication(sessionId: string, id: string): Promise<void> {
+    await apiSocket.sessionRPC(serverSessionIdFor(sessionId), 'communication', {
+        id,
+        status: 'cancelled',
+    });
+}
+
+/**
  * Request mode change for a session
  */
 export async function sessionSwitch(sessionId: string, to: 'remote' | 'local'): Promise<boolean> {

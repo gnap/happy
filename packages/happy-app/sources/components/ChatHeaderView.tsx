@@ -130,6 +130,7 @@ export const ChatHeaderView: React.FC<ChatHeaderViewProps> = ({
                         </Pressable>
                     ) : (
                         <Pressable
+                            testID="chat-back"
                             onPress={handleBackPress}
                             style={styles.phoneButton}
                             hitSlop={8}
@@ -224,7 +225,7 @@ export const ChatHeaderView: React.FC<ChatHeaderViewProps> = ({
             />
         </Pressable>
     ) : (
-        <Pressable onPress={handleBackPress} style={styles.backButton} hitSlop={15}>
+        <Pressable testID="chat-back" onPress={handleBackPress} style={styles.backButton} hitSlop={15}>
             <Ionicons
                 name={Platform.OS === 'ios' ? 'chevron-back' : 'arrow-back'}
                 size={Platform.select({ ios: 28, default: 24 })}

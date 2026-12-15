@@ -11,6 +11,12 @@ export interface NewSessionData {
     path?: string;
     agentType?: 'claude' | 'codex' | 'cursor' | 'cursor-acp' | 'gemini' | 'agy' | 'rig';
     sessionType?: 'simple' | 'worktree';
+    /** Configuration carried into the composer from an existing chat. */
+    permissionMode?: string;
+    modelMode?: string | null;
+    maxMode?: boolean;
+    sandboxIsolation?: 'off' | 'strict' | 'workspace' | 'custom';
+    profileId?: string | null;
     taskId?: string;
     taskTitle?: string;
 }

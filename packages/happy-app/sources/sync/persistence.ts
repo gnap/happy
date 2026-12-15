@@ -325,6 +325,15 @@ export function saveSessionMaxModes(modes: Record<string, boolean>) {
     saveSessionMap('session-max-modes', modes);
 }
 
+/** Session id -> Happy Agent service tier (`null` means regular service). */
+export function loadSessionServiceTiers(): Record<string, string | null> {
+    return loadSessionMap('session-service-tiers', 'session service tiers');
+}
+
+export function saveSessionServiceTiers(tiers: Record<string, string | null>) {
+    saveSessionMap('session-service-tiers', tiers);
+}
+
 /** Session id -> env profile id. Applied on spawn and sent with each user message (like modelMode). */
 export function loadSessionProfileIds(): Record<string, string> {
     return loadSessionMap('session-profile-ids', 'session profile ids');

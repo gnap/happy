@@ -10,6 +10,8 @@ import {
     getRigReasoningSelection,
     getRigSelectedModelKey,
     getRigSelectedPermissionMode,
+    getRigSelectedServiceTier,
+    getRigServiceTiers,
 } from '@/sync/rigMetadata';
 import { t } from '@/text';
 
@@ -105,8 +107,15 @@ export default React.memo(function RigComposerFixture() {
     const [thinkingLevel, setThinkingLevel] = React.useState<string | null>(() =>
         getRigReasoningSelection(RIG_METADATA, getRigSelectedModelKey(RIG_METADATA)) ?? null,
     );
+    const [serviceTier, setServiceTier] = React.useState<string | null | undefined>(() =>
+        getRigSelectedServiceTier(RIG_METADATA, getRigSelectedModelKey(RIG_METADATA)),
+    );
     const effortLevels = React.useMemo(
         () => getRigReasoningLevels(RIG_METADATA, modelMode?.key),
+        [modelMode?.key],
+    );
+    const serviceTiers = React.useMemo(
+        () => getRigServiceTiers(RIG_METADATA, modelMode?.key),
         [modelMode?.key],
     );
     // A level belongs to its model; the session view falls back to the new model's default when
@@ -117,6 +126,8 @@ export default React.memo(function RigComposerFixture() {
         if (!thinkingLevel || !levels.includes(thinkingLevel)) {
             setThinkingLevel(levels[0] ?? null);
         }
+        const tiers = getRigServiceTiers(RIG_METADATA, mode?.key);
+        setServiceTier(tiers.length > 0 ? getRigSelectedServiceTier(RIG_METADATA, mode?.key) ?? null : undefined);
     }, [thinkingLevel]);
 
     return (
@@ -130,6 +141,9 @@ export default React.memo(function RigComposerFixture() {
                 </Text>
                 <Text style={styles.summaryLine} testID="rig-fixture-effort">
                     effort: {thinkingLevel ?? 'none'} · levels: {effortLevels.join(',') || 'none'}
+                </Text>
+                <Text style={styles.summaryLine} testID="rig-fixture-service-tier">
+                    service tier: {serviceTier === undefined ? 'none' : serviceTier === null ? 'regular' : serviceTier}
                 </Text>
             </View>
             <AgentInput
@@ -148,6 +162,9 @@ export default React.memo(function RigComposerFixture() {
                 thinkingLevel={thinkingLevel}
                 availableEffortLevels={effortLevels}
                 onThinkingLevelChange={setThinkingLevel}
+                serviceTier={serviceTier}
+                availableServiceTiers={serviceTiers}
+                onServiceTierChange={setServiceTier}
                 metadata={RIG_METADATA}
                 isSendDisabled={false}
                 connectionStatus={{

@@ -11,10 +11,12 @@ import {
     activityTaskText,
     groupActivityTasks,
     isLiveActivityTask,
+    canonicalActivityType,
+    rigActivityTasks,
     subagentActivityTasks,
     type ActivityTask,
 } from '@/utils/activityTasks';
-import type { AgentState, GitStatus } from '@/sync/storageTypes';
+import type { AgentState, GitStatus, RigActivity } from '@/sync/storageTypes';
 import { useCountdown, formatCountdown } from '@/hooks/useCountdown';
 
 type ActivityGoal = { condition: string; status: GoalStatus; reason?: string; iterations?: number };
@@ -36,6 +38,7 @@ export const SessionActivityRail = React.memo(function SessionActivityRail({
     subagents,
     goal,
     crons,
+    rigActivity,
     changes,
     onOpenSubagent,
     onOpenChanges,
@@ -46,6 +49,8 @@ export const SessionActivityRail = React.memo(function SessionActivityRail({
 }: {
     tasks?: ActivityTask[] | null;
     subagents?: AgentState['subagents'] | null;
+    /** Happy Agent activity counts, when the session publishes them. */
+    rigActivity?: RigActivity | null;
     goal?: ActivityGoal | null;
     crons?: Record<string, Cron> | null;
     /** The session's current working tree, if it has one worth showing. */
@@ -64,9 +69,21 @@ export const SessionActivityRail = React.memo(function SessionActivityRail({
     const styles = stylesheet;
     const { theme } = useUnistyles();
     const now = Date.now();
-    const liveTasks = (tasks ?? []).filter((task) => isLiveActivityTask(task, now));
+    const rigTasks = rigActivityTasks(rigActivity, {
+        agents: t('session.activityAgents'),
+        workflows: t('session.activityWorkflows'),
+        processes: t('session.activityProcesses'),
+        tasks: t('session.activityTasks'),
+    });
+    const liveTasks = [
+        ...(tasks ?? []).filter((task) => isLiveActivityTask(task, now)),
+        ...rigTasks.filter((task) => canonicalActivityType(task.type) !== 'subagent'),
+    ];
     const groups = groupActivityTasks(liveTasks);
-    const subagentTasks = subagentActivityTasks(subagents);
+    const subagentTasks = [
+        ...subagentActivityTasks(subagents),
+        ...rigTasks.filter((task) => canonicalActivityType(task.type) === 'subagent'),
+    ];
     const cronList = Object.values(crons ?? {});
     const changedFiles = changes
         ? changes.modifiedCount + changes.untrackedCount + changes.stagedCount
@@ -130,7 +147,7 @@ export const SessionActivityRail = React.memo(function SessionActivityRail({
                         <SubagentRow
                             key={task.id}
                             task={task}
-                            onPress={onOpenSubagent
+                            onPress={onOpenSubagent && task.id.startsWith('subagent:')
                                 ? () => onOpenSubagent(task.id.replace(/^subagent:/, ''))
                                 : undefined}
                         />
@@ -282,6 +299,8 @@ function groupLabel(type: string): string {
         case 'monitor': return t('session.activityMonitors');
         case 'shell': return t('session.activityShell');
         case 'workflow': return t('session.activityWorkflows');
+        case 'process': return t('session.activityProcesses');
+        case 'task': return t('session.activityTasks');
         case 'wakeup': return t('session.activityWakeups');
         default: return type;
     }

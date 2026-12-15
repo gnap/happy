@@ -438,6 +438,13 @@ export default function DevScreen() {
                     testID="dev-rig-composer-fixture"
                 />
                 <Item
+                    title="Rig Question Fixture"
+                    subtitle="Happy Agent question/communication card"
+                    icon={<Ionicons name="chatbubble-ellipses-outline" size={28} color="#FF9500" />}
+                    onPress={() => router.push('/dev/rig-question')}
+                    testID="dev-rig-question-fixture"
+                />
+                <Item
                     title="Session Inspector Fixture"
                     subtitle="Tabbed Activity / Session / Files / Diff column"
                     icon={<Ionicons name="grid-outline" size={28} color="#5856D6" />}

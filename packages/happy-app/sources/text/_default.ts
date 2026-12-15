@@ -368,6 +368,8 @@ export const en = {
         activityGoals: 'Goals',
         activityShell: 'Background commands',
         activityWorkflows: 'Workflows',
+        activityProcesses: 'Processes',
+        activityTasks: 'Tasks',
         activityWakeups: 'Wakeups',
     },
 
@@ -536,6 +538,11 @@ export const en = {
         stopHold: 'Hold to stop',
         modelLabel: 'Model',
         effortLabel: 'Effort',
+        serviceTierLabel: 'Service tier',
+        serviceTier: {
+            regular: 'Standard',
+            priority: 'Fast',
+        },
         attach: 'Attach',
         attachPhotos: 'Photos',
         attachCamera: 'Camera',

@@ -82,6 +82,8 @@ import { fetchFeed } from './apiFeed';
 import { FeedItem } from './feedTypes';
 import { UserProfile } from './friendTypes';
 import { resolveMessageModeMeta, resolveMessageProfileEnv, resolveMessageProxyViaRelay } from './messageMeta';
+import { isRigMetadata } from './rigMetadata';
+import { buildRigUserContent, rigRichContentToAppContent } from './rigAttachments';
 import { loadMessageCache, loadOlderCachedMessages, saveMessageCache, clearMessageCache, clearAllMessageCaches, preloadSessionCacheDB, getCachedLastSeq, compactCacheMessages } from './cache/messageCache';
 import { hydrateWindowRelation, mergePageIntoWindow } from './messageIdentity';
 import { findMessageGaps, type SessionMessageGap } from './messageGaps';
@@ -1866,7 +1868,7 @@ class Sync {
             return;
         }
 
-        const { permissionMode, model, modelProviderId, maxMode, effort, sandboxIsolation } = resolveMessageModeMeta(session);
+        const { permissionMode, model, modelProviderId, maxMode, effort, serviceTier, sandboxIsolation } = resolveMessageModeMeta(session);
         const settings = storage.getState().settings;
         const environmentVariables = resolveMessageProfileEnv(session, settings.profiles ?? []);
         const proxyViaRelay = resolveMessageProxyViaRelay(session, settings.profiles ?? []);
@@ -1906,9 +1908,10 @@ class Sync {
 
         // Create user message content with metadata
         const hasFiles = files && files.length > 0;
+        const isRig = isRigMetadata(session.metadata);
         const content: RawRecord = {
             role: 'user',
-            content: hasFiles ? {
+            content: isRig ? buildRigUserContent(text, hasFiles ? files : undefined) : hasFiles ? {
                 type: 'content',
                 blocks: [
                     ...(text.trim() ? [{ type: 'text' as const, text }] : []),
@@ -1946,6 +1949,7 @@ class Sync {
                 appendSystemPrompt: systemPrompt,
                 ...(maxMode !== undefined ? { maxMode } : {}),
                 ...(effort !== undefined ? { effort } : {}),
+                ...(serviceTier !== undefined ? { serviceTier } : {}),
                 ...(sandboxIsolation !== undefined ? { sandboxIsolation } : {}),
                 profileId: session.profileId ?? null,
                 ...(environmentVariables ? { environmentVariables } : {}),
@@ -1960,13 +1964,10 @@ class Sync {
         // through normalizeRawMessage because session-protocol mode (dev/preview) returns null
         // for role:'user' raw records (they're expected to arrive back as session envelopes).
         const createdAt = Date.now();
-        const optimisticMessage: NormalizedMessage = {
-            id: localId,
-            localId,
-            createdAt,
-            role: 'user',
-            content: hasFiles ? {
-                type: 'content',
+        const optimisticContent = isRig
+            ? rigRichContentToAppContent(text, buildRigUserContent(text, hasFiles ? files : undefined).content)
+            : hasFiles ? {
+                type: 'content' as const,
                 blocks: [
                     ...(text.trim() ? [{ type: 'text' as const, text }] : []),
                     ...(files ?? []).map((f) => ({
@@ -1979,7 +1980,13 @@ class Sync {
                         ...(f.height ? { height: f.height } : {}),
                     })),
                 ],
-            } : { type: 'text', text },
+            } : { type: 'text' as const, text };
+        const optimisticMessage: NormalizedMessage = {
+            id: localId,
+            localId,
+            createdAt,
+            role: 'user',
+            content: optimisticContent,
             isSidechain: false,
             meta: content.meta as MessageMeta | undefined,
         };

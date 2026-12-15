@@ -3,10 +3,11 @@ import { Session } from '@/sync/storageTypes';
 import { useResolvedPermissionIds, useSessionOnline, useSessionRuntimeEntry } from '@/sync/storage';
 import { sessionIsRestarting } from '@/utils/sessionRestart';
 import { sessionRuntimeDisplay, type SessionRuntimeDisplay } from '@/utils/sessionRuntimeStatus';
-import { hasLiveBackgroundWork } from '@/utils/activityTasks';
+import { hasLiveBackgroundWork, hasLiveRigActivity } from '@/utils/activityTasks';
 import { t } from '@/text';
 import { isThinkingFresh } from '@/utils/sessionThinking';
 import { getExpectedSessionStatus, getExpectedStatusSince } from '@/sync/sessionExpectedStatus';
+import { hasPendingRigCommunications } from '@/sync/rigCommunications';
 
 export type SessionState = 'disconnected' | 'restarting' | 'applying' | 'blocked' | 'thinking' | 'background' | 'waiting' | 'permission_required';
 
@@ -60,9 +61,10 @@ export function useSessionStatus(session: Session): SessionStatus {
     // and an archived session has no socket at all to ask.
     const runtimeDisplay = sessionRuntimeDisplay(useSessionRuntimeEntry(session.id));
     const requests = session.agentState?.requests;
-    const hasPermissions = requests
+    const hasPermissions = (requests
         ? Object.keys(requests).some(id => !resolvedPermissions.has(id))
-        : false;
+        : false)
+        || hasPendingRigCommunications(session.agentState);
 
     const vibingMessage = React.useMemo(() => {
         return vibingMessages[Math.floor(Math.random() * vibingMessages.length)].toLowerCase() + '…';
@@ -156,7 +158,7 @@ export function useSessionStatus(session: Session): SessionStatus {
     const hasBackgroundWork = hasLiveBackgroundWork(
         session.agentState?.backgroundTasks,
         session.agentState?.subagents,
-    );
+    ) || hasLiveRigActivity(session.metadata?.activity);
     if (!sessionThinkingIsFresh(session) && hasBackgroundWork) {
         return {
             state: 'background',

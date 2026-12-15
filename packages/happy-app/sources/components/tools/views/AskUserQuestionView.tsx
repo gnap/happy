@@ -8,6 +8,7 @@ import { sync } from '@/sync/sync';
 import { askUserQuestionAnswers, answerLabels } from '../askUserQuestionResult';
 import { t } from '@/text';
 import { Ionicons } from '@expo/vector-icons';
+import { isRigMetadata } from '@/sync/rigMetadata';
 
 interface QuestionOption {
     label: string;
@@ -179,7 +180,7 @@ function selectionsEqual(a: Map<number, Set<number>>, b: Map<number, Set<number>
     return true;
 }
 
-export const AskUserQuestionView = React.memo<ToolViewProps>(({ tool, sessionId }) => {
+export const AskUserQuestionView = React.memo<ToolViewProps>(({ tool, sessionId, metadata }) => {
     const { theme } = useUnistyles();
     const [selections, setSelections] = React.useState<Map<number, Set<number>>>(() => new Map());
     const [isSubmitting, setIsSubmitting] = React.useState(false);
@@ -248,7 +249,7 @@ export const AskUserQuestionView = React.memo<ToolViewProps>(({ tool, sessionId 
     // 3. Either has a permission id (CLI flow) or the tool is still running
     //    (Cursor / agent-state flow where permission may not be set).
     const hasAnswers = askUserQuestionAnswers(tool.result) !== null;
-    const canInteract = !isSubmitted && !hasAnswers && (!!tool.permission?.id || tool.state === 'running');
+    const canInteract = !isRigMetadata(metadata) && !isSubmitted && !hasAnswers && (!!tool.permission?.id || tool.state === 'running');
 
     // Check if all questions have at least one selection
     const allQuestionsAnswered = questions.every((_, qIndex) => {

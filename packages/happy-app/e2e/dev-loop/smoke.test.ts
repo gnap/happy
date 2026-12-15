@@ -248,7 +248,7 @@ test('the home list can group by project or stay flat', async ({ context, page }
     // Project grouping is the default: the seeded project has its own header.
     await expect(grouping).toContainText('Group by project');
     await page.goto('/');
-    const projectHeader = page.getByTestId('project-group-~/happy-dev-project');
+    const projectHeader = page.getByTestId('project-group-~/happy-dev-project').first();
     await expect(projectHeader).toBeVisible({ timeout: 60_000 });
 
     // Flat keeps the rows but folds the project and machine lines away.
@@ -263,6 +263,78 @@ test('the home list can group by project or stay flat', async ({ context, page }
     await page.goto('/');
     await expect(projectHeader).toBeVisible({ timeout: 60_000 });
     await screenshot(page, 'home-project-grouping');
+});
+
+test('a checkout folds its chats and switches them from the tab strip', async ({ context, page }) => {
+    const fixtureDir = path.dirname(process.env.HAPPY_DEV_LOOP_ACCOUNT!);
+    const readId = (name: string) => fs.readFileSync(path.join(fixtureDir, name), 'utf8').trim();
+    const mainId = readId('happy-dev-project-id');
+    const chat2Id = readId('happy-dev-project-chat-2-id');
+    const chat3Id = readId('happy-dev-project-chat-3-id');
+    const worktreeId = readId('happy-dev-project-worktree-id');
+
+    await page.setViewportSize({ width: 1400, height: 900 });
+    await seedIsolatedAuth(context);
+    await page.goto('/');
+
+    const list = page.getByTestId('sessions-list');
+    const projectGroup = page.getByTestId('project-group-~/happy-dev-project').first();
+    await expect(projectGroup).toBeVisible({ timeout: 60_000 });
+
+    // Two chats in the same directory fold into one sidebar row under the
+    // project's existing header; the worktree checkout stays its own row.
+    const checkoutIds = [mainId, chat2Id, chat3Id];
+    await expect.poll(async () => {
+        let count = 0;
+        for (const id of checkoutIds) count += await page.getByTestId(`session-row-${id}`).count();
+        return count;
+    }).toBe(1);
+    await expect(page.getByTestId(`session-row-${worktreeId}`)).toBeVisible();
+
+    let foldedId = mainId;
+    for (const id of checkoutIds) {
+        if (await page.getByTestId(`session-row-${id}`).count() > 0) foldedId = id;
+    }
+    await page.getByTestId(`session-row-${foldedId}`).click();
+    await expect(page.getByPlaceholder('Type a message ...')).toBeVisible({ timeout: 60_000 });
+    const firstId = decodeURIComponent(new URL(page.url()).pathname.split('/').filter(Boolean).pop() ?? '');
+
+    const tabs = page.getByTestId('worktree-tabs');
+    await expect(tabs).toBeVisible();
+    const tabIds = await tabs
+        .locator('[data-testid^="worktree-tab-"]')
+        .evaluateAll((elements) => elements.map((element) => (element.getAttribute('data-testid') ?? '').replace('worktree-tab-', '')));
+    expect(tabIds).toEqual(expect.arrayContaining(checkoutIds));
+    expect(tabIds).toContain(firstId);
+    await expect(page.getByTestId(`worktree-tab-${firstId}`)).toHaveAttribute('aria-selected', 'true');
+
+    const secondId = checkoutIds.find((id) => id !== firstId)!;
+    await page.getByTestId(`worktree-tab-${secondId}`).click();
+    await expect.poll(() => decodeURIComponent(new URL(page.url()).pathname.split('/').filter(Boolean).pop() ?? '')).toBe(secondId);
+    await expect(page.getByPlaceholder('Type a message ...')).toBeVisible();
+    await expect(tabs).toBeVisible();
+    await expect(page.getByTestId(`worktree-tab-${secondId}`)).toHaveAttribute('aria-selected', 'true');
+    await screenshot(page, 'chat-tabs');
+
+    // A single-chat checkout keeps the floating strip for its `+` new-chat control.
+    await page.getByTestId(`session-row-${worktreeId}`).click();
+    await expect.poll(() => decodeURIComponent(new URL(page.url()).pathname.split('/').filter(Boolean).pop() ?? '')).toBe(worktreeId);
+    await expect(page.getByPlaceholder('Type a message ...')).toBeVisible({ timeout: 60_000 });
+    await expect(page.getByTestId('worktree-tabs')).toBeVisible();
+
+    // Long press on `+` opens the full composer, prefilled from this chat's directory.
+    const add = page.getByTestId('worktree-new-chat');
+    await expect(add).toBeVisible();
+    await add.click({ delay: 600 });
+    await expect(page.getByTestId('new-session-dialog')).toBeVisible({ timeout: 60_000 });
+    const dialog = page.getByTestId('new-session-dialog');
+    await expect(dialog.getByTestId('new-session-row-path')).toContainText('happy-dev-project/.dev/worktree/feature');
+    await expect(dialog.getByTestId('new-session-row-agent')).toContainText('Claude');
+    await expect(dialog.getByTestId('new-session-row-sandbox')).toContainText('Strict');
+    await expect(dialog.getByTestId('composer-model-selector')).toContainText('DeepSeek (Reasoner)');
+    await expect(dialog.getByTestId('composer-model-selector')).toContainText('Sonnet');
+    await expect(dialog.getByTestId('composer-permission')).toContainText('Accept Edits');
+    void list;
 });
 
 test('the desktop sidebars are resizable', async ({ context, page }) => {
@@ -562,6 +634,15 @@ test('a Happy Agent composer offers its own models, reasoning levels and live pe
 
     await expect(page.getByTestId('rig-fixture-model')).toHaveText('model: openai:gpt-6-astra');
     await expect(page.getByTestId('rig-fixture-effort')).toHaveText('effort: low · levels: low,high');
+    await expect(page.getByTestId('rig-fixture-service-tier')).toHaveText('service tier: regular');
+
+    // Service tier belongs to the selected model; only that model's tiers are offered.
+    await page.getByTestId('composer-model-selector').click();
+    await page.getByTestId('model-menu-service-tier').click();
+    await expect(page.getByTestId('service-tier-option-regular')).toBeVisible();
+    await expect(page.getByTestId('service-tier-option-priority')).toBeVisible();
+    await page.getByTestId('service-tier-option-priority').click();
+    await expect(page.getByTestId('rig-fixture-service-tier')).toHaveText('service tier: priority');
 
     // Reasoning levels belong to the selected model.
     await page.getByTestId('composer-model-selector').click();
@@ -584,6 +665,26 @@ test('a Happy Agent composer offers its own models, reasoning levels and live pe
     await expect(page.getByTestId('rig-fixture-permission')).toHaveText('permission: full_access');
 
     await screenshot(page, 'rig-composer');
+});
+
+test('a Happy Agent question card answers with labels and custom text through the communication RPC shape', async ({ context, page }) => {
+    await seedIsolatedAuth(context);
+    await page.goto('/dev/rig-question');
+
+    await expect(page.getByTestId('rig-question-fixture')).toBeVisible({ timeout: 30_000 });
+    await expect(page.getByTestId('rig-communication-submit')).toHaveAttribute('aria-disabled', 'true');
+
+    await page.getByTestId('rig-communication-option-target-1').click();
+    await page.getByTestId('rig-communication-option-features-0').click();
+    await page.getByTestId('rig-communication-option-features-1').click();
+    await page.getByTestId('rig-communication-custom-features').fill('Tests');
+    await page.getByTestId('rig-communication-submit').click();
+
+    await expect(page.getByTestId('rig-question-result')).toContainText('answered question-1');
+    await expect(page.getByTestId('rig-question-result')).toContainText('"options":["Production"]');
+    await expect(page.getByTestId('rig-question-result')).toContainText('"options":["Docs","API"]');
+    await expect(page.getByTestId('rig-question-result')).toContainText('"custom":"Tests"');
+    await screenshot(page, 'rig-question');
 });
 
 test('settings groups use the flat item rhythm', async ({ context, page }) => {

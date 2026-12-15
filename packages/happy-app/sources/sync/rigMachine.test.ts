@@ -4,6 +4,7 @@ import {
     findRigMachineModel,
     findRigMachinePermissionMode,
     getRigMachineCatalog,
+    getRigMachineSpawnSelection,
     isRigMachineMetadata,
 } from './rigMachine';
 
@@ -102,5 +103,26 @@ describe('Happy Agent machine catalog', () => {
         expect(findRigMachinePermissionMode(catalog, 'full_access')?.key).toBe('full_access');
         expect(findRigMachinePermissionMode(catalog, 'missing')?.key).toBe('auto');
         expect(findRigMachineModel(null, 'anything')).toBeUndefined();
+    });
+
+    it('resolves the quick-start spawn selection from catalog defaults and overrides', () => {
+        const catalog = getRigMachineCatalog(machine());
+        expect(getRigMachineSpawnSelection(catalog)).toEqual({
+            providerId: 'deepseek',
+            modelId: 'claude-code/default',
+            effort: 'medium',
+            permissionMode: 'auto',
+        });
+        expect(getRigMachineSpawnSelection(catalog, {
+            modelKey: 'openai:gpt-6-astra',
+            permissionMode: 'full_access',
+        })).toEqual({
+            providerId: 'openai',
+            modelId: 'gpt-6-astra',
+            effort: 'high',
+            permissionMode: 'full_access',
+        });
+        expect(getRigMachineSpawnSelection(null)).toBeNull();
+        expect(getRigMachineSpawnSelection(getRigMachineCatalog(machine({ capabilities: { newSession: false } })))).toBeNull();
     });
 });

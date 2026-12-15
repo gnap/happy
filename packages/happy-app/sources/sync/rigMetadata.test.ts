@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { Metadata } from './storageTypes';
 import {
+    getRigAttachmentPolicy,
     getRigCurrentModel,
     getRigModels,
     getRigPermissionModes,
@@ -8,10 +9,16 @@ import {
     getRigReasoningSelection,
     getRigSelectedModelKey,
     getRigSelectedPermissionMode,
+    getRigSelectedServiceTier,
+    getRigServiceTiers,
+    isRigAbortEnabled,
     isRigMetadata,
     isRigMetadataV1,
+    isRigSteeringEnabled,
     normalizeRigPermissionMode,
     parseRigModelKey,
+    rigAllowsAttachment,
+    rigMediaTypeMatches,
     rigModelKey,
     sortRigModelsForPicker,
 } from './rigMetadata';
@@ -237,5 +244,82 @@ describe('rig metadata', () => {
             permissionMode: 'workspace_write',
         });
         expect(getRigSelectedPermissionMode(mirrors)).toBe('auto');
+    });
+
+    it('reads attachment capabilities and enforces media type and size', () => {
+        const metadata = rigMetadata({
+            capabilities: {
+                modelSelection: true,
+                reasoningSelection: true,
+                permissionModeSelection: true,
+                attachments: { enabled: true, maxBytes: 1_000, mediaTypes: ['image/*'] },
+            },
+        });
+        expect(getRigAttachmentPolicy(metadata)).toEqual({
+            enabled: true,
+            maxBytes: 1_000,
+            mediaTypes: ['image/*'],
+        });
+        expect(rigAllowsAttachment(metadata, 'image/png', 500)).toBe(true);
+        expect(rigAllowsAttachment(metadata, 'image/jpeg; charset=binary', 1_000)).toBe(true);
+        expect(rigAllowsAttachment(metadata, 'image/png', 1_001)).toBe(false);
+        expect(rigAllowsAttachment(metadata, 'application/pdf', 100)).toBe(false);
+        expect(rigAllowsAttachment(rigMetadata(), 'image/png', 10)).toBe(false);
+        expect(getRigAttachmentPolicy({ ...rigMetadata({ capabilities: {} }) })).toEqual({
+            enabled: false,
+            mediaTypes: [],
+        });
+        expect(rigMediaTypeMatches(['image/*'], 'image/webp')).toBe(true);
+        expect(rigMediaTypeMatches(['*/*'], 'text/plain')).toBe(true);
+        expect(rigMediaTypeMatches(['image/png'], 'image/jpeg')).toBe(false);
+        expect(rigAllowsAttachment(rigMetadata({ client: { id: 'cli' } }), 'image/png', 1)).toBe(false);
+    });
+
+    it('gates abort and steering from capabilities', () => {
+        expect(isRigAbortEnabled(rigMetadata())).toBe(true);
+        expect(isRigAbortEnabled(rigMetadata({ capabilities: { abort: false } }))).toBe(false);
+        expect(isRigSteeringEnabled(rigMetadata())).toBe(true);
+        expect(isRigSteeringEnabled(rigMetadata({ capabilities: { steering: false } }))).toBe(false);
+        expect(isRigAbortEnabled(rigMetadata({ client: { id: 'cli' } }))).toBe(true);
+    });
+
+    it('reads per-model service tiers and the selected regular/tier value', () => {
+        const metadata = rigMetadata({
+            draft: {
+                effort: 'high',
+                modelId: 'gpt-6-astra',
+                permissionMode: 'auto',
+                providerId: 'openai',
+                serviceTier: 'priority',
+            },
+        });
+        expect(getRigServiceTiers(metadata, 'openai:gpt-6-astra')).toEqual(['priority']);
+        expect(getRigServiceTiers(metadata, 'deepseek:claude-code/default')).toEqual([]);
+        expect(getRigSelectedServiceTier(metadata, 'openai:gpt-6-astra')).toBe('priority');
+        expect(getRigSelectedServiceTier(metadata, 'deepseek:claude-code/default')).toBeUndefined();
+
+        const regular = rigMetadata({
+            draft: null,
+            lastMode: {
+                modelId: 'gpt-6-astra',
+                providerId: 'openai',
+                effort: 'low',
+                permissionMode: 'auto',
+                serviceTier: null,
+            },
+        });
+        expect(getRigSelectedServiceTier(regular, 'openai:gpt-6-astra')).toBeNull();
+
+        const unsupported = rigMetadata({
+            draft: { ...metadata.draft, serviceTier: 'ultra' },
+        });
+        expect(getRigSelectedServiceTier(unsupported, 'openai:gpt-6-astra')).toBeNull();
+
+        const accepted = rigMetadata({
+            draft: null,
+            lastMode: null,
+            session: { status: 'idle', modelLocked: false, permissionMode: 'auto', serviceTier: 'priority' },
+        });
+        expect(getRigSelectedServiceTier(accepted, 'openai:gpt-6-astra')).toBe('priority');
     });
 });

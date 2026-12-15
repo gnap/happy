@@ -29,6 +29,7 @@ import { t } from '@/text';
 import { isVersionSupported, MINIMUM_CLI_VERSION, isSessionRestartRecommended } from '@/utils/versionUtils';
 import { CodeView } from '@/components/CodeView';
 import { Session } from '@/sync/storageTypes';
+import { isRigMetadata, isRigPermissionSelectionEnabled } from '@/sync/rigMetadata';
 import { useHappyAction } from '@/hooks/useHappyAction';
 import { HappyError } from '@/utils/errors';
 import { getCachedLastSeq, subscribeToCachedLastSeq } from '@/sync/cache/messageCache';
@@ -181,6 +182,10 @@ function SessionInfoContent({ session }: { session: Session }) {
     const devModeEnabled = __DEV__;
     const sessionName = getSessionName(session);
     const sessionStatus = useSessionStatus(session);
+    const isRig = isRigMetadata(session.metadata);
+    const canUseProfiles = !isRig;
+    const canUseSandbox = !isRig;
+    const canRestart = !isRig || session.metadata?.capabilities?.resume === true;
     /**
      * What the owning machine last said about this session's lifecycle, and what that adds up to.
      *
@@ -643,25 +648,31 @@ function SessionInfoContent({ session }: { session: Session }) {
                 )}
 
                 <ItemGroup title={t('session.sessionSettings')}>
-                    <Item
-                        title={currentProfile?.name ?? t('agentInput.profile.none')}
-                        subtitle={t('agentInput.profileLabel')}
-                        icon={<Ionicons name="person-outline" size={29} color="#007AFF" />}
-                        onPress={handleChooseProfile}
-                    />
-                    <Item
-                        title={currentPermissionMode?.name ?? t('agentInput.permissionMode.default')}
-                        subtitle={currentPermissionMode?.description ?? t('agentInput.permissionMode.title')}
-                        icon={<Ionicons name="shield-checkmark-outline" size={29} color="#007AFF" />}
-                        onPress={handleChoosePermissionMode}
-                    />
-                    <Item
-                        title={SANDBOX_ISOLATION_LABELS[currentSandboxIsolation]}
-                        subtitle={t('sandbox.isolationTitle')}
-                        icon={<Ionicons name="cube-outline" size={29} color="#007AFF" />}
-                        onPress={handleChooseSandboxIsolation}
-                        showDivider={false}
-                    />
+                    {canUseProfiles && (
+                        <Item
+                            title={currentProfile?.name ?? t('agentInput.profile.none')}
+                            subtitle={t('agentInput.profileLabel')}
+                            icon={<Ionicons name="person-outline" size={29} color="#007AFF" />}
+                            onPress={handleChooseProfile}
+                        />
+                    )}
+                    {isRigPermissionSelectionEnabled(session.metadata) && (
+                        <Item
+                            title={currentPermissionMode?.name ?? t('agentInput.permissionMode.default')}
+                            subtitle={currentPermissionMode?.description ?? t('agentInput.permissionMode.title')}
+                            icon={<Ionicons name="shield-checkmark-outline" size={29} color="#007AFF" />}
+                            onPress={handleChoosePermissionMode}
+                        />
+                    )}
+                    {canUseSandbox && (
+                        <Item
+                            title={SANDBOX_ISOLATION_LABELS[currentSandboxIsolation]}
+                            subtitle={t('sandbox.isolationTitle')}
+                            icon={<Ionicons name="cube-outline" size={29} color="#007AFF" />}
+                            onPress={handleChooseSandboxIsolation}
+                            showDivider={false}
+                        />
+                    )}
                 </ItemGroup>
 
                 {session.latestUsage && (
@@ -698,6 +709,7 @@ function SessionInfoContent({ session }: { session: Session }) {
                         use — the same baseline the machine page shows. A label that is always on says
                         nothing, which is how a session running the current build came to be told it
                         needed updating and why nobody could tell what the rule was. */}
+                    {canRestart && (
                     <Item
                         title={t('sessionInfo.restartSession')}
                         subtitle={(() => {
@@ -712,6 +724,7 @@ function SessionInfoContent({ session }: { session: Session }) {
                         icon={<Ionicons name="sync-circle-outline" size={29} color="#FF9500" />}
                         onPress={handleRestartSession}
                     />
+                    )}
                     <Item
                         title={t('session.subagents')}
                         icon={<Ionicons name="git-branch-outline" size={29} color="#5856D6" />}

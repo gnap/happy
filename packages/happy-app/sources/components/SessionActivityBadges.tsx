@@ -6,8 +6,8 @@ import { Text } from '@/components/StyledText';
 import { Typography } from '@/constants/Typography';
 import { t } from '@/text';
 import { GOAL_STATUS_ICONS, type GoalStatus } from '@/utils/goalUtils';
-import { activityTasksForDisplay, activityTaskText, groupActivityTasks, subagentActivityTasks, type ActivityGroup, type ActivityTask } from '@/utils/activityTasks';
-import type { AgentState } from '@/sync/storageTypes';
+import { activityTasksForDisplay, activityTaskText, canonicalActivityType, groupActivityTasks, rigActivityTasks, subagentActivityTasks, type ActivityGroup, type ActivityTask } from '@/utils/activityTasks';
+import type { AgentState, RigActivity } from '@/sync/storageTypes';
 import { nextCronFire } from '@/utils/cron';
 import { ActivityBubble, type ActivityDetailSection } from '@/components/ActivityBubble';
 
@@ -55,6 +55,8 @@ const KIND_LABELS: Record<string, () => string> = {
     monitor: () => t('session.activityMonitors'),
     shell: () => t('session.activityShell'),
     workflow: () => t('session.activityWorkflows'),
+    process: () => t('session.activityProcesses'),
+    task: () => t('session.activityTasks'),
     // A wakeup is not work running now, but it is what the session is waiting on — the same
     // question the bubble answers for a monitor.
     wakeup: () => t('session.activityWakeups'),
@@ -140,6 +142,7 @@ export const SessionActivityBadges = React.memo(function SessionActivityBadges({
     subagents,
     goal,
     crons,
+    rigActivity,
     /** Row-sized rather than input-bar-sized. */
     compact = false,
     /** Whether the badges answer a gesture and open a bubble. Off in the session list, where the row owns them. */
@@ -154,6 +157,8 @@ export const SessionActivityBadges = React.memo(function SessionActivityBadges({
     tasks?: ActivityTask[] | null;
     /** Canonical sub-agent records; the badge's subagent group comes from here, not tasks. */
     subagents?: AgentState['subagents'] | null;
+    /** Happy Agent activity counts, when the session publishes them. */
+    rigActivity?: RigActivity | null;
     goal?: ActivityGoal | null;
     /** Pending scheduled jobs: a countdown to the next one is the thing a reader wants. */
     crons?: Record<string, { schedule: string; recurring: boolean; nextFireAt?: number; prompt?: string }> | null;
@@ -186,9 +191,23 @@ export const SessionActivityBadges = React.memo(function SessionActivityBadges({
     ));
     // Sub-agents have their own badge and bubble; the background count is only the work that is
     // not an addressable agent, so the same agent is never counted twice.
-    const groups = groupActivityTasks(activityTasksForDisplay(liveTasks, null));
+    const rigTasks = rigActivityTasks(rigActivity, {
+        agents: t('session.activityAgents'),
+        workflows: t('session.activityWorkflows'),
+        processes: t('session.activityProcesses'),
+        tasks: t('session.activityTasks'),
+    });
+    const rigSubagentTasks = rigTasks.filter((task) => canonicalActivityType(task.type) === 'subagent');
+    const rigOtherTasks = rigTasks.filter((task) => canonicalActivityType(task.type) !== 'subagent');
+    const groups = groupActivityTasks([
+        ...activityTasksForDisplay(liveTasks, null),
+        ...rigOtherTasks,
+    ]);
     const running = groups.reduce((total, group) => total + group.tasks.length, 0);
-    const subagentGroups = groupActivityTasks(subagentActivityTasks(subagents));
+    const subagentGroups = groupActivityTasks([
+        ...subagentActivityTasks(subagents),
+        ...rigSubagentTasks,
+    ]);
     const runningSubagents = subagentGroups.reduce((total, group) => total + group.tasks.length, 0);
     const active = goal ?? null;
     const cronList = Object.values(crons ?? {});

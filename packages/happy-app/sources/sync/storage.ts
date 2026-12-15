@@ -71,7 +71,7 @@ import { LocalSettings, applyLocalSettings } from "./localSettings";
 import { Purchases, customerInfoToPurchases } from "./purchases";
 import { Profile } from "./profile";
 import { UserProfile, RelationshipUpdatedEvent } from "./friendTypes";
-import { loadSettings, loadLocalSettings, saveLocalSettings, saveSettings, loadPurchases, savePurchases, loadProfile, saveProfile, loadSessionDrafts, saveSessionDrafts, loadSessionPermissionModes, saveSessionPermissionModes, loadSessionModelModes, saveSessionModelModes, loadSessionMaxModes, saveSessionMaxModes, loadSessionProfileIds, saveSessionProfileIds, loadSessionSandboxIsolations, saveSessionSandboxIsolations, loadRelayEndpoints, saveRelayEndpoints, loadDeletedSessions, saveDeletedSessions, loadDeletedSessionUids, saveDeletedSessionUids } from "./persistence";
+import { loadSettings, loadLocalSettings, saveLocalSettings, saveSettings, loadPurchases, savePurchases, loadProfile, saveProfile, loadSessionDrafts, saveSessionDrafts, loadSessionPermissionModes, saveSessionPermissionModes, loadSessionModelModes, saveSessionModelModes, loadSessionMaxModes, saveSessionMaxModes, loadSessionServiceTiers, saveSessionServiceTiers, loadSessionProfileIds, saveSessionProfileIds, loadSessionSandboxIsolations, saveSessionSandboxIsolations, loadRelayEndpoints, saveRelayEndpoints, loadDeletedSessions, saveDeletedSessions, loadDeletedSessionUids, saveDeletedSessionUids } from "./persistence";
 import type { PermissionModeKey } from '@/components/PermissionModeSelector';
 import type { CustomerInfo } from './revenueCat/types';
 import React from "react";
@@ -419,6 +419,8 @@ interface StorageState {
     clearSessionMaxMode: (sessionId: string) => void;
     updateSessionThinkingLevel: (sessionId: string, level: string | null) => void;
     clearSessionThinkingLevel: (sessionId: string) => void;
+    updateSessionServiceTier: (sessionId: string, tier: string | null) => void;
+    clearSessionServiceTier: (sessionId: string) => void;
     updateSessionProfileId: (sessionId: string, profileId: string | null) => void;
     clearSessionProfileId: (sessionId: string) => void;
     /** Clear in-memory profileId override at turn end so remote metadata wins next resolution. MMKV is preserved for cold-start fallback. */
@@ -559,6 +561,7 @@ function sameListRowSession(previous: Session, next: Session): boolean {
         && previous.modelMode === next.modelMode
         && previous.maxMode === next.maxMode
         && previous.thinkingLevel === next.thinkingLevel
+        && previous.serviceTier === next.serviceTier
         && previous.profileId === next.profileId
         && previous.sandboxIsolation === next.sandboxIsolation
         && previous.todos === next.todos
@@ -1270,6 +1273,7 @@ export const storage = create<StorageState>()((set, get) => {
             const savedPermissionModes = loadSessionPermissionModes();
             const savedModelModes = loadSessionModelModes();
             const savedMaxModes = loadSessionMaxModes();
+            const savedServiceTiers = loadSessionServiceTiers();
             const savedProfileIds = loadSessionProfileIds();
             const savedSandboxIsolations = loadSessionSandboxIsolations();
 
@@ -1366,6 +1370,14 @@ export const storage = create<StorageState>()((set, get) => {
                             : metadataMaxMode !== undefined
                                 ? metadataMaxMode
                                 : session.maxMode ?? undefined;
+                const existingServiceTier = existing?.serviceTier;
+                const savedServiceTier = savedServiceTiers[session.id];
+                const resolvedServiceTier =
+                    existingServiceTier !== undefined
+                        ? existingServiceTier
+                        : savedServiceTier !== undefined
+                            ? savedServiceTier
+                            : session.serviceTier;
                 const existingProfileId = existing?.profileId;
                 const savedProfileId = savedProfileIds[session.id];
                 // '__none__' sentinel means user explicitly chose 'No Profile'.
@@ -1409,6 +1421,7 @@ export const storage = create<StorageState>()((set, get) => {
                     permissionMode: resolvedPermissionMode,
                     modelMode: resolvedModelMode,
                     maxMode: resolvedMaxMode,
+                    serviceTier: resolvedServiceTier,
                     profileId: resolvedProfileId,
                     sandboxIsolation: resolvedSandboxIsolation,
                     todos: resolvedTodos,
@@ -2126,6 +2139,30 @@ export const storage = create<StorageState>()((set, get) => {
 
             sessionLive.set(sessionId, { ...session, thinkingLevel: undefined });
         },
+        updateSessionServiceTier: (sessionId: string, tier: string | null) => {
+            const session = sessionLive.get(sessionId);
+            if (!session) return;
+
+            sessionLive.set(sessionId, { ...session, serviceTier: tier });
+
+            const allTiers: Record<string, string | null> = {};
+            Object.entries(sessionLive.snapshot()).forEach(([id, sess]) => {
+                if (sess.serviceTier !== undefined) {
+                    allTiers[id] = sess.serviceTier;
+                }
+            });
+            saveSessionServiceTiers(allTiers);
+        },
+        clearSessionServiceTier: (sessionId: string) => {
+            const tiers = loadSessionServiceTiers();
+            delete tiers[sessionId];
+            saveSessionServiceTiers(tiers);
+
+            const session = sessionLive.get(sessionId);
+            if (!session) return;
+
+            sessionLive.set(sessionId, { ...session, serviceTier: undefined });
+        },
         updateSessionProfileId: (sessionId: string, profileId: string | null) => {
             // Persist to MMKV. '__none__' sentinel for explicit "No Profile" choice.
             const profileIds = loadSessionProfileIds();
@@ -2571,6 +2608,9 @@ export const storage = create<StorageState>()((set, get) => {
             const maxModes = loadSessionMaxModes();
             delete maxModes[sessionId];
             saveSessionMaxModes(maxModes);
+            const serviceTiers = loadSessionServiceTiers();
+            delete serviceTiers[sessionId];
+            saveSessionServiceTiers(serviceTiers);
             const profileIds = loadSessionProfileIds();
             delete profileIds[sessionId];
             saveSessionProfileIds(profileIds);

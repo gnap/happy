@@ -122,7 +122,10 @@ export const ToolView = ((props: ToolViewProps) => {
     // tool's own screen behind a press. A pending approval and the question
     // form keep their own surface because they are asking, not reporting.
     const pendingApproval = tool.permission?.status === 'pending';
-    const isQuestion = tool.name === 'AskUserQuestion' || tool.name === 'request_user_input';
+    const isRig = props.metadata?.client?.id === 'rig';
+    // A rig's questions are drawn from agentState.communications above the composer; the tool
+    // call itself stays a quiet row instead of showing a second, non-working form here.
+    const isQuestion = !isRig && (tool.name === 'AskUserQuestion' || tool.name === 'request_user_input');
     const isAttachment = tool.name === 'file';
     const isCompact = !pendingApproval && !isQuestion && !isAttachment;
 
