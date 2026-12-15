@@ -124,9 +124,10 @@ and let the chats of one checkout switch as tabs in the session screen.
 
 ## Phase 4 — Sub-agent read-only chat (desktop / new iOS comparison)
 
-Status: planned (next slice after phase 1). The activity rail already lists sub-agents, but
-opening one has never shown its transcript; this phase compares the new desktop / iOS design and
-gets the read-only chat working on real data.
+Status: implemented and verified (2026-12-15). The activity rail lists sub-agents and opens a
+read-only chat whose transcript comes from the daemon log or, for a server-only session, the
+session channel's sub-agent envelopes. Verified by unit tests, the dev-loop web smoke test and
+the iPhone Maestro flow against the seeded server-only fixture.
 
 ### Current state and why it shows no data
 
@@ -179,7 +180,35 @@ gets the read-only chat working on real data.
   - Activity rail sub-agent rows carry status/meta and show the chevron only when a stream or
     chat is actually openable.
 
-### Implementation slices
+### Implemented slices (2026-12-15)
+
+- **Read path:** `sync/subagentStream.ts` — `asSubagentRootMessages` clears the sidechain
+  `parentUUID`/`isSidechain` while keeping content uuids, tool call ids and tool results, so the
+  live reducer draws the child as its own root conversation (raw sidechain orphans; normalized
+  draws text + completed tool rows). `subagentIdOfContent` reads the id from wrapped, canonical
+  `{ type: 'session', data }` and unwrapped envelopes. `sync.loadSubagentStream` tries the daemon
+  log, then filters/decrypts the server's recent session messages; returns `daemon` / `session` /
+  `empty` / `unavailable` distinctly. The page polls slowly for both sources and retries.
+- **Selectors:** `utils/subagents.ts` — `mergeSubagents(records, streams)` joins canonical
+  `agentState.subagents` with `LanSubagentSummary` by id, tolerating either missing; status,
+  elapsed and duration helpers. Unit tests cover join, ordering, status keys and timing.
+  `hooks/useSubagentStreams` fetches the listing when the canonical id/status set changes.
+- **UI:** `agent/[subagentId].tsx` — dynamic child title, meta band (agent type · model,
+  status · elapsed · entries), `MessageView` transcript, distinct loading / empty / unavailable
+  (with retry) states, centred read-only note with no composer/draft/send; `testID`s throughout.
+  `agents.tsx` uses the merged rows and opens records even without a daemon stream.
+  `SessionActivityRail` renders running and settled children with status/meta, glyph and
+  chevron for real sub-agents only (rig synthetic rows stay plain); rail passes `sessionId` into
+  the stream listing hook. Stack routes registered in `(app)/_layout.tsx`; header back has a
+  `header-back` testID for the web lane.
+- **Fixtures/verification:** `scripts/dev-loop.mjs` seeds `happy-dev-subagent` (Task call,
+  subagent envelopes, canonical agentState over the session socket) and writes
+  `.dev-loop/happy-dev-subagent-id` / `happy-dev-subagent-agent-id`. Web smoke test covers rail
+  meta → read-only transcript → no visible composer → back → empty state. Maestro
+  `.maestro/subagent-chat.yml` covers the same on the iPhone simulator. Translations added to all
+  language files and `_default.ts`.
+
+### Implementation slices (original plan)
 
 1. **Read path first (`packages/happy-app/sync`, `utils`):**
    - Fix standalone reduction for a sub-agent page; add a pure helper that filters/normalizes a

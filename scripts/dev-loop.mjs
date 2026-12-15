@@ -46,6 +46,9 @@ const fixtureSessionIdFile = path.join(loopDir, 'happy-dev-session-id');
 const archivedSessionIdFile = path.join(loopDir, 'happy-dev-archived-id');
 /** The project fixture's id, for the iOS grouping flow. */
 const projectSessionIdFile = path.join(loopDir, 'happy-dev-project-id');
+/** The sub-agent fixture's session and child ids, for the iOS read-only chat flow. */
+const subagentSessionIdFile = path.join(loopDir, 'happy-dev-subagent-id');
+const subagentAgentIdFile = path.join(loopDir, 'happy-dev-subagent-agent-id');
 /** The second chat in the project's own checkout, and the worktree chat. */
 const projectChat2IdFile = path.join(loopDir, 'happy-dev-project-chat-2-id');
 const projectChat3IdFile = path.join(loopDir, 'happy-dev-project-chat-3-id');
@@ -440,6 +443,200 @@ async function seedDevSession(account) {
 
     await fsp.writeFile(fixtureSessionIdFile, `${sessionId}\n`, { mode: 0o600 });
     log('seeded the happy-dev-session fixture');
+}
+
+/**
+ * One session with a finished sub-agent and its own transcript, so the read-only sub-agent chat
+ * has real data with no paired daemon.
+ *
+ * The envelopes are the session protocol's shape: a main Task tool call, then the child's own
+ * `subagent`/`taskCall` envelopes (start, text, tool call/result, stop), then the Task result and
+ * turn end. Message ids are stable, so re-running the loop is a no-op; the canonical record in
+ * `agentState.subagents` is written over the session's own socket because the HTTP create route
+ * has no agentState write. The App's reader has no daemon for this session, which is exactly the
+ * server-channel fallback path the sub-agent page is meant to use.
+ */
+async function seedSubagentSession(account) {
+    const secret = Buffer.from(account.secret, 'base64url');
+    const now = Date.now();
+    const subagentId = 'e13niel3tbs7hwpvlpbjojb2';
+    const taskCall = 'dev-loop-task-call';
+    const turn = 'dev-loop-subagent-turn';
+    const metadata = {
+        path: '/tmp/happy-dev-subagent',
+        host: 'dev-loop',
+        version: 'dev-loop',
+        os: 'darwin',
+        machineId: '00000000-0000-4000-8000-000000000000',
+        flavor: 'claude',
+        startedFromDaemon: false,
+        sandbox: null,
+        dangerouslySkipPermissions: false,
+    };
+    const seal = (record) => {
+        const nonce = randomBytes(nacl.secretbox.nonceLength);
+        const ciphertext = nacl.secretbox(Buffer.from(JSON.stringify(record)), nonce, secret);
+        return Buffer.concat([nonce, Buffer.from(ciphertext)]).toString('base64');
+    };
+    const sessionResponse = await fetch(`${serverUrl}/v1/sessions`, {
+        method: 'POST',
+        headers: {
+            authorization: `Bearer ${account.token}`,
+            'content-type': 'application/json',
+        },
+        body: JSON.stringify({ tag: 'happy-dev-subagent', metadata: seal(metadata), agentState: null }),
+    });
+    if (!sessionResponse.ok) {
+        fail(`subagent fixture creation failed: ${sessionResponse.status} ${await sessionResponse.text()}`);
+    }
+    const created = await sessionResponse.json();
+    const sessionId = created?.session?.id;
+    const agentStateVersion = created?.session?.agentStateVersion ?? 0;
+    if (typeof sessionId !== 'string') {
+        fail('subagent fixture creation returned no session id');
+    }
+
+    const envelope = (id, time, role, extra, ev) => ({
+        role: 'session',
+        content: {
+            id,
+            time,
+            role,
+            ...(role === 'agent' ? { turn } : {}),
+            ...extra,
+            ev,
+        },
+        meta: { sentFrom: 'cli' },
+    });
+    const records = [
+        envelope('dev-loop-subagent-prompt', now - 60_000, 'user', {}, {
+            t: 'text',
+            text: 'Audit the parser for edge cases',
+        }),
+        envelope('dev-loop-subagent-turn-start', now - 59_000, 'agent', {}, { t: 'turn-start' }),
+        envelope('dev-loop-subagent-task-call', now - 58_000, 'agent', {}, {
+            t: 'tool-call-start',
+            call: taskCall,
+            name: 'Task',
+            title: 'Audit the parser',
+            description: 'Audit the parser',
+            args: {
+                description: 'Audit the parser',
+                prompt: 'Audit the parser for edge cases',
+                subagent_type: 'Explore',
+            },
+        }),
+        envelope('dev-loop-subagent-start', now - 57_000, 'agent', { subagent: subagentId, taskCall }, {
+            t: 'start',
+            title: 'Audit the parser',
+        }),
+        envelope('dev-loop-subagent-text', now - 56_000, 'agent', { subagent: subagentId, taskCall }, {
+            t: 'text',
+            text: 'I am checking the parser edge cases.',
+        }),
+        envelope('dev-loop-subagent-tool-call', now - 55_000, 'agent', { subagent: subagentId, taskCall }, {
+            t: 'tool-call-start',
+            call: 'dev-loop-subagent-read',
+            name: 'Read',
+            title: 'parser.ts',
+            description: 'Read parser.ts',
+            args: { file_path: '/tmp/happy-dev-subagent/parser.ts' },
+        }),
+        envelope('dev-loop-subagent-tool-result', now - 54_000, 'agent', { subagent: subagentId, taskCall }, {
+            t: 'tool-call-end',
+            call: 'dev-loop-subagent-read',
+            result: 'export function parse(input: string) { return input.trim(); }',
+        }),
+        envelope('dev-loop-subagent-stop', now - 53_000, 'agent', { subagent: subagentId, taskCall }, { t: 'stop' }),
+        envelope('dev-loop-subagent-task-result', now - 52_000, 'agent', {}, {
+            t: 'tool-call-end',
+            call: taskCall,
+            result: 'Audit complete: no issues found.',
+        }),
+        envelope('dev-loop-subagent-reply', now - 51_000, 'agent', {}, {
+            t: 'text',
+            text: 'The parser audit found no issues.',
+        }),
+        envelope('dev-loop-subagent-turn-end', now - 50_000, 'agent', {}, {
+            t: 'turn-end',
+            status: 'completed',
+            reason: 'completed',
+        }),
+    ];
+    const messageResponse = await fetch(`${serverUrl}/v3/sessions/${encodeURIComponent(sessionId)}/messages`, {
+        method: 'POST',
+        headers: {
+            authorization: `Bearer ${account.token}`,
+            'content-type': 'application/json',
+        },
+        body: JSON.stringify({
+            messages: records.map((record) => ({
+                content: seal(record),
+                localId: record.content.id,
+            })),
+        }),
+    });
+    if (!messageResponse.ok) {
+        fail(`subagent fixture messages failed: ${messageResponse.status} ${await messageResponse.text()}`);
+    }
+
+    // Publish the canonical sub-agent record over the session's own socket: the HTTP create route
+    // accepts no agentState write, and the rail/agents page read this record.
+    const { io } = createRequire(import.meta.url)('socket.io-client');
+    const agentState = {
+        subagents: [{
+            id: subagentId,
+            taskCall,
+            agentType: 'Explore',
+            description: 'Audit the parser',
+            status: 'completed',
+            startedAt: now - 57_000,
+            updatedAt: now - 53_000,
+            model: 'claude-sonnet-4-5',
+        }],
+    };
+    const socket = io(serverUrl, {
+        auth: { token: account.token, clientType: 'session-scoped', sessionId },
+        path: '/v1/updates',
+        transports: ['websocket'],
+        reconnection: false,
+        timeout: 10_000,
+    });
+    try {
+        await new Promise((resolve, reject) => {
+            const timer = setTimeout(() => reject(new Error('subagent fixture socket connect timed out')), 15_000);
+            socket.once('connect', () => { clearTimeout(timer); resolve(); });
+            socket.once('connect_error', (error) => { clearTimeout(timer); reject(error); });
+        });
+        let expectedVersion = agentStateVersion;
+        for (let attempt = 0; attempt < 3; attempt += 1) {
+            const answer = await new Promise((resolve, reject) => {
+                const timer = setTimeout(() => reject(new Error('subagent fixture update-state timed out')), 10_000);
+                socket.emit('update-state', {
+                    sid: sessionId,
+                    expectedVersion,
+                    agentState: seal(agentState),
+                }, (response) => {
+                    clearTimeout(timer);
+                    resolve(response);
+                });
+            });
+            if (answer?.result === 'success') {
+                break;
+            }
+            if (answer?.result === 'version-mismatch' && typeof answer.version === 'number' && attempt < 2) {
+                expectedVersion = answer.version;
+                continue;
+            }
+            fail(`subagent fixture agentState update failed: ${JSON.stringify(answer)}`);
+        }
+    } finally {
+        socket.disconnect();
+    }
+
+    await fsp.writeFile(subagentSessionIdFile, `${sessionId}\n`, { mode: 0o600 });
+    await fsp.writeFile(subagentAgentIdFile, `${subagentId}\n`, { mode: 0o600 });
+    log('seeded the happy-dev-subagent fixture');
 }
 
 /**
@@ -1001,6 +1198,7 @@ async function main() {
     const server = await ensureServer(secret);
     const account = await ensureAccount();
     await seedDevSession(account);
+    await seedSubagentSession(account);
     await seedArchivedSession(account);
     await seedProjectSession(account);
     await seedAgySession(account);

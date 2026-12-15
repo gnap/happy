@@ -1075,6 +1075,57 @@ test('the inspector Files and Diff panes render their fixture', async ({ context
     await screenshot(page, 'inspector-files-diff');
 });
 
+test('a sub-agent opens as a read-only chat and falls back to the session channel', async ({ context, page }) => {
+    await page.setViewportSize({ width: 1400, height: 1000 });
+    await seedIsolatedAuth(context);
+    await page.goto('/');
+
+    const row = cacheSessionRow(page, 'happy-dev-subagent');
+    await expect(row).toBeVisible({ timeout: 60_000 });
+    await row.click();
+    await expect(page.getByPlaceholder('Type a message ...')).toBeVisible({ timeout: 60_000 });
+
+    // The server-only fixture has no daemon; its canonical record drives the rail, and opening it
+    // exercises the session-channel fallback for the transcript.
+    await page.getByTestId('session-activity-toggle').click();
+    const rail = page.getByTestId('session-activity-rail');
+    await expect(rail).toBeVisible({ timeout: 60_000 });
+    const subagentRow = page.getByTestId('session-activity-subagent-e13niel3tbs7hwpvlpbjojb2');
+    await expect(subagentRow).toBeVisible({ timeout: 60_000 });
+    await expect(page.getByTestId('session-activity-subagent-meta-e13niel3tbs7hwpvlpbjojb2')).toContainText('Completed');
+    await expect(page.getByTestId('session-activity-subagent-meta-e13niel3tbs7hwpvlpbjojb2')).toContainText('4s');
+    await screenshot(page, 'subagent-rail');
+
+    await subagentRow.click();
+    await expect(page.getByTestId('subagent-chat')).toBeVisible({ timeout: 60_000 });
+    await expect(page.getByTestId('subagent-meta-identity')).toContainText('Explore');
+    await expect(page.getByTestId('subagent-meta-identity')).toContainText('claude-sonnet-4-5');
+    await expect(page.getByTestId('subagent-meta-status')).toContainText('Completed');
+    await expect(page.getByText('I am checking the parser edge cases.')).toBeVisible();
+    await expect(page.getByTestId('subagent-read-only-note')).toContainText('Read-only conversation');
+    await expect(page.getByText('Audit the parser', { exact: true }).last()).toBeVisible();
+    // A child conversation is a read transcript: there is no composer, draft, send or abort.
+    // The parent session stays mounted underneath the pushed route on web, so assert no visible
+    // composer and none inside the sub-agent screen itself.
+    await expect(page.getByTestId('subagent-chat').getByTestId('composer-input')).toHaveCount(0);
+    await expect(page.locator('[data-testid="composer-input"]:visible')).toHaveCount(0);
+    await expect(page.locator('[data-testid="composer-panel"]:visible')).toHaveCount(0);
+    await screenshot(page, 'subagent-read-only-chat');
+
+    await page.getByTestId('header-back').click();
+    await expect(page.getByPlaceholder('Type a message ...')).toBeVisible({ timeout: 60_000 });
+
+    // An id with no envelopes answers "no transcript", not a blank page, and keeps the read-only
+    // frame. (Daemon absent and server channel present is the fixture's exact source decision.)
+    const sessionId = page.url().split('/session/')[1]?.split('/')[0] ?? '';
+    await page.goto(`/session/${sessionId}/agent/bqd8ej8zmbitmvmmuldhk2yu`);
+    await expect(page.getByTestId('subagent-empty')).toBeVisible({ timeout: 60_000 });
+    await expect(page.getByTestId('subagent-empty')).toContainText('No transcript yet');
+    await expect(page.getByTestId('subagent-read-only-note')).toBeVisible();
+    await expect(page.locator('[data-testid="composer-input"]:visible')).toHaveCount(0);
+    await screenshot(page, 'subagent-empty');
+});
+
 test('the activity rail fixture keeps its sections in order', async ({ context, page }) => {
     await page.setViewportSize({ width: 1400, height: 1000 });
     await seedIsolatedAuth(context);

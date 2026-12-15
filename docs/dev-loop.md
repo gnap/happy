@@ -74,7 +74,7 @@ localStorage['mmkv.default\\local-settings'] = JSON.stringify({ channelPriority:
 
 The second entry is what keeps the test off the production relay and off the user's LAN daemons. Screenshots land in `.dev-loop/artifacts/`.
 
-The runner also seeds one layout fixture through the server API: an encrypted session whose path ends in `happy-dev-session`, one user prompt and a settled Edit turn (turn-start, `tool-call-start`, `tool-call-end`, turn-end) in the session-protocol shape. The tag and message local ids are stable, so re-runs load the same row instead of stacking fixtures; the turn sits far enough in the past to settle on first render. The runner writes its session id to `.dev-loop/happy-dev-session-id`, which the iOS flow uses because a fresh database changes the id. A second fixture, `happy-dev-archived`, carries the CLI's `lifecycleState: 'archived'` and a three-day-old turn-end; its id is written to `.dev-loop/happy-dev-archived-id`. A third, `happy-dev-project`, is re-seeded each run as three chats in one checkout plus a chat in a `.dev/worktree/` checkout, so the grouping filter has a real project header (`project-group-~/happy-dev-project`) to show a folded checkout row and a separate worktree row; the ids are written to `.dev-loop/happy-dev-project-id`, `happy-dev-project-chat-2-id`, `happy-dev-project-chat-3-id` and `happy-dev-project-worktree-id`. A fourth, `happy-dev-agy`, carries the `agy` flavor and the ACP-shaped model/thought-level/operating-mode metadata, so the Antigravity session surface can be checked without the `agy` binary. This is what lets the dev-loop suite assert the sidebar, chat, composer, turn, tool-diff, archive, grouping and Antigravity surfaces without a paired daemon.
+The runner also seeds one layout fixture through the server API: an encrypted session whose path ends in `happy-dev-session`, one user prompt and a settled Edit turn (turn-start, `tool-call-start`, `tool-call-end`, turn-end) in the session-protocol shape. The tag and message local ids are stable, so re-runs load the same row instead of stacking fixtures; the turn sits far enough in the past to settle on first render. The runner writes its session id to `.dev-loop/happy-dev-session-id`, which the iOS flow uses because a fresh database changes the id. A second fixture, `happy-dev-archived`, carries the CLI's `lifecycleState: 'archived'` and a three-day-old turn-end; its id is written to `.dev-loop/happy-dev-archived-id`. A third, `happy-dev-project`, is re-seeded each run as three chats in one checkout plus a chat in a `.dev/worktree/` checkout, so the grouping filter has a real project header (`project-group-~/happy-dev-project`) to show a folded checkout row and a separate worktree row; the ids are written to `.dev-loop/happy-dev-project-id`, `happy-dev-project-chat-2-id`, `happy-dev-project-chat-3-id` and `happy-dev-project-worktree-id`. A fourth, `happy-dev-agy`, carries the `agy` flavor and the ACP-shaped model/thought-level/operating-mode metadata, so the Antigravity session surface can be checked without the `agy` binary. A fifth, `happy-dev-subagent`, carries a main Task call, one finished child's `subagent`/`taskCall` envelopes (start, text, tool call/result, stop) and a canonical `agentState.subagents` record written over the session's own socket; the runner writes its session id to `.dev-loop/happy-dev-subagent-id` and the child id to `.dev-loop/happy-dev-subagent-agent-id`. It has no paired daemon, so the sub-agent read-only chat exercises the session-channel fallback instead of the LAN log. This is what lets the dev-loop suite assert the sidebar, chat, composer, turn, tool-diff, archive, grouping, Antigravity and sub-agent surfaces without a paired daemon.
 
 ## iOS lane
 
@@ -157,6 +157,18 @@ it, checks the row appears under its day header, and collapses it again:
 ARCHIVED_SESSION_ID=$(cat .dev-loop/happy-dev-archived-id)
 maestro --device <ios-sim-udid> test -e APP_ID="$APP_ID" \
   -e ARCHIVED_SESSION_ID="$ARCHIVED_SESSION_ID" packages/happy-app/.maestro/archive-toggle.yml
+```
+
+The sub-agent flow opens the seeded `happy-dev-subagent` session, opens the activity rail, taps
+the child row, asserts the read-only transcript has content and no composer, and backs to the
+parent session:
+
+```bash
+SESSION_ID=$(cat .dev-loop/happy-dev-subagent-id)
+SUBAGENT_ID=$(cat .dev-loop/happy-dev-subagent-agent-id)
+maestro --device <ios-sim-udid> test -e APP_ID="$APP_ID" \
+  -e SESSION_ID="$SESSION_ID" -e SUBAGENT_ID="$SUBAGENT_ID" \
+  packages/happy-app/.maestro/subagent-chat.yml
 ```
 
 The grouping flow opens the home filter, selects project grouping, checks the seeded project's

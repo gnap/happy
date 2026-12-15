@@ -13,11 +13,19 @@ import {
     isLiveActivityTask,
     canonicalActivityType,
     rigActivityTasks,
-    subagentActivityTasks,
     type ActivityTask,
 } from '@/utils/activityTasks';
+import {
+    formatSubagentDuration,
+    mergeSubagents,
+    subagentElapsedMs,
+    subagentStatusKey,
+    type SubagentInfo,
+} from '@/utils/subagents';
 import type { AgentState, GitStatus, RigActivity } from '@/sync/storageTypes';
 import { useCountdown, formatCountdown } from '@/hooks/useCountdown';
+import { useElapsedTime } from '@/hooks/useElapsedTime';
+import { useSubagentStreams } from '@/hooks/useSubagentStreams';
 
 type ActivityGoal = { condition: string; status: GoalStatus; reason?: string; iterations?: number };
 
@@ -34,6 +42,7 @@ type Cron = { schedule: string; recurring: boolean; nextFireAt?: number; prompt?
  * Portrait and width-constrained layouts keep the bubbles; this component is not rendered there.
  */
 export const SessionActivityRail = React.memo(function SessionActivityRail({
+    sessionId,
     tasks,
     subagents,
     goal,
@@ -47,6 +56,8 @@ export const SessionActivityRail = React.memo(function SessionActivityRail({
     width = layout.activityRailWidth,
     embedded = false,
 }: {
+    /** When present, asks the machine for per-stream metadata alongside the canonical records. */
+    sessionId?: string;
     tasks?: ActivityTask[] | null;
     subagents?: AgentState['subagents'] | null;
     /** Happy Agent activity counts, when the session publishes them. */
@@ -80,10 +91,12 @@ export const SessionActivityRail = React.memo(function SessionActivityRail({
         ...rigTasks.filter((task) => canonicalActivityType(task.type) !== 'subagent'),
     ];
     const groups = groupActivityTasks(liveTasks);
-    const subagentTasks = [
-        ...subagentActivityTasks(subagents),
-        ...rigTasks.filter((task) => canonicalActivityType(task.type) === 'subagent'),
-    ];
+    const subagentStreams = useSubagentStreams(sessionId, subagents);
+    const subagentRows = React.useMemo(
+        () => mergeSubagents(subagents, subagentStreams),
+        [subagents, subagentStreams],
+    );
+    const rigSubagentTasks = rigTasks.filter((task) => canonicalActivityType(task.type) === 'subagent');
     const cronList = Object.values(crons ?? {});
     const changedFiles = changes
         ? changes.modifiedCount + changes.untrackedCount + changes.stagedCount
@@ -93,7 +106,12 @@ export const SessionActivityRail = React.memo(function SessionActivityRail({
         && changes.lastUpdatedAt > 0
         && (changedFiles > 0 || changes.linesAdded > 0 || changes.linesRemoved > 0)
     );
-    const empty = groups.length === 0 && subagentTasks.length === 0 && !goal && cronList.length === 0 && !hasChanges;
+    const empty = groups.length === 0
+        && subagentRows.length === 0
+        && rigSubagentTasks.length === 0
+        && !goal
+        && cronList.length === 0
+        && !hasChanges;
 
     return (
         <ScrollView
@@ -141,16 +159,17 @@ export const SessionActivityRail = React.memo(function SessionActivityRail({
                 </Section>
             ) : null}
 
-            {subagentTasks.length > 0 ? (
+            {subagentRows.length > 0 || rigSubagentTasks.length > 0 ? (
                 <Section label={t('session.subagents')}>
-                    {subagentTasks.map((task) => (
-                        <SubagentRow
-                            key={task.id}
-                            task={task}
-                            onPress={onOpenSubagent && task.id.startsWith('subagent:')
-                                ? () => onOpenSubagent(task.id.replace(/^subagent:/, ''))
-                                : undefined}
+                    {subagentRows.map((info) => (
+                        <SubagentInfoRow
+                            key={info.id}
+                            info={info}
+                            onPress={onOpenSubagent ? () => onOpenSubagent(info.id) : undefined}
                         />
+                    ))}
+                    {rigSubagentTasks.map((task) => (
+                        <SubagentRow key={task.id} task={task} />
                     ))}
                 </Section>
             ) : null}
@@ -220,25 +239,73 @@ function ChangesRow({ changes, onPress }: { changes: GitStatus; onPress?: () => 
     );
 }
 
-function SubagentRow({ task, onPress }: { task: ActivityTask; onPress?: () => void }) {
+/**
+ * One real sub-agent: canonical record and/or machine stream, with its status and timing.
+ *
+ * Openable whenever its parent session supplies an opener — the chat page answers with either the
+ * daemon log or the session-channel fallback, so a canonical row without a local stream is still
+ * a real conversation. A synthetic rig task stays a plain row (see `SubagentRow`).
+ */
+function SubagentInfoRow({ info, onPress }: { info: SubagentInfo; onPress?: () => void }) {
     const { theme } = useUnistyles();
+    const runningStartedAt = info.status === 'running' ? info.startedAt ?? null : null;
+    const runningSeconds = useElapsedTime(runningStartedAt);
+    const elapsedMs = info.status === 'running'
+        ? (runningStartedAt !== null ? runningSeconds * 1000 : undefined)
+        : subagentElapsedMs(info, Date.now());
+    const statusKey = subagentStatusKey(info.status);
+    const identity = [info.agentType, info.model].filter(Boolean).join(' · ');
+    const meta = [
+        statusKey ? t(statusKey) : undefined,
+        elapsedMs !== undefined ? formatSubagentDuration(elapsedMs) : undefined,
+        info.entries && info.entries > 0
+            ? t('session.subagentEntryCount', { count: info.entries })
+            : undefined,
+    ].filter(Boolean).join(' · ');
+    const running = info.status === 'running';
     const body = (
         <>
-            <View style={[stylesheet.dot, { backgroundColor: '#FF9500' }]} />
+            <Ionicons
+                name="git-branch-outline"
+                size={15}
+                color={running ? '#FF9500' : theme.colors.textSecondary}
+                style={stylesheet.subagentGlyph}
+            />
             <View style={stylesheet.rowBody}>
-                <Text style={stylesheet.rowTitle} numberOfLines={2}>{task.description}</Text>
-                {task.agentType ? <Text style={stylesheet.rowDetail} numberOfLines={1}>{task.agentType}</Text> : null}
+                <Text style={stylesheet.rowTitle} numberOfLines={2}>
+                    {info.description ?? t('session.subagentStream')}
+                </Text>
+                {identity ? <Text style={stylesheet.rowDetail} numberOfLines={1}>{identity}</Text> : null}
+                {meta ? <Text testID={`session-activity-subagent-meta-${info.id}`} style={stylesheet.rowDetail} numberOfLines={1}>{meta}</Text> : null}
             </View>
             {onPress ? <Ionicons name="chevron-forward" size={13} color={theme.colors.textSecondary} /> : null}
         </>
     );
     if (!onPress) {
-        return <View style={stylesheet.row}>{body}</View>;
+        return <View testID={`session-activity-subagent-${info.id}`} style={stylesheet.row}>{body}</View>;
     }
     return (
-        <Pressable onPress={onPress} style={stylesheet.row} hitSlop={4}>
+        <Pressable
+            testID={`session-activity-subagent-${info.id}`}
+            onPress={onPress}
+            style={stylesheet.row}
+            hitSlop={4}
+        >
             {body}
         </Pressable>
+    );
+}
+
+function SubagentRow({ task }: { task: ActivityTask }) {
+    const { theme } = useUnistyles();
+    return (
+        <View style={stylesheet.row}>
+            <View style={[stylesheet.dot, { backgroundColor: '#FF9500' }]} />
+            <View style={stylesheet.rowBody}>
+                <Text style={stylesheet.rowTitle} numberOfLines={2}>{task.description}</Text>
+                {task.agentType ? <Text style={stylesheet.rowDetail} numberOfLines={1}>{task.agentType}</Text> : null}
+            </View>
+        </View>
     );
 }
 
@@ -396,5 +463,8 @@ const stylesheet = StyleSheet.create((theme) => ({
         height: 7,
         borderRadius: 4,
         marginTop: 6,
+    },
+    subagentGlyph: {
+        marginTop: 2,
     },
 }));
