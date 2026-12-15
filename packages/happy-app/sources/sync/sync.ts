@@ -24,6 +24,7 @@ import { registerPushToken } from './apiPush';
 import { Platform, AppState, InteractionManager, type AppStateStatus } from 'react-native';
 import { isRunningOnMac, isRunningInTauri } from '@/utils/platform';
 import { NormalizedMessage, normalizeRawMessage, RawRecord } from './typesRaw';
+import { asSubagentRootMessages, subagentIdOfContent } from './subagentStream';
 import type { MessageMeta } from './typesMessageMeta';
 import { applySettings, Settings, settingsDefaults, settingsParse, SUPPORTED_SCHEMA_VERSION } from './settings';
 import { Profile, profileParse } from './profile';
@@ -6085,6 +6086,93 @@ class Sync {
         page: { kind: 'tail' } | { kind: 'follow'; cursor: string } | { kind: 'older'; before: string },
     ): Promise<LanSessionRead | null> {
         return this.readOverLan(sessionId, page, subagentId);
+    }
+
+    /**
+     * The initial read for a sub-agent's chat.
+     *
+     * The daemon log is the canonical stream while this machine holds one, but a server-only
+     * session (or a daemon that restarted with a short log) has no daemon page even though the
+     * session channel already carries the sub-agent's envelopes. Try the daemon, then derive the
+     * stream from the server's recent messages so the page has a clear answer instead of a blank.
+     * An empty server answer and a missing channel are distinguished: the former is a real "no
+     * transcript", the latter is unavailable rather than empty.
+     */
+    async loadSubagentStream(
+        sessionId: string,
+        subagentId: string,
+    ): Promise<
+        | { source: 'daemon'; read: LanSessionRead }
+        | { source: 'session'; messages: NormalizedMessage[] }
+        | { source: 'empty' }
+        | { source: 'unavailable' }
+    > {
+        const read = await this.readSubagentPage(sessionId, subagentId, { kind: 'tail' });
+        if (read && read.messages.length > 0) {
+            return { source: 'daemon', read };
+        }
+        let fallback: { messages: NormalizedMessage[] } | null = null;
+        try {
+            fallback = await this.readSubagentFromSessionChannel(sessionId, subagentId);
+        } catch (error) {
+            log.log(`💬 loadSubagentStream: session fallback failed for ${sessionId}/${subagentId}: ${String(error)}`);
+        }
+        if (fallback && fallback.messages.length > 0) {
+            return { source: 'session', messages: fallback.messages };
+        }
+        if (read) {
+            return { source: 'daemon', read };
+        }
+        if (fallback) {
+            return { source: 'empty' };
+        }
+        return { source: 'unavailable' };
+    }
+
+    /** The sub-agent envelopes in the server's recent session messages, reduced as roots. */
+    private async readSubagentFromSessionChannel(
+        sessionId: string,
+        subagentId: string,
+    ): Promise<{ messages: NormalizedMessage[] } | null> {
+        const encryption = this.encryption.getSessionEncryption(sessionId);
+        if (!encryption) {
+            return null;
+        }
+        const session = getSession(sessionId);
+        const serverSeq = this.serverAxisSeq(sessionId, session?.seq ?? 0);
+        const afterSeq = serverSeq > 500 ? serverSeq - 500 : 0;
+        const serverSessionId = this.serverIdForRow(sessionId);
+        const response = await apiSocket.request(
+            `/v3/sessions/${serverSessionId}/messages?after_seq=${afterSeq}&limit=500`,
+            this.serverReadOptions(),
+        );
+        if (!response.ok) {
+            log.log(`💬 subagent session fallback: ${sessionId} answered ${response.status}`);
+            return null;
+        }
+        const data = await response.json() as V3GetSessionMessagesResponse;
+        const raw = Array.isArray(data.messages) ? data.messages : [];
+        if (raw.length === 0) {
+            return { messages: [] };
+        }
+        const decryptedMessages = await encryption.decryptMessages(raw);
+        const normalized: NormalizedMessage[] = [];
+        let decryptedCount = 0;
+        for (let i = 0; i < decryptedMessages.length; i++) {
+            const decrypted = decryptedMessages[i];
+            if (!decrypted) continue;
+            decryptedCount += 1;
+            if (subagentIdOfContent(decrypted.content) !== subagentId) continue;
+            const message = normalizeRawMessage(decrypted.id, decrypted.localId, decrypted.createdAt, decrypted.content);
+            if (message) {
+                normalized.push(message);
+            }
+            if ((i + 1) % 25 === 0) {
+                await yieldTask();
+            }
+        }
+        log.log(`💬 subagent session fallback: ${sessionId}/${subagentId} raw=${raw.length} decrypted=${decryptedCount} matched=${normalized.length} after=${afterSeq}`);
+        return { messages: asSubagentRootMessages(normalized) };
     }
 
     /**

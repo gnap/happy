@@ -8,15 +8,16 @@ import { ItemList } from '@/components/ItemList';
 import { sync } from '@/sync/sync';
 import { useSession } from '@/sync/storage';
 import type { LanSubagentSummary } from '@/sync/lan/types';
+import { mergeSubagents, subagentStatusKey } from '@/utils/subagents';
 import { t } from '@/text';
 
 /**
  * The sub-agents this session knows about.
  *
- * The list comes from the canonical records in `agentState.subagents`, joined with the daemon's
- * independent stream listing by the same id. A record with no stream is still a real sub-agent —
- * the provider ran it before per-agent streams existed, or the transcript has not been written —
- * so it is listed but cannot be opened.
+ * The list joins the canonical records in `agentState.subagents` with the daemon's independent
+ * stream listing by the same id. A record with no daemon stream is still a real sub-agent, and
+ * still opens: the chat page falls back to the session channel's envelopes and says when there is
+ * no transcript rather than leaving the row dead.
  */
 export default React.memo(() => {
     const { id: sessionId } = useLocalSearchParams<{ id: string }>();
@@ -42,44 +43,15 @@ export default React.memo(() => {
         };
     }, [sessionId]);
 
-    const rows = React.useMemo(() => {
-        const live = session?.agentState?.subagents ?? [];
-        const liveById = new Map(live.map((subagent) => [subagent.id, subagent]));
-        const byId = new Map((streams ?? []).map((stream) => [stream.subagent, stream]));
-        const merged = [
-            ...live.map((subagent) => {
-                const stream = byId.get(subagent.id);
-                return {
-                    id: subagent.id,
-                    description: subagent.description,
-                    agentType: subagent.agentType,
-                    status: subagent.status,
-                    taskCall: subagent.taskCall ?? stream?.taskCall,
-                    entries: stream?.entries ?? 0,
-                    hasStream: stream !== undefined,
-                    at: subagent.startedAt,
-                };
-            }),
-            ...(streams ?? [])
-                .filter((stream) => !liveById.has(stream.subagent))
-                .map((stream) => ({
-                    id: stream.subagent,
-                    description: stream.description ?? stream.taskCall ?? stream.subagent,
-                    agentType: stream.agentType,
-                    status: stream.status,
-                    taskCall: stream.taskCall,
-                    entries: stream.entries,
-                    hasStream: true,
-                    at: stream.firstAt,
-                })),
-        ];
-        return merged.sort((a, b) => a.at - b.at || a.id.localeCompare(b.id));
-    }, [session?.agentState?.subagents, streams]);
+    const rows = React.useMemo(() => mergeSubagents(
+        session?.agentState?.subagents,
+        streams,
+    ), [session?.agentState?.subagents, streams]);
 
     return (
         <>
             <Stack.Screen options={{ title: t('session.subagents') }} />
-            <ItemList style={{ flex: 1 }}>
+            <ItemList testID="agents-list" style={{ flex: 1 }}>
                 {!loaded ? (
                     <View style={{ paddingTop: 40, alignItems: 'center' }}>
                         <ActivityIndicator size="small" color={theme.colors.textSecondary} />
@@ -87,12 +59,19 @@ export default React.memo(() => {
                 ) : rows.length > 0 ? (
                     rows.map((row) => {
                         const running = row.status === 'running';
+                        const statusKey = subagentStatusKey(row.status);
+                        const identity = [row.agentType, row.model].filter(Boolean).join(' · ');
+                        const subtitle = identity || row.taskCall || undefined;
+                        const detail = row.entries !== undefined && row.entries > 0
+                            ? String(row.entries)
+                            : statusKey ? t(statusKey) : undefined;
                         return (
                             <Item
                                 key={row.id}
-                                title={row.description}
-                                subtitle={row.agentType ?? row.taskCall ?? undefined}
-                                detail={String(row.entries)}
+                                testID={`agent-row-${row.id}`}
+                                title={row.description ?? t('session.subagentStream')}
+                                subtitle={subtitle}
+                                detail={detail}
                                 icon={(
                                     <Ionicons
                                         name="git-branch-outline"
@@ -100,10 +79,7 @@ export default React.memo(() => {
                                         color={running ? '#FF9500' : theme.colors.textSecondary}
                                     />
                                 )}
-                                disabled={!row.hasStream}
-                                onPress={row.hasStream
-                                    ? () => router.push(`/session/${sessionId}/agent/${row.id}`)
-                                    : undefined}
+                                onPress={() => router.push(`/session/${sessionId}/agent/${row.id}`)}
                             />
                         );
                     })

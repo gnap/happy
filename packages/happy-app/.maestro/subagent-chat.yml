@@ -1,0 +1,71 @@
+appId: ${APP_ID}
+---
+# The read-only sub-agent chat from the seeded server-only fixture, on the dev-loop simulator.
+#
+#   SESSION_ID=$(cat .dev-loop/happy-dev-subagent-id)
+#   SUBAGENT_ID=$(cat .dev-loop/happy-dev-subagent-agent-id)
+#   APP_ID=$(plutil -extract CFBundleIdentifier raw .dev-loop/ios-build/Happydev.app/Info.plist)
+#   maestro --device <ios-sim-udid> -e APP_ID="$APP_ID" \
+#     -e SESSION_ID="$SESSION_ID" -e SUBAGENT_ID="$SUBAGENT_ID" \
+#     test packages/happy-app/.maestro/subagent-chat.yml
+- stopApp
+- launchApp:
+    stopApp: true
+- extendedWaitUntil:
+    visible:
+      id: "home-account-pill"
+    timeout: 120000
+- scrollUntilVisible:
+    element:
+      id: "session-row-${SESSION_ID}"
+    direction: DOWN
+    timeout: 60000
+- tapOn:
+    id: "session-row-${SESSION_ID}"
+- extendedWaitUntil:
+    visible:
+      id: "composer-input"
+    timeout: 60000
+- tapOn:
+    id: "session-activity-toggle"
+- extendedWaitUntil:
+    visible:
+      id: "session-inspector"
+    timeout: 30000
+- waitForAnimationToEnd
+- extendedWaitUntil:
+    visible:
+      id: "session-activity-subagent-${SUBAGENT_ID}"
+    timeout: 30000
+- takeScreenshot: "subagent-rail"
+- tapOn:
+    id: "session-activity-subagent-${SUBAGENT_ID}"
+- extendedWaitUntil:
+    visible:
+      id: "subagent-chat"
+    timeout: 30000
+- extendedWaitUntil:
+    visible:
+      id: "subagent-read-only-note"
+    timeout: 30000
+- assertVisible:
+    id: "subagent-transcript"
+- assertNotVisible:
+    id: "composer-input"
+- waitForAnimationToEnd
+- takeScreenshot: "subagent-read-only-chat"
+- tapOn: "Back|返回"
+- extendedWaitUntil:
+    visible:
+      id: "chat-title"
+    timeout: 30000
+- takeScreenshot: "subagent-back-to-parent"
+# The parent session kept its rail drawer open; dismiss it over the backdrop to confirm the
+# normal composer is back.
+- tapOn:
+    point: "15%,50%"
+- waitForAnimationToEnd
+- extendedWaitUntil:
+    visible:
+      id: "composer-input"
+    timeout: 30000

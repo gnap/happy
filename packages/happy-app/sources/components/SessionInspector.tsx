@@ -150,6 +150,7 @@ export function SessionInspector({
                 {tab === 'activity' ? (
                     <SessionActivityRail
                         embedded
+                        sessionId={sessionId}
                         width={width}
                         fillHeight={fillHeight}
                         topInset={0}

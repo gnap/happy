@@ -204,6 +204,11 @@ Before saying a UI change is done:
 - `happy-dev-agy` — one session with the `agy` flavor and ACP-shaped model/thought-level/
   operating-mode metadata; the Antigravity session label, model and effort scale are tested
   against it without the `agy` binary.
+- `happy-dev-subagent` — a main Task call plus one finished child's `subagent`/`taskCall`
+  envelopes (start, text, tool call/result, stop) and a canonical `agentState.subagents` record
+  written over the session socket. Server-only (no paired daemon), so opening the child exercises
+  the read-only chat's session-channel fallback. Ids live in `.dev-loop/happy-dev-subagent-id`
+  and `.dev-loop/happy-dev-subagent-agent-id`.
 - `/dev/activity-rail-demo` — populated rail (goal, scheduled, background tasks, sub-agents).
 - Web: `e2e/dev-loop/smoke.test.ts` — authenticated shell, sidebar row rhythm, resizable
   sidebars, chat/composer surface, session info, stop control, settings, settled-turn summaries,
@@ -211,13 +216,17 @@ Before saying a UI change is done:
   the tabbed inspector fixture, the file-viewer fixture, the diff gutter fixture in light and
   dark, the seeded tool row opening its full diff detail, the archive divider revealing the
   archived fixture, the project/flat grouping switch, the experimental Antigravity picker, the
-  Antigravity profile type, and the Antigravity session effort scale.
+  Antigravity profile type, the Antigravity session effort scale, and the read-only sub-agent
+  chat opened from the rail (transcript, read-only note, no composer, back, empty state).
 - iOS: `.maestro/activity-rail-fixture.yml` — Settings → Developer Tools → Unit Tests → Activity
   Rail Fixture, with screenshots.
 - iOS: `.maestro/chat-header.yml` — the phone conversation header: title/info capsule, model,
   inspector toggle and the inspector it opens, with screenshots.
 - iOS: `.maestro/inspector-fixture.yml` — the tabbed inspector fixture: Files tree → scope switch
   → changed file → Diff, state/stats/gutter/wrap, with a screenshot.
+- iOS: `.maestro/subagent-chat.yml` — the seeded `happy-dev-subagent`: open the activity rail,
+  tap the child, assert the read-only transcript and no composer, back to the parent. Takes
+  `SESSION_ID` and `SUBAGENT_ID` from the fixture id files.
 - iOS: `.maestro/file-viewer-fixture.yml` and `.maestro/diff-view-fixture.yml` — the 2,000-line
   gutter fixture and the tool-diff gutter fixture, both toggling wrap.
 - iOS: `.maestro/real-file-route.yml` — the real dev-daemon session: inspector Files → changed

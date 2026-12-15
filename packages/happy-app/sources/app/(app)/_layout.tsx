@@ -94,6 +94,22 @@ export default function RootLayout() {
                 }}
             />
             <Stack.Screen
+                name="session/[id]/agents"
+                options={{
+                    headerShown: true,
+                    headerTitle: t('session.subagents'),
+                    headerBackTitle: t('common.back'),
+                }}
+            />
+            <Stack.Screen
+                name="session/[id]/agent/[subagentId]"
+                options={{
+                    headerShown: true,
+                    headerTitle: t('session.subagentStream'),
+                    headerBackTitle: t('common.back'),
+                }}
+            />
+            <Stack.Screen
                 name="session/[id]/info"
                 options={{
                     headerShown: true,
