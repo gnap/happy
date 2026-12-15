@@ -22,10 +22,11 @@ import { VoiceAssistantStatusBar } from '@/components/VoiceAssistantStatusBar';
 import { useDraft } from '@/hooks/useDraft';
 import { useActivityRailVisible } from '@/hooks/useActivityRail';
 import { useStartSiblingSession } from '@/hooks/useStartSiblingSession';
+import { useArchiveCheckoutTab } from '@/hooks/useArchiveCheckoutTab';
 import { Modal } from '@/modal';
 import { gitStatusSync } from '@/sync/gitStatusSync';
 import { sessionAbort } from '@/sync/ops';
-import { storage, useIsDataReady, useLocalSetting, useRealtimeStatus, useSessionDesktop, useSessionListViewData, useSessionMessages, useSessionOnline, useSessionRuntimeEntry, useSessionUsage, useSetting } from '@/sync/storage';
+import { storage, useIsDataReady, useLocalSetting, useRealtimeStatus, useSessionDesktop, useSessionGitStatus, useSessionListViewData, useSessionMessages, useSessionOnline, useSessionProjectGitStatus, useSessionRuntimeEntry, useSessionUsage, useSetting } from '@/sync/storage';
 import { useSession } from '@/sync/storage';
 import { Session } from '@/sync/storageTypes';
 import { sync } from '@/sync/sync';
@@ -56,7 +57,7 @@ import {
 } from '@/sync/rigMetadata';
 import { getPendingRigCommunications } from '@/sync/rigCommunications';
 import { getActiveGoal } from '@/utils/goalUtils';
-import { findProjectCheckout, worktreePlaceId } from '@/utils/projectHomeList';
+import { checkoutHeaderTitle, findProjectCheckout, worktreePlaceId } from '@/utils/projectHomeList';
 import { isVersionSupported, MINIMUM_CLI_VERSION } from '@/utils/versionUtils';
 import { Ionicons, Octicons } from '@expo/vector-icons';
 import { useEffect } from 'react';
@@ -113,6 +114,9 @@ export const SessionView = React.memo((props: { id: string }) => {
     const checkoutId = checkoutLocation
         ? worktreePlaceId(checkoutLocation.project.id, checkoutLocation.checkout.workspaceId)
         : '';
+    const sessionGitStatus = useSessionGitStatus(sessionId);
+    const projectGitStatus = useSessionProjectGitStatus(sessionId);
+    const checkoutGitStatus = projectGitStatus || sessionGitStatus;
     // The activity rail is where working-tree changes belong: the composer already carries the
     // controls that belong to writing a message.
     const isDataReady = useIsDataReady();
@@ -151,6 +155,10 @@ export const SessionView = React.memo((props: { id: string }) => {
         openComposer,
         starting: startingSibling,
     } = useStartSiblingSession(session, openSessionInPlace);
+    const {
+        visibleTabs: checkoutTabsVisible,
+        requestArchive: requestArchiveTab,
+    } = useArchiveCheckoutTab(sessionId, checkoutTabs, openSessionInPlace);
     const headerHeight = useHeaderHeight();
     const showWorktreeTabs = !hideHeader && sessionListGrouping === 'project' && checkoutLocation !== null && checkoutTabs.length > 0;
     const tabStripHeight = showWorktreeTabs ? WORKTREE_TAB_STRIP_HEIGHT : 0;
@@ -334,8 +342,12 @@ export const SessionView = React.memo((props: { id: string }) => {
             : session.metadata?.models?.find(
                 (model) => model.code === session.metadata?.currentModelCode,
             )?.value;
+        const sessionName = getSessionName(session);
+        const title = checkoutLocation
+            ? (checkoutHeaderTitle(checkoutLocation.checkout, session.metadata, checkoutGitStatus) || sessionName)
+            : sessionName;
         return {
-            title: getSessionName(session),
+            title,
             subtitle: session.metadata?.path ? formatPathRelativeToHome(session.metadata.path, session.metadata?.homeDir) : undefined,
             avatarId: getSessionAvatarId(session),
             onAvatarPress: () => router.push(`/session/${sessionId}/info`),
@@ -346,7 +358,7 @@ export const SessionView = React.memo((props: { id: string }) => {
             flavor: session.metadata?.flavor || null,
             tintColor: isLive ? '#000' : '#8E8E93'
         };
-    }, [session, sessionUsage?.model, sessionUsage?.modelKey, sessionUsage?.contextModel, waitingForFirstData, sessionId, router, isSessionOnline, sessionRuntime?.phase, sessionChannel]);
+    }, [session, sessionUsage?.model, sessionUsage?.modelKey, sessionUsage?.contextModel, waitingForFirstData, sessionId, router, isSessionOnline, sessionRuntime?.phase, sessionChannel, checkoutLocation, checkoutGitStatus]);
 
     const conversationColumn = (
         <View style={{ flex: 1, minWidth: 0 }}>
@@ -404,10 +416,11 @@ export const SessionView = React.memo((props: { id: string }) => {
                     />
                     {showWorktreeTabs && (
                         <WorktreeTabStrip
-                            tabs={checkoutTabs}
+                            tabs={checkoutTabsVisible}
                             selectedSessionId={sessionId}
                             checkoutId={checkoutId}
-                            onSelect={(nextId) => router.setParams({ id: nextId })}
+                            onSelect={openSessionInPlace}
+                            onTabLongPress={requestArchiveTab}
                             onAdd={startSibling}
                             onAddLongPress={openComposer}
                             adding={startingSibling}

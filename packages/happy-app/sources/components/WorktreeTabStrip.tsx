@@ -17,6 +17,7 @@ const PILL_RADIUS = PILL_HEIGHT / 2;
 const GAP_ABOVE = 10;
 const GAP_BELOW = 6;
 const TAB_SCROLL_MARGIN = 8;
+const PENDING_TAB_ID = '__pending__';
 
 /** What the strip costs the layout, margins included. */
 export const WORKTREE_TAB_STRIP_HEIGHT = PILL_HEIGHT + GAP_ABOVE + GAP_BELOW;
@@ -105,6 +106,8 @@ interface WorktreeTabStripProps {
     /** Identifies the checkout, so the strip resumes where it was last scrolled. */
     checkoutId: string;
     onSelect: (sessionId: string) => void;
+    /** Long press on a tab: archived chat action (the page confirms and navigates). */
+    onTabLongPress?: (sessionId: string) => void;
     /** Short press on `+`: start a sibling chat with this chat's configuration. */
     onAdd?: () => void;
     /** Long press on `+`: open the full new-chat composer. */
@@ -124,6 +127,7 @@ export const WorktreeTabStrip = React.memo(({
     selectedSessionId,
     checkoutId,
     onSelect,
+    onTabLongPress,
     onAdd,
     onAddLongPress,
     adding = false,
@@ -132,6 +136,29 @@ export const WorktreeTabStrip = React.memo(({
     const { theme } = useUnistyles();
     // Long press also cues a release on some platforms; swallow that one onPress.
     const longPressed = React.useRef(false);
+    const longPressedTab = React.useRef<string | null>(null);
+    const handleTabPress = React.useCallback((sessionId: string) => {
+        if (longPressedTab.current === sessionId) {
+            longPressedTab.current = null;
+            return;
+        }
+        if (sessionId !== selectedSessionId) {
+            onSelect(sessionId);
+        }
+    }, [onSelect, selectedSessionId]);
+    const handleTabLongPress = React.useCallback((sessionId: string) => {
+        if (!onTabLongPress) return;
+        longPressedTab.current = sessionId;
+        onTabLongPress(sessionId);
+    }, [onTabLongPress]);
+    const handleTabPressOut = React.useCallback((sessionId: string) => {
+        if (longPressedTab.current !== sessionId) return;
+        setTimeout(() => {
+            if (longPressedTab.current === sessionId) {
+                longPressedTab.current = null;
+            }
+        }, 120);
+    }, []);
     const handleAddPress = React.useCallback(() => {
         if (longPressed.current) {
             longPressed.current = false;
@@ -207,6 +234,10 @@ export const WorktreeTabStrip = React.memo(({
         scrollToTab(selectedSessionId);
     }, [scrollToTab, selectedSessionId, stripWidth]);
 
+    React.useEffect(() => {
+        if (adding) scrollToTab(PENDING_TAB_ID);
+    }, [adding, scrollToTab, stripWidth]);
+
     return (
         <View testID="worktree-tabs" style={styles.wrapper} pointerEvents="box-none">
             <View style={styles.row} pointerEvents="box-none">
@@ -235,9 +266,10 @@ export const WorktreeTabStrip = React.memo(({
                                 >
                                     <Pressable
                                         testID={`worktree-tab-${chat.session.id}`}
-                                        onPress={() => {
-                                            if (!selected) onSelect(chat.session.id);
-                                        }}
+                                        onPress={() => handleTabPress(chat.session.id)}
+                                        onLongPress={onTabLongPress ? () => handleTabLongPress(chat.session.id) : undefined}
+                                        onPressOut={() => handleTabPressOut(chat.session.id)}
+                                        delayLongPress={400}
                                         accessibilityRole="tab"
                                         accessibilityState={{ selected }}
                                         accessibilityLabel={getSessionName(chat.session)}
@@ -263,6 +295,25 @@ export const WorktreeTabStrip = React.memo(({
                                 </View>
                             );
                         })}
+                        {adding ? (
+                            <View onLayout={(event) => handleTabLayout(PENDING_TAB_ID, event)}>
+                                <View
+                                    testID="worktree-tab-pending"
+                                    accessible
+                                    accessibilityRole="tab"
+                                    accessibilityState={{ busy: true, disabled: true }}
+                                    accessibilityLabel={t('newSession.startingSession')}
+                                    style={styles.tab}
+                                >
+                                    <ActivityIndicator size="small" color={theme.colors.textSecondary} />
+                                    <View style={styles.tabLabel}>
+                                        <Text numberOfLines={1} style={styles.tabText}>
+                                            {t('newSession.startingSession')}
+                                        </Text>
+                                    </View>
+                                </View>
+                            </View>
+                        ) : null}
                     </ScrollView>
                     {onAdd ? (
                         <>

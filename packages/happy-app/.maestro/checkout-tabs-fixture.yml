@@ -1,0 +1,38 @@
+appId: ${APP_ID}
+---
+# The checkout tab strip's pending sibling placeholder on the dev-loop simulator.
+#   APP_ID=$(plutil -extract CFBundleIdentifier raw .dev-loop/ios-build/Happydev.app/Info.plist)
+#   maestro --device <ios-sim-udid> test -e APP_ID="$APP_ID" .maestro/checkout-tabs-fixture.yml
+- stopApp
+- launchApp:
+    stopApp: true
+- extendedWaitUntil:
+    visible:
+      id: "home-account-pill"
+    timeout: 120000
+- tapOn:
+    id: "home-settings"
+- waitForAnimationToEnd
+- scrollUntilVisible:
+    element:
+      id: "settings-developer-tools"
+    direction: DOWN
+    timeout: 30000
+- tapOn:
+    id: "settings-developer-tools"
+- waitForAnimationToEnd
+- scrollUntilVisible:
+    element:
+      id: "dev-checkout-tabs-fixture"
+    direction: DOWN
+    timeout: 30000
+- tapOn:
+    id: "dev-checkout-tabs-fixture"
+- extendedWaitUntil:
+    visible: "Checkout tabs fixture"
+    timeout: 30000
+- assertVisible:
+    id: "worktree-tabs"
+- assertVisible:
+    id: "worktree-tab-pending"
+- takeScreenshot: "checkout-tabs-pending"

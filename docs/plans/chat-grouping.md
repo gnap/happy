@@ -1,8 +1,8 @@
 # Project grouping and chat grouping
 
-Status: phase 1 implemented and verified on web + iOS dev loop (2026-12-15); phase 1.1
-follow-ups remain. This plan records the decisions from the Happy Agent / Desktop / new iOS study
-and the first implementation slice.
+Status: phase 1 and phase 1.1 implemented and verified on web + iOS dev loop (2026-12-15).
+This plan records the decisions from the Happy Agent / Desktop / new iOS study and the
+implementation slices.
 
 ## Decisions
 
@@ -57,6 +57,10 @@ and let the chats of one checkout switch as tabs in the session screen.
     strip sits under the header.
   - Tabs are ordered oldest first; selecting a tab switches the session in place.
   - Each tab shows the chat title and the selected state; tap navigates to the sibling session.
+  - The session header bubble names the checkout, not the chat: the worktree/workspace name, else
+    the live branch (then metadata branch), else the project name — matching new iOS
+    `WorktreeCheckout.headerTitle`; tab titles remain the chat names. Flat grouping keeps the chat
+    title in the header.
   - Desktop/web first; native iOS/Android share the same component and dev-loop coverage.
 - Keep flat mode unchanged.
 - Preserve existing capabilities: machine presence/online state, draft/status indicators,
@@ -64,8 +68,7 @@ and let the chats of one checkout switch as tabs in the session screen.
 
 ### Out of scope for phase 1
 
-- Pending-chat placeholders (optimistic tab while a sibling chat is still starting), tab
-  long-press actions/archive navigation — phase 1.1.
+- Pending-chat placeholders / tab long-press actions — landed in phase 1.1 (below).
 - Logical git-remote aggregation across machines — phase 2 after path/rig grouping lands.
 - Happy Agent daemon project/workspace/task/bot ingestion into the hierarchy — later integration
   work.
@@ -92,6 +95,9 @@ and let the chats of one checkout switch as tabs in the session screen.
   selections (machine/directory/agent/profile/model/permission/sandbox/max mode) on long press
   (`dataId` temp data read by the new-session screen).
 - `metadata.project`, `metadata.workspace`, `metadata.gitBranch` typed in `storageTypes.ts`.
+- `checkoutHeaderTitle` in `utils/projectHomeList.ts` mirrors new iOS's grouped header title; the
+  project dev-loop fixture publishes `branchName: 'main'` for the primary checkout so the web smoke
+  and iOS `home-filter` flow assert the header reads the branch instead of the chat summary.
 - Dev-loop fixtures seed three chats in one checkout plus one worktree chat; web smoke covers
   folded checkout rows, tab switching, the single-chat strip's `+` and long-press composer prefill, and existing flat mode.
   iOS `home-filter` flow covers the grouped project panel, tab strip and back navigation.
@@ -106,10 +112,43 @@ and let the chats of one checkout switch as tabs in the session screen.
   `.dev-loop/artifacts/ios-home-filter-flat.png`; web screenshot
   `.dev-loop/artifacts/chat-tabs.png`.
 
+## Phase 1.1 — pending tab and tab actions (implemented)
+
+Status: implemented and verified on web + iOS dev loop (2026-12-15).
+
+- **Pending sibling placeholder:** short-pressing `+` now appends a pending tab
+  (`worktree-tab-pending`, spinner + `newSession.startingSession`) to the checkout strip while the
+  spawn is in flight; it scrolls into view and disappears when the spawn settles (or the real
+  session replaces it and opens).
+- **Tab long-press action:** long-pressing a live tab opens the same Archive Session confirmation
+  as the session rows (without switching to the tab on release). Archiving hides the tab
+  immediately; archiving the selected chat opens the adjacent sibling (`nextCheckoutTabAfterArchive`)
+  or leaves to the home list when it was the checkout's last live chat.
+- **Coverage:** `projectHomeList.test.ts` covers the next-tab selection; `/dev/checkout-tabs`
+  fixture + web smoke covers the pending placeholder; web smoke long-presses a tab and cancels the
+  archive dialog; `.maestro/home-filter.yml` long-presses a tab on the simulator, asserts the
+  localized Archive Session alert and cancels; `.maestro/checkout-tabs-fixture.yml` screenshots the
+  native pending placeholder.
+- **Verification (2026-12-15):** App `yarn typecheck`; `projectHomeList.test.ts` +
+  `siblingSession.test.ts` (19 passed); full dev-loop web smoke (51 passed, 1 skipped); iOS
+  simulator `home-filter` and `checkout-tabs-fixture` flows passed. Screenshots:
+  `.dev-loop/artifacts/checkout-tabs-pending.png`, `.dev-loop/artifacts/chat-tabs-long-press.png`,
+  `.dev-loop/artifacts/home-filter-tab-long-press.png`,
+  `.dev-loop/artifacts/ios-checkout-tabs-pending.png`.
+- Header checkout title (2026-12-15): app `yarn typecheck`; `projectHomeList.test.ts` (17
+  passed); grouped checkout web smoke asserts the header reads `main` / `feature`; iOS
+  `home-filter` asserts `main` and screenshots `home-filter-chat-tabs.png`,
+  `.dev-loop/artifacts/chat-tabs.png`.
+
 ## Phase 2 — logical project identity
 
-- Add canonical git remote to legacy session metadata (CLI) and use it as a logical project key
-  across machines/clones/worktrees, with fallback to machine + canonical path.
+Status: dropped / not needed (2026-12-15). Current aggregation already uses the project path
+metadata the CLI publishes (plus Happy Agent's project/workspace identity), which groups checkouts
+and worktrees correctly. The earlier canonical git-remote idea was a misunderstanding, not a gap;
+no git-remote metadata or cross-clone aggregation will be added.
+
+- (Original proposal) Add canonical git remote to legacy session metadata (CLI) and use it as a
+  logical project key across machines/clones/worktrees, with fallback to machine + canonical path.
 - Happy Agent catalog projects map under the same logical project by repository identity;
   physical checkout stays authoritative for files/terminals/Git.
 - Grouping remains a view; no durable project ownership is added to legacy.

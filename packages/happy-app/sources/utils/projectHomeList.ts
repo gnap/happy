@@ -1,5 +1,5 @@
 import type { SessionListViewItem } from '@/sync/storage';
-import type { Metadata, Session } from '@/sync/storageTypes';
+import type { GitStatus, Metadata, Session } from '@/sync/storageTypes';
 import { isSessionArchived } from '@/sync/sessionArchive';
 import { sessionActivityAt } from '@/sync/sessionActivity';
 import { hasLiveBackgroundWork, hasLiveRigActivity } from '@/utils/activityTasks';
@@ -309,6 +309,51 @@ export function foldSidebarSessions<
         );
     }
     return result;
+}
+
+/**
+ * Which checkout tab to open after archiving another one.
+ *
+ * Prefer the next tab to the right (newer chat); when the archived one is last, fall back to the
+ * previous tab. Null means the archived chat was the checkout's only live chat.
+ */
+export function nextCheckoutTabAfterArchive(
+    tabs: readonly ProjectChat[],
+    archivedSessionId: string,
+): ProjectChat | null {
+    const index = tabs.findIndex((chat) => chat.session.id === archivedSessionId);
+    if (index < 0) return null;
+    const remaining = tabs.filter((chat) => chat.session.id !== archivedSessionId);
+    if (remaining.length === 0) return null;
+    return remaining[Math.min(index, remaining.length - 1)] ?? null;
+}
+
+function nonEmptyText(value: string | undefined | null): string | undefined {
+    const trimmed = value?.trim();
+    return trimmed ? trimmed : undefined;
+}
+
+/**
+ * What the session header calls the checkout while the home is grouped by project.
+ *
+ * Mirrors new iOS (`WorktreeCheckout.headerTitle`): the worktree/workspace name, else the branch
+ * the chat runs on (live git status first, then the metadata branch), else the project's name —
+ * never the chat's own name, which its tab carries. In flat grouping the header keeps the chat
+ * title.
+ */
+export function checkoutHeaderTitle(
+    checkout: Pick<ProjectCheckout, 'workspaceName' | 'projectName'>,
+    metadata: Metadata | null | undefined,
+    gitStatus: Pick<GitStatus, 'branch'> | null | undefined,
+): string {
+    return nonEmptyText(checkout.workspaceName)
+        ?? nonEmptyText(metadata?.workspace?.name)
+        ?? nonEmptyText(gitStatus?.branch)
+        ?? nonEmptyText(metadata?.gitBranch)
+        ?? nonEmptyText(metadata?.branchName)
+        ?? nonEmptyText(metadata?.worktreeBranch)
+        ?? nonEmptyText(checkout.projectName)
+        ?? '';
 }
 
 export interface ProjectCheckoutLocation {

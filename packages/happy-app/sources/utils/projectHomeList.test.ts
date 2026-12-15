@@ -3,9 +3,11 @@ import type { SessionListViewItem } from '@/sync/storage';
 import type { Metadata, Session } from '@/sync/storageTypes';
 import {
     buildProjectGroups,
+    checkoutHeaderTitle,
     collectProjectChats,
     findProjectCheckout,
     foldSidebarSessions,
+    nextCheckoutTabAfterArchive,
 } from './projectHomeList';
 import { getRepoPath, getWorktreeName, isWorktreePath } from './worktreePaths';
 
@@ -203,6 +205,65 @@ describe('foldSidebarSessions', () => {
         });
         const folded = foldSidebarSessions([row(ownA), row(ownB), row(workspaceA), row(workspaceB)]);
         expect(folded.map((item) => item.session.id)).toEqual(['own-a', 'ws-a']);
+    });
+});
+
+describe('checkoutHeaderTitle', () => {
+    it('prefers the worktree/workspace name over the branch and the project', () => {
+        expect(checkoutHeaderTitle(
+            { workspaceName: 'feature-x', projectName: 'happy' },
+            { gitBranch: 'main' } as Metadata,
+            { branch: 'other' },
+        )).toBe('feature-x');
+    });
+
+    it('uses the branch the chat runs on for a project checkout', () => {
+        expect(checkoutHeaderTitle(
+            { workspaceName: null, projectName: 'happy' },
+            { branchName: 'main' } as Metadata,
+            { branch: 'main-live' },
+        )).toBe('main-live');
+        expect(checkoutHeaderTitle(
+            { workspaceName: null, projectName: 'happy' },
+            { branchName: 'main' } as Metadata,
+            null,
+        )).toBe('main');
+        expect(checkoutHeaderTitle(
+            { workspaceName: null, projectName: 'happy' },
+            { gitBranch: 'release' } as Metadata,
+            null,
+        )).toBe('release');
+    });
+
+    it('falls back to the project name and ignores blank names', () => {
+        expect(checkoutHeaderTitle(
+            { workspaceName: '   ', projectName: 'happy' },
+            { workspace: { id: 'ws', name: 'Desk' } } as Metadata,
+            null,
+        )).toBe('Desk');
+        expect(checkoutHeaderTitle(
+            { workspaceName: null, projectName: 'happy' },
+            { branchName: ' ' } as Metadata,
+            { branch: '' },
+        )).toBe('happy');
+    });
+});
+
+describe('nextCheckoutTabAfterArchive', () => {
+    const chats = ['a', 'b', 'c'].map((id) => ({
+        session: makeSession(id, {}),
+        online: false,
+    }));
+
+    it('opens the next chat to the right, or the previous one when archiving the last', () => {
+        expect(nextCheckoutTabAfterArchive(chats, 'b')?.session.id).toBe('c');
+        expect(nextCheckoutTabAfterArchive(chats, 'c')?.session.id).toBe('b');
+        expect(nextCheckoutTabAfterArchive(chats, 'a')?.session.id).toBe('b');
+    });
+
+    it('returns null when the archived chat was the only tab or is unknown', () => {
+        expect(nextCheckoutTabAfterArchive([chats[0]], 'a')).toBeNull();
+        expect(nextCheckoutTabAfterArchive(chats, 'missing')).toBeNull();
     });
 });
 

@@ -1,9 +1,10 @@
 # Performance automation
 
-Status: web, iOS, home-list, streaming-while-scrolling, production-bundle and
-Hermes-profile lanes implemented, 2026-12-08. The remaining item is the
-scroll-time Fabric commit path (measured and documented below); this document
-is the durable method and tool index.
+Status: closed 2026-12-15. Web, iOS, home-list, streaming-while-scrolling,
+production-bundle and Hermes-profile lanes are implemented; the scroll-time
+Fabric commit path was closed on 2026-12-12 and the remaining release-build
+lane / baseline refresh were closed with the performance line by user decision.
+This document is kept as the durable method and tool index.
 
 ## Tooling at a glance
 
@@ -410,10 +411,8 @@ The row-level context/commit slice is closed:
 Both landed in `37da0f201` / `a002f9edb` (`happy-cursor-ios`). No measured follow-up
 remains in this slice.
 
-## Next slices
+## Closed (2026-12-15)
 
-1. A native (release-build) streaming-while-scrolling lane and a release iOS timing run;
-   the web streaming and production lanes now cover the web half. Re-profile the same
-   12-swipe flow on the release build to see whether Fabric commit work is still the lead.
-2. Re-run the Hermes profile after the channel fix to refresh the same-machine baseline;
-   the previous baseline predates the 20 s-render fix.
+The performance workstream is closed by user decision. The previously listed next slices —
+a native release-build streaming/timing lane and a Hermes baseline refresh — are not planned.
+The existing lanes and reports remain the reference if a future regression needs measuring.

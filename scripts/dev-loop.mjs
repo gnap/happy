@@ -748,6 +748,8 @@ async function seedProjectSession(account) {
         machineId: '00000000-0000-4000-8000-000000000000',
         flavor: 'claude',
         isWorktree: false,
+        // The project checkout's branch: the grouped chat header names it instead of the chat.
+        branchName: 'main',
         // Observable composer configuration for the tab strip `+` prefill test.
         profileId: 'deepseek',
         currentModelCode: 'sonnet',

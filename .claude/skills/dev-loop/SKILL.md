@@ -210,6 +210,7 @@ Before saying a UI change is done:
   the read-only chat's session-channel fallback. Ids live in `.dev-loop/happy-dev-subagent-id`
   and `.dev-loop/happy-dev-subagent-agent-id`.
 - `/dev/activity-rail-demo` — populated rail (goal, scheduled, background tasks, sub-agents).
+- `/dev/checkout-tabs` — two sibling checkout tabs plus the pending sibling placeholder.
 - Web: `e2e/dev-loop/smoke.test.ts` — authenticated shell, sidebar row rhythm, resizable
   sidebars, chat/composer surface, session info, stop control, settings, settled-turn summaries,
   stuck-tool and out-of-window turns, steering, task-end, cache hydration/scrollback, dev pages,
@@ -227,6 +228,8 @@ Before saying a UI change is done:
 - iOS: `.maestro/subagent-chat.yml` — the seeded `happy-dev-subagent`: open the activity rail,
   tap the child, assert the read-only transcript and no composer, back to the parent. Takes
   `SESSION_ID` and `SUBAGENT_ID` from the fixture id files.
+- iOS: `.maestro/checkout-tabs-fixture.yml` — `/dev/checkout-tabs` with two sibling chats and the
+  pending sibling placeholder, screenshotting the strip.
 - iOS: `.maestro/file-viewer-fixture.yml` and `.maestro/diff-view-fixture.yml` — the 2,000-line
   gutter fixture and the tool-diff gutter fixture, both toggling wrap.
 - iOS: `.maestro/real-file-route.yml` — the real dev-daemon session: inspector Files → changed

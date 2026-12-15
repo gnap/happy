@@ -452,6 +452,13 @@ export default function DevScreen() {
                     testID="dev-inspector-fixture"
                 />
                 <Item
+                    title="Checkout Tabs Fixture"
+                    subtitle="Sibling chats with a pending spawn placeholder"
+                    icon={<Ionicons name="apps-outline" size={28} color="#5856D6" />}
+                    onPress={() => router.push('/dev/checkout-tabs')}
+                    testID="dev-checkout-tabs-fixture"
+                />
+                <Item
                     title="File Viewer Fixture"
                     subtitle="Two thousand lines, line gutter and wrap switch"
                     icon={<Ionicons name="document-text-outline" size={28} color="#5856D6" />}
