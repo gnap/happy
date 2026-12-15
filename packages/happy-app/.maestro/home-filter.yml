@@ -38,11 +38,24 @@ appId: ${APP_ID}
     visible:
       id: "worktree-tabs"
     timeout: 30000
+# Grouped by project the header bubble names the checkout's branch, not the chat.
+- assertVisible: "main"
 - assertVisible:
     id: "worktree-tab-${PROJECT_SESSION_ID}"
 - assertVisible:
     id: "worktree-new-chat"
 - takeScreenshot: "home-filter-chat-tabs"
+# Long-pressing a tab offers Archive Session without switching away from the current chat.
+- longPressOn:
+    id: "worktree-tab-${PROJECT_SESSION_ID}"
+- extendedWaitUntil:
+    visible: "归档会话|Archive Session"
+    timeout: 15000
+- takeScreenshot: "home-filter-tab-long-press"
+- tapOn: "取消|Cancel"
+- waitForAnimationToEnd
+- assertVisible:
+    id: "worktree-tabs"
 - tapOn:
     id: "chat-back"
 - extendedWaitUntil:

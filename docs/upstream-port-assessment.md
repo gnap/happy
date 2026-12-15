@@ -653,8 +653,9 @@ closed as reference-only. Batch F's verification lanes and the deferred
 performance measurements/scenarios are implemented. Its last measured follow-up —
 the row-level context-propagation/commit scope — closed on 2026-12-12: the
 channel-heartbeat re-render was removed and cell mounts are batched over 100 ms
-(`37da0f201`, merged as `a002f9edb`). The only remaining performance work is the
-native release-build timing/streaming lanes.
+(`37da0f201`, merged as `a002f9edb`). The performance workstream, including the
+previously listed native release-build timing/streaming lanes, is closed by user
+decision on 2026-12-15.
 
 ## 8. Questions for review
 

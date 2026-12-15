@@ -297,6 +297,9 @@ test('a checkout folds its chats and switches them from the tab strip', async ({
     }
     await page.getByTestId(`session-row-${foldedId}`).click();
     await expect(page.getByPlaceholder('Type a message ...')).toBeVisible({ timeout: 60_000 });
+    // Grouped by project the header bubble names the checkout's branch, not the chat — the
+    // chat's own name lives on its tab.
+    await expect(page.getByTestId('chat-title')).toContainText('main');
     const firstId = decodeURIComponent(new URL(page.url()).pathname.split('/').filter(Boolean).pop() ?? '');
 
     const tabs = page.getByTestId('worktree-tabs');
@@ -309,6 +312,14 @@ test('a checkout folds its chats and switches them from the tab strip', async ({
     await expect(page.getByTestId(`worktree-tab-${firstId}`)).toHaveAttribute('aria-selected', 'true');
 
     const secondId = checkoutIds.find((id) => id !== firstId)!;
+    // Long-pressing a tab offers Archive Session without switching to it.
+    await page.getByTestId(`worktree-tab-${secondId}`).click({ delay: 600 });
+    await expect(page.getByText('Are you sure you want to archive this session?')).toBeVisible();
+    await screenshot(page, 'chat-tabs-long-press');
+    await page.getByText('Cancel', { exact: true }).click();
+    await expect(page.getByText('Are you sure you want to archive this session?')).toHaveCount(0);
+    expect(decodeURIComponent(new URL(page.url()).pathname.split('/').filter(Boolean).pop() ?? '')).toBe(firstId);
+
     await page.getByTestId(`worktree-tab-${secondId}`).click();
     await expect.poll(() => decodeURIComponent(new URL(page.url()).pathname.split('/').filter(Boolean).pop() ?? '')).toBe(secondId);
     await expect(page.getByPlaceholder('Type a message ...')).toBeVisible();
@@ -321,6 +332,7 @@ test('a checkout folds its chats and switches them from the tab strip', async ({
     await expect.poll(() => decodeURIComponent(new URL(page.url()).pathname.split('/').filter(Boolean).pop() ?? '')).toBe(worktreeId);
     await expect(page.getByPlaceholder('Type a message ...')).toBeVisible({ timeout: 60_000 });
     await expect(page.getByTestId('worktree-tabs')).toBeVisible();
+    await expect(page.getByTestId('chat-title')).toContainText('feature');
 
     // Long press on `+` opens the full composer, prefilled from this chat's directory.
     const add = page.getByTestId('worktree-new-chat');
@@ -335,6 +347,26 @@ test('a checkout folds its chats and switches them from the tab strip', async ({
     await expect(dialog.getByTestId('composer-model-selector')).toContainText('Sonnet');
     await expect(dialog.getByTestId('composer-permission')).toContainText('Accept Edits');
     void list;
+});
+
+test('the checkout tab strip shows a pending sibling placeholder', async ({ context, page }) => {
+    await page.setViewportSize({ width: 1200, height: 700 });
+    await seedIsolatedAuth(context);
+    await page.goto('/dev/checkout-tabs');
+
+    await expect(page.getByTestId('checkout-tabs-fixture')).toBeVisible({ timeout: 60_000 });
+    const pending = page.getByTestId('worktree-tab-pending');
+    await expect(pending).toBeVisible();
+    await expect(pending).toContainText('Starting session...');
+
+    const selectedTab = page.getByTestId('worktree-tab-demo-chat-b');
+    const tabBox = await selectedTab.boundingBox();
+    const pendingBox = await pending.boundingBox();
+    expect(tabBox).not.toBeNull();
+    expect(pendingBox).not.toBeNull();
+    // The placeholder is appended as the newest tab, to the right of the current chat.
+    expect(pendingBox!.x).toBeGreaterThan(tabBox!.x);
+    await screenshot(page, 'checkout-tabs-pending');
 });
 
 test('the desktop sidebars are resizable', async ({ context, page }) => {

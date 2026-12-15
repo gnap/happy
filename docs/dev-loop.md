@@ -133,6 +133,15 @@ The tabbed inspector fixture opens the Files list, taps a changed file and check
 maestro --device <ios-sim-udid> test -e APP_ID="$APP_ID" .maestro/inspector-fixture.yml
 ```
 
+The checkout-tabs fixture (`/dev/checkout-tabs`) holds two sibling chats plus the pending sibling
+placeholder for the strip's starting state; the web suite checks that layout, while
+`.maestro/home-filter.yml` covers the real strip and its tab long-press archive dialog on the
+simulator. The native pending-tab screenshot comes from the fixture flow:
+
+```bash
+maestro --device <ios-sim-udid> test -e APP_ID="$APP_ID" packages/happy-app/.maestro/checkout-tabs-fixture.yml
+```
+
 The tool-diff flow opens the seeded `happy-dev-session`, asks the settled turn for its traces,
 opens the Edit row's message detail, scrolls the full diff and backs out:
 
