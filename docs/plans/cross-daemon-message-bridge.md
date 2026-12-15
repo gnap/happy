@@ -25,7 +25,14 @@ unlink → link，双方 trust 变为 `active`（linkId 相同）。演示脚本
 `.dev-loop/federation-demo.mjs`。
 
 **2026-12-14：用户在 clawbox-05 ↔ spark-21 的真实会话上完成 E2E，P5 通过。**
-剩余的是 P4 的韧性与安全项，以及少量清理（例如成功推送 roster 后清掉陈旧的 `lastError`）。
+
+**2026-12-16：P4.1 完成。** 成功推送 roster 后清理陈旧 `lastError`；`linkView` 与 `status()`
+共用 roster TTL 判断；`bridge/store.ts` 增加 7 天 TTL、2000 条上限和原子压缩（load/写入/
+每分钟后台裁剪）；federation 入站增加按 peer tag 的固定窗口限流（request/hello/roster/
+deliver/event，可测试注入），unlink 时清理窗口。测试：`src/bridge` + `src/federation` 10 files /
+60 tests 通过（含 store TTL/压缩、rate limiter、服务端 deliver 429 与 lastError 清理）。
+剩余 P4：per-session/per-link scope、离线 TTL outbox、诊断页（可选），以及 roster 目录路径
+最小化（basename/scope 开关）。
 
 ## 0. 一句话
 

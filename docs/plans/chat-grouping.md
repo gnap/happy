@@ -155,11 +155,13 @@ no git-remote metadata or cross-clone aggregation will be added.
 
 ## Phase 3 — Happy Agent harness evaluation
 
-- Prototype `happy-agent-base` + `happy-providers` as a legacy CLI harness:
-  one legacy session ↔ one agent; minimal tools/permission mapping; event bridge into the
-  legacy session log; no projects/workspaces/bots/tasks/memory.
-- Evaluate packaging (Node-only provider SDKs, SQLite/drizzle) inside the Bun-built CLI.
-- Only absorb more modules if the vertical slice proves the boundary.
+Status: closed / superseded (2026-12-16). The evaluation in
+[`happy-agent-harness.md`](happy-agent-harness.md) concluded not to make Happy Agent a
+`happy-cli` per-session harness (two session identities/transcripts/stop semantics); the chosen
+path is Happy Agent as an independent `rig` runtime/machine that the App consumes through the
+Happy protocol. The rig metadata/catalog/composer/questions/attachments/spawn work from that
+route is tracked in `happy-agent-harness.md` and `happy-agent-direct.md`; no legacy-harness
+prototype is planned here.
 
 ## Phase 4 — Sub-agent read-only chat (desktop / new iOS comparison)
 
