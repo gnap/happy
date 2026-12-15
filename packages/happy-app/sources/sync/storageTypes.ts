@@ -85,6 +85,8 @@ export const RigActivitySchema = z.object({
     }).passthrough().optional(),
 }).passthrough();
 
+export type RigActivity = z.infer<typeof RigActivitySchema>;
+
 export const MetadataSchema = z.object({
     models: z.array(RigModelSchema).optional(),
     currentModelCode: z.string().optional(),
@@ -181,6 +183,20 @@ export const MetadataSchema = z.object({
         scope: z.string().optional(),
     }).passthrough().optional(),
     projectPath: z.string().optional(), // Main repo path (worktree: main repo; main repo: own cwd)
+    /** Happy Agent's project catalog record, carried on every session of the project. */
+    project: z.object({
+        id: z.string(),
+        kind: z.string().optional(),
+        name: z.string().optional(),
+    }).passthrough().optional(),
+    /** Happy Agent's workspace inside the project; absent in the project's own checkout. */
+    workspace: z.object({
+        id: z.string(),
+        kind: z.string().optional(),
+        name: z.string().optional(),
+    }).passthrough().optional(),
+    /** The checked-out branch, published by Happy Agent beside project/workspace. */
+    gitBranch: z.string().optional(),
     branchName: z.string().optional(), // Current git branch name
     isWorktree: z.boolean().optional(), // True for worktree sessions, false for main repo
     worktreeBranch: z.string().optional(), // @deprecated — use branchName
@@ -235,6 +251,35 @@ export const MetadataSchema = z.object({
 
 export type Metadata = z.infer<typeof MetadataSchema>;
 
+export const RigCommunicationQuestionSchema = z.object({
+    allowCustom: z.boolean().optional(),
+    header: z.string().optional(),
+    id: z.string(),
+    multiSelect: z.boolean().optional(),
+    options: z.array(z.object({
+        description: z.string().optional(),
+        label: z.string(),
+    }).passthrough()).optional(),
+    question: z.string(),
+    required: z.boolean().optional(),
+}).passthrough();
+
+export const RigCommunicationSchema = z.object({
+    createdAt: z.number(),
+    form: z.object({
+        questions: z.array(RigCommunicationQuestionSchema).optional(),
+        permissionRequest: z.object({
+            source: z.string().optional(),
+        }).passthrough().optional(),
+    }).passthrough(),
+    kind: z.string(),
+    title: z.string(),
+    toolUseId: z.string(),
+}).passthrough();
+
+export type RigCommunication = z.infer<typeof RigCommunicationSchema>;
+export type RigCommunicationQuestion = z.infer<typeof RigCommunicationQuestionSchema>;
+
 export const AgentStateSchema = z.object({
     controlledByUser: z.boolean().nullish(),
     requests: z.record(z.string(), z.object({
@@ -255,6 +300,13 @@ export const AgentStateSchema = z.object({
         decision: z.enum(['approved', 'approved_for_session', 'denied', 'abort']).nullish(),
         updatedInput: z.any().nullish()
     })).nullish(),
+    /**
+     * Questions from a Happy Agent session (`rig`). Happy Agent publishes its pending user-input
+     * requests here; answered and dismissed ones move to `completedCommunications`.
+     */
+    communications: z.record(z.string(), RigCommunicationSchema).nullish(),
+    completedCommunications: z.record(z.string(), z.unknown()).nullish(),
+
     /** A2A inbox snapshot synced from CLI (unread count only; message bodies stay on the machine). */
     a2aInbox: z.object({
         unreadCount: z.number(),
@@ -413,6 +465,7 @@ export interface Session {
     modelMode?: string | null; // Local model key, not synced to server
     maxMode?: boolean | null; // Local Cursor max mode override, not synced to server
     thinkingLevel?: string | null; // Local thinking effort level: the harness's own scale, or Happy Agent's per-model levels
+    serviceTier?: string | null; // Local Happy Agent service tier choice (`null` = regular)
     profileId?: string | null; // Local env profile id (spawn + per-message override), not synced to server
     sandboxIsolation?: string | null; // Local sandbox isolation level ('off' | 'strict' | 'workspace' | 'custom'), sent with message, synced via metadata
     // IMPORTANT: latestUsage is extracted from reducerState.latestUsage after message processing.

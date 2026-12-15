@@ -370,3 +370,127 @@ export function getRigSelectedPermissionMode(metadata: Metadata | null | undefin
         ?? metadata.session?.permissionMode,
     );
 }
+
+export type RigAttachmentPolicy = {
+    enabled: boolean;
+    maxBytes?: number;
+    mediaTypes: string[];
+};
+
+/**
+ * What attachments Happy Agent accepts for this session. Old rig metadata without the capability
+ * block is treated as attachments off rather than guessed on: an image sent to a daemon that does
+ * not understand the shape would be dropped without a trace.
+ */
+export function getRigAttachmentPolicy(metadata: Metadata | null | undefined): RigAttachmentPolicy {
+    if (!isRigMetadata(metadata) || !metadata) {
+        return { enabled: false, mediaTypes: [] };
+    }
+    const attachments = metadata.capabilities?.attachments;
+    const enabled = attachments?.enabled === true;
+    return {
+        enabled,
+        ...(typeof attachments?.maxBytes === 'number' && Number.isFinite(attachments.maxBytes)
+            ? { maxBytes: attachments.maxBytes }
+            : {}),
+        mediaTypes: enabled
+            ? (attachments?.mediaTypes && attachments.mediaTypes.length > 0
+                ? attachments.mediaTypes.filter((type) => typeof type === 'string' && type.trim() !== '')
+                : ['image/*'])
+            : [],
+    };
+}
+
+/** Whether a MIME type matches one of the policy's patterns: exact, a type wildcard, or all. */
+export function rigMediaTypeMatches(mediaTypes: readonly string[], mimeType: string | null | undefined): boolean {
+    const actual = (mimeType ?? '').split(';')[0]?.trim().toLowerCase() ?? '';
+    if (!actual) {
+        return false;
+    }
+    return mediaTypes.some((pattern) => {
+        const wanted = pattern.trim().toLowerCase();
+        if (!wanted) {
+            return false;
+        }
+        if (wanted === '*/*') {
+            return true;
+        }
+        if (wanted.endsWith('/*')) {
+            return actual.startsWith(`${wanted.slice(0, -1)}`);
+        }
+        return actual === wanted;
+    });
+}
+
+/** Whether this attachment may travel with a rig message. */
+export function rigAllowsAttachment(
+    metadata: Metadata | null | undefined,
+    mimeType: string | null | undefined,
+    size?: number,
+): boolean {
+    const policy = getRigAttachmentPolicy(metadata);
+    if (!policy.enabled || !rigMediaTypeMatches(policy.mediaTypes, mimeType)) {
+        return false;
+    }
+    if (policy.maxBytes !== undefined && typeof size === 'number' && size > policy.maxBytes) {
+        return false;
+    }
+    return true;
+}
+
+export function isRigAbortEnabled(metadata: Metadata | null | undefined): boolean {
+    if (!isRigMetadata(metadata)) {
+        return true;
+    }
+    return metadata?.capabilities?.abort !== false;
+}
+
+export function isRigSteeringEnabled(metadata: Metadata | null | undefined): boolean {
+    if (!isRigMetadata(metadata)) {
+        return true;
+    }
+    return metadata?.capabilities?.steering !== false;
+}
+
+/** The service tiers the selected model offers, in catalog order. */
+export function getRigServiceTiers(metadata: Metadata | null | undefined, modelKey: string | null | undefined): string[] {
+    if (!isRigMetadata(metadata) || !metadata) {
+        return [];
+    }
+    const model = modelKey
+        ? getRigModels(metadata).find((candidate) => candidate.key === modelKey)
+        : getRigCurrentModel(metadata);
+    return Array.from(new Set((model?.serviceTiers ?? []).filter((tier) => tier.trim() !== '')));
+}
+
+/**
+ * The selected service tier for this model: a tier name, `null` for regular service, or
+ * `undefined` when the model offers no tier choice. A stored tier the model no longer offers is
+ * ignored rather than sent.
+ */
+export function getRigSelectedServiceTier(
+    metadata: Metadata | null | undefined,
+    modelKey: string | null | undefined,
+): string | null | undefined {
+    if (!isRigMetadata(metadata) || !metadata) {
+        return undefined;
+    }
+    const tiers = getRigServiceTiers(metadata, modelKey);
+    if (tiers.length === 0) {
+        return undefined;
+    }
+    const mode = getRigComposerMode(metadata);
+    if (mode && Object.prototype.hasOwnProperty.call(mode, 'serviceTier')) {
+        if (mode.serviceTier === null) {
+            return null;
+        }
+        if (typeof mode.serviceTier === 'string' && tiers.includes(mode.serviceTier)) {
+            return mode.serviceTier;
+        }
+    }
+    const accepted = metadata.session?.serviceTier;
+    if (typeof accepted === 'string' && tiers.includes(accepted)) {
+        return accepted;
+    }
+    return null;
+}

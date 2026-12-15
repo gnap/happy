@@ -31,6 +31,24 @@ appId: ${APP_ID}
 - assertVisible:
     id: "project-group-~/happy-dev-project"
 - takeScreenshot: "home-filter-project"
+# The checkout's chats fold into one row; opening it shows them as floating tabs.
+- tapOn:
+    id: "session-row-${PROJECT_SESSION_ID}"
+- extendedWaitUntil:
+    visible:
+      id: "worktree-tabs"
+    timeout: 30000
+- assertVisible:
+    id: "worktree-tab-${PROJECT_SESSION_ID}"
+- assertVisible:
+    id: "worktree-new-chat"
+- takeScreenshot: "home-filter-chat-tabs"
+- tapOn:
+    id: "chat-back"
+- extendedWaitUntil:
+    visible:
+      id: "home-account-pill"
+    timeout: 30000
 # Flat keeps the same row and folds the project header away.
 - tapOn:
     id: "home-filter"

@@ -191,10 +191,10 @@ const WorkGroup = React.memo(function WorkGroup(props: {
     );
 });
 
-const ListHeader = React.memo(() => {
+const ListHeader = React.memo((props: { topExtra?: number }) => {
     const headerHeight = useHeaderHeight();
     const safeArea = useSafeAreaInsets();
-    return <View style={{ flexDirection: 'row', alignItems: 'center', height: headerHeight + safeArea.top + 32 }} />;
+    return <View style={{ flexDirection: 'row', alignItems: 'center', height: headerHeight + safeArea.top + 32 + (props.topExtra ?? 0) }} />;
 });
 
 const ListFooter = React.memo((props: { controlledByUser: boolean }) => {
@@ -262,7 +262,7 @@ const NewerMessagesLoader = React.memo(() => {
     );
 });
 
-export const ChatList = React.memo((props: { session: Session; onScrollOffset?: (offset: number) => void }) => {
+export const ChatList = React.memo((props: { session: Session; onScrollOffset?: (offset: number) => void; topExtra?: number }) => {
     const { messages, hasOlderMessages, isLoadingOlder, isFetching, olderError, olderPaused } = useSessionMessages(props.session.id);
     // The durable session state can still say thinking while the machine is replacing the
     // process. The runtime status knows that period; a transcript must not draw a live turn from
@@ -282,6 +282,7 @@ export const ChatList = React.memo((props: { session: Session; onScrollOffset?: 
             controlledByUser={props.session.agentState?.controlledByUser || false}
             thinking={sessionThinkingIsFresh(props.session) && status.state === 'thinking'}
             onScrollOffset={props.onScrollOffset}
+            topExtra={props.topExtra}
         />
     );
 });
@@ -299,6 +300,7 @@ const ChatListInternal = React.memo((props: {
     controlledByUser: boolean,
     thinking: boolean,
     onScrollOffset?: (offset: number) => void,
+    topExtra?: number,
 }) => {
     useChatFrameProbe(props.sessionId);
     const composerInset = React.useContext(ComposerInsetContext);
@@ -962,15 +964,15 @@ const ChatListInternal = React.memo((props: {
 
     const listFooter = useMemo(() => (
         props.isLoadingOlder
-            ? <><OlderMessagesLoader /><ListHeader /></>
+            ? <><OlderMessagesLoader /><ListHeader topExtra={props.topExtra} /></>
             // `hasOlderMessages` is the gate, not a pause: a conversation whose loaded page fits
             // the viewport has nothing to scroll, so `onEndReached` never fires and the history
             // behind it is unreachable without a control. The button is the visual top of the
             // inverted list, where older messages would appear.
             : (props.hasOlderMessages || props.olderError || props.olderPaused)
-                ? <><OlderPagingFooter error={props.olderError} onPress={handleLoadOlder} /><ListHeader /></>
-                : <ListHeader />
-    ), [props.hasOlderMessages, props.isLoadingOlder, props.olderError, props.olderPaused, handleLoadOlder]);
+                ? <><OlderPagingFooter error={props.olderError} onPress={handleLoadOlder} /><ListHeader topExtra={props.topExtra} /></>
+                : <ListHeader topExtra={props.topExtra} />
+    ), [props.hasOlderMessages, props.isLoadingOlder, props.olderError, props.olderPaused, props.topExtra, handleLoadOlder]);
 
     return (
         <FlatList<ChatRow>

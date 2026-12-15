@@ -36,6 +36,7 @@ import { sync } from '@/sync/sync';
 import { HappyError } from '@/utils/errors';
 import { Modal } from '@/modal';
 import { SessionRowStatusIndicators } from './SessionRowStatusIndicators';
+import { foldSidebarSessions } from '@/utils/projectHomeList';
 
 const stylesheet = StyleSheet.create((theme) => ({
     container: {
@@ -480,8 +481,35 @@ export function SessionsList() {
         if (current.header !== null || current.data.length > 0) {
             result.push(current);
         }
-        return result;
-    }, [shownData]);
+        if (!grouped) return result;
+        // Grouped by project, each host group's chats fold to one row per
+        // checkout. The project and host headers stay untouched: they are the
+        // sidebar's existing multi-host hierarchy, and the floating tab strip
+        // on the session screen is where the folded chats are reached.
+        return result.map((section) => {
+            const data: Section['data'] = [];
+            let run: Section['data'] = [];
+            const flush = () => {
+                if (run.length === 0) return;
+                if (run.some((item) => item.type === 'session' && isSessionArchived(item.session))) {
+                    data.push(...run);
+                } else {
+                    data.push(...foldSidebarSessions(run as Array<Extract<SessionListViewItem, { type: 'session' }> & { selected?: boolean }>));
+                }
+                run = [];
+            };
+            for (const item of section.data) {
+                if (item.type === 'session') {
+                    run.push(item);
+                } else {
+                    flush();
+                    data.push(item);
+                }
+            }
+            flush();
+            return { header: section.header, data };
+        });
+    }, [shownData, grouped]);
 
 
     const renderSectionHeader = React.useCallback(({ section }: { section: { header: SessionListViewItem & { selected?: boolean } | null } }) => {

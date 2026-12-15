@@ -9,6 +9,8 @@ import {
     getRigReasoningLevels,
     getRigReasoningSelection,
     getRigSelectedModelPair,
+    getRigSelectedServiceTier,
+    getRigServiceTiers,
     getRigSelectedPermissionMode,
     isRigMetadata,
     normalizeRigPermissionMode,
@@ -101,13 +103,14 @@ export function resolveMessageProxyViaRelay(
 }
 
 export function resolveMessageModeMeta(
-    session: Pick<Session, 'permissionMode' | 'modelMode' | 'maxMode' | 'thinkingLevel' | 'metadata' | 'sandboxIsolation'>,
+    session: Pick<Session, 'permissionMode' | 'modelMode' | 'maxMode' | 'thinkingLevel' | 'serviceTier' | 'metadata' | 'sandboxIsolation'>,
 ): {
     permissionMode: PermissionModeKey;
     model: string | null;
     modelProviderId?: string;
     maxMode?: boolean;
     effort?: string;
+    serviceTier?: string | null;
     sandboxIsolation?: string;
 } {
     if (isRigMetadata(session.metadata)) {
@@ -129,6 +132,19 @@ export function resolveMessageModeMeta(
             ? localEffort
             : getRigReasoningSelection(session.metadata, modelKey);
 
+        const serviceTiers = getRigServiceTiers(session.metadata, modelKey);
+        let serviceTier: string | null | undefined;
+        if (serviceTiers.length > 0) {
+            const localTier = session.serviceTier;
+            if (localTier === null) {
+                serviceTier = null;
+            } else if (typeof localTier === 'string' && serviceTiers.includes(localTier)) {
+                serviceTier = localTier;
+            } else {
+                serviceTier = getRigSelectedServiceTier(session.metadata, modelKey) ?? null;
+            }
+        }
+
         const offered = getRigPermissionModes(session.metadata).map((mode) => mode.key);
         const candidate = normalizeRigPermissionMode(session.permissionMode)
             ?? getRigSelectedPermissionMode(session.metadata);
@@ -141,6 +157,7 @@ export function resolveMessageModeMeta(
             model: pair?.modelId ?? null,
             ...(pair ? { modelProviderId: pair.providerId } : {}),
             ...(effort !== undefined ? { effort } : {}),
+            ...(serviceTier !== undefined ? { serviceTier } : {}),
         };
     }
 

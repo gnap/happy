@@ -433,6 +433,12 @@ function NewSessionWizard() {
 
     // The selected computer and, when it has one, the Happy Agent daemon on it.
     const [selectedMachineId, setSelectedMachineId] = React.useState<string | null>(() => {
+        if (typeof machineIdParam === 'string') {
+            const canonical = canonicalMachineId(machineIdParam, machineChoices);
+            if (canonical && machines.some(m => m.id === canonical)) {
+                return canonical;
+            }
+        }
         if (machines.length > 0) {
             if (recentMachinePaths.length > 0) {
                 for (const recent of recentMachinePaths) {
@@ -458,6 +464,13 @@ function NewSessionWizard() {
 
     // Wizard state
     const [selectedProfileId, setSelectedProfileId] = React.useState<string | null>(() => {
+        if (tempSessionData?.profileId !== undefined) {
+            const wanted = tempSessionData.profileId;
+            if (wanted === null) return null;
+            if (profileMap.has(wanted) || getBuiltInProfile(wanted)) {
+                return wanted;
+            }
+        }
         if (lastUsedProfile === null) return null; // User chose "No Profile" last time
         if (lastUsedProfile && profileMap.has(lastUsedProfile)) {
             return lastUsedProfile;
@@ -569,14 +582,20 @@ function NewSessionWizard() {
     }, [agentType]);
 
     // A machine without Happy Agent cannot honour a rig selection (deep link, draft, or a
-    // machine change after one was picked).
+    // machine change after one was picked). Wait for the target machine to resolve first, or a
+    // deep-linked rig session would be reset to claude before its catalog arrives.
     React.useEffect(() => {
-        if (agentType === 'rig' && !rigCatalog) {
+        if (agentType !== 'rig' || machines.length === 0 || selectedMachineId === null) {
+            return;
+        }
+        if (!rigCatalog) {
             setAgentType('claude');
         }
-    }, [agentType, rigCatalog]);
+    }, [agentType, machines.length, selectedMachineId, rigCatalog]);
 
-    const [sessionType, setSessionType] = React.useState<'simple' | 'worktree'>('simple');
+    const [sessionType, setSessionType] = React.useState<'simple' | 'worktree'>(() => (
+        tempSessionData?.sessionType === 'worktree' ? 'worktree' : 'simple'
+    ));
     /** A harness only this computer's Happy Agent can run. */
     const isRig = agentType === 'rig' && rigCatalog !== null;
     const rigAvailableModels = React.useMemo<ModelMode[]>(() => {
@@ -615,6 +634,7 @@ function NewSessionWizard() {
 
     const [permissionMode, setPermissionMode] = React.useState<PermissionMode>(() => {
         return resolveCurrentOption(availableModes, [
+            tempSessionData?.permissionMode,
             lastUsedPermissionMode,
             defaultPermissionModeKey,
         ]) ?? availableModes[0];
@@ -622,14 +642,41 @@ function NewSessionWizard() {
 
     const [modelMode, setModelMode] = React.useState<ModelMode | null>(() => {
         return resolveCurrentOption(availableModels, [
+            tempSessionData?.modelMode,
             lastUsedModelMode,
             defaultModelModeKey,
         ]);
     });
-    const [maxMode, setMaxMode] = React.useState(() => lastUsedMaxMode);
+    const [maxMode, setMaxMode] = React.useState(() => tempSessionData?.maxMode ?? lastUsedMaxMode);
+
+    // A prefilled model/permission from a sibling chat can arrive before the machine catalog
+    // (especially a rig's catalog) exists. Apply it once the matching option is available.
+    const prefillConfigApplied = React.useRef(false);
+    React.useEffect(() => {
+        if (prefillConfigApplied.current) return;
+        if (availableModes.length === 0 || availableModels.length === 0) return;
+        prefillConfigApplied.current = true;
+        const wantedPermission = tempSessionData?.permissionMode;
+        if (wantedPermission) {
+            const option = resolveCurrentOption(availableModes, [wantedPermission]);
+            if (option && option.key !== permissionMode.key) {
+                setPermissionMode(option);
+            }
+        }
+        const wantedModel = tempSessionData?.modelMode;
+        if (wantedModel) {
+            const option = resolveCurrentOption(availableModels, [wantedModel]);
+            if (option && option.key !== modelMode?.key) {
+                setModelMode(option);
+            }
+        }
+    }, [availableModes, availableModels, permissionMode.key, modelMode?.key]);
 
     // Sandbox isolation level — session-level, defaults to off
-    const [sandboxIsolation, setSandboxIsolation] = React.useState<'off' | 'strict' | 'workspace' | 'custom'>('off');
+    const [sandboxIsolation, setSandboxIsolation] = React.useState<'off' | 'strict' | 'workspace' | 'custom'>(() => {
+        const wanted = tempSessionData?.sandboxIsolation;
+        return wanted === 'strict' || wanted === 'workspace' || wanted === 'custom' ? wanted : 'off';
+    });
     /** Start this session through Happy Sidecar, inside the user's desktop session. */
     const [requiresDesktop, setRequiresDesktop] = React.useState(false);
 
@@ -668,6 +715,12 @@ function NewSessionWizard() {
     //
 
     const [selectedPath, setSelectedPath] = React.useState<string>(() => {
+        if (typeof pathParam === 'string' && pathParam.trim()) {
+            return pathParam.trim();
+        }
+        if (tempSessionData?.path?.trim()) {
+            return tempSessionData.path.trim();
+        }
         return getRecentPathForMachine(
             selectedMachineId,
             recentMachinePaths,

@@ -142,6 +142,51 @@ describe('resolveMessageModeMeta', () => {
             } as any)).toMatchObject({ permissionMode: 'auto' });
         });
 
+        it('sends the model service tier, including an explicit regular selection, only when the model offers tiers', () => {
+            const tiered = {
+                ...metadata,
+                models: metadata.models.map((model: any) => model.id === 'gpt-6-astra'
+                    ? { ...model, serviceTiers: ['priority'] }
+                    : model),
+            };
+            expect(resolveMessageModeMeta({
+                permissionMode: 'auto',
+                modelMode: 'openai:gpt-6-astra',
+                thinkingLevel: 'high',
+                serviceTier: 'priority',
+                metadata: tiered,
+            } as any)).toEqual({
+                permissionMode: 'auto',
+                model: 'gpt-6-astra',
+                modelProviderId: 'openai',
+                effort: 'high',
+                serviceTier: 'priority',
+            });
+            expect(resolveMessageModeMeta({
+                permissionMode: 'auto',
+                modelMode: 'openai:gpt-6-astra',
+                thinkingLevel: 'high',
+                serviceTier: null,
+                metadata: tiered,
+            } as any)).toMatchObject({ serviceTier: null });
+            expect(resolveMessageModeMeta({
+                permissionMode: 'auto',
+                modelMode: 'openai:gpt-6-astra',
+                thinkingLevel: 'high',
+                metadata: {
+                    ...tiered,
+                    draft: { ...tiered.draft, serviceTier: 'priority' },
+                },
+            } as any)).toMatchObject({ serviceTier: 'priority' });
+            expect(resolveMessageModeMeta({
+                permissionMode: 'auto',
+                modelMode: 'deepseek:claude-code/default',
+                thinkingLevel: 'high',
+                serviceTier: 'priority',
+                metadata: tiered,
+            } as any)).not.toHaveProperty('serviceTier');
+        });
+
         it('never sends Cursor max mode or a sandbox isolation to a rig', () => {
             const meta = resolveMessageModeMeta({
                 permissionMode: null,

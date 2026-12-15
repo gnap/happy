@@ -13,16 +13,19 @@ import { ChatHeaderView } from '@/components/ChatHeaderView';
 import { layout } from '@/components/layout';
 import { ChatList } from '@/components/ChatList';
 import { ChatHeaderScrim } from '@/components/ChatHeaderScrim';
+import { WorktreeTabStrip, WORKTREE_TAB_STRIP_HEIGHT } from '@/components/WorktreeTabStrip';
 import { SessionInspector } from '@/components/SessionInspector';
 import { ActivityRailDrawer } from '@/components/ActivityRailDrawer';
+import { RigCommunicationCard } from '@/components/RigCommunicationCard';
 import { EmptyMessages } from '@/components/EmptyMessages';
 import { VoiceAssistantStatusBar } from '@/components/VoiceAssistantStatusBar';
 import { useDraft } from '@/hooks/useDraft';
 import { useActivityRailVisible } from '@/hooks/useActivityRail';
+import { useStartSiblingSession } from '@/hooks/useStartSiblingSession';
 import { Modal } from '@/modal';
 import { gitStatusSync } from '@/sync/gitStatusSync';
 import { sessionAbort } from '@/sync/ops';
-import { storage, useIsDataReady, useLocalSetting, useRealtimeStatus, useSessionDesktop, useSessionMessages, useSessionOnline, useSessionRuntimeEntry, useSessionUsage, useSetting } from '@/sync/storage';
+import { storage, useIsDataReady, useLocalSetting, useRealtimeStatus, useSessionDesktop, useSessionListViewData, useSessionMessages, useSessionOnline, useSessionRuntimeEntry, useSessionUsage, useSetting } from '@/sync/storage';
 import { useSession } from '@/sync/storage';
 import { Session } from '@/sync/storageTypes';
 import { sync } from '@/sync/sync';
@@ -36,14 +39,24 @@ import { useSessionChannel } from '@/hooks/useSessionChannel';
 import { formatPathRelativeToHome, getSessionAvatarId, getSessionName, useSessionStatus } from '@/utils/sessionUtils';
 import { resolveSessionModelIdentity } from '@/utils/sessionModelLabel';
 import {
+    getRigAttachmentPolicy,
     getRigCurrentModel,
     getRigReasoningLevels,
     getRigReasoningSelection,
     getRigSelectedModelKey,
+    getRigSelectedServiceTier,
+    getRigServiceTiers,
+    isRigAbortEnabled,
     isRigMetadata,
+    isRigModelSelectionEnabled,
+    isRigPermissionSelectionEnabled,
+    isRigReasoningSelectionEnabled,
     normalizeRigPermissionMode,
+    rigAllowsAttachment,
 } from '@/sync/rigMetadata';
+import { getPendingRigCommunications } from '@/sync/rigCommunications';
 import { getActiveGoal } from '@/utils/goalUtils';
+import { findProjectCheckout, worktreePlaceId } from '@/utils/projectHomeList';
 import { isVersionSupported, MINIMUM_CLI_VERSION } from '@/utils/versionUtils';
 import { Ionicons, Octicons } from '@expo/vector-icons';
 import { useEffect } from 'react';
@@ -88,6 +101,18 @@ export const SessionView = React.memo((props: { id: string }) => {
     // header's model subtitle reads the real provider-reported model from it.
     const sessionUsage = useSessionUsage(sessionId);
     const sessionChannel = useSessionChannel(sessionId);
+    const sessionListGrouping = useSetting('sessionListGrouping');
+    const sessionListViewData = useSessionListViewData();
+    const checkoutLocation = React.useMemo(
+        () => sessionListGrouping === 'project'
+            ? findProjectCheckout(sessionListViewData, sessionId)
+            : null,
+        [sessionListGrouping, sessionListViewData, sessionId],
+    );
+    const checkoutTabs = checkoutLocation?.checkout.tabs ?? [];
+    const checkoutId = checkoutLocation
+        ? worktreePlaceId(checkoutLocation.project.id, checkoutLocation.checkout.workspaceId)
+        : '';
     // The activity rail is where working-tree changes belong: the composer already carries the
     // controls that belong to writing a message.
     const isDataReady = useIsDataReady();
@@ -118,7 +143,17 @@ export const SessionView = React.memo((props: { id: string }) => {
     const handleHeaderScroll = React.useCallback((offset: number) => {
         headerScroll.setValue(offset);
     }, [headerScroll]);
+    const openSessionInPlace = React.useCallback((nextId: string) => {
+        router.setParams({ id: nextId });
+    }, [router]);
+    const {
+        startSibling,
+        openComposer,
+        starting: startingSibling,
+    } = useStartSiblingSession(session, openSessionInPlace);
     const headerHeight = useHeaderHeight();
+    const showWorktreeTabs = !hideHeader && sessionListGrouping === 'project' && checkoutLocation !== null && checkoutTabs.length > 0;
+    const tabStripHeight = showWorktreeTabs ? WORKTREE_TAB_STRIP_HEIGHT : 0;
     /**
      * Landscape on an iPhone reports a zero top safe area — the notch is on the
      * side — while the compact status bar still draws its clock across the top.
@@ -220,6 +255,7 @@ export const SessionView = React.memo((props: { id: string }) => {
     }, [activityRailShown]);
     /** Whether anything is reaching this session — the only part the header draws. */
     const isSessionOnline = useSessionOnline(sessionId, session?.metadata?.machineId);
+    const rigActivity = session && isRigMetadata(session.metadata) ? (session.metadata?.activity ?? null) : null;
     /**
      * What the owning machine says it is doing with the session.
      *
@@ -366,6 +402,17 @@ export const SessionView = React.memo((props: { id: string }) => {
                         ) : undefined}
                         onBackPress={() => router.back()}
                     />
+                    {showWorktreeTabs && (
+                        <WorktreeTabStrip
+                            tabs={checkoutTabs}
+                            selectedSessionId={sessionId}
+                            checkoutId={checkoutId}
+                            onSelect={(nextId) => router.setParams({ id: nextId })}
+                            onAdd={startSibling}
+                            onAddLongPress={openComposer}
+                            adding={startingSibling}
+                        />
+                    )}
                     {/* Voice status bar below header - not on tablet (shown in sidebar) */}
                     {!isTablet && realtimeStatus !== 'disconnected' && (
                         <VoiceAssistantStatusBar variant="full" />
@@ -376,12 +423,12 @@ export const SessionView = React.memo((props: { id: string }) => {
             {overlayHeader && (
                 <ChatHeaderScrim
                     progress={headerScroll}
-                    height={safeArea.top + headerHeight + (!isTablet && realtimeStatus !== 'disconnected' ? 48 : 0) + 34}
+                    height={safeArea.top + headerHeight + (!isTablet && realtimeStatus !== 'disconnected' ? 48 : 0) + tabStripHeight + 34}
                 />
             )}
 
             {/* Content based on state */}
-            <View style={{ flex: 1, paddingTop: !hideHeader ? (overlayHeader ? 0 : headerTopInset + headerHeight + (!isTablet && realtimeStatus !== 'disconnected' ? 48 : 0)) : 0 }}>
+            <View style={{ flex: 1, paddingTop: !hideHeader ? (overlayHeader ? 0 : headerTopInset + headerHeight + (!isTablet && realtimeStatus !== 'disconnected' ? 48 : 0) + tabStripHeight) : 0 }}>
                 {waitingForFirstData ? (
                     // Loading state
                     <View style={{ flex: 1, justifyContent: 'center', alignItems: 'center' }}>
@@ -403,6 +450,7 @@ export const SessionView = React.memo((props: { id: string }) => {
                         activityInRail={activityRailShown}
                         onOpenActivity={activityDrawerAvailable ? () => setActivityDrawerOpen(true) : undefined}
                         onScrollOffset={handleHeaderScroll}
+                        topExtra={tabStripHeight}
                     />
                 )}
             </View>
@@ -439,6 +487,7 @@ export const SessionView = React.memo((props: { id: string }) => {
             subagents={session.agentState?.subagents ?? null}
             goal={getActiveGoal(session)}
             crons={isSessionOnline ? (session.agentState?.crons ?? null) : null}
+            rigActivity={rigActivity}
             onOpenSubagent={(id) => router.push(`/session/${sessionId}/agent/${id}`)}
         />
     ) : null;
@@ -505,7 +554,7 @@ export const SessionView = React.memo((props: { id: string }) => {
 });
 
 
-function SessionViewLoaded({ sessionId, session, activityInRail, onOpenActivity, onScrollOffset }: { sessionId: string, session: Session, activityInRail: boolean, onOpenActivity?: () => void, onScrollOffset?: (offset: number) => void }) {
+function SessionViewLoaded({ sessionId, session, activityInRail, onOpenActivity, onScrollOffset, topExtra }: { sessionId: string, session: Session, activityInRail: boolean, onOpenActivity?: () => void, onScrollOffset?: (offset: number) => void, topExtra?: number }) {
     /** This session runs in the user's desktop session (Happy Sidecar), and whether one is up. */
     const desktopState = useSessionDesktop(sessionId);
     /** Whether anything is reaching the session: a dead process has no schedules to show. */
@@ -541,6 +590,22 @@ function SessionViewLoaded({ sessionId, session, activityInRail, onOpenActivity,
     ), [flavor, session.metadata]);
 
     const isRig = isRigMetadata(session.metadata);
+    const canChangeModel = isRigModelSelectionEnabled(session.metadata);
+    const canChangeReasoning = isRigReasoningSelectionEnabled(session.metadata);
+    const canChangePermission = isRigPermissionSelectionEnabled(session.metadata);
+    const canAbort = isRigAbortEnabled(session.metadata);
+    const rigActivity = isRig ? (session.metadata?.activity ?? null) : null;
+    const rigAttachmentPolicy = React.useMemo(
+        () => (isRig ? getRigAttachmentPolicy(session.metadata) : null),
+        [isRig, session.metadata],
+    );
+    const rigCanPickImages = !isRig || (
+        rigAttachmentPolicy?.enabled === true
+        && rigAttachmentPolicy.mediaTypes.some((pattern) => {
+            const value = pattern.trim().toLowerCase();
+            return value === '*/*' || value === 'image/*' || value.startsWith('image/');
+        })
+    );
 
     const permissionMode = React.useMemo<PermissionMode | null>(() => {
         // ACP names Antigravity's mode `accept-edits`; the App's own vocabulary is `acceptEdits`.
@@ -614,6 +679,24 @@ function SessionViewLoaded({ sessionId, session, activityInRail, onOpenActivity,
         return levels.length > 0 ? levels : undefined;
     }, [isRig, rigReasoningLevels, session.metadata?.thoughtLevels]);
 
+    const rigServiceTiers = React.useMemo(
+        () => (isRig ? getRigServiceTiers(session.metadata, modelMode?.key) : []),
+        [isRig, session.metadata, modelMode?.key],
+    );
+    const serviceTier = React.useMemo((): string | null | undefined => {
+        if (!isRig || rigServiceTiers.length === 0) {
+            return undefined;
+        }
+        const local = session.serviceTier;
+        if (local === null) {
+            return null;
+        }
+        if (typeof local === 'string' && rigServiceTiers.includes(local)) {
+            return local;
+        }
+        return getRigSelectedServiceTier(session.metadata, modelMode?.key) ?? null;
+    }, [isRig, rigServiceTiers, session.serviceTier, session.metadata, modelMode?.key]);
+
     const sessionStatus = useSessionStatus(session);
     const sessionChannel = useSessionChannel(sessionId);
     const sessionUsage = useSessionUsage(sessionId);
@@ -672,6 +755,9 @@ function SessionViewLoaded({ sessionId, session, activityInRail, onOpenActivity,
     const updateThinkingLevel = React.useCallback((level: string | null) => {
         storage.getState().updateSessionThinkingLevel(sessionId, level);
     }, [sessionId]);
+    const updateServiceTier = React.useCallback((tier: string | null) => {
+        storage.getState().updateSessionServiceTier(sessionId, tier);
+    }, [sessionId]);
 
     const sessionProfileId = session.profileId ?? null;
     const updateProfileId = React.useCallback((profileId: string | null) => {
@@ -714,7 +800,7 @@ function SessionViewLoaded({ sessionId, session, activityInRail, onOpenActivity,
     let content = (
         <>
             {messages.length > 0 && (
-                <ChatList session={session} onScrollOffset={onScrollOffset} />
+                <ChatList session={session} onScrollOffset={onScrollOffset} topExtra={topExtra} />
             )}
         </>
     );
@@ -739,8 +825,17 @@ function SessionViewLoaded({ sessionId, session, activityInRail, onOpenActivity,
     const activitySubagents = session.agentState?.subagents ?? null;
     const activityCrons = sessionOnline ? (session.agentState?.crons ?? null) : null;
 
+    const pendingRigCommunications = React.useMemo(
+        () => getPendingRigCommunications(session.agentState),
+        [session.agentState],
+    );
+
     const input = (
-        <AgentInput
+        <>
+            {pendingRigCommunications.length > 0 && (
+                <RigCommunicationCard sessionId={sessionId} communications={pendingRigCommunications} />
+            )}
+            <AgentInput
             activityInRail={activityInRail}
             onOpenActivity={onOpenActivity}
             desktopState={desktopState}
@@ -749,15 +844,15 @@ function SessionViewLoaded({ sessionId, session, activityInRail, onOpenActivity,
             onChangeText={setMessage}
             sessionId={sessionId}
             permissionMode={permissionMode}
-            onPermissionModeChange={updatePermissionMode}
+            onPermissionModeChange={canChangePermission ? updatePermissionMode : undefined}
             availableModes={availableModes}
             modelMode={modelMode}
             availableModels={availableModels}
-            onModelModeChange={updateModelMode}
+            onModelModeChange={canChangeModel ? updateModelMode : undefined}
             maxMode={maxMode}
             onMaxModeChange={updateMaxMode}
             thinkingLevel={thinkingLevel}
-            onThinkingLevelChange={updateThinkingLevel}
+            onThinkingLevelChange={canChangeReasoning ? updateThinkingLevel : undefined}
             availableEffortLevels={availableEffortLevels}
             agentType={agentTypeForProfile}
             // A rig runs on Happy Agent's own providers; a Happy CLI environment profile has no
@@ -784,6 +879,7 @@ function SessionViewLoaded({ sessionId, session, activityInRail, onOpenActivity,
                         backgroundTasks: activityBackgroundTasks,
                         subagents: activitySubagents,
                         crons: activityCrons,
+                        rigActivity,
                     };
                 }
                 // The live line in the transcript now says what the turn is
@@ -801,6 +897,7 @@ function SessionViewLoaded({ sessionId, session, activityInRail, onOpenActivity,
                     backgroundTasks: activityBackgroundTasks,
                     subagents: activitySubagents,
                     crons: activityCrons,
+                    rigActivity,
                 };
             })()}
             onSend={() => {
@@ -819,25 +916,34 @@ function SessionViewLoaded({ sessionId, session, activityInRail, onOpenActivity,
                     trackMessageSent();
                 }
             }}
-            // Happy Agent accepts images, but Happy's legacy message shape carries none of the
-            // envelopes its reader understands. Until the attachment path is ported, hiding the
-            // pickers is better than sending an attachment that the daemon would silently drop.
-            onAttach={isRig ? undefined : async () => {
+            // Happy Agent accepts images only (its capabilities publish the MIME types and size
+            // limit); a rig message sends them as rich image blocks its integration understands.
+            onAttach={rigCanPickImages ? async () => {
                 const img = await pickImage();
-                if (img) setAttachments(prev => [...prev, img]);
-            }}
-            onAttachCamera={isRig ? undefined : async () => {
+                if (!img) return;
+                if (isRig && !rigAllowsAttachment(session.metadata, img.mimeType, img.size)) {
+                    Modal.alert(t('common.error'), t('errors.invalidFormat'));
+                    return;
+                }
+                setAttachments(prev => [...prev, img]);
+            } : undefined}
+            onAttachCamera={rigCanPickImages ? async () => {
                 const img = await pickCamera();
-                if (img) setAttachments(prev => [...prev, img]);
-            }}
+                if (!img) return;
+                if (isRig && !rigAllowsAttachment(session.metadata, img.mimeType, img.size)) {
+                    Modal.alert(t('common.error'), t('errors.invalidFormat'));
+                    return;
+                }
+                setAttachments(prev => [...prev, img]);
+            } : undefined}
             onAttachFile={isRig ? undefined : async () => {
                 const file = await pickFile();
                 if (file) setAttachments(prev => [...prev, file]);
             }}
             attachments={attachments}
             onRemoveAttachment={(i) => setAttachments(prev => prev.filter((_, idx) => idx !== i))}
-            onAbort={() => sessionAbort(sessionId)}
-            showAbortButton={sessionStatus.state === 'thinking'}
+            onAbort={canAbort ? () => sessionAbort(sessionId) : undefined}
+            showAbortButton={canAbort && sessionStatus.state === 'thinking'}
             // Autocomplete configuration
             autocompletePrefixes={['@', '/']}
             autocompleteSuggestions={(query) => getSuggestions(sessionId, query)}
@@ -859,7 +965,15 @@ function SessionViewLoaded({ sessionId, session, activityInRail, onOpenActivity,
             })()}
             alwaysShowContextSize={alwaysShowContextSize}
             maxContextSize={maxContextSize}
-        />
+            serviceTier={serviceTier}
+            availableServiceTiers={rigServiceTiers}
+            onServiceTierChange={isRig && canChangeModel ? updateServiceTier : undefined}
+            canChangeModel={canChangeModel}
+            canChangeReasoning={canChangeReasoning}
+            canChangePermission={canChangePermission}
+            canAbort={canAbort}
+            />
+        </>
     );
 
 
@@ -875,7 +989,7 @@ function SessionViewLoaded({ sessionId, session, activityInRail, onOpenActivity,
                         // landscape the old `top: 8` put this pill over both the
                         // clock and the session title capsule. This pill is only
                         // drawn when the header is, so both always exist.
-                        top: (isLandscape ? Math.max(safeArea.top, 20) : safeArea.top) + chromeHeaderHeight + 8,
+                        top: (isLandscape ? Math.max(safeArea.top, 20) : safeArea.top) + chromeHeaderHeight + (topExtra ?? 0) + 8,
                         alignSelf: 'center',
                         backgroundColor: '#FFF3CD',
                         borderRadius: 100, // Fully rounded pill

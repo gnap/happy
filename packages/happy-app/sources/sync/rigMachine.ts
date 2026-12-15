@@ -103,3 +103,34 @@ export function findRigMachinePermissionMode(
         ?? catalog.permissionModes.find((mode) => mode.key === catalog.defaultPermissionMode)
         ?? catalog.permissionModes[0];
 }
+
+/** The complete spawn selection for a rig machine's quick-start path, using catalog defaults. */
+export type RigMachineSpawnSelection = {
+    providerId: string;
+    modelId: string;
+    effort: string;
+    permissionMode: string;
+};
+
+export function getRigMachineSpawnSelection(
+    catalog: RigMachineCatalog | null | undefined,
+    override?: { modelKey?: string | null; permissionMode?: string | null },
+): RigMachineSpawnSelection | null {
+    if (!catalog) {
+        return null;
+    }
+    const model = findRigMachineModel(catalog, override?.modelKey);
+    const permission = findRigMachinePermissionMode(catalog, override?.permissionMode);
+    const effort = model?.defaultThinkingLevel
+        ?? catalog.defaultEffort
+        ?? model?.thinkingLevels[0];
+    if (!model || !permission || !effort) {
+        return null;
+    }
+    return {
+        providerId: model.providerId,
+        modelId: model.id,
+        effort,
+        permissionMode: permission.key,
+    };
+}

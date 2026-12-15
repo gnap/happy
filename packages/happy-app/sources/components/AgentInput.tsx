@@ -24,7 +24,7 @@ import { useSetting } from '@/sync/storage';
 import { hackMode, hackModes } from '@/sync/modeHacks';
 import { Theme } from '@/theme';
 import { t } from '@/text';
-import type { AgentState } from '@/sync/storageTypes';
+import type { AgentState, RigActivity } from '@/sync/storageTypes';
 import { Metadata } from '@/sync/storageTypes';
 
 import { AIBackendProfile, getProfileEnvironmentVariables, validateProfileForAgent } from '@/sync/settings';
@@ -57,6 +57,15 @@ interface AgentInputProps {
     onModelModeChange?: (mode: ModelMode) => void;
     thinkingLevel?: string | null;
     onThinkingLevelChange?: (level: string | null) => void;
+    /** Happy Agent's per-model service tier: `null` means regular service. */
+    serviceTier?: string | null;
+    availableServiceTiers?: string[];
+    onServiceTierChange?: (tier: string | null) => void;
+    /** Capability gates. Omitted means the control is available as before. */
+    canChangeModel?: boolean;
+    canChangeReasoning?: boolean;
+    canChangePermission?: boolean;
+    canAbort?: boolean;
     /** The effort values the harness advertises; absent keeps the shared scale. */
     availableEffortLevels?: string[];
     maxMode?: boolean;
@@ -99,6 +108,8 @@ interface AgentInputProps {
         subagents?: AgentState['subagents'] | null;
         /** Pending scheduled jobs (Claude cron tasks), from agentState. */
         crons?: Record<string, { schedule: string; recurring: boolean; nextFireAt?: number; prompt?: string }> | null;
+        /** Happy Agent activity counts from session metadata. */
+        rigActivity?: RigActivity | null;
         /** Whether this session runs in the desktop session, and whether one is available now. */
         desktopState?: { required: boolean; available: boolean } | null;
         /** Current /goal condition, when the session has one. Shown inside the activity badge. */
@@ -491,7 +502,7 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
 
     const hasText = props.value.trim().length > 0;
     /** The primary circle is Stop while a turn runs and there is nothing to send. */
-    const primaryIsStop = !hasText && !props.isSending && Boolean(props.showAbortButton && props.onAbort);
+    const primaryIsStop = !hasText && !props.isSending && props.canAbort !== false && Boolean(props.showAbortButton && props.onAbort);
     /** A live session's composer, where session-level settings live in its info page. */
     const isSessionComposer = Boolean(props.sessionId);
     /** The native split: compact card below 700 points, desktop controls above. */
@@ -504,6 +515,7 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
     const isAgy = props.metadata?.flavor === 'agy' || props.agentType === 'agy';
     /** Happy Agent publishes per-model reasoning levels; a model with none offers no selector. */
     const isRig = props.metadata?.client?.id === 'rig';
+    const canChangeModel = props.canChangeModel !== false;
     /**
      * Claude's effort scale belongs to the harness, not to one model: Default
      * defers the model choice to the CLI but still takes an effort, which is
@@ -513,6 +525,7 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
      */
     const modelSupportsEffort = (isClaude || isAgy || (isRig && (props.availableEffortLevels?.length ?? 0) > 0))
         && props.onThinkingLevelChange !== undefined
+        && props.canChangeReasoning !== false
         && props.modelMode !== null
         && props.modelMode !== undefined;
     const effortLevels = props.availableEffortLevels && props.availableEffortLevels.length > 0
@@ -584,7 +597,18 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
     const [showContextReadout, setShowContextReadout] = React.useState(false);
     /** The status foot outside the composer card: permission and activity left, context right.
         New-session and chat composers share it, so permission is never a gear inside the card. */
-    const showPermissionChip = !!displayPermissionMode && !!props.onPermissionModeChange;
+    const showServiceTier = (props.availableServiceTiers?.length ?? 0) > 0
+        && props.onServiceTierChange !== undefined
+        && canChangeModel;
+    const hasModelMenu = showProfileControls || canChangeModel || modelSupportsEffort || showServiceTier || (isCursor && !!props.onMaxModeChange);
+    const serviceTierOptionLabel = React.useCallback((tier: string | null) => (
+        tier === null
+            ? t('agentInput.serviceTier.regular')
+            : (tier === 'priority' || tier === 'fast')
+                ? t('agentInput.serviceTier.priority')
+                : tier.replace(/^./, (c) => c.toUpperCase())
+    ), []);
+    const showPermissionChip = !!displayPermissionMode && !!props.onPermissionModeChange && props.canChangePermission !== false;
     const showActivityBadges = !!props.connectionStatus && !props.activityInRail;
     const showComposerFoot = showPermissionChip || showActivityBadges || contextFillPct > 0;
 
@@ -659,7 +683,7 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
     // Settings modal state
     const [showSettings, setShowSettings] = React.useState(false);
     const [showModelMenu, setShowModelMenu] = React.useState(false);
-    const [modelPanel, setModelPanel] = React.useState<'main' | 'profile' | 'model' | 'effort'>('main');
+    const [modelPanel, setModelPanel] = React.useState<'main' | 'profile' | 'model' | 'effort' | 'serviceTier'>('main');
     const [showAttachMenu, setShowAttachMenu] = React.useState(false);
 
     // Handle settings button press
@@ -694,6 +718,9 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
     }, []);
 
     const handleModelSettingsPress = () => {
+        if (!hasModelMenu) {
+            return;
+        }
         hapticsLight();
         setShowSettings(false);
         setModelPanel('main');
@@ -832,25 +859,36 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
         </Pressable>
     );
 
-    const renderModelSelector = (onPress?: () => void) => (
-        <Pressable
-            testID="composer-model-selector"
-            onPress={onPress}
-            hitSlop={{ top: 6, bottom: 6, left: 4, right: 4 }}
-            style={(p) => [styles.selectorButton, { opacity: p.pressed ? 0.6 : 1 }]}
-        >
-            <Text style={styles.selectorText} numberOfLines={1}>
-                {[
-                    hasActiveProfile ? currentProfile!.name : null,
-                    props.modelMode?.name,
-                    modelSupportsEffort && props.thinkingLevel != null && props.thinkingLevel !== 'auto'
-                        ? currentEffortLabel
-                        : null,
-                ].filter(Boolean).join(' · ')}
-            </Text>
-            <Ionicons name="chevron-down" size={10} color={theme.colors.textSecondary} />
-        </Pressable>
-    );
+    const renderModelSelector = (onPress?: () => void) => {
+        const label = [
+            hasActiveProfile ? currentProfile!.name : null,
+            props.modelMode?.name,
+            modelSupportsEffort && props.thinkingLevel != null && props.thinkingLevel !== 'auto'
+                ? currentEffortLabel
+                : null,
+            showServiceTier && props.serviceTier != null
+                ? serviceTierOptionLabel(props.serviceTier)
+                : null,
+        ].filter(Boolean).join(' · ');
+        if (!hasModelMenu) {
+            return (
+                <View testID="composer-model-selector" style={styles.selectorButton}>
+                    <Text style={styles.selectorText} numberOfLines={1}>{label}</Text>
+                </View>
+            );
+        }
+        return (
+            <Pressable
+                testID="composer-model-selector"
+                onPress={onPress}
+                hitSlop={{ top: 6, bottom: 6, left: 4, right: 4 }}
+                style={(p) => [styles.selectorButton, { opacity: p.pressed ? 0.6 : 1 }]}
+            >
+                <Text style={styles.selectorText} numberOfLines={1}>{label}</Text>
+                <Ionicons name="chevron-down" size={10} color={theme.colors.textSecondary} />
+            </Pressable>
+        );
+    };
 
     return (
         <View style={[
@@ -948,14 +986,16 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
                                                 </Pressable>
                                             </>
                                         )}
-                                        <Pressable
-                                            testID="model-menu-model"
-                                            onPress={() => setModelPanel('model')}
-                                            style={({ pressed }) => [styles.modelMenuRow, pressed && { backgroundColor: theme.colors.surfacePressed }]}
-                                        >
-                                            <Text style={styles.modelMenuLabel}>{t('agentInput.modelLabel')}</Text>
-                                            <Ionicons name="chevron-forward" size={13} color={theme.colors.textSecondary} />
-                                        </Pressable>
+                                        {canChangeModel && (
+                                            <Pressable
+                                                testID="model-menu-model"
+                                                onPress={() => setModelPanel('model')}
+                                                style={({ pressed }) => [styles.modelMenuRow, pressed && { backgroundColor: theme.colors.surfacePressed }]}
+                                            >
+                                                <Text style={styles.modelMenuLabel}>{t('agentInput.modelLabel')}</Text>
+                                                <Ionicons name="chevron-forward" size={13} color={theme.colors.textSecondary} />
+                                            </Pressable>
+                                        )}
                                         {modelSupportsEffort && (
                                             <Pressable
                                                 testID="model-menu-effort"
@@ -963,6 +1003,16 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
                                                 style={({ pressed }) => [styles.modelMenuRow, pressed && { backgroundColor: theme.colors.surfacePressed }]}
                                             >
                                                 <Text style={styles.modelMenuLabel}>{t('agentInput.effortLabel')}</Text>
+                                                <Ionicons name="chevron-forward" size={13} color={theme.colors.textSecondary} />
+                                            </Pressable>
+                                        )}
+                                        {showServiceTier && (
+                                            <Pressable
+                                                testID="model-menu-service-tier"
+                                                onPress={() => setModelPanel('serviceTier')}
+                                                style={({ pressed }) => [styles.modelMenuRow, pressed && { backgroundColor: theme.colors.surfacePressed }]}
+                                            >
+                                                <Text style={styles.modelMenuLabel}>{t('agentInput.serviceTierLabel')}</Text>
                                                 <Ionicons name="chevron-forward" size={13} color={theme.colors.textSecondary} />
                                             </Pressable>
                                         )}
@@ -1054,28 +1104,51 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
                                                     </Pressable>
                                                 );
                                             })
-                                            : effortLevels.map((level) => {
-                                                const selected = (props.thinkingLevel ?? null) === level || (props.thinkingLevel == null && level === 'auto');
-                                                return (
-                                                    <Pressable
-                                                        key={level}
-                                                        testID={`effort-option-${level}`}
-                                                        onPress={() => {
-                                                            hapticsLight();
-                                                            props.onThinkingLevelChange?.(level);
-                                                            setShowModelMenu(false);
-                                                        }}
-                                                        style={({ pressed }) => [styles.modelMenuOption, pressed && { backgroundColor: theme.colors.surfacePressed }]}
-                                                    >
-                                                        <View style={styles.modelMenuCheck}>
-                                                            {selected && <Ionicons name="checkmark" size={15} color={theme.colors.text} />}
-                                                        </View>
-                                                        <Text style={styles.modelMenuOptionText}>
-                                                            {level.replace(/^./, (c) => c.toUpperCase())}
-                                                        </Text>
-                                                    </Pressable>
-                                                );
-                                            })}
+                                            : modelPanel === 'effort'
+                                                ? effortLevels.map((level) => {
+                                                    const selected = (props.thinkingLevel ?? null) === level || (props.thinkingLevel == null && level === 'auto');
+                                                    return (
+                                                        <Pressable
+                                                            key={level}
+                                                            testID={`effort-option-${level}`}
+                                                            onPress={() => {
+                                                                hapticsLight();
+                                                                props.onThinkingLevelChange?.(level);
+                                                                setShowModelMenu(false);
+                                                            }}
+                                                            style={({ pressed }) => [styles.modelMenuOption, pressed && { backgroundColor: theme.colors.surfacePressed }]}
+                                                        >
+                                                            <View style={styles.modelMenuCheck}>
+                                                                {selected && <Ionicons name="checkmark" size={15} color={theme.colors.text} />}
+                                                            </View>
+                                                            <Text style={styles.modelMenuOptionText}>
+                                                                {level.replace(/^./, (c) => c.toUpperCase())}
+                                                            </Text>
+                                                        </Pressable>
+                                                    );
+                                                })
+                                                : ([null, ...(props.availableServiceTiers ?? [])] as Array<string | null>).map((tier) => {
+                                                    const selected = (props.serviceTier ?? null) === tier;
+                                                    return (
+                                                        <Pressable
+                                                            key={tier ?? 'regular'}
+                                                            testID={`service-tier-option-${tier ?? 'regular'}`}
+                                                            onPress={() => {
+                                                                hapticsLight();
+                                                                props.onServiceTierChange?.(tier);
+                                                                setShowModelMenu(false);
+                                                            }}
+                                                            style={({ pressed }) => [styles.modelMenuOption, pressed && { backgroundColor: theme.colors.surfacePressed }]}
+                                                        >
+                                                            <View style={styles.modelMenuCheck}>
+                                                                {selected && <Ionicons name="checkmark" size={15} color={theme.colors.text} />}
+                                                            </View>
+                                                            <Text style={styles.modelMenuOptionText}>
+                                                                {serviceTierOptionLabel(tier)}
+                                                            </Text>
+                                                        </Pressable>
+                                                    );
+                                                })}
                                     </>
                                 )}
                             </FloatingOverlay>
@@ -1532,6 +1605,7 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
                                     subagents={props.connectionStatus.subagents}
                                     goal={props.connectionStatus.goal}
                                     crons={props.connectionStatus.crons}
+                                    rigActivity={props.connectionStatus.rigActivity}
                                     interactive
                                     onOpen={props.onOpenActivity}
                                 />
