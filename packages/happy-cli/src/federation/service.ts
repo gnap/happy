@@ -47,6 +47,7 @@ import type {
     FederationStatus,
 } from './types';
 import { startBridgeFederationServer, type BridgeFederationServer } from './bridgeServer';
+import { FederationRateLimiter, type FederationRateKind, type FederationRateRule } from './rateLimit';
 
 const HELLO_RETRY_MS = 5_000;
 const ROSTER_INTERVAL_MS = 30_000;
@@ -129,6 +130,8 @@ type Deps = {
     localPeers?: () => Promise<FederationPeer[]>;
     deliverToBridge?: (body: unknown) => Promise<{ status: number; body: unknown }>;
     eventToBridge?: (body: unknown) => Promise<{ status: number; body: unknown }>;
+    /** Test seam: overrides per-peer rate limits by envelope kind. */
+    rateLimits?: Partial<Record<FederationRateKind, FederationRateRule>>;
 };
 
 export function createFederationService(deps: Deps): FederationService {
@@ -142,6 +145,7 @@ class Service implements FederationService {
     private readonly localPeers: () => Promise<FederationPeer[]>;
     private readonly deliverToBridge: (body: unknown) => Promise<{ status: number; body: unknown }>;
     private readonly eventToBridge: (body: unknown) => Promise<{ status: number; body: unknown }>;
+    private readonly rateLimiter: FederationRateLimiter;
     private readonly rosters = new Map<string, FederationRemoteRoster>();
     private readonly nonces = new Map<string, number>();
     private readonly inFlight = new Map<string, Promise<void>>();
@@ -159,6 +163,7 @@ class Service implements FederationService {
         this.localPeers = deps.localPeers ?? defaultLocalPeers;
         this.deliverToBridge = deps.deliverToBridge ?? defaultBridgeDeliver;
         this.eventToBridge = deps.eventToBridge ?? defaultBridgeEvent;
+        this.rateLimiter = new FederationRateLimiter(deps.rateLimits);
         // Loaded before the LAN routes can be reached: a link installed during startup must not be
         // erased by a second load.
         this.trust.load();
@@ -201,9 +206,7 @@ class Service implements FederationService {
                 const roster = this.rosters.get(link.tag);
                 return {
                     ...link,
-                    remotePeerCount: roster && Date.now() - roster.receivedAt <= ROSTER_TTL_MS
-                        ? roster.peers.length
-                        : 0,
+                    remotePeerCount: rosterPeerCount(roster, Date.now()),
                     ...(roster ? { rosterAt: roster.receivedAt } : {}),
                 };
             }),
@@ -251,6 +254,7 @@ class Service implements FederationService {
         this.rosters.delete(parsed.value);
         this.rosterSentAt.delete(parsed.value);
         this.helloAttemptAt.delete(parsed.value);
+        this.rateLimiter.clear(parsed.value);
         logger.info(`[federation] unlink peer=${parsed.value.slice(0, 12)}… existed=${existed}`);
         return { status: 200, body: { ok: true, existed } };
     }
@@ -262,6 +266,9 @@ class Service implements FederationService {
             if (!found) throw new FederationError('malformed federation envelope', 400, 'bad_envelope');
             const link = this.trust.get(found.fromTag);
             if (!link) throw new FederationError('unknown peer daemon', 403, 'unknown_peer');
+            if (!this.rateLimiter.allow(found.fromTag, 'request')) {
+                throw new FederationError('too many federation requests from this peer', 429, 'rate_limited');
+            }
             const opened = openPeerEnvelope({
                 identity: this.self,
                 peer: keysOf(link),
@@ -270,6 +277,9 @@ class Service implements FederationService {
             envelope = opened.envelope;
             if (this.nonces.has(opened.replayKey)) {
                 throw new FederationError('federation request was already seen', 409, 'replayed');
+            }
+            if (!this.rateLimiter.allow(found.fromTag, envelope.kind)) {
+                throw new FederationError(`federation ${envelope.kind} rate limit exceeded`, 429, 'rate_limited');
             }
             this.nonces.set(opened.replayKey, Date.now());
             this.pruneNonces();
@@ -545,6 +555,10 @@ class Service implements FederationService {
             const ack = await this.postEnvelope(link, envelope);
             if (!ack.ok) throw new FederationError('peer refused the roster', 502, 'roster_refused');
             this.rosterSentAt.set(link.tag, Date.now());
+            const current = this.trust.get(link.tag);
+            if (current?.lastError !== undefined) {
+                this.trust.update(link.tag, { lastError: undefined });
+            }
         } catch (error) {
             const failure = asFailure(error);
             this.trust.update(link.tag, { lastError: failure.error });
@@ -610,12 +624,19 @@ class Service implements FederationService {
     }
 
     private linkView(link: FederationLink): FederationLink & { remotePeerCount: number } {
-        const roster = this.rosters.get(link.tag);
         return {
             ...link,
-            remotePeerCount: roster ? roster.peers.length : 0,
+            remotePeerCount: rosterPeerCount(this.rosters.get(link.tag), Date.now()),
         };
     }
+}
+
+/** A remote roster contributes peers only while it is inside the freshness window. */
+export function rosterPeerCount(
+    roster: FederationRemoteRoster | undefined,
+    now: number,
+): number {
+    return roster && now - roster.receivedAt <= ROSTER_TTL_MS ? roster.peers.length : 0;
 }
 
 function keysOf(link: FederationLink): LinkKeys {

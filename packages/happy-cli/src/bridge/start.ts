@@ -54,6 +54,17 @@ export async function runBridge(): Promise<void> {
     writeFileAtomic(bridgeStateFile(), JSON.stringify(state, null, 2));
     logger.info(`[bridge] started pid=${process.pid} port=${port} version=${BUILD_VERSION}`);
 
+    // TTL pruning while the bridge is idle: a long-lived process must not retain expired plaintext
+    // message bodies until the next write happens to run.
+    const pruneTimer = setInterval(() => {
+        try {
+            store.prune();
+        } catch (error) {
+            logger.warn('[bridge] periodic message prune failed', { error: String(error) });
+        }
+    }, 60_000);
+    pruneTimer.unref?.();
+
     await new Promise<void>((resolve) => {
         const stop = () => resolve();
         process.once('SIGINT', stop);
@@ -62,6 +73,7 @@ export async function runBridge(): Promise<void> {
     });
 
     logger.info('[bridge] stopping');
+    clearInterval(pruneTimer);
     await server.close();
     removeIfExists(bridgeStateFile());
     releaseLock();
