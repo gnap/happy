@@ -4,9 +4,12 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import type { AddressInfo } from 'node:net';
-import { deriveFederationIdentity, publicIdentityOf } from './identity';
+import { deriveFederationIdentity, publicIdentityOf, type FederationIdentity } from './identity';
 import { createFederationService, type FederationService } from './service';
 import { FederationTrustStore } from './trustStore';
+import { sealPeerEnvelope } from './protocol';
+import { rosterPeerCount } from './service';
+import type { FederationLink } from './types';
 
 /**
  * Two daemons with no server, no relay process and no sessions: a one-hop HTTP server stands in
@@ -22,6 +25,8 @@ const identityA = deriveFederationIdentity('machine-a', new Uint8Array(32).fill(
 const identityB = deriveFederationIdentity('machine-b', new Uint8Array(32).fill(2));
 let serviceA: FederationService;
 let serviceB: FederationService;
+let trustA: FederationTrustStore;
+let trustB: FederationTrustStore;
 
 const deliveredToA: unknown[] = [];
 const deliveredToB: unknown[] = [];
@@ -38,10 +43,11 @@ function linkBody(peer: ReturnType<typeof publicIdentityOf>, name: string) {
 }
 
 beforeAll(async () => {
+    trustA = new FederationTrustStore(join(root, 'a.json'));
     serviceA = createFederationService({
         identity: identityA,
         relayUrl,
-        trust: new FederationTrustStore(join(root, 'a.json')),
+        trust: trustA,
         localPeers: async () => [{ peerId: 'session-a', agent: 'claude', directory: '/work/a' }],
         deliverToBridge: async (body) => {
             deliveredToA.push(body);
@@ -52,10 +58,11 @@ beforeAll(async () => {
             return { status: 200, body: { ok: true } };
         },
     });
+    trustB = new FederationTrustStore(join(root, 'b.json'));
     serviceB = createFederationService({
         identity: identityB,
         relayUrl,
-        trust: new FederationTrustStore(join(root, 'b.json')),
+        trust: trustB,
         localPeers: async () => [{ peerId: 'session-b', agent: 'codex', directory: '/work/b' }],
         deliverToBridge: async (body) => {
             deliveredToB.push(body);
@@ -110,6 +117,39 @@ async function waitFor<T>(read: () => T | null, timeoutMs = 5_000): Promise<T> {
         await new Promise((resolve) => setTimeout(resolve, 25));
     }
     throw new Error('timed out');
+}
+
+function linkFor(peer: FederationIdentity): FederationLink {
+    const pub = publicIdentityOf(peer);
+    return {
+        linkId: 'link-test',
+        machineId: peer.machineId,
+        tag: peer.tag,
+        signPublicKey: pub.signPublicKey,
+        boxPublicKey: pub.boxPublicKey,
+        relayUrl,
+        scope: 'all',
+        linkedAt: 1,
+        state: 'active',
+    };
+}
+
+function deliverEnvelope(to: FederationIdentity, msgId: string) {
+    return sealPeerEnvelope({
+        identity: identityA,
+        peer: {
+            tag: to.tag,
+            signPublicKey: to.signPublicKey,
+            boxPublicKey: to.boxPublicKey,
+        },
+        kind: 'deliver',
+        payload: {
+            msgId,
+            from: { peerId: 'session-a', agent: 'claude' },
+            to: { peerId: 'session-b' },
+            text: 'rate limit probe',
+        },
+    });
 }
 
 describe('federation service', () => {
@@ -198,5 +238,49 @@ describe('federation service', () => {
             text: 'nope',
         });
         expect(result.body).toMatchObject({ ok: false, code: 'unknown_peer' });
+    });
+
+    it('clears a stale lastError once a roster push succeeds', async () => {
+        trustB.update(identityA.tag, { lastError: 'stale roster failure' });
+        const link = trustB.get(identityA.tag)!;
+        await (serviceB as unknown as { sendRoster(link: FederationLink): Promise<void> }).sendRoster(link);
+        expect(trustB.get(identityA.tag)?.lastError).toBeUndefined();
+    });
+
+    it('counts a remote roster only while it is fresh', () => {
+        const roster = { peers: [{ peerId: 'p', agent: 'claude' as const }], generatedAt: 1, receivedAt: 1_000 };
+        expect(rosterPeerCount(roster, 91_000)).toBe(1);
+        expect(rosterPeerCount(roster, 91_001)).toBe(0);
+        expect(rosterPeerCount(undefined, 1_000)).toBe(0);
+    });
+
+    it('rate-limits inbound deliveries per peer tag', async () => {
+        const trust = new FederationTrustStore(join(root, 'limited.json'));
+        trust.upsert(linkFor(identityA));
+        const delivered: unknown[] = [];
+        const limited = createFederationService({
+            identity: identityB,
+            relayUrl,
+            trust,
+            localPeers: async () => [],
+            rateLimits: {
+                request: { limit: 10, windowMs: 60_000 },
+                deliver: { limit: 2, windowMs: 60_000 },
+            },
+            deliverToBridge: async (body) => {
+                delivered.push(body);
+                return { status: 200, body: { ok: true, status: 'injected' } };
+            },
+            eventToBridge: async () => ({ status: 200, body: { ok: true } }),
+        });
+
+        const first = await limited.peer(deliverEnvelope(identityB, 'limited-1'));
+        const second = await limited.peer(deliverEnvelope(identityB, 'limited-2'));
+        const third = await limited.peer(deliverEnvelope(identityB, 'limited-3'));
+
+        expect(first.status).toBe(200);
+        expect(second.status).toBe(200);
+        expect(delivered).toHaveLength(2);
+        expect(third).toMatchObject({ status: 429, body: { code: 'rate_limited' } });
     });
 });
