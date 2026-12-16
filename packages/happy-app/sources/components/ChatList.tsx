@@ -576,7 +576,8 @@ const ChatListInternal = React.memo((props: {
             // not part of this: it is not this turn. Its completion notification
             // opens its own turn, so holding this one open would move the
             // closing line every time a task finishes.
-            const settled = newerAnchorIndex !== undefined
+            const settled = !pendingApproval
+                && (newerAnchorIndex !== undefined
                 || (protocolOpen
                     // A protocol-opened turn is closed only by its durable end. The quiet
                     // fallback below exists for producers that wrote no markers; applying it here
@@ -605,7 +606,7 @@ const ChatListInternal = React.memo((props: {
                             // close it, and a real turn-end never waits for this branch.
                             : quietFor >= TURN_MARKER_STALE_MS
                                 && !props.thinking
-                                && (!runningTool || quietFor >= TURN_STALE_TOOL_MS))));
+                                && (!runningTool || quietFor >= TURN_STALE_TOOL_MS)))));
             const anchorId = anchorKeyOf(anchor, anchorIndex);
             if (settled) {
                 settledTurnIds.add(anchorId);
@@ -702,8 +703,11 @@ const ChatListInternal = React.memo((props: {
                     continue;
                 }
                 // A question is asking, not reporting: it stays visible.
+                // A question or a pending approval is asking, not reporting: it stays visible.
                 if (node.kind === 'tool-call'
-                    && (node.tool?.name === 'AskUserQuestion' || node.tool?.name === 'request_user_input')) {
+                    && (node.tool?.name === 'AskUserQuestion'
+                        || node.tool?.name === 'request_user_input'
+                        || node.tool?.permission?.status === 'pending')) {
                     continue;
                 }
                 hidden.push(start + offset);
@@ -771,6 +775,7 @@ const ChatListInternal = React.memo((props: {
                 if (turn
                     && settledTurnIds.has(turn.id)
                     && !shownTurns.has(turn.id)
+                    && !(node.kind === 'tool-call' && node.tool?.permission?.status === 'pending')
                     && (node.kind === 'tool-call' || node.kind === 'task-cluster')) {
                     return;
                 }
@@ -790,6 +795,7 @@ const ChatListInternal = React.memo((props: {
                 && turn !== undefined
                 && settledTurnIds.has(turn.id)
                 && !shownTurns.has(turn.id)
+                && !(node.kind === 'tool-call' && node.tool?.permission?.status === 'pending')
                 && hiddenWorkIds.has(node.id);
             if (!folded && !isReadyNode(node)) {
                 if (node.kind === 'tool-call' && turn && !settledTurnIds.has(turn.id)) {

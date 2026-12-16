@@ -162,7 +162,18 @@ function RenderBlock(props: {
       return <UserTextBlock message={props.message} sessionId={props.sessionId} onLongPressCopy={props.onLongPressCopy} />;
 
     case 'agent-text':
-      return <AgentTextBlock message={props.message} sessionId={props.sessionId} showTime={props.showTime} onLongPressCopy={props.onLongPressCopy} hideCopy={props.metadata?.flavor === 'happy-agent' || props.metadata?.flavor === 'happy'} />;
+      // Desktop's settled turn owns the copy action on its Completed line; drawing the inline
+      // meta row too put two copy buttons under the same answer. New iOS keeps its inline row.
+      return <AgentTextBlock
+        message={props.message}
+        sessionId={props.sessionId}
+        showTime={props.showTime}
+        onLongPressCopy={props.onLongPressCopy}
+        hideCopy={Platform.OS === 'web'
+          || Platform.OS === 'macos'
+          || props.metadata?.flavor === 'happy-agent'
+          || props.metadata?.flavor === 'happy'}
+      />;
 
     case 'tool-call':
       return <ToolCallBlock
