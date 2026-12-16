@@ -12,6 +12,7 @@ import {
     openAgentSQLiteDatabase,
     type Agent,
     type AgentModule,
+    type AgentPermissionMode,
     type AnyAgentTool,
 } from '@slopus/happy-agent-base';
 import { Type } from '@sinclair/typebox';
@@ -370,6 +371,11 @@ export async function runHappyAgent(opts: RunHappyAgentOptions): Promise<void> {
     }
     const allModels = [...runtime.models, ...foreignHarnesses.flatMap((harness) => harness.models)];
     const happyTools = createHappyHarnessTools();
+    // The permission mode the agent was running under before a tool call's per-call elevation
+    // (auto-mode approvals run the approved call as full_access). A sub-agent spawned by that
+    // call inherits the session's mode, not the one-call override, so external harnesses still
+    // ask before acting.
+    const callPermissionModes = new Map<string, AgentPermissionMode>();
 
     const routeForAgent = (agentId: string): { target: HappyHarnessSessionMapper; child: ChildAgentEntry | undefined; main: boolean } | undefined => {
         if (mainAgentId !== undefined && agentId === mainAgentId) {
@@ -386,6 +392,7 @@ export async function runHappyAgent(opts: RunHappyAgentOptions): Promise<void> {
             tools: () => happyTools,
             beforeToolCall: async (_hookCtx, scope, call) => {
                 if (routeForAgent(scope.agent.id) === undefined) return undefined;
+                callPermissionModes.set(call.callId, scope.agent.permissionMode);
                 return await authorizeHappyToolCall(
                     scope.agent.permissionMode,
                     call.callId,
@@ -418,6 +425,7 @@ export async function runHappyAgent(opts: RunHappyAgentOptions): Promise<void> {
                 routeForAgent(scope.agent.id)?.target.noteInferenceTokens(inference.tokens);
             },
             afterToolCall: (_hookCtx, scope, outcome) => {
+                callPermissionModes.delete(outcome.callId);
                 const route = routeForAgent(scope.agent.id);
                 if (!route) return;
                 sendEnvelopes(route.target.toolResult(outcome.callId, outcome.content, outcome.isError));
@@ -585,7 +593,7 @@ export async function runHappyAgent(opts: RunHappyAgentOptions): Promise<void> {
                     ...(mainAgentId !== undefined ? { parent: mainAgentId } : {}),
                 });
                 const effort = normalizeHappyAgentEffort(args.effort) ?? runtime.defaultEffort;
-                const permissionMode = agentPermissionMode(toolCtx);
+                const permissionMode = callPermissionModes.get(call.id) ?? agentPermissionMode(toolCtx);
                 await child.send(agentSystemCtx, {
                     role: 'user',
                     content: [{ type: 'text', text: args.prompt }],

@@ -70,7 +70,7 @@ export const PermissionFooter: React.FC<PermissionFooterProps> = ({ permission, 
                 toolIdentifier = `Bash(${command})`;
             }
             
-            await sessionAllow(sessionId, permission.id, undefined, [toolIdentifier]);
+            await sessionAllow(sessionId, permission.id, undefined, [toolIdentifier], 'approved_for_session');
         } catch (error) {
             console.error('Failed to approve for session:', error);
         } finally {
