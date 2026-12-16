@@ -24,8 +24,8 @@ export interface ItemProps {
     icon?: React.ReactNode;
     leftElement?: React.ReactNode;
     rightElement?: React.ReactNode;
-    onPress?: () => void;
-    onLongPress?: () => void;
+    onPress?: (event?: any) => void;
+    onLongPress?: (event?: any) => void;
     disabled?: boolean;
     loading?: boolean;
     selected?: boolean;

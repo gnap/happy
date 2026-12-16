@@ -26,6 +26,7 @@ import { formatBridgeTurnText, readBridgeTurnMeta } from '@/bridge/protocol';
 import type { BridgeInboundTurn } from '@/bridge/types';
 import { MessageBuffer } from '@/ui/ink/messageBuffer';
 import { notifyDaemonSessionStarted, notifyDaemonSessionEnding } from '@/daemon/controlClient';
+import { startUnixSocketClient, reportLanDelivery } from '@/daemon/unixSocketClient';
 import { registerKillSessionHandler } from '@/claude/registerKillSessionHandler';
 import { stopCaffeinate } from '@/utils/caffeinate';
 import { connectionState } from '@/utils/serverConnectionErrors';
@@ -138,23 +139,78 @@ export async function runGemini(opts: {
 
   // When started by the daemon, the machine is already registered — skip the redundant call.
   // Otherwise, parallelize machine registration and session creation since they are independent.
-  const [, response] = await Promise.all([
-    opts.startedBy === 'daemon'
-      ? Promise.resolve(null)
-      : api.getOrCreateMachine({ machineId, metadata: initialMachineMetadata }),
-    api.getOrCreateSession({ tag: sessionTag, site: machineId, metadata, state }),
-  ]);
+  const localFirstSupported = opts.startedBy === 'daemon' && process.env.HAPPY_LOCAL_FIRST === '1';
+  const serverAnswer = api.getOrCreateSession({ tag: sessionTag, site: machineId, metadata, state });
+  let response: Awaited<typeof serverAnswer>;
+  if (localFirstSupported) {
+    // The daemon has already minted the tag/uid and the create transaction is durable. Start
+    // from the local identity instead of waiting for a server round trip; the daemon's own
+    // server sink replays create/messages later. The background answer only settles the
+    // server id/seq for a process that later adopts it.
+    response = api.loadLocalSession({
+      tag: sessionTag,
+      site: machineId,
+      metadata,
+      state,
+    });
+    serverAnswer.catch((error: unknown) => {
+      logger.debug('[START] Server create still pending for the local-first session:', error);
+    });
+  } else {
+    [, response] = await Promise.all([
+      opts.startedBy === 'daemon'
+        ? Promise.resolve(null)
+        : api.getOrCreateMachine({ machineId, metadata: initialMachineMetadata }),
+      serverAnswer,
+    ]);
+  }
+
+  // The daemon needs every name this process currently holds: a local-first process reports
+  // under its uid and has no server id until adoption; the webhook/hello carries both so
+  // adoption never erases a name.
+  const reportIdentity: {
+    sessionTag: string;
+    sessionUid?: string;
+    serverSessionId?: string;
+    localFirst?: boolean;
+    adopted?: boolean;
+  } = {
+    sessionTag,
+    ...(response?.sessionUid !== undefined ? { sessionUid: response.sessionUid } : {}),
+    ...(response?.serverSessionId !== undefined ? { serverSessionId: response.serverSessionId } : {}),
+    localFirst: response?.localFirst === true,
+  };
 
   // Handle server unreachable case - create offline stub with hot reconnection
   let session: ApiSessionClient;
   // Permission handler declared here so it can be updated in onSessionSwap callback
   // (assigned later after Happy server setup)
   let permissionHandler: GeminiPermissionHandler;
+  let restartLanSocket: () => void = () => {};
 
   // Session swap synchronization to prevent race conditions during message processing
   // When a swap is requested during processing, it's queued and applied after the current cycle
   let isProcessingMessage = false;
   let pendingSessionSwap: ApiSessionClient | null = null;
+
+  const applySessionSwap = (newSession: ApiSessionClient) => {
+    session = newSession;
+    if (permissionHandler) {
+      permissionHandler.updateSession(newSession);
+    }
+    if (handleUserMessage) {
+      newSession.onUserMessage(handleUserMessage);
+    }
+    // Re-register run-specific RPC handlers so kill/abort work after reconnect
+    newSession.rpcHandlerManager.registerHandler('abort', handleAbort);
+    registerKillSessionHandler(newSession.rpcHandlerManager, handleKillSession);
+    if (reportIdentity.localFirst === true) {
+      reportIdentity.serverSessionId = newSession.sessionId;
+      reportIdentity.adopted = true;
+    }
+    reportToDaemon();
+    restartLanSocket();
+  };
 
   /**
    * Apply a pending session swap. Called between message processing cycles.
@@ -163,13 +219,7 @@ export async function runGemini(opts: {
   const applyPendingSessionSwap = () => {
     if (pendingSessionSwap) {
       logger.debug('[gemini] Applying pending session swap');
-      session = pendingSessionSwap;
-      if (permissionHandler) {
-        permissionHandler.updateSession(pendingSessionSwap);
-      }
-      // Re-register run-specific RPC handlers so kill/abort work after reconnect
-      pendingSessionSwap.rpcHandlerManager.registerHandler('abort', handleAbort);
-      registerKillSessionHandler(pendingSessionSwap.rpcHandlerManager, handleKillSession);
+      applySessionSwap(pendingSessionSwap);
       pendingSessionSwap = null;
     }
   };
@@ -180,6 +230,8 @@ export async function runGemini(opts: {
     metadata,
     state,
     response,
+    serverAnswer,
+    localFirst: response?.localFirst === true,
     site: machineId,
     initialLastSeq: opts.resumeAfterSeq,
     onSessionSwap: (newSession) => {
@@ -189,14 +241,7 @@ export async function runGemini(opts: {
         logger.debug('[gemini] Session swap requested during message processing - queueing');
         pendingSessionSwap = newSession;
       } else {
-        // Safe to swap immediately
-        session = newSession;
-        if (permissionHandler) {
-          permissionHandler.updateSession(newSession);
-        }
-        // Re-register run-specific RPC handlers so kill/abort work after reconnect
-        newSession.rpcHandlerManager.registerHandler('abort', handleAbort);
-        registerKillSessionHandler(newSession.rpcHandlerManager, handleKillSession);
+        applySessionSwap(newSession);
       }
     }
   });
@@ -207,12 +252,39 @@ export async function runGemini(opts: {
   const DAEMON_REPORT_INTERVAL_MS = 60_000;
   const reportToDaemon = () => {
     if (!response) return;
-    notifyDaemonSessionStarted(session.sessionId, { ...metadata, hostPid: process.pid, sessionTag }).then((result) => {
+    notifyDaemonSessionStarted(session.sessionId, { ...metadata, hostPid: process.pid, sessionTag }, reportIdentity).then((result) => {
       if (result?.error) logger.debug(`[START] Daemon report failed:`, result.error);
     }).catch((err) => logger.debug('[START] Daemon report error:', err));
   };
   reportToDaemon();
   setInterval(reportToDaemon, DAEMON_REPORT_INTERVAL_MS);
+
+  // The daemon's LAN and relay readers reach a session through this socket: it registers the
+  // session with them, mirrors the log they page, and routes messages they send. Restarted on
+  // adoption so the daemon learns the server id and the socket is keyed by the new address.
+  let lanSocketStop: (() => void) | null = null;
+  restartLanSocket = () => {
+    lanSocketStop?.();
+    session.updateAgentState((state) => ({ ...state, lanSocket: true }));
+    lanSocketStop = startUnixSocketClient({
+      sessionId: session.sessionId,
+      pid: process.pid,
+      metadata,
+      ...reportIdentity,
+    }, reportToDaemon, (payload) => {
+      const delivered = session.deliverLanUserMessage(payload);
+      logger.debug(`[gemini] LAN user message ${delivered ? 'routed' : 'rejected (did not decrypt)'}`);
+      reportLanDelivery(payload.localId, delivered);
+    }, (rpc) => {
+      void session.rpcHandlerManager.handleRequest({
+        method: `${session.sessionId}:${rpc.method}`,
+        params: rpc.params ?? '',
+      });
+    }, () => session.getPresence());
+  };
+  restartLanSocket();
+  process.on('beforeExit', () => lanSocketStop?.());
+  process.on('exit', () => lanSocketStop?.());
 
   const messageQueue = new MessageQueue2<GeminiMode>((mode) => hashObject({
     permissionMode: mode.permissionMode,

@@ -10,7 +10,6 @@ import { layout } from './layout';
 import { StatusDot } from './StatusDot';
 import type { ProjectChat } from '@/utils/projectHomeList';
 import { getSessionName } from '@/utils/sessionUtils';
-import { hasPendingRigCommunications } from '@/sync/rigCommunications';
 
 const PILL_HEIGHT = 40;
 const PILL_RADIUS = PILL_HEIGHT / 2;
@@ -257,8 +256,7 @@ export const WorktreeTabStrip = React.memo(({
                         {tabs.map((chat) => {
                             const selected = chat.session.id === selectedSessionId;
                             const requests = chat.session.agentState?.requests;
-                            const blocked = (requests ? Object.keys(requests).length > 0 : false)
-                                || hasPendingRigCommunications(chat.session.agentState);
+                            const blocked = requests ? Object.keys(requests).length > 0 : false;
                             return (
                                 <View
                                     key={chat.session.id}

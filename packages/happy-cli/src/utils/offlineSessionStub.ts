@@ -67,12 +67,8 @@ import type { RawJSONLines } from '@/claude/types';
 export type OfflineSessionStubOptions = {
     /** Client-owned session identity. The outbox is keyed by it, so the reconnected client finds these messages. */
     tag: string;
-    /**
-     * The public lineage name. A local-first session is addressed by it on the daemon/LAN before
-     * the server issues an id; older callers omit it and fall back to the historical
-     * `offline-<tag>` synthetic id.
-     */
-    sessionUid?: string;
+    /** The public lineage name; the session is addressed by it until the server names it. */
+    sessionUid: string;
     /** Writer identity, stamped onto envelopes as `site`. */
     site?: string;
     /** The session's local metadata/state, so the runner and the LAN mirror have real values. */
@@ -118,7 +114,7 @@ class OfflineSessionStub extends EventEmitter {
 
     constructor(opts: OfflineSessionStubOptions) {
         super();
-        this.sessionId = opts.sessionUid ?? `offline-${opts.tag}`;
+        this.sessionId = opts.sessionUid;
         this.tag = opts.tag;
         this.site = opts.site;
         this.sessionEncryptionKey = opts.encryptionKey;
@@ -340,6 +336,9 @@ class OfflineSessionStub extends EventEmitter {
         } catch {
             /* a best-effort LAN mirror must not break the runner */
         }
+        // Mirror the real client's notification so runners that follow metadata changes (Cursor
+        // model/max-mode) see local-first edits the same way.
+        this.emit('metadata-updated', next);
         return Promise.resolve();
     }
 

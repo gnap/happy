@@ -4,7 +4,6 @@ import { channelDrivers } from '@/sync/channels/measure';
 import { resolveSessionReach } from '@/sync/channels/resolve';
 import { storage, getSessions, useSessions } from '@/sync/storage';
 import { updateFaviconWithNotification, resetFavicon } from '@/utils/web/faviconGenerator';
-import { hasPendingRigCommunications } from '@/sync/rigCommunications';
 
 /**
  * Component that monitors all sessions and updates the favicon
@@ -26,9 +25,9 @@ export const FaviconPermissionIndicator = React.memo(() => {
         return sessions.some(session => {
             const isOnline = resolveSessionReach(session.id, session.metadata?.machineId, drivers).online;
 
-            const hasPermissions = (session.agentState?.requests &&
-                Object.keys(session.agentState.requests).length > 0)
-                || hasPendingRigCommunications(session.agentState);
+            const hasPermissions = session.agentState?.requests
+                ? Object.keys(session.agentState.requests).length > 0
+                : false;
 
             return isOnline && hasPermissions;
         });

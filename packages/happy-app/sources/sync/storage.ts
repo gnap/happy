@@ -23,13 +23,6 @@ import { machineBadgeInputs, resolveMachinePresence, type MachineCapability, typ
 import { channelLinks } from './channelLinks';
 import { enabledChannels } from '@/utils/enabledChannels';
 import { sessionIsRestarting } from '@/utils/sessionRestart';
-import {
-    getRigModels,
-    getRigPermissionModes,
-    getRigSelectedModelKey,
-    isRigMetadata,
-    normalizeRigPermissionMode,
-} from './rigMetadata';
 import { channelDrivers, type ChannelState } from './channels/measure';
 import { candidateFailed as candidateFailedAt, candidateKey, candidateSucceeded, rearmAll, type CandidateHealth } from './channels/health';
 import type { ChannelDriver, ChannelLinkState, SessionReach } from './channels/types';
@@ -646,6 +639,9 @@ function buildSessionListViewData(
      * was counted offline — in the same row that showed it online, and in the count directly above.
      */
     drivers: readonly ChannelDriver[] = [],
+    /** What each machine says it wants a session to be; an archived want hides the row even
+     *  before the session's own metadata says archived. */
+    runtime: Readonly<Record<string, { desiredLifecycle?: string } | undefined>> = {},
 ): SessionListViewItem[] {
     /** Whether anything is reaching this session, from any channel, the way the rest of the App asks. */
     const reached = (session: Session) => resolveSessionReach(session.id, session.metadata?.machineId, drivers).online;
@@ -703,8 +699,15 @@ function buildSessionListViewData(
     const inactiveSessions: Session[] = [];
     const archivedSessions: Session[] = [];
 
-    Object.values(sessions).forEach(session => {
-        if (isSessionArchived(session)) {
+    Object.values(sessions).forEach(original => {
+        const archived = isSessionArchived(original, runtime[original.id]);
+        // The row and everything downstream (menus, row styling, project grouping) read
+        // `metadata.lifecycleState`; give them the archived fact the machine stated when the
+        // session's own metadata predates the archive.
+        const session = archived && original.metadata?.lifecycleState !== 'archived'
+            ? { ...original, metadata: { ...(original.metadata ?? {}), lifecycleState: 'archived' } as Session['metadata'] }
+            : original;
+        if (archived) {
             archivedSessions.push(session);
         } else if (reached(session)) {
             activeSessions.push(session);
@@ -1307,37 +1310,13 @@ export const storage = create<StorageState>()((set, get) => {
                 const savedPermissionMode = savedPermissionModes[session.id];
                 const defaultPermissionMode: PermissionModeKey = isSandboxEnabled(session.metadata) ? 'bypassPermissions' : 'default';
                 const metadataPermission = session.metadata?.currentOperatingModeCode?.trim();
-                const isRig = isRigMetadata(session.metadata);
-                /**
-                 * A rig's permission vocabulary is its own: a retired mode reads as Auto, and a
-                 * stored value it no longer offers (such as a Claude `default` from an older
-                 * build) must not keep the picker blank.
-                 */
-                const rigModeKeys = isRig
-                    ? getRigPermissionModes(session.metadata).map((mode) => mode.key)
-                    : [];
-                const rigPermission = (mode: string | null | undefined): string | undefined => {
-                    if (!isRig) return mode ?? undefined;
-                    const normalized = normalizeRigPermissionMode(mode);
-                    return normalized && (rigModeKeys.length === 0 || rigModeKeys.includes(normalized))
-                        ? normalized
-                        : undefined;
-                };
-                const resolvedPermissionMode: PermissionModeKey = isRig
-                    ? rigPermission(existingPermissionMode)
-                        ?? rigPermission(savedPermissionMode)
-                        ?? rigPermission(metadataPermission)
-                        ?? rigPermission(session.metadata?.permissionMode)
-                        ?? rigPermission(session.metadata?.session?.permissionMode)
-                        ?? rigPermission(session.permissionMode)
-                        ?? rigModeKeys[0]
-                        ?? 'auto'
-                    : (existingPermissionMode && existingPermissionMode !== 'default' ? existingPermissionMode : undefined) ??
-                        (savedPermissionMode && savedPermissionMode !== 'default' ? savedPermissionMode : undefined) ??
-                        (metadataPermission && metadataPermission !== 'default' ? metadataPermission : undefined) ??
-                        (session.permissionMode && session.permissionMode !== 'default' ? session.permissionMode : undefined) ??
-                        (metadataPermission ? metadataPermission : undefined) ??
-                        defaultPermissionMode;
+                const resolvedPermissionMode: PermissionModeKey =
+                    (existingPermissionMode && existingPermissionMode !== 'default' ? existingPermissionMode : undefined) ??
+                    (savedPermissionMode && savedPermissionMode !== 'default' ? savedPermissionMode : undefined) ??
+                    (metadataPermission && metadataPermission !== 'default' ? metadataPermission : undefined) ??
+                    (session.permissionMode && session.permissionMode !== 'default' ? session.permissionMode : undefined) ??
+                    (metadataPermission ? metadataPermission : undefined) ??
+                    defaultPermissionMode;
                 const existing = fullRefresh ? undefined : heldSessions[session.id];
                 const metadataModel = session.metadata?.currentModelCode?.trim();
                 const existingModelMode = existing?.modelMode;
@@ -1346,19 +1325,8 @@ export const storage = create<StorageState>()((set, get) => {
                 // server-pushed metadata so a model change in the UI is not immediately overwritten.
                 // metadataModel (what the agent is currently running) is used only as a fallback.
                 //
-                // Rig keys are `providerId:modelId`; an unqualified stored key is not a selection
-                // this catalog can send, so the daemon's own selected pair stands in until the
-                // person picks again.
-                const rigModels = isRig ? getRigModels(session.metadata) : [];
-                const rigModel = (key: string | null | undefined): string | undefined =>
-                    key && rigModels.some((model) => model.key === key) ? key : undefined;
-                const resolvedModelMode = isRig
-                    ? rigModel(existingModelMode)
-                        ?? rigModel(savedModelMode)
-                        ?? getRigSelectedModelKey(session.metadata)
-                        ?? session.modelMode
-                        ?? undefined
-                    : existingModelMode ?? savedModelMode ?? (metadataModel && metadataModel !== '' ? metadataModel : undefined) ?? session.modelMode ?? undefined;
+                const resolvedModelMode =
+                    existingModelMode ?? savedModelMode ?? (metadataModel && metadataModel !== '' ? metadataModel : undefined) ?? session.modelMode ?? undefined;
                 const existingMaxMode = existing?.maxMode;
                 const savedMaxMode = savedMaxModes[session.id];
                 const metadataMaxMode = session.metadata?.currentMaxMode;
@@ -2811,6 +2779,8 @@ const builtFrom: {
     relayDirectory: unknown;
     socketStatus: unknown;
     daemonSessionList: unknown;
+    /** Session ids whose machine wants them archived, sorted: the only runtime fact the list draws. */
+    archivedWants: string;
     lanEndpoints: unknown;
     candidateHealth: unknown;
     relayEndpoints: unknown;
@@ -2835,6 +2805,7 @@ const builtFrom: {
     relayDirectory: null,
     socketStatus: null,
     daemonSessionList: null,
+    archivedWants: '',
     lanEndpoints: null,
     candidateHealth: null,
     relayEndpoints: null,
@@ -2896,8 +2867,13 @@ function channelAnswers(
  */
 function recomputeDerived(state: StorageState): void {
     const sessionsVersion = sessionLive.allVersion();
+    const archivedWants = Object.keys(state.sessionRuntime)
+        .filter((id) => state.sessionRuntime[id]?.desiredLifecycle === 'archived')
+        .sort()
+        .join(',');
     const contentChanged = builtFrom.sessionsVersion !== sessionsVersion
-        || builtFrom.machines !== state.machines;
+        || builtFrom.machines !== state.machines
+        || builtFrom.archivedWants !== archivedWants;
     const channelChanged = builtFrom.daemonSockets !== state.daemonSockets
         || builtFrom.lanSightings !== state.lanSightings
         || builtFrom.relayDirectory !== state.relayDirectory
@@ -2921,6 +2897,7 @@ function recomputeDerived(state: StorageState): void {
     builtFrom.relayDirectory = state.relayDirectory;
     builtFrom.socketStatus = state.socketStatus;
     builtFrom.daemonSessionList = state.daemonSessionList;
+    builtFrom.archivedWants = archivedWants;
     builtFrom.lanEndpoints = state.lanEndpoints;
     builtFrom.candidateHealth = state.candidateHealth;
     builtFrom.relayEndpoints = state.relayEndpoints;
@@ -2937,6 +2914,7 @@ function recomputeDerived(state: StorageState): void {
         sessions,
         state.machines,
         drivers,
+        state.sessionRuntime,
     );
     // The list lives in its own store: writing it does not notify the zustand store, and an array
     // that did not move is not a write at all.

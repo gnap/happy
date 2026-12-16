@@ -310,7 +310,7 @@ export function ActiveSessionsGroup({ sessions, selectedSessionId }: ActiveSessi
 
             // Get machine info (the computer's Happy CLI machine when the pair has one)
             const machine = choice
-                ? (choice.happyMachine ?? choice.rigMachine)
+                ? choice.machines[0] ?? null
                 : (rawMachineId !== 'unknown' ? machinesMap[rawMachineId] : null);
             const machineName = choice?.name
                 ?? machine?.metadata?.displayName

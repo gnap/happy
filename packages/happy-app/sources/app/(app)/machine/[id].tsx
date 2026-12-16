@@ -19,8 +19,6 @@ import { t } from '@/text';
 import { useNavigateToSession } from '@/hooks/useNavigateToSession';
 import { resolveAbsolutePath } from '@/utils/pathUtils';
 import { MultiTextInput, type MultiTextInputHandle } from '@/components/MultiTextInput';
-import { randomUUID } from 'expo-crypto';
-import { getRigMachineCatalog, getRigMachineSpawnSelection, isRigMachineMetadata } from '@/sync/rigMachine';
 
 const styles = StyleSheet.create((theme) => ({
     pathInputContainer: {
@@ -81,9 +79,6 @@ export default function MachineDetailScreen() {
      * stopped.
      */
     const reachable = machineIsReachable(useMachinePresence(machineId));
-    const isRigMachine = isRigMachineMetadata(machine?.metadata);
-    const rigCatalog = useMemo(() => getRigMachineCatalog(machine?.metadata), [machine?.metadata]);
-    const rigSpawnSelection = useMemo(() => getRigMachineSpawnSelection(rigCatalog), [rigCatalog]);
 
     const navigateToSession = useNavigateToSession();
     const [isRefreshing, setIsRefreshing] = useState(false);
@@ -344,45 +339,16 @@ export default function MachineDetailScreen() {
         try {
             const pathToUse = (customPath.trim() || '~');
             if (!reachable) return;
-            if (isRigMachine && !rigSpawnSelection) {
-                Modal.alert(t('common.error'), t('newSession.failedToStart'));
-                return;
-            }
             setIsSpawning(true);
             const absolutePath = resolveAbsolutePath(pathToUse, machine?.metadata?.homeDir);
             // Same ladder as the new-session screen: the machine's own channels first, the server
-            // only when neither can answer. A rig machine is asked for a Happy Agent session with
-            // its catalog defaults and a client-owned request id; pending answers retry the same id.
-            const rigRequestId = isRigMachine ? randomUUID() : undefined;
-            const spawnOptions = isRigMachine
-                ? {
-                    machineId: machineId!,
-                    directory: absolutePath,
-                    approvedNewDirectoryCreation: true,
-                    agent: 'rig' as const,
-                    clientRequestId: rigRequestId,
-                    spawnRequestId: rigRequestId,
-                    providerId: rigSpawnSelection!.providerId,
-                    modelId: rigSpawnSelection!.modelId,
-                    effort: rigSpawnSelection!.effort,
-                    permissionMode: rigSpawnSelection!.permissionMode,
-                }
-                : {
-                    machineId: machineId!,
-                    directory: absolutePath,
-                    approvedNewDirectoryCreation,
-                };
-            let result = await sync.spawnSessionOnMachine(spawnOptions);
-            if (isRigMachine) {
-                for (let attempt = 0; result.type === 'pending' && attempt < 6; attempt += 1) {
-                    const retryAfterMs = result.retryAfterMs;
-                    await new Promise((resolve) => setTimeout(
-                        resolve,
-                        Math.min(10_000, Math.max(250, retryAfterMs ?? rigCatalog?.pendingRetryAfterMs ?? 2_000)),
-                    ));
-                    result = await sync.spawnSessionOnMachine(spawnOptions);
-                }
-            }
+            // only when neither can answer.
+            const spawnOptions = {
+                machineId: machineId!,
+                directory: absolutePath,
+                approvedNewDirectoryCreation,
+            };
+            const result = await sync.spawnSessionOnMachine(spawnOptions);
             switch (result.type) {
                 case 'success':
                     // Dismiss machine picker & machine detail screen
@@ -449,7 +415,7 @@ export default function MachineDetailScreen() {
     const metadata = machine.metadata;
     const machineName = metadata?.displayName || metadata?.host || 'unknown machine';
 
-    const spawnButtonDisabled = !customPath.trim() || isSpawning || !reachable || (isRigMachine && !rigSpawnSelection);
+    const spawnButtonDisabled = !customPath.trim() || isSpawning || !reachable;
 
     return (
         <>

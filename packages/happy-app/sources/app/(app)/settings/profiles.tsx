@@ -15,6 +15,7 @@ import { Item } from '@/components/Item';
 import { ItemGroup } from '@/components/ItemGroup';
 import { ItemList } from '@/components/ItemList';
 import { randomUUID } from 'expo-crypto';
+import { nativeMenuAnchor, showNativeMenuOrFallback, type NativeMenuItem } from '@/utils/nativeMenu';
 
 interface ProfileDisplay {
     id: string;
@@ -108,20 +109,32 @@ function ProfileManager({ onProfileSelect, selectedProfileId }: ProfileManagerPr
         setProfiles([...profiles, clone]);
     };
 
-    const handleLongPressProfile = (profile: AIBackendProfile) => {
-        Modal.alert(
-            profile.name,
-            undefined,
-            [
-                { text: t('profiles.copyProfile'), onPress: () => handleCloneProfile(profile) },
-                { text: t('profiles.editProfile'), onPress: () => handleEditProfile(profile) },
-                {
-                    text: t('profiles.deleteProfile'), style: 'destructive',
-                    onPress: () => handleDeleteProfile(profile),
-                },
-                { text: t('common.cancel'), style: 'cancel' },
-            ]
-        );
+    const handleLongPressProfile = (profile: AIBackendProfile, event?: unknown) => {
+        const items: NativeMenuItem[] = [
+            { id: 'copy', label: t('profiles.copyProfile'), onSelect: () => handleCloneProfile(profile) },
+            { id: 'edit', label: t('profiles.editProfile'), onSelect: () => handleEditProfile(profile) },
+            { separator: true },
+            {
+                id: 'delete',
+                label: t('profiles.deleteProfile'),
+                onSelect: () => { void handleDeleteProfile(profile); },
+            },
+        ];
+        showNativeMenuOrFallback(items, nativeMenuAnchor(event), () => {
+            Modal.alert(
+                profile.name,
+                undefined,
+                [
+                    { text: t('profiles.copyProfile'), onPress: () => handleCloneProfile(profile) },
+                    { text: t('profiles.editProfile'), onPress: () => handleEditProfile(profile) },
+                    {
+                        text: t('profiles.deleteProfile'), style: 'destructive',
+                        onPress: () => handleDeleteProfile(profile),
+                    },
+                    { text: t('common.cancel'), style: 'cancel' },
+                ]
+            );
+        });
     };
 
     const handleSelectProfile = (profileId: string | null) => {
@@ -199,7 +212,7 @@ function ProfileManager({ onProfileSelect, selectedProfileId }: ProfileManagerPr
                                     : theme.colors.button.secondary.tint}
                             />}
                             onPress={() => handleSelectProfile(profile.id)}
-                            onLongPress={() => handleLongPressProfile(profile)}
+                            onLongPress={(event) => handleLongPressProfile(profile, event)}
                             showChevron={false}
                             rightElement={selectedProfileId === profile.id
                                 ? <Ionicons name="checkmark" size={20} color={theme.colors.header.tint} />

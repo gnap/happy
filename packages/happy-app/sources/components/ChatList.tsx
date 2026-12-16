@@ -46,6 +46,10 @@ type TurnSummaryRow = {
     id: string;
     createdAt: number;
     durationMs?: number;
+    /** Why the turn ended, from the durable turn-end boundary. */
+    reason?: string;
+    /** The turn's final answer, for the leading copy button. */
+    copyText?: string;
     steered: boolean;
     steeredAfterMs?: number;
 };
@@ -640,11 +644,31 @@ const ChatListInternal = React.memo((props: {
                         : undefined,
                 });
                 if (!settled) continue;
+                // The turn's own end boundary, not whatever ready arrived last: a later session
+                // start writes a promptless ready whose time is unrelated to this turn, and using
+                // it stretched an aborted turn's duration by minutes.
+                const turnEndMarker = replies.find((node) =>
+                    node.kind === 'agent-event'
+                    && node.event.type === 'ready'
+                    && node.meta?.turnReason !== undefined
+                    && (turnId === undefined || node.meta?.turn === turnId))
+                    ?? replies.find((node) =>
+                        node.kind === 'agent-event'
+                        && node.event.type === 'ready'
+                        && node.meta?.turnReason !== undefined);
+                const settledAt = turnEndMarker?.createdAt ?? newestReply.createdAt;
+                const reason = turnEndMarker?.kind === 'agent-event'
+                    ? turnEndMarker.meta?.turnReason
+                    : (turnId !== undefined ? turnState.turnEndReasons.get(turnId) : undefined);
+                const finalText = replies.find((node): node is Extract<ChatRowNode, { kind: 'agent-text' }> =>
+                    node.kind === 'agent-text' && !node.isThinking && node.text.trim().length > 0);
                 summariesBefore.set(start, {
                     kind: 'turn-summary',
                     id: `turn-summary-${anchorId}`,
                     createdAt: anchor.createdAt,
-                    durationMs: Math.max(0, newestReply.createdAt - anchor.createdAt),
+                    durationMs: Math.max(0, settledAt - anchor.createdAt),
+                    ...(reason !== undefined ? { reason } : {}),
+                    ...(finalText !== undefined ? { copyText: finalText.text } : {}),
                     steered,
                     ...(steeredPrompt !== null
                         ? { steeredAfterMs: Math.max(0, steeredPrompt.createdAt - anchor.createdAt) }
@@ -855,7 +879,7 @@ const ChatListInternal = React.memo((props: {
         const item = row.node;
         if (item.kind === 'turn-summary') {
             return (
-                <TurnSummary durationMs={item.durationMs} steered={item.steered} steeredAfterMs={item.steeredAfterMs} />
+                <TurnSummary durationMs={item.durationMs} steered={item.steered} steeredAfterMs={item.steeredAfterMs} reason={item.reason} copyText={item.copyText} />
             );
         }
         if (item.kind === 'work-group') {
@@ -980,6 +1004,9 @@ const ChatListInternal = React.memo((props: {
             testID="chat-list"
             data={rows}
             inverted={true}
+            // Desktop's transcript keeps 14px of the column edge outside its 16px row padding;
+            // new iOS uses its own tighter native gutter.
+            contentContainerStyle={(Platform.OS === 'web' || Platform.OS === 'macos') ? { paddingHorizontal: 14 } : undefined}
             keyExtractor={keyExtractor}
             // No maintainVisibleContentPosition here, deliberately. On an inverted list it defeats
             // windowing: it made the list mount far more cells than `windowSize` allows, and
@@ -1048,7 +1075,8 @@ const styles = StyleSheet.create((theme) => ({
         letterSpacing: 0.4,
     },
     queuedPrompts: {
-        marginHorizontal: 16,
+        marginLeft: 16,
+        marginRight: (Platform.OS === 'web' || Platform.OS === 'macos') ? 14 : 16,
         marginTop: 8,
         marginBottom: 12,
         gap: 8,
@@ -1072,7 +1100,8 @@ const styles = StyleSheet.create((theme) => ({
         gap: 6,
         minHeight: 28,
         paddingVertical: 4,
-        marginHorizontal: 16,
+        marginLeft: 16,
+        marginRight: (Platform.OS === 'web' || Platform.OS === 'macos') ? 50 : 16,
     },
     workGroupLabel: {
         fontSize: 14,
@@ -1081,7 +1110,8 @@ const styles = StyleSheet.create((theme) => ({
         ...Typography.ui('regular'),
     },
     toolRunExpand: {
-        marginHorizontal: 16,
+        marginLeft: 16,
+        marginRight: (Platform.OS === 'web' || Platform.OS === 'macos') ? 50 : 16,
         paddingVertical: 2,
     },
     toolRunExpandLabel: {

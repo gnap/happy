@@ -430,6 +430,11 @@ export function reducer(state: ReducerState, messages: NormalizedMessage[], agen
             });
             state.messageIds.set(msg.id, mid);
             changed.add(mid);
+            // A turn boundary ends any streaming text/thinking run. Without this a long streamed
+            // reply reopened a new bubble after the merge window, and thinking after a tool call
+            // appended to the bubble before it.
+            state.lastThinkingMessageId = null;
+            state.lastAgentTextMessageId = null;
             // A turn-start is a boundary for grouping, not a settled turn: only the turn-end
             // (`ready`) says the agent is done.
             if (msg.content.type === 'ready') {
@@ -967,12 +972,15 @@ export function reducer(state: ReducerState, messages: NormalizedMessage[], agen
                 processContextUsageData(state, msg.contextUsage, msg.createdAt);
             }
 
-            // Process text and thinking content (tool calls handled in Phase 2)
-            const MERGE_WINDOW_MS = 60000; // merge streaming chunks within 60s (same turn)
+            // Process text and thinking content (tool calls handled in Phase 2). Consecutive
+            // chunks of the same stream merge into one bubble; the pointers reset at every
+            // boundary that ends a run (user prompt, tool call, thinking/text switch, turn
+            // start/end), so a long-running stream is never split by an arbitrary time window.
             for (let c of msg.content) {
                 if (c.type === 'tool-call') {
                     // A tool call interrupts text streaming — next text should be a new bubble
                     state.lastAgentTextMessageId = null;
+                    state.lastThinkingMessageId = null;
                     continue;
                 }
                 if (c.type === 'text' || c.type === 'thinking') {
@@ -980,8 +988,7 @@ export function reducer(state: ReducerState, messages: NormalizedMessage[], agen
                     if (isThinking && state.lastThinkingMessageId !== null) {
                         // Merge streaming thinking into the same message (avoid one bubble per token)
                         const existing = state.messages.get(state.lastThinkingMessageId);
-                        const withinWindow = existing?.createdAt != null && (msg.createdAt - existing.createdAt) <= MERGE_WINDOW_MS;
-                        if (existing?.isThinking && existing.text !== null && withinWindow) {
+                        if (existing?.isThinking && existing.text !== null && msg.id !== existing.realID) {
                             const prev = existing.text.endsWith('*') ? existing.text.slice(0, -1) : existing.text;
                             existing.text = prev + c.thinking + '*';
                             state.messageIds.set(msg.id, state.lastThinkingMessageId);
@@ -995,8 +1002,7 @@ export function reducer(state: ReducerState, messages: NormalizedMessage[], agen
                         // Merge consecutive regular text chunks into the same bubble
                         if (state.lastAgentTextMessageId !== null) {
                             const existing = state.messages.get(state.lastAgentTextMessageId);
-                            const withinWindow = existing?.createdAt != null && (msg.createdAt - existing.createdAt) <= MERGE_WINDOW_MS;
-                            if (existing && !existing.isThinking && existing.text !== null && withinWindow) {
+                            if (existing && !existing.isThinking && existing.text !== null && msg.id !== existing.realID) {
                                 // Direct concatenation: the CLI preserves trailing newlines in each
                                 // flush chunk, so the original line-break structure is maintained
                                 // without adding spurious newlines between chunks.

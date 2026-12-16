@@ -28,6 +28,9 @@ export function agentPresentation(flavor: string | null | undefined): {
             return { name: 'Gemini', icon: require('@/assets/images/icon-gemini.png'), tint: null };
         case 'agy':
             return { name: 'Antigravity', icon: require('@/assets/images/icon-gemini.png'), tint: null };
+        case 'happy-agent':
+        case 'happy':
+            return { name: 'Happy', icon: require('@/assets/images/logo-black.png'), tint: 'text' };
         case 'opencode':
             return { name: 'OpenCode', icon: null, tint: null };
         case 'acp':
@@ -147,21 +150,33 @@ export const AgentTurnRow = React.memo(function AgentTurnRow(props: {
 });
 
 const stylesheet = StyleSheet.create((theme) => ({
-    /** Desktop's identity row: a 16px gutter mark, 20px line, 5px close. */
+    /** Desktop's identity row: the mark sits in the 16px gutter left of the text column,
+        and the name aligns with the message body. */
     container: {
         flexDirection: 'row',
         alignItems: 'center',
         gap: 6,
         height: 20,
-        marginHorizontal: 16,
-        marginBottom: 5,
+        marginLeft: 16,
+        marginRight: (Platform.OS === 'web' || Platform.OS === 'macos') ? 50 : 16,
+        marginBottom: (Platform.OS === 'web' || Platform.OS === 'macos') ? 5 : 6,
     },
-    iconBox: {
-        width: 16,
-        height: 16,
-        alignItems: 'center',
-        justifyContent: 'center',
-    },
+    iconBox: (Platform.OS === 'web' || Platform.OS === 'macos')
+        ? {
+            position: 'absolute',
+            left: -16,
+            top: 0,
+            width: 16,
+            height: 20,
+            alignItems: 'flex-start',
+            justifyContent: 'center',
+        }
+        : {
+            width: 16,
+            height: 16,
+            alignItems: 'center',
+            justifyContent: 'center',
+        },
     name: {
         flexShrink: 1,
         fontSize: 14,

@@ -1,5 +1,3 @@
-import type { RigActivity } from '@/sync/storageTypes';
-
 /**
  * What a session is doing besides answering, grouped the way the UI shows it.
  *
@@ -219,59 +217,3 @@ export function groupActivityTasks(tasks: readonly ActivityTask[] | null | undef
         .sort((a, b) => orderOf(a.type) - orderOf(b.type) || a.type.localeCompare(b.type));
 }
 
-/**
- * Happy Agent publishes counts rather than task records for its activity. Turn those counts into
- * synthetic rows the existing badge/rail can draw: each active piece of work gets an id and a
- * label, and the badges count them like any other running task.
- */
-export type RigActivityLabels = {
-    agents: string;
-    workflows: string;
-    processes: string;
-    tasks: string;
-};
-
-export function rigActivityTasks(
-    activity: RigActivity | null | undefined,
-    labels: RigActivityLabels,
-): ActivityTask[] {
-    if (!activity) {
-        return [];
-    }
-    const tasks: ActivityTask[] = [];
-    const add = (count: number | undefined, id: string, type: string, description: string) => {
-        const total = Math.max(0, Math.min(99, Math.floor(count ?? 0)));
-        for (let index = 0; index < total; index += 1) {
-            tasks.push({
-                id: `rig:${id}:${index + 1}`,
-                type,
-                status: 'running',
-                description,
-            });
-        }
-    };
-    if (activity.subagents) {
-        add(activity.subagents.running, 'subagent', 'subagent', labels.agents);
-        add(activity.subagents.queued, 'subagent-queued', 'subagent', labels.agents);
-    }
-    if (activity.workflows) {
-        add(activity.workflows.running, 'workflow', 'workflow', labels.workflows);
-    }
-    if (activity.processes) {
-        add(activity.processes.running, 'process', 'process', labels.processes);
-    }
-    if (activity.tasks) {
-        add((activity.tasks.pending ?? 0) + (activity.tasks.inProgress ?? 0), 'task', 'task', labels.tasks);
-    }
-    return tasks;
-}
-
-export function hasLiveRigActivity(activity: RigActivity | null | undefined): boolean {
-    if (!activity) return false;
-    return (activity.subagents?.running ?? 0) > 0
-        || (activity.subagents?.queued ?? 0) > 0
-        || (activity.workflows?.running ?? 0) > 0
-        || (activity.processes?.running ?? 0) > 0
-        || (activity.tasks?.pending ?? 0) > 0
-        || (activity.tasks?.inProgress ?? 0) > 0;
-}

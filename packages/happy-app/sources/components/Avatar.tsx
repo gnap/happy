@@ -26,7 +26,22 @@ const flavorIcons: Record<string, number> = {
     gemini: require('@/assets/images/icon-gemini.png'),
     // Antigravity is the Gemini-family harness.
     agy: require('@/assets/images/icon-gemini.png'),
+    // The in-CLI Happy Agent harness wears Happy's own mark.
+    'happy-agent': require('@/assets/images/logo-black.png'),
+    happy: require('@/assets/images/logo-black.png'),
 };
+
+/** Flavours whose mark is a single-colour glyph and must take the theme's ink. */
+const tintedFlavorIcons = new Set(['codex', 'happy-agent', 'happy']);
+
+/** A harness mark for a flavour: missing means the session's own flavor (Claude),
+ *  an unknown flavour gets no mark rather than borrowing another harness's logo. */
+function flavorMark(flavor: string | null | undefined): { icon: number; effectiveFlavor: string; tinted: boolean } | null {
+    const effectiveFlavor = flavor || 'claude';
+    const icon = flavorIcons[effectiveFlavor];
+    if (icon === undefined) return null;
+    return { icon, effectiveFlavor, tinted: tintedFlavorIcons.has(effectiveFlavor) };
+}
 
 const styles = StyleSheet.create((theme) => ({
     container: {
@@ -70,14 +85,17 @@ export const Avatar = React.memo((props: AvatarProps) => {
 
         // Add flavor icon overlay if enabled
         if (showFlavorIcons && flavor) {
-            const effectiveFlavor = flavor || 'claude';
-            const flavorIcon = flavorIcons[effectiveFlavor] ?? flavorIcons.claude;
+            const mark = flavorMark(flavor);
+            if (!mark) return imageElement;
+            const { effectiveFlavor, icon: flavorIcon, tinted } = mark;
             const circleSize = Math.round(size * 0.35);
             const iconSize = effectiveFlavor === 'codex'
                 ? Math.round(size * 0.25)
-                : effectiveFlavor === 'cursor' || effectiveFlavor === 'acp-cursor' || effectiveFlavor === 'claude'
-                    ? Math.round(size * 0.28)
-                    : Math.round(size * 0.35);
+                : effectiveFlavor === 'happy-agent' || effectiveFlavor === 'happy'
+                    ? Math.round(size * 0.26)
+                    : effectiveFlavor === 'cursor' || effectiveFlavor === 'acp-cursor' || effectiveFlavor === 'claude'
+                        ? Math.round(size * 0.28)
+                        : Math.round(size * 0.35);
 
             return (
                 <View style={[styles.container, { width: size, height: size }]}>
@@ -92,7 +110,7 @@ export const Avatar = React.memo((props: AvatarProps) => {
                             source={flavorIcon}
                             style={{ width: iconSize, height: iconSize }}
                             contentFit="contain"
-                            tintColor={effectiveFlavor === 'codex' ? theme.colors.text : undefined}
+                            tintColor={tinted ? theme.colors.text : undefined}
                         />
                     </View>
                 </View>
@@ -114,17 +132,17 @@ export const Avatar = React.memo((props: AvatarProps) => {
     }
 
     // Determine flavor icon for generated avatars
-    const effectiveFlavor = flavor || 'claude';
-    const flavorIcon = flavorIcons[effectiveFlavor] ?? flavorIcons.claude;
-    const circleSize = Math.round(size * 0.35);
-    const iconSize = effectiveFlavor === 'codex'
-        ? Math.round(size * 0.25)
-        : effectiveFlavor === 'cursor' || effectiveFlavor === 'acp-cursor' || effectiveFlavor === 'claude'
-            ? Math.round(size * 0.28)
-            : Math.round(size * 0.35);
-
-    // Only wrap in container if showing flavor icons
-    if (showFlavorIcons) {
+    const mark = flavorMark(flavor);
+    if (showFlavorIcons && mark) {
+        const { effectiveFlavor, icon: flavorIcon, tinted } = mark;
+        const circleSize = Math.round(size * 0.35);
+        const iconSize = effectiveFlavor === 'codex'
+            ? Math.round(size * 0.25)
+            : effectiveFlavor === 'happy-agent' || effectiveFlavor === 'happy'
+                ? Math.round(size * 0.26)
+                : effectiveFlavor === 'cursor' || effectiveFlavor === 'acp-cursor' || effectiveFlavor === 'claude'
+                    ? Math.round(size * 0.28)
+                    : Math.round(size * 0.35);
         return (
             <View style={[styles.container, { width: size, height: size }]}>
                 <AvatarComponent {...avatarProps} size={size} />
@@ -138,7 +156,7 @@ export const Avatar = React.memo((props: AvatarProps) => {
                         source={flavorIcon}
                         style={{ width: iconSize, height: iconSize }}
                         contentFit="contain"
-                        tintColor={effectiveFlavor === 'codex' ? theme.colors.text : undefined}
+                        tintColor={tinted ? theme.colors.text : undefined}
                     />
                 </View>
             </View>

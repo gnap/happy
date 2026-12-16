@@ -63,6 +63,24 @@ const CodexConfigSchema = z.object({
     auth: CodexAuthSchema.optional(),
 });
 
+/** The Antigravity unified OAuth token file a Google sign-in produced. */
+const AgyAuthSchema = z.object({
+    tokenJson: z.string().min(1),
+    savedAt: z.number(),
+    email: z.string().optional(),
+    tier: z.string().optional(),
+});
+
+/**
+ * Antigravity's credential: an API key/endpoint, or a Google login materialised into a managed
+ * Gemini directory by the ACP runner.
+ */
+const AgyConfigSchema = z.object({
+    baseUrl: z.string().optional(),
+    apiKey: z.string().optional(),
+    auth: AgyAuthSchema.optional(),
+});
+
 // Tmux configuration schema (matching GUI exactly)
 const TmuxConfigSchema = z.object({
 
@@ -115,6 +133,7 @@ export const AIBackendProfileSchema = z.object({
     azureOpenAIConfig: AzureOpenAIConfigSchema.optional(),
     togetherAIConfig: TogetherAIConfigSchema.optional(),
     codexConfig: CodexConfigSchema.optional(),
+    agyConfig: AgyConfigSchema.optional(),
 
     // Tmux configuration
     tmuxConfig: TmuxConfigSchema.optional(),
@@ -170,12 +189,14 @@ export type AIBackendProfile = z.infer<typeof AIBackendProfileSchema>;
  * Profiles used to default to "supports everything", so a Claude endpoint was offered to Codex
  * sessions and vice versa. The environment is the honest signal; see the App's copy of this rule.
  */
-function inferProfileAgent(profile: AIBackendProfile): 'claude' | 'codex' | 'cursor' | 'gemini' | undefined {
+function inferProfileAgent(profile: AIBackendProfile): 'claude' | 'codex' | 'cursor' | 'gemini' | 'agy' | undefined {
   let anthropic = 0;
   let codex = 0;
+  let agy = 0;
   if (profile.anthropicConfig) anthropic += 3;
   if (profile.openaiConfig || profile.azureOpenAIConfig) codex += 3;
   if (profile.codexConfig) codex += 3;
+  if (profile.agyConfig) agy += 3;
   for (const env of profile.environmentVariables ?? []) {
     if (env.name.startsWith('ANTHROPIC_') || env.name.startsWith('CLAUDE_CODE_')) {
       anthropic += 1;
@@ -183,14 +204,17 @@ function inferProfileAgent(profile: AIBackendProfile): 'claude' | 'codex' | 'cur
       codex += 1;
     }
   }
-  if (anthropic === 0 && codex === 0) return undefined;
+  if (anthropic === 0 && codex === 0 && agy === 0) return undefined;
+  if (agy > anthropic && agy > codex) return 'agy';
   return codex > anthropic ? 'codex' : 'claude';
 }
 
 // Helper functions matching the happy app exactly
-export function validateProfileForAgent(profile: AIBackendProfile, agent: 'claude' | 'codex' | 'gemini' | 'agy' | 'cursor' | 'cursor-acp' | 'acp-cursor'): boolean {
-  // cursor / cursor-acp / acp-cursor: profile compat doesn't filter cursor sessions — always allow
-  if (agent === 'cursor' || agent === 'cursor-acp' || agent === 'acp-cursor') return true;
+export function validateProfileForAgent(profile: AIBackendProfile, agent: 'claude' | 'codex' | 'gemini' | 'agy' | 'cursor' | 'cursor-acp' | 'acp-cursor' | 'happy-agent'): boolean {
+  // cursor / cursor-acp / acp-cursor: profile compat doesn't filter cursor sessions — always allow.
+  // happy-agent: its harness interprets the whole profile env and may launch other harnesses
+  // from it, so any profile the user wrote is valid.
+  if (agent === 'cursor' || agent === 'cursor-acp' || agent === 'acp-cursor' || agent === 'happy-agent') return true;
   const enabled = (['claude', 'codex', 'cursor', 'gemini', 'agy'] as const).filter((key) => profile.compatibility[key]);
   if (agent === 'agy') {
     // An explicit Antigravity profile, or a Gemini-family profile written before the field
@@ -199,7 +223,7 @@ export function validateProfileForAgent(profile: AIBackendProfile, agent: 'claud
     if (profile.isBuiltIn) return profile.compatibility.agy === true || profile.compatibility.gemini;
     const inferred = inferProfileAgent(profile);
     return inferred !== undefined
-      ? inferred === 'gemini'
+      ? inferred === 'gemini' || inferred === 'agy'
       : profile.compatibility.agy === true || profile.compatibility.gemini;
   }
   const compatAgent = agent;
@@ -249,6 +273,20 @@ export function getProfileEnvironmentVariables(profile: AIBackendProfile): Recor
       if (profile.codexConfig.apiKey) envVars.CODEX_API_KEY = profile.codexConfig.apiKey;
     }
     if (profile.codexConfig.model) envVars.CODEX_MODEL = profile.codexConfig.model;
+  }
+
+  // Antigravity credential: a Google login travels base64 and drives the managed Gemini dir;
+  // an API key/endpoint uses the variables Antigravity already reads.
+  if (profile.agyConfig) {
+    if (profile.agyConfig.auth?.tokenJson) {
+      envVars.AGY_AUTH_JSON = Buffer.from(profile.agyConfig.auth.tokenJson, 'utf8').toString('base64');
+      envVars.AGY_AUTH_SAVED_AT = String(profile.agyConfig.auth.savedAt);
+      delete envVars.GEMINI_API_KEY;
+      delete envVars.GOOGLE_GEMINI_BASE_URL;
+    } else {
+      if (profile.agyConfig.baseUrl) envVars.GOOGLE_GEMINI_BASE_URL = profile.agyConfig.baseUrl;
+      if (profile.agyConfig.apiKey) envVars.GEMINI_API_KEY = profile.agyConfig.apiKey;
+    }
   }
 
   // Add Azure OpenAI config

@@ -3,8 +3,8 @@ import type { Machine } from './storageTypes';
 import {
     canonicalMachineId,
     collectMachineChoices,
-    isRigMachine,
     machineChoiceFor,
+    machineName,
 } from './machineChoices';
 
 function machine(id: string, metadata: Partial<Machine['metadata']>, active = true): Machine {
@@ -29,79 +29,28 @@ function machine(id: string, metadata: Partial<Machine['metadata']>, active = tr
     };
 }
 
-const happy = machine('happy-machine', { displayName: 'MacBook' });
-const rig = machine('rig-machine', {
-    host: 'macbook',
-    displayName: 'MacBook (Happy Agent)',
-    machineKind: 'rig',
-    client: { id: 'rig' },
-    siblingMachineId: 'happy-machine',
-});
-
 describe('machine choices', () => {
-    it('recognizes the marks Happy Agent leaves on a machine record', () => {
-        expect(isRigMachine(rig)).toBe(true);
-        expect(isRigMachine(machine('kind', { machineKind: 'rig' }))).toBe(true);
-        expect(isRigMachine(machine('only', { rigOnly: true }))).toBe(true);
-        expect(isRigMachine(machine('client', { client: { id: 'rig' } }))).toBe(true);
-        expect(isRigMachine(machine('availability', { cliAvailability: { rig: true } }))).toBe(true);
-        expect(isRigMachine(happy)).toBe(false);
-        expect(isRigMachine(null)).toBe(false);
+    it('keeps one choice per machine, in list order', () => {
+        const choices = collectMachineChoices([
+            machine('first', { displayName: 'MacBook' }),
+            machine('second', { host: 'studio' }, false),
+        ]);
+        expect(choices.map((choice) => [choice.id, choice.name, choice.online])).toEqual([
+            ['first', 'MacBook', true],
+            ['second', 'studio', false],
+        ]);
     });
 
-    it('joins a sibling pair into one computer, named and id-ed by the Happy CLI machine', () => {
-        const choices = collectMachineChoices([rig, happy]);
-        expect(choices).toHaveLength(1);
-        expect(choices[0]).toMatchObject({
-            id: 'happy-machine',
-            name: 'MacBook',
-            machineIds: expect.arrayContaining(['happy-machine', 'rig-machine']),
-            online: true,
-        });
-        expect(choices[0].happyMachine?.id).toBe('happy-machine');
-        expect(choices[0].rigMachine?.id).toBe('rig-machine');
-    });
-
-    it('follows the pointer from either direction and all the way out', () => {
-        const secondRig = machine('rig-two', {
-            machineKind: 'rig',
-            siblingMachineId: 'happy-machine',
-        }, false);
-        const choices = collectMachineChoices([secondRig, happy, rig]);
-        expect(choices).toHaveLength(1);
-        expect(choices[0].machineIds).toEqual(expect.arrayContaining([
-            'happy-machine',
-            'rig-machine',
-            'rig-two',
-        ]));
-        // The reachable rig wins over the inactive one; both stay on the computer.
-        expect(choices[0].rigMachine?.id).toBe('rig-machine');
-    });
-
-    it('keeps machines that share only a host name apart', () => {
-        const other = machine('other-account', { host: 'macbook' });
-        const choices = collectMachineChoices([happy, rig, other]);
-        expect(choices).toHaveLength(2);
-    });
-
-    it('canonicalizes any id in a pair to the computer id', () => {
-        const choices = collectMachineChoices([happy, rig]);
-        expect(canonicalMachineId('rig-machine', choices)).toBe('happy-machine');
-        expect(canonicalMachineId('happy-machine', choices)).toBe('happy-machine');
-        expect(canonicalMachineId('unknown-machine', choices)).toBe('unknown-machine');
+    it('resolves a machine id to its choice and leaves unknown ids alone', () => {
+        const choices = collectMachineChoices([machine('first', { displayName: 'MacBook' })]);
+        expect(machineChoiceFor('first', choices)?.name).toBe('MacBook');
+        expect(canonicalMachineId('first', choices)).toBe('first');
+        expect(canonicalMachineId('unknown', choices)).toBe('unknown');
         expect(canonicalMachineId(null, choices)).toBeNull();
-        expect(machineChoiceFor('rig-machine', choices)?.name).toBe('MacBook');
     });
 
-    it('uses the host, not Happy Agent\'s sibling suffix, when the computer has only a rig', () => {
-        const choices = collectMachineChoices([machine('rig-only', {
-            host: 'studio',
-            displayName: 'Studio (Happy Agent)',
-            machineKind: 'rig',
-            siblingMachineId: 'missing-happy',
-        })]);
-        expect(choices).toHaveLength(1);
-        expect(choices[0].id).toBe('rig-only');
-        expect(choices[0].name).toBe('studio');
+    it('falls back to host when a machine has no display name', () => {
+        expect(machineName(machine('host-only', { host: 'studio' }))).toBe('studio');
+        expect(machineName(null)).toBe('Unknown machine');
     });
 });

@@ -312,7 +312,7 @@ export const SettingsView = React.memo(function SettingsView() {
                             : presence === 'relay' ? t('sessionInfo.channelRelay')
                                 : presence === 'server' ? t('sessionInfo.channelServer')
                                     : t('status.offline');
-                        const machine = choice.happyMachine ?? choice.rigMachine;
+                        const machine = choice.machines[0] ?? null;
                         const host = machine?.metadata?.host || 'Unknown';
                         const displayName = machine?.metadata?.displayName;
                         const platform = machine?.metadata?.platform || '';

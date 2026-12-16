@@ -9,6 +9,8 @@ import type { Session } from './storageTypes';
  */
 export function isSessionArchived(
     session: Pick<Session, 'metadata'> | null | undefined,
+    runtime?: { desiredLifecycle?: string } | null,
 ): boolean {
-    return session?.metadata?.lifecycleState === 'archived';
+    return session?.metadata?.lifecycleState === 'archived'
+        || runtime?.desiredLifecycle === 'archived';
 }

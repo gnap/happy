@@ -453,7 +453,7 @@ export function getAllEnvProfiles(customProfiles: AIBackendProfile[]): AIBackend
 
 export function getProfilesForAgent(
     customProfiles: AIBackendProfile[],
-    agent: 'claude' | 'codex' | 'cursor' | 'cursor-acp' | 'gemini' | 'agy' | undefined,
+    agent: 'claude' | 'codex' | 'cursor' | 'cursor-acp' | 'gemini' | 'agy' | 'happy-agent' | undefined,
 ): AIBackendProfile[] {
     const all = getAllEnvProfiles(customProfiles);
     if (!agent) {

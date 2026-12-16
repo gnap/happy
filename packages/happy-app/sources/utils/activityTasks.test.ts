@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { activityTaskText, activityTasksForDisplay, groupActivityTasks, hasLiveBackgroundWork, hasLiveRigActivity, isLiveActivityTask, rigActivityTasks, subagentActivityTasks, type ActivityTask } from './activityTasks';
+import { activityTaskText, activityTasksForDisplay, groupActivityTasks, hasLiveBackgroundWork, isLiveActivityTask, subagentActivityTasks, type ActivityTask } from './activityTasks';
 
 const task = (type: string, id = type): ActivityTask => ({ id, type, status: 'running', description: `${type} thing` });
 
@@ -149,26 +149,3 @@ describe('live background work', () => {
     });
 });
 
-describe('rigActivityTasks', () => {
-    it('turns Happy Agent activity counts into rows the existing badge can draw', () => {
-        const labels = { agents: 'Agents', workflows: 'Workflows', processes: 'Processes', tasks: 'Tasks' };
-        const tasks = rigActivityTasks({
-            subagents: { running: 2, queued: 1, total: 5 },
-            workflows: { running: 1, total: 1 },
-            processes: { running: 2 },
-            tasks: { pending: 1, inProgress: 1, completed: 3, total: 5 },
-        }, labels);
-        expect(tasks.filter((task) => task.type === 'subagent')).toHaveLength(3);
-        expect(tasks.filter((task) => task.type === 'workflow')).toHaveLength(1);
-        expect(tasks.filter((task) => task.type === 'process')).toHaveLength(2);
-        expect(tasks.filter((task) => task.type === 'task')).toHaveLength(2);
-        expect(tasks.every((task) => task.status === 'running')).toBe(true);
-        expect(hasLiveRigActivity({ processes: { running: 1 } })).toBe(true);
-    });
-
-    it('reports nothing for an absent or empty activity object', () => {
-        expect(rigActivityTasks(null, { agents: 'a', workflows: 'w', processes: 'p', tasks: 't' })).toEqual([]);
-        expect(rigActivityTasks({ subagents: { running: 0, queued: 0 } }, { agents: 'a', workflows: 'w', processes: 'p', tasks: 't' })).toEqual([]);
-        expect(hasLiveRigActivity({ subagents: { running: 0 } })).toBe(false);
-    });
-});

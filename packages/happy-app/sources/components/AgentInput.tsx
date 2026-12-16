@@ -24,12 +24,14 @@ import { useSetting } from '@/sync/storage';
 import { hackMode, hackModes } from '@/sync/modeHacks';
 import { Theme } from '@/theme';
 import { t } from '@/text';
-import type { AgentState, RigActivity } from '@/sync/storageTypes';
+import type { AgentState } from '@/sync/storageTypes';
 import { Metadata } from '@/sync/storageTypes';
 
 import { AIBackendProfile, getProfileEnvironmentVariables, validateProfileForAgent } from '@/sync/settings';
 import { getBuiltInProfile, getProfilesForAgent } from '@/sync/profileUtils';
 import { useRouter } from 'expo-router';
+import { isRunningInTauri } from '@/utils/platform';
+import { nativeMenuAnchor, showNativeMenu, type NativeMenuItem } from '@/utils/nativeMenu';
 
 /** Sandbox isolation level — controls OS-level file system and network sandboxing per-session. */
 export type SandboxIsolationLevel = 'off' | 'strict' | 'workspace' | 'custom';
@@ -108,8 +110,6 @@ interface AgentInputProps {
         subagents?: AgentState['subagents'] | null;
         /** Pending scheduled jobs (Claude cron tasks), from agentState. */
         crons?: Record<string, { schedule: string; recurring: boolean; nextFireAt?: number; prompt?: string }> | null;
-        /** Happy Agent activity counts from session metadata. */
-        rigActivity?: RigActivity | null;
         /** Whether this session runs in the desktop session, and whether one is available now. */
         desktopState?: { required: boolean; available: boolean } | null;
         /** Current /goal condition, when the session has one. Shown inside the activity badge. */
@@ -513,8 +513,6 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
     const isCursor = props.metadata?.flavor === 'cursor' || props.metadata?.flavor === 'acp-cursor' || props.agentType === 'cursor' || props.agentType === 'cursor-acp';
     const isGemini = props.metadata?.flavor === 'gemini' || props.agentType === 'gemini';
     const isAgy = props.metadata?.flavor === 'agy' || props.agentType === 'agy';
-    /** Happy Agent publishes per-model reasoning levels; a model with none offers no selector. */
-    const isRig = props.metadata?.client?.id === 'rig';
     const canChangeModel = props.canChangeModel !== false;
     /**
      * Claude's effort scale belongs to the harness, not to one model: Default
@@ -523,7 +521,7 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
      * own `thought_level` values, so it uses the same selector with the levels
      * the session advertises.
      */
-    const modelSupportsEffort = (isClaude || isAgy || (isRig && (props.availableEffortLevels?.length ?? 0) > 0))
+    const modelSupportsEffort = (isClaude || isAgy || (props.availableEffortLevels?.length ?? 0) > 0)
         && props.onThinkingLevelChange !== undefined
         && props.canChangeReasoning !== false
         && props.modelMode !== null
@@ -687,11 +685,53 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
     const [showAttachMenu, setShowAttachMenu] = React.useState(false);
 
     // Handle settings button press
-    const handleAttachPress = React.useCallback(() => {
+    const handleAttachPress = React.useCallback((event?: unknown) => {
         hapticsLight();
         if (!props.onAttachFile && !props.onAttachCamera) {
             props.onAttach?.();
             return;
+        }
+        if (isRunningInTauri()) {
+            const items: NativeMenuItem[] = [];
+            if (props.onAttach) {
+                items.push({
+                    id: 'attach-photos',
+                    label: t('agentInput.attachPhotos'),
+                    onSelect: () => {
+                        setShowAttachMenu(false);
+                        props.onAttach?.();
+                    },
+                });
+            }
+            if (props.onAttachCamera && Platform.OS !== 'web') {
+                items.push({
+                    id: 'attach-camera',
+                    label: t('agentInput.attachCamera'),
+                    onSelect: () => {
+                        setShowAttachMenu(false);
+                        props.onAttachCamera?.();
+                    },
+                });
+            }
+            if (props.onAttachFile) {
+                items.push({
+                    id: 'attach-files',
+                    label: t('agentInput.attachFiles'),
+                    onSelect: () => {
+                        setShowAttachMenu(false);
+                        props.onAttachFile?.();
+                    },
+                });
+            }
+            if (items.length > 0) {
+                setShowModelMenu(false);
+                setShowSettings(false);
+                setShowAttachMenu(false);
+                void showNativeMenu(items, nativeMenuAnchor(event)).then((shown) => {
+                    if (!shown) setShowAttachMenu(true);
+                });
+                return;
+            }
         }
         setShowAttachMenu((open) => !open);
     }, [props.onAttach, props.onAttachCamera, props.onAttachFile]);
@@ -711,17 +751,137 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
         props.onAttachFile?.();
     }, [props.onAttachFile]);
 
-    const handleSettingsPress = React.useCallback(() => {
+    const handleSettingsPress = React.useCallback((event?: unknown) => {
         hapticsLight();
         setShowModelMenu(false);
+        if (isRunningInTauri() && availableModes.length > 0) {
+            setShowSettings(false);
+            const items: NativeMenuItem[] = availableModes.map((mode) => ({
+                id: `permission-${mode.key}`,
+                label: withSandboxSuffix(mode.name, mode.key),
+                checked: permissionModeKey === mode.key,
+                onSelect: () => {
+                    hapticsLight();
+                    props.onPermissionModeChange?.(mode);
+                },
+            }));
+            void showNativeMenu(items, nativeMenuAnchor(event)).then((shown) => {
+                if (!shown) setShowSettings(true);
+            });
+            return;
+        }
         setShowSettings(prev => !prev);
-    }, []);
+    }, [availableModes, permissionModeKey, props.onPermissionModeChange, withSandboxSuffix]);
 
-    const handleModelSettingsPress = () => {
+    const handleModelSettingsPress = (event?: unknown) => {
         if (!hasModelMenu) {
             return;
         }
         hapticsLight();
+        if (isRunningInTauri()) {
+            const items: NativeMenuItem[] = [];
+            if (showProfileControls) {
+                const profileItems: NativeMenuItem[] = [
+                    {
+                        id: 'profile-none',
+                        label: t('agentInput.profile.none'),
+                        checked: !props.profileId,
+                        onSelect: () => {
+                            hapticsLight();
+                            props.onProfileChange?.(null);
+                        },
+                    },
+                    ...availableProfiles.map((profile) => ({
+                        id: `profile-${profile.id}`,
+                        label: profile.name,
+                        checked: props.profileId === profile.id,
+                        onSelect: () => {
+                            hapticsLight();
+                            props.onProfileChange?.(profile.id);
+                        },
+                    })),
+                    { separator: true },
+                    {
+                        id: 'profile-manage',
+                        label: t('agentInput.profile.manage'),
+                        onSelect: () => {
+                            hapticsLight();
+                            router.push('/settings/profiles');
+                        },
+                    },
+                ];
+                items.push({ id: 'model-menu-profile', label: t('agentInput.profileLabel'), submenu: profileItems });
+            }
+            if (canChangeModel && availableModels.length > 0) {
+                items.push({
+                    id: 'model-menu-model',
+                    label: t('agentInput.modelLabel'),
+                    submenu: availableModels.map((model) => ({
+                        id: `model-${model.key}`,
+                        label: model.name,
+                        checked: props.modelMode?.key === model.key,
+                        onSelect: () => {
+                            hapticsLight();
+                            props.onModelModeChange?.(model);
+                        },
+                    })),
+                });
+            }
+            if (modelSupportsEffort) {
+                items.push({
+                    id: 'model-menu-effort',
+                    label: t('agentInput.effortLabel'),
+                    submenu: effortLevels.map((level) => ({
+                        id: `effort-${level}`,
+                        label: level.replace(/^./, (c) => c.toUpperCase()),
+                        checked: (props.thinkingLevel ?? null) === level
+                            || (props.thinkingLevel == null && level === 'auto'),
+                        onSelect: () => {
+                            hapticsLight();
+                            props.onThinkingLevelChange?.(level);
+                        },
+                    })),
+                });
+            }
+            if (showServiceTier) {
+                const tiers: Array<string | null> = [null, ...(props.availableServiceTiers ?? [])];
+                items.push({
+                    id: 'model-menu-service-tier',
+                    label: t('agentInput.serviceTierLabel'),
+                    submenu: tiers.map((tier) => ({
+                        id: `service-tier-${tier ?? 'regular'}`,
+                        label: serviceTierOptionLabel(tier),
+                        checked: (props.serviceTier ?? null) === tier,
+                        onSelect: () => {
+                            hapticsLight();
+                            props.onServiceTierChange?.(tier);
+                        },
+                    })),
+                });
+            }
+            if (isCursor && props.onMaxModeChange) {
+                items.push({
+                    id: 'model-menu-max-mode',
+                    label: t('agentInput.model.maxMode'),
+                    checked: props.maxMode === true,
+                    onSelect: () => {
+                        hapticsLight();
+                        props.onMaxModeChange?.(!props.maxMode);
+                    },
+                });
+            }
+            if (items.length > 0) {
+                setShowSettings(false);
+                setShowModelMenu(false);
+                void showNativeMenu(items, nativeMenuAnchor(event)).then((shown) => {
+                    if (!shown) {
+                        setModelPanel('main');
+                        setShowModelMenu(true);
+                    }
+                });
+                return;
+            }
+        }
         setShowSettings(false);
         setModelPanel('main');
         setShowModelMenu(prev => !prev);
@@ -1605,7 +1765,6 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
                                     subagents={props.connectionStatus.subagents}
                                     goal={props.connectionStatus.goal}
                                     crons={props.connectionStatus.crons}
-                                    rigActivity={props.connectionStatus.rigActivity}
                                     interactive
                                     onOpen={props.onOpenActivity}
                                 />

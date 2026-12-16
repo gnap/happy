@@ -12,7 +12,6 @@ import {
     groupActivityTasks,
     isLiveActivityTask,
     canonicalActivityType,
-    rigActivityTasks,
     type ActivityTask,
 } from '@/utils/activityTasks';
 import {
@@ -22,7 +21,7 @@ import {
     subagentStatusKey,
     type SubagentInfo,
 } from '@/utils/subagents';
-import type { AgentState, GitStatus, RigActivity } from '@/sync/storageTypes';
+import type { AgentState, GitStatus } from '@/sync/storageTypes';
 import { useCountdown, formatCountdown } from '@/hooks/useCountdown';
 import { useElapsedTime } from '@/hooks/useElapsedTime';
 import { useSubagentStreams } from '@/hooks/useSubagentStreams';
@@ -47,7 +46,6 @@ export const SessionActivityRail = React.memo(function SessionActivityRail({
     subagents,
     goal,
     crons,
-    rigActivity,
     changes,
     onOpenSubagent,
     onOpenChanges,
@@ -60,8 +58,6 @@ export const SessionActivityRail = React.memo(function SessionActivityRail({
     sessionId?: string;
     tasks?: ActivityTask[] | null;
     subagents?: AgentState['subagents'] | null;
-    /** Happy Agent activity counts, when the session publishes them. */
-    rigActivity?: RigActivity | null;
     goal?: ActivityGoal | null;
     crons?: Record<string, Cron> | null;
     /** The session's current working tree, if it has one worth showing. */
@@ -80,23 +76,13 @@ export const SessionActivityRail = React.memo(function SessionActivityRail({
     const styles = stylesheet;
     const { theme } = useUnistyles();
     const now = Date.now();
-    const rigTasks = rigActivityTasks(rigActivity, {
-        agents: t('session.activityAgents'),
-        workflows: t('session.activityWorkflows'),
-        processes: t('session.activityProcesses'),
-        tasks: t('session.activityTasks'),
-    });
-    const liveTasks = [
-        ...(tasks ?? []).filter((task) => isLiveActivityTask(task, now)),
-        ...rigTasks.filter((task) => canonicalActivityType(task.type) !== 'subagent'),
-    ];
+    const liveTasks = (tasks ?? []).filter((task) => isLiveActivityTask(task, now));
     const groups = groupActivityTasks(liveTasks);
     const subagentStreams = useSubagentStreams(sessionId, subagents);
     const subagentRows = React.useMemo(
         () => mergeSubagents(subagents, subagentStreams),
         [subagents, subagentStreams],
     );
-    const rigSubagentTasks = rigTasks.filter((task) => canonicalActivityType(task.type) === 'subagent');
     const cronList = Object.values(crons ?? {});
     const changedFiles = changes
         ? changes.modifiedCount + changes.untrackedCount + changes.stagedCount
@@ -108,7 +94,6 @@ export const SessionActivityRail = React.memo(function SessionActivityRail({
     );
     const empty = groups.length === 0
         && subagentRows.length === 0
-        && rigSubagentTasks.length === 0
         && !goal
         && cronList.length === 0
         && !hasChanges;
@@ -159,7 +144,7 @@ export const SessionActivityRail = React.memo(function SessionActivityRail({
                 </Section>
             ) : null}
 
-            {subagentRows.length > 0 || rigSubagentTasks.length > 0 ? (
+            {subagentRows.length > 0 ? (
                 <Section label={t('session.subagents')}>
                     {subagentRows.map((info) => (
                         <SubagentInfoRow
@@ -167,9 +152,6 @@ export const SessionActivityRail = React.memo(function SessionActivityRail({
                             info={info}
                             onPress={onOpenSubagent ? () => onOpenSubagent(info.id) : undefined}
                         />
-                    ))}
-                    {rigSubagentTasks.map((task) => (
-                        <SubagentRow key={task.id} task={task} />
                     ))}
                 </Section>
             ) : null}
@@ -244,7 +226,7 @@ function ChangesRow({ changes, onPress }: { changes: GitStatus; onPress?: () => 
  *
  * Openable whenever its parent session supplies an opener — the chat page answers with either the
  * daemon log or the session-channel fallback, so a canonical row without a local stream is still
- * a real conversation. A synthetic rig task stays a plain row (see `SubagentRow`).
+ * a real conversation.
  */
 function SubagentInfoRow({ info, onPress }: { info: SubagentInfo; onPress?: () => void }) {
     const { theme } = useUnistyles();
@@ -293,19 +275,6 @@ function SubagentInfoRow({ info, onPress }: { info: SubagentInfo; onPress?: () =
         >
             {body}
         </Pressable>
-    );
-}
-
-function SubagentRow({ task }: { task: ActivityTask }) {
-    const { theme } = useUnistyles();
-    return (
-        <View style={stylesheet.row}>
-            <View style={[stylesheet.dot, { backgroundColor: '#FF9500' }]} />
-            <View style={stylesheet.rowBody}>
-                <Text style={stylesheet.rowTitle} numberOfLines={2}>{task.description}</Text>
-                {task.agentType ? <Text style={stylesheet.rowDetail} numberOfLines={1}>{task.agentType}</Text> : null}
-            </View>
-        </View>
     );
 }
 

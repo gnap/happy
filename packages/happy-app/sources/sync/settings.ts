@@ -95,6 +95,25 @@ const CodexConfigSchema = z.object({
     auth: CodexAuthSchema.optional(),
 });
 
+/** The Antigravity unified OAuth token file a Google sign-in produced. */
+const AgyAuthSchema = z.object({
+    tokenJson: z.string().min(1),
+    savedAt: z.number(),
+    email: z.string().optional(),
+    tier: z.string().optional(),
+});
+
+/**
+ * Antigravity's credential. Antigravity is an ACP harness, not an env-configured one: the
+ * profile states either an API key/endpoint or a Google login, and Happy materialises a managed
+ * Gemini directory for the session whose token file is seeded from this login.
+ */
+const AgyConfigSchema = z.object({
+    baseUrl: z.string().optional(),
+    apiKey: z.string().optional(),
+    auth: AgyAuthSchema.optional(),
+});
+
 // Tmux configuration schema
 const TmuxConfigSchema = z.object({
     sessionName: z.string().optional(),
@@ -131,6 +150,7 @@ export const AIBackendProfileSchema = z.object({
     azureOpenAIConfig: AzureOpenAIConfigSchema.optional(),
     togetherAIConfig: TogetherAIConfigSchema.optional(),
     codexConfig: CodexConfigSchema.optional(),
+    agyConfig: AgyConfigSchema.optional(),
 
     // Tmux configuration
     tmuxConfig: TmuxConfigSchema.optional(),
@@ -190,6 +210,7 @@ const PROFILE_AGENT_KEYS: readonly ProfileAgentKey[] = ['claude', 'codex', 'curs
 function inferAgentFromProfile(profile: AIBackendProfile): ProfileAgentKey | undefined {
     let anthropic = 0;
     let codex = 0;
+    let agy = 0;
     if (profile.anthropicConfig) {
         anthropic += 3;
     }
@@ -199,6 +220,9 @@ function inferAgentFromProfile(profile: AIBackendProfile): ProfileAgentKey | und
     if (profile.codexConfig) {
         codex += 3;
     }
+    if (profile.agyConfig) {
+        agy += 3;
+    }
     for (const env of profile.environmentVariables ?? []) {
         if (env.name.startsWith('ANTHROPIC_') || env.name.startsWith('CLAUDE_CODE_')) {
             anthropic += 1;
@@ -206,8 +230,11 @@ function inferAgentFromProfile(profile: AIBackendProfile): ProfileAgentKey | und
             codex += 1;
         }
     }
-    if (anthropic === 0 && codex === 0) {
+    if (anthropic === 0 && codex === 0 && agy === 0) {
         return undefined;
+    }
+    if (agy > anthropic && agy > codex) {
+        return 'agy';
     }
     return codex > anthropic ? 'codex' : 'claude';
 }
@@ -231,7 +258,10 @@ export function effectiveProfileAgent(profile: AIBackendProfile): ProfileAgentKe
     return inferAgentFromProfile(profile);
 }
 
-export function validateProfileForAgent(profile: AIBackendProfile, agent: 'claude' | 'codex' | 'cursor' | 'cursor-acp' | 'gemini' | 'agy'): boolean {
+export function validateProfileForAgent(profile: AIBackendProfile, agent: 'claude' | 'codex' | 'cursor' | 'cursor-acp' | 'gemini' | 'agy' | 'happy-agent'): boolean {
+    // The Happy Agent harness reads the whole profile env itself and may launch other harnesses
+    // from it, so every profile the user wrote is valid input.
+    if (agent === 'happy-agent') return true;
     const effective = effectiveProfileAgent(profile);
     if (agent === 'agy') {
         // A profile can be explicitly Antigravity (`agy`) or a Gemini-family profile written
@@ -327,6 +357,23 @@ export function getProfileEnvironmentVariables(profile: AIBackendProfile): Recor
             if (profile.codexConfig.apiKey) envVars.CODEX_API_KEY = profile.codexConfig.apiKey;
         }
         if (profile.codexConfig.model) envVars.CODEX_MODEL = profile.codexConfig.model;
+    }
+
+    // Antigravity credential. A Google login travels base64 and drives the managed Gemini dir;
+    // an API key/endpoint is passed through the variables the CLI already reads.
+    if (profile.agyConfig) {
+        if (profile.agyConfig.auth?.tokenJson) {
+            const raw = profile.agyConfig.auth.tokenJson;
+            const bytes = new Uint8Array(raw.length);
+            for (let i = 0; i < raw.length; i++) bytes[i] = raw.charCodeAt(i) & 0xff;
+            envVars.AGY_AUTH_JSON = encodeBase64(bytes);
+            envVars.AGY_AUTH_SAVED_AT = String(profile.agyConfig.auth.savedAt);
+            delete envVars.GEMINI_API_KEY;
+            delete envVars.GOOGLE_GEMINI_BASE_URL;
+        } else {
+            if (profile.agyConfig.baseUrl) envVars.GOOGLE_GEMINI_BASE_URL = profile.agyConfig.baseUrl;
+            if (profile.agyConfig.apiKey) envVars.GEMINI_API_KEY = profile.agyConfig.apiKey;
+        }
     }
 
     // Add Azure OpenAI config

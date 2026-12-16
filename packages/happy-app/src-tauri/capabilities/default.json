@@ -13,6 +13,8 @@
     "core:window:allow-scale-factor",
     "core:window:allow-set-size",
     "core:window:allow-set-position",
+    "core:menu:allow-new",
+    "core:menu:allow-popup",
     "http:default",
     {
       "identifier": "http:default",

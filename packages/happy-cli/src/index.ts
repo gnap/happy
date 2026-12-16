@@ -539,6 +539,72 @@ import { captureSpawnProxyEnv } from './utils/networkProxy'
       process.exit(1)
     }
     return;
+  } else if (subcommand === 'happy-agent') {
+    try {
+      const { runHappyAgent } = await import('@/happy-agent/runHappyAgent');
+      let startedBy: 'daemon' | 'terminal' | undefined = undefined;
+      let verbose = false;
+      let resumeSessionTag: string | undefined = undefined;
+      let resumeAfterSeq: number | undefined = undefined;
+      const parsedSandbox = extractSandboxConfigFlag(args.slice(1));
+      const sandboxOverride = parsedSandbox.sandboxConfig;
+      const rest = parsedSandbox.args;
+      for (let i = 0; i < rest.length; i++) {
+        if (rest[i] === '--started-by') {
+          startedBy = rest[++i] as 'daemon' | 'terminal';
+          continue;
+        }
+        if (rest[i] === '--resume-session-tag' && rest[i + 1]) {
+          resumeSessionTag = rest[++i];
+          continue;
+        }
+        if (rest[i] === '--resume-after-seq' && rest[i + 1]) {
+          const parsed = parseResumeAfterSeqValue(rest[++i]);
+          if (parsed !== undefined) {
+            resumeAfterSeq = parsed;
+          }
+          continue;
+        }
+        if (rest[i] === '--happy-starting-mode') {
+          i++;
+          continue;
+        }
+        if (rest[i] === '--verbose') {
+          verbose = true;
+          continue;
+        }
+      }
+
+      const { credentials } = await authAndSetupMachineIfNeeded();
+
+      logger.debug('Ensuring Happy background service is running & matches our version...');
+      if (!(await isDaemonRunningCurrentlyInstalledHappyVersion())) {
+        logger.debug('Starting Happy background service...');
+        const daemonProcess = spawnHappyCLI(['daemon', 'start-sync'], {
+          detached: true,
+          stdio: 'ignore',
+          env: process.env
+        });
+        daemonProcess.unref();
+        await new Promise(resolve => setTimeout(resolve, 200));
+      }
+
+      await runHappyAgent({
+        credentials,
+        startedBy,
+        verbose,
+        resumeSessionTag,
+        resumeAfterSeq,
+        sandboxOverride,
+      });
+    } catch (error) {
+      console.error(chalk.red('Error:'), error instanceof Error ? error.message : 'Unknown error')
+      if (process.env.DEBUG) {
+        console.error(error)
+      }
+      process.exit(1)
+    }
+    return;
   } else if (subcommand === 'logout') {
     // Keep for backward compatibility - redirect to auth logout
     console.log(chalk.yellow('Note: "happy logout" is deprecated. Use "happy auth logout" instead.\n'));

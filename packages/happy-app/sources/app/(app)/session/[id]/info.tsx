@@ -29,12 +29,12 @@ import { t } from '@/text';
 import { isVersionSupported, MINIMUM_CLI_VERSION, isSessionRestartRecommended } from '@/utils/versionUtils';
 import { CodeView } from '@/components/CodeView';
 import { Session } from '@/sync/storageTypes';
-import { isRigMetadata, isRigPermissionSelectionEnabled } from '@/sync/rigMetadata';
 import { useHappyAction } from '@/hooks/useHappyAction';
 import { HappyError } from '@/utils/errors';
 import { getCachedLastSeq, subscribeToCachedLastSeq } from '@/sync/cache/messageCache';
 import type { SessionChannel } from '@/sync/lan/types';
 import { getBitmapSegments } from '@/sync/cacheSegment';
+import { nativeMenuAnchor, showNativeMenuOrFallback, type NativeMenuItem } from '@/utils/nativeMenu';
 
 function formatCompactTokens(value: number): string {
     if (value >= 1_000_000) return `${(value / 1_000_000).toFixed(2)}M`;
@@ -182,10 +182,9 @@ function SessionInfoContent({ session }: { session: Session }) {
     const devModeEnabled = __DEV__;
     const sessionName = getSessionName(session);
     const sessionStatus = useSessionStatus(session);
-    const isRig = isRigMetadata(session.metadata);
-    const canUseProfiles = !isRig;
-    const canUseSandbox = !isRig;
-    const canRestart = !isRig || session.metadata?.capabilities?.resume === true;
+    const canUseProfiles = true;
+    const canUseSandbox = true;
+    const canRestart = true;
     /**
      * What the owning machine last said about this session's lifecycle, and what that adds up to.
      *
@@ -226,54 +225,102 @@ function SessionInfoContent({ session }: { session: Session }) {
         session.permissionMode,
         session.metadata?.currentOperatingModeCode,
     ]);
-    const handleChooseProfile = useCallback(() => {
-        Modal.alert(t('agentInput.profile.title'), undefined, [
+    const handleChooseProfile = useCallback((event?: unknown) => {
+        const apply = (profileId: string | null) => {
+            storage.getState().updateSessionProfileId(session.id, profileId);
+            sync.applySettings({ lastUsedProfile: profileId });
+        };
+        const items: NativeMenuItem[] = [
             ...availableProfiles.map((profile) => ({
-                text: profile.name,
-                onPress: () => {
-                    storage.getState().updateSessionProfileId(session.id, profile.id);
-                    sync.applySettings({ lastUsedProfile: profile.id });
-                },
+                id: `profile-${profile.id}`,
+                label: profile.name,
+                checked: currentProfile?.id === profile.id,
+                onSelect: () => apply(profile.id),
             })),
+            { separator: true },
             {
-                text: t('agentInput.profile.none'),
-                onPress: () => {
-                    storage.getState().updateSessionProfileId(session.id, null);
-                    sync.applySettings({ lastUsedProfile: null });
-                },
+                id: 'profile-none',
+                label: t('agentInput.profile.none'),
+                checked: !session.profileId,
+                onSelect: () => apply(null),
             },
-            { text: t('common.cancel'), style: 'cancel' as const },
-        ]);
-    }, [availableProfiles, session.id]);
-    const handleChoosePermissionMode = useCallback(() => {
-        Modal.alert(t('agentInput.permissionMode.title'), undefined, [
-            ...availablePermissionModes.map((mode) => ({
-                text: mode.name,
-                onPress: () => storage.getState().updateSessionPermissionMode(session.id, mode.key),
-            })),
-            { text: t('common.cancel'), style: 'cancel' as const },
-        ]);
-    }, [availablePermissionModes, session.id]);
+        ];
+        showNativeMenuOrFallback(items, nativeMenuAnchor(event), () => {
+            Modal.alert(t('agentInput.profile.title'), undefined, [
+                ...availableProfiles.map((profile) => ({
+                    text: profile.name,
+                    onPress: () => apply(profile.id),
+                })),
+                {
+                    text: t('agentInput.profile.none'),
+                    onPress: () => apply(null),
+                },
+                { text: t('common.cancel'), style: 'cancel' as const },
+            ]);
+        });
+    }, [availableProfiles, currentProfile?.id, session.id, session.profileId]);
+    const handleChoosePermissionMode = useCallback((event?: unknown) => {
+        const choose = (key: typeof availablePermissionModes[number]['key']) => {
+            storage.getState().updateSessionPermissionMode(session.id, key);
+        };
+        const items: NativeMenuItem[] = availablePermissionModes.map((mode) => ({
+            id: `permission-${mode.key}`,
+            label: mode.name,
+            checked: currentPermissionMode?.key === mode.key,
+            onSelect: () => choose(mode.key),
+        }));
+        showNativeMenuOrFallback(items, nativeMenuAnchor(event), () => {
+            Modal.alert(t('agentInput.permissionMode.title'), undefined, [
+                ...availablePermissionModes.map((mode) => ({
+                    text: mode.name,
+                    onPress: () => choose(mode.key),
+                })),
+                { text: t('common.cancel'), style: 'cancel' as const },
+            ]);
+        });
+    }, [availablePermissionModes, currentPermissionMode?.key, session.id]);
     const currentSandboxIsolation = (session.sandboxIsolation ?? 'off') as SandboxIsolationLevel;
-    const handleChooseSandboxIsolation = useCallback(() => {
-        Modal.alert(t('sandbox.isolationTitle'), undefined, [
-            ...(Object.entries(SANDBOX_ISOLATION_LABELS) as [SandboxIsolationLevel, string][]).map(([level, label]) => ({
-                text: label,
-                onPress: () => storage.getState().updateSessionSandboxIsolation(session.id, level),
-            })),
-            { text: t('common.cancel'), style: 'cancel' as const },
-        ]);
-    }, [session.id]);
-    const handleChooseChannel = useCallback(() => {
+    const handleChooseSandboxIsolation = useCallback((event?: unknown) => {
+        const choose = (level: SandboxIsolationLevel) => {
+            storage.getState().updateSessionSandboxIsolation(session.id, level);
+        };
+        const items: NativeMenuItem[] = (Object.entries(SANDBOX_ISOLATION_LABELS) as [SandboxIsolationLevel, string][]).map(([level, label]) => ({
+            id: `sandbox-${level}`,
+            label,
+            checked: level === currentSandboxIsolation,
+            onSelect: () => choose(level),
+        }));
+        showNativeMenuOrFallback(items, nativeMenuAnchor(event), () => {
+            Modal.alert(t('sandbox.isolationTitle'), undefined, [
+                ...(Object.entries(SANDBOX_ISOLATION_LABELS) as [SandboxIsolationLevel, string][]).map(([level, label]) => ({
+                    text: label,
+                    onPress: () => choose(level),
+                })),
+                { text: t('common.cancel'), style: 'cancel' as const },
+            ]);
+        });
+    }, [currentSandboxIsolation, session.id]);
+    const handleChooseChannel = useCallback((event?: unknown) => {
         const current = channel.pinned ? channel.channel : null;
-        const mark = (value: SessionChannel | null, label: string) => (current === value ? `✓ ${label}` : label);
-        Modal.alert(t('sessionInfo.connectionStatus'), undefined, [
-            { text: mark(null, t('sessionInfo.channelAuto')), onPress: () => sync.setSessionChannel(session.id, null) },
-            { text: mark('lan', t('status.lan')), onPress: () => sync.setSessionChannel(session.id, 'lan') },
-            { text: mark('relay', t('sessionInfo.channelRelay')), onPress: () => sync.setSessionChannel(session.id, 'relay') },
-            { text: mark('server', t('sessionInfo.channelServer')), onPress: () => sync.setSessionChannel(session.id, 'server') },
-            { text: t('common.cancel'), style: 'cancel' },
-        ]);
+        const choose = (value: SessionChannel | null) => {
+            sync.setSessionChannel(session.id, value);
+        };
+        const items: NativeMenuItem[] = [
+            { id: 'channel-auto', label: t('sessionInfo.channelAuto'), checked: current === null, onSelect: () => choose(null) },
+            { id: 'channel-lan', label: t('status.lan'), checked: current === 'lan', onSelect: () => choose('lan') },
+            { id: 'channel-relay', label: t('sessionInfo.channelRelay'), checked: current === 'relay', onSelect: () => choose('relay') },
+            { id: 'channel-server', label: t('sessionInfo.channelServer'), checked: current === 'server', onSelect: () => choose('server') },
+        ];
+        showNativeMenuOrFallback(items, nativeMenuAnchor(event), () => {
+            const mark = (value: SessionChannel | null, label: string) => (current === value ? `✓ ${label}` : label);
+            Modal.alert(t('sessionInfo.connectionStatus'), undefined, [
+                { text: mark(null, t('sessionInfo.channelAuto')), onPress: () => choose(null) },
+                { text: mark('lan', t('status.lan')), onPress: () => choose('lan') },
+                { text: mark('relay', t('sessionInfo.channelRelay')), onPress: () => choose('relay') },
+                { text: mark('server', t('sessionInfo.channelServer')), onPress: () => choose('server') },
+                { text: t('common.cancel'), style: 'cancel' },
+            ]);
+        });
     }, [channel.pinned, channel.channel, session.id]);
     const { cachedBitmap, oldestSeq, newestSeq } = useSessionMessages(session.id);
     
@@ -492,13 +539,20 @@ function SessionInfoContent({ session }: { session: Session }) {
      * recovery actions that would otherwise be buried in the list: rebuild the cache and copy the
      * facts a bug report needs.
      */
-    const handleOpenHeaderActions = useCallback(() => {
-        Modal.alert(t('sessionInfo.quickActions'), undefined, [
-            { text: t('sessionInfo.rebuildMessageCache'), onPress: handleRebuildMessageCache },
-            { text: t('sessionInfo.copyMetadata'), onPress: handleCopyMetadata },
-            { text: t('sessionInfo.happySessionId'), onPress: handleCopySessionId },
-            { text: t('common.cancel'), style: 'cancel' as const },
-        ]);
+    const handleOpenHeaderActions = useCallback((event?: unknown) => {
+        const items: NativeMenuItem[] = [
+            { id: 'rebuild-cache', label: t('sessionInfo.rebuildMessageCache'), onSelect: handleRebuildMessageCache },
+            { id: 'copy-metadata', label: t('sessionInfo.copyMetadata'), onSelect: () => { void handleCopyMetadata(); } },
+            { id: 'copy-session-id', label: t('sessionInfo.happySessionId'), onSelect: () => { void handleCopySessionId(); } },
+        ];
+        showNativeMenuOrFallback(items, nativeMenuAnchor(event), () => {
+            Modal.alert(t('sessionInfo.quickActions'), undefined, [
+                { text: t('sessionInfo.rebuildMessageCache'), onPress: handleRebuildMessageCache },
+                { text: t('sessionInfo.copyMetadata'), onPress: handleCopyMetadata },
+                { text: t('sessionInfo.happySessionId'), onPress: handleCopySessionId },
+                { text: t('common.cancel'), style: 'cancel' as const },
+            ]);
+        });
     }, [handleRebuildMessageCache, handleCopyMetadata, handleCopySessionId]);
 
     const formatDate = useCallback((timestamp: number) => {
@@ -656,7 +710,7 @@ function SessionInfoContent({ session }: { session: Session }) {
                             onPress={handleChooseProfile}
                         />
                     )}
-                    {isRigPermissionSelectionEnabled(session.metadata) && (
+                    {(
                         <Item
                             title={currentPermissionMode?.name ?? t('agentInput.permissionMode.default')}
                             subtitle={currentPermissionMode?.description ?? t('agentInput.permissionMode.title')}
@@ -833,6 +887,7 @@ function SessionInfoContent({ session }: { session: Session }) {
                                 if (flavor === 'gemini') return t('sessionInfo.aiProviderName.gemini');
                                 if (flavor === 'agy') return t('sessionInfo.aiProviderName.agy');
                                 if (flavor === 'codex' || flavor === 'gpt' || flavor === 'openai') return t('sessionInfo.aiProviderName.codex');
+                                if (flavor === 'happy-agent' || flavor === 'happy') return t('sessionInfo.aiProviderName.happy');
                                 return session.metadata.flavor ?? 'Claude';
                             })()}
                             icon={<Ionicons name="sparkles-outline" size={29} color="#5856D6" />}

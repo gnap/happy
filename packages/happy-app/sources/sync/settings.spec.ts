@@ -899,4 +899,46 @@ describe('getProfileEnvironmentVariables', () => {
             CODEX_MODEL: 'gpt-6.1-terra',
         });
     });
+
+    it('carries an Antigravity Google login as base64 and drops an API key', () => {
+        const tokenJson = JSON.stringify({ token: { access_token: 'a', refresh_token: 'r' } });
+        const profile = AIBackendProfileSchema.parse({
+            id: 'agy-profile',
+            name: 'Antigravity',
+            environmentVariables: [{ name: 'GEMINI_API_KEY', value: 'stale-key' }],
+            compatibility: { claude: false, codex: false, cursor: false, gemini: false, agy: true },
+            agyConfig: {
+                apiKey: 'ignored-key',
+                auth: { tokenJson, savedAt: 1234, email: 'me@example.com', tier: 'Pro' },
+            },
+            isBuiltIn: false,
+            createdAt: 0,
+            updatedAt: 0,
+            version: '1.0.0',
+        });
+
+        expect(getProfileEnvironmentVariables(profile)).toEqual({
+            AGY_AUTH_JSON: Buffer.from(tokenJson, 'utf8').toString('base64'),
+            AGY_AUTH_SAVED_AT: '1234',
+        });
+    });
+
+    it('turns an Antigravity endpoint into the variables the CLI reads', () => {
+        const profile = AIBackendProfileSchema.parse({
+            id: 'agy-profile',
+            name: 'Antigravity',
+            environmentVariables: [],
+            compatibility: { claude: false, codex: false, cursor: false, gemini: false, agy: true },
+            agyConfig: { baseUrl: 'https://gemini.example', apiKey: 'key-1' },
+            isBuiltIn: false,
+            createdAt: 0,
+            updatedAt: 0,
+            version: '1.0.0',
+        });
+
+        expect(getProfileEnvironmentVariables(profile)).toEqual({
+            GOOGLE_GEMINI_BASE_URL: 'https://gemini.example',
+            GEMINI_API_KEY: 'key-1',
+        });
+    });
 });

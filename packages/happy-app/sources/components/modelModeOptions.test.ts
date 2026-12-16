@@ -130,87 +130,12 @@ describe('modelModeOptions', () => {
         expect(getSessionModelName({ flavor: 'agy' } as any, null, translate)).toBeUndefined();
     });
 
-    it('offers a rig its provider-qualified catalog without a Claude fallback', () => {
-        const metadata = {
-            client: { id: 'rig' },
-            rigMetadataVersion: 1,
-            providers: [
-                { id: 'deepseek', kind: 'custom', name: 'DeepSeek' },
-                { id: 'openai', kind: 'built-in', name: 'OpenAI' },
-            ],
-            models: [
-                {
-                    code: 'claude-code/default', value: 'DeepSeek V4', id: 'claude-code/default',
-                    name: 'DeepSeek V4', providerId: 'deepseek', providerName: 'DeepSeek',
-                },
-                {
-                    code: 'shared-name', value: 'Shared Name', id: 'shared-name',
-                    name: 'Shared Name', providerId: 'deepseek', providerName: 'DeepSeek',
-                },
-                {
-                    code: 'shared-name', value: 'Shared Name', id: 'shared-name',
-                    name: 'Shared Name', providerId: 'openai', providerName: 'OpenAI',
-                },
-            ],
-        } as any;
-
-        expect(getAvailableModels('claude', metadata, translate)).toEqual([
-            { key: 'deepseek:claude-code/default', name: 'DeepSeek V4', description: 'DeepSeek' },
-            { key: 'deepseek:shared-name', name: 'DeepSeek · Shared Name', description: 'DeepSeek' },
-            { key: 'openai:shared-name', name: 'OpenAI · Shared Name', description: 'OpenAI' },
+    it('offers a neutral default model and the CLI permission modes to a happy-agent session', () => {
+        expect(getAvailableModels('happy-agent', null, translate)).toEqual([
+            { key: 'default', name: 'Default', description: null },
         ]);
-        expect(getAvailableModels('claude', {
-            client: { id: 'rig' },
-            rigMetadataVersion: 1,
-        } as any, translate)).toEqual([]);
-
-        const unavailable = {
-            client: { id: 'rig' },
-            rigMetadataVersion: 1,
-            currentModelCode: 'removed-model',
-            currentModelProviderId: 'deepseek',
-            providers: [{ id: 'deepseek', kind: 'custom', name: 'DeepSeek' }],
-            models: [],
-        } as any;
-        expect(getAvailableModels('claude', unavailable, translate)).toEqual([{
-            key: 'deepseek:removed-model',
-            name: 'removed-model',
-            description: 'DeepSeek · unavailable',
-        }]);
-    });
-
-    it('offers only the rig\'s live permission modes', () => {
-        const metadata = {
-            client: { id: 'rig' },
-            rigMetadataVersion: 1,
-            operatingModes: [
-                { code: 'auto', value: 'Auto', description: 'Reviews actions', kind: 'safe-yolo' },
-                { code: 'workspace_write', value: 'Workspace write', description: null, kind: 'default' },
-                { code: 'read_only', value: 'Read only', description: null, kind: 'read-only' },
-                { code: 'full_access', value: 'Full access', description: null, kind: 'yolo' },
-            ],
-        } as any;
-
-        expect(getAvailablePermissionModes('claude', metadata, translate)).toEqual([
-            { key: 'auto', name: 'Auto', description: 'Reviews actions' },
-            { key: 'full_access', name: 'Full access', description: null },
-        ]);
-    });
-
-    it('names a rig session from its selected provider pair', () => {
-        const metadata = {
-            client: { id: 'rig' },
-            rigMetadataVersion: 1,
-            currentModelCode: 'claude-code/default',
-            currentModelProviderId: 'deepseek',
-            models: [{
-                code: 'claude-code/default', value: 'DeepSeek V4', id: 'claude-code/default',
-                name: 'DeepSeek V4', providerId: 'deepseek', providerName: 'DeepSeek',
-            }],
-        } as any;
-
-        expect(getSessionModelName(metadata, 'deepseek:claude-code/default', translate)).toBe('DeepSeek V4');
-        expect(getSessionModelName(metadata, null, translate)).toBe('DeepSeek V4');
+        expect(getAvailablePermissionModes('happy-agent', null, translate).map((mode) => mode.key))
+            .toEqual(['default', 'acceptEdits', 'plan', 'bypassPermissions']);
     });
 
     it('resolves the first matching preferred key', () => {

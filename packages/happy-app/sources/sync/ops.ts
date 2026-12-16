@@ -194,17 +194,9 @@ export interface SpawnSessionOptions {
     spawnRequestId?: string;
     approvedNewDirectoryCreation?: boolean;
     token?: string;
-    agent?: 'codex' | 'claude' | 'cursor' | 'cursor-acp' | 'gemini' | 'agy' | 'rig';
-    /**
-     * Happy Agent's idempotency key for a new session. The legacy daemons use `spawnRequestId`;
-     * a rig request carries this exact field, and repeats it when a `pending` answer is retried.
-     */
+    agent?: 'codex' | 'claude' | 'cursor' | 'cursor-acp' | 'gemini' | 'agy' | 'happy-agent';
+    /** Alternate spelling of `spawnRequestId`, kept for older callers. */
     clientRequestId?: string;
-    /** Happy Agent's model selection for the new session. */
-    providerId?: string;
-    modelId?: string;
-    effort?: string;
-    permissionMode?: string;
     // Environment variables from AI backend profile
     // Accepts any environment variables - daemon will pass them to the agent process
     // Common variables include:
@@ -243,7 +235,7 @@ export async function machineSpawnNewSession(options: SpawnSessionOptions): Prom
     const {
         machineId, directory, approvedNewDirectoryCreation = false, token, agent,
         environmentVariables, proxyViaRelay, sandboxConfig, requiresDesktop, spawnRequestId,
-        clientRequestId, providerId, modelId, effort, permissionMode,
+        clientRequestId,
     } = options;
 
     try {
@@ -253,17 +245,13 @@ export async function machineSpawnNewSession(options: SpawnSessionOptions): Prom
             directory: string
             approvedNewDirectoryCreation?: boolean,
             token?: string,
-            agent?: 'codex' | 'claude' | 'cursor' | 'cursor-acp' | 'gemini' | 'agy' | 'rig',
+            agent?: 'codex' | 'claude' | 'cursor' | 'cursor-acp' | 'gemini' | 'agy' | 'happy-agent',
             environmentVariables?: Record<string, string>;
             proxyViaRelay?: boolean;
             sandboxConfig?: typeof sandboxConfig;
             requiresDesktop?: boolean;
             spawnRequestId?: string;
             clientRequestId?: string;
-            providerId?: string;
-            modelId?: string;
-            effort?: string;
-            permissionMode?: string;
         }>(
             machineId,
             'spawn-happy-session',
@@ -279,10 +267,6 @@ export async function machineSpawnNewSession(options: SpawnSessionOptions): Prom
                 ...(requiresDesktop ? { requiresDesktop } : {}),
                 ...(spawnRequestId ? { spawnRequestId } : {}),
                 ...(requestId ? { clientRequestId: requestId } : {}),
-                ...(providerId ? { providerId } : {}),
-                ...(modelId ? { modelId } : {}),
-                ...(effort ? { effort } : {}),
-                ...(permissionMode ? { permissionMode } : {}),
             }
         );
         return result;

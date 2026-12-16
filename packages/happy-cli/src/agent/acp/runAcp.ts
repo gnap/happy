@@ -22,6 +22,9 @@ import { startUnixSocketClient, reportLanDelivery } from '@/daemon/unixSocketCli
 import { registerKillSessionHandler } from '@/claude/registerKillSessionHandler';
 import { startHappyServer } from '@/claude/utils/startHappyServer';
 import { projectPath } from '@/projectPath';
+import { configuration } from '@/configuration';
+import { applyNetworkProxyPolicy, networkProxySettled, resetNetworkProxyPolicy } from '@/utils/networkProxy';
+import { readProfileAgyAuth, writeProfileAgyAuth } from './profileAgyAuth';
 import { BasePermissionHandler, type PermissionResult } from '@/utils/BasePermissionHandler';
 import { connectionState } from '@/utils/serverConnectionErrors';
 import {
@@ -606,6 +609,28 @@ export async function runAcp(opts: RunAcpOptions): Promise<void> {
   const sessionTag = opts.resumeSessionTag?.trim() || randomUUID();
   connectionState.setBackend(opts.agentName);
 
+  // A profile's route has to be in this process's environment before the agent is spawned: the
+  // agent inherits it, and a profile that selected a route must not dial the model directly.
+  applyNetworkProxyPolicy({}, { label: sessionTag });
+  await networkProxySettled();
+
+  // A profile's Antigravity Google login travels as the unified token JSON. Materialise it into
+  // a per-session Gemini directory and point `agy acp` at it; the profile credential is the whole
+  // login, so any inherited Gemini API key is removed so ACP does not prefer it.
+  let agyBackendArgs: string[] | undefined;
+  if (opts.agentName === 'agy' || opts.agentName === 'antigravity') {
+    const agyAuth = readProfileAgyAuth(process.env);
+    if (agyAuth) {
+      const geminiDir = writeProfileAgyAuth(configuration.happyHomeDir, sessionTag, agyAuth);
+      delete process.env.GEMINI_API_KEY;
+      delete process.env.GOOGLE_GEMINI_BASE_URL;
+      delete process.env.AGY_ADC_AUTH;
+      process.env.AGY_CLI_FORCE_FILE_TOKEN_STORAGE = '1';
+      agyBackendArgs = [`--gemini_dir=${geminiDir}`, ...(opts.args ?? [])];
+      logger.info(`[${opts.agentName}] Google login — gemini dir at ${geminiDir}`);
+    }
+  }
+
   const api = await ApiClient.create(opts.credentials);
   const settings = await readSettings();
   if (!settings?.machineId) {
@@ -635,22 +660,53 @@ export async function runAcp(opts: RunAcpOptions): Promise<void> {
   };
   let reportToDaemonInterval: ReturnType<typeof setInterval> | null = null;
   const reportSessionToDaemon = (sessionId: string) => {
-    notifyDaemonSessionStarted(sessionId, daemonMetadata).catch((err) =>
+    notifyDaemonSessionStarted(sessionId, daemonMetadata, reportIdentity).catch((err) =>
       logger.debug('[acp] Failed to report session to daemon:', err)
     );
   };
 
   // When started by the daemon, the machine is already registered — skip the redundant call.
   // Otherwise, parallelize machine registration and session creation since they are independent.
-  const [, response] = await Promise.all([
-    opts.startedBy === 'daemon'
-      ? Promise.resolve(null)
-      : api.getOrCreateMachine({ machineId: settings.machineId, metadata: initialMachineMetadata }),
-    api.getOrCreateSession({ tag: sessionTag, site: settings.machineId, metadata, state }),
-  ]);
+  const localFirstSupported = opts.startedBy === 'daemon' && process.env.HAPPY_LOCAL_FIRST === '1';
+  const serverAnswer = api.getOrCreateSession({ tag: sessionTag, site: settings.machineId, metadata, state });
+  let response: Awaited<typeof serverAnswer>;
+  if (localFirstSupported) {
+    // The daemon has already minted the tag/uid and the create transaction is durable. Start
+    // from the local identity instead of waiting for a server round trip; the daemon's own
+    // server sink replays create/messages later. The background answer only settles the
+    // server id/seq for a process that later adopts it.
+    response = api.loadLocalSession({
+      tag: sessionTag,
+      site: settings.machineId,
+      metadata,
+      state,
+    });
+    serverAnswer.catch((error: unknown) => {
+      logger.debug('[acp] Server create still pending for the local-first session:', error);
+    });
+  } else {
+    [, response] = await Promise.all([
+      opts.startedBy === 'daemon'
+        ? Promise.resolve(null)
+        : api.getOrCreateMachine({ machineId: settings.machineId, metadata: initialMachineMetadata }),
+      serverAnswer,
+    ]);
+  }
   if (response) {
     logAcp('muted', `Happy Session ID: ${response.id}`);
   }
+  const reportIdentity: {
+    sessionTag: string;
+    sessionUid?: string;
+    serverSessionId?: string;
+    localFirst?: boolean;
+    adopted?: boolean;
+  } = {
+    sessionTag,
+    ...(response?.sessionUid !== undefined ? { sessionUid: response.sessionUid } : {}),
+    ...(response?.serverSessionId !== undefined ? { serverSessionId: response.serverSessionId } : {}),
+    localFirst: response?.localFirst === true,
+  };
 
   let session: ApiSessionClient;
   let permissionHandler: GenericAcpPermissionHandler;
@@ -668,11 +724,8 @@ export async function runAcp(opts: RunAcpOptions): Promise<void> {
     lanSocketRef.stop = startUnixSocketClient({
       sessionId: session.sessionId,
       pid: process.pid,
-      sessionTag,
       metadata,
-      ...(response?.sessionUid !== undefined ? { sessionUid: response.sessionUid } : {}),
-      ...(response?.serverSessionId !== undefined ? { serverSessionId: response.serverSessionId } : {}),
-      localFirst: response?.localFirst === true,
+      ...reportIdentity,
     }, () => reportSessionToDaemon(session.sessionId), (payload) => {
       const delivered = session.deliverLanUserMessage(payload);
       logger.debug(`[acp] LAN user message ${delivered ? 'routed' : 'rejected (did not decrypt)'}`);
@@ -690,6 +743,8 @@ export async function runAcp(opts: RunAcpOptions): Promise<void> {
     metadata,
     state,
     response,
+    serverAnswer,
+    localFirst: response?.localFirst === true,
     site: settings.machineId,
     initialLastSeq: opts.resumeAfterSeq,
     onSessionSwap: (newSession) => {
@@ -708,6 +763,10 @@ export async function runAcp(opts: RunAcpOptions): Promise<void> {
         clearPendingTurn(new Error('Session terminated'));
         await handleAbort();
       });
+      if (reportIdentity.localFirst === true) {
+        reportIdentity.serverSessionId = newSession.sessionId;
+        reportIdentity.adopted = true;
+      }
       reportSessionToDaemon(newSession.sessionId);
       startLanSocket();
       if (reportToDaemonInterval === null) {
@@ -718,7 +777,7 @@ export async function runAcp(opts: RunAcpOptions): Promise<void> {
   session = initialSession;
 
   if (response) {
-    reportSessionToDaemon(response.id);
+    reportSessionToDaemon(session.sessionId);
     reportToDaemonInterval = setInterval(() => reportSessionToDaemon(session.sessionId), 60_000);
   }
 
@@ -768,7 +827,7 @@ export async function runAcp(opts: RunAcpOptions): Promise<void> {
     agentName: opts.agentName,
     cwd: process.cwd(),
     command: opts.command!,
-    args: opts.args ?? [],
+    args: agyBackendArgs ?? opts.args ?? [],
     mcpServers,
     permissionHandler,
     transportHandler: defaultTransport,
@@ -1426,6 +1485,8 @@ export async function runAcp(opts: RunAcpOptions): Promise<void> {
     } catch (error) {
       logger.debug(`[${opts.agentName}] Failed to stop Happy MCP server:`, error);
     }
+
+    await resetNetworkProxyPolicy();
 
     try {
       await session.updateMetadata((currentMetadata) => ({
