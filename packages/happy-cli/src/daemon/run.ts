@@ -58,7 +58,7 @@ import { readSessionUid, resolveSessionUid } from '@/api/sessionUid';
 import { validatePath } from '@/modules/common/pathSecurity';
 import { c as createTar } from 'tar';
 import { run as runRipgrep } from '@/modules/ripgrep/index';
-import { collapseSessionLogEntries, listSessionSubagents, readSessionLogLastEntryAt, readSessionLogPage, readSessionLogRange } from '@/api/sessionLog';
+import { collapseSessionLogEntries, hasSessionLog, listSessionSubagents, readSessionLogLastEntryAt, readSessionLogPage, readSessionLogRange } from '@/api/sessionLog';
 import { decodeBase64, encodeBase64, libsodiumEncryptForPublicKey } from '@/api/encryption';
 import { startLanDiscovery, type LanDiscoveryHandle } from './lanDiscovery';
 import { ENDPOINT_PROTOCOL_VERSION, startEndpointPublisher, type EndpointPublisherHandle, type LanEndpoint } from './lanEndpoints';
@@ -4297,6 +4297,9 @@ export async function startDaemon(): Promise<void> {
                 : sessionTagOf(address.sessionId, pidToTrackedSession.values(), sessions);
               if (!tag) {
                 return null; // not reported yet -- the client should retry, not give up
+              }
+              if (!hasSessionLog(tag, machineId)) {
+                return null; // no local log: a 404 lets the reader fall back to the server
               }
               // The hashed key store is the authoritative one: it is what the CLI actually
               // encrypts with. The legacy `<agent>-session-key-<tag>` files are a parallel

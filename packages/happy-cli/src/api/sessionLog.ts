@@ -891,6 +891,39 @@ export function listSessionSubagents(query: { tag: string; site: string | undefi
 }
 
 /**
+ * Whether this tag has any log segments on disk.
+ *
+ * The daemon needs this to tell "no local log for this session" (the reader should fall back to
+ * the server) from "a log that happens to be empty right now".
+ */
+export function hasSessionLog(tag: string, site: string | undefined): boolean {
+  return listSegments(sessionLogDir(tag, site)).length > 0;
+}
+
+/**
+ * The last time anything in this log directory changed.
+ *
+ * Appending to a segment updates the segment's mtime, not the directory's: a directory's mtime
+ * only moves when entries are created, renamed or removed. Testing the directory alone therefore
+ * made a session that kept appending to one segment for longer than the retention window look
+ * abandoned, and the next process to start pruned its live log out from under it.
+ */
+function lastActivityMs(dir: string, dirMtimeMs: number): number {
+  let latest = dirMtimeMs;
+  for (const name of readdirSync(dir)) {
+    try {
+      const mtime = statSync(join(dir, name)).mtimeMs;
+      if (mtime > latest) {
+        latest = mtime;
+      }
+    } catch {
+      /* ignore per-entry races */
+    }
+  }
+  return latest;
+}
+
+/**
  * Drops whole log directories older than `maxAgeMs`, so a machine that has run many sessions
  * does not accumulate one directory per abandoned tag forever.
  */
@@ -909,7 +942,7 @@ export function pruneSessionLogs(opts: { maxAgeMs?: number; keepDir?: string } =
         continue;
       }
       try {
-        if (statSync(dir).mtimeMs < cutoff) {
+        if (lastActivityMs(dir, statSync(dir).mtimeMs) < cutoff) {
           // Only whole directories are removed, so a reader never sees a half-deleted log.
           readdirSync(dir).forEach((file) => {
             try {
