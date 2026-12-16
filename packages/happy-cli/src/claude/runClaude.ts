@@ -446,7 +446,7 @@ export async function runClaude(credentials: Credentials, options: StartOptions 
     let session = localFirstStart
         ? createOfflineSessionStub({
             tag: sessionTag,
-            ...(response.sessionUid !== undefined ? { sessionUid: response.sessionUid } : {}),
+            sessionUid: response.sessionUid ?? response.id,
             site: machineId,
             metadata: response.metadata,
             agentState: response.agentState,
