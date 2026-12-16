@@ -1,8 +1,8 @@
-import axios from 'axios';
-import { configuration, serverHttpsAgent } from '@/configuration';
+import { configuration } from '@/configuration';
 import { decrypt, decodeBase64 } from '@/api/encryption';
 import { readCredentials } from '@/persistence';
 import { readDaemonSessionKey } from './sendA2aMessage';
+import { readSessionLogPage } from '@/api/sessionLog';
 import { logger } from '@/ui/logger';
 
 /**
@@ -27,6 +27,24 @@ type RawMessage = {
     createdAt: number;
 };
 
+function profileFromMeta(meta: unknown, source: string): SessionProfileMeta | null {
+    if (!meta || typeof meta !== 'object') return null;
+    if (!Object.prototype.hasOwnProperty.call(meta, 'profileId')) return null;
+    const profileId = (meta as { profileId?: string | null }).profileId ?? null;
+    const envVars = (meta as { environmentVariables?: Record<string, string> }).environmentVariables;
+    const environmentVariables = envVars && Object.keys(envVars).length > 0 ? envVars : null;
+    const viaRelay = (meta as { proxyViaRelay?: unknown }).proxyViaRelay;
+    const proxyViaRelay = typeof viaRelay === 'boolean' ? viaRelay : null;
+    if (profileId === null && environmentVariables === null) return null;
+    logger.debug(
+        `[DAEMON RUN] fetchSessionProfileMeta: recovered profileId=${profileId ?? 'null'} `
+        + `envKeys=${environmentVariables ? Object.keys(environmentVariables).join(',') : '(none)'} `
+        + `proxyViaRelay=${proxyViaRelay === null ? '(unset)' : proxyViaRelay} `
+        + `from ${source}`,
+    );
+    return { profileId, environmentVariables, proxyViaRelay };
+}
+
 /**
  * Hard ceiling on the whole lookup, enforced by the caller racing this against a timer and
  * by the request's own abort signal.
@@ -47,7 +65,11 @@ export const PROFILE_META_DEADLINE_MS = 5_000;
  * respawned process can apply the same profile env as the live App, instead of
  * starting bare and only learning the profile from the first new user message.
  */
-export async function fetchSessionProfileMeta(sessionId: string): Promise<SessionProfileMeta | null> {
+export async function fetchSessionProfileMeta(
+    sessionId: string,
+    site?: string,
+    tag?: string,
+): Promise<SessionProfileMeta | null> {
     const credentials = await readCredentials();
     if (!credentials) {
         logger.debug('[DAEMON RUN] fetchSessionProfileMeta: no credentials');
@@ -59,27 +81,75 @@ export async function fetchSessionProfileMeta(sessionId: string): Promise<Sessio
         return null;
     }
 
-    let response;
+    // Local-first: the daemon's own session log is the durable transcript and is already on
+    // disk. Recover the App profile from it before asking the server, so a slow or unreachable
+    // server does not spawn a happy-agent session without its provider env.
+    if (tag) {
+        let before: string | undefined;
+        let fallback: SessionProfileMeta | null = null;
+        for (let page = 0; page < 20; page += 1) {
+            const result = readSessionLogPage({
+                tag,
+                site,
+                ...(before === undefined ? {} : { before }),
+                maxBytes: 1024 * 1024,
+                maxEntries: 2000,
+            });
+            for (const entry of result.entries) {
+                if (entry.dir !== 'in') continue;
+                let body: unknown;
+                try {
+                    body = decrypt(sessionKey, credentials.encryption.type, decodeBase64(entry.c));
+                } catch {
+                    continue;
+                }
+                const meta = body && typeof body === 'object' ? (body as { meta?: unknown }).meta : undefined;
+                const profile = profileFromMeta(meta, `local log entry ${entry.id}`);
+                if (profile) return profile;
+                if (meta && typeof meta === 'object' && Object.prototype.hasOwnProperty.call(meta, 'profileId') && fallback === null) {
+                    const profileId = (meta as { profileId?: string | null }).profileId ?? null;
+                    const envVars = (meta as { environmentVariables?: Record<string, string> }).environmentVariables;
+                    const environmentVariables = envVars && Object.keys(envVars).length > 0 ? envVars : null;
+                    const viaRelay = (meta as { proxyViaRelay?: unknown }).proxyViaRelay;
+                    const proxyViaRelay = typeof viaRelay === 'boolean' ? viaRelay : null;
+                    fallback = { profileId, environmentVariables, proxyViaRelay };
+                }
+            }
+            if (!result.hasOlder || !result.older || result.older === before) break;
+            before = result.older;
+        }
+        if (fallback) return fallback;
+    }
+
+    let data: { messages?: RawMessage[] };
     try {
-        response = await axios.get<{ messages: RawMessage[] }>(
+        // Native fetch rather than axios's node adapter: under the bun runtime the daemon
+        // actually runs on, axios's https request can hang until the abort signal fires.
+        const response = await fetch(
             `${configuration.serverUrl}/v1/sessions/${encodeURIComponent(sessionId)}/messages`,
             {
                 headers: {
                     Authorization: `Bearer ${credentials.token}`,
                 },
-                httpsAgent: serverHttpsAgent,
-                timeout: 30000,
                 signal: AbortSignal.timeout(PROFILE_META_DEADLINE_MS),
             },
         );
+        if (!response.ok) {
+            throw new Error(`HTTP ${response.status}`);
+        }
+        data = await response.json() as { messages?: RawMessage[] };
     } catch (error) {
         const message = error instanceof Error ? error.message : String(error);
         logger.debug(`[DAEMON RUN] fetchSessionProfileMeta: GET messages failed for ${sessionId}: ${message}`);
         return null;
     }
 
-    const messages = Array.isArray(response.data?.messages) ? response.data.messages : [];
-    // Server returns newest first (createdAt desc); walk in order.
+    const messages = Array.isArray(data?.messages) ? data.messages : [];
+    // Server returns newest first (createdAt desc); walk in order. A message sent without a
+    // profile context (profileId null, no env) is not the last profile the session ran with:
+    // keep walking to the newest message that actually names a profile or carries env. Older
+    // messages still hold the App's profile env after a client sends a bare/interactive message.
+    let fallback: SessionProfileMeta | null = null;
     for (const message of messages) {
         if (message.content?.t !== 'encrypted' || !message.content.c) continue;
         let body: unknown;
@@ -90,20 +160,24 @@ export async function fetchSessionProfileMeta(sessionId: string): Promise<Sessio
         }
         if (!body || typeof body !== 'object') continue;
         const meta = (body as { meta?: unknown }).meta;
-        if (!meta || typeof meta !== 'object') continue;
-        if (!Object.prototype.hasOwnProperty.call(meta, 'profileId')) continue;
-        const profileId = (meta as { profileId?: string | null }).profileId ?? null;
-        const envVars = (meta as { environmentVariables?: Record<string, string> }).environmentVariables;
-        const environmentVariables = envVars && Object.keys(envVars).length > 0 ? envVars : null;
-        const viaRelay = (meta as { proxyViaRelay?: unknown }).proxyViaRelay;
-        const proxyViaRelay = typeof viaRelay === 'boolean' ? viaRelay : null;
+        const profile = profileFromMeta(meta, `message seq=${message.seq}`);
+        if (profile) return profile;
+        if (fallback === null && meta && typeof meta === 'object' && Object.prototype.hasOwnProperty.call(meta, 'profileId')) {
+            const profileId = (meta as { profileId?: string | null }).profileId ?? null;
+            const envVars = (meta as { environmentVariables?: Record<string, string> }).environmentVariables;
+            const environmentVariables = envVars && Object.keys(envVars).length > 0 ? envVars : null;
+            const viaRelay = (meta as { proxyViaRelay?: unknown }).proxyViaRelay;
+            const proxyViaRelay = typeof viaRelay === 'boolean' ? viaRelay : null;
+            fallback = { profileId, environmentVariables, proxyViaRelay };
+        }
+    }
+    if (fallback !== null) {
         logger.debug(
-            `[DAEMON RUN] fetchSessionProfileMeta: recovered profileId=${profileId ?? 'null'} `
-            + `envKeys=${environmentVariables ? Object.keys(environmentVariables).join(',') : '(none)'} `
-            + `proxyViaRelay=${proxyViaRelay === null ? '(unset)' : proxyViaRelay} `
-            + `from message seq=${message.seq}`,
+            `[DAEMON RUN] fetchSessionProfileMeta: recovered fallback profileId=${fallback.profileId ?? 'null'} `
+            + `envKeys=${fallback.environmentVariables ? Object.keys(fallback.environmentVariables).join(',') : '(none)'} `
+            + `proxyViaRelay=${fallback.proxyViaRelay === null ? '(unset)' : fallback.proxyViaRelay}`,
         );
-        return { profileId, environmentVariables, proxyViaRelay };
+        return fallback;
     }
     logger.debug(`[DAEMON RUN] fetchSessionProfileMeta: no message with profileId meta in ${messages.length} recent message(s)`);
     return null;
