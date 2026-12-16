@@ -96,36 +96,6 @@ describe('buildProjectGroups', () => {
         expect(groups[0].checkouts[0].session.session.id).toBe('online');
     });
 
-    it('uses Happy Agent project and workspace identities when published', () => {
-        const own = makeSession('own', {
-            path: '/tmp/agent-project',
-            projectPath: undefined,
-            project: { id: 'proj-1', kind: 'regular', name: 'Agent Project' },
-        });
-        const workspace = makeSession('ws', {
-            path: '/tmp/agent-project-ws',
-            projectPath: undefined,
-            project: { id: 'proj-1', kind: 'regular', name: 'Agent Project' },
-            workspace: { id: 'ws-1', name: 'Fix login' },
-        });
-        const other = makeSession('other', {
-            path: '/tmp/other',
-            projectPath: undefined,
-            project: { id: 'proj-2', kind: 'regular', name: 'Other' },
-        });
-        const groups = buildProjectGroups(collectProjectChats([
-            sessionItem(own),
-            sessionItem(workspace),
-            sessionItem(other),
-        ]));
-        expect(groups.map((group) => group.name)).toEqual(['Agent Project', 'Other']);
-        const agent = groups[0];
-        expect(agent.checkouts).toHaveLength(2);
-        expect(agent.checkouts[0].workspaceId).toBe('');
-        expect(agent.checkouts[1].workspaceId).toBe('ws-1');
-        expect(agent.checkouts[1].workspaceName).toBe('Fix login');
-    });
-
     it('treats sessions in the active carousel as reachable', () => {
         const session = makeSession('active', { path: '/tmp/happy-dev-session', projectPath: undefined });
         const groups = buildProjectGroups(collectProjectChats([

@@ -5,7 +5,6 @@ import type { NewSessionAgentType } from '@/sync/persistence';
 import type { NewSessionData } from '@/utils/tempDataStore';
 import { getProfileEnvironmentVariables, validateProfileForAgent } from '@/sync/settings';
 import { resolveMessageModeMeta, resolveProfileById } from '@/sync/messageMeta';
-import { isRigMetadata, rigModelKey } from '@/sync/rigMetadata';
 import { resolveAbsolutePath } from '@/utils/pathUtils';
 
 export type SessionSandboxIsolation = 'off' | 'strict' | 'workspace' | 'custom';
@@ -25,9 +24,6 @@ export interface SessionSiblingSnapshot {
 }
 
 function agentTypeOfSession(session: Session): NewSessionAgentType {
-    if (isRigMetadata(session.metadata)) {
-        return 'rig';
-    }
     switch (session.metadata?.flavor) {
         case 'codex':
             return 'codex';
@@ -40,6 +36,8 @@ function agentTypeOfSession(session: Session): NewSessionAgentType {
             return 'gemini';
         case 'agy':
             return 'agy';
+        case 'happy-agent':
+            return 'happy-agent';
         case 'claude':
         default:
             return 'claude';
@@ -66,14 +64,9 @@ export function sessionSiblingSnapshot(session: Session): SessionSiblingSnapshot
     const directory = rawPath ? resolveAbsolutePath(rawPath, metadata?.homeDir) : '';
     const agentType = agentTypeOfSession(session);
     const mode = resolveMessageModeMeta(session);
-    const rig = agentType === 'rig';
-    const modelModeKey = rig
-        ? (mode.modelProviderId && mode.model
-            ? rigModelKey(mode.modelProviderId, mode.model)
-            : session.modelMode ?? null)
-        : (session.modelMode && session.modelMode !== 'default'
-            ? session.modelMode
-            : mode.model ?? null);
+    const modelModeKey = session.modelMode && session.modelMode !== 'default'
+        ? session.modelMode
+        : mode.model ?? null;
 
     return {
         machineId,
@@ -110,17 +103,6 @@ export function buildSiblingSpawnOptions(
         throw new Error('Session has no directory');
     }
     const agent = snapshot.agentType;
-    if (agent === 'rig') {
-        return {
-            machineId: snapshot.machineId,
-            directory: snapshot.directory,
-            agent: 'rig',
-            ...(snapshot.modelProviderId ? { providerId: snapshot.modelProviderId } : {}),
-            ...(snapshot.model ? { modelId: snapshot.model } : {}),
-            ...(snapshot.effort ? { effort: snapshot.effort } : {}),
-            permissionMode: snapshot.permissionMode,
-        };
-    }
 
     const profile = resolveProfileById(snapshot.profileId, [...profiles]);
     let environmentVariables: Record<string, string> | undefined;
@@ -165,7 +147,7 @@ export function buildComposerDataFromSession(session: Session): NewSessionData {
         permissionMode: snapshot.permissionMode,
         modelMode: snapshot.modelModeKey,
         ...(snapshot.maxMode !== undefined ? { maxMode: snapshot.maxMode } : {}),
-        sandboxIsolation: snapshot.agentType === 'rig' ? 'off' : snapshot.sandboxIsolation,
-        profileId: snapshot.agentType === 'rig' ? null : snapshot.profileId,
+        sandboxIsolation: snapshot.sandboxIsolation,
+        profileId: snapshot.profileId,
     };
 }

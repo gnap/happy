@@ -83,8 +83,6 @@ import { fetchFeed } from './apiFeed';
 import { FeedItem } from './feedTypes';
 import { UserProfile } from './friendTypes';
 import { resolveMessageModeMeta, resolveMessageProfileEnv, resolveMessageProxyViaRelay } from './messageMeta';
-import { isRigMetadata } from './rigMetadata';
-import { buildRigUserContent, rigRichContentToAppContent } from './rigAttachments';
 import { loadMessageCache, loadOlderCachedMessages, saveMessageCache, clearMessageCache, clearAllMessageCaches, preloadSessionCacheDB, getCachedLastSeq, compactCacheMessages } from './cache/messageCache';
 import { hydrateWindowRelation, mergePageIntoWindow } from './messageIdentity';
 import { findMessageGaps, type SessionMessageGap } from './messageGaps';
@@ -1909,10 +1907,9 @@ class Sync {
 
         // Create user message content with metadata
         const hasFiles = files && files.length > 0;
-        const isRig = isRigMetadata(session.metadata);
         const content: RawRecord = {
             role: 'user',
-            content: isRig ? buildRigUserContent(text, hasFiles ? files : undefined) : hasFiles ? {
+            content: hasFiles ? {
                 type: 'content',
                 blocks: [
                     ...(text.trim() ? [{ type: 'text' as const, text }] : []),
@@ -1965,23 +1962,21 @@ class Sync {
         // through normalizeRawMessage because session-protocol mode (dev/preview) returns null
         // for role:'user' raw records (they're expected to arrive back as session envelopes).
         const createdAt = Date.now();
-        const optimisticContent = isRig
-            ? rigRichContentToAppContent(text, buildRigUserContent(text, hasFiles ? files : undefined).content)
-            : hasFiles ? {
-                type: 'content' as const,
-                blocks: [
-                    ...(text.trim() ? [{ type: 'text' as const, text }] : []),
-                    ...(files ?? []).map((f) => ({
-                        type: 'file' as const,
-                        name: f.name,
-                        size: f.size,
-                        mimeType: f.mimeType,
-                        data: f.data,
-                        ...(f.width ? { width: f.width } : {}),
-                        ...(f.height ? { height: f.height } : {}),
-                    })),
-                ],
-            } : { type: 'text' as const, text };
+        const optimisticContent = hasFiles ? {
+            type: 'content' as const,
+            blocks: [
+                ...(text.trim() ? [{ type: 'text' as const, text }] : []),
+                ...(files ?? []).map((f) => ({
+                    type: 'file' as const,
+                    name: f.name,
+                    size: f.size,
+                    mimeType: f.mimeType,
+                    data: f.data,
+                    ...(f.width ? { width: f.width } : {}),
+                    ...(f.height ? { height: f.height } : {}),
+                })),
+            ],
+        } : { type: 'text' as const, text };
         const optimisticMessage: NormalizedMessage = {
             id: localId,
             localId,
@@ -7327,10 +7322,6 @@ class Sync {
                     : {}),
                 ...(options.token ? { token: options.token } : {}),
                 ...(options.agent ? { agent: options.agent } : {}),
-                ...(options.providerId ? { providerId: options.providerId } : {}),
-                ...(options.modelId ? { modelId: options.modelId } : {}),
-                ...(options.effort ? { effort: options.effort } : {}),
-                ...(options.permissionMode ? { permissionMode: options.permissionMode } : {}),
                 ...(options.environmentVariables ? { environmentVariables: options.environmentVariables } : {}),
                 ...(options.proxyViaRelay !== undefined ? { proxyViaRelay: options.proxyViaRelay } : {}),
                 ...(options.sandboxConfig ? { sandboxConfig: options.sandboxConfig } : {}),

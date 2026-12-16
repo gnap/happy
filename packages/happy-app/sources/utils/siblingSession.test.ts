@@ -100,44 +100,22 @@ describe('siblingSession', () => {
         });
     });
 
-    it('carries Happy Agent provider, model, effort and permission selection', () => {
+    it('carries the profile env for a happy-agent sibling spawn', () => {
         const session = makeSession(
-            {
-                flavor: 'claude',
-                client: { id: 'rig' },
-                path: '/tmp/agent-workspace',
-                models: [
-                    {
-                        code: 'anthropic:claude-sonnet',
-                        value: 'Sonnet',
-                        id: 'claude-sonnet',
-                        name: 'Sonnet',
-                        providerId: 'anthropic',
-                        providerName: 'Anthropic',
-                        thinkingLevels: ['low', 'high'],
-                        defaultThinkingLevel: 'high',
-                    },
-                ],
-                model: { providerId: 'anthropic', id: 'claude-sonnet' },
-                operatingModes: [{ code: 'auto', value: 'Auto' }],
-                reasoning: { current: 'low', levels: ['low', 'high'] },
-            },
-            {
-                permissionMode: 'auto',
-            },
+            { flavor: 'happy-agent', path: '/tmp/agent-workspace' },
+            { permissionMode: 'default', modelMode: 'default', profileId: 'test-profile' },
         );
         const options = buildSiblingSpawnOptions(session, [profile]);
-        expect(options).toEqual({
+        expect(options).toMatchObject({
             machineId: 'machine-1',
             directory: '/tmp/agent-workspace',
-            agent: 'rig',
-            providerId: 'anthropic',
-            modelId: 'claude-sonnet',
-            effort: 'low',
-            permissionMode: 'auto',
+            agent: 'happy-agent',
+            environmentVariables: {
+                ANTHROPIC_BASE_URL: 'https://llm.example/llm',
+                HAPPY_INITIAL_PROFILE_ID: 'test-profile',
+            },
         });
-        expect(options.environmentVariables).toBeUndefined();
-        expect(sessionSiblingSnapshot(session).modelModeKey).toBe('anthropic:claude-sonnet');
+        expect(sessionSiblingSnapshot(session)).toMatchObject({ agentType: 'happy-agent' });
     });
 
     it('builds the long-press composer payload from the same configuration', () => {

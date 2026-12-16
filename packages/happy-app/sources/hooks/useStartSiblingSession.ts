@@ -35,9 +35,7 @@ function applySpawnedSessionConfig(sessionId: string, source: Session): void {
     if (snapshot.profileId !== null) {
         state.updateSessionProfileId(sessionId, snapshot.profileId);
     }
-    if (snapshot.agentType !== 'rig') {
-        state.updateSessionSandboxIsolation(sessionId, snapshot.sandboxIsolation);
-    }
+    state.updateSessionSandboxIsolation(sessionId, snapshot.sandboxIsolation);
 }
 
 async function spawnWithPendingRetry(options: SpawnSessionOptions) {

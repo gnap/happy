@@ -9,7 +9,7 @@ export interface NewSessionData {
     prompt?: string;
     machineId?: string;
     path?: string;
-    agentType?: 'claude' | 'codex' | 'cursor' | 'cursor-acp' | 'gemini' | 'agy' | 'rig';
+    agentType?: 'claude' | 'codex' | 'cursor' | 'cursor-acp' | 'gemini' | 'agy' | 'happy-agent';
     sessionType?: 'simple' | 'worktree';
     /** Configuration carried into the composer from an existing chat. */
     permissionMode?: string;

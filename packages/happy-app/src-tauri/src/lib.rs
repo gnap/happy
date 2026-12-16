@@ -1,5 +1,4 @@
 mod codex_login;
-mod happy_agent;
 mod mdns;
 
 #[tauri::command]
@@ -58,8 +57,6 @@ pub fn run() {
     .invoke_handler(tauri::generate_handler![
       debug_log,
       open_external_url,
-      happy_agent::happy_agent_local_status,
-      happy_agent::happy_agent_local_request,
       mdns::mdns_browse,
       codex_login::codex_login_preflight,
       codex_login::codex_login_start,

@@ -24,7 +24,7 @@ import { useSetting } from '@/sync/storage';
 import { hackMode, hackModes } from '@/sync/modeHacks';
 import { Theme } from '@/theme';
 import { t } from '@/text';
-import type { AgentState, RigActivity } from '@/sync/storageTypes';
+import type { AgentState } from '@/sync/storageTypes';
 import { Metadata } from '@/sync/storageTypes';
 
 import { AIBackendProfile, getProfileEnvironmentVariables, validateProfileForAgent } from '@/sync/settings';
@@ -110,8 +110,6 @@ interface AgentInputProps {
         subagents?: AgentState['subagents'] | null;
         /** Pending scheduled jobs (Claude cron tasks), from agentState. */
         crons?: Record<string, { schedule: string; recurring: boolean; nextFireAt?: number; prompt?: string }> | null;
-        /** Happy Agent activity counts from session metadata. */
-        rigActivity?: RigActivity | null;
         /** Whether this session runs in the desktop session, and whether one is available now. */
         desktopState?: { required: boolean; available: boolean } | null;
         /** Current /goal condition, when the session has one. Shown inside the activity badge. */
@@ -515,8 +513,6 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
     const isCursor = props.metadata?.flavor === 'cursor' || props.metadata?.flavor === 'acp-cursor' || props.agentType === 'cursor' || props.agentType === 'cursor-acp';
     const isGemini = props.metadata?.flavor === 'gemini' || props.agentType === 'gemini';
     const isAgy = props.metadata?.flavor === 'agy' || props.agentType === 'agy';
-    /** Happy Agent publishes per-model reasoning levels; a model with none offers no selector. */
-    const isRig = props.metadata?.client?.id === 'rig';
     const canChangeModel = props.canChangeModel !== false;
     /**
      * Claude's effort scale belongs to the harness, not to one model: Default
@@ -525,7 +521,7 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
      * own `thought_level` values, so it uses the same selector with the levels
      * the session advertises.
      */
-    const modelSupportsEffort = (isClaude || isAgy || (isRig && (props.availableEffortLevels?.length ?? 0) > 0))
+    const modelSupportsEffort = (isClaude || isAgy || (props.availableEffortLevels?.length ?? 0) > 0)
         && props.onThinkingLevelChange !== undefined
         && props.canChangeReasoning !== false
         && props.modelMode !== null
@@ -1769,7 +1765,6 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
                                     subagents={props.connectionStatus.subagents}
                                     goal={props.connectionStatus.goal}
                                     crons={props.connectionStatus.crons}
-                                    rigActivity={props.connectionStatus.rigActivity}
                                     interactive
                                     onOpen={props.onOpenActivity}
                                 />

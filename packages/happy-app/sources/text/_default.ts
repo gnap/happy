@@ -532,7 +532,7 @@ export const en = {
             cursorAcp: 'Cursor ACP',
             gemini: 'Gemini',
             agy: 'Antigravity',
-            rig: 'Happy Agent',
+            happyAgent: 'Happy Agent',
         },
         model: {
             title: 'MODEL',

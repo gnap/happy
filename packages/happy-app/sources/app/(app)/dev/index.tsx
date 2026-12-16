@@ -424,27 +424,6 @@ export default function DevScreen() {
                     testID="dev-activity-rail-fixture"
                 />
                 <Item
-                    title="Happy Agent Direct"
-                    subtitle="Local /v0 projects, agents, modes and runs"
-                    icon={<Ionicons name="git-network-outline" size={28} color="#34C759" />}
-                    onPress={() => router.push('/dev/agent-direct')}
-                    testID="dev-agent-direct"
-                />
-                <Item
-                    title="Rig Composer Fixture"
-                    subtitle="Happy Agent model, permission and reasoning pickers"
-                    icon={<Ionicons name="hardware-chip-outline" size={28} color="#FF9500" />}
-                    onPress={() => router.push('/dev/rig-composer')}
-                    testID="dev-rig-composer-fixture"
-                />
-                <Item
-                    title="Rig Question Fixture"
-                    subtitle="Happy Agent question/communication card"
-                    icon={<Ionicons name="chatbubble-ellipses-outline" size={28} color="#FF9500" />}
-                    onPress={() => router.push('/dev/rig-question')}
-                    testID="dev-rig-question-fixture"
-                />
-                <Item
                     title="Session Inspector Fixture"
                     subtitle="Tabbed Activity / Session / Files / Diff column"
                     icon={<Ionicons name="grid-outline" size={28} color="#5856D6" />}

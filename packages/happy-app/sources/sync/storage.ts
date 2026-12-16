@@ -23,13 +23,6 @@ import { machineBadgeInputs, resolveMachinePresence, type MachineCapability, typ
 import { channelLinks } from './channelLinks';
 import { enabledChannels } from '@/utils/enabledChannels';
 import { sessionIsRestarting } from '@/utils/sessionRestart';
-import {
-    getRigModels,
-    getRigPermissionModes,
-    getRigSelectedModelKey,
-    isRigMetadata,
-    normalizeRigPermissionMode,
-} from './rigMetadata';
 import { channelDrivers, type ChannelState } from './channels/measure';
 import { candidateFailed as candidateFailedAt, candidateKey, candidateSucceeded, rearmAll, type CandidateHealth } from './channels/health';
 import type { ChannelDriver, ChannelLinkState, SessionReach } from './channels/types';
@@ -1307,37 +1300,13 @@ export const storage = create<StorageState>()((set, get) => {
                 const savedPermissionMode = savedPermissionModes[session.id];
                 const defaultPermissionMode: PermissionModeKey = isSandboxEnabled(session.metadata) ? 'bypassPermissions' : 'default';
                 const metadataPermission = session.metadata?.currentOperatingModeCode?.trim();
-                const isRig = isRigMetadata(session.metadata);
-                /**
-                 * A rig's permission vocabulary is its own: a retired mode reads as Auto, and a
-                 * stored value it no longer offers (such as a Claude `default` from an older
-                 * build) must not keep the picker blank.
-                 */
-                const rigModeKeys = isRig
-                    ? getRigPermissionModes(session.metadata).map((mode) => mode.key)
-                    : [];
-                const rigPermission = (mode: string | null | undefined): string | undefined => {
-                    if (!isRig) return mode ?? undefined;
-                    const normalized = normalizeRigPermissionMode(mode);
-                    return normalized && (rigModeKeys.length === 0 || rigModeKeys.includes(normalized))
-                        ? normalized
-                        : undefined;
-                };
-                const resolvedPermissionMode: PermissionModeKey = isRig
-                    ? rigPermission(existingPermissionMode)
-                        ?? rigPermission(savedPermissionMode)
-                        ?? rigPermission(metadataPermission)
-                        ?? rigPermission(session.metadata?.permissionMode)
-                        ?? rigPermission(session.metadata?.session?.permissionMode)
-                        ?? rigPermission(session.permissionMode)
-                        ?? rigModeKeys[0]
-                        ?? 'auto'
-                    : (existingPermissionMode && existingPermissionMode !== 'default' ? existingPermissionMode : undefined) ??
-                        (savedPermissionMode && savedPermissionMode !== 'default' ? savedPermissionMode : undefined) ??
-                        (metadataPermission && metadataPermission !== 'default' ? metadataPermission : undefined) ??
-                        (session.permissionMode && session.permissionMode !== 'default' ? session.permissionMode : undefined) ??
-                        (metadataPermission ? metadataPermission : undefined) ??
-                        defaultPermissionMode;
+                const resolvedPermissionMode: PermissionModeKey =
+                    (existingPermissionMode && existingPermissionMode !== 'default' ? existingPermissionMode : undefined) ??
+                    (savedPermissionMode && savedPermissionMode !== 'default' ? savedPermissionMode : undefined) ??
+                    (metadataPermission && metadataPermission !== 'default' ? metadataPermission : undefined) ??
+                    (session.permissionMode && session.permissionMode !== 'default' ? session.permissionMode : undefined) ??
+                    (metadataPermission ? metadataPermission : undefined) ??
+                    defaultPermissionMode;
                 const existing = fullRefresh ? undefined : heldSessions[session.id];
                 const metadataModel = session.metadata?.currentModelCode?.trim();
                 const existingModelMode = existing?.modelMode;
@@ -1346,19 +1315,8 @@ export const storage = create<StorageState>()((set, get) => {
                 // server-pushed metadata so a model change in the UI is not immediately overwritten.
                 // metadataModel (what the agent is currently running) is used only as a fallback.
                 //
-                // Rig keys are `providerId:modelId`; an unqualified stored key is not a selection
-                // this catalog can send, so the daemon's own selected pair stands in until the
-                // person picks again.
-                const rigModels = isRig ? getRigModels(session.metadata) : [];
-                const rigModel = (key: string | null | undefined): string | undefined =>
-                    key && rigModels.some((model) => model.key === key) ? key : undefined;
-                const resolvedModelMode = isRig
-                    ? rigModel(existingModelMode)
-                        ?? rigModel(savedModelMode)
-                        ?? getRigSelectedModelKey(session.metadata)
-                        ?? session.modelMode
-                        ?? undefined
-                    : existingModelMode ?? savedModelMode ?? (metadataModel && metadataModel !== '' ? metadataModel : undefined) ?? session.modelMode ?? undefined;
+                const resolvedModelMode =
+                    existingModelMode ?? savedModelMode ?? (metadataModel && metadataModel !== '' ? metadataModel : undefined) ?? session.modelMode ?? undefined;
                 const existingMaxMode = existing?.maxMode;
                 const savedMaxMode = savedMaxModes[session.id];
                 const metadataMaxMode = session.metadata?.currentMaxMode;

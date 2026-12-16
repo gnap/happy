@@ -29,7 +29,6 @@ import { t } from '@/text';
 import { isVersionSupported, MINIMUM_CLI_VERSION, isSessionRestartRecommended } from '@/utils/versionUtils';
 import { CodeView } from '@/components/CodeView';
 import { Session } from '@/sync/storageTypes';
-import { isRigMetadata, isRigPermissionSelectionEnabled } from '@/sync/rigMetadata';
 import { useHappyAction } from '@/hooks/useHappyAction';
 import { HappyError } from '@/utils/errors';
 import { getCachedLastSeq, subscribeToCachedLastSeq } from '@/sync/cache/messageCache';
@@ -182,10 +181,9 @@ function SessionInfoContent({ session }: { session: Session }) {
     const devModeEnabled = __DEV__;
     const sessionName = getSessionName(session);
     const sessionStatus = useSessionStatus(session);
-    const isRig = isRigMetadata(session.metadata);
-    const canUseProfiles = !isRig;
-    const canUseSandbox = !isRig;
-    const canRestart = !isRig || session.metadata?.capabilities?.resume === true;
+    const canUseProfiles = true;
+    const canUseSandbox = true;
+    const canRestart = true;
     /**
      * What the owning machine last said about this session's lifecycle, and what that adds up to.
      *
@@ -656,7 +654,7 @@ function SessionInfoContent({ session }: { session: Session }) {
                             onPress={handleChooseProfile}
                         />
                     )}
-                    {isRigPermissionSelectionEnabled(session.metadata) && (
+                    {(
                         <Item
                             title={currentPermissionMode?.name ?? t('agentInput.permissionMode.default')}
                             subtitle={currentPermissionMode?.description ?? t('agentInput.permissionMode.title')}

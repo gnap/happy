@@ -745,12 +745,8 @@ export type LanSpawnRequest = {
     directory: string;
     approvedNewDirectoryCreation?: boolean;
     token?: string;
-    agent?: 'codex' | 'claude' | 'cursor' | 'cursor-acp' | 'gemini' | 'agy' | 'rig';
+    agent?: 'codex' | 'claude' | 'cursor' | 'cursor-acp' | 'gemini' | 'agy' | 'happy-agent';
     clientRequestId?: string;
-    providerId?: string;
-    modelId?: string;
-    effort?: string;
-    permissionMode?: string;
     environmentVariables?: Record<string, string>;
     proxyViaRelay?: boolean;
     sandboxConfig?: unknown;

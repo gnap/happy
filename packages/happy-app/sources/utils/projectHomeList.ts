@@ -2,8 +2,7 @@ import type { SessionListViewItem } from '@/sync/storage';
 import type { GitStatus, Metadata, Session } from '@/sync/storageTypes';
 import { isSessionArchived } from '@/sync/sessionArchive';
 import { sessionActivityAt } from '@/sync/sessionActivity';
-import { hasLiveBackgroundWork, hasLiveRigActivity } from '@/utils/activityTasks';
-import { hasPendingRigCommunications } from '@/sync/rigCommunications';
+import { hasLiveBackgroundWork } from '@/utils/activityTasks';
 import { isThinkingFresh } from '@/utils/sessionThinking';
 import { getRepoPath, getWorktreeName, isWorktreePath } from '@/utils/worktreePaths';
 
@@ -95,21 +94,6 @@ function projectIdentityOf(session: Session): SessionProjectIdentity {
     const homeDir = metadata?.homeDir;
     const sessionPath = nonEmpty(metadata?.path) ?? '';
 
-    const rigProject = metadata?.project;
-    if (rigProject?.id) {
-        const workspace = metadata?.workspace;
-        const projectName = nonEmpty(rigProject.name) ?? pathProjectName(sessionPath, homeDir);
-        return {
-            projectId: `rig:${rigProject.id}`,
-            projectName,
-            projectDisplayPath: sessionPath ? formatDisplayPath(sessionPath, homeDir) : projectName,
-            machineId,
-            machineKey,
-            workspaceId: nonEmpty(workspace?.id) ?? '',
-            workspaceName: nonEmpty(workspace?.name) ?? null,
-        };
-    }
-
     const explicitProjectPath = nonEmpty(metadata?.projectPath);
     const pathIsWorktree = isWorktreePath(sessionPath);
     const projectPath = explicitProjectPath ?? (pathIsWorktree ? getRepoPath(sessionPath) : sessionPath);
@@ -155,14 +139,12 @@ function openOrder(chats: readonly ProjectChat[]): ProjectChat[] {
 
 function sessionWorking(session: Session): boolean {
     return isThinkingFresh(session.thinking === true, session.thinkingAt)
-        || hasLiveBackgroundWork(session.agentState?.backgroundTasks, session.agentState?.subagents)
-        || hasLiveRigActivity(session.metadata?.activity);
+        || hasLiveBackgroundWork(session.agentState?.backgroundTasks, session.agentState?.subagents);
 }
 
 function sessionBlocked(session: Session): boolean {
     const requests = session.agentState?.requests;
-    return (requests ? Object.keys(requests).length > 0 : false)
-        || hasPendingRigCommunications(session.agentState);
+    return requests ? Object.keys(requests).length > 0 : false;
 }
 
 function aggregateActivity(chats: readonly ProjectChat[]): {

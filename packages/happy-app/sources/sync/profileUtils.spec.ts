@@ -27,6 +27,13 @@ describe('compatibilityForAgent', () => {
         }
     });
 
+    it('accepts every profile for the in-CLI happy-agent harness', () => {
+        const claudeOnly = profile({ compatibility: compatibilityForAgent('claude') });
+        expect(validateProfileForAgent(claudeOnly, 'happy-agent')).toBe(true);
+        const codexOnly = profile({ compatibility: compatibilityForAgent('codex') });
+        expect(validateProfileForAgent(codexOnly, 'happy-agent')).toBe(true);
+    });
+
     it('covers cursor-acp with the cursor choice', () => {
         const compatibility = compatibilityForAgent('cursor');
         expect(validateProfileForAgent(profile({ compatibility }), 'cursor-acp')).toBe(true);

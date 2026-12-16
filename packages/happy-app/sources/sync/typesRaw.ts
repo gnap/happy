@@ -2,7 +2,6 @@ import * as z from 'zod';
 import { isCuid } from '@paralleldrive/cuid2';
 import { MessageMetaSchema, MessageMeta } from './typesMessageMeta';
 import { parseWriterIdentity } from './writerIdentity';
-import { rigRichContentToAppContent, type RigRichInputBlock } from './rigAttachments';
 
 //
 // Raw types
@@ -688,11 +687,6 @@ const rawRecordSchema = z.preprocess(
                 z.object({
                     type: z.literal('text'),
                     text: z.string(),
-                    /** Happy Agent rich input (images/text) carried by a phone message. */
-                    content: z.array(z.union([
-                        z.object({ type: z.literal('text'), text: z.string() }),
-                        z.object({ type: z.literal('image'), mimeType: z.string(), data: z.string() }),
-                    ])).optional(),
                 }),
                 z.object({
                     type: z.literal('content'),
@@ -1294,15 +1288,12 @@ function normalizeRawMessageInternal(
         if (raw.meta?.origin === 'a2a') {
             return null;
         }
-        const content = raw.content.type === 'text' && raw.content.content !== undefined
-            ? rigRichContentToAppContent(raw.content.text, raw.content.content as RigRichInputBlock[])
-            : raw.content;
         return {
             id,
             localId,
             createdAt,
             role: 'user',
-            content,
+            content: raw.content,
             isSidechain: false,
             meta: raw.meta,
         };

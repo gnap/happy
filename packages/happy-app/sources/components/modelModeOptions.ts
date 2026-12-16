@@ -1,13 +1,5 @@
 import type { Metadata } from '@/sync/storageTypes';
 import { hackModes } from '@/sync/modeHacks';
-import {
-    getRigCurrentModel,
-    getRigModels,
-    getRigPermissionModes,
-    getRigSelectedModelKey,
-    isRigMetadataV1,
-    sortRigModelsForPicker,
-} from '@/sync/rigMetadata';
 
 export type ModeOption = {
     key: string;
@@ -268,6 +260,9 @@ export function getHardcodedPermissionModes(flavor: AgentFlavor, translate: Tran
 }
 
 export function getHardcodedModelModes(flavor: AgentFlavor, translate: Translate): ModelMode[] {
+    if (flavor === 'happy-agent') {
+        return [{ key: 'default', name: 'Default', description: null }];
+    }
     if (flavor === 'codex') {
         return getCodexModelModes(translate);
     }
@@ -299,18 +294,10 @@ export function getSessionModelName(
     if (reported) {
         return reported;
     }
-    // A rig session's selection is provider-qualified; the bare `currentModelCode` mirror is
-    // only the model id and cannot be matched against the catalog's keys.
-    if (isRigMetadataV1(metadata)) {
-        const current = getRigCurrentModel(metadata);
-        if (current) {
-            return current.name;
-        }
-    }
     const models = getAvailableModels(metadata?.flavor, metadata, translate);
     return resolveCurrentOption(models, [
         preferredKey,
-        isRigMetadataV1(metadata) ? getRigSelectedModelKey(metadata) : metadata?.currentModelCode,
+        metadata?.currentModelCode,
     ])?.name;
 }
 
@@ -319,33 +306,6 @@ export function getAvailableModels(
     metadata: Metadata | null | undefined,
     translate: Translate,
 ): ModelMode[] {
-    // Happy Agent sessions list their own catalog: keys are `providerId:modelId`, and a model id
-    // may repeat across providers, so the provider is shown when two rows share a name.
-    if (isRigMetadataV1(metadata)) {
-        const models = sortRigModelsForPicker(getRigModels(metadata));
-        const nameCounts = new Map<string, number>();
-        for (const model of models) {
-            nameCounts.set(model.name, (nameCounts.get(model.name) ?? 0) + 1);
-        }
-        const options: ModelMode[] = models.map((model) => ({
-            key: model.key,
-            name: (nameCounts.get(model.name) ?? 0) > 1
-                ? `${model.providerName} · ${model.name}`
-                : model.name,
-            description: model.providerName,
-        }));
-        // Keep the selected model visible when the catalog no longer lists it, rather than
-        // silently showing no selection. The message still sends the daemon's own pair.
-        const current = getRigCurrentModel(metadata);
-        if (current?.isUnavailable && !options.some((option) => option.key === current.key)) {
-            options.push({
-                key: current.key,
-                name: current.name,
-                description: `${current.providerName} · unavailable`,
-            });
-        }
-        return options;
-    }
     const metadataModels = mapMetadataOptions(metadata?.models);
     if (metadataModels.length > 0) {
         return metadataModels;
@@ -358,16 +318,6 @@ export function getAvailablePermissionModes(
     metadata: Metadata | null | undefined,
     translate: Translate,
 ): PermissionMode[] {
-    // Happy Agent publishes its own vocabulary. Retired modes are not offered — and never fall
-    // through to the Claude list: `auto` and `full_access` are the only things it accepts.
-    if (isRigMetadataV1(metadata)) {
-        return getRigPermissionModes(metadata).map((mode) => ({
-            key: mode.key,
-            name: mode.name,
-            description: mode.description ?? null,
-        }));
-    }
-
     if (flavor === 'claude' || flavor === 'codex' || flavor === 'cursor' || flavor === 'cursor-acp' || flavor === 'acp-cursor') {
         return hackModes(getHardcodedPermissionModes(flavor, translate));
     }

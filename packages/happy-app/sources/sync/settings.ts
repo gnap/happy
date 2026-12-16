@@ -231,7 +231,10 @@ export function effectiveProfileAgent(profile: AIBackendProfile): ProfileAgentKe
     return inferAgentFromProfile(profile);
 }
 
-export function validateProfileForAgent(profile: AIBackendProfile, agent: 'claude' | 'codex' | 'cursor' | 'cursor-acp' | 'gemini' | 'agy'): boolean {
+export function validateProfileForAgent(profile: AIBackendProfile, agent: 'claude' | 'codex' | 'cursor' | 'cursor-acp' | 'gemini' | 'agy' | 'happy-agent'): boolean {
+    // The Happy Agent harness reads the whole profile env itself and may launch other harnesses
+    // from it, so every profile the user wrote is valid input.
+    if (agent === 'happy-agent') return true;
     const effective = effectiveProfileAgent(profile);
     if (agent === 'agy') {
         // A profile can be explicitly Antigravity (`agy`) or a Gemini-family profile written

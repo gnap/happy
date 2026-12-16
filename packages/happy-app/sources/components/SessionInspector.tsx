@@ -14,7 +14,7 @@ import { DiffHeaderActions } from '@/components/diff/DiffHeaderActions';
 import { sync } from '@/sync/sync';
 import { useSessionGitStatus, useSessionProjectGitStatus } from '@/sync/storage';
 import type { GitStatusFiles } from '@/sync/gitStatusFiles';
-import type { AgentState, GitStatus, RigActivity, Session } from '@/sync/storageTypes';
+import type { AgentState, GitStatus, Session } from '@/sync/storageTypes';
 import { getSessionName, useSessionStatus } from '@/utils/sessionUtils';
 import { encodeFilePathParam } from '@/utils/filePathParam';
 import { GOAL_STATUS_ICONS, type GoalStatus } from '@/utils/goalUtils';
@@ -41,7 +41,6 @@ export interface SessionInspectorProps {
     subagents?: AgentState['subagents'] | null;
     goal?: ActivityGoal | null;
     crons?: Record<string, Cron> | null;
-    rigActivity?: RigActivity | null;
     onOpenSubagent?: (id: string) => void;
     /**
      * Test-only data for a dev fixture page. When present, the Files and Diff panes use it
@@ -84,7 +83,6 @@ export function SessionInspector({
     subagents,
     goal,
     crons,
-    rigActivity,
     onOpenSubagent,
     fixture,
 }: SessionInspectorProps) {
@@ -158,7 +156,6 @@ export function SessionInspector({
                         subagents={subagents}
                         goal={goal}
                         crons={crons}
-                        rigActivity={rigActivity}
                         changes={changes}
                         onOpenSubagent={onOpenSubagent}
                         onOpenChanges={() => setTab('files')}
