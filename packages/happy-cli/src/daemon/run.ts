@@ -5164,7 +5164,12 @@ export async function startDaemon(): Promise<void> {
             logger.debug(`[DAEMON RUN] Auto-respawn for ${id}: ignoring server active=true (local daemon-spawned PID exited)`);
           }
 
-          if (archivedSessionIds[id]) {
+          // Archived is a lifecycle want, not only a tombstone: `archiveSession` writes a
+          // `created` spec with lifecycle archived and deliberately keeps the row (so it can be
+          // resumed), which leaves `archivedSessionIds` empty. Without asking the log here the
+          // poll saw the session as merely stopped and respawned it seconds after archiving.
+          const wantedArchived = specFor(id, sessions[id]?.sessionTag)?.lifecycle === 'archived';
+          if (archivedSessionIds[id] || wantedArchived) {
             logger.debug(`[DAEMON RUN] Auto-respawn skipped for archived session ${id}`);
             continue;
           }

@@ -162,7 +162,7 @@ function RenderBlock(props: {
       return <UserTextBlock message={props.message} sessionId={props.sessionId} onLongPressCopy={props.onLongPressCopy} />;
 
     case 'agent-text':
-      return <AgentTextBlock message={props.message} sessionId={props.sessionId} showTime={props.showTime} onLongPressCopy={props.onLongPressCopy} />;
+      return <AgentTextBlock message={props.message} sessionId={props.sessionId} showTime={props.showTime} onLongPressCopy={props.onLongPressCopy} hideCopy={props.metadata?.flavor === 'happy-agent' || props.metadata?.flavor === 'happy'} />;
 
     case 'tool-call':
       return <ToolCallBlock
@@ -352,6 +352,8 @@ function AgentTextBlock(props: {
   sessionId: string;
   showTime: boolean;
   onLongPressCopy: (text: string, event: any) => void;
+  /** Happy Agent's closing status row carries the copy action, as desktop and native do. */
+  hideCopy?: boolean;
 }) {
   const { theme } = useUnistyles();
   const onFilePress = useFilePress(props.sessionId);
@@ -400,26 +402,30 @@ function AgentTextBlock(props: {
     >
       {/* The hold menu carries Copy and Select; Select opens the in-place
           selection card, not a pushed page. */}
-      <MarkdownView
-        markdown={props.message.text}
-        onOptionPress={handleOptionPress}
-        onFilePress={onFilePress}
-        selectable={false}
-      />
-      <View style={styles.agentMetaRow}>
-        <Pressable
-          onPress={() => { void Clipboard.setStringAsync(props.message.text); }}
-          hitSlop={10}
-          style={({ pressed }) => [styles.copyButton, { opacity: pressed ? 0.5 : 0.55 }]}
-          accessibilityRole="button"
-          accessibilityLabel={t('common.copy')}
-        >
-          <Ionicons name="copy-outline" size={16} color={theme.colors.text} />
-        </Pressable>
-        {Platform.OS === 'web' && props.showTime && (
-          <Text style={styles.asideTime}>{formatMessageTime(props.message.createdAt, undefined, t('time.yesterday'))}</Text>
-        )}
+      <View style={props.hideCopy ? styles.happyClosingBody : undefined}>
+        <MarkdownView
+          markdown={props.message.text}
+          onOptionPress={handleOptionPress}
+          onFilePress={onFilePress}
+          selectable={false}
+        />
       </View>
+      {!props.hideCopy && (
+        <View style={styles.agentMetaRow}>
+          <Pressable
+            onPress={() => { void Clipboard.setStringAsync(props.message.text); }}
+            hitSlop={10}
+            style={({ pressed }) => [styles.copyButton, { opacity: pressed ? 0.5 : 0.55 }]}
+            accessibilityRole="button"
+            accessibilityLabel={t('common.copy')}
+          >
+            <Ionicons name="copy-outline" size={16} color={theme.colors.text} />
+          </Pressable>
+          {Platform.OS === 'web' && props.showTime && (
+            <Text style={styles.asideTime}>{formatMessageTime(props.message.createdAt, undefined, t('time.yesterday'))}</Text>
+          )}
+        </View>
+      )}
     </Pressable>
   );
 }
@@ -539,7 +545,10 @@ const styles = StyleSheet.create((theme) => ({
   userMessageContainer: {
     maxWidth: '100%',
     alignItems: 'flex-end',
-    paddingHorizontal: 16,
+    paddingLeft: 16,
+    // New iOS keeps the native compact gutter; only the desktop shell carries desktop's
+    // wider user/assistant asymmetry.
+    paddingRight: (Platform.OS === 'web' || Platform.OS === 'macos') ? 14 : 16,
     marginBottom: 14,
   },
   userMessageRow: {
@@ -587,7 +596,9 @@ const styles = StyleSheet.create((theme) => ({
     justifyContent: 'center',
   },
   agentMessageContainer: {
-    marginHorizontal: 16,
+    marginLeft: 16,
+    // Desktop closes an assistant message 64px from the column edge; the user bubble only 28px.
+    marginRight: (Platform.OS === 'web' || Platform.OS === 'macos') ? 50 : 16,
     marginBottom: 10,
     borderRadius: 16,
     // The full width of the feed, not the width of the widest thing inside.
@@ -604,6 +615,12 @@ const styles = StyleSheet.create((theme) => ({
     alignItems: 'center',
     gap: 8,
     marginTop: 4,
+  },
+  /** Desktop's closing message has no gap between its author line and prose; the
+      markdown block's own 8px top margin is what the identity row already accounts for.
+      New iOS draws no identity row above normal turns, so it keeps its own spacing. */
+  happyClosingBody: {
+    marginTop: (Platform.OS === 'web' || Platform.OS === 'macos') ? -8 : 0,
   },
   copyButton: {
     width: 20,
@@ -635,7 +652,9 @@ const styles = StyleSheet.create((theme) => ({
     opacity: 0.75,
   },
   toolContainer: {
-    marginHorizontal: 8,
+    marginLeft: 8,
+    // Cards attend the assistant lane: 12px past the prose edge, like desktop code blocks.
+    marginRight: (Platform.OS === 'web' || Platform.OS === 'macos') ? 38 : 8,
   },
   debugText: {
     color: theme.colors.agentEventText,

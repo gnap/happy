@@ -9430,9 +9430,14 @@ class Sync {
     /**
      * Kept for the call sites: a channel fallback no longer owns a timer. The scheduler polls the
      * visible session and nothing else; hidden sessions are read when they are opened.
+     *
+     * Deliberately does not wake the scheduler: a "start polling" requested from the end of a read
+     * would schedule the next read as a microtask, and the next read ends by asking to poll again
+     * — an unbroken microtask chain that starves every timer in the App (send retries, socket
+     * reconnects, heartbeats). The scheduler's interval timer is already running for the visible
+     * session and asks `visibleNeedsPolling` on each tick, which is the poll this names.
      */
     private startDaemonPolling(_sessionId: string): void {
-        this.readScheduler.markStale();
     }
 
     private stopDaemonPolling(_sessionId: string): void {

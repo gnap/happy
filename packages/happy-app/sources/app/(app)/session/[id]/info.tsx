@@ -887,6 +887,7 @@ function SessionInfoContent({ session }: { session: Session }) {
                                 if (flavor === 'gemini') return t('sessionInfo.aiProviderName.gemini');
                                 if (flavor === 'agy') return t('sessionInfo.aiProviderName.agy');
                                 if (flavor === 'codex' || flavor === 'gpt' || flavor === 'openai') return t('sessionInfo.aiProviderName.codex');
+                                if (flavor === 'happy-agent' || flavor === 'happy') return t('sessionInfo.aiProviderName.happy');
                                 return session.metadata.flavor ?? 'Claude';
                             })()}
                             icon={<Ionicons name="sparkles-outline" size={29} color="#5856D6" />}

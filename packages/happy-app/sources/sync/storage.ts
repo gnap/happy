@@ -639,6 +639,9 @@ function buildSessionListViewData(
      * was counted offline — in the same row that showed it online, and in the count directly above.
      */
     drivers: readonly ChannelDriver[] = [],
+    /** What each machine says it wants a session to be; an archived want hides the row even
+     *  before the session's own metadata says archived. */
+    runtime: Readonly<Record<string, { desiredLifecycle?: string } | undefined>> = {},
 ): SessionListViewItem[] {
     /** Whether anything is reaching this session, from any channel, the way the rest of the App asks. */
     const reached = (session: Session) => resolveSessionReach(session.id, session.metadata?.machineId, drivers).online;
@@ -696,8 +699,15 @@ function buildSessionListViewData(
     const inactiveSessions: Session[] = [];
     const archivedSessions: Session[] = [];
 
-    Object.values(sessions).forEach(session => {
-        if (isSessionArchived(session)) {
+    Object.values(sessions).forEach(original => {
+        const archived = isSessionArchived(original, runtime[original.id]);
+        // The row and everything downstream (menus, row styling, project grouping) read
+        // `metadata.lifecycleState`; give them the archived fact the machine stated when the
+        // session's own metadata predates the archive.
+        const session = archived && original.metadata?.lifecycleState !== 'archived'
+            ? { ...original, metadata: { ...(original.metadata ?? {}), lifecycleState: 'archived' } as Session['metadata'] }
+            : original;
+        if (archived) {
             archivedSessions.push(session);
         } else if (reached(session)) {
             activeSessions.push(session);
@@ -2769,6 +2779,8 @@ const builtFrom: {
     relayDirectory: unknown;
     socketStatus: unknown;
     daemonSessionList: unknown;
+    /** Session ids whose machine wants them archived, sorted: the only runtime fact the list draws. */
+    archivedWants: string;
     lanEndpoints: unknown;
     candidateHealth: unknown;
     relayEndpoints: unknown;
@@ -2793,6 +2805,7 @@ const builtFrom: {
     relayDirectory: null,
     socketStatus: null,
     daemonSessionList: null,
+    archivedWants: '',
     lanEndpoints: null,
     candidateHealth: null,
     relayEndpoints: null,
@@ -2854,8 +2867,13 @@ function channelAnswers(
  */
 function recomputeDerived(state: StorageState): void {
     const sessionsVersion = sessionLive.allVersion();
+    const archivedWants = Object.keys(state.sessionRuntime)
+        .filter((id) => state.sessionRuntime[id]?.desiredLifecycle === 'archived')
+        .sort()
+        .join(',');
     const contentChanged = builtFrom.sessionsVersion !== sessionsVersion
-        || builtFrom.machines !== state.machines;
+        || builtFrom.machines !== state.machines
+        || builtFrom.archivedWants !== archivedWants;
     const channelChanged = builtFrom.daemonSockets !== state.daemonSockets
         || builtFrom.lanSightings !== state.lanSightings
         || builtFrom.relayDirectory !== state.relayDirectory
@@ -2879,6 +2897,7 @@ function recomputeDerived(state: StorageState): void {
     builtFrom.relayDirectory = state.relayDirectory;
     builtFrom.socketStatus = state.socketStatus;
     builtFrom.daemonSessionList = state.daemonSessionList;
+    builtFrom.archivedWants = archivedWants;
     builtFrom.lanEndpoints = state.lanEndpoints;
     builtFrom.candidateHealth = state.candidateHealth;
     builtFrom.relayEndpoints = state.relayEndpoints;
@@ -2895,6 +2914,7 @@ function recomputeDerived(state: StorageState): void {
         sessions,
         state.machines,
         drivers,
+        state.sessionRuntime,
     );
     // The list lives in its own store: writing it does not notify the zustand store, and an array
     // that did not move is not a write at all.

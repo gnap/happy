@@ -1562,7 +1562,7 @@ function NewSessionWizard() {
     const agentLabel = agentOptions.find((option) => option.value === agentType)?.label ?? agentType;
     /** The harness the composer asks, in the native client's own words ("Ask Claude Code"). */
     const harnessPlaceholderName = agentType === 'happy-agent'
-        ? 'Happy Agent'
+        ? 'Happy'
         : agentType === 'claude'
             ? 'Claude Code'
             : agentType === 'codex'
