@@ -1,5 +1,10 @@
 # Happy Agent 直连体验路径（`/v0`，暂不进入 channel）
 
+**Status: closed / removed 2026-12-16.** `/dev/agent-direct`、`sources/sync/happyAgentDirect.ts`
+和 Tauri Unix-socket 代理已在 `fc1392100`（Adopt happy-agent CLI harness and remove rig proxy）
+删除。当前路线是 in-process `happy-agent` CLI harness，见 `happy-agent-harness.md`；以下内容仅作
+历史调研参考。
+
 > 目标不是把 `/v0` 接进 App 的会话通道，而是先有一条能跑通、能看见 Happy Agent
 > 原生能力的体验路径。多 channel 机制延后；直连先单独存在，验证完能力再决定移植什么。
 
@@ -63,7 +68,7 @@ legacy Happy sync 把一次对话当成一个 session：history 从 Happy server
     `delivery: "queue"`, `profile: null`；不会自动发送。
 - 当前不做的：SSE 实时流、问题作答、artifacts、多 channel 接入。
 
-## 下一步（仍按体验优先）
+## 下一步（已随直连路径关闭，以下仅保留历史）
 
 1. `POST /v0/agents/:agentId/send`：用 bootstrap 的 mode 发一条，验证 queue/steer 和
    optimistic id。需要显式入口，默认不自动发送。
