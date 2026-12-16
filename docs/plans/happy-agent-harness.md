@@ -1,10 +1,61 @@
 # Happy Agent 作为 agent harness 集成 + desktop 兼容 — 可行性
 
-**状态：调研结论已落地为 rig 运行时接入路线（2026-12-14/15）。** 结论先说：**能力上可行，但不应把 Happy Agent 做成 happy-cli 的
-per-session harness。** Happy Agent 是一个拥有自己 daemon、SQLite、provider/harness 栈和会话
-生命周期的运行时；正确落点是把它当作**另一台机器/运行时**接入，而不是塞进 `runClaude` /
-`runCodex` / `runAcp` 这种“一进程一 session”的 runner 里。Desktop 兼容也只在“它自己拥有
-daemon/session”这条路上成立。
+**状态：2026-12-16 已改为 in-process `happy-agent` harness 路线（legacy Happy session 的新
+flavor），原 rig 运行时/直连接入方案已被替代。** `packages/happy-cli/src/happy-agent/` 在普通
+Happy session 进程里运行 Happy Agent loop，App 通过现有会话通道同步；旧 rig metadata/components、
+`/dev/agent-direct` 和 Tauri Unix-socket 代理已删除。下文 §1–§8 是 2026-12-14/15 的历史调研，
+其中“推荐 A / 不推荐 B”的结论已被这次实施反转，只保留作背景。
+
+## 当前实现与剩余 scope（2026-12-16）
+
+### 已落地
+
+- **CLI in-process harness**：`packages/happy-cli/src/happy-agent/*`，依赖
+  `@slopus/happy-agent-base` + `@slopus/happy-providers`；创建普通 Happy session
+  (`flavor: happy-agent`)，每个 session 在 `~/.happy/happy-agent/<tag>/agents.sqlite` 拥有自己的
+  持久 agent store，支持 resume、local-first/offline 重连和 LAN socket。
+- **Runner 能力**：Anthropic/Claude 与 OpenAI/Codex profile env 的 provider 解析；profile env
+  中途变化会重建 provider 并刷新 metadata；内置 `bash`、`read_file`、`write_file`、`edit_file`、
+  `list_files`、`search_files` 和同步 `create_agent` 子 agent（可在 Happy harness 或外部 Claude
+  Code / Codex CLI harness 上运行）；App 权限 RPC/协议 envelope 桥接；session protocol mapper
+  （text/reasoning/tool/turn/usage）、steering/queue、子 agent 列表与流式 transcript。
+- **App 接入**：`happy-agent` agent type/profile env/sibling prefill；新会话创建与
+  daemon/control/LAN spawn；happy-agent 会话 UI、工具标题/复制/turn summary、pending approvals、
+  按需加载且无 sidechain 的 subagent 展示；Antigravity OAuth profiles 与 Tauri 原生菜单。
+- **启动与恢复**：各 runner 复用 local-first session startup（`b2d25bb0f`）；daemon 重启时从本地
+  log 恢复 profile env（`ad57da9b9`）；daemon 会话 socket/归档状态稳定化（`4d62373ea`）。
+
+### 仍未做（剩余 scope）
+
+1. **Provider/profile 一致性**：`resolveHappyHarnessRuntime` 目前只识别 Anthropic/Claude 与
+   OpenAI/Codex env 家族，但 App 的 `validateProfileForAgent` 对 `happy-agent` 放行所有 profile；
+   只有 Gemini/Antigravity 等 env 的 profile 会在启动时报错。模型目录也只有 env 中当前模型；
+   需要支持其余 provider，或在 App 侧过滤/提示，并补 per-provider 模型与 effort 目录。
+2. **主 harness 的 session 权限**：`toolPolicy.ts` 对 `approved` 与 `approved_for_session` 都只把
+   当次调用提升为 `full_access`，下一次会重新询问；需要和 foreign harness / 其他 CLI 一样的
+   session allowlist 记忆（或明确产品语义）。
+3. **Sandbox 未生效**：sandbox 配置只写进 session metadata，`tools.ts` 的 `bash` 仍直接
+   `spawn('bash', ...)`；需要接 `@anthropic-ai/sandbox-runtime`，或在 App/协议层明确标为不支持。
+4. **Bridge / A2A / Happy MCP parity**：`runHappyAgent` 没有启动 `BridgeSessionAdapter`，也没有
+   `list_peers` / `send_to_peer`；`BridgeAgent`、bridge/federation schema/白名单都不包含
+   `happy-agent`。A2A inbox trigger 在共享 `ApiSessionClient` 被消费但 runner 没有 inbox 控制器，
+   `change_title` 等 Happy MCP 工具也未提供；需要决定纳入范围还是明确不做。
+5. **更深的 agent 能力**：非图片附件目前只变成文本占位；`create_agent` 同步等待、没有后台任务/
+   并发子 agent，崩溃后持久化的 running 子 agent 需要启动对账；MCP client、question 工具和更完整
+   toolset 尚未覆盖。
+6. **验证**：现有测试仅覆盖 harness helper（tools、toolPolicy、mapper、harnessEnv、foreignHarnesses），
+   缺少 `runHappyAgent.ts` 主循环与真实 E2E。主链路验证见下方“验证计划（当前路线）”。
+7. **计划/文档同步**：本节为当前事实源；`happy-agent-direct.md` 已关闭；旧 rig 下的
+   `happy-agent-harness.md` §5–§8 仅作历史参考。
+
+### 验证计划（当前路线）
+
+- 从 App 新建 `happy-agent` session → 发消息得到流式文本 → 工具调用/权限审批 → stop/abort；
+- 权限模式（default、acceptEdits、plan、bypassPermissions）与 session 级允许；
+- 中途切换 profile env 后 provider 重建、metadata 更新；
+- 外部 harness（Claude Code / Codex CLI）子 agent 与权限卡片；
+- 图片附件、subagent transcript 在刷新/重载后仍可读；
+- local-first 离线创建、daemon 重启后恢复 profile env 与主 agent 上下文。
 
 ---
 
@@ -113,7 +164,7 @@ Desktop 则原生连 Happy Agent daemon。
 
 ---
 
-## 5. 推荐落点：A + CLI 只做 companion
+## 5. 推荐落点：A + CLI 只做 companion（历史，已被 in-process harness 替代）
 
 ### 5.1 产品定义
 
@@ -359,7 +410,7 @@ rig 新建会话（pending/目录审批）、activity/subagents/processes 映射
 project/workspace/task/artifact 在 legacy session 里没有对应实体，App 只能把 legacy 侧当 chat，
 这些能力走直连 `/v0` 评估。
 
-## 7. 结论与建议
+## 7. 结论与建议（历史，已被 in-process harness 替代）
 
 1. **“Happy Agent 作为 happy-cli 的 per-session harness” 不推荐**：架构层级不匹配，会制造第二套
    session/identity/transcript；desktop 也不会因此兼容。
@@ -373,7 +424,7 @@ project/workspace/task/artifact 在 legacy session 里没有对应实体，App �
 5. 这是对 Batch E “reference-only” 的一次**窄重开**：触发条件是 Happy-Agent-only capability
    / portable channel core；在动代码前应把决策记录回 `batch-e-desktop-integration.md`。
 
-## 8. 验证计划
+## 8. 验证计划（历史 rig 路线）
 
 - Happy Agent 独立运行：build `~/Projects/happy-agent`，`happy-agent start`，`/v0/health` ready。
 - 同一账户开启 Happy integration，确认它注册为 `rig` 机器、`siblingMachineId` 指向 legacy 机器；

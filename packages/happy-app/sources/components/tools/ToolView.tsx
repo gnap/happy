@@ -12,6 +12,7 @@ import { knownTools } from '@/components/tools/knownTools';
 import { Metadata } from '@/sync/storageTypes';
 import { useRouter } from 'expo-router';
 import { PermissionFooter } from './PermissionFooter';
+import { foreignPermissionPresentation } from './foreignPermission';
 import { parseToolUseError } from '@/utils/toolErrorParser';
 import { formatMCPTitle } from './views/MCPToolView';
 import { askUserQuestionAnswers } from './askUserQuestionResult';
@@ -75,6 +76,12 @@ export const ToolView = ((props: ToolViewProps) => {
     const rowTestID = tool.callId ? `tool-call-${tool.callId}` : undefined;
 
     let knownTool = knownTools[tool.name as keyof typeof knownTools] as any;
+    const foreignPermission = foreignPermissionPresentation(
+        tool.name,
+        tool.input as Record<string, unknown> | undefined,
+        t('status.permissionRequired'),
+    );
+    const isForeignPermission = foreignPermission.isForeignPermission;
 
     let description: string | null = null;
     let status: string | null = null;
@@ -116,6 +123,11 @@ export const ToolView = ((props: ToolViewProps) => {
         if (typeof subtitle === 'string' && subtitle) {
             description = subtitle;
         }
+    }
+    if (isForeignPermission) {
+        toolTitle = foreignPermission.title!;
+        description = foreignPermission.detail!;
+        icon = <Ionicons name="shield-checkmark-outline" size={18} color={theme.colors.text} />;
     }
     // One flat activity row, as desktop and the native client's one-line
     // form: read, write and shell calls all read the same way, with the
@@ -238,6 +250,14 @@ export const ToolView = ((props: ToolViewProps) => {
                     return null;
                 }
 
+                if (isForeignPermission) {
+                    return (
+                        <View style={styles.content}>
+                            <Text selectable style={styles.foreignPermissionAction}>{foreignPermission.detail}</Text>
+                        </View>
+                    );
+                }
+
                 // Try to use a specific tool view component first
                 const SpecificToolView = getToolViewComponent(tool.name);
                 if (SpecificToolView) {
@@ -340,6 +360,11 @@ const styles = StyleSheet.create((theme) => ({
     compactContainer: {
         marginVertical: 2,
         borderRadius: 4,
+    },
+    foreignPermissionAction: {
+        fontSize: 14,
+        lineHeight: 20,
+        color: theme.colors.text,
     },
     compactHeader: {
         flexDirection: 'row',

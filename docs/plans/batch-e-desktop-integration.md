@@ -106,3 +106,9 @@ Reopen Batch E only if one of these becomes true:
 Batch E is closed as reference-only. Batch F (verification/performance) is the
 only remaining workstream; its automated web and iOS lanes are described in
 [`../performance-automation.md`](../performance-automation.md).
+
+Narrow re-open (2026-12-16): the Happy-Agent-only capability trigger was exercised
+for the in-process CLI harness, not for the Electron workspace or a protocol move.
+The harness now runs inside normal happy-cli sessions; see
+[`happy-agent-harness.md`](happy-agent-harness.md). The Electron app remains
+reference-only and Batch E stays closed.
