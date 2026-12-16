@@ -1064,6 +1064,23 @@ function withSessions(state: StorageState): StorageState & { sessions: Record<st
     return { ...state, sessions: sessionLive.snapshot() };
 }
 
+
+/**
+ * Happy Agent sub-agents are their own conversations, loaded on demand from the daemon log.
+ * Their envelopes stay out of the main reducer/cache entirely: wrapping them as sidechains
+ * under the spawn call both bloats the main cache and leaks child rows into the transcript
+ * when a cached window is materialized. Legacy Claude/Codex Task sidechains keep their inline
+ * behavior below.
+ */
+function withoutSubagentSidechains(
+    session: Pick<Session, 'metadata'> | undefined | null,
+    messages: NormalizedMessage[],
+): NormalizedMessage[] {
+    const flavor = session?.metadata?.flavor;
+    if (flavor !== 'happy-agent' && flavor !== 'happy') return messages;
+    return messages.filter((message) => !message.isSidechain);
+}
+
 export const storage = create<StorageState>()((set, get) => {
     let { settings, version } = loadSettings();
     let localSettings = loadLocalSettings();
@@ -1531,7 +1548,7 @@ export const storage = create<StorageState>()((set, get) => {
                 const agentState = session?.agentState;
 
                 // Messages are already normalized, no need to process them again
-                const normalizedMessages = messages;
+                const normalizedMessages = withoutSubagentSidechains(session, messages);
 
                 // Run reducer with agentState
                 const reducerResult = reducer(existingSession.reducerState, normalizedMessages, agentState);
@@ -1676,6 +1693,7 @@ export const storage = create<StorageState>()((set, get) => {
             bump('messagesApplied', messages.length);
             const session = sessionLive.get(sessionId);
             const held = sessionMessagesLive.get(sessionId);
+            messages = withoutSubagentSidechains(session, messages);
 
             // The page MERGES into whatever is held rather than replacing it. A channel is a
             // source, and no source has the right to discard messages this App already showed —
@@ -1763,7 +1781,7 @@ export const storage = create<StorageState>()((set, get) => {
             bump('messagesApplied', messages.length);
             const session = sessionLive.get(sessionId);
             const reducerState = createReducer();
-            const reducerResult = reducer(reducerState, messages, session?.agentState ?? undefined);
+            const reducerResult = reducer(reducerState, withoutSubagentSidechains(session, messages), session?.agentState ?? undefined);
             const messagesMap: Record<string, Message> = {};
             for (const msg of reducerResult.messages) {
                 messagesMap[msg.id] = msg;
@@ -1812,7 +1830,7 @@ export const storage = create<StorageState>()((set, get) => {
             // The main reducerState is left intact so incremental (new) messages keep working.
             const tempReducer = createReducer();
             const session = sessionLive.get(sessionId);
-            const reducerResult = reducer(tempReducer, olderMessages, session?.agentState ?? undefined);
+            const reducerResult = reducer(tempReducer, withoutSubagentSidechains(session, olderMessages), session?.agentState ?? undefined);
 
             const mergedMap = { ...existing.messagesMap };
             for (const msg of reducerResult.messages) {

@@ -1868,7 +1868,14 @@ function processContextUsageData(state: ReducerState, cu: {
  */
 export function materializeReducerMessages(state: ReducerState): Message[] {
     const messages: Message[] = [];
+    // Sidechain entries live in `state.messages` as well as inside their parent's `sidechains`
+    // array so the parent can convert them recursively; they are not root transcript rows.
+    const sidechainIds = new Set<string>();
+    for (const chain of state.sidechains.values()) {
+        for (const message of chain) sidechainIds.add(message.id);
+    }
     for (const reducerMessage of state.messages.values()) {
+        if (sidechainIds.has(reducerMessage.id)) continue;
         const message = convertReducerMessageToMessage(reducerMessage, state);
         if (message) {
             messages.push(message);

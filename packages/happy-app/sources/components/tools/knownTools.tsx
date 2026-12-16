@@ -1449,12 +1449,8 @@ export const knownTools = {
             }
             return t('tools.names.agent');
         },
-        extractSubtitle: ({ tool }: { metadata: Metadata | null; tool: ToolCall }) => {
-            const harness = typeof tool.input?.harness === 'string' && tool.input.harness.trim() ? tool.input.harness.trim() : null;
-            const model = typeof tool.input?.model === 'string' && tool.input.model.trim() ? tool.input.model.trim() : null;
-            if (harness && model) return `${harness} · ${model}`;
-            return harness ?? model;
-        },
+        // The compact transcript row names the delegated task (title above); harness/model
+        // live in the activity rail rather than replacing the row's subject.
         icon: ICON_AGENTS,
         minimal: true,
         input: z.object({
