@@ -1,0 +1,111 @@
+import { createId } from '@paralleldrive/cuid2';
+import { describe, expect, it } from 'vitest';
+
+import { HappyHarnessSessionMapper } from './sessionProtocolMapper';
+import { DEFAULT_HAPPY_AGENT_OPERATING_MODE, toAgentPermissionMode, toAppPermissionMode } from './permissions';
+import { normalizeHappyAgentEffort } from './harnessEnv';
+
+describe('HappyHarnessSessionMapper', () => {
+    it('maps streamed text into one buffered agent envelope per turn', () => {
+        const mapper = new HappyHarnessSessionMapper();
+        expect(mapper.startSession().map((envelope) => envelope.ev.t)).toEqual(['start']);
+        const turnStarted = mapper.startTurn();
+        expect(turnStarted.map((envelope) => envelope.ev.t)).toEqual(['turn-start']);
+
+        mapper.mapEvent({ type: 'text_start' });
+        expect(mapper.mapEvent({ type: 'text_delta', delta: 'Hello ' })).toEqual([]);
+        mapper.mapEvent({ type: 'text_delta', delta: 'world' });
+        const flushed = mapper.flushText();
+        expect(flushed).toHaveLength(1);
+        expect(flushed[0].role).toBe('agent');
+        expect(flushed[0].ev).toEqual({ t: 'text', text: 'Hello world' });
+        expect(flushed[0].turn).toBe(turnStarted[0].turn);
+
+        const ended = mapper.endTurn('completed', { usage: { input: 10, output: 5 } });
+        expect(ended).toHaveLength(1);
+        expect(ended[0].ev).toMatchObject({
+            t: 'turn-end',
+            status: 'completed',
+            usage: { input_tokens: 10, output_tokens: 5, context_size: 15 },
+        });
+    });
+
+    it('keeps reasoning buffered separately and flushes it before output', () => {
+        const mapper = new HappyHarnessSessionMapper();
+        mapper.startTurn();
+        mapper.mapEvent({ type: 'reasoning_start' });
+        mapper.mapEvent({ type: 'reasoning_delta', delta: 'thinking' });
+        mapper.mapEvent({ type: 'text_delta', delta: 'answer' });
+        const flushed = mapper.flushText();
+        expect(flushed.map((envelope) => envelope.ev)).toEqual([
+            { t: 'text', text: 'thinking', thinking: true },
+            { t: 'text', text: 'answer' },
+        ]);
+    });
+
+    it('drops tentative buffers on provider retry reset', () => {
+        const mapper = new HappyHarnessSessionMapper();
+        mapper.startTurn();
+        mapper.mapEvent({ type: 'text_delta', delta: 'broken' });
+        mapper.mapEvent({ type: 'block_reset' });
+        mapper.mapEvent({ type: 'text_delta', delta: 'fixed' });
+        expect(mapper.flushText().map((envelope) => envelope.ev)).toEqual([{ t: 'text', text: 'fixed' }]);
+    });
+
+    it('announces a tool call with parsed arguments and its committed result', () => {
+        const mapper = new HappyHarnessSessionMapper();
+        mapper.startTurn();
+        mapper.mapEvent({ type: 'toolcall_start', callId: 'call-1', name: 'search' });
+        mapper.mapEvent({ type: 'toolcall_delta', callId: 'call-1', delta: '{"q":' });
+        const started = mapper.mapEvent({ type: 'toolcall_end', callId: 'call-1', arguments: '{"q":"x"}' });
+        expect(started.at(-1)?.ev).toMatchObject({
+            t: 'tool-call-start',
+            call: 'call-1',
+            name: 'search',
+            args: { q: 'x' },
+        });
+        const finished = mapper.toolResult('call-1', [{ type: 'text', text: 'found' }]);
+        expect(finished.at(-1)?.ev).toEqual({ t: 'tool-call-end', call: 'call-1', result: 'found' });
+    });
+
+    it('stamps sub-agent id and spawning task call on every envelope', () => {
+        const subagent = createId();
+        const mapper = new HappyHarnessSessionMapper({ subagent, taskCall: 'call-parent' });
+        expect(mapper.startSession()[0]).toMatchObject({ subagent, taskCall: 'call-parent' });
+        const started = mapper.startTurn();
+        expect(started[0]).toMatchObject({ subagent, taskCall: 'call-parent', ev: { t: 'turn-start' } });
+        mapper.mapEvent({ type: 'text_delta', delta: 'child' });
+        const flushed = mapper.flushText();
+        expect(flushed[0]).toMatchObject({ subagent, taskCall: 'call-parent', ev: { t: 'text', text: 'child' } });
+    });
+
+    it('ends an open turn as failed when settlement reports an error', () => {
+        const mapper = new HappyHarnessSessionMapper();
+        mapper.startTurn();
+        expect(mapper.hasOpenTurn()).toBe(true);
+        const ended = mapper.endTurn('failed', { reason: 'error' });
+        expect(ended[0].ev).toMatchObject({ t: 'turn-end', status: 'failed', reason: 'error' });
+        expect(mapper.hasOpenTurn()).toBe(false);
+    });
+});
+
+describe('Happy Agent permissions and effort', () => {
+    it('maps the App vocabulary onto Agent Base permission modes and back', () => {
+        expect(toAgentPermissionMode('plan')).toBe('read_only');
+        expect(toAgentPermissionMode('acceptEdits')).toBe('workspace_write');
+        expect(toAgentPermissionMode('default')).toBe('auto');
+        expect(toAgentPermissionMode('bypassPermissions')).toBe('full_access');
+        expect(toAgentPermissionMode('unknown')).toBeUndefined();
+        expect(toAppPermissionMode('read_only')).toBe('plan');
+        expect(toAppPermissionMode('workspace_write')).toBe('acceptEdits');
+        expect(toAppPermissionMode('auto')).toBe('default');
+        expect(toAppPermissionMode('full_access')).toBe('bypassPermissions');
+        expect(DEFAULT_HAPPY_AGENT_OPERATING_MODE).toBe('default');
+    });
+
+    it('normalizes only known reasoning effort names', () => {
+        expect(normalizeHappyAgentEffort('HIGH')).toBe('high');
+        expect(normalizeHappyAgentEffort('weird')).toBeUndefined();
+        expect(normalizeHappyAgentEffort(null)).toBeUndefined();
+    });
+});

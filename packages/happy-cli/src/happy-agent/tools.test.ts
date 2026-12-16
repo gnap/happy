@@ -1,0 +1,126 @@
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+
+import {
+    withAgentConfig,
+    withAgentPermissionMode,
+    type AgentPermissionMode,
+    type AnyAgentTool,
+} from '@slopus/happy-agent-base';
+import { createRootContext, type Context } from '@steve.kite/stdlib';
+import { afterEach, describe, expect, it } from 'vitest';
+
+import { createHappyHarnessTools } from './tools';
+
+const roots: string[] = [];
+
+async function makeWorkspace() {
+    const root = await mkdtemp(join(tmpdir(), 'happy-agent-tools-'));
+    roots.push(root);
+    return root;
+}
+
+function ctxFor(root: string, mode: AgentPermissionMode): Context {
+    const base = withAgentConfig(createRootContext(), {
+        environment: {
+            osVersion: 'test',
+            platform: 'darwin',
+            workingDirectory: root,
+            shell: '/bin/bash',
+        },
+    });
+    return withAgentPermissionMode(base, mode);
+}
+
+function toolNamed(tools: AnyAgentTool[], name: string): AnyAgentTool {
+    const tool = tools.find((candidate) => candidate.name === name);
+    if (!tool) throw new Error(`missing tool ${name}`);
+    return tool;
+}
+
+async function run(tool: AnyAgentTool, ctx: Context, args: unknown): Promise<unknown> {
+    return await tool.execute(ctx, args as never, {
+        id: 'call-1',
+        kv: {} as never,
+        commit: async (value: unknown) => value,
+    } as never);
+}
+
+afterEach(async () => {
+    await Promise.all(roots.splice(0).map((root) => rm(root, { recursive: true, force: true })));
+});
+
+describe('Happy harness tools', () => {
+    it('writes, reads, edits, lists, and searches files inside the workspace', async () => {
+        const root = await makeWorkspace();
+        const ctx = ctxFor(root, 'workspace_write');
+        const tools = createHappyHarnessTools();
+
+        const writeResult = await run(toolNamed(tools, 'write_file'), ctx, {
+            path: 'src/hello.ts',
+            content: 'export const value = 1;\n// needle\n',
+        }) as { bytes: number; created: boolean };
+        expect(writeResult.created).toBe(true);
+        expect(await readFile(join(root, 'src/hello.ts'), 'utf8')).toContain('needle');
+
+        const readResult = await run(toolNamed(tools, 'read_file'), ctx, {
+            path: 'src/hello.ts',
+            offset: 2,
+            limit: 1,
+        }) as { content: string; total_lines: number };
+        expect(readResult.content).toBe('// needle');
+        expect(readResult.total_lines).toBe(3);
+
+        const editResult = await run(toolNamed(tools, 'edit_file'), ctx, {
+            path: 'src/hello.ts',
+            old_string: 'value = 1',
+            new_string: 'value = 2',
+        }) as { replacements: number };
+        expect(editResult.replacements).toBe(1);
+        expect(await readFile(join(root, 'src/hello.ts'), 'utf8')).toContain('value = 2');
+
+        const listResult = await run(toolNamed(tools, 'list_files'), ctx, { depth: 2 }) as { entries: string[] };
+        expect(listResult.entries).toContain('src/');
+        expect(listResult.entries).toContain('src/hello.ts');
+
+        const searchResult = await run(toolNamed(tools, 'search_files'), ctx, { pattern: 'value = \\d' }) as { matches: string[] };
+        expect(searchResult.matches).toEqual(['src/hello.ts:1:export const value = 2;']);
+    });
+
+    it('refuses writes outside the workspace in workspace_write mode', async () => {
+        const root = await makeWorkspace();
+        const outside = await makeWorkspace();
+        const ctx = ctxFor(root, 'workspace_write');
+        const tools = createHappyHarnessTools();
+        await expect(run(toolNamed(tools, 'write_file'), ctx, {
+            path: join(outside, 'escape.txt'),
+            content: 'nope',
+        })).rejects.toThrow(/outside the workspace/);
+    });
+
+    it('runs bash in the workspace and reports its output and exit code', async () => {
+        const root = await makeWorkspace();
+        await writeFile(join(root, 'note.txt'), 'hello', 'utf8');
+        const ctx = ctxFor(root, 'full_access');
+        const tools = createHappyHarnessTools();
+
+        const ok = await run(toolNamed(tools, 'bash'), ctx, { command: 'cat note.txt' }) as {
+            stdout: string;
+            exit_code: number;
+        };
+        expect(ok.exit_code).toBe(0);
+        expect(ok.stdout.trim()).toBe('hello');
+
+        const failed = await run(toolNamed(tools, 'bash'), ctx, { command: 'exit 3' }) as { exit_code: number };
+        expect(failed.exit_code).toBe(3);
+    });
+
+    it('refuses bash and edits in read_only mode', async () => {
+        const root = await makeWorkspace();
+        const ctx = ctxFor(root, 'read_only');
+        const tools = createHappyHarnessTools();
+        await expect(run(toolNamed(tools, 'bash'), ctx, { command: 'pwd' })).rejects.toThrow(/read-only/);
+        await expect(run(toolNamed(tools, 'write_file'), ctx, { path: 'x', content: 'y' })).rejects.toThrow(/read-only/);
+    });
+});

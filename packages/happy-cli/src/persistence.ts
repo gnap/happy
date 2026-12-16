@@ -188,9 +188,11 @@ function inferProfileAgent(profile: AIBackendProfile): 'claude' | 'codex' | 'cur
 }
 
 // Helper functions matching the happy app exactly
-export function validateProfileForAgent(profile: AIBackendProfile, agent: 'claude' | 'codex' | 'gemini' | 'agy' | 'cursor' | 'cursor-acp' | 'acp-cursor'): boolean {
-  // cursor / cursor-acp / acp-cursor: profile compat doesn't filter cursor sessions — always allow
-  if (agent === 'cursor' || agent === 'cursor-acp' || agent === 'acp-cursor') return true;
+export function validateProfileForAgent(profile: AIBackendProfile, agent: 'claude' | 'codex' | 'gemini' | 'agy' | 'cursor' | 'cursor-acp' | 'acp-cursor' | 'happy-agent'): boolean {
+  // cursor / cursor-acp / acp-cursor: profile compat doesn't filter cursor sessions — always allow.
+  // happy-agent: its harness interprets the whole profile env and may launch other harnesses
+  // from it, so any profile the user wrote is valid.
+  if (agent === 'cursor' || agent === 'cursor-acp' || agent === 'acp-cursor' || agent === 'happy-agent') return true;
   const enabled = (['claude', 'codex', 'cursor', 'gemini', 'agy'] as const).filter((key) => profile.compatibility[key]);
   if (agent === 'agy') {
     // An explicit Antigravity profile, or a Gemini-family profile written before the field

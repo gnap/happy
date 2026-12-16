@@ -1,0 +1,61 @@
+import { describe, expect, it } from 'vitest';
+
+import { authorizeHappyToolCall, happyToolAccess } from './toolPolicy';
+
+describe('authorizeHappyToolCall', () => {
+    it('classifies read, write, and shell tools', () => {
+        expect(happyToolAccess('read_file')).toBe('read');
+        expect(happyToolAccess('edit_file')).toBe('write');
+        expect(happyToolAccess('bash')).toBe('shell');
+        expect(happyToolAccess('unknown_tool')).toBe('shell');
+    });
+
+    it('runs read tools without asking and everything in full access', async () => {
+        const ask = async () => ({ decision: 'denied' as const });
+        expect(await authorizeHappyToolCall('read_only', 'c1', 'read_file', {}, ask)).toBeUndefined();
+        expect(await authorizeHappyToolCall('full_access', 'c2', 'bash', {}, ask)).toBeUndefined();
+    });
+
+    it('refuses mutating and shell tools in read_only mode', async () => {
+        let asked = false;
+        const ask = async () => {
+            asked = true;
+            return { decision: 'approved' as const };
+        };
+        for (const tool of ['write_file', 'edit_file', 'bash']) {
+            const decision = await authorizeHappyToolCall('read_only', 'c1', tool, {}, ask);
+            expect(decision).toMatchObject({ type: 'answer', isError: true });
+        }
+        expect(asked).toBe(false);
+    });
+
+    it('accepts workspace writes but asks for shell in workspace_write mode', async () => {
+        let asked = false;
+        const ask = async () => {
+            asked = true;
+            return { decision: 'approved' as const };
+        };
+        expect(await authorizeHappyToolCall('workspace_write', 'c1', 'edit_file', {}, ask)).toBeUndefined();
+        expect(asked).toBe(false);
+        await authorizeHappyToolCall('workspace_write', 'c2', 'bash', { command: 'ls' }, ask);
+        expect(asked).toBe(true);
+    });
+
+    it('asks in auto mode and runs an approved call with full access', async () => {
+        const decision = await authorizeHappyToolCall('auto', 'c1', 'write_file', { path: 'x' }, async () => ({
+            decision: 'approved',
+        }));
+        expect(decision).toEqual({ type: 'run', permissionMode: 'full_access' });
+    });
+
+    it('turns denials and cancelled requests into error answers', async () => {
+        const denied = await authorizeHappyToolCall('auto', 'c1', 'bash', {}, async () => ({
+            decision: 'denied',
+        }));
+        expect(denied).toMatchObject({ type: 'answer', isError: true });
+        const cancelled = await authorizeHappyToolCall('auto', 'c2', 'bash', {}, async () => {
+            throw new Error('cancelled');
+        });
+        expect(cancelled).toMatchObject({ type: 'answer', isError: true });
+    });
+});
