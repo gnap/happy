@@ -375,6 +375,9 @@ const ChatListInternal = React.memo((props: {
 
         const isReadyNode = (node: ChatRowNode): boolean =>
             node.kind === 'agent-event' && node.event.type === 'ready';
+        /** A delegated-agent spawn is a conversation entry, not a trace row to fold away. */
+        const isDelegatedAgentSpawn = (node: ChatRowNode): boolean =>
+            node.kind === 'tool-call' && node.tool?.name === 'create_agent';
         const rawUserIndices = clustered
             .map((node, index) => (node.kind === 'user-text' ? index : -1))
             .filter((index) => index >= 0);
@@ -707,6 +710,7 @@ const ChatListInternal = React.memo((props: {
                 if (node.kind === 'tool-call'
                     && (node.tool?.name === 'AskUserQuestion'
                         || node.tool?.name === 'request_user_input'
+                        || node.tool?.name === 'create_agent'
                         || node.tool?.permission?.status === 'pending')) {
                     continue;
                 }
@@ -776,6 +780,7 @@ const ChatListInternal = React.memo((props: {
                     && settledTurnIds.has(turn.id)
                     && !shownTurns.has(turn.id)
                     && !(node.kind === 'tool-call' && node.tool?.permission?.status === 'pending')
+                    && !isDelegatedAgentSpawn(node)
                     && (node.kind === 'tool-call' || node.kind === 'task-cluster')) {
                     return;
                 }
@@ -796,6 +801,7 @@ const ChatListInternal = React.memo((props: {
                 && settledTurnIds.has(turn.id)
                 && !shownTurns.has(turn.id)
                 && !(node.kind === 'tool-call' && node.tool?.permission?.status === 'pending')
+                && !isDelegatedAgentSpawn(node)
                 && hiddenWorkIds.has(node.id);
             if (!folded && !isReadyNode(node)) {
                 if (node.kind === 'tool-call' && turn && !settledTurnIds.has(turn.id)) {

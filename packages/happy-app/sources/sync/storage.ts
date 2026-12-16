@@ -11,6 +11,7 @@ import { sessionActivityAt } from './sessionActivity';
 import { isSessionArchived } from './sessionArchive';
 import { getExpectedSessionStatus, getExpectedStatusSince } from './sessionExpectedStatus';
 import { NormalizedMessage } from "./typesRaw";
+import { withoutSubagentSidechains } from './subagentStream';
 import type { DaemonRoute, LanSighting, RelayEndpoint, SessionChannel, SessionDivergence } from './lan/types';
 import { daemonSessionListSignature, daemonSessionRows, dropDeletedDaemonSessionRows, isStaleSessionRuntimeStatement, keepPendingDaemonSessionRows, mergeSessionRuntime, type DaemonSessionEntry, type DaemonSessionReport, type SessionRuntimeEntry, type SessionRuntimeReport } from './daemonSessionList';
 
@@ -1064,22 +1065,6 @@ function withSessions(state: StorageState): StorageState & { sessions: Record<st
     return { ...state, sessions: sessionLive.snapshot() };
 }
 
-
-/**
- * Happy Agent sub-agents are their own conversations, loaded on demand from the daemon log.
- * Their envelopes stay out of the main reducer/cache entirely: wrapping them as sidechains
- * under the spawn call both bloats the main cache and leaks child rows into the transcript
- * when a cached window is materialized. Legacy Claude/Codex Task sidechains keep their inline
- * behavior below.
- */
-function withoutSubagentSidechains(
-    session: Pick<Session, 'metadata'> | undefined | null,
-    messages: NormalizedMessage[],
-): NormalizedMessage[] {
-    const flavor = session?.metadata?.flavor;
-    if (flavor !== 'happy-agent' && flavor !== 'happy') return messages;
-    return messages.filter((message) => !message.isSidechain);
-}
 
 export const storage = create<StorageState>()((set, get) => {
     let { settings, version } = loadSettings();

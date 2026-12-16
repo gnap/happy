@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { asSubagentRootMessages, subagentIdOfContent } from './subagentStream';
+import { asSubagentRootMessages, subagentIdOfContent, withoutSubagentSidechains } from './subagentStream';
 import { createReducer, materializeReducerMessages, reducer } from './reducer/reducer';
 import type { NormalizedMessage } from './typesRaw';
 
@@ -155,5 +155,17 @@ describe('materializing a root conversation with a sub-agent sidechain', () => {
         expect(roots[0].kind).toBe('tool-call');
         if (roots[0].kind !== 'tool-call') throw new Error('expected tool-call');
         expect(roots[0].children?.map((child) => child.kind)).toEqual(['agent-text', 'tool-call']);
+    });
+});
+
+describe('withoutSubagentSidechains', () => {
+    const root = { ...base, isSidechain: false, id: 'root', role: 'agent' as const, content: [] };
+    const child = { ...base, isSidechain: true, id: 'child', role: 'agent' as const, content: [] };
+    it('keeps child envelopes out of the main happy-agent conversation', () => {
+        expect(withoutSubagentSidechains({ metadata: { flavor: 'happy-agent' } }, [root, child])).toEqual([root]);
+        expect(withoutSubagentSidechains({ metadata: { flavor: 'happy' } }, [root, child])).toEqual([root]);
+    });
+    it('keeps legacy Task sidechains inline for other flavors', () => {
+        expect(withoutSubagentSidechains({ metadata: { flavor: 'claude' } }, [root, child])).toEqual([root, child]);
     });
 });

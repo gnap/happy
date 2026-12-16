@@ -180,14 +180,16 @@ describe('fetchSessionSubagents', () => {
             status: 200,
             body: {
                 subagents: [
-                    { subagent: 'sub-1', taskCall: 'call-1', entries: 2, firstAt: 10, lastAt: 20 },
+                    { subagent: 'sub-1', taskCall: 'call-1', entries: 2, firstAt: 10, lastAt: 20,
+                        description: 'Probe env', agentType: 'Claude Code', status: 'completed', model: 'opus' },
                     { subagent: 42 },
                 ],
             },
         });
 
         expect(await fetchSessionSubagents(base, 't1', 'sess-1')).toEqual([
-            { subagent: 'sub-1', taskCall: 'call-1', entries: 2, firstAt: 10, lastAt: 20 },
+            { subagent: 'sub-1', taskCall: 'call-1', entries: 2, firstAt: 10, lastAt: 20,
+                description: 'Probe env', agentType: 'Claude Code', status: 'completed', model: 'opus' },
         ]);
         expect(calls[0].url).toBe(`${base}/lan/sessions/sess-1/subagents`);
     });

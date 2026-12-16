@@ -56,3 +56,19 @@ export function subagentIdOfContent(content: unknown): string | undefined {
     const subagent = (envelope as { subagent?: unknown } | null)?.subagent;
     return typeof subagent === 'string' && subagent.length > 0 ? subagent : undefined;
 }
+
+/**
+ * Happy Agent sub-agents are their own conversations, loaded on demand from the daemon log.
+ * Their envelopes stay out of the main reducer/cache entirely: wrapping them as sidechains
+ * under the spawn call both bloats the main cache and leaks child rows into the transcript
+ * when a cached window is materialized. Legacy Claude/Codex Task sidechains keep their inline
+ * behavior.
+ */
+export function withoutSubagentSidechains(
+    session: { metadata?: { flavor?: string | null } | null } | null | undefined,
+    messages: readonly NormalizedMessage[],
+): NormalizedMessage[] {
+    const flavor = session?.metadata?.flavor;
+    if (flavor !== 'happy-agent' && flavor !== 'happy') return [...messages];
+    return messages.filter((message) => !message.isSidechain);
+}
