@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { asSubagentRootMessages, subagentIdOfContent } from './subagentStream';
-import { createReducer, reducer } from './reducer/reducer';
+import { asSubagentRootMessages, subagentIdOfContent, withoutSubagentSidechains } from './subagentStream';
+import { createReducer, materializeReducerMessages, reducer } from './reducer/reducer';
 import type { NormalizedMessage } from './typesRaw';
 
 const base = {
@@ -111,5 +111,61 @@ describe('subagentIdOfContent', () => {
         expect(subagentIdOfContent({ subagent: 'abc' })).toBe('abc');
         expect(subagentIdOfContent({ role: 'session', content: { id: 'm1', role: 'agent' } })).toBeUndefined();
         expect(subagentIdOfContent(null)).toBeUndefined();
+    });
+});
+
+describe('materializing a root conversation with a sub-agent sidechain', () => {
+    it('keeps child entries nested under the spawn tool instead of duplicating them as root rows', () => {
+        const messages: NormalizedMessage[] = [
+            {
+                localId: null,
+                createdAt: 1000,
+                isSidechain: false,
+                id: 'parent-1',
+                role: 'agent',
+                content: [
+                    { type: 'tool-call', id: 'task-1', name: 'create_agent', input: { description: 'Probe' }, description: null, uuid: 'u0', parentUUID: null },
+                ],
+            },
+            {
+                localId: null,
+                createdAt: 2000,
+                isSidechain: true,
+                id: 'child-text',
+                role: 'agent',
+                content: [
+                    { type: 'text', text: 'child says', uuid: 'u1', parentUUID: 'task-1' },
+                ],
+            },
+            {
+                localId: null,
+                createdAt: 2001,
+                isSidechain: true,
+                id: 'child-tool',
+                role: 'agent',
+                content: [
+                    { type: 'tool-call', id: 'call-child', name: 'execute', input: { title: 'Bash: env' }, description: null, uuid: 'u2', parentUUID: 'task-1' },
+                ],
+            },
+        ];
+        const state = createReducer();
+        reducer(state, messages, null);
+        const roots = materializeReducerMessages(state);
+        expect(roots).toHaveLength(1);
+        expect(roots[0].kind).toBe('tool-call');
+        if (roots[0].kind !== 'tool-call') throw new Error('expected tool-call');
+        expect(roots[0].children?.map((child) => child.kind)).toEqual(['agent-text', 'tool-call']);
+    });
+});
+
+describe('withoutSubagentSidechains', () => {
+    const root = { ...base, isSidechain: false, id: 'root', role: 'agent' as const, content: [] };
+    const child = { ...base, isSidechain: true, id: 'child', role: 'agent' as const, content: [] };
+    it('keeps child envelopes out of the main happy-agent conversation', () => {
+        expect(withoutSubagentSidechains({ metadata: { flavor: 'happy-agent' } }, [root, child])).toEqual([root]);
+        expect(withoutSubagentSidechains({ metadata: { flavor: 'happy' } }, [root, child])).toEqual([root]);
+    });
+    it('keeps legacy Task sidechains inline for other flavors', () => {
+        expect(withoutSubagentSidechains({ metadata: { flavor: 'claude' } }, [root, child])).toEqual([root, child]);
     });
 });

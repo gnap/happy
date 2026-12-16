@@ -46,7 +46,7 @@ export const ToolView = ((props: ToolViewProps) => {
         // the tool call, not the worker id, so the listing is what maps one to the other; when
         // nothing maps (an older machine, or a call that never started a stream) the detail page
         // is where this card always went.
-        if ((tool.name === 'Task' || tool.name === 'Agent') && sessionId && tool.callId) {
+        if ((tool.name === 'Task' || tool.name === 'Agent' || tool.name === 'create_agent') && sessionId && tool.callId) {
             void (async () => {
                 try {
                     const subagents = await sync.listSessionSubagents(sessionId);

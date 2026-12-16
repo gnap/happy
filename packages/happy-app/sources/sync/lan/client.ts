@@ -567,6 +567,10 @@ export async function fetchSessionSubagents(
             entries: item.entries as number,
             firstAt: item.firstAt as number,
             lastAt: item.lastAt as number,
+            ...(typeof item.description === 'string' && item.description ? { description: item.description } : {}),
+            ...(typeof item.agentType === 'string' && item.agentType ? { agentType: item.agentType } : {}),
+            ...(typeof item.status === 'string' && item.status ? { status: item.status } : {}),
+            ...(typeof item.model === 'string' && item.model ? { model: item.model } : {}),
         }));
 }
 
