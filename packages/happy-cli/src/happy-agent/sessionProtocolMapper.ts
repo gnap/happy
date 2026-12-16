@@ -4,6 +4,34 @@ import type { SessionEvent, SessionOutputBlock, SessionTokens } from '@slopus/ha
 
 const MAX_PREFLIGHT_ARGUMENT_LENGTH = 2000;
 
+function oneLine(value: string): string {
+    const line = value.trim().replace(/\s+/g, ' ');
+    return line.length > 80 ? `${line.slice(0, 77)}...` : line;
+}
+
+/**
+ * The one-line title a tool card shows. Happy Agent's tools name their subject in an argument
+ * (`command`, `path`, `pattern`, or the sub-agent description) rather than in a description
+ * field, so the bare tool name is not enough for a reader.
+ */
+function happyToolTitle(name: string, args: Record<string, unknown>): string {
+    const text = (key: string): string | null => {
+        const value = args[key];
+        return typeof value === 'string' && value.trim().length > 0 ? value : null;
+    };
+    if (name === 'create_agent') {
+        const description = text('description');
+        if (description) return oneLine(description);
+        const prompt = text('prompt')?.split(/\r?\n/)[0];
+        if (prompt && prompt.trim()) return oneLine(prompt);
+    }
+    for (const key of ['command', 'path', 'pattern', 'cmd', 'query', 'url', 'description']) {
+        const value = text(key);
+        if (value) return oneLine(value);
+    }
+    return name;
+}
+
 function parseToolArguments(raw: string, fallbackName: string): Record<string, unknown> {
     const trimmed = raw.trim();
     if (!trimmed) {
@@ -194,14 +222,15 @@ export class HappyHarnessSessionMapper {
                 return flushed;
             }
             this.announcedTools.add(event.callId);
+            const title = happyToolTitle(name, args);
             return [
                 ...flushed,
                 createEnvelope('agent', {
                     t: 'tool-call-start',
                     call: event.callId,
                     name,
-                    title: name,
-                    description: name,
+                    title,
+                    description: title,
                     args,
                 }, when),
             ];

@@ -29,18 +29,18 @@ interface SessionSocketState {
     onRpc: ((rpc: { method: string; params?: string }) => void) | null;
     /** The current session state, read at every hello so a daemon restart gets a snapshot. */
     getPresence: (() => { thinking: boolean; thinkingAt: number; startedAt: number } | null) | null;
+    stop: () => void;
 }
 
-let state: SessionSocketState = {
-    socket: null,
-    heartbeatTimer: null,
-    reconnectTimer: null,
-    stopped: false,
-    onHeartbeatFallback: null,
-    onDeliver: null,
-    onRpc: null,
-    getPresence: null,
-};
+/**
+ * The client whose socket the process-wide senders (`forwardSessionEventToDaemon`,
+ * `reportLanDelivery`) write on. Per-client state rather than one module-level object: a process
+ * can replace its socket client (a session swap calls stop() and start() back to back), and with a
+ * shared `stopped` flag the old socket's `close` event arrived after the new client had cleared it,
+ * saw "not stopped", and reconnected — leaving two clients alternating heartbeats on one timer and
+ * timing out each other's connection every 12 seconds.
+ */
+let activeClient: SessionSocketState | null = null;
 
 /**
  * The newest session state this process has mirrored, kept across a socket that is not open.
@@ -77,35 +77,39 @@ function send(socket: Socket, msg: Record<string, unknown>): void {
     }
 }
 
-function startHeartbeat(socket: Socket): void {
-    if (state.heartbeatTimer) clearInterval(state.heartbeatTimer);
-    state.heartbeatTimer = setInterval(() => {
+function startHeartbeat(client: SessionSocketState, socket: Socket): void {
+    if (client.heartbeatTimer) clearInterval(client.heartbeatTimer);
+    client.heartbeatTimer = setInterval(() => {
         if (socket.readyState === 'open') {
             send(socket, { type: 'heartbeat' });
         }
         // Also invoke fallback if socket dropped
-        if (state.onHeartbeatFallback && socket.readyState !== 'open') {
-            state.onHeartbeatFallback();
+        if (client.onHeartbeatFallback && socket.readyState !== 'open') {
+            client.onHeartbeatFallback();
         }
     }, HEARTBEAT_INTERVAL_MS);
 }
 
-function connect(helloPayload: Record<string, unknown>): Socket {
+function connect(client: SessionSocketState, helloPayload: Record<string, unknown>): Socket {
     const socket = createConnection(SOCKET_PATH);
 
     socket.on('connect', () => {
+        if (client.stopped) {
+            socket.end();
+            return;
+        }
         logger.debug('[UNIX CLIENT] Connected to daemon');
-        state.socket = socket;
-        if (state.reconnectTimer) { clearTimeout(state.reconnectTimer); state.reconnectTimer = null; }
+        client.socket = socket;
+        if (client.reconnectTimer) { clearTimeout(client.reconnectTimer); client.reconnectTimer = null; }
         // State rides on the hello: the daemon may have just restarted with an empty mirror,
         // and this is the only thing that would otherwise wait for the next turn transition.
-        send(socket, { type: 'hello', ...helloPayload, presence: state.getPresence?.() ?? null });
+        send(socket, { type: 'hello', ...helloPayload, presence: client.getPresence?.() ?? null });
         // The newest metadata/agentState this process has, replayed right behind the hello. The
         // declaring update usually precedes this connection, and a daemon restart loses its mirror.
         if (mirroredState) {
             send(socket, { type: 'session-event', event: { t: 'update-session', ...mirroredState } });
         }
-        startHeartbeat(socket);
+        startHeartbeat(client, socket);
     });
 
     // Decodes across chunk boundaries, and buffers partial lines. `toString('utf8')` tears a
@@ -134,13 +138,13 @@ function connect(helloPayload: Record<string, unknown>): Socket {
                     // turn, answer a permission request. Handled off the socket callback for the same
                     // reason a delivery is — a slow handler must not stall the heartbeat.
                     const rpc = msg.rpc as { method: string; params?: string };
-                    setTimeout(() => state.onRpc?.(rpc), 0);
+                    setTimeout(() => client.onRpc?.(rpc), 0);
                 }
                 if (msg.type === 'deliver' && msg.deliver) {
                     // A user message the daemon took in over its LAN API. Handled off the socket
                     // callback so a slow handler cannot stall the heartbeat.
                     const deliver = msg.deliver as { sessionId: string; localId: string; content: string };
-                    setTimeout(() => state.onDeliver?.(deliver), 0);
+                    setTimeout(() => client.onDeliver?.(deliver), 0);
                 }
             } catch { /* ignore */ }
         }
@@ -156,12 +160,15 @@ function connect(helloPayload: Record<string, unknown>): Socket {
 
     socket.on('close', () => {
         logger.debug('[UNIX CLIENT] Disconnected from daemon');
-        state.socket = null;
-        if (state.heartbeatTimer) { clearInterval(state.heartbeatTimer); state.heartbeatTimer = null; }
-        // Reconnect after delay
-        if (!state.stopped) {
-            state.reconnectTimer = setTimeout(() => {
-                if (!state.stopped) connect(helloPayload);
+        if (client.socket === socket) {
+            client.socket = null;
+        }
+        if (client.heartbeatTimer) { clearInterval(client.heartbeatTimer); client.heartbeatTimer = null; }
+        // Reconnect after delay. Checked against this client, not a process-wide flag: a replaced
+        // client is stopped for good.
+        if (!client.stopped) {
+            client.reconnectTimer = setTimeout(() => {
+                if (!client.stopped) connect(client, helloPayload);
             }, RECONNECT_DELAY_MS);
         }
     });
@@ -185,23 +192,40 @@ export function startUnixSocketClient(
     onRpc?: (rpc: { method: string; params?: string }) => void,
     getPresence?: () => { thinking: boolean; thinkingAt: number; startedAt: number } | null,
 ): () => void {
-    state.stopped = false;
-    state.onHeartbeatFallback = heartbeatFallback ?? null;
-    state.onDeliver = onDeliver ?? null;
-    state.onRpc = onRpc ?? null;
-    state.getPresence = getPresence ?? null;
-    connect(helloPayload);
+    // Stop a previous client if one is still active: two clients in one process would otherwise
+    // fight over the daemon's heartbeat timeout.
+    activeClient?.stop();
 
-    return () => {
-        state.stopped = true;
-        if (state.socket) {
-            send(state.socket, { type: 'goodbye' });
-            state.socket.end();
-            state.socket = null;
-        }
-        if (state.heartbeatTimer) { clearInterval(state.heartbeatTimer); state.heartbeatTimer = null; }
-        if (state.reconnectTimer) { clearTimeout(state.reconnectTimer); state.reconnectTimer = null; }
+    const client: SessionSocketState = {
+        socket: null,
+        heartbeatTimer: null,
+        reconnectTimer: null,
+        stopped: false,
+        onHeartbeatFallback: heartbeatFallback ?? null,
+        onDeliver: onDeliver ?? null,
+        onRpc: onRpc ?? null,
+        getPresence: getPresence ?? null,
+        stop: () => {
+            if (client.stopped) {
+                return;
+            }
+            client.stopped = true;
+            if (client.socket) {
+                send(client.socket, { type: 'goodbye' });
+                client.socket.end();
+                client.socket = null;
+            }
+            if (client.heartbeatTimer) { clearInterval(client.heartbeatTimer); client.heartbeatTimer = null; }
+            if (client.reconnectTimer) { clearTimeout(client.reconnectTimer); client.reconnectTimer = null; }
+            if (activeClient === client) {
+                activeClient = null;
+            }
+        },
     };
+    activeClient = client;
+    connect(client, helloPayload);
+
+    return client.stop;
 }
 
 /**
@@ -221,17 +245,18 @@ export function forwardSessionEventToDaemon(event: Record<string, unknown>): boo
     }
     // Logged at each exit so a silent drop is distinguishable from a call that never happened —
     // `send` swallows a socket that is not open, so without this the two look identical.
-    if (!state.socket) {
+    const socket = activeClient?.socket ?? null;
+    if (!socket) {
         logger.debug(`[UNIX CLIENT] forward ${String(event.t)} skipped: no socket`);
         return false;
     }
-    if (state.socket.readyState !== 'open') {
-        logger.debug(`[UNIX CLIENT] forward ${String(event.t)} skipped: socket state ${state.socket.readyState}`);
+    if (socket.readyState !== 'open') {
+        logger.debug(`[UNIX CLIENT] forward ${String(event.t)} skipped: socket state ${socket.readyState}`);
         return false;
     }
     // No log on the success path: this runs once per incoming update, and the volume would bury
     // the skips above, which are the ones worth seeing.
-    send(state.socket, { type: 'session-event', event });
+    send(socket, { type: 'session-event', event });
     return true;
 }
 
@@ -244,10 +269,11 @@ export function forwardSessionEventToDaemon(event: Record<string, unknown>): boo
  * reached the agent.
  */
 export function reportLanDelivery(localId: string, delivered: boolean): void {
-    if (!state.socket || state.socket.readyState !== 'open') {
+    const socket = activeClient?.socket ?? null;
+    if (!socket || socket.readyState !== 'open') {
         return;
     }
-    send(state.socket, { type: 'lan-delivered', localId, delivered });
+    send(socket, { type: 'lan-delivered', localId, delivered });
 }
 
 /**
