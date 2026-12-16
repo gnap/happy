@@ -79,6 +79,7 @@ import { readSessionKey, sessionKeyPath } from '@/api/sessionKeyPersistence';
 import { createOfflineSessionStub } from './offlineSessionStub';
 
 const TAG = 'offline-tag';
+const UID = 'uid-offline-tag';
 const KEY = new Uint8Array(32).fill(7);
 
 const envelope = (id: string, text: string) => ({ id, time: 1000, role: 'agent' as const, ev: { t: 'text' as const, text } });
@@ -137,7 +138,7 @@ describe('offline session stub', () => {
     });
 
     it('queues outbound messages to the durable outbox instead of dropping them', () => {
-        const stub = createOfflineSessionStub({ tag: TAG, site: 'machine-1', encryptionKey: KEY, encryptionVariant: 'legacy' });
+        const stub = createOfflineSessionStub({ tag: TAG, sessionUid: UID, site: 'machine-1', encryptionKey: KEY, encryptionVariant: 'legacy' });
 
         stub.sendSessionProtocolMessage(envelope('env-1', 'hello offline') as never);
 
@@ -157,7 +158,7 @@ describe('offline session stub', () => {
     });
 
     it('hands queued messages to the reconnected client as identical ciphertext', async () => {
-        const stub = createOfflineSessionStub({ tag: TAG, site: 'machine-1', encryptionKey: KEY, encryptionVariant: 'legacy' });
+        const stub = createOfflineSessionStub({ tag: TAG, sessionUid: UID, site: 'machine-1', encryptionKey: KEY, encryptionVariant: 'legacy' });
         stub.sendSessionProtocolMessage(envelope('env-1', 'one') as never);
         stub.sendSessionProtocolMessage(envelope('env-2', 'two') as never);
         const queued = loadOutbox(TAG).entries.map((e) => e.content);
@@ -208,7 +209,7 @@ describe('offline session stub', () => {
     });
 
     it('survives a crash: a fresh client replays what the (discarded) stub queued', async () => {
-        createOfflineSessionStub({ tag: TAG, site: 'machine-1', encryptionKey: KEY, encryptionVariant: 'legacy' })
+        createOfflineSessionStub({ tag: TAG, sessionUid: UID, site: 'machine-1', encryptionKey: KEY, encryptionVariant: 'legacy' })
             .sendSessionProtocolMessage(envelope('env-crash', 'survive') as never);
 
         // Simulate the reconnect building the client for the same tag.

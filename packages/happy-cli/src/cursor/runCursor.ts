@@ -22,6 +22,7 @@ import { expandEnvironmentVariables } from '@/utils/expandEnvVars';
 import { applyNetworkProxyPolicy, networkProxySettled, reassertNetworkProxy, resetNetworkProxyPolicy } from '@/utils/networkProxy';
 
 import { ApiClient } from '@/api/api';
+import { resolveSessionUid } from '@/api/sessionUid';
 import { logger } from '@/ui/logger';
 import { Credentials, readSettings, writeSessionPidFile, removeSessionPidFile } from '@/persistence';
 import { createSessionMetadata } from '@/utils/createSessionMetadata';
@@ -37,6 +38,7 @@ import type { BridgeInboundTurn } from '@/bridge/types';
 import { MessageBuffer } from '@/ui/ink/messageBuffer';
 import { CursorDisplay } from '@/ui/ink/CursorDisplay';
 import { notifyDaemonSessionStarted, notifyDaemonSessionEnding } from '@/daemon/controlClient';
+import { startUnixSocketClient, reportLanDelivery } from '@/daemon/unixSocketClient';
 import { registerKillSessionHandler } from '@/claude/registerKillSessionHandler';
 import { stopCaffeinate } from '@/utils/caffeinate';
 import { connectionState } from '@/utils/serverConnectionErrors';
@@ -421,14 +423,53 @@ export async function runCursor(opts: {
 
   // When started by the daemon, the machine is already registered — skip the redundant call.
   // Otherwise, parallelize machine registration and session creation since they are independent.
-  const [, response] = await Promise.all([
-    opts.startedBy === 'daemon'
-      ? Promise.resolve(null)
-      : api.getOrCreateMachine({ machineId, metadata: initialMachineMetadata }),
-    api.getOrCreateSession({ tag: sessionTag, site: machineId, metadata, state, existingEncryptionKey }),
-  ]);
+  const localFirstSupported = opts.startedBy === 'daemon' && process.env.HAPPY_LOCAL_FIRST === '1';
+  const serverAnswer = api.getOrCreateSession({
+    tag: sessionTag,
+    site: machineId,
+    metadata,
+    state,
+    existingEncryptionKey,
+  });
+  let response: Awaited<typeof serverAnswer>;
+  if (localFirstSupported) {
+    // The daemon has already minted the tag/uid and the create transaction is durable. Start
+    // from the local identity instead of waiting for a server round trip; the daemon's own
+    // server sink replays create/messages later. The background answer only settles the
+    // server id/seq for a process that later adopts it.
+    response = api.loadLocalSession({
+      tag: sessionTag,
+      site: machineId,
+      metadata,
+      state,
+      existingEncryptionKey,
+    });
+    serverAnswer.catch((error: unknown) => {
+      logger.debug('[cursor] Server create still pending for the local-first session:', error);
+    });
+  } else {
+    [, response] = await Promise.all([
+      opts.startedBy === 'daemon'
+        ? Promise.resolve(null)
+        : api.getOrCreateMachine({ machineId, metadata: initialMachineMetadata }),
+      serverAnswer,
+    ]);
+  }
 
-  const sessionId = response?.id ?? `offline-${sessionTag}`;
+  const reportIdentity: {
+    sessionTag: string;
+    sessionUid?: string;
+    serverSessionId?: string;
+    localFirst?: boolean;
+    adopted?: boolean;
+  } = {
+    sessionTag,
+    ...(response?.sessionUid !== undefined ? { sessionUid: response.sessionUid } : {}),
+    ...(response?.serverSessionId !== undefined ? { serverSessionId: response.serverSessionId } : {}),
+    localFirst: response?.localFirst === true,
+  };
+
+  const sessionId = response?.id ?? resolveSessionUid(sessionTag);
   step('sessionApi');
   logger.debug(`[cursor] Session: ${sessionId} (tag: ${sessionTag.slice(0, 8)}..., reused: ${tagReused})`);
   logger.debug(`[cursor] Workspace: ${workspacePath}`);
@@ -624,6 +665,7 @@ export async function runCursor(opts: {
 
   // Handle server unreachable - offline stub with hot reconnection
   let session: ApiSessionClient;
+  let restartLanSocket: () => void = () => {};
   const attachSessionMetadataListener = (s: ApiSessionClient) => {
     s.on('metadata-updated', () => {
       syncInMemoryModelFromSessionMetadata('metadata-updated');
@@ -636,6 +678,8 @@ export async function runCursor(opts: {
     metadata,
     state,
     response,
+    serverAnswer,
+    localFirst: response?.localFirst === true,
     existingEncryptionKey,
     site: machineId,
     initialLastSeq: opts.resumeAfterSeq,
@@ -649,6 +693,12 @@ export async function runCursor(opts: {
       registerKillSessionHandler(newSession.rpcHandlerManager, handleKillSession);
       syncInMemoryModelFromSessionMetadata('session-reconnect');
       syncInMemoryMaxModeFromSessionMetadata('session-reconnect');
+      if (reportIdentity.localFirst === true) {
+        reportIdentity.serverSessionId = newSession.sessionId;
+        reportIdentity.adopted = true;
+      }
+      reportToDaemon();
+      restartLanSocket();
     },
   });
   session = initialSession;
@@ -799,12 +849,39 @@ export async function runCursor(opts: {
   const DAEMON_REPORT_INTERVAL_MS = 30_000;
   const reportToDaemon = () => {
     if (!response) return;
-    notifyDaemonSessionStarted(session.sessionId, { ...metadata, hostPid: process.pid, sessionTag }).then((result) => {
+    notifyDaemonSessionStarted(session.sessionId, { ...metadata, hostPid: process.pid, sessionTag }, reportIdentity).then((result) => {
       if (result?.error) logger.debug(`[START] Daemon report failed:`, result.error);
     }).catch((err) => logger.debug('[START] Daemon report error:', err));
   };
   reportToDaemon();
   const daemonReportInterval = setInterval(reportToDaemon, DAEMON_REPORT_INTERVAL_MS);
+
+  // The daemon's LAN and relay readers reach a session through this socket: it registers the
+  // session with them, mirrors the log they page, and routes messages they send. Restarted on
+  // adoption so the daemon learns the server id and the socket is keyed by the new address.
+  let lanSocketStop: (() => void) | null = null;
+  restartLanSocket = () => {
+    lanSocketStop?.();
+    session.updateAgentState((state) => ({ ...state, lanSocket: true }));
+    lanSocketStop = startUnixSocketClient({
+      sessionId: session.sessionId,
+      pid: process.pid,
+      metadata,
+      ...reportIdentity,
+    }, reportToDaemon, (payload) => {
+      const delivered = session.deliverLanUserMessage(payload);
+      logger.debug(`[cursor] LAN user message ${delivered ? 'routed' : 'rejected (did not decrypt)'}`);
+      reportLanDelivery(payload.localId, delivered);
+    }, (rpc) => {
+      void session.rpcHandlerManager.handleRequest({
+        method: `${session.sessionId}:${rpc.method}`,
+        params: rpc.params ?? '',
+      });
+    }, () => session.getPresence());
+  };
+  restartLanSocket();
+  process.on('beforeExit', () => lanSocketStop?.());
+  process.on('exit', () => lanSocketStop?.());
 
   // Sync current PID to server metadata so App always sees the latest PID after respawn.
   session.updateMetadata((m) => ({ ...m, hostPid: process.pid }))

@@ -1096,4 +1096,57 @@ describe('runAcp', () => {
       { configId: 'mode', value: 'agent' },
     ]);
   });
+
+  it('starts local-first without waiting for the server create when the daemon allows it', async () => {
+    const previous = process.env.HAPPY_LOCAL_FIRST;
+    process.env.HAPPY_LOCAL_FIRST = '1';
+    const localSession = {
+      id: 'uid-local-1',
+      sessionUid: 'uid-local-1',
+      localFirst: true,
+      tag: 'tag-local-1',
+      site: 'machine-1',
+      seq: 0,
+      metadata: { path: '/tmp/repo', host: 'dev' },
+      metadataVersion: 0,
+      agentState: null,
+      agentStateVersion: 0,
+      encryptionKey: new Uint8Array(32),
+      encryptionVariant: 'legacy' as const,
+    };
+    const loadLocalSession = vi.fn(() => localSession);
+    mocks.mockApiCreate.mockResolvedValue({
+      getOrCreateMachine: mocks.mockGetOrCreateMachine,
+      getOrCreateSession: mocks.mockGetOrCreateSession,
+      loadLocalSession,
+    });
+
+    try {
+      const runPromise = runAcp({
+        credentials: { token: 'token', encryption: { type: 'legacy', secret: new Uint8Array(32) } },
+        agentName: 'opencode',
+        command: 'opencode',
+        args: ['--acp'],
+        startedBy: 'daemon',
+      });
+
+      await vi.waitFor(() => {
+        expect(loadLocalSession).toHaveBeenCalled();
+      });
+      expect(mocks.mockSetupOfflineReconnection).toHaveBeenCalledWith(expect.objectContaining({
+        response: localSession,
+        localFirst: true,
+        serverAnswer: expect.any(Promise),
+      }));
+
+      await vi.waitFor(() => {
+        expect(mocks.getKillHandler()).toBeTypeOf('function');
+      });
+      await mocks.getKillHandler()!();
+      await runPromise;
+    } finally {
+      if (previous === undefined) delete process.env.HAPPY_LOCAL_FIRST;
+      else process.env.HAPPY_LOCAL_FIRST = previous;
+    }
+  });
 });
