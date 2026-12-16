@@ -44,7 +44,8 @@ Happy session 进程里运行 Happy Agent loop，App 通过现有会话通道同
    并发子 agent，崩溃后持久化的 running 子 agent 需要启动对账；MCP client、question 工具和更完整
    toolset 尚未覆盖。
 6. **验证**：现有测试仅覆盖 harness helper（tools、toolPolicy、mapper、harnessEnv、foreignHarnesses），
-   缺少 `runHappyAgent.ts` 主循环与真实 E2E。主链路验证见下方“验证计划（当前路线）”。
+   仍缺 `runHappyAgent.ts` 主循环/集成单测和持久的自动化 E2E lane。2026-12-16 已在隔离 dev loop
+   跑通一次真实主链路 E2E（见下方验证记录）；主链路验证计划见下方“验证计划（当前路线）”。
 7. **计划/文档同步**：本节为当前事实源；`happy-agent-direct.md` 已关闭；旧 rig 下的
    `happy-agent-harness.md` §5–§8 仅作历史参考。
 
@@ -56,6 +57,17 @@ Happy session 进程里运行 Happy Agent loop，App 通过现有会话通道同
 - 外部 harness（Claude Code / Codex CLI）子 agent 与权限卡片；
 - 图片附件、subagent transcript 在刷新/重载后仍可读；
 - local-first 离线创建、daemon 重启后恢复 profile env 与主 agent 上下文。
+
+### 验证记录（2026-12-16）
+
+- 部署构建：`feature/cursor-agent` `0.14.0-626a4940c`；隔离 dev-loop daemon 从该 bundle 启动，
+  spawn `agent: happy-agent`（Anthropic profile env，local-first 接受 → server id 采纳）。
+- 真实 E2E（web App 通过隔离 server 驱动）通过：App 列出行并打开会话 → 发送 prompt 收到真实
+  provider 回复 `HAPPY-AGENT-E2E-OK` → 默认权限模式下 `bash` 工具请求出现在 App → 点击 Yes
+  批准后运行并回复 `HAPPY-AGENT-TOOL-DONE` → 长按 stop 结束长回复且不泄露完成标记。
+- 截图：`.dev-loop/artifacts/happy-agent-live-{open,reply,permission,tool,stop}.png`。
+- 仍未覆盖（需后续补自动化）：权限模式切换、session 级允许、profile env 中途切换、外部
+  harness 子 agent、图片附件、daemon 重启恢复。
 
 ---
 
