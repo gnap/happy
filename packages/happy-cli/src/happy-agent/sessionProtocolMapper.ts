@@ -1,0 +1,283 @@
+import { createId } from '@paralleldrive/cuid2';
+import { createEnvelope, type SessionEnvelope, type SessionTurnEndReason, type SessionTurnEndStatus } from '@slopus/happy-wire';
+import type { SessionEvent, SessionOutputBlock, SessionTokens } from '@slopus/happy-providers';
+
+const MAX_PREFLIGHT_ARGUMENT_LENGTH = 2000;
+
+function parseToolArguments(raw: string, fallbackName: string): Record<string, unknown> {
+    const trimmed = raw.trim();
+    if (!trimmed) {
+        return {};
+    }
+    try {
+        const parsed: unknown = JSON.parse(trimmed);
+        if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+            return parsed as Record<string, unknown>;
+        }
+        return { value: parsed };
+    } catch {
+        return { [fallbackName]: trimmed.slice(0, MAX_PREFLIGHT_ARGUMENT_LENGTH) };
+    }
+}
+
+function resultFromBlocks(blocks: readonly SessionOutputBlock[]): string | undefined {
+    const text = blocks
+        .filter((block): block is Extract<SessionOutputBlock, { type: 'text' }> => block.type === 'text')
+        .map((block) => block.text)
+        .join('\n')
+        .trim();
+    return text.length > 0 ? text : undefined;
+}
+
+/**
+ * Translates Agent Base's provider events into the Happy session protocol.
+ *
+ * Agent Base owns the durable loop and emits provider-neutral `SessionEvent`s. This mapper is
+ * the only place that knows the Happy envelope shapes for one harness: text and reasoning are
+ * buffered between flushes, tool calls are announced once their validated arguments arrive, and
+ * one Base turn becomes one `turn-start` / `turn-end` pair.
+ */
+export type HappyHarnessMapperOptions = {
+    /** Sub-agent id stamped on every envelope; absent for the main conversation. */
+    readonly subagent?: string;
+    /** Tool call that spawned this sub-agent, joined by SubagentRegistry. */
+    readonly taskCall?: string;
+};
+
+export class HappyHarnessSessionMapper {
+    private readonly subagent: string | undefined;
+    private readonly taskCall: string | undefined;
+    private started = false;
+    private turnId: string | null = null;
+    private lastTime = 0;
+    private outputText = '';
+    private thinkingText = '';
+    private readonly toolNames = new Map<string, string>();
+    private readonly toolArguments = new Map<string, string>();
+    private readonly announcedTools = new Set<string>();
+    private inferenceTokens: SessionTokens | undefined;
+
+    constructor(options: HappyHarnessMapperOptions = {}) {
+        this.subagent = options.subagent;
+        this.taskCall = options.taskCall;
+    }
+
+    private envelopeOptions(turn?: string, time?: number, extra?: { delivery?: 'steer' | 'queue' }): {
+        turn?: string;
+        time: number;
+        subagent?: string;
+        taskCall?: string;
+        delivery?: 'steer' | 'queue';
+    } {
+        return {
+            ...(turn === undefined ? {} : { turn }),
+            time: time ?? this.nextTime(),
+            ...(this.subagent === undefined ? {} : { subagent: this.subagent }),
+            ...(this.taskCall === undefined ? {} : { taskCall: this.taskCall }),
+            ...(extra?.delivery === undefined ? {} : { delivery: extra.delivery }),
+        };
+    }
+
+    private nextTime(): number {
+        this.lastTime = Math.max(this.lastTime + 1, Date.now());
+        return this.lastTime;
+    }
+
+    private whenTurnStarted(): { turn: string; time: number; subagent?: string; taskCall?: string } | null {
+        if (this.turnId === null) {
+            return null;
+        }
+        return {
+            turn: this.turnId,
+            time: this.nextTime(),
+            ...(this.subagent === undefined ? {} : { subagent: this.subagent }),
+            ...(this.taskCall === undefined ? {} : { taskCall: this.taskCall }),
+        };
+    }
+
+    startSession(): SessionEnvelope[] {
+        if (this.started) {
+            return [];
+        }
+        this.started = true;
+        return [createEnvelope('agent', { t: 'start' }, this.envelopeOptions(undefined, this.nextTime()))];
+    }
+
+    startTurn(): SessionEnvelope[] {
+        if (this.turnId !== null) {
+            return [];
+        }
+        this.turnId = createId();
+        this.inferenceTokens = undefined;
+        this.toolNames.clear();
+        this.toolArguments.clear();
+        this.announcedTools.clear();
+        return [createEnvelope('agent', { t: 'turn-start' }, this.envelopeOptions(this.turnId, this.nextTime()))];
+    }
+
+    hasOpenTurn(): boolean {
+        return this.turnId !== null;
+    }
+
+    noteInferenceTokens(tokens: SessionTokens | undefined): void {
+        if (tokens !== undefined) {
+            this.inferenceTokens = tokens;
+        }
+    }
+
+    flush(): SessionEnvelope[] {
+        const when = this.whenTurnStarted();
+        if (when === null) {
+            this.outputText = '';
+            this.thinkingText = '';
+            return [];
+        }
+        const envelopes: SessionEnvelope[] = [];
+        if (this.thinkingText.length > 0) {
+            envelopes.push(createEnvelope('agent', { t: 'text', text: this.thinkingText, thinking: true }, when));
+            this.thinkingText = '';
+        }
+        if (this.outputText.length > 0) {
+            envelopes.push(createEnvelope('agent', { t: 'text', text: this.outputText }, when));
+            this.outputText = '';
+        }
+        return envelopes;
+    }
+
+    /** Flush buffered text; used by the runner's periodic text timer. */
+    flushText(): SessionEnvelope[] {
+        return this.flush();
+    }
+
+    mapEvent(event: SessionEvent): SessionEnvelope[] {
+        if (event.type === 'text_delta') {
+            if (event.delta.length > 0) {
+                this.outputText += event.delta;
+            }
+            return [];
+        }
+        if (event.type === 'text_end') {
+            return this.flush();
+        }
+        if (event.type === 'reasoning_delta') {
+            this.thinkingText += event.delta;
+            return [];
+        }
+        if (event.type === 'reasoning_end') {
+            return this.flush();
+        }
+        if (event.type === 'block_reset') {
+            // A provider retry rewinds tentative output; drop what has not been sent yet.
+            this.outputText = '';
+            this.thinkingText = '';
+            return [];
+        }
+        if (event.type === 'toolcall_start') {
+            const flushed = this.flush();
+            this.toolNames.set(event.callId, event.name);
+            this.toolArguments.set(event.callId, '');
+            return flushed;
+        }
+        if (event.type === 'toolcall_delta') {
+            this.toolArguments.set(event.callId, (this.toolArguments.get(event.callId) ?? '') + event.delta);
+            return [];
+        }
+        if (event.type === 'toolcall_end') {
+            const flushed = this.flush();
+            const when = this.whenTurnStarted();
+            if (when === null) {
+                return flushed;
+            }
+            const name = this.toolNames.get(event.callId) ?? 'tool';
+            const args = parseToolArguments(event.arguments, name);
+            if (this.announcedTools.has(event.callId)) {
+                return flushed;
+            }
+            this.announcedTools.add(event.callId);
+            return [
+                ...flushed,
+                createEnvelope('agent', {
+                    t: 'tool-call-start',
+                    call: event.callId,
+                    name,
+                    title: name,
+                    description: name,
+                    args,
+                }, when),
+            ];
+        }
+        if (event.type === 'toolcall_result_end') {
+            const flushed = this.flush();
+            const when = this.whenTurnStarted();
+            if (when === null) {
+                return flushed;
+            }
+            const result = resultFromBlocks(event.content);
+            return [
+                ...flushed,
+                createEnvelope('agent', {
+                    t: 'tool-call-end',
+                    call: event.callId,
+                    ...(result === undefined ? {} : { result }),
+                }, when),
+            ];
+        }
+        if (event.type === 'done') {
+            if (event.state !== 'cancelled' && event.state !== 'error') {
+                this.noteInferenceTokens(event.tokens);
+            }
+            return [];
+        }
+        return [];
+    }
+
+    /** Emit the result half of a client-owned tool call once Base has committed it. */
+    toolResult(callId: string, content: readonly SessionOutputBlock[], isError?: boolean): SessionEnvelope[] {
+        const flushed = this.flush();
+        const when = this.whenTurnStarted();
+        if (when === null) {
+            return flushed;
+        }
+        const result = resultFromBlocks(content);
+        const payload = result === undefined
+            ? (isError ? { isError: true } : undefined)
+            : (isError ? { isError: true, result } : result);
+        return [
+            ...flushed,
+            createEnvelope('agent', {
+                t: 'tool-call-end',
+                call: callId,
+                ...(payload === undefined ? {} : { result: payload }),
+            }, when),
+        ];
+    }
+
+    endTurn(
+        status: SessionTurnEndStatus,
+        options?: { reason?: SessionTurnEndReason; usage?: SessionTokens },
+    ): SessionEnvelope[] {
+        const flushed = this.flush();
+        if (this.turnId === null) {
+            return flushed;
+        }
+        const turnId = this.turnId;
+        this.turnId = null;
+        const tokens = options?.usage ?? this.inferenceTokens;
+        const usage = tokens === undefined
+            ? undefined
+            : {
+                  input_tokens: tokens.input,
+                  output_tokens: tokens.output,
+                  context_size: tokens.input + tokens.output,
+              };
+        return [
+            ...flushed,
+            createEnvelope('agent', {
+                t: 'turn-end',
+                status,
+                ...(options?.reason === undefined ? {} : { reason: options.reason }),
+                ...(usage === undefined ? {} : { usage }),
+            }, this.envelopeOptions(turnId, this.nextTime())),
+        ];
+    }
+}

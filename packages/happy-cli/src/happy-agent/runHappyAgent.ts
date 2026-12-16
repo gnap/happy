@@ -1,0 +1,822 @@
+import { createHash, randomUUID } from 'node:crypto';
+import { mkdir, readFile, writeFile } from 'node:fs/promises';
+import { join } from 'node:path';
+
+import { createId } from '@paralleldrive/cuid2';
+import { createRootContext } from '@steve.kite/stdlib';
+import {
+    AgentStorage,
+    AgentSystemLocal,
+    AgentProviders,
+    currentAgentEnvironment,
+    openAgentSQLiteDatabase,
+    type Agent,
+    type AgentModule,
+    type AnyAgentTool,
+} from '@slopus/happy-agent-base';
+import { Type } from '@sinclair/typebox';
+import type { SessionInputBlock } from '@slopus/happy-providers';
+import { createEnvelope, type SessionEnvelope } from '@slopus/happy-wire';
+import { agentPermissionMode, defineAgentTool } from '@slopus/happy-agent-base';
+
+import { ApiClient } from '@/api/api';
+import type { ApiSessionClient } from '@/api/apiSession';
+import { getUserMessageFiles, getUserMessageText, type Metadata, type UserMessage } from '@/api/types';
+import { configuration } from '@/configuration';
+import { notifyDaemonSessionStarted } from '@/daemon/controlClient';
+import { initialMachineMetadata } from '@/daemon/run';
+import { reportLanDelivery, startUnixSocketClient } from '@/daemon/unixSocketClient';
+import { registerKillSessionHandler } from '@/claude/registerKillSessionHandler';
+import { Credentials, readSettings, removeSessionPidFile, writeSessionPidFile, type SandboxConfig } from '@/persistence';
+import { logger } from '@/ui/logger';
+import { createSessionMetadata } from '@/utils/createSessionMetadata';
+import { applyProfileEnvToProcess } from '@/utils/profileEnv';
+import { setupOfflineReconnection } from '@/utils/setupOfflineReconnection';
+
+import {
+    HAPPY_AGENT_PROVIDER_ID,
+    normalizeHappyAgentEffort,
+    resolveHappyHarnessRuntime,
+    type HappyHarnessRuntimeConfig,
+} from './harnessEnv';
+import {
+    DEFAULT_HAPPY_AGENT_OPERATING_MODE,
+    HAPPY_AGENT_OPERATING_MODES,
+    toAgentPermissionMode,
+    toAppPermissionMode,
+} from './permissions';
+import { HappyHarnessSessionMapper } from './sessionProtocolMapper';
+import { HappyAgentPermissionHandler } from './permissionHandler';
+import { authorizeHappyToolCall } from './toolPolicy';
+import { createHappyHarnessTools } from './tools';
+import { createForeignHarnesses, type ForeignPermissionAsker } from './foreignHarnesses';
+import type { PermissionResult } from '@/utils/BasePermissionHandler';
+
+const SYSTEM_PROMPT = [
+    'You are Happy Agent, a coding agent running inside a Happy CLI session.',
+    'Work in the current workspace and answer the user directly.',
+    'The session is visible in Happy; keep your responses useful to the person following along.',
+].join('\n');
+
+export interface RunHappyAgentOptions {
+    credentials: Credentials;
+    startedBy?: 'daemon' | 'terminal';
+    resumeSessionTag?: string;
+    resumeAfterSeq?: number;
+    verbose?: boolean;
+    sandboxOverride?: SandboxConfig;
+}
+
+type ChildAgentEntry = {
+    readonly mapper: HappyHarnessSessionMapper;
+    readonly harness: string;
+    readonly model: string;
+    readonly modelLabel: string;
+    readonly description: string;
+    readonly taskCall: string;
+    readonly startedAt: number;
+    text: string;
+    error: string | undefined;
+};
+
+function errorMessage(error: unknown): string {
+    return error instanceof Error ? error.message : String(error);
+}
+
+function modelLabel(model: string): string {
+    const slash = model.indexOf('/');
+    return slash >= 0 && slash < model.length - 1 ? model.slice(slash + 1) : model;
+}
+
+function truncateToolText(text: string, max = 30_000): string {
+    return text.length <= max ? text : `${text.slice(0, max)}\n…[truncated ${text.length - max} chars]`;
+}
+
+/** Opaque, secret-free identity of the provider environment a message runs under. */
+function providerEnvSignature(env: NodeJS.ProcessEnv): string {
+    const entries = Object.entries(env)
+        .filter(([key, value]) => typeof value === 'string' && (
+            key.startsWith('ANTHROPIC_')
+            || key.startsWith('CLAUDE_CODE_')
+            || key.startsWith('OPENAI_')
+            || key.startsWith('CODEX_')
+            || key.startsWith('AZURE_OPENAI_')
+        ))
+        .sort(([a], [b]) => a.localeCompare(b));
+    return `happy-${createHash('sha256').update(JSON.stringify(entries)).digest('hex').slice(0, 24)}`;
+}
+
+function effortLabel(effort: string): string {
+    return effort.charAt(0).toUpperCase() + effort.slice(1);
+}
+
+function resolveRequestedModel(requested: string | null | undefined, runtime: HappyHarnessRuntimeConfig): string {
+    const trimmed = requested?.trim();
+    if (!trimmed || trimmed === 'default') {
+        return runtime.model;
+    }
+    return trimmed;
+}
+
+async function readMainAgentId(file: string): Promise<string | undefined> {
+    try {
+        const value = (await readFile(file, 'utf8')).trim();
+        return value.length > 0 ? value : undefined;
+    } catch {
+        return undefined;
+    }
+}
+
+export async function runHappyAgent(opts: RunHappyAgentOptions): Promise<void> {
+    const verbose = opts.verbose === true;
+    const sessionTag = opts.resumeSessionTag?.trim() || randomUUID();
+
+    // The provider is resolved before the session so a missing App profile fails with a clear
+    // message instead of leaving a session that cannot answer.
+    let runtime = await resolveHappyHarnessRuntime(process.env);
+    logger.debug(`[happy-agent] provider=${runtime.kind} model=${runtime.model}`);
+
+    const api = await ApiClient.create(opts.credentials);
+    const settings = await readSettings();
+    if (!settings?.machineId) {
+        throw new Error('No machine ID found in settings');
+    }
+
+    const { state, metadata: baseMetadata } = createSessionMetadata({
+        flavor: 'happy-agent',
+        machineId: settings.machineId,
+        startedBy: opts.startedBy,
+        sessionTag,
+        sandbox: opts.sandboxOverride ?? settings.sandboxConfig,
+    });
+
+    const thoughtLevels = runtime.models[0]?.effortLevels.map((effort) => ({
+        code: effort,
+        value: effortLabel(effort),
+    })) ?? [];
+    const metadata: Metadata = {
+        ...baseMetadata,
+        models: runtime.models.map((model) => ({
+            code: model.id,
+            value: model.name,
+        })),
+        currentModelCode: runtime.model,
+        sessionModel: runtime.modelName,
+        operatingModes: [...HAPPY_AGENT_OPERATING_MODES],
+        currentOperatingModeCode: DEFAULT_HAPPY_AGENT_OPERATING_MODE,
+        ...(thoughtLevels.length > 0 ? {
+            thoughtLevels,
+            currentThoughtLevelCode: runtime.defaultEffort,
+        } : {}),
+    };
+    const daemonMetadata: Metadata = {
+        ...metadata,
+        hostPid: process.pid,
+        sessionTag,
+    };
+
+    let reportToDaemonInterval: ReturnType<typeof setInterval> | null = null;
+    const reportSessionToDaemon = (sessionId: string) => {
+        notifyDaemonSessionStarted(sessionId, daemonMetadata, reportIdentity).catch((err) =>
+            logger.debug('[happy-agent] Failed to report session to daemon:', err),
+        );
+    };
+
+    const localFirstSupported = opts.startedBy === 'daemon' && process.env.HAPPY_LOCAL_FIRST === '1';
+    const serverAnswer = api.getOrCreateSession({ tag: sessionTag, site: settings.machineId, metadata, state });
+    let response: Awaited<typeof serverAnswer>;
+    if (localFirstSupported) {
+        response = api.loadLocalSession({
+            tag: sessionTag,
+            site: settings.machineId,
+            metadata,
+            state,
+        });
+        serverAnswer.catch((error: unknown) => {
+            logger.debug('[happy-agent] Server create still pending for the local-first session:', error);
+        });
+    } else {
+        [, response] = await Promise.all([
+            opts.startedBy === 'daemon'
+                ? Promise.resolve(null)
+                : api.getOrCreateMachine({ machineId: settings.machineId, metadata: initialMachineMetadata }),
+            serverAnswer,
+        ]);
+    }
+    if (response) {
+        logger.debug(`[happy-agent] Happy Session ID: ${response.id}`);
+    }
+
+    const reportIdentity: {
+        sessionTag: string;
+        sessionUid?: string;
+        serverSessionId?: string;
+        localFirst?: boolean;
+        adopted?: boolean;
+    } = {
+        sessionTag,
+        ...(response?.sessionUid !== undefined ? { sessionUid: response.sessionUid } : {}),
+        ...(response?.serverSessionId !== undefined ? { serverSessionId: response.serverSessionId } : {}),
+        localFirst: response?.localFirst === true,
+    };
+
+    const mapper = new HappyHarnessSessionMapper();
+    const childAgents = new Map<string, ChildAgentEntry>();
+    let session: ApiSessionClient;
+    let harnessAgent: Agent<AnyAgentTool, any> | null = null;
+    let permissionHandler: HappyAgentPermissionHandler | null = null;
+    let system: AgentSystemLocal<any> | null = null;
+    let databaseConnection: Awaited<ReturnType<typeof openAgentSQLiteDatabase>> | null = null;
+    const agentSystemCtx = createRootContext().named('happy-agent');
+    let mainAgentId: string | undefined;
+    let shouldExit = false;
+    let resolveExit!: () => void;
+    const exitPromise = new Promise<void>((resolve) => {
+        resolveExit = resolve;
+    });
+    let userMessageHandler: ((message: UserMessage) => void) | null = null;
+    const lanSocketRef: { stop: (() => void) | null } = { stop: null };
+
+    const sendEnvelopes = (envelopes: SessionEnvelope[]) => {
+        for (const envelope of envelopes) {
+            if (verbose) {
+                logger.debug(`[happy-agent] envelope ${envelope.ev.t}${envelope.turn ? ` turn=${envelope.turn}` : ''}`);
+            }
+            session.sendSessionProtocolMessage(envelope);
+        }
+        if (envelopes.length > 0) {
+            void session.flush().catch((error) => logger.debug('[happy-agent] flush failed:', error));
+        }
+    };
+
+    const startLanSocket = () => {
+        lanSocketRef.stop?.();
+        session.updateAgentState((current) => ({ ...current, lanSocket: true }));
+        lanSocketRef.stop = startUnixSocketClient({
+            sessionId: session.sessionId,
+            pid: process.pid,
+            metadata,
+            ...reportIdentity,
+        }, () => reportSessionToDaemon(session.sessionId), (payload) => {
+            const delivered = session.deliverLanUserMessage(payload);
+            logger.debug(`[happy-agent] LAN user message ${delivered ? 'routed' : 'rejected (did not decrypt)'}`);
+            reportLanDelivery(payload.localId, delivered);
+        }, (rpc) => {
+            void session.rpcHandlerManager.handleRequest({
+                method: `${session.sessionId}:${rpc.method}`,
+                params: rpc.params ?? '',
+            });
+        }, () => session.getPresence());
+    };
+
+    function handleAbort(): Promise<void> {
+        permissionHandler?.reset();
+        if (!harnessAgent) {
+            return Promise.resolve();
+        }
+        return harnessAgent.abort(agentSystemCtx).catch((error) => {
+            logger.debug('[happy-agent] abort failed:', error);
+        });
+    }
+
+    const registerSessionHandlers = (target: ApiSessionClient) => {
+        target.rpcHandlerManager.registerHandler('abort', handleAbort);
+        registerKillSessionHandler(target.rpcHandlerManager, async () => {
+            triggerExit('kill');
+            await handleAbort();
+        });
+    };
+
+    const { session: initialSession, reconnectionHandle } = setupOfflineReconnection({
+        api,
+        sessionTag,
+        metadata,
+        state,
+        response,
+        serverAnswer,
+        localFirst: response?.localFirst === true,
+        site: settings.machineId,
+        initialLastSeq: opts.resumeAfterSeq,
+        onSessionSwap: (newSession) => {
+            session = newSession;
+            if (userMessageHandler) {
+                newSession.onUserMessage(userMessageHandler);
+            }
+            permissionHandler?.updateSession(newSession);
+            registerSessionHandlers(newSession);
+            if (reportIdentity.localFirst === true) {
+                reportIdentity.serverSessionId = newSession.sessionId;
+                reportIdentity.adopted = true;
+            }
+            reportSessionToDaemon(newSession.sessionId);
+            startLanSocket();
+            if (reportToDaemonInterval === null) {
+                reportToDaemonInterval = setInterval(() => reportSessionToDaemon(session.sessionId), 60_000);
+            }
+        },
+    });
+    session = initialSession;
+    permissionHandler = new HappyAgentPermissionHandler(session);
+
+    if (response) {
+        reportSessionToDaemon(session.sessionId);
+        reportToDaemonInterval = setInterval(() => reportSessionToDaemon(session.sessionId), 60_000);
+    }
+
+    // Each Happy session owns its own durable Happy Agent store, isolated by its private tag.
+    const sessionStateDir = join(configuration.happyHomeDir, 'happy-agent', sessionTag);
+    await mkdir(sessionStateDir, { recursive: true, mode: 0o700 });
+    const mainAgentIdFile = join(sessionStateDir, 'main-agent-id');
+    mainAgentId = await readMainAgentId(mainAgentIdFile);
+    databaseConnection = await openAgentSQLiteDatabase(join(sessionStateDir, 'agents.sqlite'));
+    const storage = new AgentStorage({
+        database: databaseConnection.database,
+        // openAgentSQLiteDatabase already holds the database's kernel-backed process lock.
+        acquireLock: async () => ({ release: async () => {} }),
+    });
+
+    const askForeignPermission: ForeignPermissionAsker = async (harnessId, question, signal) => {
+        if (!permissionHandler) return 'deny';
+        if (signal.aborted) return 'cancelled';
+        const callId = createId();
+        try {
+            const result = await new Promise<PermissionResult>((resolvePermission, rejectPermission) => {
+                const onAbort = () => rejectPermission(new Error('Permission request aborted'));
+                signal.addEventListener('abort', onAbort, { once: true });
+                permissionHandler!.requestPermission(callId, `${harnessId}:permission`, {
+                    action: question.action,
+                    allowForSession: question.allowForSession,
+                }).then(resolvePermission, rejectPermission).finally(() => {
+                    signal.removeEventListener('abort', onAbort);
+                });
+            });
+            if (result.decision === 'approved_for_session') return 'allow_for_session';
+            if (result.decision === 'approved') return 'allow_once';
+            if (result.decision === 'abort') return 'cancelled';
+            return 'deny';
+        } catch {
+            return signal.aborted ? 'cancelled' : 'deny';
+        }
+    };
+    const harnessStateRoot = join(sessionStateDir, 'harnesses');
+    let foreignHarnesses = createForeignHarnesses(harnessStateRoot, process.env, askForeignPermission);
+
+    const providers = new AgentProviders();
+    providers.add(HAPPY_AGENT_PROVIDER_ID, runtime.provider, runtime.kind);
+    const registeredHarnessIds = new Set<string>();
+    for (const harness of foreignHarnesses) {
+        providers.add(harness.id, () => harness.createProvider(process.env), 'foreign');
+        registeredHarnessIds.add(harness.id);
+    }
+    const allModels = [...runtime.models, ...foreignHarnesses.flatMap((harness) => harness.models)];
+    const happyTools = createHappyHarnessTools();
+
+    const routeForAgent = (agentId: string): { target: HappyHarnessSessionMapper; child: ChildAgentEntry | undefined; main: boolean } | undefined => {
+        if (mainAgentId !== undefined && agentId === mainAgentId) {
+            return { target: mapper, child: undefined, main: true };
+        }
+        const child = childAgents.get(agentId);
+        return child === undefined ? undefined : { target: child.mapper, child, main: false };
+    };
+
+    const harnessModule: AgentModule = {
+        name: 'happy-harness',
+        beforeStart: () => ({
+            instructions: () => SYSTEM_PROMPT,
+            tools: () => happyTools,
+            beforeToolCall: async (_hookCtx, scope, call) => {
+                if (routeForAgent(scope.agent.id) === undefined) return undefined;
+                return await authorizeHappyToolCall(
+                    scope.agent.permissionMode,
+                    call.callId,
+                    call.tool.name,
+                    call.arguments,
+                    async (callId, toolName, input) => {
+                        if (!permissionHandler) {
+                            throw new Error('Permission handler is not ready');
+                        }
+                        return await permissionHandler.requestPermission(callId, toolName, input);
+                    },
+                );
+            },
+            onEvent: (_hookCtx, scope, event) => {
+                const route = routeForAgent(scope.agent.id);
+                if (!route) return;
+                if (route.child && event.type === 'text_delta') {
+                    route.child.text += event.delta;
+                }
+                sendEnvelopes(route.target.mapEvent(event));
+            },
+            beforeTurn: (_hookCtx, scope) => {
+                const route = routeForAgent(scope.agent.id);
+                if (route) {
+                    sendEnvelopes(route.target.startTurn());
+                }
+                return undefined;
+            },
+            afterInference: (_hookCtx, scope, inference) => {
+                routeForAgent(scope.agent.id)?.target.noteInferenceTokens(inference.tokens);
+            },
+            afterToolCall: (_hookCtx, scope, outcome) => {
+                const route = routeForAgent(scope.agent.id);
+                if (!route) return;
+                sendEnvelopes(route.target.toolResult(outcome.callId, outcome.content, outcome.isError));
+            },
+            afterTurn: (_hookCtx, scope, turn) => {
+                const route = routeForAgent(scope.agent.id);
+                if (route) {
+                    sendEnvelopes(route.target.endTurn(
+                        turn.aborted ? 'cancelled' : 'completed',
+                        { reason: turn.aborted ? 'aborted' : 'completed' },
+                    ));
+                    if (route.main) {
+                        session.sendSessionEvent({ type: 'ready' });
+                    }
+                }
+                return undefined;
+            },
+            afterAgentSettled: (_hookCtx, scope, settlement) => {
+                const route = routeForAgent(scope.agent.id);
+                if (!route) return;
+                if (settlement.error !== undefined && route.child) {
+                    route.child.error = settlement.error;
+                }
+                if (route.target.hasOpenTurn()) {
+                    sendEnvelopes(route.target.endTurn(
+                        settlement.error ? 'failed' : 'completed',
+                        { reason: settlement.error ? 'error' : 'completed' },
+                    ));
+                }
+                if (route.main) {
+                    if (settlement.error) {
+                        logger.warn(`[happy-agent] run failed: ${settlement.error}`);
+                    }
+                    session.sendSessionEvent({ type: 'ready' });
+                }
+            },
+        }),
+    };
+
+    system = await AgentSystemLocal.create(agentSystemCtx, storage, {
+        modules: [harnessModule],
+        providers,
+        provider: HAPPY_AGENT_PROVIDER_ID,
+        models: allModels,
+    });
+
+    if (mainAgentId !== undefined) {
+        const existing = await system.config(agentSystemCtx, mainAgentId);
+        if (existing) {
+            harnessAgent = await system.resolve(agentSystemCtx, mainAgentId);
+        }
+    }
+    if (!harnessAgent) {
+        const id = mainAgentId ?? createId();
+        mainAgentId = id;
+        harnessAgent = await system.create(agentSystemCtx, {
+            environment: currentAgentEnvironment(),
+        }, { id });
+        await writeFile(mainAgentIdFile, id, { mode: 0o600 });
+    }
+
+    const createAgentTool = defineAgentTool({
+        name: 'create_agent',
+        description: [
+            'Create a sub-agent for one task on the Happy harness or an external harness available in this session.',
+            'The tool waits for the sub-agent to finish and returns its final output.',
+            `Available harnesses: happy${foreignHarnesses.length > 0 ? `, ${foreignHarnesses.map((harness) => harness.id).join(', ')}` : ''}.`,
+        ].join(' '),
+        parameters: Type.Object({
+            prompt: Type.String({ description: 'The task for the sub-agent.' }),
+            description: Type.Optional(Type.String({ description: 'Short label shown in the sub-agent list.' })),
+            harness: Type.Optional(Type.String({ description: 'Harness id; defaults to happy.' })),
+            model: Type.Optional(Type.String({ description: 'Model id for the chosen harness; defaults to that harness default.' })),
+            effort: Type.Optional(Type.String({ description: 'Reasoning effort for the sub-agent.' })),
+        }),
+        returnType: Type.Object({
+            agent_id: Type.String(),
+            harness: Type.String(),
+            model: Type.String(),
+            output: Type.String(),
+        }),
+        shouldReviewInAutoMode: () => true,
+        async execute(toolCtx, args, call) {
+            if (!system || !agentSystemCtx) {
+                throw new Error('Agent system is not ready.');
+            }
+            const requestedHarness = (args.harness?.trim() || 'happy').toLowerCase();
+            let providerId: string;
+            let model: string;
+            let harnessLabel: string;
+            if (requestedHarness === 'happy' || requestedHarness === 'happy-agent') {
+                providerId = HAPPY_AGENT_PROVIDER_ID;
+                model = args.model?.trim() || runtime.model;
+                harnessLabel = 'Happy Agent';
+            } else {
+                const foreign = foreignHarnesses.find(
+                    (candidate) => candidate.id === requestedHarness || candidate.type === requestedHarness,
+                );
+                if (!foreign) {
+                    const available = ['happy', ...foreignHarnesses.map((harness) => harness.id)].join(', ');
+                    throw new Error(`Unknown harness "${args.harness}". Available harnesses: ${available}.`);
+                }
+                providerId = foreign.id;
+                const requestedModel = args.model?.trim();
+                if (requestedModel) {
+                    const match = foreign.models.find(
+                        (candidate) => candidate.id === requestedModel || candidate.id.endsWith(`/${requestedModel}`),
+                    );
+                    model = match?.id ?? requestedModel;
+                } else {
+                    model = foreign.defaultModel;
+                }
+                if (!model) {
+                    throw new Error(`Harness "${foreign.id}" has no available models.`);
+                }
+                harnessLabel = foreign.label;
+            }
+
+            const childId = createId();
+            const taskCall = call.id;
+            const description = args.description?.trim()
+                || args.prompt.trim().split(/\r?\n/)[0]?.slice(0, 80)
+                || `${harnessLabel} sub-agent`;
+            const childMapper = new HappyHarnessSessionMapper({ subagent: childId, taskCall });
+            const childEntry: ChildAgentEntry = {
+                mapper: childMapper,
+                harness: harnessLabel,
+                model: providerId,
+                modelLabel: model,
+                description,
+                taskCall,
+                startedAt: Date.now(),
+                text: '',
+                error: undefined,
+            };
+            childAgents.set(childId, childEntry);
+            session.updateSubagent({
+                id: childId,
+                taskCall,
+                agentType: harnessLabel,
+                description,
+                status: 'running',
+                startedAt: childEntry.startedAt,
+                updatedAt: childEntry.startedAt,
+                model: modelLabel(model),
+            });
+            sendEnvelopes(childMapper.startSession());
+
+            let child: Agent<AnyAgentTool, any> | null = null;
+            const lifetime = toolCtx.lifetime;
+            const onAbort = () => {
+                if (child) {
+                    void child.abort(agentSystemCtx).catch(() => {});
+                }
+            };
+            lifetime?.addEventListener('abort', onAbort, { once: true });
+            try {
+                if (lifetime?.aborted) {
+                    throw new Error('Sub-agent was aborted.');
+                }
+                child = await system.create(agentSystemCtx, {
+                    environment: currentAgentEnvironment(),
+                }, {
+                    id: childId,
+                    ...(mainAgentId !== undefined ? { parent: mainAgentId } : {}),
+                });
+                const effort = normalizeHappyAgentEffort(args.effort) ?? runtime.defaultEffort;
+                const permissionMode = agentPermissionMode(toolCtx);
+                await child.send(agentSystemCtx, {
+                    role: 'user',
+                    content: [{ type: 'text', text: args.prompt }],
+                }, {
+                    provider: providerId,
+                    model,
+                    effort,
+                    permissionMode,
+                });
+                await child.waitForIdle();
+                if (childEntry.error) {
+                    throw new Error(childEntry.error);
+                }
+                const output = childEntry.text.trim();
+                session.updateSubagent({
+                    id: childId,
+                    taskCall,
+                    agentType: harnessLabel,
+                    description,
+                    status: 'completed',
+                    startedAt: childEntry.startedAt,
+                    updatedAt: Date.now(),
+                    model: modelLabel(model),
+                });
+                sendEnvelopes([createEnvelope('agent', { t: 'stop' }, { subagent: childId, taskCall })]);
+                return { agent_id: childId, harness: harnessLabel, model, output };
+            } catch (error) {
+                const aborted = lifetime?.aborted === true;
+                session.updateSubagent({
+                    id: childId,
+                    taskCall,
+                    agentType: harnessLabel,
+                    description,
+                    status: aborted ? 'interrupted' : 'failed',
+                    startedAt: childEntry.startedAt,
+                    updatedAt: Date.now(),
+                    model: modelLabel(model),
+                });
+                if (childMapper.hasOpenTurn()) {
+                    sendEnvelopes(childMapper.endTurn(aborted ? 'cancelled' : 'failed', {
+                        reason: aborted ? 'aborted' : 'error',
+                    }));
+                }
+                sendEnvelopes([createEnvelope('agent', { t: 'stop' }, { subagent: childId, taskCall })]);
+                throw error instanceof Error ? error : new Error(String(error));
+            } finally {
+                lifetime?.removeEventListener('abort', onAbort);
+                childAgents.delete(childId);
+                if (child) {
+                    await child.abort(agentSystemCtx).catch(() => {});
+                }
+                await system.delete(agentSystemCtx, childId).catch(() => {});
+            }
+        },
+        toLLM(result) {
+            const output = result.output || '[no output]';
+            return [{
+                type: 'text',
+                text: truncateToolText(`Sub-agent ${result.agent_id} (${result.harness} · ${result.model}) finished:\n${output}`),
+            }];
+        },
+    });
+    happyTools.push(createAgentTool);
+
+    let currentModel = runtime.model;
+    let currentProfileSignature = providerEnvSignature(process.env);
+    const handleUserMessage = async (message: UserMessage): Promise<void> => {
+        if (!harnessAgent) return;
+        const blocks: SessionInputBlock[] = [];
+        const text = getUserMessageText(message);
+        if (text) {
+            blocks.push({ type: 'text', text });
+        }
+        for (const file of getUserMessageFiles(message) ?? []) {
+            if (file.mimeType.startsWith('image/')) {
+                blocks.push({ type: 'image', data: file.data, mimeType: file.mimeType });
+            } else {
+                blocks.push({ type: 'text', text: `[Attached file: ${file.name} (${file.mimeType}, ${file.size} bytes)]` });
+            }
+        }
+        if (blocks.length === 0) return;
+
+        let profileChanged = false;
+        if (message.meta?.environmentVariables) {
+            applyProfileEnvToProcess(message.meta.environmentVariables);
+            const nextSignature = providerEnvSignature(process.env);
+            if (nextSignature !== currentProfileSignature) {
+                try {
+                    const nextRuntime = await resolveHappyHarnessRuntime(process.env);
+                    providers.remove(HAPPY_AGENT_PROVIDER_ID);
+                    providers.add(HAPPY_AGENT_PROVIDER_ID, nextRuntime.provider, nextRuntime.kind);
+                    runtime = nextRuntime;
+                    currentProfileSignature = nextSignature;
+                    profileChanged = true;
+                    currentModel = nextRuntime.model;
+                    logger.debug(`[happy-agent] profile env changed: provider=${nextRuntime.kind} model=${nextRuntime.model}`);
+                    const refreshedHarnesses = createForeignHarnesses(harnessStateRoot, process.env, askForeignPermission);
+                    for (const harness of refreshedHarnesses) {
+                        if (!registeredHarnessIds.has(harness.id)) {
+                            providers.add(harness.id, () => harness.createProvider(process.env), 'foreign');
+                            registeredHarnessIds.add(harness.id);
+                        }
+                    }
+                    foreignHarnesses = refreshedHarnesses;
+                } catch (error) {
+                    logger.warn(`[happy-agent] could not switch provider from profile env: ${errorMessage(error)}`);
+                }
+            }
+        }
+
+        const requestedModel = profileChanged
+            ? runtime.model
+            : resolveRequestedModel(message.meta?.model, runtime);
+        const requestedEffort = normalizeHappyAgentEffort(message.meta?.effort)
+            ?? normalizeHappyAgentEffort(message.meta?.model)
+            ?? runtime.defaultEffort;
+        const permissionMode = toAgentPermissionMode(message.meta?.permissionMode);
+
+        const modelChanged = requestedModel !== currentModel;
+        currentModel = requestedModel;
+        const thoughtLevels = runtime.models[0]?.effortLevels.map((effort) => ({
+            code: effort,
+            value: effortLabel(effort),
+        })) ?? [];
+        void session.updateMetadata((currentMetadata) => ({
+            ...currentMetadata,
+            ...(profileChanged ? {
+                models: runtime.models.map((model) => ({ code: model.id, value: model.name })),
+                ...(thoughtLevels.length > 0 ? { thoughtLevels } : {}),
+            } : {}),
+            currentModelCode: requestedModel,
+            ...(modelChanged || profileChanged ? { sessionModel: runtime.modelName } : {}),
+            currentThoughtLevelCode: requestedEffort,
+            ...(message.meta?.permissionMode
+                ? { currentOperatingModeCode: toAppPermissionMode(permissionMode ?? 'auto') }
+                : {}),
+        })).catch((error) => logger.debug('[happy-agent] metadata update failed:', error));
+
+        const options = {
+            provider: HAPPY_AGENT_PROVIDER_ID,
+            model: requestedModel,
+            effort: requestedEffort,
+            profile: currentProfileSignature,
+            ...(permissionMode ? { permissionMode } : {}),
+        };
+        const queued = { role: 'user' as const, content: blocks };
+        const steering = (message.meta as { steering?: boolean } | undefined)?.steering === true;
+        if (steering && harnessAgent.active) {
+            await harnessAgent.steer(agentSystemCtx, queued, options);
+        } else {
+            await harnessAgent.send(agentSystemCtx, queued, options);
+        }
+    };
+    let messageDeliveryChain = Promise.resolve();
+    userMessageHandler = (message) => {
+        messageDeliveryChain = messageDeliveryChain
+            .then(() => handleUserMessage(message))
+            .catch((error) => logger.warn(`[happy-agent] message delivery failed: ${errorMessage(error)}`));
+    };
+    session.onUserMessage(userMessageHandler);
+    writeSessionPidFile(session.sessionId);
+
+    registerSessionHandlers(session);
+    startLanSocket();
+
+    const textFlushInterval = setInterval(() => {
+        const envelopes = [
+            ...mapper.flushText(),
+            ...[...childAgents.values()].flatMap((child) => child.mapper.flushText()),
+        ];
+        if (envelopes.length > 0) {
+            sendEnvelopes(envelopes);
+        }
+    }, 80);
+
+    process.once('exit', () => lanSocketRef.stop?.());
+    const triggerExit = (reason: string) => {
+        if (shouldExit) return;
+        shouldExit = true;
+        logger.debug(`[happy-agent] exiting (${reason})`);
+        resolveExit();
+    };
+    process.on('SIGTERM', () => triggerExit('SIGTERM'));
+    process.on('SIGINT', () => triggerExit('SIGINT'));
+    process.on('SIGHUP', () => triggerExit('SIGHUP'));
+
+    sendEnvelopes(mapper.startSession());
+    session.sendSessionEvent({ type: 'ready' });
+
+    try {
+        await exitPromise;
+    } finally {
+        removeSessionPidFile();
+        lanSocketRef.stop?.();
+        if (reportToDaemonInterval !== null) {
+            clearInterval(reportToDaemonInterval);
+        }
+        clearInterval(textFlushInterval);
+        reconnectionHandle?.cancel();
+
+        try {
+            if (harnessAgent) {
+                await harnessAgent.abort(agentSystemCtx).catch(() => {});
+            }
+            if (system) {
+                await system.close(agentSystemCtx);
+            }
+        } catch (error) {
+            logger.debug('[happy-agent] agent system close failed:', error);
+        }
+        try {
+            await databaseConnection?.close();
+        } catch (error) {
+            logger.debug('[happy-agent] database close failed:', error);
+        }
+
+        try {
+            await session.updateMetadata((currentMetadata) => ({
+                ...currentMetadata,
+                lifecycleState: 'archived',
+                lifecycleStateSince: Date.now(),
+                archivedBy: 'cli',
+                archiveReason: 'Session ended',
+                expectedStatus: 'offline',
+                expectedStatusSince: Date.now(),
+            }));
+            session.sendSessionDeath();
+            await session.flush();
+            await session.close();
+        } catch (error) {
+            logger.debug('[happy-agent] session close failed:', error);
+        }
+    }
+}

@@ -242,7 +242,7 @@ async function isPidRunningAndNotZombie(pid: number): Promise<boolean> {
 // Get environment variables for a profile, filtered for agent compatibility
 async function getProfileEnvironmentVariablesForAgent(
   profileId: string,
-  agentType: 'claude' | 'codex' | 'gemini' | 'agy' | 'cursor' | 'cursor-acp' | 'acp-cursor'
+  agentType: 'claude' | 'codex' | 'gemini' | 'agy' | 'cursor' | 'cursor-acp' | 'acp-cursor' | 'happy-agent'
 ): Promise<Record<string, string>> {
   try {
     const settings = await readSettings();
@@ -1595,7 +1595,8 @@ export async function startDaemon(): Promise<void> {
           options.agent === 'claude' ||
           options.agent === 'codex' ||
           options.agent === 'gemini' ||
-          options.agent === 'agy';
+          options.agent === 'agy' ||
+          options.agent === 'happy-agent';
 
         // Fail-fast validation: Check that any auth variables present are fully expanded
         // Only validate variables that are actually set (different agents need different auth)
@@ -1675,6 +1676,7 @@ export async function startDaemon(): Promise<void> {
           else if (options.agent === 'codex') agent = 'codex';
           else if (options.agent === 'cursor') agent = 'cursor';
           else if (options.agent === 'cursor-acp' || options.agent === 'acp-cursor') agent = 'acp cursor';
+          else if (options.agent === 'happy-agent') agent = 'happy-agent';
           else agent = 'claude';
           const launchSpec = getHappyCliLaunchSpec();
           const tmuxCommandArgs = [
@@ -1818,6 +1820,9 @@ export async function startDaemon(): Promise<void> {
             case 'cursor-acp':
             case 'acp-cursor':
               agentArgs = ['acp', 'cursor'];
+              break;
+            case 'happy-agent':
+              agentArgs = ['happy-agent'];
               break;
             default:
               forgetPendingSpawn(sessionTag);
@@ -3322,7 +3327,8 @@ export async function startDaemon(): Promise<void> {
               persistedAgent === 'cursor' ||
               persistedAgent === 'gemini' ||
               persistedAgent === 'agy' ||
-              persistedAgent === 'acp-cursor'
+              persistedAgent === 'acp-cursor' ||
+              persistedAgent === 'happy-agent'
             ) ? persistedAgent : 'cursor',
             ...(persisted?.requiresDesktop ? { requiresDesktop: true } : {}),
           };
@@ -5101,7 +5107,7 @@ export async function startDaemon(): Promise<void> {
             continue;
           }
 
-          const agent = (sessionEntry.agent as 'cursor' | 'claude' | 'codex' | 'gemini' | 'agy' | 'acp-cursor') ?? 'cursor';
+          const agent = (sessionEntry.agent as 'cursor' | 'claude' | 'codex' | 'gemini' | 'agy' | 'acp-cursor' | 'happy-agent') ?? 'cursor';
           // Avoid resumeAfterSeq=0 on first poll (prevSeq=-1, seq=1): tag-respawn often loads an older session.
           const resumeAfterSeq = prevSeq >= 0 ? prevSeq : (seq > 1 ? seq - 1 : undefined);
           logger.debug(
