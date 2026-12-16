@@ -5,7 +5,7 @@
  */
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { appendFileSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { appendFileSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 
@@ -23,7 +23,7 @@ vi.mock('@/ui/logger', () => ({
     logger: { debug: () => {}, info: () => {}, warn: () => {}, error: () => {} },
 }));
 
-import { appendSessionLog, collapseSessionLogEntries, listSessionSubagents, readSessionLog, readSessionLogLastEntryAt, readSessionLogPage, readSessionLogRange, sessionLogDir, sessionLogIdentity, pruneSessionLogs, type SessionLogEntry } from './sessionLog';
+import { appendSessionLog, collapseSessionLogEntries, hasSessionLog, listSessionSubagents, readSessionLog, readSessionLogLastEntryAt, readSessionLogPage, readSessionLogRange, sessionLogDir, sessionLogIdentity, pruneSessionLogs, type SessionLogEntry } from './sessionLog';
 
 let home: string;
 /** Distinct tag per test: the torn-tail check is memoised per path within a process. */
@@ -146,6 +146,28 @@ describe('sessionLog', () => {
 
         expect(readSessionLog(stale, SITE)).toEqual([]);
         expect(readSessionLog(kept, SITE)).toEqual([entry(2)]);
+    });
+
+    it('keeps a log whose directory looks old but whose segment was appended recently', () => {
+        const tag = tagFor('fresh-segment');
+        appendSessionLog(tag, SITE, entry(1));
+        const dir = sessionLogDir(tag, SITE);
+        const old = new Date(Date.now() - 30 * 24 * 60 * 60 * 1000);
+        // Appending to a file does not touch the directory's mtime; reproduce the live session
+        // that has been appending to one segment for longer than the retention window.
+        utimesSync(dir, old, old);
+
+        pruneSessionLogs({ maxAgeMs: 7 * 24 * 60 * 60 * 1000 });
+
+        expect(hasSessionLog(tag, SITE)).toBe(true);
+        expect(readSessionLog(tag, SITE)).toEqual([entry(1)]);
+    });
+
+    it('distinguishes an absent log from an empty one', () => {
+        const tag = tagFor('has-log');
+        expect(hasSessionLog(tag, SITE)).toBe(false);
+        appendSessionLog(tag, SITE, entry(1));
+        expect(hasSessionLog(tag, SITE)).toBe(true);
     });
 
     describe('incremental reads', () => {

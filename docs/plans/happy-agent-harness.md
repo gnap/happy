@@ -1,6 +1,6 @@
 # Happy Agent 作为 agent harness 集成 + desktop 兼容 — 可行性
 
-**状态：调研结论，未实现。** 结论先说：**能力上可行，但不应把 Happy Agent 做成 happy-cli 的
+**状态：调研结论已落地为 rig 运行时接入路线（2026-12-14/15）。** 结论先说：**能力上可行，但不应把 Happy Agent 做成 happy-cli 的
 per-session harness。** Happy Agent 是一个拥有自己 daemon、SQLite、provider/harness 栈和会话
 生命周期的运行时；正确落点是把它当作**另一台机器/运行时**接入，而不是塞进 `runClaude` /
 `runCodex` / `runAcp` 这种“一进程一 session”的 runner 里。Desktop 兼容也只在“它自己拥有
@@ -320,7 +320,7 @@ RN App 没有。**可以移植，但不是把 Swift 搬进 RN，而是移植 wir
 7. **逐步扩展**：attachments/draft/slash commands/questions；tasks/bots/workspaces/artifacts
    要么继续不做（App 只做 chat），要么走直连 `/v0` 的大工程。
 
-### 已落地（2026-12-14，第一批）
+### 已落地（第一批，2026-12-14）
 
 - `sources/sync/rigMetadata.ts`：rig 识别、provider-qualified key、模型目录、draft/lastMode
   选择、reasoning levels/selection、permission 归一化、capability gates；配单元测试。
@@ -335,20 +335,29 @@ RN App 没有。**可以移植，但不是把 Swift 搬进 RN，而是移植 wir
   机器；会话列表、机器选择器、Settings 机器列表按一台电脑显示。
 - 验证：App `yarn typecheck` 干净；48 条 rig/meta/machine 单测通过；新增 `/dev/rig-composer`
   夹具和 Playwright 用例，验证 provider-qualified 模型、per-model effort、仅 Auto/Full access。
-- 未做（下一批）：rig 新建会话（`agent:"rig"` / `happy-agent-spawn`、pending、目录审批）、
-  capability 门控的附件/问答、serviceTier 选择、status/activity badge 映射、直连 `/v0`。
+- 已落地（第二批，2026-12-15）：
+  - **Rig 新建会话**：`new/index.tsx` 与 `machine/[id].tsx` 构造 `agent: "rig"` 的
+    `happy-agent-spawn` / `spawn-in-directory` 请求，携带 `clientRequestId`/`spawnRequestId`、
+    provider/model/effort/permission；`pending` 沿用同一请求 id 重试，目录审批在 machine 页面处理。
+  - **权限/问答**：`RigCommunicationCard` + `rigCommunications.ts` 展示并回答
+    `agentState.communications` 的 question/permission 表单；会话行/列表/favicon 显示等待标记。
+  - **附件**：`rigAttachments.ts` + `rigAllowsAttachment` 按 rig capabilities/mediaTypes/maxBytes
+    门控图片/文件输入与编码。
+  - **Service tier 与 activity**：`getRigServiceTiers`/选择写入会话与消息 meta；`activity`
+    （subagents/processes/workflows/tasks）映射到 activity badge/rail。`isRigAbortEnabled` 控 stop，
+    model/reasoning/permission 选择器按 capability 门控。
+  - **直连体验**：Tauri `/dev/agent-direct` 原型在 `docs/plans/happy-agent-direct.md`，不进入 channel。
+- 仍剩：发送路径消费 `capabilities.steering`（`isRigSteeringEnabled` 目前仅单测）；
+  `happy-agent-direct.md` 的 SSE/问答/artifacts/tasks/workspaces 下一步；对真实 rig 会话的
+  spawn/通信端到端验证。
 
-### 已知会映射失败的 App 行为
+### 原映射问题清单（2026-12-16 状态）
 
-- 同一台电脑显示成两台（sibling 未合并）。
-- 模型选择器按 `code` 去重、丢失 provider；selector 可能回退 Claude；模型/effort 选择未必随每条
-  消息发送；reasoning level 不是按 model 过滤。
-- 权限菜单显示 Claude 词表或 retired modes；发送了机器不接受的 permission code。
-- rig 机器上的 New Session 仍发 legacy `agent:"claude"`，Happy Agent 的 spawn RPC 不接受。
-- `status/activity/subagents/processes` 未映射到 App 的 activity badge。
-- `draft/lastMode` 未使用，切换会话/刷新后选择可能回到默认。
-- 图片附件、权限问答、slash commands 没有按 rig capabilities 门控。
-- project/workspace/task/artifact 在 legacy session 里没有对应实体，App 只能显示 chat。
+第一批/第二批已处理：sibling 合并、provider-qualified 模型与按 model 的 reasoning、权限归一化、
+rig 新建会话（pending/目录审批）、activity/subagents/processes 映射、draft/lastMode 选择、
+附件与权限问答的 capability 门控。仍保留的边界：steering capability 尚未在发送路径消费；
+project/workspace/task/artifact 在 legacy session 里没有对应实体，App 只能把 legacy 侧当 chat，
+这些能力走直连 `/v0` 评估。
 
 ## 7. 结论与建议
 
