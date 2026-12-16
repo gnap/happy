@@ -14,6 +14,8 @@ import { KeyboardAvoidingView, useKeyboardState } from 'react-native-keyboard-co
 import { useHeaderHeight } from '@/utils/responsive';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Modal } from '@/modal';
+import { isRunningInTauri } from '@/utils/platform';
+import { showNativeMenu, type NativeMenuItem } from '@/utils/nativeMenu';
 import { sync } from '@/sync/sync';
 import { SessionTypeSelector } from '@/components/SessionTypeSelector';
 import { createWorktree } from '@/utils/createWorktree';
@@ -552,7 +554,20 @@ function NewSessionWizard() {
      * beside the machine and directory, not inside the input. Cycling on every tap hid the other
      * choices; the alert names all of them.
      */
-    const handleAgentRowPress = React.useCallback(() => {
+    const handleAgentRowPress = React.useCallback((anchor?: TargetMenuAnchor) => {
+        if (isRunningInTauri()) {
+            const items: NativeMenuItem[] = agentOptions.map((option) => ({
+                id: `agent-${option.value}`,
+                label: option.label,
+                checked: option.value === agentType,
+                onSelect: () => setAgentType(option.value),
+            }));
+            void showNativeMenu(
+                items,
+                anchor ? { x: anchor.x, y: anchor.y + anchor.height + 4 } : undefined,
+            );
+            return;
+        }
         Modal.alert(t('profiles.profileAgent'), undefined, [
             ...agentOptions.map((option) => ({
                 text: option.label,
@@ -560,7 +575,7 @@ function NewSessionWizard() {
             })),
             { text: t('common.cancel'), style: 'cancel' as const },
         ]);
-    }, [agentOptions]);
+    }, [agentOptions, agentType]);
 
     /** Leave the dialog; a deep link with no history still lands on home. */
     const closeNewSession = React.useCallback(() => {
@@ -1311,13 +1326,34 @@ function NewSessionWizard() {
         setTargetMenu({ kind: 'sandbox', anchor });
     }, []);
 
-    const handleWorktreeClick = React.useCallback(() => {
+    const handleWorktreeClick = React.useCallback((anchor?: TargetMenuAnchor) => {
+        if (isRunningInTauri()) {
+            const items: NativeMenuItem[] = [
+                {
+                    id: 'worktree-none',
+                    label: t('newSession.noWorktree'),
+                    checked: sessionType === 'simple',
+                    onSelect: () => setSessionType('simple'),
+                },
+                {
+                    id: 'worktree-create',
+                    label: t('newSession.sessionType.worktree'),
+                    checked: sessionType === 'worktree',
+                    onSelect: () => setSessionType('worktree'),
+                },
+            ];
+            void showNativeMenu(
+                items,
+                anchor ? { x: anchor.x, y: anchor.y + anchor.height + 4 } : undefined,
+            );
+            return;
+        }
         Modal.alert(t('newSession.sessionType.title'), undefined, [
             { text: t('newSession.noWorktree'), onPress: () => setSessionType('simple') },
             { text: t('newSession.sessionType.worktree'), onPress: () => setSessionType('worktree') },
             { text: t('common.cancel'), style: 'cancel' },
         ]);
-    }, []);
+    }, [sessionType]);
     const CUSTOM_PATH_KEY = '__custom_path__';
     const handleTargetMenuSelect = React.useCallback((key: string) => {
         if (!targetMenu) return;

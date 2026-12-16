@@ -3,6 +3,8 @@ import { Modal, Pressable, ScrollView, Text, View, useWindowDimensions } from 'r
 import { BlurView } from 'expo-blur';
 import { Ionicons } from '@expo/vector-icons';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
+import { isRunningInTauri } from '@/utils/platform';
+import { showNativeMenu, type NativeMenuItem } from '@/utils/nativeMenu';
 
 export type TargetMenuAnchor = { x: number; y: number; width: number; height: number };
 
@@ -31,8 +33,46 @@ export const NewSessionTargetMenu = React.memo(function NewSessionTargetMenu(pro
     const styles = stylesheet;
     const { theme } = useUnistyles();
     const { width, height } = useWindowDimensions();
+    const [nativeFallback, setNativeFallback] = React.useState(false);
+    const nativeKeyRef = React.useRef<string | null>(null);
+
+    React.useEffect(() => {
+        if (!props.visible || !props.anchor) {
+            nativeKeyRef.current = null;
+            setNativeFallback(false);
+            return;
+        }
+        if (!isRunningInTauri()) {
+            return;
+        }
+        const key = `${props.anchor.x}:${props.anchor.y}:${props.anchor.width}:${props.anchor.height}:${props.title ?? ''}`;
+        if (nativeKeyRef.current === key || nativeFallback) {
+            return;
+        }
+        nativeKeyRef.current = key;
+        const items: NativeMenuItem[] = props.items.map((item) => ({
+            id: item.key,
+            label: item.subtitle ? `${item.title} · ${item.subtitle}` : item.title,
+            enabled: !item.disabled,
+            ...(item.checked !== undefined ? { checked: item.checked } : {}),
+            onSelect: () => {
+                props.onSelect(item.key);
+                props.onClose();
+            },
+        }));
+        void showNativeMenu(items, { x: props.anchor.x, y: props.anchor.y + props.anchor.height + 4 }).then((shown) => {
+            if (shown) {
+                props.onClose();
+            } else {
+                setNativeFallback(true);
+            }
+        });
+    }, [props.visible, props.anchor, props.title, props.items, props.onSelect, props.onClose, nativeFallback]);
 
     if (!props.visible || !props.anchor) {
+        return null;
+    }
+    if (isRunningInTauri() && !nativeFallback) {
         return null;
     }
 
