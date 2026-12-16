@@ -128,3 +128,19 @@ export async function showNativeMenu(
         return false;
     }
 }
+
+/**
+ * Opens a native menu on Tauri and runs `fallback` when the platform keeps its own
+ * in-page menu (web, iOS, Android) or when the OS menu could not be created.
+ */
+export function showNativeMenuOrFallback(
+    items: readonly NativeMenuItem[],
+    at: NativeMenuPosition | undefined,
+    fallback: () => void,
+): void {
+    void showNativeMenu(items, at).then((shown) => {
+        if (!shown) {
+            fallback();
+        }
+    });
+}

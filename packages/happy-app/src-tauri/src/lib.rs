@@ -1,3 +1,4 @@
+mod agy_login;
 mod codex_login;
 mod mdns;
 
@@ -54,6 +55,7 @@ pub fn run() {
     .plugin(tauri_plugin_websocket::init())
     .plugin(tauri_plugin_connector::init())
     .manage(codex_login::CodexLogin::default())
+    .manage(agy_login::AgyLogin::default())
     .invoke_handler(tauri::generate_handler![
       debug_log,
       open_external_url,
@@ -63,7 +65,14 @@ pub fn run() {
       codex_login::codex_login_finish,
       codex_login::codex_login_cancel,
       codex_login::codex_login_open_window,
-      codex_login::codex_login_window_close
+      codex_login::codex_login_window_close,
+      agy_login::agy_login_preflight,
+      agy_login::agy_login_start,
+      agy_login::agy_login_finish,
+      agy_login::agy_login_cancel,
+      agy_login::agy_login_submit_code,
+      agy_login::agy_login_open_window,
+      agy_login::agy_login_window_close
     ])
     .setup(|app| {
       if cfg!(debug_assertions) {

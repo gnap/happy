@@ -341,6 +341,7 @@ class ProfileSyncService {
             azureOpenAIConfig: { ...cliProfile.azureOpenAIConfig, ...guiProfile.azureOpenAIConfig },
             togetherAIConfig: { ...cliProfile.togetherAIConfig, ...guiProfile.togetherAIConfig },
             codexConfig: { ...cliProfile.codexConfig, ...guiProfile.codexConfig },
+            agyConfig: { ...cliProfile.agyConfig, ...guiProfile.agyConfig },
             tmuxConfig: { ...cliProfile.tmuxConfig, ...guiProfile.tmuxConfig },
             environmentVariables: this.mergeEnvironmentVariables(
                 cliProfile.environmentVariables || [],

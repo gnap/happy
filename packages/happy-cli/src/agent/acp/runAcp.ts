@@ -22,6 +22,9 @@ import { startUnixSocketClient, reportLanDelivery } from '@/daemon/unixSocketCli
 import { registerKillSessionHandler } from '@/claude/registerKillSessionHandler';
 import { startHappyServer } from '@/claude/utils/startHappyServer';
 import { projectPath } from '@/projectPath';
+import { configuration } from '@/configuration';
+import { applyNetworkProxyPolicy, networkProxySettled, resetNetworkProxyPolicy } from '@/utils/networkProxy';
+import { readProfileAgyAuth, writeProfileAgyAuth } from './profileAgyAuth';
 import { BasePermissionHandler, type PermissionResult } from '@/utils/BasePermissionHandler';
 import { connectionState } from '@/utils/serverConnectionErrors';
 import {
@@ -606,6 +609,28 @@ export async function runAcp(opts: RunAcpOptions): Promise<void> {
   const sessionTag = opts.resumeSessionTag?.trim() || randomUUID();
   connectionState.setBackend(opts.agentName);
 
+  // A profile's route has to be in this process's environment before the agent is spawned: the
+  // agent inherits it, and a profile that selected a route must not dial the model directly.
+  applyNetworkProxyPolicy({}, { label: sessionTag });
+  await networkProxySettled();
+
+  // A profile's Antigravity Google login travels as the unified token JSON. Materialise it into
+  // a per-session Gemini directory and point `agy acp` at it; the profile credential is the whole
+  // login, so any inherited Gemini API key is removed so ACP does not prefer it.
+  let agyBackendArgs: string[] | undefined;
+  if (opts.agentName === 'agy' || opts.agentName === 'antigravity') {
+    const agyAuth = readProfileAgyAuth(process.env);
+    if (agyAuth) {
+      const geminiDir = writeProfileAgyAuth(configuration.happyHomeDir, sessionTag, agyAuth);
+      delete process.env.GEMINI_API_KEY;
+      delete process.env.GOOGLE_GEMINI_BASE_URL;
+      delete process.env.AGY_ADC_AUTH;
+      process.env.AGY_CLI_FORCE_FILE_TOKEN_STORAGE = '1';
+      agyBackendArgs = [`--gemini_dir=${geminiDir}`, ...(opts.args ?? [])];
+      logger.info(`[${opts.agentName}] Google login — gemini dir at ${geminiDir}`);
+    }
+  }
+
   const api = await ApiClient.create(opts.credentials);
   const settings = await readSettings();
   if (!settings?.machineId) {
@@ -800,7 +825,7 @@ export async function runAcp(opts: RunAcpOptions): Promise<void> {
     agentName: opts.agentName,
     cwd: process.cwd(),
     command: opts.command!,
-    args: opts.args ?? [],
+    args: agyBackendArgs ?? opts.args ?? [],
     mcpServers,
     permissionHandler,
     transportHandler: defaultTransport,
@@ -1458,6 +1483,8 @@ export async function runAcp(opts: RunAcpOptions): Promise<void> {
     } catch (error) {
       logger.debug(`[${opts.agentName}] Failed to stop Happy MCP server:`, error);
     }
+
+    await resetNetworkProxyPolicy();
 
     try {
       await session.updateMetadata((currentMetadata) => ({
