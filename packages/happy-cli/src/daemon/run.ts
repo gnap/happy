@@ -2776,7 +2776,7 @@ export async function startDaemon(): Promise<void> {
       const recoveredProfile = sessionId === undefined
         ? null
         : await Promise.race([
-            fetchSessionProfileMeta(sessionId),
+            fetchSessionProfileMeta(sessionId, machineId, spec.tag),
             delay(PROFILE_META_DEADLINE_MS).then(() => null),
           ]);
       logger.debug(`[DAEMON RUN] Reconcile: resuming ${key} at generation ${spec.generation}`);
@@ -3390,7 +3390,7 @@ export async function startDaemon(): Promise<void> {
       const recoveredProfile = profile && (profile.environmentVariables !== undefined || profile.proxyViaRelay !== undefined)
         ? profile
         : await Promise.race([
-            fetchSessionProfileMeta(sessionId),
+            fetchSessionProfileMeta(sessionId, machineId, sessionTag),
             delay(PROFILE_META_DEADLINE_MS).then(() => null),
           ]);
       // RPC-provided sandboxConfig takes priority; falls back to session metadata
@@ -5129,7 +5129,7 @@ export async function startDaemon(): Promise<void> {
           // means the child learns it from the next user message, as before.
           void (async () => {
             const recoveredProfile = await Promise.race([
-              fetchSessionProfileMeta(id),
+              fetchSessionProfileMeta(id, machineId, tag),
               delay(PROFILE_META_DEADLINE_MS).then(() => null),
             ]);
             await spawnSession({
