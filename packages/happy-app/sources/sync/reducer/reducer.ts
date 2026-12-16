@@ -1130,8 +1130,8 @@ export function reducer(state: ReducerState, messages: NormalizedMessage[], agen
                                 decision: permission.decision
                             };
 
-                            // Update state based on permission status
-                            if (permission.status !== 'approved') {
+                            // A pending approval leaves the call running; only a decided denial ends it.
+                            if (permission.status !== 'approved' && permission.status !== 'pending') {
                                 toolCall.state = 'error';
                                 toolCall.completedAt = permission.completedAt || msg.createdAt;
                                 if (permission.reason) {
