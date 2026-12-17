@@ -156,6 +156,9 @@ Happy session 进程里运行 Happy Agent loop，App 通过现有会话通道同
 
 ### Vault 部署与向后兼容（2026-12-17 评审）
 
+状态：vault 已完成一波部署——relay 已更新、新 App 已发版、本地 daemon 已部署；以下顺序保留为
+部署/回滚参考，不再列为待办。若仍有旧 daemon/App 覆盖，才需要继续维护兼容或收紧签名读取。
+
 兼容面：
 
 - **旧 App（已发版、无 vault 代码）**：不调用 `/vault`、忽略 directory `vaultKey` 和推送帧，
