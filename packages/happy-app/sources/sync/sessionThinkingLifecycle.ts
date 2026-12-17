@@ -194,19 +194,53 @@ export type NormalizedThinkingBoundary = {
  */
 export function thinkingBoundaryFromMessage(message: {
     kind?: string;
+    role?: string;
     createdAt?: number;
     event?: { type?: string };
+    /** Normalized daemon messages carry the event under `content`. */
+    content?: unknown;
 }): NormalizedThinkingBoundary | null {
-    if (message.kind !== 'agent-event' || typeof message.createdAt !== 'number' || !message.event) {
+    if (typeof message.createdAt !== 'number') {
         return null;
     }
-    if (message.event.type === 'turn-start') {
+    // The daemon channel hands over normalized messages (`{ role: 'event', content: ... }`),
+    // while the cache keeps the reducer's `{ kind: 'agent-event', event: ... }` shape. Both
+    // spell the same durable turn boundary; reading only one left thinking set after abort.
+    const normalizedContent = message.role === 'event'
+        && message.content !== null
+        && typeof message.content === 'object'
+        ? message.content as { type?: unknown }
+        : undefined;
+    const type = message.kind === 'agent-event'
+        ? message.event?.type
+        : typeof normalizedContent?.type === 'string'
+            ? normalizedContent.type
+            : undefined;
+    if (type === 'turn-start') {
         return { thinking: true, at: message.createdAt };
     }
-    if (message.event.type === 'ready') {
+    if (type === 'ready') {
         return { thinking: false, at: message.createdAt };
     }
     return null;
+}
+
+/**
+ * Whether an idle presence frame is a late echo of the state before the current turn began.
+ *
+ * A frame emitted after turn start is a real transition (for example an abort) and must be
+ * applied immediately. The grace window only covers a frame whose own timestamp predates the
+ * turn, tolerating small ordering skew from a heartbeat that was already in flight.
+ */
+export function isLaggingIdlePresence(
+    activeAt: number,
+    turnStartedAt: number | undefined,
+    now: number,
+    graceMs: number,
+): boolean {
+    return turnStartedAt !== undefined
+        && now - turnStartedAt < graceMs
+        && activeAt <= turnStartedAt;
 }
 
 /** True when durable message is a session-protocol turn-start (used for ephemeral grace window). */

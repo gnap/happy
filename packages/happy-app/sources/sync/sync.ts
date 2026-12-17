@@ -96,6 +96,7 @@ import { overrideSessionCacheDB, IndexedDBSessionCacheDB } from './cache/session
 import {
     getSessionThinkingPatchFromMessageContent,
     isSessionTurnStartMessageContent,
+    isLaggingIdlePresence,
     isStalePresenceIdle,
     isStalePresenceThinking,
     nextThinkingBoundaryState,
@@ -5888,13 +5889,17 @@ class Sync {
                     thinking = true;
                     thinkingAt = session.thinkingAt;
                 }
-                const turnStartAt = this.sessionTurnStartAt.get(rowId);
                 if (
                     thinking === false
-                    && turnStartAt !== undefined
-                    && now - turnStartAt < Sync.TURN_START_EPHEMERAL_GRACE_MS
+                    && session.thinking
+                    && isLaggingIdlePresence(
+                        update.activeAt,
+                        this.sessionTurnStartAt.get(rowId),
+                        now,
+                        Sync.TURN_START_EPHEMERAL_GRACE_MS,
+                    )
                 ) {
-                    thinking = session.thinking;
+                    thinking = true;
                     thinkingAt = session.thinkingAt;
                 }
                 // A duplicate that survived the accumulator must not rebuild the list.
