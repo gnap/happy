@@ -6,10 +6,13 @@ import { encodeHex } from '@/encryption/hex';
 import type { AIBackendProfile } from './settings';
 import {
     buildVaultSnapshot,
+    decideVaultConflict,
     decryptVaultSnapshotForAccount,
     fetchVaultSnapshot,
+    profileSnapshot,
     publishVaultSnapshot,
     vaultIdForPublicKey,
+    vaultSnapshotMatchesLocal,
     vaultSigningMessage,
     type VaultCrypto,
     type VaultMachineRecipient,
@@ -103,6 +106,9 @@ describe('App profile vault publishing', () => {
             },
             proxyViaRelay: true,
         }]);
+        expect(built.payload.machineKeys).toEqual({
+            'tag-a': machineA.recipient.vaultPublicKey,
+        });
         expect(built.snapshot.envelope.wraps.map((wrap) => `${wrap.kind}:${wrap.recipient}`).sort()).toEqual([
             'account:account',
             'daemon:tag-a',
@@ -164,6 +170,66 @@ describe('App profile vault publishing', () => {
         };
         await expect(decryptVaultSnapshotForAccount(wrongVault, { accountBoxSecretKey: accountBox.secretKey }, crypto))
             .rejects.toThrow(/malformed|bound/);
+    });
+
+    it('decides when an equal-version conflicting vault may be republished', () => {
+        const a = { ...profileSnapshot([profile])[0] };
+        const b = { ...a, environmentVariables: { ...a.environmentVariables, ANTHROPIC_MODEL: 'other' } };
+        expect(decideVaultConflict({
+            remoteSettingsVersion: 5, localSettingsVersion: 4,
+            remoteProfiles: [a], localProfiles: [b], hasPendingProfileEdit: true,
+        })).toBe('wait');
+        expect(decideVaultConflict({
+            remoteSettingsVersion: 4, localSettingsVersion: 5,
+            remoteProfiles: [a], localProfiles: [b], hasPendingProfileEdit: false,
+        })).toBe('publish');
+        expect(decideVaultConflict({
+            remoteSettingsVersion: 5, localSettingsVersion: 5,
+            remoteProfiles: [a], localProfiles: [a], hasPendingProfileEdit: false,
+        })).toBe('publish');
+        expect(decideVaultConflict({
+            remoteSettingsVersion: 5, localSettingsVersion: 5,
+            remoteProfiles: [a], localProfiles: [b], hasPendingProfileEdit: false,
+        })).toBe('wait');
+        expect(decideVaultConflict({
+            remoteSettingsVersion: 5, localSettingsVersion: 5,
+            remoteProfiles: [a], localProfiles: [b], hasPendingProfileEdit: true,
+        })).toBe('publish');
+    });
+
+    it('recognises a relay snapshot that already matches local profiles and daemon keys', async () => {
+        const crypto = testCrypto();
+        const accountSignSeed = nacl.randomBytes(32);
+        const accountSign = nacl.sign.keyPair.fromSeed(accountSignSeed);
+        const accountBox = nacl.box.keyPair();
+        const machine = machineRecipient('tag-a', crypto);
+        const built = await buildVaultSnapshot({
+            profiles: [profile],
+            settingsVersion: 3,
+            accountSigningSecret: accountSignSeed,
+            accountBoxPublicKey: accountBox.publicKey,
+            machines: [machine.recipient],
+            expectedVersion: 0,
+        }, crypto);
+        const local = {
+            payload: built.payload,
+            envelope: built.snapshot.envelope,
+            profiles: built.payload.profiles,
+            machineKeys: built.payload.machineKeys!,
+        };
+        expect(vaultSnapshotMatchesLocal(local)).toBe(true);
+        expect(vaultSnapshotMatchesLocal({
+            ...local,
+            profiles: [{ ...built.payload.profiles[0], environmentVariables: { ANTHROPIC_MODEL: 'changed' } }],
+        })).toBe(false);
+        expect(vaultSnapshotMatchesLocal({
+            ...local,
+            machineKeys: { 'tag-a': encodeBase64(nacl.box.keyPair().publicKey) },
+        })).toBe(false);
+        expect(vaultSnapshotMatchesLocal({
+            ...local,
+            envelope: { wraps: built.snapshot.envelope.wraps.filter((wrap) => wrap.kind !== 'account') },
+        })).toBe(false);
     });
 
     it('publishes with CAS and surfaces a conflict snapshot', async () => {
