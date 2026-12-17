@@ -6,6 +6,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 
 import {
     decryptVaultSnapshot,
+    findVaultProfile,
     loadOrCreateVaultKeyPair,
     ProfileVaultClient,
     vaultIdOf,
@@ -116,6 +117,18 @@ describe('profile vault decryption', () => {
             ...f.snapshot,
             envelope: { ...f.envelope, ciphertext: Buffer.from('tampered').toString('base64') },
         }, base)).toThrow(/not signed/);
+    });
+
+    it('resolves vault profiles by id or unique name and rejects ambiguous names', () => {
+        const profiles = [
+            { id: 'p1', name: 'Shared', environmentVariables: {} },
+            { id: 'p2', name: 'Shared', environmentVariables: {} },
+            { id: 'p3', name: 'Unique', environmentVariables: {} },
+        ];
+        expect(findVaultProfile(profiles, 'p1')?.id).toBe('p1');
+        expect(findVaultProfile(profiles, 'Unique')?.id).toBe('p3');
+        expect(findVaultProfile(profiles, 'Shared')).toBeNull();
+        expect(findVaultProfile(profiles, 'missing')).toBeNull();
     });
 
     it('persists a stable keypair and binds its public key with the machine key', () => {

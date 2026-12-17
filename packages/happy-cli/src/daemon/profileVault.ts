@@ -25,6 +25,14 @@ export type VaultProfile = {
     proxyViaRelay?: boolean;
 };
 
+/** Resolve a profile by exact id, or by a unique display name. */
+export function findVaultProfile(profiles: readonly VaultProfile[], idOrName: string): VaultProfile | null {
+    const byId = profiles.find((profile) => profile.id === idOrName);
+    if (byId) return byId;
+    const byName = profiles.filter((profile) => profile.name === idOrName);
+    return byName.length === 1 ? byName[0] : null;
+}
+
 export type VaultPayload = {
     schema: 1;
     vaultId: string;
@@ -280,6 +288,10 @@ export class ProfileVaultClient {
 
     profiles(): VaultProfile[] {
         return this.current?.profiles ?? [];
+    }
+
+    profile(idOrName: string): VaultProfile | null {
+        return findVaultProfile(this.profiles(), idOrName);
     }
 
     private cachePath(): string {
