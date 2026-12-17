@@ -37,7 +37,7 @@ import { Credentials, readSettings, removeSessionPidFile, writeSessionPidFile, t
 import { initializeSandbox } from '@/sandbox/manager';
 import { logger } from '@/ui/logger';
 import { createSessionMetadata } from '@/utils/createSessionMetadata';
-import { applyProfileEnvToProcess, stripProfileManagedEnv } from '@/utils/profileEnv';
+import { applyProfileEnvToProcess, initialProfileIdFromEnv, stripProfileManagedEnv } from '@/utils/profileEnv';
 import { setupOfflineReconnection } from '@/utils/setupOfflineReconnection';
 
 import {
@@ -935,6 +935,7 @@ export async function runHappyAgent(opts: RunHappyAgentOptions): Promise<void> {
 
     let currentModel = runtime.model;
     let currentProfileSignature = happyProfileSignature(process.env);
+    let currentProfileId: string | null = initialProfileIdFromEnv() ?? null;
     let currentEffort = runtime.defaultEffort;
     let currentPermissionMode: AgentPermissionMode | undefined;
     let messageDeliveryChain = Promise.resolve();
@@ -1001,8 +1002,27 @@ export async function runHappyAgent(opts: RunHappyAgentOptions): Promise<void> {
         if (blocks.length === 0) return;
 
         let profileChanged = false;
-        if (message.meta?.environmentVariables) {
-            applyProfileEnvToProcess(message.meta.environmentVariables);
+        const profileIdProvided = message.meta !== undefined
+            && Object.prototype.hasOwnProperty.call(message.meta, 'profileId');
+        const requestedProfileId = profileIdProvided
+            ? (message.meta!.profileId ?? null)
+            : currentProfileId;
+        let profileEnv = message.meta?.environmentVariables;
+        let profileEnvFromVault = false;
+        if (requestedProfileId) {
+            // The daemon vault is the authoritative profile source: prefer it so profile edits
+            // reach this session even when the App's per-message env is stale or absent. Older
+            // sessions still work through the message env fallback below.
+            const resolved = await resolveDaemonProfile(requestedProfileId);
+            if (resolved) {
+                profileEnv = resolved.environmentVariables;
+                profileEnvFromVault = true;
+            } else if (profileEnv) {
+                logger.debug(`[happy-agent] vault profile ${requestedProfileId} unavailable; using message profile env`);
+            }
+        }
+        if (profileEnv && Object.keys(profileEnv).length > 0) {
+            applyProfileEnvToProcess(profileEnv, { expanded: profileEnvFromVault });
             const switched = await switchHappyHarnessProfile({
                 providers,
                 harnessStateRoot,
@@ -1018,10 +1038,13 @@ export async function runHappyAgent(opts: RunHappyAgentOptions): Promise<void> {
                 profileChanged = true;
                 currentModel = switched.runtime.model;
                 foreignHarnesses = switched.foreignHarnesses;
-                logger.debug(`[happy-agent] profile env changed: provider=${switched.runtime.kind} model=${switched.runtime.model}`);
+                logger.debug(`[happy-agent] profile env changed: provider=${switched.runtime.kind} model=${switched.runtime.model} source=${profileEnvFromVault ? 'vault' : 'message'}`);
             } else if (switched.error) {
                 logger.warn(`[happy-agent] could not switch provider from profile env: ${switched.error}`);
             }
+        }
+        if (profileIdProvided) {
+            currentProfileId = requestedProfileId;
         }
 
         const requestedModel = profileChanged
@@ -1049,6 +1072,7 @@ export async function runHappyAgent(opts: RunHappyAgentOptions): Promise<void> {
             currentModelCode: requestedModel,
             ...(modelChanged || profileChanged ? { sessionModel: runtime.modelName } : {}),
             currentThoughtLevelCode: requestedEffort,
+            ...(profileIdProvided ? { profileId: requestedProfileId } : {}),
             ...(message.meta?.permissionMode
                 ? { currentOperatingModeCode: toAppPermissionMode(permissionMode ?? 'auto') }
                 : {}),

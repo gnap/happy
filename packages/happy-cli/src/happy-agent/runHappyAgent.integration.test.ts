@@ -496,6 +496,62 @@ describe('runHappyAgent integration', () => {
         ]));
     });
 
+    it('prefers daemon vault profiles for the main harness and falls back to message env', async () => {
+        await waitForReady();
+
+        const vaultProfile = (model: string) => ({
+            id: 'vault-main',
+            name: 'Vault Main',
+            environmentVariables: {
+                ANTHROPIC_MODEL: model,
+                ANTHROPIC_AUTH_TOKEN: 'token-vault',
+                ANTHROPIC_BASE_URL: 'https://vault.example.test',
+            },
+        });
+        vi.mocked(resolveDaemonProfile).mockResolvedValue(vaultProfile('model-vault-a'));
+        session.sendUserMessage({ type: 'text', text: 'vault first' }, {
+            permissionMode: 'bypassPermissions',
+            profileId: 'vault-main',
+            environmentVariables: {
+                ANTHROPIC_MODEL: 'model-meta',
+                ANTHROPIC_AUTH_TOKEN: 'token-meta',
+                ANTHROPIC_BASE_URL: 'https://meta.example.test',
+            },
+        });
+        await waitForText(session, 'vault first:model-vault-a');
+        expect(vi.mocked(resolveDaemonProfile)).toHaveBeenCalledWith('vault-main');
+        expect(session.metadata.profileId).toBe('vault-main');
+        expect(process.env.ANTHROPIC_AUTH_TOKEN).toBe('token-vault');
+
+        // A profile edit reaches the same session on the next message, without a new profile id.
+        vi.mocked(resolveDaemonProfile).mockResolvedValue(vaultProfile('model-vault-b'));
+        session.sendUserMessage({ type: 'text', text: 'vault changed' }, {
+            permissionMode: 'bypassPermissions',
+            profileId: 'vault-main',
+            environmentVariables: {
+                ANTHROPIC_MODEL: 'model-meta',
+                ANTHROPIC_AUTH_TOKEN: 'token-meta',
+                ANTHROPIC_BASE_URL: 'https://meta.example.test',
+            },
+        });
+        await waitForText(session, 'vault changed:model-vault-b');
+
+        // Vault unavailable: the App's per-message env remains the backward-compatible path.
+        vi.mocked(resolveDaemonProfile).mockResolvedValue(null);
+        session.sendUserMessage({ type: 'text', text: 'fallback env' }, {
+            permissionMode: 'bypassPermissions',
+            profileId: 'legacy-profile',
+            environmentVariables: {
+                ANTHROPIC_MODEL: 'model-fallback',
+                ANTHROPIC_AUTH_TOKEN: 'token-fallback',
+                ANTHROPIC_BASE_URL: 'https://fallback.example.test',
+            },
+        });
+        await waitForText(session, 'fallback env:model-fallback');
+        expect(session.metadata.profileId).toBe('legacy-profile');
+        expect(process.env.ANTHROPIC_AUTH_TOKEN).toBe('token-fallback');
+    });
+
     it('runs create_agent with a daemon vault profile without changing the main provider env', async () => {
         vi.mocked(resolveDaemonProfile).mockResolvedValue({
             id: 'vault-profile',

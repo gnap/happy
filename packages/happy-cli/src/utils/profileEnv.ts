@@ -60,13 +60,20 @@ export function mergeProfileIntoEnv(
     return { ...stripProfileManagedEnv(baseEnv), ...expanded };
 }
 
-/** Apply profile env to the current process (per-turn), replacing prior managed keys. */
-export function applyProfileEnvToProcess(profileEnv: Record<string, string>): void {
+/**
+ * Apply profile env to the current process (per-turn), replacing prior managed keys.
+ * Pass `expanded: true` when the caller already holds final values (e.g. resolved by the daemon
+ * from the vault), so literal `$` sequences in a secret are not expanded a second time.
+ */
+export function applyProfileEnvToProcess(
+    profileEnv: Record<string, string>,
+    options?: { expanded?: boolean },
+): void {
     for (const key of Object.keys(process.env)) {
         if (isProfileManagedEnvKey(key)) {
             delete process.env[key];
         }
     }
-    const expanded = expandEnvironmentVariables(profileEnv, process.env);
-    Object.assign(process.env, expanded);
+    const next = options?.expanded ? profileEnv : expandEnvironmentVariables(profileEnv, process.env);
+    Object.assign(process.env, next);
 }
