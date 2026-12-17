@@ -432,10 +432,22 @@ describe('runHappyAgent integration', () => {
                     effortLevels: ['medium'],
                     defaultEffort: 'medium',
                 }],
+                modelOptions: [
+                    { code: 'default', name: 'Default', description: 'Use CLI settings' },
+                    { code: 'adaptiveUsage', name: 'Adaptive Usage', description: 'Balanced model routing' },
+                    { code: 'sonnet', name: 'Sonnet', description: 'Fast and capable' },
+                    { code: 'opus', name: 'Opus', description: 'Most capable' },
+                    { code: 'fable', name: 'Fable', description: 'Next-gen superfast model' },
+                ],
+                defaultModelCode: 'default',
                 env,
                 defaultEffort: 'medium',
             };
         };
+        delete process.env.ANTHROPIC_DEFAULT_MODEL;
+        delete process.env.ANTHROPIC_DEFAULT_OPUS_MODEL;
+        delete process.env.ANTHROPIC_DEFAULT_SONNET_MODEL;
+        delete process.env.ANTHROPIC_DEFAULT_FABLE_MODEL;
         process.env.ANTHROPIC_MODEL = 'model-a';
         process.env.ANTHROPIC_AUTH_TOKEN = 'token-a';
         process.env.ANTHROPIC_BASE_URL = 'https://example.test';
@@ -478,7 +490,7 @@ describe('runHappyAgent integration', () => {
         });
         await waitForText(session, 'second:model-b');
         expect(state.mainRequests.at(-1)?.model).toBe('model-b');
-        expect(session.metadata.currentModelCode).toBe('model-b');
+        expect(session.metadata.currentModelCode).toBe('default');
 
         session.sendUserMessage({
             type: 'content',
@@ -494,6 +506,30 @@ describe('runHappyAgent integration', () => {
             expect.objectContaining({ type: 'image', mimeType: 'image/png', data: PNG_DATA }),
             expect.objectContaining({ type: 'text', text: 'look at this' }),
         ]));
+    });
+
+    it('keeps the selected abstract tier across profile switches and maps it through the new env', async () => {
+        await waitForReady();
+        session.sendUserMessage({ type: 'text', text: 'tier one' }, {
+            permissionMode: 'bypassPermissions',
+            model: 'opus',
+        });
+        await waitForText(session, 'tier one:model-a');
+        expect(session.metadata.currentModelCode).toBe('opus');
+
+        session.sendUserMessage({ type: 'text', text: 'tier two' }, {
+            permissionMode: 'bypassPermissions',
+            model: 'opus',
+            environmentVariables: {
+                ANTHROPIC_AUTH_TOKEN: 'token-b',
+                ANTHROPIC_BASE_URL: 'https://example.test',
+                ANTHROPIC_MODEL: 'model-b',
+                ANTHROPIC_DEFAULT_OPUS_MODEL: 'model-b-opus',
+            },
+        });
+        await waitForText(session, 'tier two:model-b-opus');
+        expect(state.mainRequests.at(-1)?.model).toBe('model-b-opus');
+        expect(session.metadata.currentModelCode).toBe('opus');
     });
 
     it('prefers daemon vault profiles for the main harness and falls back to message env', async () => {
