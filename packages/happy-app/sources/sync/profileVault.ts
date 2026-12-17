@@ -398,16 +398,24 @@ export async function fetchVaultSnapshot(options: {
     relayUrl: string;
     vaultId: string;
     accountSigningSecret?: Uint8Array;
+    crypto?: VaultCrypto;
     fetch?: typeof fetch;
 }): Promise<VaultSnapshot | null> {
     const fetcher = options.fetch ?? fetch;
+    const url = `${options.relayUrl.replace(/\/+$/, '')}/vault/${options.vaultId}`;
     const headers = options.accountSigningSecret
-        ? await vaultReadHeaders(options.vaultId, options.accountSigningSecret)
+        ? await vaultReadHeaders(options.vaultId, options.accountSigningSecret, options.crypto)
         : undefined;
-    const response = await fetcher(
-        `${options.relayUrl.replace(/\/+$/, '')}/vault/${options.vaultId}`,
-        headers ? { headers } : undefined,
-    );
+    let response: Response;
+    try {
+        response = await fetcher(url, headers ? { headers } : undefined);
+    } catch (error) {
+        // Browsers reject a cross-origin request whose preflight does not name the new auth
+        // headers. An older relay (public reads, old CORS allow-list) still serves the unsigned
+        // read; retry without the proof so a new App can publish before the relay upgrade.
+        if (!headers) throw error;
+        response = await fetcher(url);
+    }
     if (response.status === 404) return null;
     if (!response.ok) throw new Error(`vault fetch answered ${response.status}`);
     return await response.json() as VaultSnapshot;

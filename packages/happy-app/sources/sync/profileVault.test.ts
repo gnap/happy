@@ -318,6 +318,27 @@ describe('App profile vault publishing', () => {
 
         const missingFetcher = (async () => new Response('', { status: 404 })) as unknown as typeof fetch;
         expect(await fetchVaultSnapshot({ relayUrl: 'https://relay.example', vaultId: built.vaultId, fetch: missingFetcher })).toBeNull();
+
+        // A signed read against an older relay can fail at CORS before a response exists; the
+        // unsigned fallback keeps vault publishing working during an App-first rollout.
+        let attempts = 0;
+        const fallbackFetcher = (async (_url: string, init?: RequestInit) => {
+            attempts += 1;
+            if (attempts === 1) {
+                expect(init?.headers).toBeDefined();
+                throw new TypeError('Failed to fetch');
+            }
+            expect(init).toBeUndefined();
+            return new Response(JSON.stringify(built.snapshot), { status: 200 });
+        }) as unknown as typeof fetch;
+        expect((await fetchVaultSnapshot({
+            relayUrl: 'https://relay.example',
+            vaultId: built.vaultId,
+            accountSigningSecret: accountSignSeed,
+            crypto,
+            fetch: fallbackFetcher,
+        }))?.version).toBe(2);
+        expect(attempts).toBe(2);
     });
 
     it('signs authenticated vault reads with the account key', async () => {

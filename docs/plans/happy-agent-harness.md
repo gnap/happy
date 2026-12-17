@@ -154,6 +154,47 @@ Happy session 进程里运行 Happy Agent loop，App 通过现有会话通道同
   CLI/App typecheck，以及隔离栈 live E2E（签名读取鉴权下两个 profile，子 agent 使用 vault
   profile B 的模型并回复 `VAULT-PROFILE-OK`）通过；冲突提示 UI 在隔离 web dev-loop 渲染通过。
 
+### Vault 部署与向后兼容（2026-12-17 评审）
+
+兼容面：
+
+- **旧 App（已发版、无 vault 代码）**：不调用 `/vault`、忽略 directory `vaultKey` 和推送帧，
+  继续走每条消息/ spawn 的 profile env；新 relay 的读取鉴权不影响它。新 daemon 的 spawn/recovery
+  仅在拿到 `HAPPY_INITIAL_PROFILE_ID` 且 vault 有该 profile 时改用 vault env；vault 缺失时回退
+  App env。
+- **新 App + 旧 relay**：旧 relay 没有 vault 路由时 GET/PUT 404，vault 功能自动不可用，会话仍走
+  per-message env；若旧 relay 只有公开 GET 而 CORS 未放行新的 `x-happy-account-*` 头，App 在
+  签名读取请求抛错时自动回退无签名的公开 GET（`fetchVaultSnapshot` fallback），因此 App 可以先于
+  relay 发版。
+- **新 App + 旧 daemon（无 vaultKey）**：App 仍可发布只含 account wrap 的快照（无 daemon wrap）；
+  新 daemon 升级后 relay directory 出现 vaultKey，App 会因 machineKeys 变化自动重发带 wrap 的版本。
+  旧 daemon 不提供 vault profile，happy harness 回退 App 消息 env。
+- **旧 daemon（vault 早期版本、无读取签名） + 新 relay 严格鉴权**：GET 会 401，daemon 保留当前/
+  磁盘密文快照但无法刷新新版本。过渡方式：relay 支持
+  `RELAY_VAULT_ALLOW_UNSIGNED_READS=1`，或先升级全部 daemon 后再收紧。
+- **旧 daemon（早于 vault 的版本） + 新 relay**：不访问 `/vault`，无影响。
+- **新 daemon + 旧 relay**：`x-happy-daemon-*` 头、`If-None-Match` 在 Node 请求里旧 relay 会忽略/
+  兼容；没有 `vault-updated` 推送时退回 30s 轮询；relay 没有 vault 路由时 GET 404 视为无快照。
+- **envelope payload 的 `machineKeys`**：旧 daemon 解密时忽略未知字段；旧 App 发布的无该字段快照
+  新 App 会识别为不一致并补发一次。
+- **残余边界**：旧 App 本地尚未同步的 profile 编辑不会被新 happy harness 的 vault 优先路径看到
+  （新 App 才可以发布 vault）；settings 同步后收敛，且旧 CLI harness 仍按消息 env 工作。
+
+建议部署顺序（可回滚、无需客户端同时切换）：
+
+1. 先把 relay 升到带读取签名校验的新版本，但启动时带
+   `RELAY_VAULT_ALLOW_UNSIGNED_READS=1`（同时支持签名与旧公开读取，CORS 已放行新请求头）。
+2. 从 `feature/cursor-agent` 构建并把 daemon bundle 升到带读取签名、vault push/条件 GET、
+   spawn/recovery vault 路径的版本；逐台确认 `[profile-vault] loaded version=...`。
+3. 发版/更新新 App（vault publisher、idempotence、快照验签、冲突提示 UI）；旧 App 不受影响，
+   新 App 对旧 relay 也有无签名读取回退。旧 daemon 机器会在 daemon 升级后自动补 wrap。
+4. 确认所有 vault-capable daemon 和新 App 覆盖后，关闭
+   `RELAY_VAULT_ALLOW_UNSIGNED_READS`（默认 strict）并重启 relay，完成收紧。
+
+回滚：App 回滚到旧版无影响；daemon 回滚到早期 vault 版本时保持/重新打开 relay 的
+`RELAY_VAULT_ALLOW_UNSIGNED_READS=1` 即可继续刷新；relay 回滚到旧版时新 App 的 fallback 与
+daemon 的轮询仍能工作（无 push 时最多等 30s，旧 relay 无 vault 路由则 vault 自动降级）。
+
 ### 仍未做（剩余 scope）
 
 1. **可选后续**：vault 版本化 v2 已采用 daemon 独立 keypair（`~/.happy/vault-key` 0600）；后续可把

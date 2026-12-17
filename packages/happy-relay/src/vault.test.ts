@@ -229,6 +229,22 @@ describe('relay profile vault', () => {
         expect(stale.status).toBe(401);
     });
 
+    it('can allow unsigned reads only in an explicit rollout window', async () => {
+        const handle = startRelay({ port: 0, allowUnsignedVaultReads: true });
+        handles.push(handle);
+        const port = handle.port;
+        const account = nacl.sign.keyPair();
+        const vaultId = vaultIdOf(account.publicKey);
+        const put = await fetch(`http://127.0.0.1:${port}/vault/${vaultId}`, {
+            method: 'PUT',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify(signedBody(account, vaultId, 0)),
+        });
+        expect(put.status).toBe(200);
+        const read = await fetch(`http://127.0.0.1:${port}/vault/${vaultId}`);
+        expect(read.status).toBe(200);
+    });
+
     it('notifies connected daemons when a vault snapshot is published', async () => {
         const port = relay().port;
         const account = nacl.sign.keyPair();

@@ -11,6 +11,7 @@ const keyFile = process.env.RELAY_KEY;
  */
 const routesFile = process.env.RELAY_ROUTES_FILE ?? '/opt/happy-relay/routes.json';
 const vaultDir = process.env.RELAY_VAULT_DIR ?? '/opt/happy-relay/vaults';
+const allowUnsignedVaultReads = process.env.RELAY_VAULT_ALLOW_UNSIGNED_READS === '1';
 let routes: Record<string, string | null> = {};
 if (existsSync(routesFile)) {
     try {
@@ -34,5 +35,6 @@ const handle = startRelay({
     tls: certFile && keyFile ? { certFile, keyFile } : undefined,
     routes,
     vaultDir,
+    allowUnsignedVaultReads,
 });
 console.log(`happy-relay listening on :${handle.port}${certFile ? ' (tls)' : ''} routes=${Object.keys(routes).length}`);
