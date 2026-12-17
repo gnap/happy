@@ -59,6 +59,11 @@ export type RelayOptions = {
      * across a relay restart.
      */
     vaultDir?: string;
+    /**
+     * Transitional rollout switch: accept unsigned vault reads alongside signed ones.
+     * Defaults to false (strict); set only while older vault-aware clients are still rolling out.
+     */
+    allowUnsignedVaultReads?: boolean;
 };
 
 export type RelayHandle = { port: number; stop: () => void; daemonCount: () => number };
@@ -550,7 +555,7 @@ export function startRelay(options: RelayOptions): RelayHandle {
                             } catch { /* malformed auth headers are just unauthorized */ }
                         }
                     }
-                    if (!authorized) return json(401, { error: 'unauthorized' });
+                    if (!authorized && !options.allowUnsignedVaultReads) return json(401, { error: 'unauthorized' });
                     let stored;
                     try {
                         stored = vaults.get(vaultId);
