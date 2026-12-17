@@ -567,10 +567,15 @@ const styles = StyleSheet.create((theme) => ({
     alignItems: 'center',
     maxWidth: '100%',
     gap: 6,
+    // Desktop's own bubble lives in the right-aligned 76% of the content column; its left
+    // edge stays clear of the assistant prose's 30px start instead of running up against it.
+    ...((Platform.OS === 'web' || Platform.OS === 'macos')
+      ? { width: '100%', justifyContent: 'flex-end' }
+      : {}),
   },
   userMessageBubble: {
     backgroundColor: theme.colors.userMessageBackground,
-    maxWidth: '100%',
+    maxWidth: (Platform.OS === 'web' || Platform.OS === 'macos') ? '76%' : '100%',
     paddingHorizontal: 12,
     paddingVertical: 4,
     borderRadius: 12,

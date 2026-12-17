@@ -8,7 +8,7 @@ import { getSessionName, getSessionSubtitle, useSessionStatus, getSessionAvatarI
 import { Avatar } from './Avatar';
 import { Typography } from '@/constants/Typography';
 import { SessionStatusDot } from './SessionStatusDot';
-import { useAllMachines, useSetting } from '@/sync/storage';
+import { useAllMachines, useSetting, useSessionUnread } from '@/sync/storage';
 import { collectMachineChoices, machineChoiceFor } from '@/sync/machineChoices';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { machineSpawnNewSession, sessionArchive } from '@/sync/ops';
@@ -23,6 +23,7 @@ import { useHasSidebar } from '@/utils/responsive';
 import { ProjectGitStatus } from './ProjectGitStatus';
 import { useHappyAction } from '@/hooks/useHappyAction';
 import { HappyError } from '@/utils/errors';
+import { ShimmerText } from './ShimmerText';
 
 const stylesheet = StyleSheet.create((theme, runtime) => ({
     container: {
@@ -121,6 +122,14 @@ const stylesheet = StyleSheet.create((theme, runtime) => ({
     },
     sessionTitleDisconnected: {
         color: theme.colors.textSecondary,
+    },
+    unreadDot: {
+        width: 8,
+        height: 8,
+        borderRadius: 4,
+        marginLeft: 6,
+        backgroundColor: theme.colors.textLink,
+        flexShrink: 0,
     },
     statusDotContainer: {
         alignItems: 'center',
@@ -313,6 +322,8 @@ const CompactSessionRow = React.memo(({ session, selected, showBorder, carded }:
     const styles = stylesheet;
     const { theme } = useUnistyles();
     const sessionStatus = useSessionStatus(session);
+    const unread = useSessionUnread(session.id);
+    const thinking = sessionStatus.state === 'thinking';
     const sessionName = getSessionName(session);
     const navigateToSession = useNavigateToSession();
     const hasSidebar = useHasSidebar();
@@ -400,15 +411,28 @@ const CompactSessionRow = React.memo(({ session, selected, showBorder, carded }:
                         return null;
                     })()}
                     
-                    <Text
-                        style={[
-                            styles.sessionTitle,
-                            sessionStatus.isLive ? styles.sessionTitleConnected : styles.sessionTitleDisconnected
-                        ]}
-                        numberOfLines={2}
-                    >
-                        {sessionName}
-                    </Text>
+                    {thinking ? (
+                        <ShimmerText
+                            style={[
+                                styles.sessionTitle,
+                                sessionStatus.isLive ? styles.sessionTitleConnected : styles.sessionTitleDisconnected
+                            ]}
+                            numberOfLines={2}
+                        >
+                            {sessionName}
+                        </ShimmerText>
+                    ) : (
+                        <Text
+                            style={[
+                                styles.sessionTitle,
+                                sessionStatus.isLive ? styles.sessionTitleConnected : styles.sessionTitleDisconnected
+                            ]}
+                            numberOfLines={2}
+                        >
+                            {sessionName}
+                        </Text>
+                    )}
+                    {unread && <View testID={`session-unread-${session.id}`} style={styles.unreadDot} />}
                     {(!sessionStatus.isLive || sessionStatus.state === 'waiting')
                         && sessionLastTurnEndAt(session) !== undefined && (
                         <Text style={styles.sessionTime}>

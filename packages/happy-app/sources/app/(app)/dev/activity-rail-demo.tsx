@@ -60,6 +60,23 @@ export default function ActivityRailDemo() {
             startedAt: now - 45_000,
             updatedAt: now - 1_000,
         },
+        {
+            id: 'demo-agent-paused',
+            status: 'paused' as const,
+            description: 'Hold the benchmark sweep',
+            agentType: 'Explore',
+            startedAt: now - 120_000,
+            updatedAt: now - 30_000,
+        },
+        {
+            id: 'demo-agent-done',
+            status: 'completed' as const,
+            description: 'Summarize the old results',
+            agentType: 'Explore',
+            startedAt: now - 600_000,
+            updatedAt: now - 300_000,
+            model: 'claude-sonnet-4-5',
+        },
     ];
 
     const goal = {

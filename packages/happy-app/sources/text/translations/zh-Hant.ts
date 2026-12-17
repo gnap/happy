@@ -343,10 +343,20 @@ export const zhHant: TranslationStructure = {
         subagents: "子代理",
         subagentStream: "子代理",
         noSubagents: "還沒有子代理",
+        subagentsFinished: '已結束',
+
+        subagentsWaiting: '等待中',
+
+
+        jumpToLatest: '跳至最新',
         subagentStatusRunning: "執行中",
         subagentStatusCompleted: "已完成",
         subagentStatusFailed: "失敗",
         subagentStatusInterrupted: "已中斷",
+
+        subagentStatusPending: '等待中',
+
+        subagentStatusPaused: '已暫停',
         subagentReadOnly: "唯讀對話",
         subagentEmptyTitle: "尚無對話記錄",
         subagentEmptyDescription: "此子代理還沒有記錄訊息。",
@@ -382,6 +392,7 @@ export const zhHant: TranslationStructure = {
         loadOlder: '載入更早的訊息',
         earlierToolCalls: ({ count }: { count: number }) => `之前的 ${count} 次呼叫`,
         showLess: '收合',
+        archived: '已封存',
         showArchived: '顯示已封存',
         hideArchived: '隱藏已封存',
         groupingTitle: '分組',

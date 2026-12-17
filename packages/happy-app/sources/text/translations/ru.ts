@@ -480,10 +480,20 @@ export const ru: TranslationStructure = {
         subagents: "Субагенты",
         subagentStream: "Субагент",
         noSubagents: "Субагентов пока нет",
+        subagentsFinished: 'Завершённые',
+
+        subagentsWaiting: 'Ожидают',
+
+
+        jumpToLatest: 'К последнему',
         subagentStatusRunning: "Выполняется",
         subagentStatusCompleted: "Завершено",
         subagentStatusFailed: "Ошибка",
         subagentStatusInterrupted: "Прервано",
+
+        subagentStatusPending: 'Ожидает',
+
+        subagentStatusPaused: 'Приостановлено',
         subagentReadOnly: "Только чтение",
         subagentEmptyTitle: "Журнала пока нет",
         subagentEmptyDescription: "У этого субагента нет записанных сообщений.",
@@ -519,6 +529,7 @@ export const ru: TranslationStructure = {
         loadOlder: 'Загрузить более старые',
         earlierToolCalls: ({ count }: { count: number }) => `Предыдущих вызовов: ${count}`,
         showLess: 'Показать меньше',
+        archived: 'В архиве',
         showArchived: 'Показать архив',
         hideArchived: 'Скрыть архив',
         groupingTitle: 'Группировка',

@@ -546,11 +546,10 @@ test('the large home list opens and scrolls within the performance budget', asyn
     }
     const { frames } = await stopFrameProbe(page);
 
-    // The archive divider is after the live rows; reveal it and check an archived fixture.
-    const toggle = page.getByTestId('archive-toggle');
-    await expect(toggle).toBeVisible({ timeout: 30_000 });
-    await toggle.scrollIntoViewIfNeeded();
-    await toggle.click();
+    // The archived section is after the live rows; scroll to it and check an archived fixture.
+    const archiveHeader = page.getByTestId('archive-header');
+    await expect(archiveHeader).toBeVisible({ timeout: 30_000 });
+    await archiveHeader.scrollIntoViewIfNeeded();
     await page.waitForTimeout(500);
     let archivedRevealed = false;
     // The oldest fixture is the last archived row. It is beyond the server's first 200-row page,

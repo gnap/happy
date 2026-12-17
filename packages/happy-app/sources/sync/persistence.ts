@@ -169,6 +169,30 @@ export function saveSessionDrafts(drafts: Record<string, string>) {
     mmkv.set('session-drafts', JSON.stringify(drafts));
 }
 
+/** Sessions whose latest completed turn the reader has not opened yet. */
+export function loadUnreadSessions(): Record<string, true> {
+    const raw = mmkv.getString('session-unread');
+    if (raw) {
+        try {
+            const parsed = JSON.parse(raw) as unknown;
+            if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+                return Object.fromEntries(
+                    Object.entries(parsed as Record<string, unknown>)
+                        .filter(([, value]) => value === true)
+                        .map(([id]) => [id, true as const]),
+                );
+            }
+        } catch (error) {
+            console.error('Failed to parse unread sessions', error);
+        }
+    }
+    return {};
+}
+
+export function saveUnreadSessions(unread: Record<string, true>) {
+    mmkv.set('session-unread', JSON.stringify(unread));
+}
+
 /**
  * Where a session's loaded window sits in its daemon log: `cursor` is the boundary above the newest
  * message held, `floor` the one below the oldest, and `hasOlder` whether the log continues beneath

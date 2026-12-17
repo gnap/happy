@@ -11,7 +11,7 @@
 import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { dirname } from 'node:path';
 import { logger } from '@/ui/logger';
-import type { BridgeMessage, BridgeMessageStatus } from './types';
+import { BRIDGE_AGENTS, type BridgeMessage, type BridgeMessageStatus } from './types';
 
 /** How long a bridge message (and its plaintext body) may live on disk. */
 export const BRIDGE_MESSAGE_TTL_MS = 7 * 24 * 60 * 60 * 1000;
@@ -220,7 +220,7 @@ export class BridgeStore {
 const STATUSES: readonly BridgeMessageStatus[] = ['accepted', 'injected', 'running', 'replied', 'failed'];
 
 function isBridgeAgent(value: unknown): value is BridgeMessage['fromAgent'] {
-    return value === 'claude' || value === 'codex' || value === 'cursor' || value === 'gemini';
+    return typeof value === 'string' && (BRIDGE_AGENTS as readonly string[]).includes(value);
 }
 
 function asMessage(raw: unknown): BridgeMessage | null {

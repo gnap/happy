@@ -19,12 +19,13 @@ import { z, ZodError } from 'zod';
 import { logger } from '@/ui/logger';
 import { SessionRegistry } from './registry';
 import { BridgeStore } from './store';
-import type {
-    BridgeAgent,
-    BridgeMessage,
-    BridgePeerView,
-    BridgeStatus,
-    RegisteredSession,
+import {
+    BRIDGE_AGENTS,
+    type BridgeAgent,
+    type BridgeMessage,
+    type BridgePeerView,
+    type BridgeStatus,
+    type RegisteredSession,
 } from './types';
 import type { FederatedSendResult } from './federationClient';
 
@@ -83,7 +84,7 @@ class HttpError extends Error {
 
 const registerBody = z.object({
     peerId: z.string().min(1),
-    agent: z.enum(['claude', 'codex', 'cursor', 'gemini']),
+    agent: z.enum(BRIDGE_AGENTS),
     pid: z.number().int().positive(),
     threadId: z.string().min(1).optional(),
     directory: z.string().min(1).optional(),
@@ -113,7 +114,7 @@ const eventBody = z.object({
     error: z.string().optional(),
 });
 
-const federatedAgent = z.enum(['claude', 'codex', 'cursor', 'gemini']);
+const federatedAgent = z.enum(BRIDGE_AGENTS);
 
 /**
  * A turn the daemon already verified, signed and decrypted.

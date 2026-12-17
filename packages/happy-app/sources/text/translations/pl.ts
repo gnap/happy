@@ -353,10 +353,20 @@ export const pl: TranslationStructure = {
         subagents: "Subagenci",
         subagentStream: "Subagent",
         noSubagents: "Nie ma jeszcze subagentów",
+        subagentsFinished: 'Zakończone',
+
+        subagentsWaiting: 'Oczekują',
+
+
+        jumpToLatest: 'Przejdź do najnowszego',
         subagentStatusRunning: "W toku",
         subagentStatusCompleted: "Zakończono",
         subagentStatusFailed: "Niepowodzenie",
         subagentStatusInterrupted: "Przerwano",
+
+        subagentStatusPending: 'Oczekuje',
+
+        subagentStatusPaused: 'Wstrzymano',
         subagentReadOnly: "Rozmowa tylko do odczytu",
         subagentEmptyTitle: "Brak transkrypcji",
         subagentEmptyDescription: "Ten subagent nie ma zapisanych wiadomości.",
@@ -392,6 +402,7 @@ export const pl: TranslationStructure = {
         loadOlder: 'Wczytaj starsze',
         earlierToolCalls: ({ count }: { count: number }) => `${count} wcześniejszych wywołań`,
         showLess: 'Pokaż mniej',
+        archived: 'Zarchiwizowane',
         showArchived: 'Pokaż zarchiwizowane',
         hideArchived: 'Ukryj zarchiwizowane',
         groupingTitle: 'Grupowanie',

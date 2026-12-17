@@ -14,6 +14,7 @@ import type { Metadata } from '@/api/types';
 import type { Credentials } from '@/persistence';
 import {
     SessionExpectedStatusReconciler,
+    markArchivedMetadata,
     markExpectedOfflineMetadata,
     type ExpectedStatusSocket,
     type SessionMetadataMirror,
@@ -96,6 +97,26 @@ describe('markExpectedOfflineMetadata', () => {
     });
 });
 
+describe('markArchivedMetadata', () => {
+    it('sets the archived lifecycle and offline expectation', () => {
+        expect(markArchivedMetadata(metadata(), 200)).toMatchObject({
+            expectedStatus: 'offline',
+            expectedStatusSince: 200,
+            lifecycleState: 'archived',
+            lifecycleStateSince: 200,
+            archivedBy: 'cli',
+            archiveReason: 'User terminated',
+        });
+    });
+
+    it('is a no-op once the metadata already says archived and offline', () => {
+        expect(markArchivedMetadata(metadata({
+            expectedStatus: 'offline',
+            lifecycleState: 'archived',
+        }), 200)).toBeNull();
+    });
+});
+
 describe('SessionExpectedStatusReconciler', () => {
     afterEach(() => {
         vi.useRealTimers();
@@ -120,6 +141,24 @@ describe('SessionExpectedStatusReconciler', () => {
         expect(written.expectedStatusSince).toBe(200);
         expect(written.path).toBe('/tmp/project');
         expect(socket.closed).toBe(true);
+    });
+
+    it('writes the archived lifecycle alongside expected offline', async () => {
+        const socket = new FakeSocket();
+        const mirror: SessionMetadataMirror = { version: 5, value: encrypted(metadata()) };
+        socket.answers.push({ result: 'success', version: 6 });
+        const reconciler = makeReconciler(socket);
+
+        reconciler.markArchived({ sessionId: 'session-1', tag: 'tag-1', exitAt: 200, mirror });
+        await flush();
+
+        const written = decoded(socket.sent[0].payload.metadata as string);
+        expect(written).toMatchObject({
+            expectedStatus: 'offline',
+            expectedStatusSince: 200,
+            lifecycleState: 'archived',
+            lifecycleStateSince: 200,
+        });
     });
 
     it('merges the server copy on a version mismatch instead of clobbering other fields', async () => {

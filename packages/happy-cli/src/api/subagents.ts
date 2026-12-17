@@ -36,10 +36,27 @@ export function normalizeSubagentStatus(status: string | undefined): SubagentSta
         case 'cancelled':
         case 'canceled':
         case 'aborted':
+        case 'killed':
             return 'interrupted';
+        case 'pending':
+        case 'queued':
+            return 'pending';
+        case 'paused':
+        case 'suspended':
+        case 'idle':
+            return 'paused';
+        case 'running':
+        case 'in_progress':
+        case 'starting':
+            return 'running';
         default:
             return 'running';
     }
+}
+
+/** A status after which the child is no longer executing: completed, failed or interrupted. */
+export function isTerminalSubagentStatus(status: SubagentStatus | undefined): boolean {
+    return status === 'completed' || status === 'failed' || status === 'interrupted';
 }
 
 function same(a: SubagentState | undefined, b: SubagentState): boolean {
@@ -82,11 +99,14 @@ export class SubagentRegistry {
         }
 
         const stopped = envelope.ev.t === 'stop';
+        const starting = envelope.ev.t === 'start';
         const status: SubagentStatus = stopped
             ? (existing?.status === 'failed' || existing?.status === 'interrupted'
                 ? existing.status
                 : 'completed')
-            : (pending?.status ?? existing?.status ?? 'running');
+            : starting
+                ? 'running'
+                : (pending?.status ?? existing?.status ?? 'running');
         const description = pending?.description
             ?? (existing?.description !== undefined && existing.description.length > 0
                 ? existing.description
@@ -118,13 +138,18 @@ export class SubagentRegistry {
      * The stream id is not known until the first envelope, so a summary that arrives first is
      * parked here and picked up by `observeEnvelope`.
      */
-    updateByTaskCall(taskCall: string | undefined, patch: SubagentPatch): void {
+    updateByTaskCall(taskCall: string | undefined, patch: SubagentPatch, options?: { onlyIfActive?: boolean }): void {
         if (!taskCall) return;
         let matched = false;
         for (const [id, record] of this.records) {
             if (record.taskCall !== taskCall) continue;
             matched = true;
-            const next: SubagentState = { ...record, ...patch, updatedAt: Date.now() };
+            const effective = options?.onlyIfActive
+                && patch.status === 'completed'
+                && record.status !== 'running'
+                ? { ...patch, status: record.status }
+                : patch;
+            const next: SubagentState = { ...record, ...effective, updatedAt: Date.now() };
             if (!same(record, next)) {
                 this.records.set(id, next);
                 this.publish();
@@ -133,6 +158,12 @@ export class SubagentRegistry {
         if (matched) return;
         const prior = this.pendingByTaskCall.get(taskCall) ?? {};
         this.pendingByTaskCall.set(taskCall, { ...prior, ...patch });
+    }
+
+    /** Records already bound to one provider task call, for callers mirroring its lifecycle. */
+    listByTaskCall(taskCall: string | undefined): SubagentState[] {
+        if (!taskCall) return [];
+        return [...this.records.values()].filter((record) => record.taskCall === taskCall);
     }
 
     /** Providers that know a sub-agent without a session-protocol envelope (Codex collab calls). */

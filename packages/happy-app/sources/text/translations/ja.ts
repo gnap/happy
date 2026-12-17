@@ -415,10 +415,20 @@ export const ja: TranslationStructure = {
         subagents: "サブエージェント",
         subagentStream: "サブエージェント",
         noSubagents: "サブエージェントはまだありません",
+        subagentsFinished: '終了済み',
+
+        subagentsWaiting: '待機中',
+
+
+        jumpToLatest: '最新へ移動',
         subagentStatusRunning: "実行中",
         subagentStatusCompleted: "完了",
         subagentStatusFailed: "失敗",
         subagentStatusInterrupted: "中断",
+
+        subagentStatusPending: '待機中',
+
+        subagentStatusPaused: '一時停止',
         subagentReadOnly: "読み取り専用の会話",
         subagentEmptyTitle: "トランスクリプトはまだありません",
         subagentEmptyDescription: "このサブエージェントには記録されたメッセージがありません。",
@@ -454,6 +464,7 @@ export const ja: TranslationStructure = {
         loadOlder: '以前のメッセージを読み込む',
         earlierToolCalls: ({ count }: { count: number }) => `以前の呼び出し ${count} 件`,
         showLess: '表示を減らす',
+        archived: 'アーカイブ済み',
         showArchived: 'アーカイブを表示',
         hideArchived: 'アーカイブを非表示',
         groupingTitle: 'グループ化',

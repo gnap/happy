@@ -412,10 +412,20 @@ export const it: TranslationStructure = {
         subagents: "Subagenti",
         subagentStream: "Subagente",
         noSubagents: "Ancora nessun subagente",
+        subagentsFinished: 'Terminati',
+
+        subagentsWaiting: 'In attesa',
+
+
+        jumpToLatest: 'Vai al più recente',
         subagentStatusRunning: "In esecuzione",
         subagentStatusCompleted: "Completato",
         subagentStatusFailed: "Non riuscito",
         subagentStatusInterrupted: "Interrotto",
+
+        subagentStatusPending: 'In attesa',
+
+        subagentStatusPaused: 'In pausa',
         subagentReadOnly: "Conversazione in sola lettura",
         subagentEmptyTitle: "Ancora nessuna trascrizione",
         subagentEmptyDescription: "Questo subagente non ha messaggi registrati.",
@@ -451,6 +461,7 @@ export const it: TranslationStructure = {
         loadOlder: 'Carica messaggi precedenti',
         earlierToolCalls: ({ count }: { count: number }) => `${count} chiamate precedenti`,
         showLess: 'Mostra meno',
+        archived: 'Archiviate',
         showArchived: 'Mostra archiviate',
         hideArchived: 'Nascondi archiviate',
         groupingTitle: 'Raggruppamento',

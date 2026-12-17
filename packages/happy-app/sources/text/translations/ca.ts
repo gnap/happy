@@ -342,10 +342,20 @@ export const ca: TranslationStructure = {
         subagents: "Subagents",
         subagentStream: "Subagent",
         noSubagents: "Encara no hi ha subagents",
+        subagentsFinished: 'Finalitzats',
+
+        subagentsWaiting: 'En espera',
+
+
+        jumpToLatest: 'Ves a la més recent',
         subagentStatusRunning: "En execució",
         subagentStatusCompleted: "Completat",
         subagentStatusFailed: "Fallit",
         subagentStatusInterrupted: "Interromput",
+
+        subagentStatusPending: 'En espera',
+
+        subagentStatusPaused: 'En pausa',
         subagentReadOnly: "Conversa només de lectura",
         subagentEmptyTitle: "Encara no hi ha transcripció",
         subagentEmptyDescription: "Aquest subagent no té missatges registrats.",
@@ -381,6 +391,7 @@ export const ca: TranslationStructure = {
         loadOlder: 'Carrega missatges anteriors',
         earlierToolCalls: ({ count }: { count: number }) => `${count} crides anteriors`,
         showLess: 'Mostra menys',
+        archived: 'Arxivades',
         showArchived: 'Mostra les archivades',
         hideArchived: 'Amaga les archivades',
         groupingTitle: 'Agrupació',

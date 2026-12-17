@@ -344,10 +344,20 @@ export const zhHans: TranslationStructure = {
         subagents: "子代理",
         subagentStream: "子代理",
         noSubagents: "还没有子代理",
+        subagentsFinished: '已结束',
+
+        subagentsWaiting: '等待中',
+
+
+        jumpToLatest: '跳到最新',
         subagentStatusRunning: "运行中",
         subagentStatusCompleted: "已完成",
         subagentStatusFailed: "失败",
         subagentStatusInterrupted: "已中断",
+
+        subagentStatusPending: '等待中',
+
+        subagentStatusPaused: '已暂停',
         subagentReadOnly: "只读对话",
         subagentEmptyTitle: "暂无对话记录",
         subagentEmptyDescription: "该子代理还没有记录消息。",
@@ -383,6 +393,7 @@ export const zhHans: TranslationStructure = {
         loadOlder: '加载更早的消息',
         earlierToolCalls: ({ count }: { count: number }) => `之前的 ${count} 次调用`,
         showLess: '收起',
+        archived: '已归档',
         showArchived: '显示已归档',
         hideArchived: '隐藏已归档',
         groupingTitle: '分组',

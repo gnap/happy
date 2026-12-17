@@ -357,10 +357,20 @@ export const en: TranslationStructure = {
         subagents: "Sub-agents",
         subagentStream: "Sub-agent",
         noSubagents: "No sub-agents yet",
+        subagentsFinished: 'Finished',
+
+        subagentsWaiting: 'Waiting',
+
+
+        jumpToLatest: 'Jump to latest',
         subagentStatusRunning: "Running",
         subagentStatusCompleted: "Completed",
         subagentStatusFailed: "Failed",
         subagentStatusInterrupted: "Interrupted",
+
+        subagentStatusPending: 'Pending',
+
+        subagentStatusPaused: 'Paused',
         subagentReadOnly: "Read-only conversation",
         subagentEmptyTitle: "No transcript yet",
         subagentEmptyDescription: "This sub-agent has no recorded messages.",
@@ -385,6 +395,7 @@ export const en: TranslationStructure = {
         loadOlder: 'Load older messages',
         earlierToolCalls: ({ count }: { count: number }) => `${count} earlier calls`,
         showLess: 'Show less',
+        archived: 'Archived',
         showArchived: 'Show archived',
         hideArchived: 'Hide archived',
         groupingTitle: 'Grouping',

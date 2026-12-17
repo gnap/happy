@@ -103,6 +103,38 @@ const midTurnMessages: Message[] = [
     { kind: 'user-text', id: 'mid-turn-prompt', localId: null, createdAt: now - 2_000, text: 'Continue.' },
 ];
 
+/**
+ * A prompt sent after the previous turn ended was echoed as steered (with a new turn-start
+ * and reply after it). It opened its own turn; the old classification hid it from the anchors
+ * and put the first turn's Completed line between this bubble and the new Claude row.
+ */
+const lateSteerMessages: Message[] = [
+    { kind: 'agent-text', id: 'late-steer-a2', localId: null, createdAt: now - 200, text: 'The second answer.' },
+    {
+        kind: 'agent-event', id: 'late-steer-start-2', createdAt: now - 300,
+        event: { type: 'turn-start', turn: 'late-steer-turn-2' },
+    },
+    {
+        kind: 'agent-event', id: 'late-steer-state-2', createdAt: now - 350,
+        event: { type: 'prompt-state', prompt: 'late-steer-prompt-2', state: 'steered' },
+    },
+    {
+        kind: 'user-text', id: 'late-steer-prompt-2', localId: 'late-steer-prompt-2', createdAt: now - 400,
+        text: 'How is it going?',
+        meta: { delivery: 'steer' },
+    },
+    { kind: 'agent-event', id: 'late-steer-ready-1', createdAt: now - 500, event: { type: 'ready' } },
+    { kind: 'agent-text', id: 'late-steer-a1', localId: null, createdAt: now - 600, text: 'The first answer.' },
+    {
+        kind: 'agent-event', id: 'late-steer-start-1', createdAt: now - 650,
+        event: { type: 'turn-start', turn: 'late-steer-turn-1' },
+    },
+    {
+        kind: 'user-text', id: 'late-steer-prompt-1', localId: null, createdAt: now - 700,
+        text: 'This opening prompt is deliberately long enough to wrap across several lines, so a bubble with no desktop width cap would stretch from the right edge all the way back to the assistant prose start instead of leaving the desktop left gutter clear between the two lanes.',
+    },
+];
+
 /** A normal prompt whose stale send flag must not turn the turn into a steer. */
 const staleSteerMessages: Message[] = [
     { kind: 'agent-event', id: 'stale-steer-end-2', createdAt: now - 100, event: { type: 'ready' } },
@@ -275,7 +307,7 @@ const liveMessages: Message[] = [
 
 export default React.memo(function ChatTurnsDemo() {
     const { theme } = useUnistyles();
-    const { live, stale, orphan, midturn, running, 'stale-steer': staleSteer, queued, 'queued-promoted': queuedPromoted, 'promptless-turn': promptlessTurn, 'single-turn': singleTurn, background, 'stale-end': staleEnd, 'settled-thinking': settledThinking, 'steered-timing': steeredTiming } = useLocalSearchParams<{ live?: string; stale?: string; orphan?: string; midturn?: string; running?: string; 'stale-steer'?: string; queued?: string; 'queued-promoted'?: string; 'promptless-turn'?: string; 'single-turn'?: string; background?: string; 'stale-end'?: string; 'settled-thinking'?: string; 'steered-timing'?: string }>();
+    const { live, stale, orphan, midturn, running, 'stale-steer': staleSteer, 'late-steer': lateSteer, queued, 'queued-promoted': queuedPromoted, 'promptless-turn': promptlessTurn, 'single-turn': singleTurn, background, 'stale-end': staleEnd, 'settled-thinking': settledThinking, 'steered-timing': steeredTiming } = useLocalSearchParams<{ live?: string; stale?: string; orphan?: string; midturn?: string; running?: string; 'stale-steer'?: string; queued?: string; 'queued-promoted'?: string; 'promptless-turn'?: string; 'single-turn'?: string; background?: string; 'stale-end'?: string; 'settled-thinking'?: string; 'steered-timing'?: string; 'late-steer'?: string }>();
     const isLive = live === '1';
     const isQueued = queued === '1';
     // `stale=1` ends the live turn's session while a tool row is still marked
@@ -283,7 +315,9 @@ export default React.memo(function ChatTurnsDemo() {
     const hasRunningTurn = isLive || stale === '1';
     const hasSettledThinking = settledThinking === '1';
     const messages = React.useMemo(
-        () => (steeredTiming === '1'
+        () => (lateSteer === '1'
+            ? lateSteerMessages
+            : steeredTiming === '1'
             ? steeredTimingMessages
             : hasSettledThinking
             ? staleEndMessages
@@ -306,7 +340,7 @@ export default React.memo(function ChatTurnsDemo() {
                     : running === '1'
                         ? backgroundRunningMessages
                         : hasRunningTurn ? liveMessages : settledMessages),
-        [steeredTiming, staleEnd, singleTurn, promptlessTurn, staleSteer, orphan, midturn, running, hasRunningTurn, hasSettledThinking, isQueued, queuedPromoted],
+        [lateSteer, steeredTiming, staleEnd, singleTurn, promptlessTurn, staleSteer, orphan, midturn, running, hasRunningTurn, hasSettledThinking, isQueued, queuedPromoted],
     );
     const sessionId = useDemoMessages(messages);
 

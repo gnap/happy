@@ -63,6 +63,7 @@ export type ExpectedStatusReconcilerOptions = {
 };
 
 type Pending = ExpectedStatusTarget & {
+    kind: 'offline' | 'archived';
     attempts: number;
     cancelled: boolean;
     timer?: ReturnType<typeof setTimeout>;
@@ -93,6 +94,27 @@ export function markExpectedOfflineMetadata(metadata: Metadata, exitAt: number):
     };
 }
 
+/**
+ * The metadata an archive leaves on the server so every client sees the same lifecycle, not only
+ * the channel that happened to carry the archive request.
+ */
+export function markArchivedMetadata(metadata: Metadata, archivedAt: number): Metadata | null {
+    if (metadata.lifecycleState === 'archived'
+        && metadata.expectedStatus === 'offline'
+        && typeof metadata.expectedStatusSince === 'number') {
+        return null;
+    }
+    return {
+        ...metadata,
+        expectedStatus: 'offline',
+        expectedStatusSince: archivedAt,
+        lifecycleState: 'archived',
+        lifecycleStateSince: archivedAt,
+        archivedBy: metadata.archivedBy ?? 'cli',
+        archiveReason: metadata.archiveReason ?? 'User terminated',
+    };
+}
+
 function encryptionFor(credentials: Credentials, tag: string): { key: Uint8Array; variant: 'legacy' | 'dataKey' } | null {
     if (credentials.encryption.type === 'legacy') {
         return { key: credentials.encryption.secret, variant: 'legacy' };
@@ -120,8 +142,18 @@ export class SessionExpectedStatusReconciler {
 
     /** Schedule the daemon's offline write for a session whose process just exited. */
     markOffline(target: ExpectedStatusTarget): void {
+        this.schedule(target, 'offline');
+    }
+
+    /** Schedule the durable archived lifecycle write for an archived session. */
+    markArchived(target: ExpectedStatusTarget): void {
+        this.schedule(target, 'archived');
+    }
+
+    private schedule(target: ExpectedStatusTarget, kind: 'offline' | 'archived'): void {
         const existing = this.pending.get(target.sessionId);
         if (existing) {
+            if (kind === 'archived') existing.kind = 'archived';
             if (target.mirror && (!existing.mirror || target.mirror.version > existing.mirror.version)) {
                 existing.mirror = target.mirror;
             }
@@ -129,6 +161,7 @@ export class SessionExpectedStatusReconciler {
         }
         const entry: Pending = {
             ...target,
+            kind,
             attempts: 0,
             cancelled: false,
         };
@@ -175,6 +208,7 @@ export class SessionExpectedStatusReconciler {
                 throw new Error('no session metadata is available');
             }
             const accepted = await this.writeOffline(entry, encryption, mirror);
+
             if (accepted) {
                 this.finish(entry);
                 return;
@@ -225,7 +259,9 @@ export class SessionExpectedStatusReconciler {
                     logger.debug(`[expected-status] metadata for ${entry.sessionId} did not decrypt`);
                     return false;
                 }
-                const updated = markExpectedOfflineMetadata(decoded as Metadata, entry.exitAt);
+                const updated = entry.kind === 'archived'
+                    ? markArchivedMetadata(decoded as Metadata, entry.exitAt)
+                    : markExpectedOfflineMetadata(decoded as Metadata, entry.exitAt);
                 if (updated === null) {
                     return true;
                 }

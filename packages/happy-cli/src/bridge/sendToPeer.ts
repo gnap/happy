@@ -8,7 +8,7 @@
  */
 
 import { readBridgeState } from './control';
-import type { BridgeAgent, BridgeState } from './types';
+import { BRIDGE_AGENTS, type BridgeAgent, type BridgeState } from './types';
 
 const REQUEST_TIMEOUT_MS = 15_000;
 
@@ -146,10 +146,11 @@ export async function listBridgePeers(input: {
             if (!raw || typeof raw !== 'object') continue;
             const value = raw as { peerId?: unknown; agent?: unknown; directory?: unknown; machine?: unknown };
             if (typeof value.peerId !== 'string' || value.peerId.length === 0) continue;
-            if (value.agent !== 'claude' && value.agent !== 'codex' && value.agent !== 'cursor' && value.agent !== 'gemini') continue;
+            if (typeof value.agent !== 'string' || !(BRIDGE_AGENTS as readonly string[]).includes(value.agent)) continue;
+            const agent = value.agent as BridgeAgent;
             peers.push({
                 peerId: value.peerId,
-                agent: value.agent,
+                agent,
                 ...(typeof value.directory === 'string' ? { directory: value.directory } : {}),
                 ...(typeof value.machine === 'string' ? { machine: value.machine } : {}),
             });

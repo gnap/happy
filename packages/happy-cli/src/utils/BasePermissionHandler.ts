@@ -40,6 +40,8 @@ export interface PendingRequest {
  */
 export interface PermissionResult {
     decision: 'approved' | 'approved_for_session' | 'denied' | 'abort';
+    /** Answer payload supplied with an approval, e.g. AskUserQuestion `{ questions, answers }`. */
+    updatedInput?: Record<string, unknown>;
 }
 
 /**
@@ -92,7 +94,10 @@ export abstract class BasePermissionHandler {
 
                 // Resolve the permission request
                 const result: PermissionResult = response.approved
-                    ? { decision: response.decision === 'approved_for_session' ? 'approved_for_session' : 'approved' }
+                    ? {
+                        decision: response.decision === 'approved_for_session' ? 'approved_for_session' : 'approved',
+                        ...(response.updatedInput ? { updatedInput: response.updatedInput } : {}),
+                    }
                     : { decision: response.decision === 'denied' ? 'denied' : 'abort' };
 
                 pending.resolve(result);

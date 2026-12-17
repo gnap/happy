@@ -6,6 +6,8 @@
  * user links two machines; each daemon only ever stores the peer it was told about.
  */
 
+import type { BridgeAgent } from '@/bridge/types';
+
 export type FederationLinkState = 'pending' | 'active' | 'error';
 
 export type FederationLink = {
@@ -35,7 +37,7 @@ export type FederationTrustFile = {
 /** One session on a peer daemon, as that daemon publishes it. */
 export type FederationPeer = {
     peerId: string;
-    agent: 'claude' | 'codex' | 'cursor' | 'gemini';
+    agent: BridgeAgent;
     directory?: string;
     /** Display name of the daemon owning this peer; only set on a merged remote roster. */
     machine?: string;

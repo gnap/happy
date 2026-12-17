@@ -21,6 +21,7 @@ import {
     bridgePeers,
     readBridgeState,
 } from '@/bridge/control';
+import { BRIDGE_AGENTS } from '@/bridge/types';
 import {
     deriveFederationIdentity,
     publicIdentityOf,
@@ -55,7 +56,7 @@ const ROSTER_TTL_MS = 90_000;
 const NONCE_TTL_MS = 2 * 60_000;
 const HTTP_TIMEOUT_MS = 12_000;
 
-const agentSchema = z.enum(['claude', 'codex', 'cursor', 'gemini']);
+const agentSchema = z.enum(BRIDGE_AGENTS);
 const rosterPayloadSchema = z.object({
     generatedAt: z.number().int().nonnegative(),
     peers: z.array(z.object({

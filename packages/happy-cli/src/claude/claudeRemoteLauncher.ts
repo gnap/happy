@@ -1102,7 +1102,7 @@ export async function claudeRemoteLauncher(session: Session): Promise<'switch' |
                         }
                         for (const call of previousSubagentTaskCalls) {
                             if (!subagentCalls.has(call)) {
-                                session.client.updateSubagentByTaskCall(call, { status: 'completed' });
+                                session.client.updateSubagentByTaskCall(call, { status: 'completed' }, { onlyIfActive: true });
                             }
                         }
                         previousSubagentTaskCalls = subagentCalls;

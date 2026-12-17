@@ -811,6 +811,8 @@ export type NormalizedMessage = ({
     /** Server-assigned seq — unique per message. Used for cache dedup. */
     seq?: number,
     isSidechain: boolean,
+    /** The sub-agent stream this envelope belongs to, when the protocol says. */
+    subagent?: string,
     /**
      * The writer's own `(site, n)` stamp, when the record carries one.
      *
@@ -876,13 +878,18 @@ function normalizeSessionEnvelope(
     meta: MessageMeta | undefined,
 ): NormalizedMessage | null {
     const normalized = normalizeSessionEnvelopeContent(envelope, localId, createdAt, meta);
+    // Keep the sub-agent identity on the normalized row: the reducer still treats taskCall as the
+    // parent link, but the sub-agent chat page and its live subscription filter by this id.
+    const tagged = normalized !== null && envelope.subagent !== undefined
+        ? { ...normalized, subagent: envelope.subagent }
+        : normalized;
     // The envelope-level usage is the live per-inference report; turn-end keeps its own
     // (authoritative) copy inside ev. Attach it to whatever visible message the envelope became.
-    if (!normalized || envelope.usage === undefined || normalized.role !== 'agent') {
-        return normalized;
+    if (!tagged || envelope.usage === undefined || tagged.role !== 'agent') {
+        return tagged;
     }
     const usage = toEnvelopeUsage(envelope.usage);
-    return usage ? { ...normalized, usage } : normalized;
+    return usage ? { ...tagged, usage } : tagged;
 }
 
 function normalizeSessionEnvelopeContent(
