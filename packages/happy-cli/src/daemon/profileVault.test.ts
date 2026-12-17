@@ -11,6 +11,7 @@ import {
     ProfileVaultClient,
     vaultIdOf,
     vaultKeyProof,
+    vaultReadMessage,
     vaultSigningMessage,
     type VaultEnvelope,
     type VaultPayload,
@@ -163,6 +164,13 @@ describe('profile vault decryption', () => {
         });
         expect((await client.refresh())?.version).toBe(1);
         expect(seen[0]['if-none-match']).toBeUndefined();
+        expect(seen[0]['x-happy-daemon-pub']).toBe(Buffer.from(deriveRelayIdentity(f.machineKey).publicKey).toString('base64'));
+        const readAt = Number(seen[0]['x-happy-daemon-at']);
+        expect(nacl.sign.detached.verify(
+            new TextEncoder().encode(vaultReadMessage(f.vaultId, readAt)),
+            Buffer.from(seen[0]['x-happy-daemon-sig'], 'base64'),
+            deriveRelayIdentity(f.machineKey).publicKey,
+        )).toBe(true);
         const unchanged = await client.refresh();
         expect(unchanged?.version).toBe(1);
         expect(seen[1]['if-none-match']).toBe('"v1"');

@@ -13,6 +13,7 @@ import { decodeBase64, encodeBase64 } from '@/encryption/base64';
 import { encodeHex } from '@/encryption/hex';
 
 export const VAULT_SIGNING_PREFIX = 'happy-vault-v1.put';
+export const VAULT_READ_PREFIX = 'happy-vault-v1.get';
 export const VAULT_KEY_PROOF_PREFIX = 'happy-vault-key-v1';
 
 export type VaultProfile = {
@@ -106,6 +107,28 @@ export function vaultSigningMessage(vaultId: string, version: number, envelope: 
 export function vaultKeyProof(machineKey: Uint8Array, vaultPublicKey: string): Promise<string> {
     const message = new TextEncoder().encode(`${VAULT_KEY_PROOF_PREFIX}\n${vaultPublicKey}`);
     return appVaultCrypto().hmacSha256(machineKey, message).then((mac) => encodeBase64(mac));
+}
+
+export function vaultReadMessage(vaultId: string, at: number): string {
+    return [VAULT_READ_PREFIX, vaultId, String(at)].join('\n');
+}
+
+export async function vaultReadHeaders(
+    vaultId: string,
+    accountSigningSecret: Uint8Array,
+    crypto: VaultCrypto = appVaultCrypto(),
+): Promise<Record<string, string>> {
+    const sign = crypto.signKeyPairFromSeed(accountSigningSecret);
+    const at = Date.now();
+    const signature = crypto.signDetached(
+        new TextEncoder().encode(vaultReadMessage(vaultId, at)),
+        sign.secretKey,
+    );
+    return {
+        'x-happy-account-pub': encodeBase64(sign.publicKey),
+        'x-happy-account-at': String(at),
+        'x-happy-account-sig': encodeBase64(signature),
+    };
 }
 
 export function profileSnapshot(profiles: readonly AIBackendProfile[]): VaultProfile[] {
@@ -320,11 +343,16 @@ export async function publishVaultSnapshot(options: {
 export async function fetchVaultSnapshot(options: {
     relayUrl: string;
     vaultId: string;
+    accountSigningSecret?: Uint8Array;
     fetch?: typeof fetch;
 }): Promise<VaultSnapshot | null> {
     const fetcher = options.fetch ?? fetch;
+    const headers = options.accountSigningSecret
+        ? await vaultReadHeaders(options.vaultId, options.accountSigningSecret)
+        : undefined;
     const response = await fetcher(
         `${options.relayUrl.replace(/\/+$/, '')}/vault/${options.vaultId}`,
+        headers ? { headers } : undefined,
     );
     if (response.status === 404) return null;
     if (!response.ok) throw new Error(`vault fetch answered ${response.status}`);

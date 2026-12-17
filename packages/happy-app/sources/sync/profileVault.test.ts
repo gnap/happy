@@ -12,6 +12,8 @@ import {
     profileSnapshot,
     publishVaultSnapshot,
     vaultIdForPublicKey,
+    vaultReadHeaders,
+    vaultReadMessage,
     vaultSnapshotMatchesLocal,
     vaultSigningMessage,
     type VaultCrypto,
@@ -280,6 +282,20 @@ describe('App profile vault publishing', () => {
 
         const missingFetcher = (async () => new Response('', { status: 404 })) as unknown as typeof fetch;
         expect(await fetchVaultSnapshot({ relayUrl: 'https://relay.example', vaultId: built.vaultId, fetch: missingFetcher })).toBeNull();
+    });
+
+    it('signs authenticated vault reads with the account key', async () => {
+        const crypto = testCrypto();
+        const seed = nacl.randomBytes(32);
+        const pair = nacl.sign.keyPair.fromSeed(seed);
+        const headers = await vaultReadHeaders('a'.repeat(64), seed, crypto);
+        const at = Number(headers['x-happy-account-at']);
+        expect(headers['x-happy-account-pub']).toBe(encodeBase64(pair.publicKey));
+        expect(nacl.sign.detached.verify(
+            new TextEncoder().encode(vaultReadMessage('a'.repeat(64), at)),
+            decodeBase64(headers['x-happy-account-sig']),
+            pair.publicKey,
+        )).toBe(true);
     });
 
     it('hashes the account public key into the vault id deterministically', async () => {

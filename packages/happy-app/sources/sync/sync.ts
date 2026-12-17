@@ -8686,7 +8686,7 @@ class Sync {
             if (this.profileVaultSignature === signature) return;
             const settingsVersion = state.settingsVersion ?? 0;
             for (let attempt = 0; attempt < 3; attempt += 1) {
-                const current = await fetchVaultSnapshot({ relayUrl, vaultId });
+                const current = await fetchVaultSnapshot({ relayUrl, vaultId, accountSigningSecret });
                 if (current) {
                     try {
                         const decrypted = await decryptVaultSnapshotWithOpenBox(
