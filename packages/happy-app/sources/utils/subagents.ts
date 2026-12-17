@@ -70,12 +70,19 @@ export function mergeSubagents(
         if (recordIds.has(stream.subagent)) {
             continue;
         }
+        // A stream with no canonical record is history: its log entries only carry the status
+        // written at the time, and a background child that finished without another entry still
+        // looks `running` there. Trusting that snapshot put old completed streams in the active
+        // group; only a terminal status from the log is real evidence of what happened.
+        const streamStatus = text(stream.status);
+        const terminal = streamStatus !== undefined
+            && ['completed', 'failed', 'interrupted', 'killed', 'stopped'].includes(streamStatus.toLowerCase());
         rows.push({
             id: stream.subagent,
             description: text(stream.description),
             agentType: text(stream.agentType),
             model: text(stream.model),
-            status: text(stream.status),
+            status: terminal ? streamStatus : undefined,
             taskCall: text(stream.taskCall),
             startedAt: stream.firstAt,
             updatedAt: stream.lastAt,

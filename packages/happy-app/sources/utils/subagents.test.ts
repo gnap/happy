@@ -61,6 +61,24 @@ describe('mergeSubagents', () => {
         ]);
     });
 
+    it('does not let a log-only stream claim a live status it cannot prove', () => {
+        const streams: LanSubagentSummary[] = [
+            { subagent: 'stale-live', status: 'running', entries: 3, firstAt: 100, lastAt: 200 },
+            { subagent: 'stale-pending', status: 'pending', entries: 1, firstAt: 50, lastAt: 50 },
+            { subagent: 'logged-failed', status: 'failed', entries: 2, firstAt: 10, lastAt: 20 },
+        ];
+        const rows = mergeSubagents([], streams);
+        expect(rows.map((row) => [row.id, row.status])).toEqual([
+            ['logged-failed', 'failed'],
+            ['stale-pending', undefined],
+            ['stale-live', undefined],
+        ]);
+        const groups = groupSubagentsByActivity(rows);
+        expect(groups.active).toEqual([]);
+        expect(groups.waiting).toEqual([]);
+        expect(groups.finished.map((row) => row.id)).toEqual(['stale-live', 'stale-pending', 'logged-failed']);
+    });
+
     it('tolerates either side being absent and sorts by start time', () => {
         const later = { ...record, id: 'sub-b', startedAt: 5000 };
         const earlier = { ...record, id: 'sub-a', startedAt: 500 };
@@ -75,8 +93,9 @@ describe('groupSubagentsByActivity', () => {
             { ...record, id: 'done-old', status: 'completed', updatedAt: 1000 },
             { ...record, id: 'live', status: 'running', startedAt: 3000 },
             { ...record, id: 'done-new', status: 'failed', updatedAt: 4000 },
+            { ...record, id: 'queued', status: 'pending', startedAt: 2000 },
         ], [{
-            subagent: 'queued',
+            subagent: 'log-only-queued',
             status: 'queued',
             entries: 1,
             firstAt: 2000,
@@ -85,9 +104,10 @@ describe('groupSubagentsByActivity', () => {
         const groups = groupSubagentsByActivity(rows);
         expect(groups.active.map((row) => row.id)).toEqual(['live']);
         expect(groups.waiting.map((row) => row.id)).toEqual(['queued']);
-        expect(groups.finished.map((row) => row.id)).toEqual(['done-new', 'done-old']);
+        expect(groups.finished.map((row) => row.id)).toEqual(['done-new', 'log-only-queued', 'done-old']);
         expect(isActiveSubagentStatus('running')).toBe(true);
         expect(isActiveSubagentStatus('paused')).toBe(false);
+        expect(groups.finished.map((row) => row.id)).toContain('log-only-queued');
         expect(isActiveSubagentStatus('pending')).toBe(false);
         expect(isActiveSubagentStatus('completed')).toBe(false);
         expect(isActiveSubagentStatus(undefined)).toBe(false);
