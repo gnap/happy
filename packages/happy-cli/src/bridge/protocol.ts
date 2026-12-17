@@ -8,7 +8,7 @@
  */
 
 import { z } from 'zod';
-import type { BridgeInboundTurn } from './types';
+import { BRIDGE_AGENTS, type BridgeInboundTurn } from './types';
 
 export const BRIDGE_TURN_PATH = '/bridge/turn';
 
@@ -16,7 +16,7 @@ const inboundTurnSchema = z.object({
     msgId: z.string().min(1),
     from: z.object({
         peerId: z.string().min(1),
-        agent: z.enum(['claude', 'codex', 'cursor', 'gemini']),
+        agent: z.enum(BRIDGE_AGENTS),
         directory: z.string().min(1).optional(),
         /** Set when this turn came from another daemon through the federation hop. */
         daemonTag: z.string().min(1).optional(),

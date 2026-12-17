@@ -266,6 +266,26 @@ export function buildA2ATurnPrompt(notification: string, snapshotPath?: string, 
   ].filter((line): line is string => line !== null && line.length > 0).join(' ');
 }
 
+/** Happy harness inbox turn: native Happy tools read and mark the inbox directly. */
+export function buildA2ATurnPromptForHappy(
+  notification: string,
+  snapshotPath?: string,
+  unreadCount?: number,
+): string {
+  const count = typeof unreadCount === 'number' && unreadCount > 0 ? unreadCount : 1;
+  return [
+    notification,
+    snapshotPath ? `Snapshot (debug only, prefer the inbox tools): ${snapshotPath}` : null,
+    'This is an A2A inbox turn. Handle the unread messages with the Happy A2A inbox tools.',
+    'Call list_a2a_messages with unreadOnly=true.',
+    `There ${count === 1 ? 'is 1 unread message' : `are ${count} unread messages`}.`,
+    'For each unread id: call read_a2a_message, then mark_a2a_message_read (or mark_a2a_messages_read in one batch).',
+    'Each message includes a truncated preview and a bodyFile path; read bodyFile with read_file only when textTruncated is true and you need the full content.',
+    'Return one concise combined summary for the person; do not paste full inbox bodies unless asked.',
+    'Do not leave unread inbox messages for a later turn.',
+  ].filter((line): line is string => line !== null && line.length > 0).join(' ');
+}
+
 /** Claude Code inbox turn: delegate to a claude sub-agent so the main agent's large context
  *  does not bury the inbox notification. The sub-agent runs with a fresh context and handles
  *  all MCP read/mark calls; the main agent only spawns it and surfaces the summary. */

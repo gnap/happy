@@ -6,6 +6,7 @@ import { dirname, extname, join, relative, resolve, sep } from 'node:path';
 import { agentEnvironment, agentPermissionMode, defineAgentTool, type AnyAgentTool } from '@slopus/happy-agent-base';
 import { Type } from '@sinclair/typebox';
 import type { Context } from '@steve.kite/stdlib';
+import type { HappyToolSandbox } from './toolSandbox';
 
 const MAX_READ_CHARS = 200_000;
 const MAX_TOOL_OUTPUT_CHARS = 30_000;
@@ -57,7 +58,13 @@ function displayPath(ctx: Context, target: string): string {
     return rel && !rel.startsWith('..') ? rel : target;
 }
 
-async function listFiles(root: string, depth: number, entries: string[], prefix = ''): Promise<void> {
+async function listFiles(
+    root: string,
+    depth: number,
+    entries: string[],
+    sandbox: HappyToolSandbox | undefined,
+    prefix = '',
+): Promise<void> {
     if (entries.length >= MAX_LIST_ENTRIES) return;
     const current = prefix ? join(root, prefix) : root;
     let children;
@@ -72,10 +79,11 @@ async function listFiles(root: string, depth: number, entries: string[], prefix 
             if (child.name === '.git' || child.name === '.expo') continue;
         }
         const rel = prefix ? `${prefix}/${child.name}` : child.name;
+        if (sandbox && !sandbox.allowsRead(join(current, child.name))) continue;
         if (child.isDirectory()) {
             entries.push(`${rel}/`);
             if (depth > 1 && !SKIPPED_DIRS.has(child.name)) {
-                await listFiles(root, depth - 1, entries, rel);
+                await listFiles(root, depth - 1, entries, sandbox, rel);
             }
         } else if (child.isFile()) {
             entries.push(rel);
@@ -88,6 +96,7 @@ async function searchDirectory(
     regex: RegExp,
     matches: string[],
     maxMatches: number,
+    sandbox: HappyToolSandbox | undefined,
     prefix = '',
 ): Promise<void> {
     if (matches.length >= maxMatches) return;
@@ -103,11 +112,13 @@ async function searchDirectory(
         if (SKIPPED_DIRS.has(child.name)) continue;
         if (child.name.startsWith('.') && child.name !== '.') continue;
         const rel = prefix ? `${prefix}/${child.name}` : child.name;
+        const childPath = join(current, child.name);
+        if (sandbox && !sandbox.allowsRead(childPath)) continue;
         if (child.isDirectory()) {
-            await searchDirectory(root, regex, matches, maxMatches, rel);
+            await searchDirectory(root, regex, matches, maxMatches, sandbox, rel);
         } else if (child.isFile() && !BINARY_EXTENSIONS.has(extname(child.name).toLowerCase())) {
             try {
-                const content = await readFile(join(root, rel), 'utf8');
+                const content = await readFile(childPath, 'utf8');
                 if (content.includes('\u0000')) continue;
                 const lines = content.split(/\r?\n/);
                 for (let index = 0; index < lines.length; index += 1) {
@@ -127,11 +138,13 @@ async function runBash(
     ctx: Context,
     command: string,
     timeoutMs: number,
+    sandbox?: HappyToolSandbox,
 ): Promise<{ stdout: string; stderr: string; exitCode: number | null; timedOut: boolean; aborted: boolean }> {
     const cwd = workspaceRoot(ctx);
     const lifetime = ctx.lifetime;
+    const spawnCommand = sandbox ? await sandbox.wrapBash(command) : command;
     return await new Promise((resolveResult) => {
-        const child = spawn('bash', ['-lc', command], {
+        const child = spawn('bash', ['-lc', spawnCommand], {
             cwd,
             env: process.env,
             stdio: ['ignore', 'pipe', 'pipe'],
@@ -179,7 +192,12 @@ async function runBash(
     });
 }
 
-export function createHappyHarnessTools(): AnyAgentTool[] {
+export interface HappyHarnessToolsOptions {
+    sandbox?: HappyToolSandbox;
+}
+
+export function createHappyHarnessTools(options: HappyHarnessToolsOptions = {}): AnyAgentTool[] {
+    const sandbox = options.sandbox;
     const bash = defineAgentTool({
         name: 'bash',
         description: 'Run a shell command in the workspace. Use this for commands, tests, and inspecting the environment.',
@@ -200,7 +218,7 @@ export function createHappyHarnessTools(): AnyAgentTool[] {
             if (agentPermissionMode(ctx) === 'read_only') {
                 throw new Error('This session is read-only.');
             }
-            const result = await runBash(ctx, args.command, timeoutMs);
+            const result = await runBash(ctx, args.command, timeoutMs, sandbox);
             return {
                 stdout: truncate(result.stdout),
                 stderr: truncate(result.stderr),
@@ -238,6 +256,9 @@ export function createHappyHarnessTools(): AnyAgentTool[] {
         shouldReviewInAutoMode: () => false,
         async execute(ctx, args) {
             const target = resolveInputPath(ctx, args.path);
+            if (sandbox && !sandbox.allowsRead(target)) {
+                throw new Error(`Path is not readable in the sandbox: ${target}`);
+            }
             const raw = await readFile(target, 'utf8');
             const lines = raw.split(/\r?\n/);
             const start = Math.max(0, (args.offset ?? 1) - 1);
@@ -278,6 +299,9 @@ export function createHappyHarnessTools(): AnyAgentTool[] {
         shouldReviewInAutoMode: () => true,
         async execute(ctx, args) {
             const target = requireWritablePath(ctx, args.path);
+            if (sandbox && !sandbox.allowsWrite(target)) {
+                throw new Error(`Path is not writable in the sandbox: ${target}`);
+            }
             let created = true;
             try {
                 await readFile(target, 'utf8');
@@ -317,6 +341,12 @@ export function createHappyHarnessTools(): AnyAgentTool[] {
                 throw new Error('old_string must not be empty.');
             }
             const target = requireWritablePath(ctx, args.path);
+            if (sandbox && !sandbox.allowsRead(target)) {
+                throw new Error(`Path is not readable in the sandbox: ${target}`);
+            }
+            if (sandbox && !sandbox.allowsWrite(target)) {
+                throw new Error(`Path is not writable in the sandbox: ${target}`);
+            }
             const current = await readFile(target, 'utf8');
             const occurrences = current.split(args.old_string).length - 1;
             if (occurrences === 0) {
@@ -351,9 +381,12 @@ export function createHappyHarnessTools(): AnyAgentTool[] {
         shouldReviewInAutoMode: () => false,
         async execute(ctx, args) {
             const target = args.path ? resolveInputPath(ctx, args.path) : workspaceRoot(ctx);
+            if (sandbox && !sandbox.allowsRead(target)) {
+                throw new Error(`Path is not readable in the sandbox: ${target}`);
+            }
             const depth = Math.max(1, Math.min(8, Math.floor(args.depth ?? 2)));
             const entries: string[] = [];
-            await listFiles(target, depth, entries);
+            await listFiles(target, depth, entries, sandbox);
             return {
                 path: displayPath(ctx, target),
                 entries,
@@ -384,8 +417,11 @@ export function createHappyHarnessTools(): AnyAgentTool[] {
         async execute(ctx, args) {
             const regex = new RegExp(args.pattern);
             const root = args.path ? resolveInputPath(ctx, args.path) : workspaceRoot(ctx);
+            if (sandbox && !sandbox.allowsRead(root)) {
+                throw new Error(`Path is not readable in the sandbox: ${root}`);
+            }
             const matches: string[] = [];
-            await searchDirectory(root, regex, matches, MAX_SEARCH_MATCHES);
+            await searchDirectory(root, regex, matches, MAX_SEARCH_MATCHES, sandbox);
             return {
                 pattern: args.pattern,
                 matches,

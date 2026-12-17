@@ -888,12 +888,20 @@ export async function startDaemon(): Promise<void> {
       const wireId = session.wireId ?? session.happySessionId;
       const mirror = lanSessionState.get(wireId)?.metadata
         ?? lanSessionState.get(session.happySessionId)?.metadata;
-      expectedStatusReconciler.markOffline({
+      const target = {
         sessionId: session.happySessionId,
         tag: session.sessionTag,
         exitAt: session.exitTime ?? Date.now(),
         ...(mirror ? { mirror } : {}),
-      });
+      };
+      const archivedWant = specFor(session.happySessionId, session.sessionTag)?.lifecycle === 'archived'
+        || specFor(wireId, session.sessionTag)?.lifecycle === 'archived'
+        || (session.sessionUid ? specFor(session.sessionUid, session.sessionTag)?.lifecycle === 'archived' : false);
+      if (archivedWant) {
+        expectedStatusReconciler.markArchived(target);
+      } else {
+        expectedStatusReconciler.markOffline(target);
+      }
     };
     const persistSessionTagBeforeRemove = (session: TrackedSession) => {
       if (session.happySessionId && session.sessionTag) {
@@ -2341,6 +2349,19 @@ export async function startDaemon(): Promise<void> {
       // for its state too. The mirror stays for LAN readers, and a later running want starts a
       // fresh sink when the process reports again.
       stopSessionStateSink(tag);
+      if (!tracked) {
+        // No live process will report its own exit; put the archived lifecycle on the server so
+        // clients that only see server metadata agree with the machine's lifecycle log.
+        const wireId = stopped ? (resolved.stopped?.session.wireId ?? resolved.stopped?.session.sessionUid) : undefined;
+        const mirror = (wireId ? lanSessionState.get(wireId)?.metadata : undefined)
+          ?? lanSessionState.get(archiveId)?.metadata;
+        expectedStatusReconciler.markArchived({
+          sessionId: archiveId,
+          tag,
+          exitAt: Date.now(),
+          ...(mirror ? { mirror } : {}),
+        });
+      }
       announceLifecycle();
       persistNow();
       return {

@@ -7,7 +7,9 @@
  * any pairing record.
  */
 
-export type BridgeAgent = 'claude' | 'codex' | 'cursor' | 'gemini';
+export const BRIDGE_AGENTS = ['claude', 'codex', 'cursor', 'gemini', 'happy-agent'] as const;
+
+export type BridgeAgent = (typeof BRIDGE_AGENTS)[number];
 
 /** What a session sends to attach itself to the bus. */
 export type BridgeRegistration = {

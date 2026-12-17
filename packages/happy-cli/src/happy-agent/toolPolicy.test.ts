@@ -1,6 +1,11 @@
 import { describe, expect, it } from 'vitest';
 
-import { authorizeHappyToolCall, happyToolAccess } from './toolPolicy';
+import {
+    authorizeHappyToolCall,
+    HappyToolSessionAllowlist,
+    happyToolAccess,
+    happyToolPermissionKey,
+} from './toolPolicy';
 
 describe('authorizeHappyToolCall', () => {
     it('classifies read, write, and shell tools', () => {
@@ -57,5 +62,79 @@ describe('authorizeHappyToolCall', () => {
             throw new Error('cancelled');
         });
         expect(cancelled).toMatchObject({ type: 'answer', isError: true });
+    });
+
+    it('remembers approved_for_session grants and skips asking for the same call', async () => {
+        const allowlist = new HappyToolSessionAllowlist();
+        let asks = 0;
+        const ask = async () => {
+            asks += 1;
+            return { decision: 'approved_for_session' as const };
+        };
+        const decision = await authorizeHappyToolCall(
+            'auto', 'c1', 'bash', { command: 'npm test' }, ask, allowlist,
+        );
+        expect(decision).toEqual({ type: 'run', permissionMode: 'full_access' });
+        expect(asks).toBe(1);
+        expect(await authorizeHappyToolCall(
+            'auto', 'c2', 'bash', { command: 'npm test' }, ask, allowlist,
+        )).toEqual({ type: 'run', permissionMode: 'full_access' });
+        expect(asks).toBe(1);
+    });
+
+    it('does not remember one-time approvals or widen shell grants to other commands', async () => {
+        const allowlist = new HappyToolSessionAllowlist();
+        let asks = 0;
+        const once = async () => {
+            asks += 1;
+            return { decision: 'approved' as const };
+        };
+        await authorizeHappyToolCall('auto', 'c1', 'bash', { command: 'npm test' }, once, allowlist);
+        expect(allowlist.allows('bash', { command: 'npm test' })).toBe(false);
+        await authorizeHappyToolCall('auto', 'c2', 'bash', { command: 'npm test' }, once, allowlist);
+        expect(asks).toBe(2);
+
+        const sessionAsk = async () => {
+            asks += 1;
+            return { decision: 'approved_for_session' as const };
+        };
+        await authorizeHappyToolCall('auto', 'c3', 'bash', { command: 'npm test' }, sessionAsk, allowlist);
+        expect(allowlist.allows('bash', { command: 'npm test' })).toBe(true);
+        expect(allowlist.allows('bash', { command: 'rm -rf /' })).toBe(false);
+        const other = await authorizeHappyToolCall(
+            'auto', 'c4', 'bash', { command: 'rm -rf /' }, async () => ({ decision: 'denied' }), allowlist,
+        );
+        expect(other).toMatchObject({ type: 'answer', isError: true });
+    });
+
+    it('keeps read_only restrictive and grants non-shell tools by tool name', async () => {
+        const allowlist = new HappyToolSessionAllowlist();
+        allowlist.grant('write_file', { path: 'a.txt', content: 'x' });
+        expect(allowlist.allows('write_file', { path: 'b.txt', content: 'y' })).toBe(true);
+        expect(happyToolPermissionKey('bash', { command: 'ls' })).toBe('bash(ls)');
+        expect(happyToolPermissionKey('write_file', { path: 'a.txt' })).toBe('write_file');
+
+        let asked = false;
+        const decision = await authorizeHappyToolCall(
+            'read_only', 'c1', 'write_file', { path: 'b.txt' },
+            async () => {
+                asked = true;
+                return { decision: 'approved' };
+            },
+            allowlist,
+        );
+        expect(decision).toMatchObject({ type: 'answer', isError: true });
+        expect(asked).toBe(false);
+
+        const allowed = await authorizeHappyToolCall(
+            'auto', 'c2', 'write_file', { path: 'b.txt' },
+            async () => {
+                asked = true;
+                return { decision: 'approved' };
+            },
+            allowlist,
+        );
+        expect(allowed).toEqual({ type: 'run', permissionMode: 'full_access' });
+        expect(asked).toBe(false);
     });
 });
