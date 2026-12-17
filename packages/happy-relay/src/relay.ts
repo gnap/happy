@@ -575,6 +575,18 @@ export function startRelay(options: RelayOptions): RelayHandle {
                         ...(current ? { proof: current.proof } : {}),
                     });
                 }
+                // Wake connected daemons so they fetch the new ciphertext immediately instead of
+                // waiting for their next poll. The ping names no vault: which one changed is the
+                // receiver's own business, so accounts sharing this relay learn nothing about
+                // each other.
+                for (const daemon of daemons.values()) {
+                    if (daemon.lane !== 'control') continue;
+                    try {
+                        daemon.ws.send(JSON.stringify({ t: 'vault-updated' }));
+                    } catch {
+                        // A dying socket is cleaned up by its own close handler.
+                    }
+                }
                 return json(200, { version: stored.version });
             }
             if (url.pathname === '/client') {

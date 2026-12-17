@@ -3044,6 +3044,7 @@ export async function startDaemon(): Promise<void> {
     let profileVaultClient: ProfileVaultClient | null = null;
     let profileVaultTimer: ReturnType<typeof setInterval> | null = null;
     let refreshProfileVault: (() => void) | null = null;
+    let lastProfileVaultVersion = 0;
     /** Only has to make the envelope's `id` unique; the App does not key on it. */
     let lanEventCounter = 0;
 
@@ -4769,7 +4770,8 @@ export async function startDaemon(): Promise<void> {
                   if (!client) return;
                   void client.refresh()
                     .then((vault) => {
-                      if (vault) {
+                      if (vault && vault.version !== lastProfileVaultVersion) {
+                        lastProfileVaultVersion = vault.version;
                         logger.debug(`[profile-vault] loaded version=${vault.version} profiles=${vault.profiles.length}`);
                       }
                     })
@@ -4802,6 +4804,9 @@ export async function startDaemon(): Promise<void> {
                 const registration = profileVaultClient?.registration();
                 return registration ? { publicKey: registration.publicKey, proof: registration.proof } : null;
               },
+              // The relay tells connected daemons when a snapshot lands; refresh immediately
+              // rather than waiting for the 30s poll.
+              onVaultUpdated: () => refreshProfileVault?.(),
               // Republish as soon as the relay is (un)available rather than at the next slow tick.
               onStatus: (connected) => {
                 void endpointPublisher?.tick();

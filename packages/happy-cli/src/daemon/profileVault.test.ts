@@ -129,6 +129,32 @@ describe('profile vault decryption', () => {
         expect(proof).not.toBe(vaultKeyProof(new Uint8Array(32).fill(4), first.publicKey));
     });
 
+    it('revalidates with If-None-Match and accepts a 304 as unchanged', async () => {
+        const home = mkdtempSync(join(tmpdir(), 'happy-vault-'));
+        roots.push(home);
+        const f = fixture(home);
+        const seen: Array<Record<string, string>> = [];
+        let calls = 0;
+        const client = new ProfileVaultClient({
+            relayUrl: 'https://relay.example',
+            vaultId: f.vaultId,
+            accountPublicKey: f.account.publicKey,
+            machineKey: f.machineKey,
+            happyHomeDir: home,
+            fetch: (async (_url: string, init?: RequestInit) => {
+                seen.push({ ...(init?.headers as Record<string, string>) });
+                calls += 1;
+                if (calls === 1) return new Response(JSON.stringify(f.snapshot), { status: 200 });
+                return new Response(null, { status: 304 });
+            }) as typeof fetch,
+        });
+        expect((await client.refresh())?.version).toBe(1);
+        expect(seen[0]['if-none-match']).toBeUndefined();
+        const unchanged = await client.refresh();
+        expect(unchanged?.version).toBe(1);
+        expect(seen[1]['if-none-match']).toBe('"v1"');
+    });
+
     it('refreshes from the relay, caches only ciphertext, and refuses a cheaper rollback', async () => {
         const home = mkdtempSync(join(tmpdir(), 'happy-vault-'));
         roots.push(home);

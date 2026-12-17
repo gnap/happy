@@ -178,6 +178,54 @@ describe('relay profile vault', () => {
         }
     });
 
+    it('notifies connected daemons when a vault snapshot is published', async () => {
+        const port = relay().port;
+        const account = nacl.sign.keyPair();
+        const vaultId = vaultIdOf(account.publicKey);
+        const frames: any[] = [];
+        const daemon = nacl.sign.keyPair();
+        const ws = new WebSocket(`ws://127.0.0.1:${port}/daemon`);
+        try {
+            const registered = new Promise<void>((resolve, reject) => {
+                ws.onopen = () => resolve();
+                ws.onerror = () => reject(new Error('daemon socket failed'));
+            });
+            ws.onmessage = (event) => {
+                const msg = JSON.parse(String(event.data));
+                frames.push(msg);
+                if (msg.t === 'challenge') {
+                    const sig = nacl.sign.detached(
+                        Buffer.from(REGISTER_CONTEXT + msg.nonce),
+                        daemon.secretKey,
+                    );
+                    ws.send(JSON.stringify({
+                        t: 'register',
+                        pub: Buffer.from(daemon.publicKey).toString('base64'),
+                        sig: Buffer.from(sig).toString('base64'),
+                    }));
+                }
+            };
+            await registered;
+            for (let index = 0; index < 100 && !frames.some((frame) => frame.t === 'ok'); index += 1) {
+                await Bun.sleep(20);
+            }
+            const put = await fetch(`http://127.0.0.1:${port}/vault/${vaultId}`, {
+                method: 'PUT',
+                headers: { 'content-type': 'application/json' },
+                body: JSON.stringify(signedBody(account, vaultId, 0)),
+            });
+            expect(put.status).toBe(200);
+            let pushed = false;
+            for (let index = 0; index < 100 && !pushed; index += 1) {
+                pushed = frames.some((frame) => frame.t === 'vault-updated');
+                if (!pushed) await Bun.sleep(20);
+            }
+            expect(pushed).toBe(true);
+        } finally {
+            ws.close();
+        }
+    });
+
     it('persists the version across relay restarts', async () => {
         const dir = mkdtempSync(join(tmpdir(), 'happy-relay-vault-'));
         dirs.push(dir);

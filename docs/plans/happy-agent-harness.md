@@ -126,11 +126,34 @@ Happy session 进程里运行 Happy Agent loop，App 通过现有会话通道同
   Gemini/Antigravity 没有 inline provider，报错会明确列出可运行家族（其路径是外部 antigravity
   harness，见下方 vault 设计）。
 
+### 已落地（2026-12-17，relay 版本化 profile vault + happy harness vault 路径）
+
+- **relay**：`/vault/:vaultId` 持久化密文快照 + 单调 version + CAS；账户 Ed25519 proof 校验；
+  `If-None-Match`/304；成功写入后向已连接 daemon 推送 `{t:'vault-updated'}`（不带 vaultId）；
+  directory 携带 daemon vault 公钥及 machineKey HMAC proof。
+- **daemon**：本机独立 X25519 vault keypair（`~/.happy/vault-key`，0600）；拉取时验签、按 relay
+  machine tag 解开本机 wrap、内存解密；版本回退/同版本不同内容拒绝；磁盘只缓存密文快照；
+  relay 推送或 30s 轮询时用条件 GET 刷新；通过已认证 Unix socket 提供 `list` / `resolve`
+  （按 id 或唯一 name），只返回单个 profile 展开后的 env。
+- **App**：设置/机器列表/relay directory 变化时 debounce 发布快照；新机器到达时补 wrap；
+  409 冲突读取当前快照比较 `sourceSettingsVersion`/profile 快照后重试；保留原有每条消息向下
+  发 profile env 的实现以兼容旧 CLI。
+- **create_agent**：支持 `profile`（id/name），从 daemon vault 取 env，按 profile 注册独立
+  provider，不修改主进程 `process.env`；外部 harness 支持 `claude-code`、`codex-cli`、
+  `antigravity`、`opencode`，Codex/Agy 使用按 session/profile 隔离的 managed home。
+- **happy harness 主会话**：消息带 `profileId` 时优先从 daemon vault 解析 env 并切换 provider
+  （同 profile 的 vault 编辑会在下一条消息生效），vault 不可用时回退消息 env；同步
+  `metadata.profileId`。
+- **验证**：relay 36 tests、CLI vault/unix-socket/happy-agent 定向测试、App profileVault tests、
+  CLI/App typecheck，以及隔离栈 live E2E（两个 profile，子 agent 使用 vault profile B 的模型并回复
+  `VAULT-PROFILE-OK`）通过。
+
 ### 仍未做（剩余 scope）
 
-1. **relay 版本化 profile vault + 子 agent profile 选择**（设计见下一节，待实现）。
-2. **计划/文档同步**：本节为当前事实源；`happy-agent-direct.md` 已关闭；旧 rig 下的
+1. **计划/文档同步**：本节为当前事实源；`happy-agent-direct.md` 已关闭；旧 rig 下的
    `happy-agent-harness.md` §5–§8 仅作历史参考。
+2. **可选后续**：vault 版本化 v2 已采用 daemon 独立 keypair；后续可把私钥迁移到 OS keychain、
+   为 relay vault 读取增加 daemon relay identity 认证，以及补齐多 App 并发编辑下的 UI 冲突提示。
 
 ### 设计：relay 版本化 profile vault + 子 agent profile 选择
 
@@ -267,8 +290,9 @@ auth.json/token（几 KB），body 上限需按 1MB 级别设置。
   provider 回复 `HAPPY-AGENT-E2E-OK` → 默认权限模式下 `bash` 工具请求出现在 App → 点击 Yes
   批准后运行并回复 `HAPPY-AGENT-TOOL-DONE` → 长按 stop 结束长回复且不泄露完成标记。
 - 截图：`.dev-loop/artifacts/happy-agent-live-{open,reply,permission,tool,stop}.png`。
-- 仍未覆盖（需后续补自动化）：权限模式切换、session 级允许、profile env 中途切换、外部
-  harness 子 agent、图片附件、daemon 重启恢复。session 级允许已在 2026-12-17 live E2E 中覆盖。
+- 后续自动化补强：上述条目已由 `happy-agent-live.test.ts` 覆盖（权限模式、session 级允许、
+  profile env 中途切换、外部 harness 子 agent、图片附件、daemon/会话重启恢复），以及
+  2026-12-17 新增的 vault profile live E2E。
 
 ---
 

@@ -37,6 +37,8 @@ export type RelayClientOptions = {
   getReachable?: () => { endpoints: unknown[]; at: number; rev: number } | null;
   /** Vault public key + machine-key proof published in the control registration. */
   getVaultKey?: () => { publicKey: string; proof: string } | null;
+  /** Called when the relay says a vault changed, so the daemon can refresh immediately. */
+  onVaultUpdated?: () => void;
   minBackoffMs?: number;
   maxBackoffMs?: number;
 };
@@ -403,6 +405,8 @@ export function startRelayClient(options: RelayClientOptions): RelayClientHandle
           sig: signRegistration(identity, msg.nonce),
           ...(vaultKey ? { vaultKey: vaultKey.publicKey, vaultKeyProof: vaultKey.proof } : {}),
         });
+      } else if (msg.t === 'vault-updated') {
+        try { options.onVaultUpdated?.(); } catch { /* vault refresh is best-effort */ }
       } else if (msg.t === 'ok') {
         opened = true;
         backoff = minBackoff;

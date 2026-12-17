@@ -81,6 +81,32 @@ describe('unix socket server: two processes claiming one session id', () => {
     expect(reply).toMatchObject({ type: 'profile-response', requestId: 'req-1', ok: true, profile: { id: 'p1' } });
   });
 
+  it('ignores profile requests before hello and reports resolver errors', async () => {
+    const seen: unknown[] = [];
+    const server = await start(async (_address, request) => {
+      seen.push(request.profileId);
+      throw new Error('vault unavailable');
+    });
+    const anonymous = createConnection(server.socketPath);
+    clients.push(anonymous);
+    await new Promise<void>((resolve) => anonymous.once('connect', () => resolve()));
+    const anonymousReplies: string[] = [];
+    anonymous.on('data', (chunk) => anonymousReplies.push(chunk.toString()));
+    anonymous.write(`${JSON.stringify({ type: 'profile-request', requestId: 'anon', method: 'list' })}\n`);
+    await wait(50);
+    expect(seen).toEqual([]);
+    expect(anonymousReplies.join('')).toBe('');
+
+    const client = await connectSession(server.socketPath, 'sess-profile-error', 100);
+    const received: string[] = [];
+    client.on('data', (chunk) => received.push(chunk.toString()));
+    client.write(`${JSON.stringify({ type: 'profile-request', requestId: 'req-error', method: 'resolve', profileId: 'p1' })}\n`);
+    await wait(50);
+    const reply = JSON.parse(received.join('').trim().split('\n').pop() ?? '{}');
+    expect(seen).toEqual(['p1']);
+    expect(reply).toMatchObject({ type: 'profile-response', requestId: 'req-error', ok: false, error: 'vault unavailable' });
+  });
+
   it('reports the session gone once every claimant has disconnected', async () => {
     const server = await start();
     const first = await connectSession(server.socketPath, 'sess-2', 100);
