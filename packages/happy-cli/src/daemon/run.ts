@@ -15,7 +15,7 @@ import { configuration } from '@/configuration';
 import { startCaffeinate, stopCaffeinate } from '@/utils/caffeinate';
 import { getEnvironmentInfo } from '@/ui/doctor';
 import { getHappyCliLaunchSpec, spawnHappyCLI } from '@/utils/spawnHappyCLI';
-import { readBridgeState, waitForBridgeState } from '@/bridge/control';
+import { readBridgeState, stopBridge, waitForBridgeState } from '@/bridge/control';
 import { writeDaemonState, DaemonLocallyPersistedState, readDaemonState, acquireDaemonLock, releaseDaemonLock, readSettings, validateProfileForAgent, getProfileEnvironmentVariables, SandboxConfigSchema, PersistedSession, PendingSpawnSpec, migrateLegacySessionState } from '@/persistence';
 
 import { cleanupDaemonState, checkIfDaemonRunningAndCleanupStaleState } from './controlClient';
@@ -284,18 +284,28 @@ function versionArtifacts(): string[] {
  * The bridge runs beside the daemon, not under it.
  *
  * A daemon start makes sure there is a bridge — a machine that boots the daemon gets one without
- * anyone running `happy bridge start` — but an existing bridge is left untouched. It outlived the
- * last daemon, its sessions are still attached, and restarting it would only cost them a
- * re-registration. The bridge's own lock decides who runs; this decides whether to ask.
+ * anyone running `happy bridge start`. The bridge outlives daemon restarts; an existing bridge of
+ * the same build is left untouched because its sessions are still attached. A bridge from an
+ * older build is replaced, since its in-memory protocol (for example the accepted agent list)
+ * cannot know about newer sessions. The bridge's own lock decides who runs; replacing it only
+ * costs sessions a re-registration.
  *
  * Deliberately a start-time check, not a watchdog: a bridge stopped on purpose stays stopped, and
  * the next daemon start is what brings it back.
  */
-function ensureBridgeRunning(): void {
+async function ensureBridgeRunning(): Promise<void> {
   const existing = readBridgeState();
   if (existing) {
-    logger.debug(`[DAEMON RUN] Bridge already running (pid ${existing.pid}, port ${existing.port})`);
-    return;
+    if (existing.version === BUILD_VERSION) {
+      logger.debug(`[DAEMON RUN] Bridge already running (pid ${existing.pid}, port ${existing.port})`);
+      return;
+    }
+    logger.info(`[DAEMON RUN] Replacing stale bridge (pid ${existing.pid}, version ${existing.version}, expected ${BUILD_VERSION})`);
+    const stopped = await stopBridge();
+    if (!stopped.stopped) {
+      logger.warn(`[DAEMON RUN] Could not stop stale bridge: ${stopped.error ?? 'unknown error'}`);
+      return;
+    }
   }
 
   try {
@@ -417,7 +427,7 @@ export async function startDaemon(): Promise<void> {
 
     // The bridge is this machine's companion: present whenever the daemon is, independent of its
     // restarts. Start one only when nothing is already serving.
-    ensureBridgeRunning();
+    await ensureBridgeRunning();
 
     // Setup state - key by PID
     const pidToTrackedSession = new Map<number, TrackedSession>();
