@@ -574,7 +574,7 @@ export function buildSyncedSessionMetadata(current: Metadata | null, next: Metad
  * `id` is the same id the session log stamps on the sub-agent's entries and the daemon filters
  * history by, so the list, the badge and the transcript all name the same thing.
  */
-export type SubagentStatus = 'running' | 'completed' | 'failed' | 'interrupted'
+export type SubagentStatus = 'pending' | 'running' | 'paused' | 'completed' | 'failed' | 'interrupted'
 
 export type SubagentState = {
   id: string

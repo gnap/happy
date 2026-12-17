@@ -20,7 +20,7 @@ import { registerCommonHandlers } from '../modules/common/registerCommonHandlers
 import { calculateCost } from '@/utils/pricing';
 import { forwardSessionEventToDaemon } from '@/daemon/unixSocketClient';
 import { WorktreeStatusWatcher, changesWorktree, readWorktreeStatus, type WorktreeStatus } from '@/utils/worktreeStatus';
-import { type SessionEnvelope, type SessionTurnEndStatus } from '@slopus/happy-wire';
+import { createEnvelope, type SessionEnvelope, type SessionTurnEndStatus } from '@slopus/happy-wire';
 import {
     closeClaudeTurnWithStatus,
     mapClaudeLogMessageToSessionEnvelopes,
@@ -33,7 +33,7 @@ import { resolveSessionLastSeq } from './sessionLastSeq';
 import { sessionEnvelopeForWire } from './sessionWireCompat';
 import { loadOutbox, outboxPath, pruneOutboxes, saveOutbox } from './outboxPersistence';
 import { appendSessionLog, pruneSessionLogs, sessionLogDir, sessionLogIdentity, type SessionLogEntry } from './sessionLog';
-import { SubagentRegistry, type SubagentPatch } from './subagents';
+import { SubagentRegistry, isTerminalSubagentStatus, type SubagentPatch } from './subagents';
 import { rememberSessionMetadata } from './sessionBinding';
 import {
     buildAgentMessagePayload,
@@ -2649,9 +2649,28 @@ export class ApiSessionClient extends EventEmitter {
     }
 
     /** Join provider task metadata to a sub-agent stream by the tool call that spawned it. */
-    updateSubagentByTaskCall(taskCall: string | undefined, patch: SubagentPatch): void {
+    updateSubagentByTaskCall(taskCall: string | undefined, patch: SubagentPatch, options?: { onlyIfActive?: boolean }): void {
         this.ensureSubagentTracking();
-        this.subagents.updateByTaskCall(taskCall, patch);
+        const before = new Map(
+            this.subagents.listByTaskCall(taskCall).map((record) => [record.id, record.status] as const),
+        );
+        this.subagents.updateByTaskCall(taskCall, patch, options);
+        if (!isTerminalSubagentStatus(patch.status)) return;
+        // The canonical status moved, but the mirrored log entries still carry the last status
+        // written while the child was running. A completed background sub-agent has no tool
+        // result to emit its stop envelope, so the daemon's stream listing would keep reading
+        // `running` after the process is gone. Emit the stop marker now: it is not rendered as
+        // chat content, and it writes the terminal metadata beside the ciphertext.
+        for (const record of this.subagents.listByTaskCall(taskCall)) {
+            const prior = before.get(record.id);
+            if (prior === undefined || isTerminalSubagentStatus(prior) || !isTerminalSubagentStatus(record.status)) {
+                continue;
+            }
+            this.sendSessionProtocolMessage(createEnvelope('agent', { t: 'stop' }, {
+                subagent: record.id,
+                ...(record.taskCall !== undefined ? { taskCall: record.taskCall } : {}),
+            }));
+        }
     }
 
     /** Drop every record; a new conversation or a new process has no sub-agents yet. */

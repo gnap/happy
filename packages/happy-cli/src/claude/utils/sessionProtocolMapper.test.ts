@@ -711,6 +711,58 @@ describe('mapClaudeLogMessageToSessionEnvelopes', () => {
         })).toBe(true);
     });
 
+    it("keeps a background child's identity across turns and never opens a main turn for it", () => {
+        const state: ClaudeSessionProtocolState = { currentTurnId: null };
+        mapClaudeLogMessageToSessionEnvelopes({
+            type: 'assistant',
+            uuid: 'a-launch',
+            message: {
+                role: 'assistant',
+                content: [{
+                    type: 'tool_use',
+                    id: 'call-bg',
+                    name: 'Agent',
+                    input: { description: 'Background work', prompt: 'go' },
+                }],
+            },
+        } as any, state);
+        const mappedSubagent = state.providerSubagentToSessionSubagent?.get('call-bg');
+        expect(mappedSubagent).toBeTruthy();
+        expect(state.taskCallBySubagent?.get(mappedSubagent!)).toBe('call-bg');
+
+        const first = mapClaudeLogMessageToSessionEnvelopes({
+            type: 'assistant',
+            uuid: 'a-child-1',
+            parent_tool_use_id: 'call-bg',
+            message: { role: 'assistant', content: [{ type: 'text', text: 'child one' }] },
+        } as any, state);
+        expect(first.envelopes.some((e) => e.ev.t === 'start' && e.subagent === mappedSubagent)).toBe(true);
+        const turn = first.currentTurnId;
+        expect(turn).toBeTruthy();
+
+        // The parent turn ends; a background child can still emit in a later turn.
+        const ended = closeClaudeTurnWithStatus(state, 'completed');
+        expect(ended.envelopes.some((e) => e.ev.t === 'turn-end')).toBe(true);
+        expect(state.providerSubagentToSessionSubagent?.get('call-bg')).toBe(mappedSubagent);
+
+        const later = mapClaudeLogMessageToSessionEnvelopes({
+            type: 'assistant',
+            uuid: 'a-child-2',
+            parent_tool_use_id: 'call-bg',
+            message: { role: 'assistant', content: [{ type: 'text', text: 'child two' }] },
+        } as any, state);
+        expect(later.currentTurnId).toBeNull();
+        expect(later.envelopes.some((e) => e.ev.t === 'turn-start')).toBe(false);
+        expect(later.envelopes).toEqual([
+            expect.objectContaining({
+                subagent: mappedSubagent,
+                taskCall: 'call-bg',
+                ev: { t: 'text', text: 'child two' },
+            }),
+        ]);
+        expect(later.envelopes[0].turn).toBeUndefined();
+    });
+
     it('drops the result fields the App never draws for an edit', () => {
         const state = { currentTurnId: null };
         // The tool_use names the call; the result carries only the id, so the name has to be kept
