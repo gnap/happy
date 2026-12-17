@@ -323,9 +323,12 @@ export class ProfileVaultClient {
      */
     async refresh(): Promise<DecryptedVault | null> {
         const url = `${this.options.relayUrl.replace(/\/+$/, '')}/vault/${this.options.vaultId}`;
-        const response = await this.fetcher(url, {
-            headers: { accept: 'application/json' },
-        });
+        const headers: Record<string, string> = { accept: 'application/json' };
+        if (this.cachedSnapshot) {
+            headers['if-none-match'] = `"v${this.cachedSnapshot.version}"`;
+        }
+        const response = await this.fetcher(url, { headers });
+        if (response.status === 304) return this.current;
         if (response.status === 404) return this.current;
         if (!response.ok) {
             throw new ProfileVaultError('fetch-failed', `relay vault answered ${response.status}`);
