@@ -2,7 +2,8 @@ import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { expect, test, type Page } from '@playwright/test';
-import { seedIsolatedAuth } from './auth';
+import nacl from 'tweetnacl';
+import { devLoopAccount, seedIsolatedAuth } from './auth';
 
 /**
  * The live Happy Agent lane: a real `happy-agent` session on the isolated daemon/server.
@@ -475,9 +476,25 @@ test.describe('Happy Agent live', () => {
 
         // The isolated App publishes its settings profiles to the local relay, and the daemon
         // pulls that snapshot before the child runs.
+        const accountSecret = Buffer.from(devLoopAccount().secret, 'base64url');
+        const accountKeyPair = nacl.sign.keyPair.fromSeed(accountSecret);
+        const readHeaders = (): Record<string, string> => {
+            const at = Date.now();
+            const signature = nacl.sign.detached(
+                new TextEncoder().encode(['happy-vault-v1.get', vaultId!, String(at)].join('\n')),
+                accountKeyPair.secretKey,
+            );
+            return {
+                'x-happy-account-pub': Buffer.from(accountKeyPair.publicKey).toString('base64'),
+                'x-happy-account-at': String(at),
+                'x-happy-account-sig': Buffer.from(signature).toString('base64'),
+            };
+        };
         await expect.poll(async () => {
             try {
-                const response = await fetch(`${relayUrl.replace(/\/+$/, '')}/vault/${vaultId}`);
+                const response = await fetch(`${relayUrl.replace(/\/+$/, '')}/vault/${vaultId}`, {
+                    headers: readHeaders(),
+                });
                 return response.status;
             } catch {
                 return 0;
