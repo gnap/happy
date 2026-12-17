@@ -2474,12 +2474,20 @@ export class ApiSessionClient extends EventEmitter {
      * an unhandled one that killed the session.
      */
     updateMetadata(handler: (metadata: Metadata) => Metadata): Promise<void> {
+        const previousView = this.localMetadataView();
         this.pendingMetadataWrites.push(handler);
         const view = this.localMetadataView();
-        if (view?.expectedStatus !== undefined && this.requestedMetadata !== null) {
+        if (
+            view?.expectedStatus !== undefined &&
+            view.expectedStatus !== previousView?.expectedStatus &&
+            this.requestedMetadata !== null
+        ) {
             // The process's initial metadata is replayed on reconnects; keep its expectation in
             // step with a later transition (offline at pause/archive/exit) so a reconnect does
-            // not restore the startup expectation over the newer one.
+            // not restore the startup expectation over the newer one. Only a write that actually
+            // changes the status counts: ordinary metadata updates made while the server's stored
+            // record still says offline (for example the git info sync on connect) must not copy
+            // that offline status over the process's requested online status.
             this.requestedMetadata = {
                 ...this.requestedMetadata,
                 expectedStatus: view.expectedStatus,
