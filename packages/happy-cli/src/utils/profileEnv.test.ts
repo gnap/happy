@@ -48,6 +48,18 @@ describe('profileEnv', () => {
         expect(result.PATH).toBe('/bin');
     });
 
+    it('applyProfileEnvToProcess leaves daemon-expanded vault values untouched', () => {
+        const previous = process.env.ANTHROPIC_AUTH_TOKEN;
+        try {
+            process.env.ANTHROPIC_AUTH_TOKEN = 'old';
+            applyProfileEnvToProcess({ ANTHROPIC_AUTH_TOKEN: 'literal-${KEEP}' }, { expanded: true });
+            expect(process.env.ANTHROPIC_AUTH_TOKEN).toBe('literal-${KEEP}');
+        } finally {
+            if (previous === undefined) delete process.env.ANTHROPIC_AUTH_TOKEN;
+            else process.env.ANTHROPIC_AUTH_TOKEN = previous;
+        }
+    });
+
     it('applyProfileEnvToProcess clears stale managed keys across provider families', () => {
         const keys = ['ANTHROPIC_MODEL', 'ANTHROPIC_BASE_URL', 'ANTHROPIC_AUTH_TOKEN', 'OPENAI_API_KEY', 'CODEX_MODEL'];
         const previous = Object.fromEntries(keys.map((key) => [key, process.env[key]]));
