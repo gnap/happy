@@ -198,11 +198,48 @@ Happy session 进程里运行 Happy Agent loop，App 通过现有会话通道同
 `RELAY_VAULT_ALLOW_UNSIGNED_READS=1` 即可继续刷新；relay 回滚到旧版时新 App 的 fallback 与
 daemon 的轮询仍能工作（无 push 时最多等 30s，旧 relay 无 vault 路由则 vault 自动降级）。
 
+### 已落地（2026-12-17，抽象模型档位与 profile env 对齐）
+
+- **App 模型目录按 profile 家族生成**：happy-agent 会话不再直接采用最近一次解析出的具体模型名，
+  而是和其他 harness 一样显示稳定的抽象档位：
+  - Claude/Anthropic profile（含 DeepSeek、Z.AI 等兼容端点）：Default / Adaptive Usage /
+    Sonnet / Opus / Fable；
+  - Codex/OpenAI profile：Sol / Astra / Terra / Luna；
+  - Grok：profile 配置模型 + curated 列表；Together/通用 OpenAI-compatible：Default。
+  新会话页和已有会话都按当前 `profileId` 的 env 推导（不再依赖旧 CLI 写入的具体模型
+  metadata），profile 缺失时回退 metadata。
+- **CLI 按所选 profile env 解析档位**：Claude 档位映射到 `ANTHROPIC_MODEL` /
+  `ANTHROPIC_DEFAULT_<TIER>_MODEL`（未配置的档位回退 profile 主模型）；Codex 档位映射到
+  `CODEX_MODEL_<TIER>` / `CODEX_MODEL` / `OPENAI_MODEL`（旧 `gpt-5-codex-*` 键继续映射到档位）。
+  profile 切换时保留仍有效的已选档位，并按新 env 重新解析具体模型；家族切换时回退新默认档位，
+  App 同步修正持久化的 `modelMode`。happy-agent 显式选择 `default` 时会发送该档位，而不是上一次
+  的具体模型。消息 metadata 的模型目录也会迁移为档位目录。
+- **验证**：CLI `modelTiers`、`harnessEnv`、`runHappyAgent` 集成与 Codex `modelTiers` 测试通过
+  （`src/happy-agent` + `src/codex` 共 138 passed）；App `modelModeOptions`、`messageMeta` 测试
+  通过；CLI/App typecheck 通过。CLI 部分已提交并推送到 `feature/cursor-agent` 的 `442a46807`；
+  App 侧改动仍在 wip 工作区待提交。
+
+### 已落地（2026-12-17，bridge 旧进程替换）
+
+- **问题**：bridge 进程存活于 daemon 重启之外；部署新 CLI 后旧 bridge 仍按启动时的内存 schema
+  运行。本地 happy-agent 会话注册被旧 bridge（`0.14.0-787386415`，`BRIDGE_AGENTS` 仅四项）
+  以 HTTP 400 拒绝。
+- **修复**：`feature/cursor-agent` 的 `0b4d40bd3` 让 daemon 启动时比较 bridge `version` 与
+  `BUILD_VERSION`：同版本保留，旧版本先停止并重启新 bridge。bridge 测试 43 条通过，重建 bundle
+  版本 `0.14.0-0b4d40bd3`。
+- **本地验证**：已手动重启本机 bridge 到新 bundle，`happy-agent` 会话自动重新注册成功（peer
+  `73f3482a-a40f-490b-b3b3-eded1e89bc4b`），双向 bridge 消息收发验证通过。
+- 同时已把 wip 的 `2de155a1a` 同步到 feature（`3f04eef85`），feature 已推送到 `0b4d40bd3`。
+
 ### 剩余 scope
 
 代码层已没有必做项。此前列出的 **OS keychain 迁移明确不做**：部署环境不限于 macOS，Linux
 上没有对应价值；保留 daemon 本机 X25519 keypair（`~/.happy/vault-key` 0600）作为跨平台方案。
-剩余仅是上方 vault rollout 的部署顺序与旧 App 边界说明。
+剩余仅是上方 vault rollout 的部署顺序与旧 App 边界说明，以及：
+- 部署重启 daemon 以加载 `feature/cursor-agent` 最新 bundle `0.14.0-0b4d40bd3`
+  （包含 `3f04eef85`、`442a46807`、`0b4d40bd3`；当前运行中的 daemon 仍是
+  `0.14.0-b7c0603d3`）；
+- App 侧抽象模型档位改动仍在 wip 工作区，待提交/发版。
 
 ### 设计：relay 版本化 profile vault + 子 agent profile 选择
 

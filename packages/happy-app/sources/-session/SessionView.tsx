@@ -29,6 +29,8 @@ import { storage, useIsDataReady, useLocalSetting, useLocalSettingMutable, useRe
 import { useSession } from '@/sync/storage';
 import { Session } from '@/sync/storageTypes';
 import { sync } from '@/sync/sync';
+import { getProfileEnvironmentVariables } from '@/sync/settings';
+import { getBuiltInProfile } from '@/sync/profileUtils';
 import { t } from '@/text';
 import { useImagePicker } from '@/hooks/useImagePicker';
 import { useFilePicker } from '@/hooks/useFilePicker';
@@ -579,9 +581,21 @@ function SessionViewLoaded({ sessionId, session, activityInRail, onOpenActivity,
     const isAcknowledged = machineId && acknowledgedCliVersions[machineId] === cliVersion;
     const shouldShowCliWarning = isCliOutdated && !isAcknowledged;
     const flavor = session.metadata?.flavor;
-    const availableModels = React.useMemo(() => (
-        getAvailableModels(flavor, session.metadata, t)
-    ), [flavor, session.metadata]);
+    const profiles = useSetting('profiles');
+    const happyAgentProfileEnv = React.useMemo(() => {
+        if (flavor !== 'happy-agent' || !session.profileId) return undefined;
+        const profile = profiles.find((candidate) => candidate.id === session.profileId)
+            ?? getBuiltInProfile(session.profileId);
+        return profile ? getProfileEnvironmentVariables(profile) : undefined;
+    }, [flavor, session.profileId, profiles]);
+    const availableModels = React.useMemo(() => {
+        // Happy Agent offers the same stable tier keys as the other harnesses, derived from the
+        // selected profile family rather than from whatever concrete model it last resolved to.
+        if (flavor === 'happy-agent' && happyAgentProfileEnv) {
+            return getAvailableModels(flavor, session.metadata, t, happyAgentProfileEnv);
+        }
+        return getAvailableModels(flavor, session.metadata, t);
+    }, [flavor, session.metadata, happyAgentProfileEnv]);
     const availableModes = React.useMemo(() => (
         getAvailablePermissionModes(flavor, session.metadata, t)
     ), [flavor, session.metadata]);
@@ -606,9 +620,30 @@ function SessionViewLoaded({ sessionId, session, activityInRail, onOpenActivity,
         resolveCurrentOption(availableModels, [
             session.modelMode,
             session.metadata?.currentModelCode,
-            getDefaultModelKey(flavor),
+            getDefaultModelKey(flavor, happyAgentProfileEnv),
         ])
-    ), [availableModels, session.modelMode, session.metadata, flavor]);
+    ), [availableModels, session.modelMode, session.metadata, flavor, happyAgentProfileEnv]);
+
+    // A profile switch can change the family of abstract models Happy Agent offers (Opus -> Sol).
+    // Keep the persisted selection in the new catalog so the next message carries a valid key.
+    React.useEffect(() => {
+        if (flavor !== 'happy-agent' || !session.modelMode || availableModels.length === 0) return;
+        if (availableModels.some((model) => model.key === session.modelMode)) return;
+        const fallback = resolveCurrentOption(availableModels, [
+            session.metadata?.currentModelCode,
+            getDefaultModelKey(flavor, happyAgentProfileEnv),
+        ]) ?? availableModels[0];
+        if (fallback) {
+            storage.getState().updateSessionModelMode(sessionId, fallback.key);
+        }
+    }, [
+        flavor,
+        session.modelMode,
+        session.metadata?.currentModelCode,
+        availableModels,
+        happyAgentProfileEnv,
+        sessionId,
+    ]);
 
     const maxMode = React.useMemo(() => {
         if (session.maxMode !== undefined && session.maxMode !== null) {

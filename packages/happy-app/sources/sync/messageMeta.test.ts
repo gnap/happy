@@ -46,6 +46,32 @@ describe('resolveMessageModeMeta', () => {
         });
     });
 
+    it('sends the Happy Agent default tier explicitly instead of the previous concrete model', () => {
+        expect(resolveMessageModeMeta({
+            permissionMode: 'default',
+            modelMode: 'default',
+            metadata: {
+                flavor: 'happy-agent',
+                currentModelCode: 'opus',
+            },
+        } as any)).toEqual({
+            permissionMode: 'default',
+            model: 'default',
+        });
+
+        expect(resolveMessageModeMeta({
+            permissionMode: 'default',
+            modelMode: 'default',
+            metadata: {
+                flavor: 'claude',
+                currentModelCode: 'opus',
+            },
+        } as any)).toEqual({
+            permissionMode: 'default',
+            model: 'opus',
+        });
+    });
+
     it('sends maxMode from local override or session metadata', () => {
         expect(resolveMessageModeMeta({
             permissionMode: 'default',
