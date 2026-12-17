@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { createEnvelope } from '@slopus/happy-wire';
 import { createId } from '@paralleldrive/cuid2';
-import { SubagentRegistry, normalizeSubagentStatus } from './subagents';
+import { SubagentRegistry, isTerminalSubagentStatus, normalizeSubagentStatus } from './subagents';
 import type { SubagentState } from './types';
 
 function registryWithSink(): { registry: SubagentRegistry; published: SubagentState[][] } {
@@ -107,6 +107,23 @@ describe('SubagentRegistry', () => {
 
         registry.observeEnvelope(createEnvelope('agent', { t: 'start' }, { subagent: streamId, taskCall: 'call-1', time: 2 }));
         expect(registry.list()[0].status).toBe('running');
+    });
+
+    it('finds records by task call and knows which statuses are terminal', () => {
+        const { registry } = registryWithSink();
+        const first = createId();
+        const second = createId();
+        registry.observeEnvelope(createEnvelope('agent', { t: 'start' }, { subagent: first, taskCall: 'call-1', time: 1 }));
+        registry.observeEnvelope(createEnvelope('agent', { t: 'start' }, { subagent: second, taskCall: 'call-2', time: 2 }));
+        expect(registry.listByTaskCall('call-1').map((record) => record.id)).toEqual([first]);
+        expect(registry.listByTaskCall(undefined)).toEqual([]);
+
+        expect(isTerminalSubagentStatus('running')).toBe(false);
+        expect(isTerminalSubagentStatus('pending')).toBe(false);
+        expect(isTerminalSubagentStatus('paused')).toBe(false);
+        expect(isTerminalSubagentStatus('completed')).toBe(true);
+        expect(isTerminalSubagentStatus('failed')).toBe(true);
+        expect(isTerminalSubagentStatus('interrupted')).toBe(true);
     });
 
     it('publishes an empty list on clear so a stale badge cannot outlive the process', () => {

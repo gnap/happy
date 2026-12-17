@@ -33,7 +33,7 @@ import { decodeBase64, decrypt, encodeBase64, encrypt } from '@/api/encryption';
 import { loadOutbox, saveOutbox, type OutboxEntry } from '@/api/outboxPersistence';
 import { appendSessionLog, sessionLogIdentity, type SessionLogEntry } from '@/api/sessionLog';
 import { sessionEnvelopeForWire } from '@/api/sessionWireCompat';
-import { SubagentRegistry, type SubagentPatch } from '@/api/subagents';
+import { SubagentRegistry, isTerminalSubagentStatus, type SubagentPatch } from '@/api/subagents';
 import {
     buildAgentMessagePayload,
     buildCodexPayload,
@@ -61,7 +61,7 @@ import { RpcHandlerManager } from '@/api/rpc/RpcHandlerManager';
 import { mapClaudeLogMessageToSessionEnvelopes, type ClaudeSessionProtocolState } from '@/claude/utils/sessionProtocolMapper';
 import { forwardSessionEventToDaemon } from '@/daemon/unixSocketClient';
 import { logger } from '@/ui/logger';
-import type { SessionEnvelope } from '@slopus/happy-wire';
+import { createEnvelope, type SessionEnvelope } from '@slopus/happy-wire';
 import type { RawJSONLines } from '@/claude/types';
 
 export type OfflineSessionStubOptions = {
@@ -250,7 +250,21 @@ class OfflineSessionStub extends EventEmitter {
     /** Join provider task metadata to a sub-agent stream by the tool call that spawned it. */
     updateSubagentByTaskCall(taskCall: string | undefined, patch: SubagentPatch, options?: { onlyIfActive?: boolean }): void {
         this.ensureSubagentTracking();
+        const before = new Map(
+            this.subagents.listByTaskCall(taskCall).map((record) => [record.id, record.status] as const),
+        );
         this.subagents.updateByTaskCall(taskCall, patch, options);
+        if (!isTerminalSubagentStatus(patch.status)) return;
+        for (const record of this.subagents.listByTaskCall(taskCall)) {
+            const prior = before.get(record.id);
+            if (prior === undefined || isTerminalSubagentStatus(prior) || !isTerminalSubagentStatus(record.status)) {
+                continue;
+            }
+            this.sendSessionProtocolMessage(createEnvelope('agent', { t: 'stop' }, {
+                subagent: record.id,
+                ...(record.taskCall !== undefined ? { taskCall: record.taskCall } : {}),
+            }));
+        }
     }
 
     /** Drop every record; a new conversation has no sub-agents yet. */

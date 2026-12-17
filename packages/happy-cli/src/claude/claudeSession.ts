@@ -1333,15 +1333,24 @@ export class ClaudeSession {
                 // incremental set does not catch.
                 if (message.type === 'system' && message.subtype === 'task_started') {
                     const started = message as TaskStartedFrame;
-                    const deadlineAt = started.tool_use_id ? toolDeadlineByCallId.get(started.tool_use_id) : undefined;
+                    // A resumed background agent reports the same task_id with a fresh tool_use_id
+                    // (the resuming SendMessage call, or a new launch frame). The sub-agent's
+                    // stream and canonical record stay joined to the original Agent call, so
+                    // overwriting the map would park the running status on a taskCall no record
+                    // carries and leave the agent looking completed while it runs.
+                    const mappedCall = started.task_id !== undefined
+                        ? toolUseIdByTaskId.get(started.task_id)
+                        : undefined;
+                    const taskCall = mappedCall ?? started.tool_use_id;
+                    const deadlineAt = taskCall ? toolDeadlineByCallId.get(taskCall) : undefined;
                     const task = backgroundTaskFromStarted(
-                        started,
-                        started.tool_use_id ? toolNamesByCallId.get(started.tool_use_id) : undefined,
+                        taskCall === started.tool_use_id ? started : { ...started, tool_use_id: taskCall },
+                        taskCall ? toolNamesByCallId.get(taskCall) : undefined,
                         deadlineAt,
                         Date.now(),
                     );
-                    if (started.task_id !== undefined && started.tool_use_id !== undefined) {
-                        toolUseIdByTaskId.set(started.task_id, started.tool_use_id);
+                    if (started.task_id !== undefined && taskCall !== undefined && mappedCall === undefined) {
+                        toolUseIdByTaskId.set(started.task_id, taskCall);
                     }
                     if (task) {
                         liveBackgroundTasks.add(task.id);

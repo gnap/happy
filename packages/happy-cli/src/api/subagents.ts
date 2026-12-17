@@ -54,6 +54,11 @@ export function normalizeSubagentStatus(status: string | undefined): SubagentSta
     }
 }
 
+/** A status after which the child is no longer executing: completed, failed or interrupted. */
+export function isTerminalSubagentStatus(status: SubagentStatus | undefined): boolean {
+    return status === 'completed' || status === 'failed' || status === 'interrupted';
+}
+
 function same(a: SubagentState | undefined, b: SubagentState): boolean {
     return a !== undefined
         && a.taskCall === b.taskCall
@@ -153,6 +158,12 @@ export class SubagentRegistry {
         if (matched) return;
         const prior = this.pendingByTaskCall.get(taskCall) ?? {};
         this.pendingByTaskCall.set(taskCall, { ...prior, ...patch });
+    }
+
+    /** Records already bound to one provider task call, for callers mirroring its lifecycle. */
+    listByTaskCall(taskCall: string | undefined): SubagentState[] {
+        if (!taskCall) return [];
+        return [...this.records.values()].filter((record) => record.taskCall === taskCall);
     }
 
     /** Providers that know a sub-agent without a session-protocol envelope (Codex collab calls). */
