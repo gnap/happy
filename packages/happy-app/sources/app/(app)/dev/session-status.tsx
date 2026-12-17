@@ -1,8 +1,8 @@
 import * as React from 'react';
 import { View } from 'react-native';
 import { useUnistyles } from 'react-native-unistyles';
-import { ChatHeaderView } from '@/components/ChatHeaderView';
 import { SessionRowStatusIndicators } from '@/components/SessionRowStatusIndicators';
+import { SessionRowDot } from '@/components/SessionRowDot';
 import type { Session } from '@/sync/storageTypes';
 
 /**
@@ -67,27 +67,22 @@ export default function SessionStatusDemo() {
 
     return (
         <View style={{ flex: 1, backgroundColor: theme.colors.surface }}>
-            <ChatHeaderView
-                title="Working chat"
-                isLive
-                working
-                channel={{ kind: 'server', pinned: false, link: 'connected' }}
-            />
-            <ChatHeaderView
-                title="Resting chat"
-                isLive
-                working={false}
-                channel={{ kind: 'server', pinned: false, link: 'connected' }}
-            />
             <View testID="status-fixture-rows" style={{ padding: 16, gap: 16 }}>
                 <View testID="status-fixture-background">
-                    <SessionRowStatusIndicators session={backgroundOnly} state="background" />
+                    <SessionRowDot sessionId="fixture-background" background unread={false} />
+                </View>
+                <View testID="status-fixture-both">
+                    <SessionRowDot sessionId="fixture-both" background unread />
+                </View>
+                <View testID="status-fixture-unread">
+                    <SessionRowDot sessionId="fixture-unread" background={false} unread />
                 </View>
                 <View testID="status-fixture-working">
-                    <SessionRowStatusIndicators session={working} state="thinking" />
+                    <SessionRowDot sessionId="fixture-working" background={false} unread={false} />
+                    <SessionRowStatusIndicators session={working} />
                 </View>
                 <View testID="status-fixture-goal">
-                    <SessionRowStatusIndicators session={goalSession} state="waiting" />
+                    <SessionRowStatusIndicators session={goalSession} />
                 </View>
             </View>
         </View>

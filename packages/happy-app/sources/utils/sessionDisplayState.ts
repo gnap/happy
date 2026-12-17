@@ -10,11 +10,26 @@ import { sessionIsRestarting } from '@/utils/sessionRestart';
 import { hasLiveBackgroundWork } from '@/utils/activityTasks';
 import { isThinkingFresh } from '@/utils/sessionThinking';
 
-export type SessionState = 'disconnected' | 'restarting' | 'applying' | 'blocked' | 'thinking' | 'background' | 'waiting' | 'permission_required';
+export type SessionState = 'disconnected' | 'restarting' | 'applying' | 'blocked' | 'working' | 'background' | 'idle' | 'permission_required';
 
-/** Whether a `thinking` flag still describes a running turn. */
+/** Whether a `thinking` flag still describes an open foreground turn. */
 function sessionThinkingIsFresh(session: Session): boolean {
     return isThinkingFresh(session.thinking === true, session.thinkingAt);
+}
+
+/** Whether the session has a foreground turn open. Interaction logic asks this, not "thinking". */
+export function sessionIsWorking(session: Session): boolean {
+    return sessionThinkingIsFresh(session);
+}
+
+/**
+ * Whether the session has anything pending while no turn is open: background tasks, unfinished
+ * sub-agents (including background children), scheduled wakeups, or scheduled triggers.
+ */
+export function sessionHasBackgroundWork(session: Session, now: number = Date.now()): boolean {
+    const state = session.agentState;
+    return hasLiveBackgroundWork(state?.backgroundTasks, state?.subagents, now)
+        || Object.keys(state?.crons ?? {}).length > 0;
 }
 
 export function resolveSessionState(args: {
@@ -36,14 +51,11 @@ export function resolveSessionState(args: {
     if (hasPermissions) {
         return 'permission_required';
     }
-    if (sessionThinkingIsFresh(session)) {
-        return 'thinking';
+    if (sessionIsWorking(session)) {
+        return 'working';
     }
-    if (hasLiveBackgroundWork(
-        session.agentState?.backgroundTasks,
-        session.agentState?.subagents,
-    )) {
+    if (sessionHasBackgroundWork(session)) {
         return 'background';
     }
-    return 'waiting';
+    return 'idle';
 }

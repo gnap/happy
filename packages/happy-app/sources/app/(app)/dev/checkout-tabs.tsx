@@ -7,7 +7,7 @@ import { WorktreeTabStrip } from '@/components/WorktreeTabStrip';
 import type { Session } from '@/sync/storageTypes';
 import type { ProjectChat } from '@/utils/projectHomeList';
 
-function demoChat(id: string, path: string, createdAt: number): ProjectChat {
+function demoChat(id: string, path: string, createdAt: number, thinking = false): ProjectChat {
     const metadata = {
         path,
         host: 'dev-loop',
@@ -29,15 +29,15 @@ function demoChat(id: string, path: string, createdAt: number): ProjectChat {
             metadataVersion: 1,
             agentState: null,
             agentStateVersion: 0,
-            thinking: false,
-            thinkingAt: 0,
+            thinking,
+            thinkingAt: thinking ? Date.now() : 0,
             presence: 'online',
         } as unknown as Session,
     };
 }
 
 const chats: ProjectChat[] = [
-    demoChat('demo-chat-a', '/tmp/demo-checkout/Parser', 100),
+    demoChat('demo-chat-a', '/tmp/demo-checkout/Parser', 100, true),
     demoChat('demo-chat-b', '/tmp/demo-checkout/Reviewer', 200),
 ];
 
@@ -51,7 +51,7 @@ export default React.memo(function CheckoutTabsFixtureScreen() {
         <View testID="checkout-tabs-fixture" style={styles.screen}>
             <View style={styles.label}>
                 <Text style={styles.title}>Checkout tabs fixture</Text>
-                <Text style={styles.subtitle}>Two chats and a pending sibling placeholder</Text>
+                <Text style={styles.subtitle}>A running chat, a resting chat and a pending sibling placeholder</Text>
             </View>
             <WorktreeTabStrip
                 tabs={chats}

@@ -42,7 +42,7 @@ describe('resolveSessionState', () => {
             isOnline: true,
             hasPermissions: false,
             runtimeDisplay: undefined,
-        })).toBe('thinking');
+        })).toBe('working');
     });
 
     it('reports background only when no foreground turn is open', () => {
@@ -60,7 +60,74 @@ describe('resolveSessionState', () => {
             isOnline: true,
             hasPermissions: false,
             runtimeDisplay: undefined,
-        })).toBe('waiting');
+        })).toBe('idle');
+    });
+
+    it('counts background sub-agents, scheduled wakeups and scheduled triggers as background, not working', () => {
+        const now = Date.now();
+        const cases: Array<Partial<Session>['agentState']> = [
+            {
+                subagents: [{
+                    id: 'sub-1',
+                    description: 'Review the parser',
+                    status: 'running',
+                    startedAt: now,
+                    updatedAt: now,
+                }],
+            },
+            {
+                subagents: [{
+                    id: 'sub-2',
+                    description: 'Paused child',
+                    status: 'paused',
+                    startedAt: now,
+                    updatedAt: now,
+                }],
+            },
+            {
+                backgroundTasks: [{
+                    id: 'scheduled-wakeup',
+                    type: 'wakeup',
+                    status: 'scheduled',
+                    description: 'Check the build later',
+                    startedAt: now,
+                    deadlineAt: now + 60_000,
+                }],
+            },
+            {
+                crons: {
+                    nightly: { schedule: '0 2 * * *', recurring: true, nextFireAt: now + 60_000 },
+                },
+            },
+        ];
+        for (const agentState of cases) {
+            expect(resolveSessionState({
+                session: session({ agentState: agentState as Session['agentState'] }),
+                isOnline: true,
+                hasPermissions: false,
+                runtimeDisplay: undefined,
+            })).toBe('background');
+        }
+
+        const finished = session({
+            thinkingAt: now - 60_000,
+            agentState: {
+                backgroundTasks: [{ ...backgroundTask, status: 'completed' }],
+                subagents: [{
+                    id: 'sub-done',
+                    description: 'Done',
+                    status: 'completed',
+                    startedAt: now - 60_000,
+                    updatedAt: now - 30_000,
+                }],
+            } as Session['agentState'],
+        });
+        expect(resolveSessionState({
+            session: finished,
+            isOnline: true,
+            hasPermissions: false,
+            runtimeDisplay: undefined,
+        })).toBe('idle');
     });
 
     it('lets a permission request and a restart draw ahead of a running turn', () => {

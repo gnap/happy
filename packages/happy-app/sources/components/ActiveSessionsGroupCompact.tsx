@@ -24,6 +24,7 @@ import { ProjectGitStatus } from './ProjectGitStatus';
 import { useHappyAction } from '@/hooks/useHappyAction';
 import { HappyError } from '@/utils/errors';
 import { ShimmerText } from './ShimmerText';
+import { SessionRowDot } from './SessionRowDot';
 
 const stylesheet = StyleSheet.create((theme, runtime) => ({
     container: {
@@ -122,14 +123,6 @@ const stylesheet = StyleSheet.create((theme, runtime) => ({
     },
     sessionTitleDisconnected: {
         color: theme.colors.textSecondary,
-    },
-    unreadDot: {
-        width: 8,
-        height: 8,
-        borderRadius: 4,
-        marginLeft: 6,
-        backgroundColor: theme.colors.textLink,
-        flexShrink: 0,
     },
     statusDotContainer: {
         alignItems: 'center',
@@ -323,7 +316,7 @@ const CompactSessionRow = React.memo(({ session, selected, showBorder, carded }:
     const { theme } = useUnistyles();
     const sessionStatus = useSessionStatus(session);
     const unread = useSessionUnread(session.id);
-    const thinking = sessionStatus.state === 'thinking';
+    const working = sessionStatus.state === 'working';
     const sessionName = getSessionName(session);
     const navigateToSession = useNavigateToSession();
     const hasSidebar = useHasSidebar();
@@ -374,7 +367,7 @@ const CompactSessionRow = React.memo(({ session, selected, showBorder, carded }:
                     {/* Status dot or draft icon on the left */}
                     {(() => {
                         // Show draft icon when online with draft
-                        if (sessionStatus.state === 'waiting' && session.draft) {
+                        if (sessionStatus.state === 'idle' && session.draft) {
                             return (
                                 <Ionicons
                                     name="create-outline"
@@ -387,9 +380,9 @@ const CompactSessionRow = React.memo(({ session, selected, showBorder, carded }:
                         
                         // Show the dot for the states the compact row has no line of text for:
                         // something is asked of the reader (permission), something is happening
-                        // (thinking, applying), or the machine gave up (blocked).
+                        // (working, applying), or the machine gave up (blocked).
                         if (sessionStatus.state === 'permission_required'
-                            || sessionStatus.state === 'thinking'
+                            || sessionStatus.state === 'working'
                             || sessionStatus.state === 'applying'
                             || sessionStatus.state === 'blocked') {
                             return (
@@ -400,7 +393,7 @@ const CompactSessionRow = React.memo(({ session, selected, showBorder, carded }:
                         }
                         
                         // Show grey dot for online without draft
-                        if (sessionStatus.state === 'waiting') {
+                        if (sessionStatus.state === 'idle') {
                             return (
                                 <View style={[styles.statusDotContainer, { marginRight: 8 }]}>
                                     <SessionStatusDot sessionId={session.id} color={theme.colors.textSecondary} isPulsing={false} />
@@ -411,7 +404,7 @@ const CompactSessionRow = React.memo(({ session, selected, showBorder, carded }:
                         return null;
                     })()}
                     
-                    {thinking ? (
+                    {working ? (
                         <ShimmerText
                             style={[
                                 styles.sessionTitle,
@@ -432,16 +425,12 @@ const CompactSessionRow = React.memo(({ session, selected, showBorder, carded }:
                             {sessionName}
                         </Text>
                     )}
-                    {sessionStatus.state === 'background' ? (
-                        <Ionicons
-                            testID={`session-background-${session.id}`}
-                            name="sync-outline"
-                            size={12}
-                            color="#007AFF"
-                        />
-                    ) : null}
-                    {unread && <View testID={`session-unread-${session.id}`} style={styles.unreadDot} />}
-                    {(!sessionStatus.isLive || sessionStatus.state === 'waiting')
+                    <SessionRowDot
+                        sessionId={session.id}
+                        background={sessionStatus.state === 'background'}
+                        unread={unread}
+                    />
+                    {(!sessionStatus.isLive || sessionStatus.state === 'idle')
                         && sessionLastTurnEndAt(session) !== undefined && (
                         <Text style={styles.sessionTime}>
                             {formatMessageTime(sessionLastTurnEndAt(session)!, undefined, t('time.yesterday'))}

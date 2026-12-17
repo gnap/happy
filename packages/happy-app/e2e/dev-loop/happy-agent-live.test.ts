@@ -141,13 +141,6 @@ test.describe('Happy Agent live', () => {
         await send(page, 'Write out the numbers from 1 to 5000, one per line. Then reply STOP-MARKER.');
         const action = page.getByTestId('composer-primary-action');
         await expect(page.getByTestId('composer-stop-glyph')).toBeVisible({ timeout: 60_000 });
-        // The chat header title carries the live sheen for the whole foreground turn, not only
-        // while the model is generating its first token.
-        await expect.poll(async () => page.getByTestId('chat-title').evaluate((element) =>
-            Array.from(element.querySelectorAll('*')).some((node) =>
-                getComputedStyle(node).backgroundImage.includes('linear-gradient'),
-            ),
-        ), { timeout: 10_000 }).toBe(true);
         const box = await action.boundingBox();
         expect(box).not.toBeNull();
         await page.mouse.move(box!.x + box!.width / 2, box!.y + box!.height / 2);

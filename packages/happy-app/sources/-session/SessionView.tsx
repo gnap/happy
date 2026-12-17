@@ -36,7 +36,7 @@ import { tracking, trackMessageSent } from '@/track';
 import { isRunningOnMac } from '@/utils/platform';
 import { useDeviceType, useHasSidebar, useHeaderHeight, useIsLandscape, useIsTablet } from '@/utils/responsive';
 import { useSessionChannel } from '@/hooks/useSessionChannel';
-import { formatPathRelativeToHome, getSessionAvatarId, getSessionName, sessionThinkingIsFresh, useSessionStatus } from '@/utils/sessionUtils';
+import { formatPathRelativeToHome, getSessionAvatarId, getSessionName, useSessionStatus } from '@/utils/sessionUtils';
 import { resolveSessionModelIdentity } from '@/utils/sessionModelLabel';
 import { getActiveGoal } from '@/utils/goalUtils';
 import { checkoutHeaderTitle, findProjectCheckout, worktreePlaceId } from '@/utils/projectHomeList';
@@ -51,7 +51,6 @@ import { Gesture, GestureDetector } from 'react-native-gesture-handler';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useUnistyles } from 'react-native-unistyles';
 import { sessionIsRestarting } from '@/utils/sessionRestart';
-import { sessionRuntimeDisplay } from '@/utils/sessionRuntimeStatus';
 import { log } from '@/log';
 import type { ModelMode, PermissionMode } from '@/components/PermissionModeSelector';
 
@@ -311,7 +310,6 @@ export const SessionView = React.memo((props: { id: string }) => {
         const runtimeInFlight = sessionRuntime?.phase === 'Scheduling'
             || sessionRuntime?.phase === 'Starting'
             || sessionRuntime?.phase === 'Restarting';
-        const runtimeDisplay = sessionRuntimeDisplay(sessionRuntime);
         const isLive = isSessionOnline
             || runtimeInFlight
             || (sessionRuntime?.phase === undefined && sessionIsRestarting(session));
@@ -342,14 +340,10 @@ export const SessionView = React.memo((props: { id: string }) => {
             modelLabel: modelIdentity.label ?? selectedModelName,
             modelMismatch: modelIdentity.mismatch,
             isLive,
-            working: sessionThinkingIsFresh(session)
-                && isLive
-                && !sessionIsRestarting(session)
-                && runtimeDisplay === undefined,
             flavor: session.metadata?.flavor || null,
             tintColor: isLive ? '#000' : '#8E8E93'
         };
-    }, [session, sessionUsage?.model, sessionUsage?.modelKey, sessionUsage?.contextModel, waitingForFirstData, sessionId, router, isSessionOnline, sessionRuntime, sessionChannel, checkoutLocation, checkoutGitStatus]);
+    }, [session, sessionUsage?.model, sessionUsage?.modelKey, sessionUsage?.contextModel, waitingForFirstData, sessionId, router, isSessionOnline, sessionRuntime?.phase, sessionChannel, checkoutLocation, checkoutGitStatus]);
 
     const conversationColumn = (
         <View style={{ flex: 1, minWidth: 0 }}>
@@ -815,12 +809,12 @@ function SessionViewLoaded({ sessionId, session, activityInRail, onOpenActivity,
                 // doing, so during a turn the composer keeps the channel and
                 // the online state instead of repeating the blue activity
                 // text. Being reachable is still worth knowing.
-                const thinking = sessionStatus.state === 'thinking';
+                const working = sessionStatus.state === 'working';
                 return {
-                    text: thinking ? t('status.online') : sessionStatus.statusText,
-                    color: thinking ? '#34C759' : sessionStatus.statusColor,
-                    dotColor: thinking ? '#34C759' : sessionStatus.statusDotColor,
-                    isPulsing: thinking ? false : sessionStatus.isPulsing,
+                    text: working ? t('status.online') : sessionStatus.statusText,
+                    color: working ? '#34C759' : sessionStatus.statusColor,
+                    dotColor: working ? '#34C759' : sessionStatus.statusDotColor,
+                    isPulsing: working ? false : sessionStatus.isPulsing,
                     channel,
                     goal: activityGoal,
                     backgroundTasks: activityBackgroundTasks,
@@ -861,7 +855,7 @@ function SessionViewLoaded({ sessionId, session, activityInRail, onOpenActivity,
             attachments={attachments}
             onRemoveAttachment={(i) => setAttachments(prev => prev.filter((_, idx) => idx !== i))}
             onAbort={canAbort ? () => sessionAbort(sessionId) : undefined}
-            showAbortButton={canAbort && sessionStatus.state === 'thinking'}
+            showAbortButton={canAbort && sessionStatus.state === 'working'}
             // Autocomplete configuration
             autocompletePrefixes={['@', '/']}
             autocompleteSuggestions={(query) => getSuggestions(sessionId, query)}

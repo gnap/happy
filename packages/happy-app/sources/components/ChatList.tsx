@@ -16,7 +16,7 @@ import { ChatFooter } from './ChatFooter';
 import { Message } from '@/sync/typesMessage';
 import { sync } from '@/sync/sync';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
-import { sessionThinkingIsFresh, useSessionStatus } from '@/utils/sessionUtils';
+import { useSessionStatus } from '@/utils/sessionUtils';
 import { useChatFrameProbe } from '@/hooks/useChatFrameProbe';
 import { deriveTurnState } from '@/sync/turnState';
 import { TurnSummary } from './TurnSummary';
@@ -283,7 +283,7 @@ export const ChatList = React.memo((props: { session: Session; onScrollOffset?: 
             olderPaused={olderPaused}
             tasks={props.session.tasks}
             controlledByUser={props.session.agentState?.controlledByUser || false}
-            thinking={sessionThinkingIsFresh(props.session) && status.state === 'thinking'}
+            working={status.state === 'working'}
             onScrollOffset={props.onScrollOffset}
             topExtra={props.topExtra}
         />
@@ -301,7 +301,7 @@ const ChatListInternal = React.memo((props: {
     olderPaused: boolean,
     tasks: Session['tasks'],
     controlledByUser: boolean,
-    thinking: boolean,
+    working: boolean,
     onScrollOffset?: (offset: number) => void,
     topExtra?: number,
 }) => {
@@ -604,13 +604,13 @@ const ChatListInternal = React.memo((props: {
                             // between tool rounds; only a long silent tail or
                             // a real newest turn-end closes the user turn.
                             ? quietFor >= TURN_MARKER_STALE_MS
-                                && !props.thinking
+                                && !props.working
                                 && !runningTool
                             // No durable end in this turn's replies. Do not infer completion
                             // from a short lull between tool rounds; only a long silence can
                             // close it, and a real turn-end never waits for this branch.
                             : quietFor >= TURN_MARKER_STALE_MS
-                                && !props.thinking
+                                && !props.working
                                 && (!runningTool || quietFor >= TURN_STALE_TOOL_MS)))));
             const anchorId = anchorKeyOf(anchor, anchorIndex);
             if (settled) {
@@ -748,7 +748,7 @@ const ChatListInternal = React.memo((props: {
             const settled = !pendingApproval
                 && Date.now() - newest.createdAt >= TURN_END_GRACE_MS
                 && (isReadyNode(newest)
-                    || (!props.thinking
+                    || (!props.working
                         && Date.now() - newest.createdAt >= TURN_MARKER_STALE_MS
                         && (!runningTool || Date.now() - newest.createdAt >= TURN_STALE_TOOL_MS)));
             if (settled) {
@@ -861,14 +861,17 @@ const ChatListInternal = React.memo((props: {
             const runningTool = replies.some(
                 (message) => message.kind === 'tool-call' && message.tool?.state === 'running',
             );
-            const hasAgentText = replies.some(
-                (message) => message.kind === 'agent-text' && !message.isThinking,
-            );
+            // The newest output decides what the model is doing: streamed text means it is
+            // producing text; a completed tool call (or a thinking block) means the next step is
+            // still being thought out. Earlier text in the same turn does not pin "Working" over
+            // a later tool round or the next reasoning step.
+            const newestOutput = replies.find((message) =>
+                message.kind === 'tool-call' || message.kind === 'agent-text');
             liveTurn = {
                 startedAt: prompt.createdAt,
                 label: runningTool
                     ? t('session.callingTools')
-                    : hasAgentText
+                    : newestOutput?.kind === 'agent-text' && !newestOutput.isThinking
                         ? t('session.working')
                         : t('session.thinking'),
             };
@@ -879,7 +882,7 @@ const ChatListInternal = React.memo((props: {
         // The prompt-state events name which sends are still waiting; a bare queue depth with
         // no matching message is not enough to draw a queued bubble of its own.
         return { rows: visibleRows, liveTurn, queuedPromptIds: pendingIds, queuedPrompts };
-    }, [props.messages, clusterOptions, props.thinking, shownTurns, settleTick]);
+    }, [props.messages, clusterOptions, props.working, shownTurns, settleTick]);
     const rows = view.rows;
     const liveTurn = view.liveTurn;
 

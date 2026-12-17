@@ -179,18 +179,49 @@ export function isLiveActivityTask(task: ActivityTask, now: number = Date.now())
 }
 
 /**
+ * Whether a task is live background work rather than a finished snapshot row.
+ *
+ * Running work ages out after its declared deadline; a scheduled wakeup or pending task is live
+ * until its own deadline passes (or indefinitely when it has none).
+ */
+function isLiveBackgroundTask(task: ActivityTask, now: number): boolean {
+    if (task.status === 'running') {
+        return isLiveActivityTask(task, now);
+    }
+    if (task.status === 'pending' || task.status === 'queued' || task.status === 'scheduled') {
+        return task.deadlineAt === undefined || task.deadlineAt + ACTIVITY_TASK_DEADLINE_GRACE_MS >= now;
+    }
+    return false;
+}
+
+/** Sub-agent states that mean the child is still owed work (running or waiting between turns). */
+export function isLiveBackgroundSubagentStatus(status: string | undefined): boolean {
+    switch ((status ?? '').toLowerCase()) {
+        case 'running':
+        case 'pending':
+        case 'queued':
+        case 'paused':
+        case 'suspended':
+            return true;
+        default:
+            return false;
+    }
+}
+
+/**
  * Whether the session has background work the UI should report.
  *
  * Sub-agents run until they finish, so they have no deadline to age out; background tasks with a
- * declared deadline stop counting once that deadline is comfortably past.
+ * declared deadline stop counting once that deadline is comfortably past. Scheduled wakeups and
+ * waiting sub-agents count too: they are not working, but something is still pending.
  */
 export function hasLiveBackgroundWork(
     tasks: readonly ActivityTask[] | null | undefined,
     subagents: readonly SubagentRecord[] | null | undefined,
     now: number = Date.now(),
 ): boolean {
-    return (tasks ?? []).some((task) => task.status === 'running' && isLiveActivityTask(task, now))
-        || (subagents ?? []).some((subagent) => subagent.status === 'running');
+    return (tasks ?? []).some((task) => isLiveBackgroundTask(task, now))
+        || (subagents ?? []).some((subagent) => isLiveBackgroundSubagentStatus(subagent.status));
 }
 
 const TYPE_ORDER = ['subagent', 'monitor', 'wakeup', 'shell', 'workflow', 'process', 'task'] as const;

@@ -9,8 +9,10 @@ import { GlassSurface } from './GlassSurface';
 import { layout } from './layout';
 import { StatusDot } from './StatusDot';
 import { HarnessIcon } from './HarnessIcon';
+import { ShimmerText } from './ShimmerText';
 import type { ProjectChat } from '@/utils/projectHomeList';
 import { getSessionName } from '@/utils/sessionUtils';
+import { sessionIsWorking } from '@/utils/sessionDisplayState';
 
 const PILL_HEIGHT = 40;
 const PILL_RADIUS = PILL_HEIGHT / 2;
@@ -77,6 +79,8 @@ const stylesheet = StyleSheet.create((theme) => ({
     tabText: {
         fontSize: 14,
         lineHeight: 18,
+        flexShrink: 1,
+        minWidth: 0,
         color: theme.colors.textSecondary,
         ...Typography.default(),
     },
@@ -258,6 +262,7 @@ export const WorktreeTabStrip = React.memo(({
                             const selected = chat.session.id === selectedSessionId;
                             const requests = chat.session.agentState?.requests;
                             const blocked = requests ? Object.keys(requests).length > 0 : false;
+                            const working = chat.online && sessionIsWorking(chat.session);
                             return (
                                 <View
                                     key={chat.session.id}
@@ -286,12 +291,23 @@ export const WorktreeTabStrip = React.memo(({
                                             testID={`worktree-tab-harness-${chat.session.id}`}
                                         />
                                         <View style={styles.tabLabel}>
-                                            <Text
-                                                numberOfLines={1}
-                                                style={[styles.tabText, selected && styles.tabTextSelected]}
-                                            >
-                                                {getSessionName(chat.session)}
-                                            </Text>
+                                            {working ? (
+                                                <ShimmerText
+                                                    testID={`worktree-tab-title-${chat.session.id}`}
+                                                    numberOfLines={1}
+                                                    style={[styles.tabText, selected && styles.tabTextSelected]}
+                                                >
+                                                    {getSessionName(chat.session)}
+                                                </ShimmerText>
+                                            ) : (
+                                                <Text
+                                                    testID={`worktree-tab-title-${chat.session.id}`}
+                                                    numberOfLines={1}
+                                                    style={[styles.tabText, selected && styles.tabTextSelected]}
+                                                >
+                                                    {getSessionName(chat.session)}
+                                                </Text>
+                                            )}
                                         </View>
                                         {blocked ? (
                                             <StatusDot color="#FF9500" isPulsing size={7} />
