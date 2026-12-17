@@ -1093,6 +1093,14 @@ export class ClaudeSession {
     async function outputLoop(): Promise<void> {
         try {
             for await (const message of response) {
+                // Some providers (e.g. deepseek-flash) emit a `system/thinking_tokens` frame every
+                // token or two. Nothing consumes it: only task_* system frames pass the outgoing
+                // queue, and presence/turn activity is driven by updateThinking and the result
+                // frames, not by this stream. Dropping it here avoids serializing each frame to
+                // the log four times (~1.3M frames = ~1GB of log in a 22h session).
+                if (message.type === 'system' && (message as { subtype?: unknown }).subtype === 'thinking_tokens') {
+                    continue;
+                }
                 // A model run is in flight from its init/assistant record until its result. This
                 // includes the wake-up turn Claude Code starts by itself for a finished
                 // background task, which never sets presence thinking.
