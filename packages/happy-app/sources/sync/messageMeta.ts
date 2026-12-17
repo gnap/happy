@@ -104,11 +104,13 @@ export function resolveMessageModeMeta(
             ? session.permissionMode
             : (sandboxEnabled ? 'bypassPermissions' : 'default');
 
-    const modelMode = session.modelMode || 'default';
-    // When no explicit model is selected, resolve to the effective model from metadata
-    // so the CLI's mode hash stays stable across turns (no spurious process restart).
-    const model = modelMode !== 'default'
-        ? modelMode
+    // Happy Agent's `default` is a real tier meaning "the profile model" (like Opus/Sol), so it
+    // must be sent explicitly; for the other harnesses it means "no explicit choice" and falls back
+    // to the current effective model so the CLI's mode hash stays stable across turns.
+    const explicitDefaultTier = session.modelMode === 'default'
+        && session.metadata?.flavor === 'happy-agent';
+    const model = session.modelMode && (session.modelMode !== 'default' || explicitDefaultTier)
+        ? session.modelMode
         : (session.metadata?.currentModelCode?.trim() || null);
 
     const maxMode =

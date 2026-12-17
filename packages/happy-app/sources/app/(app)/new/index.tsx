@@ -464,6 +464,20 @@ function NewSessionWizard() {
         }
         return 'anthropic'; // Default to Anthropic
     });
+    const selectedProfile = React.useMemo(() => {
+        if (!selectedProfileId) {
+            return null;
+        }
+        // Check custom profiles first
+        if (profileMap.has(selectedProfileId)) {
+            return profileMap.get(selectedProfileId)!;
+        }
+        // Check built-in profiles
+        return getBuiltInProfile(selectedProfileId);
+    }, [selectedProfileId, profileMap]);
+    const selectedProfileEnv = React.useMemo(() => (
+        selectedProfile ? getProfileEnvironmentVariables(selectedProfile) : undefined
+    ), [selectedProfile]);
     const [agentType, setAgentType] = React.useState<NewSessionAgentType>(() => {
         // Check if agent type was provided in temp data
         if (tempSessionData?.agentType) {
@@ -581,11 +595,12 @@ function NewSessionWizard() {
     const availableModes = React.useMemo(() => (
         getAvailablePermissionModes(agentType, null, t)
     ), [agentType]);
+    const happyAgentProfileEnv = agentType === 'happy-agent' ? selectedProfileEnv : undefined;
     const availableModels = React.useMemo(() => (
-        getAvailableModels(agentType, null, t)
-    ), [agentType]);
+        getAvailableModels(agentType, null, t, happyAgentProfileEnv)
+    ), [agentType, happyAgentProfileEnv]);
     const defaultPermissionModeKey = getDefaultPermissionModeKey(agentType);
-    const defaultModelModeKey = getDefaultModelKey(agentType);
+    const defaultModelModeKey = getDefaultModelKey(agentType, happyAgentProfileEnv);
 
     const [permissionMode, setPermissionMode] = React.useState<PermissionMode>(() => {
         return resolveCurrentOption(availableModes, [
@@ -855,18 +870,6 @@ function NewSessionWizard() {
     const compatibleProfiles = React.useMemo(() => (
         allProfiles.filter(profile => validateProfileForAgent(profile, agentType))
     ), [allProfiles, agentType]);
-
-    const selectedProfile = React.useMemo(() => {
-        if (!selectedProfileId) {
-            return null;
-        }
-        // Check custom profiles first
-        if (profileMap.has(selectedProfileId)) {
-            return profileMap.get(selectedProfileId)!;
-        }
-        // Check built-in profiles
-        return getBuiltInProfile(selectedProfileId);
-    }, [selectedProfileId, profileMap]);
 
     // A profile selected for one agent is not a valid choice for another. Cycling the agent must
     // drop it rather than carry its environment into a CLI it was not written for.

@@ -1,4 +1,6 @@
 import { describe, expect, it } from 'vitest';
+import { getBuiltInProfile } from '@/sync/profileUtils';
+import { getProfileEnvironmentVariables } from '@/sync/settings';
 import {
     getAgyModelModes,
     getAgyPermissionModes,
@@ -7,7 +9,9 @@ import {
     getCodexModelModes,
     getClaudePermissionModes,
     getDefaultModelKey,
+    getHappyAgentModelModes,
     getSessionModelName,
+    happyAgentModelFamilyFromEnv,
     mapMetadataOptions,
     resolveCurrentOption,
 } from './modelModeOptions';
@@ -136,6 +140,70 @@ describe('modelModeOptions', () => {
         ]);
         expect(getAvailablePermissionModes('happy-agent', null, translate).map((mode) => mode.key))
             .toEqual(['default', 'acceptEdits', 'plan', 'bypassPermissions']);
+    });
+
+    it('offers the family tier catalog for a happy-agent profile environment', () => {
+        const claudeEnv = {
+            ANTHROPIC_AUTH_TOKEN: 'token',
+            ANTHROPIC_MODEL: 'deepseek-reasoner',
+            ANTHROPIC_DEFAULT_OPUS_MODEL: 'deepseek-opus',
+        };
+        expect(happyAgentModelFamilyFromEnv(claudeEnv)).toBe('claude');
+        expect(getHappyAgentModelModes(claudeEnv, translate).map((model) => model.key)).toEqual([
+            'default',
+            'adaptiveUsage',
+            'sonnet',
+            'opus',
+            'fable',
+        ]);
+        expect(getDefaultModelKey('happy-agent', claudeEnv)).toBe('default');
+        expect(getAvailableModels('happy-agent', null, translate, claudeEnv).map((model) => model.key)).toEqual([
+            'default',
+            'adaptiveUsage',
+            'sonnet',
+            'opus',
+            'fable',
+        ]);
+
+        const codexEnv = { OPENAI_API_KEY: 'key', CODEX_MODEL: 'astra' };
+        expect(happyAgentModelFamilyFromEnv(codexEnv)).toBe('codex');
+        expect(getHappyAgentModelModes(codexEnv, translate).map((model) => model.key)).toEqual([
+            'sol',
+            'astra',
+            'terra',
+            'luna',
+        ]);
+        expect(getDefaultModelKey('happy-agent', codexEnv)).toBe('astra');
+
+        const deepseekProfile = getBuiltInProfile('deepseek')!;
+        const deepseekEnv = getProfileEnvironmentVariables(deepseekProfile);
+        expect(getHappyAgentModelModes(deepseekEnv, translate).map((model) => model.key)).toEqual([
+            'default',
+            'adaptiveUsage',
+            'sonnet',
+            'opus',
+            'fable',
+        ]);
+        expect(getDefaultModelKey('happy-agent', deepseekEnv)).toBe('default');
+
+        const legacyCodexEnv = { OPENAI_API_KEY: 'key', OPENAI_MODEL: 'gpt-5-codex-medium' };
+        expect(happyAgentModelFamilyFromEnv(legacyCodexEnv)).toBe('codex');
+        expect(getDefaultModelKey('happy-agent', legacyCodexEnv)).toBe('terra');
+
+        const compatibleEnv = {
+            OPENAI_COMPATIBLE_BASE_URL: 'https://gateway.example/v1',
+            OPENAI_COMPATIBLE_API_KEY: 'key',
+            OPENAI_COMPATIBLE_MODEL: 'vendor/model',
+        };
+        expect(getHappyAgentModelModes(compatibleEnv, translate).map((model) => model.key)).toEqual(['default']);
+        expect(getDefaultModelKey('happy-agent', compatibleEnv)).toBe('default');
+        expect(getHappyAgentModelModes({}, translate).map((model) => model.key)).toEqual([
+            'default',
+            'adaptiveUsage',
+            'sonnet',
+            'opus',
+            'fable',
+        ]);
     });
 
     it('resolves the first matching preferred key', () => {
