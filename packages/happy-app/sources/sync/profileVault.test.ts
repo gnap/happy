@@ -14,6 +14,7 @@ import {
     vaultIdForPublicKey,
     vaultReadHeaders,
     vaultReadMessage,
+    verifyVaultSnapshotProof,
     vaultSnapshotMatchesLocal,
     vaultSigningMessage,
     type VaultCrypto,
@@ -31,6 +32,7 @@ function testCrypto(): VaultCrypto {
             return { publicKey: pair.publicKey, secretKey: pair.secretKey };
         },
         signDetached: (message, secretKey) => nacl.sign.detached(message, secretKey),
+        signVerify: (message, signature, publicKey) => nacl.sign.detached.verify(message, signature, publicKey),
         boxEncrypt: (data, recipientPublicKey) => {
             const ephemeral = nacl.box.keyPair();
             const nonce = nacl.randomBytes(nacl.box.nonceLength);
@@ -142,6 +144,37 @@ describe('App profile vault publishing', () => {
         );
         expect(forAccount.payload.sourceSettingsVersion).toBe(7);
         expect(built.snapshot.envelope.version).toBe(3);
+    });
+
+    it('verifies the account signature before trusting a snapshot', async () => {
+        const crypto = testCrypto();
+        const accountSignSeed = nacl.randomBytes(32);
+        const accountSign = nacl.sign.keyPair.fromSeed(accountSignSeed);
+        const accountBox = nacl.box.keyPair();
+        const built = await buildVaultSnapshot({
+            profiles: [profile],
+            settingsVersion: 2,
+            accountSigningSecret: accountSignSeed,
+            accountBoxPublicKey: accountBox.publicKey,
+            machines: [],
+            expectedVersion: 0,
+        }, crypto);
+        expect(await verifyVaultSnapshotProof(built.snapshot, accountSign.publicKey, crypto)).toBe(true);
+        expect(await verifyVaultSnapshotProof(
+            { ...built.snapshot, proof: encodeBase64(nacl.randomBytes(64)) },
+            accountSign.publicKey,
+            crypto,
+        )).toBe(false);
+        expect(await verifyVaultSnapshotProof(
+            built.snapshot,
+            nacl.sign.keyPair().publicKey,
+            crypto,
+        )).toBe(false);
+        expect(await verifyVaultSnapshotProof(
+            { ...built.snapshot, version: 99 },
+            accountSign.publicKey,
+            crypto,
+        )).toBe(false);
     });
 
     it('refuses a tampered payload or a snapshot bound to another vault', async () => {

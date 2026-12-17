@@ -64,6 +64,7 @@ export type VaultCrypto = {
     hmacSha256(key: Uint8Array, data: Uint8Array): Promise<Uint8Array>;
     signKeyPairFromSeed(seed: Uint8Array): { publicKey: Uint8Array; secretKey: Uint8Array };
     signDetached(message: Uint8Array, secretKey: Uint8Array): Uint8Array;
+    signVerify(message: Uint8Array, signature: Uint8Array, publicKey: Uint8Array): boolean;
     boxEncrypt(data: Uint8Array, recipientPublicKey: Uint8Array): Uint8Array;
     boxDecrypt(bundle: Uint8Array, recipientSecretKey: Uint8Array): Uint8Array | null;
     secretboxEncrypt(data: Uint8Array, secret: Uint8Array, nonce: Uint8Array): Uint8Array;
@@ -86,6 +87,27 @@ export async function vaultIdForPublicKey(
 ): Promise<string> {
     // The relay and daemon use lowercase hex; @stablelib/hex encodes uppercase.
     return encodeHex(await crypto.sha256(accountPublicKey)).toLowerCase();
+}
+
+/** Verify that the snapshot's envelope was signed by this account. */
+export async function verifyVaultSnapshotProof(
+    snapshot: VaultSnapshot,
+    accountPublicKey: Uint8Array,
+    crypto: VaultCrypto = appVaultCrypto(),
+): Promise<boolean> {
+    if (!snapshot || !snapshot.envelope || typeof snapshot.proof !== 'string') return false;
+    if (snapshot.envelope.version !== snapshot.version) return false;
+    const signature = decodeBase64(snapshot.proof);
+    if (signature.length !== 64) return false;
+    return crypto.signVerify(
+        new TextEncoder().encode(vaultSigningMessage(
+            snapshot.envelope.vaultId,
+            snapshot.version,
+            snapshot.envelope,
+        )),
+        signature,
+        accountPublicKey,
+    );
 }
 
 export function vaultSigningMessage(vaultId: string, version: number, envelope: VaultEnvelope): string {
@@ -421,6 +443,13 @@ export function appVaultCrypto(): VaultCrypto {
             return { publicKey: pair.publicKey, secretKey: pair.privateKey };
         },
         signDetached: (message, secretKey) => sodium.crypto_sign_detached(message, secretKey),
+        signVerify: (message, signature, publicKey) => {
+            try {
+                return sodium.crypto_sign_verify_detached(signature, message, publicKey);
+            } catch {
+                return false;
+            }
+        },
         boxEncrypt: (data, publicKey) => encryptBox(data, publicKey),
         boxDecrypt: (bundle, secretKey) => decryptBox(bundle, secretKey),
         secretboxEncrypt: (data, secret, nonce) => sodium.crypto_secretbox_easy(data, nonce, secret),
