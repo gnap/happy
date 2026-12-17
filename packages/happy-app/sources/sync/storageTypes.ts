@@ -4,14 +4,18 @@ import { z } from "zod";
 // Agent states
 //
 
+/** One selectable model option published in a session's metadata. */
+export const ModelSchema = z.object({
+    code: z.string(),
+    value: z.string(),
+    description: z.string().nullish(),
+    contextTokens: z.number().optional(),
+}).passthrough();
+
 export const MetadataSchema = z.object({
-    models: z.array(z.object({
-        code: z.string(),
-        value: z.string(),
-        description: z.string().nullish(),
-        contextTokens: z.number().optional(),
-    })).optional(),
+    models: z.array(ModelSchema).optional(),
     currentModelCode: z.string().optional(),
+    currentModelProviderId: z.string().optional(),
     currentMaxMode: z.boolean().optional(),
     /** Claude Code effort level (low, medium, high, xhigh, max). Written by CLI at turn start. */
     currentEffort: z.string().optional(),
@@ -19,7 +23,7 @@ export const MetadataSchema = z.object({
         code: z.string(),
         value: z.string(),
         description: z.string().nullish(),
-    })).optional(),
+    }).passthrough()).optional(),
     currentOperatingModeCode: z.string().optional(),
     thoughtLevels: z.array(z.object({
         code: z.string(),
@@ -36,6 +40,21 @@ export const MetadataSchema = z.object({
         text: z.string(),
         updatedAt: z.number()
     }).optional(),
+    /**
+     * When the session last carried a message, stamped by whichever client wrote it.
+     *
+     * The home list orders by this rather than `updatedAt`; see `sessionActivityAt`.
+     */
+    lastMeaningfulMessageAt: z.number().optional(),
+    /**
+     * When the most recent turn of the main conversation finished, written by the CLI.
+     *
+     * This is the only timestamp the list labels a row with: a message, a heartbeat or a roster
+     * write is not an ended turn, and a label that says "last active" must mean the agent stopped
+     * working. Absent until a turn ends and on sessions from an older CLI — the row then shows no
+     * time at all rather than a fabricated one.
+     */
+    lastTurnEndAt: z.number().optional(),
     machineId: z.string().optional(),
     /**
      * The session lineage's public name, minted by the CLI and stable across restarts and server
@@ -44,9 +63,33 @@ export const MetadataSchema = z.object({
      */
     sessionUid: z.string().optional(),
     claudeSessionId: z.string().optional(), // Claude Code session ID
-    sessionModel: z.string().optional(), // Model name from SDK init (e.g. "deepseek-v4-pro[1m]")
+    sessionModel: z.string().optional(), // Model name from the latest SDK init (e.g. "deepseek-v4-pro[1m]")
     sessionProvider: z.string().optional(), // Provider version from SDK init (e.g. "Claude Code 2.1.169")
+    /**
+     * The last safeguard fallback the provider reported. `sessionModel` follows the fallback's
+     * own init, so this pair is the only way to know which model was refused.
+     */
+    modelFallback: z.object({
+        originalModel: z.string(),
+        fallbackModel: z.string(),
+        at: z.number().optional(),
+        scope: z.string().optional(),
+    }).passthrough().optional(),
     projectPath: z.string().optional(), // Main repo path (worktree: main repo; main repo: own cwd)
+    /** Happy Agent's project catalog record, carried on every session of the project. */
+    project: z.object({
+        id: z.string(),
+        kind: z.string().optional(),
+        name: z.string().optional(),
+    }).passthrough().optional(),
+    /** Happy Agent's workspace inside the project; absent in the project's own checkout. */
+    workspace: z.object({
+        id: z.string(),
+        kind: z.string().optional(),
+        name: z.string().optional(),
+    }).passthrough().optional(),
+    /** The checked-out branch, published by Happy Agent beside project/workspace. */
+    gitBranch: z.string().optional(),
     branchName: z.string().optional(), // Current git branch name
     isWorktree: z.boolean().optional(), // True for worktree sessions, false for main repo
     worktreeBranch: z.string().optional(), // @deprecated — use branchName
@@ -56,6 +99,17 @@ export const MetadataSchema = z.object({
     happyHomeDir: z.string().optional(), // Happy configuration directory 
     hostPid: z.number().optional(), // Process ID of the session
     flavor: z.string().nullish(), // Session flavor/variant identifier
+    /** The CLI's session lifecycle; `archived` moves the row behind the home archive toggle. */
+    lifecycleState: z.string().optional(),
+    lifecycleStateSince: z.number().optional(),
+    /**
+     * The owner's expected online/offline state. This is intent, not a heartbeat report: an
+     * idle session stays online because its owner still expects it to be, and the owner states
+     * `offline` when it pauses, archives or exits.
+     */
+    expectedStatus: z.string().optional(),
+    expectedStatusSince: z.number().optional(),
+    archivedBy: z.string().optional(),
     sandbox: z.any().nullish(), // Sandbox config metadata from CLI (or null when disabled)
     currentSandboxIsolation: z.string().optional(), // Current sandbox isolation level written by CLI ('off' | 'strict' | 'workspace' | 'custom')
     dangerouslySkipPermissions: z.boolean().nullish(), // Claude --dangerously-skip-permissions mode (or null when unknown)
@@ -148,6 +202,24 @@ export const AgentStateSchema = z.object({
         startedAt: z.number().optional(),
     })).optional(),
     /**
+     * The session's canonical sub-agents, running or settled.
+     *
+     * This is the one list the activity badge and the agents page read. The same `id` keys the
+     * transcript in the daemon's session log, so a row here and a stream there name one thing.
+     */
+    subagents: z.array(z.object({
+        id: z.string(),
+        taskCall: z.string().optional(),
+        agentType: z.string().optional(),
+        description: z.string(),
+        status: z.enum(['pending', 'running', 'paused', 'completed', 'failed', 'interrupted']),
+        startedAt: z.number(),
+        updatedAt: z.number(),
+        prompt: z.string().optional(),
+        startModel: z.string().optional(),
+        model: z.string().optional(),
+    })).optional(),
+    /**
      * Declared by a CLI that can serve this session over the LAN socket — it keeps the message log
      * the LAN reads from and can take a message delivered back over it.
      *
@@ -203,6 +275,15 @@ export interface Session {
     seq: number,
     createdAt: number,
     updatedAt: number,
+    /**
+     * When the session's own message log last gained an entry, from the machine that owns it.
+     *
+     * The lane the daemon supplies directly: `updatedAt` advances for state writes that are not
+     * messages, so it cannot be shown as "last active". Absent for a machine that does not
+     * publish it (an older CLI, or a relay row narrowed before the field existed); readers fall
+     * back through `sessionActivityAt`.
+     */
+    lastMessageAt?: number,
     active: boolean,
     activeAt: number,
     metadata: Metadata | null,
@@ -242,7 +323,8 @@ export interface Session {
     permissionMode?: string | null; // Local permission mode key, not synced to server
     modelMode?: string | null; // Local model key, not synced to server
     maxMode?: boolean | null; // Local Cursor max mode override, not synced to server
-    thinkingLevel?: 'auto' | 'low' | 'medium' | 'high' | 'xhigh' | 'max' | null; // Local Claude thinking effort level
+    thinkingLevel?: string | null; // Local thinking effort level: the harness's own scale, or Happy Agent's per-model levels
+    serviceTier?: string | null; // Local Happy Agent service tier choice (`null` = regular)
     profileId?: string | null; // Local env profile id (spawn + per-message override), not synced to server
     sandboxIsolation?: string | null; // Local sandbox isolation level ('off' | 'strict' | 'workspace' | 'custom'), sent with message, synced via metadata
     // IMPORTANT: latestUsage is extracted from reducerState.latestUsage after message processing.
@@ -261,6 +343,8 @@ export interface Session {
         contextWindowTokens?: number;
         /** Real provider-reported model from the assistant message (e.g. "claude-sonnet-5"). */
         model?: string;
+        /** Canonical provider model-usage key from the result (e.g. "glm-5.3-mb"). */
+        modelKey?: string;
         /** /contextUsage snapshot — accurate display value (from turn-end, not estimated). */
         contextPct?: number;
         contextModel?: string;

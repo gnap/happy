@@ -1,9 +1,13 @@
 import { describe, expect, it } from 'vitest';
 import {
+    getAgyModelModes,
+    getAgyPermissionModes,
     getAvailableModels,
     getAvailablePermissionModes,
     getCodexModelModes,
     getClaudePermissionModes,
+    getDefaultModelKey,
+    getSessionModelName,
     mapMetadataOptions,
     resolveCurrentOption,
 } from './modelModeOptions';
@@ -65,6 +69,73 @@ describe('modelModeOptions', () => {
             { key: 'build', name: 'Build', description: 'Do build steps' },
             { key: 'plan', name: 'Plan', description: 'Plan first' },
         ]);
+    });
+
+    it('offers Antigravity its own model and permission catalogs', () => {
+        expect(getAgyModelModes().map((model) => model.key)).toEqual([
+            'gemini-4-neon',
+            'gemini-4-carbon',
+            'gemini-4-hydrogen',
+            'gemini-4-argon',
+            'gemini-3.8-flash',
+            'gemini-3.7-flash',
+            'gemini-3.6-flash',
+            'gemini-3.1-pro',
+        ]);
+        expect(getDefaultModelKey('agy')).toBe('gemini-4-neon');
+        expect(getAgyPermissionModes(translate).map((mode) => mode.key)).toEqual([
+            'default',
+            'acceptEdits',
+            'plan',
+            'safe-yolo',
+            'yolo',
+        ]);
+        expect(getAvailablePermissionModes('agy', null, translate).map((mode) => mode.key)).toEqual([
+            'default',
+            'acceptEdits',
+            'plan',
+            'safe-yolo',
+            'yolo',
+        ]);
+        expect(getAvailableModels('agy', null, translate).map((model) => model.key)[0]).toBe('gemini-4-neon');
+    });
+
+    it('normalizes Antigravity\'s ACP accept-edits mode to the App key', () => {
+        const modes = getAvailablePermissionModes('agy', {
+            operatingModes: [
+                { code: 'default', value: 'Default', description: null },
+                { code: 'accept-edits', value: 'Accept edits', description: null },
+                { code: 'plan', value: 'Plan', description: null },
+            ],
+        } as any, translate);
+        expect(modes.map((mode) => mode.key)).toEqual(['default', 'acceptEdits', 'plan', 'safe-yolo', 'yolo']);
+    });
+
+    it('names an ACP session after its selected model, not "Default"', () => {
+        const metadata = {
+            flavor: 'agy',
+            currentModelCode: 'gemini-4-carbon',
+            models: [
+                { code: 'gemini-4-neon', value: 'Gemini 4 Neon', description: null },
+                { code: 'gemini-4-carbon', value: 'Gemini 4 Carbon', description: null },
+            ],
+        } as any;
+        expect(getSessionModelName(metadata, null, translate)).toBe('Gemini 4 Carbon');
+        expect(getSessionModelName(metadata, 'gemini-4-neon', translate)).toBe('Gemini 4 Neon');
+    });
+
+    it('prefers the provider-reported session model over the catalog name', () => {
+        expect(getSessionModelName({ flavor: 'claude', sessionModel: 'deepseek-v4-pro[1m]' } as any, null, translate))
+            .toBe('deepseek-v4-pro[1m]');
+        expect(getSessionModelName({ flavor: 'agy' } as any, null, translate)).toBeUndefined();
+    });
+
+    it('offers a neutral default model and the CLI permission modes to a happy-agent session', () => {
+        expect(getAvailableModels('happy-agent', null, translate)).toEqual([
+            { key: 'default', name: 'Default', description: null },
+        ]);
+        expect(getAvailablePermissionModes('happy-agent', null, translate).map((mode) => mode.key))
+            .toEqual(['default', 'acceptEdits', 'plan', 'bypassPermissions']);
     });
 
     it('resolves the first matching preferred key', () => {

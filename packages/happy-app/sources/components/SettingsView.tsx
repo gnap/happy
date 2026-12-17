@@ -18,6 +18,7 @@ import { trackPaywallButtonClicked, trackWhatsNewClicked } from '@/track';
 import { Modal } from '@/modal';
 import { useMultiClick } from '@/hooks/useMultiClick';
 import { useAllMachines, useMachinesMap, useMachinePresenceMap, useLanSightings, useRelayDirectory, useRelayEndpoints, useMachineBadgeInputs } from '@/sync/storage';
+import { collectMachineChoices } from '@/sync/machineChoices';
 import { MachinePresenceBadge } from '@/components/MachinePresenceBadge';
 import { MACHINE_PRESENCE_COLORS } from '@/sync/machinePresence';
 import { machineIsReachable } from '@/utils/machineUtils';
@@ -76,6 +77,8 @@ export const SettingsView = React.memo(function SettingsView() {
         }),
         [machinesById, machinePresence]
     );
+    /** One row per computer: Happy CLI and Happy Agent on the same host are siblings. */
+    const machineChoices = React.useMemo(() => collectMachineChoices(allMachines), [allMachines]);
     const lanSightings = useLanSightings();
     const relayDirectory = useRelayDirectory();
     const relayEndpoints = useRelayEndpoints();
@@ -170,11 +173,12 @@ export const SettingsView = React.memo(function SettingsView() {
     return (
 
         <ItemList style={{ paddingTop: 0 }}>
-            {/* App Info Header */}
+            {/* The unified profile head: the account's picture, name and line
+                on the grouped ground. The old white logo card was the last
+                remnant of the pre-card settings page. */}
             <View style={{ maxWidth: layout.maxWidth, alignSelf: 'center', width: '100%' }}>
-                <View style={{ alignItems: 'center', paddingVertical: 24, backgroundColor: theme.colors.surface, marginTop: 16, borderRadius: 12, marginHorizontal: 16 }}>
+                <View style={{ alignItems: 'center', paddingTop: 24, paddingBottom: 4, paddingHorizontal: 24 }}>
                     {profile.firstName ? (
-                        // Profile view: Avatar + name + version
                         <>
                             <View style={{ marginBottom: 12 }}>
                                 <Avatar
@@ -184,24 +188,21 @@ export const SettingsView = React.memo(function SettingsView() {
                                     thumbhash={profile.avatar?.thumbhash}
                                 />
                             </View>
-                            <Text style={{ fontSize: 20, fontWeight: '600', color: theme.colors.text, marginBottom: bio ? 4 : 8 }}>
+                            <Text style={{ fontSize: 22, lineHeight: 28, fontWeight: '600', color: theme.colors.text, textAlign: 'center' }}>
                                 {displayName}
                             </Text>
                             {bio && (
-                                <Text style={{ fontSize: 14, color: theme.colors.textSecondary, textAlign: 'center', marginBottom: 8, paddingHorizontal: 16 }}>
+                                <Text style={{ fontSize: 13, lineHeight: 18, color: theme.colors.textSecondary, textAlign: 'center', marginTop: 2 }}>
                                     {bio}
                                 </Text>
                             )}
                         </>
                     ) : (
-                        // Logo view: Original logo + version
-                        <>
-                            <Image
-                                source={theme.dark ? require('@/assets/images/logotype-light.png') : require('@/assets/images/logotype-dark.png')}
-                                contentFit="contain"
-                                style={{ width: 300, height: 90, marginBottom: 12 }}
-                            />
-                        </>
+                        <Image
+                            source={theme.dark ? require('@/assets/images/logotype-light.png') : require('@/assets/images/logotype-dark.png')}
+                            contentFit="contain"
+                            style={{ width: 240, height: 72 }}
+                        />
                     )}
                 </View>
             </View>
@@ -250,6 +251,7 @@ export const SettingsView = React.memo(function SettingsView() {
 
             <ItemGroup title={t('settings.connectedAccounts')}>
                 <Item
+                    testID="settings-connect-claude"
                     title="Claude Code"
                     subtitle={isAnthropicConnected
                         ? t('settingsAccount.statusActive')
@@ -298,23 +300,25 @@ export const SettingsView = React.memo(function SettingsView() {
             {/* Machines (sorted: online first, then last seen desc) */}
             {allMachines.length > 0 && (
                 <ItemGroup title={t('settings.machines')}>
-                    {[...allMachines].map((machine) => {
+                    {machineChoices.map((choice) => {
                         // Which channel this device would actually use, named. One word cannot say
                         // "on our network" and "reachable some other way" at once, and the whole
                         // question here is whether a machine is on *this* network — so the row says
                         // which channel it is on, and the colour is that channel's own.
-                        const presence = machinePresence[machine.id] ?? 'offline';
+                        const presences = choice.machineIds.map((id) => machinePresence[id] ?? 'offline');
+                        const presence = presences.find((candidate) => candidate !== 'offline') ?? 'offline';
                         const isOnline = presence !== 'offline' && presence !== 'server';
                         const statusLabel = presence === 'lan' ? t('status.lan')
                             : presence === 'relay' ? t('sessionInfo.channelRelay')
                                 : presence === 'server' ? t('sessionInfo.channelServer')
                                     : t('status.offline');
-                        const host = machine.metadata?.host || 'Unknown';
-                        const displayName = machine.metadata?.displayName;
-                        const platform = machine.metadata?.platform || '';
+                        const machine = choice.machines[0] ?? null;
+                        const host = machine?.metadata?.host || 'Unknown';
+                        const displayName = machine?.metadata?.displayName;
+                        const platform = machine?.metadata?.platform || '';
 
                         // Use displayName if available, otherwise use host
-                        const title = displayName || host;
+                        const title = choice.name;
 
                         // Build subtitle: show hostname if different from title, plus platform and status
                         let subtitle = '';
@@ -328,7 +332,7 @@ export const SettingsView = React.memo(function SettingsView() {
 
                         return (
                             <Item
-                                key={machine.id}
+                                key={choice.id}
                                 title={title}
                                 subtitle={subtitle}
                                 icon={
@@ -340,11 +344,11 @@ export const SettingsView = React.memo(function SettingsView() {
                                 }
                                 rightElement={
                                     <MachinePresenceBadge
-                                        machineId={machine.id}
-                                        {...badgeInputs(machine.id)}
+                                        machineId={choice.id}
+                                        {...badgeInputs(choice.id)}
                                     />
                                 }
-                                onPress={() => router.push(`/machine/${machine.id}`)}
+                                onPress={() => router.push(`/machine/${choice.id}`)}
                             />
                         );
                     })}
@@ -372,12 +376,14 @@ export const SettingsView = React.memo(function SettingsView() {
                     onPress={() => router.push('/settings/voice')}
                 />
                 <Item
+                    testID="settings-features"
                     title={t('settings.featuresTitle')}
                     subtitle={t('settings.featuresSubtitle')}
                     icon={<Ionicons name="flask-outline" size={29} color="#FF9500" />}
                     onPress={() => router.push('/settings/features')}
                 />
                 <Item
+                    testID="settings-profiles"
                     title={t('settings.profiles')}
                     subtitle={t('settings.profilesSubtitle')}
                     icon={<Ionicons name="person-outline" size={29} color="#AF52DE" />}
@@ -400,6 +406,7 @@ export const SettingsView = React.memo(function SettingsView() {
                         title={t('settings.developerTools')}
                         icon={<Ionicons name="construct-outline" size={29} color="#5856D6" />}
                         onPress={() => router.push('/dev')}
+                        testID="settings-developer-tools"
                     />
                 </ItemGroup>
             )}
@@ -414,6 +421,7 @@ export const SettingsView = React.memo(function SettingsView() {
                         trackWhatsNewClicked();
                         router.push('/changelog');
                     }}
+                    testID="settings-whats-new"
                 />
                 <Item
                     title={t('settings.github')}

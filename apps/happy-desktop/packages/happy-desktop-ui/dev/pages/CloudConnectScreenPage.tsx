@@ -1,0 +1,375 @@
+import type { ReactNode } from "react";
+import { CloudConnectScreen, type CloudConnectView } from "../../src/CloudConnectScreen";
+import type { CloudOnboardingStep } from "../../src/CloudOnboardingScreen";
+import type { PictureChoice } from "../../src/PicturePicker";
+import { CloudWebSignInScreen } from "../../src/CloudWebSignInScreen";
+import { ThemeScope } from "../../src/ThemeScope";
+import { ComponentPage, FullScreenSpecimen } from "../kit";
+
+export const componentNumber = "C-336";
+
+const WINDOW = { height: 760, width: 1100 } as const;
+const SMALL_WINDOW = { height: 560, width: 720 } as const;
+const noop = () => undefined;
+
+/** Contains the fixed window inside its window-sized viewport. */
+function frame(children: ReactNode) {
+    return (
+        <div
+            style={{
+                height: "100%",
+                overflow: "hidden",
+                position: "relative",
+                transform: "translateZ(0)",
+                width: "100%",
+            }}
+        >
+            {children}
+        </div>
+    );
+}
+
+const ACME = {
+    id: "s1",
+    displayName: "Acme Corp",
+    name: "acme",
+    image: { thumbhash: "HAgGXxBVauaQSKZWmNmKFmhmhjAoCYMC" },
+};
+const GUILD = {
+    id: "s2",
+    displayName: "Design Guild",
+    name: "design-guild",
+};
+const CREATE_PICTURE: PictureChoice = {
+    opening: false,
+    onChoose: noop,
+    onCropCancel: noop,
+    onCropConfirm: noop,
+};
+const CREATE_STEPS: readonly CloudOnboardingStep[] = [
+    { id: "server", label: "Create your server", done: false },
+    ...["Profile", "AI", "Tools", "Computer", "Team", "Phone"].map((label) => ({
+        id: label.toLowerCase(),
+        label,
+        done: false,
+    })),
+];
+/** The create step's random pick, fixed here so every specimen wears the same one. */
+const CREATE_SEED = "0193f2a4-7c1e-7d3b-9a52-3e8f1c6b2d40";
+
+const SPECIMENS: readonly {
+    readonly label: string;
+    readonly detail: string;
+    readonly view: CloudConnectView;
+    readonly window?: { readonly width: number; readonly height: number };
+}[] = [
+    {
+        label: "Welcome",
+        detail: "Happy Cloud slides, like the first launch · Sign in with Apple or GitHub, or Back",
+        view: { kind: "welcome" },
+    },
+    {
+        label: "Welcome remembered",
+        detail: "the last sign-in on this device · Last used on its way, its email with Forget",
+        view: {
+            kind: "welcome",
+            emailSignIn: true,
+            remembered: { email: "steve@example.com", method: "github" },
+        },
+    },
+    {
+        label: "Welcome from start",
+        detail: "the start page's Connect to Happy Cloud · Back to it, no close button",
+        view: { kind: "welcome", start: true },
+    },
+    {
+        label: "Test sign-in",
+        detail: "revealed by pressing the logo ten times",
+        view: { kind: "welcome", testSignIn: { login: "qa-desktop", password: "secret" } },
+    },
+    {
+        label: "Test sign-in wrong",
+        detail: "the accounts service refused the login",
+        view: {
+            kind: "welcome",
+            testSignIn: {
+                login: "qa-desktop",
+                password: "",
+                error: "That login or password is wrong.",
+            },
+        },
+    },
+    {
+        label: "Welcome with email",
+        detail: "the shell can sign in by emailed code · Continue with email under the others",
+        view: { kind: "welcome", emailSignIn: true },
+    },
+    {
+        label: "Email",
+        detail: "Continue with email · the address a code goes to",
+        view: { kind: "email", email: "steve@example.com" },
+    },
+    {
+        label: "Email sending",
+        detail: "the code is being sent",
+        view: { kind: "email", email: "steve@example.com", busy: true },
+    },
+    {
+        label: "Email refused",
+        detail: "the accounts service said the address is not one",
+        view: {
+            kind: "email",
+            email: "steve@",
+            error: "That email address doesn't look right.",
+        },
+    },
+    {
+        label: "Email code",
+        detail: "the code step · Resend after its cooldown, Change email",
+        view: { kind: "emailCode", email: "steve@example.com", code: "", resendIn: 42 },
+    },
+    {
+        label: "Email code wrong",
+        detail: "the accounts service refused the code · Resend offered again",
+        view: {
+            kind: "emailCode",
+            email: "steve@example.com",
+            code: "123456",
+            resendIn: 0,
+            error: "That code is wrong or has expired.",
+        },
+    },
+    {
+        label: "Email code resent",
+        detail: "a fresh code went out · Resend counts down again",
+        view: {
+            kind: "emailCode",
+            email: "steve@example.com",
+            code: "",
+            resendIn: 60,
+            resent: true,
+        },
+    },
+    {
+        label: "Email rate limited",
+        detail: "too many tries · the wait counts down, Sign in and Resend wait with it",
+        view: {
+            kind: "emailCode",
+            email: "steve@example.com",
+            code: "123456",
+            resendIn: 0,
+            error: "Too many tries.",
+            wait: 42,
+        },
+    },
+    {
+        label: "Signing in",
+        detail: "the account sign-in is open in the browser",
+        view: { kind: "signingIn" },
+    },
+    {
+        label: "Servers loading",
+        detail: "the account is signed in; its servers are on the way",
+        view: { kind: "servers", servers: { status: "loading" }, joins: new Map() },
+    },
+    {
+        label: "Servers",
+        detail: "the account's servers to join, or bootstrap a new one from its button; an invite's link adds its server",
+        view: {
+            kind: "servers",
+            servers: { status: "ready", servers: [ACME, GUILD] },
+            joins: new Map(),
+        },
+    },
+    {
+        label: "Servers error",
+        detail: "the account's servers could not be read · Try again reads them again",
+        view: {
+            kind: "servers",
+            servers: { status: "error", message: "Happy Cloud isn't reachable right now." },
+            joins: new Map(),
+            account: { email: "steve@example.com" },
+        },
+    },
+    {
+        label: "Servers joining",
+        detail: "one joined, so Continue shows; another still joining on its button",
+        view: {
+            kind: "servers",
+            servers: { status: "ready", servers: [ACME, GUILD] },
+            joins: new Map([
+                [ACME.id, "joined"],
+                [GUILD.id, "joining"],
+            ]),
+        },
+    },
+    {
+        label: "Create first",
+        detail: "no servers yet, so create leads",
+        view: {
+            kind: "create",
+            name: "",
+            placeholderSeed: CREATE_SEED,
+            availability: "idle",
+            back: false,
+        },
+    },
+    {
+        label: "Create available",
+        detail: "the accounts service said the name is free",
+        view: {
+            kind: "create",
+            name: "acme-labs",
+            placeholderSeed: CREATE_SEED,
+            availability: "available",
+            back: true,
+        },
+    },
+    {
+        label: "Create taken",
+        detail: "the name belongs to another server",
+        view: {
+            kind: "create",
+            name: "acme",
+            placeholderSeed: CREATE_SEED,
+            availability: "taken",
+            back: true,
+        },
+    },
+    {
+        label: "Create busy",
+        detail: "the server is being created",
+        view: {
+            kind: "create",
+            name: "acme-labs",
+            placeholderSeed: CREATE_SEED,
+            availability: "available",
+            back: true,
+            busy: true,
+        },
+    },
+    {
+        label: "Failed",
+        detail: "the account sign-in did not finish",
+        view: { kind: "failed", message: "Signing in didn’t finish. Try again." },
+    },
+    {
+        label: "Small window",
+        detail: "720×560 · the page scrolls rather than clipping",
+        view: {
+            kind: "servers",
+            servers: { status: "ready", servers: [ACME, GUILD] },
+            joins: new Map(),
+        },
+        window: SMALL_WINDOW,
+    },
+];
+
+export function CloudConnectScreenPage() {
+    const specimens = (["light", "dark"] as const).flatMap((mode) =>
+        SPECIMENS.map((specimen) => ({ ...specimen, mode })),
+    );
+    return (
+        <ComponentPage
+            contract="Props only"
+            number={componentNumber}
+            summary="The sidebar's + to Happy Cloud, full window on the onboarding sky: welcome, account sign-in, servers, create, connecting, connected."
+            title="CloudConnectScreen"
+        >
+            {specimens.map((specimen, index) => {
+                const number = String(index + 1).padStart(2, "0");
+                const slug = specimen.label.toLowerCase().replace(/ /gu, "-");
+                return (
+                    <FullScreenSpecimen
+                        detail={`${specimen.mode} · ${specimen.detail}`}
+                        key={`${specimen.mode}-${specimen.label}`}
+                        label={`${specimen.label} · ${specimen.mode}`}
+                        number={number}
+                        screen={`${number}-${slug}-${specimen.mode}`}
+                        window={specimen.window ?? WINDOW}
+                    >
+                        {frame(
+                            <ThemeScope mode={specimen.mode}>
+                                <CloudConnectScreen
+                                    appearance={specimen.mode}
+                                    onBack={noop}
+                                    onClose={noop}
+                                    onContinue={noop}
+                                    onSignIn={noop}
+                                    onForget={noop}
+                                    onCreate={noop}
+                                    onCreateNameChange={noop}
+                                    onCreateOpen={noop}
+                                    onLogoPress={noop}
+                                    onTestLoginChange={noop}
+                                    onTestPasswordChange={noop}
+                                    onTestSignIn={noop}
+                                    onEmailOpen={noop}
+                                    onEmailChange={noop}
+                                    onEmailCodeSend={noop}
+                                    onEmailCodeChange={noop}
+                                    onEmailCodeVerify={noop}
+                                    onEmailCodeResend={noop}
+                                    onEmailChangeOpen={noop}
+                                    onServerPick={noop}
+                                    onServerOpen={noop}
+                                    onServersContinue={noop}
+                                    onServersRetry={noop}
+                                    view={specimen.view}
+                                    // The create step as the app draws it: a picture
+                                    // to choose and step 0 of the server's setup.
+                                    {...(specimen.view.kind === "create"
+                                        ? { picture: CREATE_PICTURE, createSteps: CREATE_STEPS }
+                                        : {})}
+                                />
+                            </ThemeScope>,
+                        )}
+                    </FullScreenSpecimen>
+                );
+            })}
+            {(
+                [
+                    [
+                        "web-signed-out",
+                        "Web · signed out",
+                        "the web app with no sign-in",
+                        undefined,
+                    ],
+                    [
+                        "web-test-sign-in",
+                        "Web · test sign-in",
+                        "revealed by pressing the page ten times, after a refusal",
+                        {
+                            login: "qa-desktop-profile",
+                            password: "",
+                            error: "That login or password is wrong.",
+                        },
+                    ],
+                ] as const
+            ).map(([slug, label, detail, test], index) => {
+                const number = String(specimens.length + index + 1).padStart(2, "0");
+                return (
+                    <FullScreenSpecimen
+                        detail={detail}
+                        key={slug}
+                        label={label}
+                        number={number}
+                        screen={`${number}-${slug}`}
+                        window={WINDOW}
+                    >
+                        {frame(
+                            <CloudWebSignInScreen
+                                onScreenPress={noop}
+                                onSignIn={noop}
+                                onTestLoginChange={noop}
+                                onTestPasswordChange={noop}
+                                onTestSignIn={noop}
+                                {...(test ? { testSignIn: test } : {})}
+                            />,
+                        )}
+                    </FullScreenSpecimen>
+                );
+            })}
+        </ComponentPage>
+    );
+}

@@ -52,7 +52,7 @@ const mmkv: Pick<MMKV, 'getString' | 'set' | 'delete' | 'clearAll'> = {
 
 const NEW_SESSION_DRAFT_KEY = 'new-session-draft-v1';
 
-export type NewSessionAgentType = 'claude' | 'codex' | 'cursor' | 'cursor-acp' | 'gemini';
+export type NewSessionAgentType = 'claude' | 'codex' | 'cursor' | 'cursor-acp' | 'gemini' | 'agy' | 'happy-agent';
 export type NewSessionSessionType = 'simple' | 'worktree';
 
 export interface NewSessionDraft {
@@ -169,6 +169,30 @@ export function saveSessionDrafts(drafts: Record<string, string>) {
     mmkv.set('session-drafts', JSON.stringify(drafts));
 }
 
+/** Sessions whose latest completed turn the reader has not opened yet. */
+export function loadUnreadSessions(): Record<string, true> {
+    const raw = mmkv.getString('session-unread');
+    if (raw) {
+        try {
+            const parsed = JSON.parse(raw) as unknown;
+            if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+                return Object.fromEntries(
+                    Object.entries(parsed as Record<string, unknown>)
+                        .filter(([, value]) => value === true)
+                        .map(([id]) => [id, true as const]),
+                );
+            }
+        } catch (error) {
+            console.error('Failed to parse unread sessions', error);
+        }
+    }
+    return {};
+}
+
+export function saveUnreadSessions(unread: Record<string, true>) {
+    mmkv.set('session-unread', JSON.stringify(unread));
+}
+
 /**
  * Where a session's loaded window sits in its daemon log: `cursor` is the boundary above the newest
  * message held, `floor` the one below the oldest, and `hasOlder` whether the log continues beneath
@@ -236,7 +260,7 @@ export function loadNewSessionDraft(): NewSessionDraft | null {
         const input = typeof parsed.input === 'string' ? parsed.input : '';
         const selectedMachineId = typeof parsed.selectedMachineId === 'string' ? parsed.selectedMachineId : null;
         const selectedPath = typeof parsed.selectedPath === 'string' ? parsed.selectedPath : null;
-        const agentType: NewSessionAgentType = parsed.agentType === 'codex' || parsed.agentType === 'cursor' || parsed.agentType === 'cursor-acp' || parsed.agentType === 'gemini'
+        const agentType: NewSessionAgentType = parsed.agentType === 'codex' || parsed.agentType === 'cursor' || parsed.agentType === 'cursor-acp' || parsed.agentType === 'gemini' || parsed.agentType === 'agy' || parsed.agentType === 'happy-agent'
             ? parsed.agentType
             : 'claude';
         const permissionMode: PermissionModeKey = typeof parsed.permissionMode === 'string'
@@ -323,6 +347,15 @@ export function loadSessionMaxModes(): Record<string, boolean> {
 
 export function saveSessionMaxModes(modes: Record<string, boolean>) {
     saveSessionMap('session-max-modes', modes);
+}
+
+/** Session id -> Happy Agent service tier (`null` means regular service). */
+export function loadSessionServiceTiers(): Record<string, string | null> {
+    return loadSessionMap('session-service-tiers', 'session service tiers');
+}
+
+export function saveSessionServiceTiers(tiers: Record<string, string | null>) {
+    saveSessionMap('session-service-tiers', tiers);
 }
 
 /** Session id -> env profile id. Applied on spawn and sent with each user message (like modelMode). */

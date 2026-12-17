@@ -31,11 +31,11 @@ import { Platform } from 'react-native';
 
 // Font family constants
 export const FontFamilies = {
-  // IBM Plex Sans (default typography)
+  // Figtree (the desktop app's UI face); this is the app's default type.
   default: {
-    regular: 'IBMPlexSans-Regular',
-    italic: 'IBMPlexSans-Italic', 
-    semiBold: 'IBMPlexSans-SemiBold',
+    regular: 'Figtree-Regular',
+    italic: 'Figtree-Italic',
+    semiBold: 'Figtree-SemiBold',
   },
   
   // IBM Plex Mono (default monospace)
@@ -45,6 +45,15 @@ export const FontFamilies = {
     semiBold: 'IBMPlexMono-SemiBold',
   },
   
+  // Figtree (the desktop app's UI face)
+  figtree: {
+    regular: 'Figtree-Regular',
+    medium: 'Figtree-Medium',
+    semiBold: 'Figtree-SemiBold',
+    bold: 'Figtree-Bold',
+    extraBold: 'Figtree-ExtraBold',
+  },
+
   // Bricolage Grotesque (logo/special use only)
   logo: {
     bold: 'BricolageGrotesque-Bold',
@@ -64,6 +73,11 @@ export const getDefaultFont = (weight: 'regular' | 'italic' | 'semiBold' = 'regu
 
 export const getMonoFont = (weight: 'regular' | 'italic' | 'semiBold' = 'regular') => {
   return FontFamilies.mono[weight];
+};
+
+/** Figtree, as the desktop app draws its chrome and list rows. */
+export const getUIFont = (weight: 'regular' | 'medium' | 'semiBold' | 'bold' | 'extraBold' = 'regular') => {
+  return FontFamilies.figtree[weight];
 };
 
 export const getLogoFont = () => {
@@ -87,6 +101,11 @@ export const Typography = {
   // Monospace font styles (IBM Plex Mono)
   mono: (weight: 'regular' | 'italic' | 'semiBold' = 'regular') => ({
     fontFamily: getMonoFont(weight),
+  }),
+
+  /** Desktop UI type: Figtree, for the sidebar and desktop-shaped chrome. */
+  ui: (weight: 'regular' | 'medium' | 'semiBold' | 'bold' | 'extraBold' = 'regular') => ({
+    fontFamily: getUIFont(weight),
   }),
   
   // Logo font style (Bricolage Grotesque)

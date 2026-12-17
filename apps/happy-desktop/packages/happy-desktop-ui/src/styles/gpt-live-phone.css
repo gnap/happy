@@ -1,0 +1,62 @@
+/* The voice slot's buttons keep their 28px boxes however full the row is: a
+   long branch name beside them truncates instead of squeezing them. */
+.happy-tooltip.happy-gpt-live-slot {
+    flex: none;
+}
+/* The phone's slot while a call connects or runs: the same 28px box, red, its
+   handset laid down to hang up (GptLivePhone). */
+.happy-button.happy-gpt-live-phone:is([data-status="connecting"], [data-status="active"]) {
+    background: var(--status-error);
+    color: var(--happy-call-end-ink);
+}
+.happy-button.happy-gpt-live-phone:is([data-status="connecting"], [data-status="active"]):hover:not(
+    :disabled
+) {
+    background: var(--status-error);
+    background-image: linear-gradient(var(--surface-ripple), var(--surface-ripple));
+    color: var(--happy-call-end-ink);
+}
+/* A muted microphone: the slashed glyph on a red wash, pressed. */
+.happy-button.happy-gpt-live-mute[data-muted] {
+    background: color-mix(in srgb, var(--text-destructive) 12%, transparent);
+    color: var(--text-destructive);
+}
+.happy-button.happy-gpt-live-mute[data-muted]:hover:not(:disabled) {
+    background: color-mix(in srgb, var(--text-destructive) 18%, transparent);
+    color: var(--text-destructive);
+}
+.happy-gpt-live-settings {
+    display: flex;
+    flex-direction: column;
+    width: 100%;
+}
+/* Two settings sections in one block: keep the page's own gap between them. */
+.happy-gpt-live-voice-settings {
+    display: flex;
+    flex-direction: column;
+    gap: 32px;
+    width: 100%;
+}
+.happy-gpt-live-voice-settings__prompt {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    width: 100%;
+}
+.happy-gpt-live-voice-settings__prompt-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    min-height: 28px;
+}
+.happy-gpt-live-voice-settings__prompt-tools {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+}
+.happy-gpt-live-voice-settings__prompt-actions {
+    display: flex;
+    justify-content: flex-end;
+    gap: 8px;
+}

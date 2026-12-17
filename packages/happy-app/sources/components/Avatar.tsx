@@ -6,6 +6,7 @@ import { AvatarGradient } from "./AvatarGradient";
 import { AvatarBrutalist } from "./AvatarBrutalist";
 import { useSetting } from '@/sync/storage';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
+import { harnessMark } from '@/utils/harnessIcon';
 
 interface AvatarProps {
     id: string;
@@ -17,14 +18,6 @@ interface AvatarProps {
     imageUrl?: string | null;
     thumbhash?: string | null;
 }
-
-const flavorIcons: Record<string, number> = {
-    claude: require('@/assets/images/icon-claude.png'),
-    codex: require('@/assets/images/icon-gpt.png'),
-    cursor: require('@/assets/images/icon-cursor.png'),
-    'acp-cursor': require('@/assets/images/icon-cursor.png'),
-    gemini: require('@/assets/images/icon-gemini.png'),
-};
 
 const styles = StyleSheet.create((theme) => ({
     container: {
@@ -68,14 +61,17 @@ export const Avatar = React.memo((props: AvatarProps) => {
 
         // Add flavor icon overlay if enabled
         if (showFlavorIcons && flavor) {
-            const effectiveFlavor = flavor || 'claude';
-            const flavorIcon = flavorIcons[effectiveFlavor] ?? flavorIcons.claude;
+            const mark = harnessMark(flavor);
+            if (!mark) return imageElement;
+            const { effectiveFlavor, icon: flavorIcon, tinted } = mark;
             const circleSize = Math.round(size * 0.35);
             const iconSize = effectiveFlavor === 'codex'
                 ? Math.round(size * 0.25)
-                : effectiveFlavor === 'cursor' || effectiveFlavor === 'acp-cursor' || effectiveFlavor === 'claude'
-                    ? Math.round(size * 0.28)
-                    : Math.round(size * 0.35);
+                : effectiveFlavor === 'happy-agent' || effectiveFlavor === 'happy'
+                    ? Math.round(size * 0.26)
+                    : effectiveFlavor === 'cursor' || effectiveFlavor === 'acp-cursor' || effectiveFlavor === 'claude'
+                        ? Math.round(size * 0.28)
+                        : Math.round(size * 0.35);
 
             return (
                 <View style={[styles.container, { width: size, height: size }]}>
@@ -90,7 +86,7 @@ export const Avatar = React.memo((props: AvatarProps) => {
                             source={flavorIcon}
                             style={{ width: iconSize, height: iconSize }}
                             contentFit="contain"
-                            tintColor={effectiveFlavor === 'codex' ? theme.colors.text : undefined}
+                            tintColor={tinted ? theme.colors.text : undefined}
                         />
                     </View>
                 </View>
@@ -112,17 +108,17 @@ export const Avatar = React.memo((props: AvatarProps) => {
     }
 
     // Determine flavor icon for generated avatars
-    const effectiveFlavor = flavor || 'claude';
-    const flavorIcon = flavorIcons[effectiveFlavor] ?? flavorIcons.claude;
-    const circleSize = Math.round(size * 0.35);
-    const iconSize = effectiveFlavor === 'codex'
-        ? Math.round(size * 0.25)
-        : effectiveFlavor === 'cursor' || effectiveFlavor === 'acp-cursor' || effectiveFlavor === 'claude'
-            ? Math.round(size * 0.28)
-            : Math.round(size * 0.35);
-
-    // Only wrap in container if showing flavor icons
-    if (showFlavorIcons) {
+    const mark = harnessMark(flavor);
+    if (showFlavorIcons && mark) {
+        const { effectiveFlavor, icon: flavorIcon, tinted } = mark;
+        const circleSize = Math.round(size * 0.35);
+        const iconSize = effectiveFlavor === 'codex'
+            ? Math.round(size * 0.25)
+            : effectiveFlavor === 'happy-agent' || effectiveFlavor === 'happy'
+                ? Math.round(size * 0.26)
+                : effectiveFlavor === 'cursor' || effectiveFlavor === 'acp-cursor' || effectiveFlavor === 'claude'
+                    ? Math.round(size * 0.28)
+                    : Math.round(size * 0.35);
         return (
             <View style={[styles.container, { width: size, height: size }]}>
                 <AvatarComponent {...avatarProps} size={size} />
@@ -136,7 +132,7 @@ export const Avatar = React.memo((props: AvatarProps) => {
                         source={flavorIcon}
                         style={{ width: iconSize, height: iconSize }}
                         contentFit="contain"
-                        tintColor={effectiveFlavor === 'codex' ? theme.colors.text : undefined}
+                        tintColor={tinted ? theme.colors.text : undefined}
                     />
                 </View>
             </View>

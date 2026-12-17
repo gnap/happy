@@ -65,12 +65,12 @@ export const PermissionFooter: React.FC<PermissionFooterProps> = ({ permission, 
         try {
             // Special handling for Bash tool - include exact command
             let toolIdentifier = toolName;
-            if (toolName === 'Bash' && toolInput?.command) {
+            if ((toolName === 'Bash' || toolName === 'bash') && toolInput?.command) {
                 const command = toolInput.command;
-                toolIdentifier = `Bash(${command})`;
+                toolIdentifier = `${toolName}(${command})`;
             }
             
-            await sessionAllow(sessionId, permission.id, undefined, [toolIdentifier]);
+            await sessionAllow(sessionId, permission.id, undefined, [toolIdentifier], 'approved_for_session');
         } catch (error) {
             console.error('Failed to approve for session:', error);
         } finally {
@@ -143,9 +143,9 @@ export const PermissionFooter: React.FC<PermissionFooterProps> = ({ permission, 
         if (allowedTools.includes(toolName)) return true;
         
         // For Bash, check exact command match
-        if (toolName === 'Bash' && toolInput?.command) {
+        if ((toolName === 'Bash' || toolName === 'bash') && toolInput?.command) {
             const command = toolInput.command;
-            return allowedTools.includes(`Bash(${command})`);
+            return allowedTools.includes(`${toolName}(${command})`);
         }
         
         return false;
@@ -358,6 +358,7 @@ export const PermissionFooter: React.FC<PermissionFooterProps> = ({ permission, 
         <View style={styles.container}>
             <View style={styles.buttonContainer}>
                 <TouchableOpacity
+                    testID={`permission-approve-${permission.id}`}
                     style={[
                         styles.button,
                         isPending && styles.buttonAllow,
@@ -419,6 +420,7 @@ export const PermissionFooter: React.FC<PermissionFooterProps> = ({ permission, 
                 {/* Allow for session button - only show for non-edit, non-exit-plan tools */}
                 {toolName && toolName !== 'Edit' && toolName !== 'MultiEdit' && toolName !== 'Write' && toolName !== 'NotebookEdit' && toolName !== 'exit_plan_mode' && toolName !== 'ExitPlanMode' && (
                     <TouchableOpacity
+                        testID={`permission-approve-session-${permission.id}`}
                         style={[
                             styles.button,
                             isPending && styles.buttonForSession,

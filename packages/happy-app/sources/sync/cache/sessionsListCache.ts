@@ -28,6 +28,17 @@ const SESSIONS_LIST_HOT_MAX_BYTES = 1_000_000;
 
 type SessionListEntry = Omit<Session, 'presence'> & { presence?: Session['presence'] };
 
+/**
+ * A session's `thinking` is runtime state of the process that wrote it, not a property of the
+ * conversation. Persisting it made a cold start read the last App's working flag as the current
+ * one; the server's list has no thinking field, so every refresh preserved the stale `true` and a
+ * session that had restarted or finished while the App was away stayed "Working". The cache keeps
+ * everything that describes the session and drops the two fields that describe a process.
+ */
+function withoutRuntimeThinking(session: SessionListEntry): SessionListEntry {
+    return { ...session, thinking: false, thinkingAt: 0 };
+}
+
 /** Cached encryption keys: sessionId → dataEncryptionKey (base64). Keys are immutable per session. */
 export type CachedEncryptionKeys = Record<string, string>;
 
@@ -76,7 +87,7 @@ export async function loadSessionsListCache(): Promise<{ sessions: SessionListEn
                 if (Array.isArray(hot.sessions)) {
                     console.warn(`📦 sessionsListCache: hot copy — ${hot.sessions.length} sessions`);
                     return {
-                        sessions: hot.sessions,
+                        sessions: hot.sessions.map(withoutRuntimeThinking),
                         cachedAt: Number(hot.cachedAt) || 0,
                         encryptionKeys: hot.encryptionKeys ?? {},
                     };
@@ -94,7 +105,7 @@ export async function loadSessionsListCache(): Promise<{ sessions: SessionListEn
             console.warn('📦 sessionsListCache: load — no cache row');
             return null;
         }
-        const sessions = JSON.parse(row.sessionsJson) as SessionListEntry[];
+        const sessions = (JSON.parse(row.sessionsJson) as SessionListEntry[]).map(withoutRuntimeThinking);
         let encryptionKeys: CachedEncryptionKeys = {};
         if (row.encryptionKeysJson) {
             try {
@@ -117,12 +128,14 @@ export async function loadSessionsListCache(): Promise<{ sessions: SessionListEn
  * Persist the decrypted session list after a successful fetch.
  */
 export async function saveSessionsListCache(sessions: SessionListEntry[], encryptionKeys?: CachedEncryptionKeys): Promise<void> {
+    const startedAt = Date.now();
     const cachedAt = Date.now();
     const keysJson = encryptionKeys && Object.keys(encryptionKeys).length > 0
         ? JSON.stringify(encryptionKeys) : undefined;
     // Synchronous copy first: the next cold start draws the list from it, and the database write
     // below is the archive rather than the source of the first frame.
     const store = getSyncStore();
+    const hotStartedAt = Date.now();
     if (store) {
         const hotJson = JSON.stringify({
             sessions,
@@ -141,14 +154,30 @@ export async function saveSessionsListCache(sessions: SessionListEntry[], encryp
             // The archive below still has it; the next start pays the asynchronous path.
         }
     }
+    const hotMs = Date.now() - hotStartedAt;
     try {
         const db = getSessionCacheDB();
+        // On native this is the cold-start SQLite open/schema exec. The save is fire-and-forget,
+        // so this wait is not UI time; splitting it out keeps the lane from reading 1.4s of
+        // database startup as a 1.4s write.
+        const initStartedAt = Date.now();
+        await db.initialize();
+        const initMs = Date.now() - initStartedAt;
+        const serializeStartedAt = Date.now();
+        const sessionsJson = JSON.stringify(sessions);
+        const serializeMs = Date.now() - serializeStartedAt;
+        const writeStartedAt = Date.now();
         await db.saveSessionsListCache({
-            sessionsJson: JSON.stringify(sessions),
+            sessionsJson,
             cachedAt,
             encryptionKeysJson: keysJson,
         });
-        console.warn(`📦 sessionsListCache: saved ${sessions.length} sessions (keys=${encryptionKeys ? Object.keys(encryptionKeys).length : 0})`);
+        const writeMs = Date.now() - writeStartedAt;
+        console.warn(
+            `📦 sessionsListCache: saved ${sessions.length} sessions ` +
+            `(keys=${encryptionKeys ? Object.keys(encryptionKeys).length : 0}) in ${Date.now() - startedAt}ms ` +
+            `(hot ${hotMs}ms, db init ${initMs}ms, serialize ${serializeMs}ms, write ${writeMs}ms)`
+        );
     } catch (err) {
         console.warn(`📦 sessionsListCache: save error: ${err}`);
     }

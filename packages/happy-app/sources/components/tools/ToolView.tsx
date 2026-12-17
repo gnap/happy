@@ -1,5 +1,5 @@
 import * as React from 'react';
-import { Text, View, TouchableOpacity, ActivityIndicator, Platform } from 'react-native';
+import { Text, View, TouchableOpacity, ActivityIndicator } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { Ionicons, Octicons } from '@expo/vector-icons';
 import { getToolViewComponent } from './views/_all';
@@ -12,12 +12,15 @@ import { knownTools } from '@/components/tools/knownTools';
 import { Metadata } from '@/sync/storageTypes';
 import { useRouter } from 'expo-router';
 import { PermissionFooter } from './PermissionFooter';
+import { foreignPermissionPresentation } from './foreignPermission';
 import { parseToolUseError } from '@/utils/toolErrorParser';
 import { formatMCPTitle } from './views/MCPToolView';
 import { askUserQuestionAnswers } from './askUserQuestionResult';
 import { toolErrorMessage } from './toolErrorText';
 import { sync } from '@/sync/sync';
+import { useSession } from '@/sync/storage';
 import { t } from '@/text';
+import { Typography } from '@/constants/Typography';
 
 interface ToolViewProps {
     metadata: Metadata | null;
@@ -33,6 +36,7 @@ export const ToolView = ((props: ToolViewProps) => {
     const { tool, onPress, sessionId, messageId, compact } = props;
     const router = useRouter();
     const { theme } = useUnistyles();
+    const session = useSession(sessionId ?? '');
 
     // Create default onPress handler for navigation
     const handlePress = React.useCallback(() => {
@@ -41,11 +45,17 @@ export const ToolView = ((props: ToolViewProps) => {
             return;
         }
         // A sub-agent's card opens its own stream, not the inline transcript inside the message
-        // detail: the stream is read from the machine's log and paged on its own. The card knows
-        // the tool call, not the worker id, so the listing is what maps one to the other; when
-        // nothing maps (an older machine, or a call that never started a stream) the detail page
-        // is where this card always went.
-        if ((tool.name === 'Task' || tool.name === 'Agent') && sessionId && tool.callId) {
+        // detail: the stream is read from the machine's log and paged on its own. The canonical
+        // agentState record already carries both ids and works on every channel; the machine's
+        // listing only fills in a stream the record does not know, and when nothing maps (an older
+        // machine, or a call that never started a stream) the detail page is where this card
+        // always went.
+        if ((tool.name === 'Task' || tool.name === 'Agent' || tool.name === 'create_agent') && sessionId && tool.callId) {
+            const canonical = session?.agentState?.subagents?.find((item) => item.taskCall === tool.callId);
+            if (canonical) {
+                router.push(`/session/${sessionId}/agent/${canonical.id}`);
+                return;
+            }
             void (async () => {
                 try {
                     const subagents = await sync.listSessionSubagents(sessionId);
@@ -66,28 +76,27 @@ export const ToolView = ((props: ToolViewProps) => {
         if (sessionId && messageId) {
             router.push(`/session/${sessionId}/message/${messageId}`);
         }
-    }, [onPress, sessionId, messageId, router, tool.name, tool.callId]);
+    }, [onPress, session, sessionId, messageId, router, tool.name, tool.callId]);
 
     // Enable pressable if either onPress is provided or we have navigation params
     const isPressable = !!(onPress || (sessionId && messageId));
+    // A stable anchor for the detail flow, keyed by the envelope's call id.
+    const rowTestID = tool.callId ? `tool-call-${tool.callId}` : undefined;
 
     let knownTool = knownTools[tool.name as keyof typeof knownTools] as any;
+    const foreignPermission = foreignPermissionPresentation(
+        tool.name,
+        tool.input as Record<string, unknown> | undefined,
+        t('status.permissionRequired'),
+    );
+    const isForeignPermission = foreignPermission.isForeignPermission;
 
     let description: string | null = null;
     let status: string | null = null;
-    let minimal = false;
     let icon = <Ionicons name="construct-outline" size={18} color={theme.colors.textSecondary} />;
     let noStatus = false;
     let hideDefaultError = false;
     
-    // For Gemini: unknown tools should be rendered as minimal (hidden)
-    // This prevents showing raw INPUT/OUTPUT for internal Gemini tools
-    // that we haven't explicitly added to knownTools
-    const isGemini = props.metadata?.flavor === 'gemini';
-    if (!knownTool && isGemini) {
-        minimal = true;
-    }
-
     // Extract status first to potentially use as title
     if (knownTool && typeof knownTool.extractStatus === 'function') {
         const state = knownTool.extractStatus({ tool, metadata: props.metadata });
@@ -96,14 +105,19 @@ export const ToolView = ((props: ToolViewProps) => {
         }
     }
 
-    // Handle optional title and function type
-    let toolTitle = tool.name;
+    // Handle optional title and function type. A harness that names what the
+    // call is doing (ACP `title`/`description`, a shell's description, an MCP
+    // call's `arguments.title`) reads better than the tool's internal name;
+    // the known-tool mapping below still has the last word.
+    const titleInput = tool.input as Record<string, unknown> | undefined;
+    const argTitle = typeof titleInput?.title === 'string' ? titleInput.title.trim() : '';
+    const argDescription = typeof titleInput?.description === 'string' ? titleInput.description.trim() : '';
+    let toolTitle = tool.title?.trim() || tool.description?.trim() || argTitle || argDescription || tool.name;
     
     // Special handling for MCP tools
     if (tool.name.startsWith('mcp__')) {
-        toolTitle = formatMCPTitle(tool.name);
+        toolTitle = tool.title?.trim() || tool.description?.trim() || argTitle || formatMCPTitle(tool.name);
         icon = <Ionicons name="extension-puzzle-outline" size={18} color={theme.colors.textSecondary} />;
-        minimal = true;
     } else if (knownTool?.title) {
         if (typeof knownTool.title === 'function') {
             toolTitle = knownTool.title({ tool, metadata: props.metadata });
@@ -118,14 +132,20 @@ export const ToolView = ((props: ToolViewProps) => {
             description = subtitle;
         }
     }
-    if (knownTool && knownTool.minimal !== undefined) {
-        if (typeof knownTool.minimal === 'function') {
-            minimal = knownTool.minimal({ tool, metadata: props.metadata, messages: props.messages });
-        } else {
-            minimal = knownTool.minimal;
-        }
+    if (isForeignPermission) {
+        toolTitle = foreignPermission.title!;
+        description = foreignPermission.detail!;
+        icon = <Ionicons name="shield-checkmark-outline" size={18} color={theme.colors.text} />;
     }
-    
+    // One flat activity row, as desktop and the native client's one-line
+    // form: read, write and shell calls all read the same way, with the
+    // tool's own screen behind a press. A pending approval and the question
+    // form keep their own surface because they are asking, not reporting.
+    const pendingApproval = tool.permission?.status === 'pending';
+    const isQuestion = tool.name === 'AskUserQuestion' || tool.name === 'request_user_input';
+    const isAttachment = tool.name === 'file';
+    const isCompact = !pendingApproval && !isQuestion && !isAttachment;
+
     // Special handling for CodexBash to determine icon based on parsed_cmd
     if (tool.name === 'CodexBash' && tool.input?.parsed_cmd && Array.isArray(tool.input.parsed_cmd) && tool.input.parsed_cmd.length > 0) {
         const parsedCmd = tool.input.parsed_cmd[0];
@@ -152,7 +172,6 @@ export const ToolView = ((props: ToolViewProps) => {
     let isToolUseError = false;
     if (tool.state === 'error' && tool.result && parseToolUseError(tool.result).isToolUseError) {
         isToolUseError = true;
-        console.log('isToolUseError', tool.result);
     }
 
     // A question that was answered has its answer in `result.answers`, and its own view already
@@ -168,7 +187,6 @@ export const ToolView = ((props: ToolViewProps) => {
     } else if (isToolUseError) {
         statusIcon = <Ionicons name="remove-circle-outline" size={20} color={theme.colors.textSecondary} />;
         hideDefaultError = true;
-        minimal = true;
     } else {
         switch (tool.state) {
             case 'running':
@@ -187,59 +205,65 @@ export const ToolView = ((props: ToolViewProps) => {
         }
     }
 
-    return (
-        <View style={styles.container}>
-            {isPressable ? (
-                <TouchableOpacity style={styles.header} onPress={handlePress} activeOpacity={0.8}>
-                    <View style={styles.headerLeft}>
-                        <View style={styles.iconContainer}>
-                            {icon}
-                        </View>
-                        <View style={styles.titleContainer}>
-                            <Text style={styles.toolName} numberOfLines={1}>{toolTitle}{status ? <Text style={styles.status}>{` ${status}`}</Text> : null}</Text>
-                            {description && (
-                                <Text style={styles.toolDescription} numberOfLines={1}>
-                                    {description}
-                                </Text>
-                            )}
-                        </View>
-                        {tool.state === 'running' && (
-                            <View style={styles.elapsedContainer}>
-                                <ElapsedView from={tool.createdAt} />
-                            </View>
+    const headerBody = (
+        <View style={isCompact ? styles.compactHeaderLeft : styles.headerLeft}>
+            <View style={isCompact ? styles.compactIconContainer : styles.iconContainer}>
+                {icon}
+            </View>
+            <View style={styles.titleContainer}>
+                {isCompact ? (
+                    <Text style={styles.activityLabel} numberOfLines={1}>{description ?? toolTitle}</Text>
+                ) : (
+                    <>
+                        <Text style={styles.toolName} numberOfLines={1}>{toolTitle}{status ? <Text style={styles.status}>{` ${status}`}</Text> : null}</Text>
+                        {description && (
+                            <Text style={styles.toolDescription} numberOfLines={1}>
+                                {description}
+                            </Text>
                         )}
-                        {statusIcon}
-                    </View>
+                    </>
+                )}
+            </View>
+            {tool.state === 'running' && (
+                <View style={styles.elapsedContainer}>
+                    <ElapsedView from={tool.createdAt} />
+                </View>
+            )}
+            {statusIcon}
+        </View>
+    );
+
+    return (
+        <View style={isCompact ? styles.compactContainer : styles.container}>
+            {isPressable ? (
+                <TouchableOpacity
+                    testID={rowTestID}
+                    style={isCompact ? styles.compactHeader : styles.header}
+                    onPress={handlePress}
+                    activeOpacity={isCompact ? 0.6 : 0.8}
+                >
+                    {headerBody}
                 </TouchableOpacity>
             ) : (
-                <View style={styles.header}>
-                    <View style={styles.headerLeft}>
-                        <View style={styles.iconContainer}>
-                            {icon}
-                        </View>
-                        <View style={styles.titleContainer}>
-                            <Text style={styles.toolName} numberOfLines={1}>{toolTitle}{status ? <Text style={styles.status}>{` ${status}`}</Text> : null}</Text>
-                            {description && (
-                                <Text style={styles.toolDescription} numberOfLines={1}>
-                                    {description}
-                                </Text>
-                            )}
-                        </View>
-                        {tool.state === 'running' && (
-                            <View style={styles.elapsedContainer}>
-                                <ElapsedView from={tool.createdAt} />
-                            </View>
-                        )}
-                        {statusIcon}
-                    </View>
+                <View testID={rowTestID} style={isCompact ? styles.compactHeader : styles.header}>
+                    {headerBody}
                 </View>
             )}
 
             {/* Content area - either custom children or tool-specific view */}
             {(() => {
-                // Check if minimal first - minimal tools don't show content
-                if (minimal) {
+                // A compact row is its label; its detail lives on the tool's
+                // own screen, which pressing the row opens.
+                if (isCompact) {
                     return null;
+                }
+
+                if (isForeignPermission) {
+                    return (
+                        <View style={styles.content}>
+                            <Text selectable style={styles.foreignPermissionAction}>{foreignPermission.detail}</Text>
+                        </View>
+                    );
                 }
 
                 // Try to use a specific tool view component first
@@ -333,11 +357,49 @@ function ElapsedView(props: { from: number }) {
 }
 
 const styles = StyleSheet.create((theme) => ({
+    /** A card: the calls that carry a view of their own. */
     container: {
         backgroundColor: theme.colors.surfaceHigh,
         borderRadius: 8,
-        marginVertical: 4,
+        marginVertical: 8,
         overflow: 'hidden'
+    },
+    /** A one-line activity row: transparent, quiet, 2 above and below. */
+    compactContainer: {
+        marginVertical: 2,
+        borderRadius: 4,
+    },
+    foreignPermissionAction: {
+        fontSize: 14,
+        lineHeight: 20,
+        color: theme.colors.text,
+    },
+    compactHeader: {
+        flexDirection: 'row',
+        alignItems: 'center',
+        minHeight: 28,
+        paddingHorizontal: 8,
+        paddingVertical: 3,
+        borderRadius: 4,
+    },
+    compactHeaderLeft: {
+        flexDirection: 'row',
+        alignItems: 'center',
+        gap: 10,
+        flex: 1,
+    },
+    compactIconContainer: {
+        width: 20,
+        height: 20,
+        alignItems: 'center',
+        justifyContent: 'center',
+    },
+    activityLabel: {
+        flex: 1,
+        fontSize: 15,
+        lineHeight: 20,
+        color: theme.colors.textSecondary,
+        ...Typography.ui('regular'),
     },
     header: {
         flexDirection: 'row',
@@ -367,22 +429,25 @@ const styles = StyleSheet.create((theme) => ({
     elapsedText: {
         fontSize: 13,
         color: theme.colors.textSecondary,
-        fontFamily: Platform.select({ ios: 'Menlo', android: 'monospace', default: 'monospace' }),
+        ...Typography.mono('regular'),
     },
     toolName: {
         fontSize: 14,
-        fontWeight: '500',
+        lineHeight: 20,
         color: theme.colors.text,
+        ...Typography.ui('medium'),
     },
     status: {
-        fontWeight: '400',
         opacity: 0.3,
         fontSize: 15,
+        ...Typography.ui('regular'),
     },
     toolDescription: {
         fontSize: 13,
+        lineHeight: 18,
         color: theme.colors.textSecondary,
         marginTop: 2,
+        ...Typography.ui('regular'),
     },
     content: {
         paddingHorizontal: 12,

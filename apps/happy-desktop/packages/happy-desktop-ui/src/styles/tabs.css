@@ -1,0 +1,467 @@
+/*
+ * C-025 Tabs — horizontal tab bar with an active accent underline.
+ *
+ * The bar is a flex row that owns the bottom hairline; each tab is a borderless
+ * button on the 4px grid (32/40/48 high) that shrinks to its content. The active
+ * tab's underline is a 2px accent bar positioned 1px below the tab box so it
+ * overlaps and visually replaces the container hairline beneath it. Tokens only.
+ */
+
+.happy-tabs {
+    box-sizing: border-box;
+    display: flex;
+    align-items: stretch;
+    border-bottom: 1px solid var(--divider);
+    font-family: var(--happy-font-ui);
+}
+
+/* The context menu rides the viewport, not the strip: the bar clips and
+   scrolls horizontally, and its overflow fade is a mask, which cuts off even a
+   fixed descendant at the strip's edge. The menu is portalled to the window's
+   overlay lane, so only this stacking order is its own. */
+.happy-tabs__menu {
+    position: fixed;
+    z-index: var(--happy-z-overlay);
+}
+
+.happy-tabs__tab {
+    position: relative;
+    display: inline-flex;
+    flex: none;
+    align-items: center;
+    box-sizing: border-box;
+    margin: 0;
+    border: 0;
+    background: transparent;
+    appearance: none;
+    color: var(--text-secondary);
+    font-family: inherit;
+    font-weight: 600;
+    font-synthesis: none;
+    white-space: nowrap;
+    cursor: pointer;
+}
+
+.happy-tabs__tab:hover:not([data-active]) {
+    color: var(--text);
+}
+
+.happy-tabs__tab[data-active] {
+    color: var(--text);
+}
+
+.happy-tabs__tab:focus-visible {
+    outline: 2px solid var(--radio-active);
+    outline-offset: -2px;
+}
+
+/* Per-size geometry — height, label typography, padding, and inter-slot gap. */
+.happy-tabs[data-size="small"] .happy-tabs__tab {
+    height: var(--happy-subheader-height);
+    padding: 0 12px;
+    gap: 6px;
+    font-size: 12px;
+    line-height: 16px;
+}
+
+.happy-tabs[data-size="medium"] .happy-tabs__tab {
+    height: 40px;
+    padding: 0 14px;
+    gap: 8px;
+    font-size: 13px;
+    line-height: 18px;
+}
+
+.happy-tabs[data-size="large"] .happy-tabs__tab {
+    height: 48px;
+    padding: 0 16px;
+    gap: 8px;
+    font-size: 14px;
+    line-height: 20px;
+}
+
+/*
+ * One leading lane, one width. A glyph, a spinner, an unread dot, and a lane
+ * held open with nothing in it all measure the same, so a tab that starts
+ * working, finishes, and is then read never slides its own label sideways.
+ */
+.happy-tabs__tab-icon {
+    position: relative;
+    display: flex;
+    flex: none;
+    align-items: center;
+    justify-content: center;
+    width: 16px;
+    height: 16px;
+}
+
+.happy-tabs[data-size="small"] .happy-tabs__tab-icon {
+    width: 14px;
+    height: 14px;
+}
+
+.happy-tabs[data-size="large"] .happy-tabs__tab-icon {
+    width: 18px;
+    height: 18px;
+}
+
+/*
+ * A scheduled wait's clock, in the muted ink the working spinner uses: the same
+ * quiet report without the motion. An open question's mark is red, because it
+ * is the one state in the lane that is waiting on the reader.
+ */
+.happy-tabs__tab-waiting,
+.happy-tabs__tab-question {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    color: var(--text-secondary);
+}
+
+.happy-tabs__tab-question {
+    color: var(--status-error);
+}
+
+.happy-tabs__tab-dirty {
+    display: block;
+    width: 8px;
+    height: 8px;
+    border-radius: var(--happy-radius-pill);
+    background: var(--text);
+}
+
+.happy-tabs__tab-unread {
+    width: 6px;
+    height: 6px;
+    border-radius: var(--happy-radius-pill);
+    background: var(--status-error);
+}
+
+/*
+ * When the lane already holds a mark, unread rides its corner instead of
+ * replacing it: the tab keeps the face the reader aims at, and the news is a
+ * dot on top of it. The ring separates the dot from whatever it overlaps.
+ */
+.happy-tabs__tab-unread--corner {
+    position: absolute;
+    top: -2px;
+    right: -2px;
+    box-shadow: 0 0 0 1.5px var(--surface);
+}
+
+/* A tab with no mark keeps its news in its own leading padding, beside the title. */
+.happy-tabs__tab-unread--edge {
+    position: absolute;
+    top: calc(50% - 3px);
+    left: 2px;
+}
+
+.happy-tabs__tab-label {
+    display: block;
+    flex: none;
+}
+
+/* Preview documents are intentionally provisional: italic title text
+   distinguishes the one tab the next preview may replace. */
+.happy-tabs__tab[data-preview] .happy-tabs__tab-label {
+    font-style: italic;
+}
+
+.happy-tabs__tab-badge {
+    flex: none;
+}
+
+/* Where a voice call is pointing: the live call's green as an inset ring and a
+   microphone after the title. Inset, so the strip's geometry never moves, and
+   distinct from the active tab's ink and the unread dot. */
+.happy-tabs__tab[data-voice-focus] {
+    border-radius: var(--happy-radius-sm);
+    box-shadow: inset 0 0 0 2px var(--success);
+}
+
+.happy-tabs__tab-voice {
+    display: flex;
+    flex: none;
+    align-items: center;
+    justify-content: center;
+    width: 16px;
+    height: 16px;
+    color: var(--success);
+}
+
+/*
+ * The trailing lane, holding what the tab is doing and the control that closes
+ * it. One fixed 16px box whichever of them is showing, so a tab starting work,
+ * finishing it, or being hovered never reflows the bar or shifts its own label.
+ *
+ * The close control is the lane's one flex item. The activity mark overlays it
+ * instead of sitting beside it: the reader only ever wants one of the two, and
+ * laying them out in a line would leave a permanent second box on every tab that
+ * is merely closable.
+ *
+ * Its sides are an even number of device pixels, like the icon box (Icon.tsx),
+ * so the close cross centred in it and the hover square it fills both land on
+ * whole device pixels under page zoom. At 1x and 2x that is exactly 16px.
+ */
+.happy-tabs__tab-trailing {
+    display: flex;
+    position: relative;
+    flex: none;
+    align-items: center;
+    justify-content: center;
+    width: calc(2 * round(8px, var(--happy-device-pixel, 1px)));
+    height: calc(2 * round(8px, var(--happy-device-pixel, 1px)));
+}
+
+/*
+ * A tab that ends in the lane keeps less padding behind it than one that ends
+ * in its label, because the lane brings its own air: a fixed 16px box centring
+ * a small mark already holds most of an inset, and a tab's full padding after
+ * it showed that air twice over. Measured in Chromium, the busy spinner's ink —
+ * a braille cell, two columns of dots at half the width of its own box, so
+ * 4.5px inside the 16px lane — sat 17.75px from the tab's trailing edge while
+ * the leading icon sat 12px from the other one.
+ *
+ * Four is what is left of each size's padding once the lane's own slack is
+ * counted, and it is the same four at every size because the padding and the
+ * slack grow together. The parent states it: the lane is a child, and a child
+ * that pulled its own parent's padding off with a negative margin would be
+ * spacing itself against a box it does not own.
+ */
+.happy-tabs__tab:has(.happy-tabs__tab-trailing) {
+    padding-right: 4px;
+}
+
+/*
+ * Not interactive and not reachable by tab: it reports, and the control stacked
+ * over it is the thing that can be used. It is out of flow so that a tab which
+ * is both busy and closable keeps one 16px lane rather than two.
+ */
+.happy-tabs__tab-activity {
+    display: flex;
+    position: absolute;
+    align-items: center;
+    justify-content: center;
+    inset: 0;
+    color: var(--text-secondary);
+    pointer-events: none;
+}
+
+/*
+ * Close control. It shows while the pointer is over its tab, and nowhere else:
+ * closing is a deliberate act the reader goes looking for, so the glyph belongs
+ * on the one tab they are actually pointing at rather than standing permanently
+ * on the active tab, where it competes with that tab's own content.
+ *
+ * Focus is the one exception, and it is not a second resting state: a control
+ * that can be reached by keyboard has to be visible while it holds focus, or the
+ * reader is about to press Enter on something they cannot see.
+ */
+.happy-tabs__tab-close {
+    display: flex;
+    flex: none;
+    align-items: center;
+    justify-content: center;
+    box-sizing: border-box;
+    width: 100%;
+    height: 100%;
+    border-radius: var(--happy-hover-radius);
+    color: var(--text-secondary);
+    opacity: 0;
+    cursor: pointer;
+}
+
+.happy-tabs__tab:hover .happy-tabs__tab-close,
+.happy-tabs__tab[data-close-revealed] .happy-tabs__tab-close,
+.happy-tabs__tab-close:focus-visible {
+    opacity: 1;
+}
+
+/*
+ * Whenever the close control is up it owns the lane outright. The activity mark
+ * is hidden rather than left underneath: the close glyph paints no background of
+ * its own until it is hovered, so a spinner behind it would otherwise turn every
+ * revealed close control into two overlapping marks.
+ *
+ * This tracks the close control exactly, so it is keyed off the lane actually
+ * containing one: a busy tab that cannot be closed keeps reporting its work
+ * while the pointer is over it, and every tab reports again as soon as the
+ * pointer leaves.
+ */
+.happy-tabs__tab:hover .happy-tabs__tab-trailing:has(.happy-tabs__tab-close),
+.happy-tabs__tab[data-close-revealed] .happy-tabs__tab-trailing:has(.happy-tabs__tab-close),
+.happy-tabs__tab-trailing:has(.happy-tabs__tab-close:focus-visible) {
+    /* Consumed by the activity mark below; the close control sets its own. */
+    --happy-tabs-activity-opacity: 0;
+}
+
+.happy-tabs__tab-activity {
+    opacity: var(--happy-tabs-activity-opacity, 1);
+}
+
+.happy-tabs__tab-close:hover {
+    background: var(--happy-hover-fill);
+    color: var(--text);
+}
+
+.happy-tabs__tab-close:focus-visible {
+    outline: 2px solid var(--radio-active);
+    outline-offset: -2px;
+}
+
+/*
+ * Active underline. left/right:0 span the full tab (padding box included);
+ * bottom:-1px drops the 2px bar over the container's 1px hairline so the accent
+ * replaces the hairline directly beneath the active tab.
+ */
+.happy-tabs__tab-underline {
+    position: absolute;
+    left: 0;
+    right: 0;
+    bottom: -1px;
+    height: 2px;
+    /* Neutral, not accent: the underline marks which tab you are on, which is
+       structure rather than an interactive or semantic state, and the active
+       tab's own text already switches to the primary color. */
+    background: var(--text);
+}
+
+/*
+ * Dragging. A reorderable tab still points while it is only being aimed at and
+ * switches to the closed grabbing hand after the gesture crosses its threshold.
+ * Its neighbours ease into their new places while the dragged tab tracks the
+ * pointer exactly. Transitions are suppressed while no drag is running so an
+ * ordinary re-render never animates.
+ */
+.happy-tabs__tab[data-reorderable] {
+    touch-action: none;
+}
+
+.happy-tabs[data-dragging] .happy-tabs__tab[data-dragged] {
+    z-index: 1;
+    cursor: grabbing;
+    opacity: 0.9;
+}
+
+/* Carried out of the strip, the tab leaves a gap where it was: it is being
+   drawn at the pointer instead, and a tab in two places at once would read as
+   two tabs. */
+.happy-tabs[data-dragging] .happy-tabs__tab[data-carried] {
+    opacity: 0.3;
+    transform: none !important;
+}
+
+/* The carried tab follows the pointer across the whole window, so it is fixed
+   to the viewport and centred on the pointer rather than laid out anywhere. */
+.happy-tabs__carried {
+    position: fixed;
+    z-index: 60;
+    display: flex;
+    gap: 6px;
+    align-items: center;
+    height: 32px;
+    padding: 0 12px;
+    transform: translate(-50%, -50%);
+    border-radius: var(--happy-radius-sm);
+    background: var(--surface);
+    box-shadow: 0 4px 16px var(--shadow-elevated);
+    color: var(--text);
+    font-family: var(--happy-font-ui);
+    font-size: 13px;
+    font-weight: 600;
+    font-synthesis: none;
+    white-space: nowrap;
+    pointer-events: none;
+}
+
+.happy-tabs__carried[data-over] {
+    box-shadow:
+        0 0 0 2px var(--radio-active),
+        0 4px 16px var(--shadow-elevated);
+}
+
+/* Said out loud, never drawn: a move made with the keyboard has to be reported
+   to a screen reader without taking a pixel of the strip to do it. */
+.happy-tabs__announcement {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    padding: 0;
+    border: 0;
+    overflow: hidden;
+    clip: rect(0 0 0 0);
+    clip-path: inset(50%);
+    white-space: nowrap;
+}
+
+/* The pointer owns the drag; hover paint on the tabs it passes over would read
+   as a second, competing selection. */
+.happy-tabs[data-dragging] .happy-tabs__tab:hover:not([data-active]) {
+    color: var(--text-secondary);
+}
+
+.happy-tabs[data-dragging] .happy-tabs__tab-close {
+    opacity: 0;
+}
+
+/* The close affordance intentionally overlays the trailing title ink. It
+   fades in with its own surface-tone mask, without changing the tab's width. */
+.happy-tabs__image-mark {
+    display: block;
+    width: 20px;
+    height: 20px;
+    object-fit: contain;
+}
+
+/* The lane is a sidebar row's trailing cell: the 18px square its spinner and
+   its hover control share (SIDEBAR_SLOT_CELL), held 3px past the tab's
+   content edge as the sidebar holds it past the row's, so a tab's cross and
+   spinner sit exactly where a row's do. */
+.happy-tabs[data-close-presentation="overlay"] .happy-tabs__tab-trailing {
+    position: relative;
+    width: 18px;
+    height: 18px;
+    margin-right: -3px;
+    box-sizing: border-box;
+}
+
+.happy-tabs[data-close-presentation="overlay"] .happy-tabs__tab:hover .happy-tabs__tab-trailing,
+.happy-tabs[data-close-presentation="overlay"]
+    .happy-tabs__tab[data-close-revealed]
+    .happy-tabs__tab-trailing,
+.happy-tabs[data-close-presentation="overlay"] .happy-tabs__tab-trailing:focus-within,
+.happy-tabs[data-close-presentation="overlay"]
+    .happy-tabs__tab:focus-visible
+    .happy-tabs__tab-trailing,
+.happy-tabs[data-close-presentation="overlay"]
+    .happy-tabs__tab-trailing:has(.happy-tabs__tab-activity) {
+    opacity: 1;
+}
+
+/* A sidebar row's control: the same ink, darkening only under the pointer.
+   Paint containment draws the control from a whole device pixel: the cross is
+   an untransformed glyph, which engines place at a fraction of a pixel while
+   the hover square beside it snaps, so under page zoom the two parted by up
+   to half a device pixel and the cross blurred. */
+.happy-tabs[data-close-presentation="overlay"] .happy-tabs__tab-close {
+    width: 100%;
+    height: 100%;
+    pointer-events: auto;
+    contain: paint;
+}
+
+/* A keyboard reader on the tab sees the same close the pointer does. */
+.happy-tabs[data-close-presentation="overlay"]
+    .happy-tabs__tab:focus-visible
+    .happy-tabs__tab-close {
+    opacity: 1;
+}
+
+.happy-tabs[data-close-presentation="overlay"] .happy-tabs__tab-close:hover {
+    background: var(--happy-hover-fill);
+    color: var(--text);
+}
+
+.happy-tabs[data-close-presentation="overlay"] .happy-tabs__tab-activity {
+    inset: 0;
+}

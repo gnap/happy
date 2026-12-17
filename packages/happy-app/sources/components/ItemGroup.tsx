@@ -1,15 +1,15 @@
 import * as React from 'react';
 import {
+    Platform,
     View,
     Text,
     StyleProp,
     ViewStyle,
-    TextStyle,
-    Platform
+    TextStyle
 } from 'react-native';
 import { Typography } from '@/constants/Typography';
 import { layout } from './layout';
-import { StyleSheet, useUnistyles } from 'react-native-unistyles';
+import { StyleSheet } from 'react-native-unistyles';
 
 interface ItemChildProps {
     showDivider?: boolean;
@@ -28,59 +28,69 @@ export interface ItemGroupProps {
     containerStyle?: StyleProp<ViewStyle>;
 }
 
+const isIOS = Platform.OS === 'ios';
+
 const stylesheet = StyleSheet.create((theme, runtime) => ({
     wrapper: {
         alignItems: 'center',
+        /**
+         * The new iOS settings card is inset from the screen, not a full-width
+         * band. The padding lives on the wrapper so the heading, the card and
+         * its footer all share one measure; the card itself is full width of
+         * what remains.
+         */
+        ...(isIOS ? { paddingHorizontal: 16 } : {}),
     },
     container: {
         width: '100%',
         maxWidth: layout.maxWidth,
-        paddingHorizontal: Platform.select({ ios: 0, default: 4 }),
     },
     header: {
-        paddingTop: Platform.select({ ios: 35, default: 16 }),
-        paddingBottom: Platform.select({ ios: 6, default: 8 }),
-        paddingHorizontal: Platform.select({ ios: 32, default: 24 }),
+        ...(isIOS
+            ? { paddingTop: 24, paddingBottom: 8, paddingHorizontal: 0 }
+            : { paddingTop: 22, paddingBottom: 7, paddingHorizontal: 20 }),
     },
     headerNoTitle: {
-        paddingTop: Platform.select({ ios: 20, default: 16 }),
+        paddingTop: isIOS ? 24 : 16,
     },
     headerText: {
-        ...Typography.default('regular'),
         color: theme.colors.groupped.sectionTitle,
-        fontSize: Platform.select({ ios: 13, default: 14 }),
-        lineHeight: Platform.select({ ios: 18, default: 20 }),
-        letterSpacing: Platform.select({ ios: -0.08, default: 0.1 }),
         textTransform: 'uppercase',
-        fontWeight: Platform.select({ ios: 'normal', default: '500' }),
+        ...(isIOS
+            ? {
+                ...Typography.ui('regular'),
+                fontSize: 13,
+                lineHeight: 18,
+                letterSpacing: 0,
+            }
+            : {
+                ...Typography.default('semiBold'),
+                fontSize: 11,
+                lineHeight: 16,
+                letterSpacing: 0.7,
+                fontWeight: '600',
+            }),
     },
     contentContainer: {
         backgroundColor: theme.colors.surface,
-        marginHorizontal: Platform.select({ ios: 16, default: 12 }),
-        borderRadius: Platform.select({ ios: 10, default: 16 }),
         overflow: 'hidden',
-        shadowColor: theme.colors.shadow.color,
-        shadowOffset: { width: 0, height: 0.33 },
-        shadowOpacity: theme.colors.shadow.opacity,
-        shadowRadius: 0,
-        elevation: 1
+        /** Telegram's inset card, the new iOS settings and detail language. */
+        ...(isIOS ? { borderRadius: 26 } : {}),
     },
     footer: {
-        paddingTop: Platform.select({ ios: 6, default: 8 }),
-        paddingBottom: Platform.select({ ios: 8, default: 16 }),
-        paddingHorizontal: Platform.select({ ios: 32, default: 24 }),
+        ...(isIOS
+            ? { paddingTop: 8, paddingBottom: 0, paddingHorizontal: 0 }
+            : { paddingTop: 8, paddingBottom: 16, paddingHorizontal: 20 }),
     },
     footerText: {
-        ...Typography.default('regular'),
         color: theme.colors.groupped.sectionTitle,
-        fontSize: Platform.select({ ios: 13, default: 14 }),
-        lineHeight: Platform.select({ ios: 18, default: 20 }),
-        letterSpacing: Platform.select({ ios: -0.08, default: 0 }),
+        ...(isIOS
+            ? { ...Typography.ui('regular'), fontSize: 13, lineHeight: 18 }
+            : { ...Typography.default(), fontSize: 12, lineHeight: 17, letterSpacing: 0 }),
     },
 }));
 
 export const ItemGroup = React.memo<ItemGroupProps>((props) => {
-    const { theme } = useUnistyles();
     const styles = stylesheet;
 
     const {
@@ -115,7 +125,7 @@ export const ItemGroup = React.memo<ItemGroupProps>((props) => {
                 )}
 
                 {/* Content Container */}
-                <View style={[styles.contentContainer, containerStyle]}>
+                <View testID="item-group" style={[styles.contentContainer, containerStyle]}>
                     {React.Children.map(children, (child, index) => {
                         if (React.isValidElement<ItemChildProps>(child)) {
                             // Don't add props to React.Fragment

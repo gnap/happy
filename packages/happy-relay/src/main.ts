@@ -10,6 +10,7 @@ const keyFile = process.env.RELAY_KEY;
  * rotate than values scattered through a unit file. Names only are ever sent to a machine.
  */
 const routesFile = process.env.RELAY_ROUTES_FILE ?? '/opt/happy-relay/routes.json';
+const vaultDir = process.env.RELAY_VAULT_DIR ?? '/opt/happy-relay/vaults';
 let routes: Record<string, string | null> = {};
 if (existsSync(routesFile)) {
     try {
@@ -32,5 +33,6 @@ const handle = startRelay({
     port: Number(process.env.RELAY_PORT) || 443,
     tls: certFile && keyFile ? { certFile, keyFile } : undefined,
     routes,
+    vaultDir,
 });
 console.log(`happy-relay listening on :${handle.port}${certFile ? ' (tls)' : ''} routes=${Object.keys(routes).length}`);

@@ -1,11 +1,13 @@
 import * as React from 'react';
 import { Session } from '@/sync/storageTypes';
 import { useResolvedPermissionIds, useSessionOnline, useSessionRuntimeEntry } from '@/sync/storage';
-import { sessionIsRestarting } from '@/utils/sessionRestart';
 import { sessionRuntimeDisplay, type SessionRuntimeDisplay } from '@/utils/sessionRuntimeStatus';
 import { t } from '@/text';
+import { getExpectedSessionStatus, getExpectedStatusSince } from '@/sync/sessionExpectedStatus';
+import { resolveSessionState, type SessionState } from '@/utils/sessionDisplayState';
+export type { SessionState } from '@/utils/sessionDisplayState';
 
-export type SessionState = 'disconnected' | 'restarting' | 'applying' | 'blocked' | 'thinking' | 'waiting' | 'permission_required';
+
 
 export interface SessionStatus {
     state: SessionState;
@@ -50,10 +52,7 @@ export function useSessionStatus(session: Session): SessionStatus {
     const hasPermissions = requests
         ? Object.keys(requests).some(id => !resolvedPermissions.has(id))
         : false;
-
-    const vibingMessage = React.useMemo(() => {
-        return vibingMessages[Math.floor(Math.random() * vibingMessages.length)].toLowerCase() + '…';
-    }, [isOnline, hasPermissions, session.thinking]);
+    const state = resolveSessionState({ session, isOnline, hasPermissions, runtimeDisplay });
 
     /**
      * A restart in flight, which the machine announces as a change to this session's state and
@@ -65,7 +64,11 @@ export function useSessionStatus(session: Session): SessionStatus {
      * and this would never be reached. Nothing else can see the swap, which is why the machine says
      * it, and why it is believed rather than inferred.
      */
-    if (sessionIsRestarting(session)) {
+    // The machine's restart timestamp is a claim about silence: it exists because, during the
+    // replacement, no process is left to report. Once the session is answering again, its own
+    // report is the newer fact — keeping the 90-second grace would label a live conversation
+    // "Restarting" long after the new process has registered.
+    if (state === 'restarting') {
         return {
             state: 'restarting',
             isConnected: isOnline,
@@ -89,7 +92,7 @@ export function useSessionStatus(session: Session): SessionStatus {
      * when nothing is reaching the session, but not as alive: the machine is not working on it
      * any more, and dimming it is what says so.
      */
-    if (runtimeDisplay !== undefined) {
+    if (runtimeDisplay !== undefined && (state === 'applying' || state === 'blocked')) {
         const blocked = runtimeDisplay.kind === 'blocked';
         return {
             state: blocked ? 'blocked' : 'applying',
@@ -103,12 +106,19 @@ export function useSessionStatus(session: Session): SessionStatus {
         };
     }
 
-    if (!isOnline) {
+    if (state === 'disconnected') {
         return {
             state: 'disconnected',
             isConnected: false,
             isLive: false,
-            statusText: t('status.lastSeen', { time: formatLastSeen(session.activeAt, false) }),
+            statusText: t('status.lastSeen', {
+                time: formatLastSeen(
+                    getExpectedSessionStatus(session.metadata) === 'offline'
+                        ? getExpectedStatusSince(session.metadata) ?? session.activeAt
+                        : session.activeAt,
+                    false,
+                ),
+            }),
             shouldShowStatus: true,
             statusColor: '#999',
             statusDotColor: '#999'
@@ -116,7 +126,7 @@ export function useSessionStatus(session: Session): SessionStatus {
     }
 
     // Check if permission is required
-    if (hasPermissions) {
+    if (state === 'permission_required') {
         return {
             state: 'permission_required',
             isConnected: true,
@@ -129,12 +139,25 @@ export function useSessionStatus(session: Session): SessionStatus {
         };
     }
 
-    if (session.thinking === true) {
+    if (state === 'background') {
         return {
-            state: 'thinking',
+            state: 'background',
             isConnected: true,
             isLive: true,
-            statusText: vibingMessage,
+            statusText: t('status.backgroundTasks'),
+            shouldShowStatus: true,
+            statusColor: '#007AFF',
+            statusDotColor: '#007AFF',
+            isPulsing: true
+        };
+    }
+
+    if (state === 'working') {
+        return {
+            state: 'working',
+            isConnected: true,
+            isLive: true,
+            statusText: t('session.working'),
             shouldShowStatus: true,
             statusColor: '#007AFF',
             statusDotColor: '#007AFF',
@@ -143,7 +166,7 @@ export function useSessionStatus(session: Session): SessionStatus {
     }
 
     return {
-        state: 'waiting',
+        state: 'idle',
         isConnected: true,
         isLive: true,
         statusText: t('status.online'),

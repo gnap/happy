@@ -1,0 +1,2433 @@
+/*
+ * HappyAgent settings window: the permanent category column's body, its section blocks,
+ * and the provider cards inside the Providers category.
+ */
+
+/* The band's title stands on the content column, over the section titles. It
+   sits on the same grouped ground as the body, so the band and the groups
+   below it read as one page. */
+.happy-agent-settings__header {
+    padding-inline: var(--happy-content-inline);
+    background: var(--groupped-background);
+}
+
+/* The band is one 20px line. A header never truncates, so when the column is
+   too narrow for the description it wraps onto a second line that the band
+   clips away whole: the description steps aside and the title stays. */
+.happy-agent-settings__heading {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    flex: 1 1 0%;
+    gap: 0 8px;
+    min-width: 0;
+    height: 20px;
+    overflow: hidden;
+    color: var(--text-secondary);
+}
+
+/* The sidebar drill-down's back control, standing where the category tile
+   stands: its 28px hover box is centred on the tile's 20px slot, and the
+   margins take back what the box adds, so the title keeps its coordinate. */
+.happy-agent-settings__back {
+    display: flex;
+    flex: none;
+    align-items: center;
+    justify-content: center;
+    width: 28px;
+    height: 28px;
+    margin: 0 -8px 0 -4px;
+    padding: 0;
+    border: 0;
+    border-radius: var(--happy-hover-radius);
+    background: transparent;
+    color: var(--text-secondary);
+    cursor: pointer;
+    appearance: none;
+}
+
+/* The tile is the band's one 20px line tall, so it stands at the line's top
+   rather than on the baseline its glyph would otherwise lend it. */
+.happy-agent-settings__heading-tile {
+    align-self: flex-start;
+}
+
+.happy-agent-settings__back .happy-icon {
+    transform: scaleX(-1);
+}
+
+.happy-agent-settings__back:hover {
+    background: var(--happy-hover-fill);
+    color: var(--text);
+}
+
+.happy-agent-settings__back:focus-visible {
+    outline: 2px solid var(--surface-selected);
+    outline-offset: -2px;
+}
+
+.happy-agent-settings__heading-title {
+    flex: none;
+    color: var(--text);
+    font-size: 15px;
+    font-weight: 600;
+    line-height: 20px;
+    white-space: nowrap;
+}
+
+.happy-agent-settings__heading-description {
+    flex: none;
+    color: var(--text-secondary);
+    font-size: 13px;
+    line-height: 20px;
+    white-space: nowrap;
+}
+
+/* Full-bleed scrollport: it owns the whole region below the header band and
+   carries no spacing of its own. */
+.happy-agent-settings__body {
+    box-sizing: border-box;
+    flex: 1 1 0%;
+    min-height: 0;
+    width: 100%;
+    background: var(--groupped-background);
+}
+
+/* A page that takes the whole lane: its one child fills the body, unscrolled. */
+.happy-agent-settings__body--fill {
+    display: flex;
+    min-width: 0;
+}
+
+.happy-agent-settings__body-viewport {
+    display: flex;
+    flex-direction: column;
+    overflow-y: auto;
+}
+
+/* The header band above draws no hairline: a row scrolled up under it fades
+   out over the content's own 8px top clearance instead of being sliced. At
+   rest that band is empty, so the fade shows only while scrolled. It takes no
+   room of its own and never takes the pointer. */
+.happy-agent-settings__body-viewport::before {
+    content: "";
+    position: sticky;
+    z-index: 1;
+    top: 0;
+    flex: none;
+    height: 8px;
+    margin-bottom: -8px;
+    background: linear-gradient(to bottom, var(--groupped-background), transparent);
+    pointer-events: none;
+}
+
+/* Read down the content column every page of the main lane shares, centred
+   in the lane, so a category reads where a chat or the feed does. */
+.happy-agent-settings__content {
+    box-sizing: border-box;
+    display: flex;
+    flex: 1 0 auto;
+    flex-direction: column;
+    gap: 28px;
+    width: 100%;
+    max-width: var(--happy-content-measure);
+    margin-inline: auto;
+    padding: 8px var(--happy-content-gutter) 48px;
+}
+
+.happy-agent-settings__section {
+    box-sizing: border-box;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+}
+
+/* The heading stands over its group, its words on the column the rows' words
+   start on inside the card, as the native clients set a section's header. */
+.happy-agent-settings__section-heading {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    padding-inline: 16px;
+}
+
+.happy-agent-settings__section-title {
+    margin: 0;
+    color: var(--groupped-section-title);
+    font-size: 13px;
+    font-weight: 600;
+    line-height: 18px;
+}
+
+.happy-agent-settings__section-description {
+    margin: 0;
+    color: var(--text-secondary);
+    font-size: 12px;
+    line-height: 16px;
+}
+
+.happy-agent-settings__section-rows {
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+}
+
+/*
+ * The inset group: one rounded card of rows on the grouped ground. The card's
+ * inline padding is the rows' inset, so a row's hairline stops that far short
+ * of either edge, as macOS draws its grouped settings. A dark appearance puts
+ * the surface only a step above the ground, so a hairline ring states the
+ * card's edge in every appearance. It never clips: a row's menus and pickers
+ * open out of it.
+ */
+.happy-agent-settings__group {
+    box-sizing: border-box;
+    display: flex;
+    flex-direction: column;
+    padding-inline: 16px;
+    border: 1px solid var(--divider);
+    border-radius: var(--happy-radius-md);
+    background: var(--surface);
+}
+
+/* Rows inside a group are 12px from the card's top and bottom where they meet
+   it, so their words sit as far from those edges as from its side. */
+.happy-agent-settings__group .happy-form-row {
+    padding-block: 12px;
+}
+
+/* Every row draws the hairline under it, however deep a list nests it. The
+   card's own edge closes the group, so a 1px strip of the card's fill is laid
+   over the last row's hairline: whichever row ends the card, it keeps its
+   height and shows no rule. */
+.happy-agent-settings__group::after {
+    position: relative;
+    flex: none;
+    height: 1px;
+    margin-top: -1px;
+    background: var(--surface);
+    content: "";
+}
+
+/* Notices that belong to the row under them, inside a group: a row of their
+   own, ruled like any other. */
+.happy-agent-settings__notices {
+    box-sizing: border-box;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    padding-block: 12px;
+    border-bottom: 1px solid var(--divider);
+}
+
+.happy-agent-settings__pending {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    color: var(--text-secondary);
+    font-size: 13px;
+    line-height: 20px;
+}
+
+.happy-agent-settings__agent-control {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+}
+
+.happy-agent-settings__agent-version {
+    color: var(--text);
+    font-family: var(--happy-font-mono);
+    font-size: 12px;
+    font-synthesis: none;
+    line-height: 20px;
+}
+
+.happy-agent-settings__agent-runtime {
+    color: var(--text-secondary);
+    font-size: 13px;
+    line-height: 20px;
+}
+
+/* The one line Mobile Access says when the Happy Agent offers no way to pair. */
+.happy-agent-mobile-settings__off {
+    margin: 0;
+    color: var(--text-secondary);
+    font-size: 13px;
+    line-height: 20px;
+}
+
+/* A refused removal: the reason, then its two ways forward beneath it. */
+.happy-agent-mobile-settings__removal {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+}
+
+.happy-agent-mobile-settings__removal-actions {
+    display: flex;
+    align-items: center;
+    justify-content: flex-end;
+    gap: 8px;
+}
+
+/*
+ * The editor a whole document is edited in, inside a category that is otherwise
+ * rows. It is given a height rather than left to grow: the settings body is one
+ * scrollport, and an editor that grew with its text would push everything under
+ * it away and scroll in two places at once.
+ */
+.happy-agent-settings__editor {
+    display: flex;
+    height: 520px;
+    overflow: hidden;
+    border: 1px solid var(--divider);
+    border-radius: 8px;
+}
+
+/* A provider is one level: its header row, then its models as plain rows
+   under its name, closed by the same hairline a form row ends with. */
+.happy-agent-provider {
+    box-sizing: border-box;
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    padding: 12px 0 8px;
+    border-bottom: 1px solid var(--divider);
+}
+
+.happy-agent-provider__header {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+}
+
+.happy-agent-provider__identity {
+    display: flex;
+    align-items: center;
+    flex: 1 1 0%;
+    gap: 12px;
+    min-width: 0;
+}
+
+/* A provider that cannot be used yet still lists what it would offer, muted so
+   the models read as unavailable rather than as switched off by the reader. */
+.happy-agent-provider:not([data-status="ready"]) .happy-agent-provider__models {
+    opacity: 0.55;
+}
+
+.happy-agent-provider__hint {
+    margin: 0;
+    padding: 0 0 8px 40px;
+    color: var(--text-secondary);
+    font-size: 12px;
+    line-height: 16px;
+}
+
+.happy-agent-provider__naming {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    min-width: 0;
+}
+
+.happy-agent-provider__name {
+    overflow: hidden;
+    color: var(--text);
+    font-size: 14px;
+    font-weight: 600;
+    line-height: 18px;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.happy-agent-provider__meta {
+    color: var(--text-secondary);
+    font-size: 12px;
+    line-height: 16px;
+}
+
+/* Models start under the provider's name, past its 28px tile and 12px gap. */
+.happy-agent-provider__models {
+    display: flex;
+    flex-direction: column;
+    padding-left: 40px;
+}
+
+.happy-agent-provider__model {
+    box-sizing: border-box;
+    display: flex;
+    align-items: center;
+    gap: 16px;
+    min-height: 48px;
+    padding: 8px 0;
+    border-top: 1px solid var(--divider);
+}
+
+.happy-agent-provider__model:first-child {
+    border-top: 0;
+}
+
+.happy-agent-provider__model-text {
+    display: flex;
+    flex: 1 1 0%;
+    flex-direction: column;
+    gap: 2px;
+    min-width: 0;
+}
+
+.happy-agent-provider__model-title {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    min-width: 0;
+}
+
+.happy-agent-provider__model-name {
+    overflow: hidden;
+    color: var(--text);
+    font-size: 13px;
+    font-weight: 500;
+    line-height: 18px;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.happy-agent-provider__model-default {
+    flex: none;
+    color: var(--text-secondary);
+    font-size: 13px;
+    line-height: 18px;
+}
+
+.happy-agent-provider__model-meta {
+    overflow: hidden;
+    color: var(--text-secondary);
+    font-family: var(--happy-font-mono);
+    font-size: 11px;
+    line-height: 16px;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.happy-agent-provider__models-empty {
+    box-sizing: border-box;
+    padding: 8px 0;
+    color: var(--text-secondary);
+    font-size: 13px;
+    line-height: 18px;
+}
+
+/* A Happy Cloud provider's team keys sit under its models, on the same
+   indent, each one a row like a model's with its state and controls. */
+.happy-agent-provider__keys {
+    display: flex;
+    flex-direction: column;
+    padding-left: 40px;
+}
+
+.happy-agent-provider__key {
+    box-sizing: border-box;
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    min-height: 48px;
+    padding: 8px 0;
+    border-top: 1px solid var(--divider);
+    color: var(--text-secondary);
+}
+
+.happy-agent-provider__key-meta {
+    color: var(--text-secondary);
+    font-size: 12px;
+    line-height: 16px;
+}
+
+.happy-agent-provider__key-add {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    padding: 8px 0;
+    border-top: 1px solid var(--divider);
+}
+
+.happy-agent-provider__key-form {
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+    padding: 12px 0 8px;
+    border-top: 1px solid var(--divider);
+}
+
+.happy-agent-provider__key-error {
+    color: var(--status-error);
+    font-size: 12px;
+    line-height: 16px;
+}
+
+.happy-agent-provider__key-actions {
+    display: flex;
+    justify-content: flex-end;
+    gap: 8px;
+}
+
+/* Inference is a list of accounts: one row each, the vendor's tile, the
+   account's name, and one line with a dot that says whether it needs
+   anything. A row owns its hairline; the button inside takes the one hover
+   shape every control shares, reaching 8px past the words on each side. */
+.happy-agent-provider-list__item {
+    box-sizing: border-box;
+    display: flex;
+    padding-block: 4px;
+    border-bottom: 1px solid var(--divider);
+}
+
+.happy-agent-provider-list__row {
+    box-sizing: border-box;
+    display: flex;
+    flex: 1 1 0%;
+    align-items: center;
+    gap: 12px;
+    min-width: 0;
+    /* Fixed: a row is one line of status whatever it says. */
+    height: 52px;
+    margin-inline: -8px;
+    padding: 8px;
+    border: 0;
+    border-radius: var(--happy-hover-radius);
+    background: transparent;
+    color: var(--text-secondary);
+    font: inherit;
+    text-align: start;
+    cursor: pointer;
+}
+
+.happy-agent-provider-list__row:hover {
+    background: var(--happy-hover-fill);
+}
+
+.happy-agent-provider-list__row:focus-visible {
+    outline: 2px solid var(--radio-active);
+    outline-offset: 0;
+}
+
+.happy-agent-provider-list__text {
+    display: flex;
+    flex: 1 1 0%;
+    flex-direction: column;
+    gap: 2px;
+    min-width: 0;
+}
+
+.happy-agent-provider-list__name {
+    overflow: hidden;
+    color: var(--text);
+    font-size: 13px;
+    font-weight: 500;
+    line-height: 18px;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.happy-agent-provider-list__line {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    min-width: 0;
+    color: var(--text-secondary);
+    font-size: 12px;
+    line-height: 16px;
+}
+
+.happy-agent-provider-list__line-text {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.happy-agent-provider-list__line[data-tone="danger"] {
+    color: var(--status-error);
+}
+
+.happy-agent-provider-list__dot {
+    flex: none;
+    width: 8px;
+    height: 8px;
+    border-radius: var(--happy-radius-pill);
+    background: var(--text-secondary);
+}
+
+.happy-agent-provider-list__dot[data-tone="ok"] {
+    background: var(--success);
+}
+
+.happy-agent-provider-list__dot[data-tone="warning"] {
+    background: var(--box-warning-text);
+}
+
+.happy-agent-provider-list__dot[data-tone="danger"] {
+    background: var(--status-error);
+}
+
+.happy-agent-provider-list__dot[data-tone="off"],
+.happy-agent-provider-list__dot[data-tone="unknown"] {
+    opacity: 0.5;
+}
+
+/* One account's sheet: who it is with its switch, fixed in the frame's
+   header, then a notice line and Login, Models and API keys, each under a
+   small heading, in the scrolling body. */
+.happy-agent-provider-sheet__identity {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    height: 40px;
+    padding-left: 40px;
+}
+
+.happy-agent-provider-sheet__identity > .happy-agent-provider__naming {
+    flex: 1 1 0%;
+}
+
+/* A new step cross-fades in while the frame around it holds still. */
+.happy-agent-provider-sheet__step {
+    display: flex;
+    flex-direction: column;
+    animation: happy-agent-provider-sheet-step 160ms var(--happy-motion-ease-out);
+}
+
+@keyframes happy-agent-provider-sheet-step {
+    from {
+        opacity: 0;
+    }
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .happy-agent-provider-sheet__step {
+        animation: none;
+    }
+}
+
+.happy-agent-provider-sheet__body {
+    display: flex;
+    flex-direction: column;
+    gap: 24px;
+}
+
+.happy-agent-provider-sheet__notice {
+    height: 16px;
+    margin-block: -12px -8px;
+    overflow: hidden;
+    color: var(--text-secondary);
+    font-size: 12px;
+    line-height: 16px;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.happy-agent-provider-sheet__notice[data-tone="danger"] {
+    color: var(--status-error);
+}
+
+.happy-agent-provider-sheet__section {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+}
+
+.happy-agent-provider-sheet__heading {
+    margin: 0;
+    padding-bottom: 6px;
+    border-bottom: 1px solid var(--divider);
+    color: var(--text-secondary);
+    font-size: 12px;
+    font-weight: 600;
+    line-height: 16px;
+}
+
+/* Inside the sheet nothing sits under a tile, so models and keys start at
+   the edge. */
+.happy-agent-provider-sheet .happy-agent-provider__models,
+.happy-agent-provider-sheet .happy-agent-provider__keys {
+    padding-left: 0;
+}
+
+.happy-agent-provider-sheet .happy-agent-provider__hint {
+    padding: 4px 0 0;
+}
+
+.happy-agent-provider-sheet__section:not([data-status="ready"])[data-status]
+    .happy-agent-provider__models {
+    opacity: 0.55;
+}
+
+/* A refusal in a step is capped at three lines, so a long one never pushes
+   the step's own controls around. */
+.happy-agent-provider-sheet .happy-banner__message {
+    display: -webkit-box;
+    overflow: hidden;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 3;
+}
+
+/* Login: the same five one-line rows for every account. */
+.happy-agent-provider-login {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    margin: 0;
+    padding-top: 8px;
+}
+
+.happy-agent-provider-login__fact {
+    display: flex;
+    gap: 16px;
+    height: 18px;
+    font-size: 13px;
+    line-height: 18px;
+}
+
+.happy-agent-provider-login__fact dt {
+    flex: none;
+    width: 160px;
+    color: var(--text-secondary);
+}
+
+.happy-agent-provider-login__fact dd {
+    flex: 1 1 0%;
+    min-width: 0;
+    margin: 0;
+    overflow: hidden;
+    color: var(--text);
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.happy-agent-provider-login__fact[data-tone="warning"] dd {
+    color: var(--box-warning-text);
+}
+
+.happy-agent-provider-login__fact[data-tone="danger"] dd {
+    color: var(--status-error);
+}
+
+/* The sign-in dialog: the explainer, then the step the sign-in is on. */
+.happy-agent-provider-sign-in__body {
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+}
+
+.happy-agent-provider-sign-in__text {
+    color: var(--text);
+    font-size: 13px;
+    line-height: 18px;
+}
+
+.happy-agent-provider-sign-in__hint {
+    color: var(--text-secondary);
+    font-size: 12px;
+    line-height: 16px;
+}
+
+.happy-agent-provider-sign-in__line {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    color: var(--text);
+    font-size: 13px;
+    line-height: 18px;
+}
+
+.happy-agent-provider-sign-in__line.happy-agent-provider-sign-in__hint {
+    color: var(--text-secondary);
+    font-size: 12px;
+    line-height: 16px;
+}
+
+.happy-agent-provider-sign-in__code {
+    font-family: var(--happy-font-mono);
+    font-size: 20px;
+    font-weight: 600;
+    letter-spacing: 0.08em;
+    line-height: 28px;
+    user-select: all;
+}
+
+.happy-agent-provider-sign-in__done {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    min-height: 52px;
+    color: var(--text);
+    font-size: 14px;
+    line-height: 20px;
+}
+
+.happy-agent-provider-sign-in__done .happy-icon {
+    color: var(--status-connected);
+}
+
+.happy-agent-provider-sign-in__done-text {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+}
+
+/* ---- Members ------------------------------------------------------------- */
+
+/* The page's sections, spaced as the settings column spaces any page's. It is
+   the width its narrow layout answers to, a phone's or a narrow window's. */
+.happy-agent-members {
+    display: flex;
+    flex-direction: column;
+    gap: 16px;
+}
+
+/* The section's words, and the Invites button level with them at its end. */
+.happy-agent-members__heading {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+}
+
+.happy-agent-members__title {
+    flex: 1 1 0%;
+    min-width: 0;
+}
+
+.happy-agent-members__invites {
+    gap: 6px;
+}
+
+.happy-agent-members__list {
+    display: flex;
+    flex-direction: column;
+}
+
+/* The avatar sits 12px from the card's edge on every side it meets. */
+.happy-agent-members .happy-agent-settings__group {
+    padding-inline: 12px;
+}
+
+.happy-agent-members__list > .happy-agent-members__row {
+    min-height: 60px;
+    padding-block: 12px;
+}
+
+/* One person, or one invite: a 56px row whose whole width is the control when
+   it opens something. */
+.happy-agent-members__row,
+.happy-agent-members__notice {
+    box-sizing: border-box;
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    width: 100%;
+    min-height: 56px;
+    margin: 0;
+    padding: 10px 0;
+    border: 0;
+    border-bottom: 1px solid var(--divider);
+    background: transparent;
+    color: inherit;
+    font: inherit;
+    text-align: start;
+}
+
+button.happy-agent-members__row {
+    cursor: pointer;
+}
+
+button.happy-agent-members__row:hover .happy-agent-members__name {
+    text-decoration: underline;
+}
+
+button.happy-agent-members__row:focus-visible {
+    border-radius: var(--happy-radius-sm);
+    outline: 2px solid var(--text-link);
+    outline-offset: -2px;
+}
+
+.happy-agent-members__text {
+    display: flex;
+    flex: 1 1 0%;
+    flex-direction: column;
+    gap: 2px;
+    min-width: 0;
+}
+
+.happy-agent-members__name {
+    overflow: hidden;
+    color: var(--text);
+    font-size: 13px;
+    font-weight: 600;
+    line-height: 18px;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+/* The chevron's slot, held whether it shows a chevron, a spinner or nothing. */
+.happy-agent-members__trailing {
+    display: flex;
+    flex: none;
+    align-items: center;
+    justify-content: center;
+    width: 16px;
+    height: 16px;
+    color: var(--text-secondary);
+}
+
+.happy-agent-members__meta,
+.happy-agent-members__role {
+    color: var(--text-secondary);
+    font-size: 12px;
+    line-height: 16px;
+}
+
+/*
+ * One line, so a row or the notice keeps its height in a narrow window and
+ * when "Resend in a minute" comes and goes; the whole line is its title.
+ */
+.happy-agent-members__meta {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.happy-agent-members__row > .happy-agent-members__role {
+    flex: none;
+    white-space: nowrap;
+}
+
+.happy-agent-members__refused {
+    display: -webkit-box;
+    overflow: hidden;
+    color: var(--text-secondary);
+    font-size: 12px;
+    line-height: 16px;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 2;
+}
+
+.happy-agent-members__meta [data-tone="danger"],
+.happy-agent-members__meta[data-tone="danger"],
+.happy-agent-members__name[data-tone="danger"],
+.happy-agent-members__role[data-tone="danger"],
+.happy-agent-members__refused[data-tone="danger"] {
+    color: var(--status-error);
+}
+
+/* One height whatever the notice says, so the invite list below never moves. */
+.happy-agent-members__notice {
+    height: 56px;
+}
+
+.happy-agent-members__email {
+    display: flex;
+    flex: 1 1 0%;
+    min-width: 0;
+}
+
+.happy-agent-members__leave {
+    display: flex;
+}
+
+.happy-agent-members__dialog {
+    display: flex;
+    flex-direction: column;
+    gap: 16px;
+}
+
+.happy-agent-members__confirm {
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+}
+
+.happy-agent-members__confirm p {
+    margin: 0;
+    color: var(--text-secondary);
+    font-size: 13px;
+    line-height: 18px;
+}
+
+/* ---- Invites ------------------------------------------------------------- */
+
+/* The invites dialog's body: the form, its notice, then the invites. It is
+   the width its narrow layout answers to. */
+.happy-agent-invites {
+    display: flex;
+    flex-direction: column;
+    gap: 16px;
+    container: happy-agent-invites / inline-size;
+}
+
+.happy-agent-invites__form {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+}
+
+.happy-agent-invites__send,
+.happy-agent-invites__grant {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+}
+
+.happy-agent-invites__joins {
+    flex: 1 1 0%;
+    min-width: 0;
+    overflow: hidden;
+    color: var(--text-secondary);
+    font-size: 12px;
+    line-height: 16px;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.happy-agent-invites__joins strong {
+    color: var(--text);
+    font-weight: 600;
+}
+
+.happy-agent-invites__section {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+}
+
+.happy-agent-invites__heading {
+    margin: 0;
+    color: var(--groupped-section-title);
+    font-size: 13px;
+    font-weight: 600;
+    line-height: 18px;
+}
+
+.happy-agent-invites__rows {
+    display: flex;
+    flex-direction: column;
+}
+
+.happy-agent-invites__rows > .happy-agent-members__row:last-child {
+    border-bottom: 0;
+}
+
+.happy-agent-invites__none {
+    padding: 8px 0;
+    color: var(--text-secondary);
+    font-size: 12px;
+    line-height: 16px;
+}
+
+/*
+ * A phone, or a window as narrow as one: the email field takes a line of its
+ * own over Send invite, and every button the page and its dialogs hold is a
+ * 44px touch target. Touch screens of any width get the same targets.
+ */
+@container happy-agent-invites (max-width: 359px) {
+    .happy-agent-invites__send {
+        flex-wrap: wrap;
+    }
+
+    /* An invite's words take the whole line, and its actions a line under them
+       at the end, so a phone keeps the address whole. */
+    .happy-agent-invites__rows > [data-status="pending"] {
+        flex-wrap: wrap;
+        justify-content: flex-end;
+        row-gap: 4px;
+    }
+
+    .happy-agent-invites__rows > [data-status="pending"] > .happy-agent-members__text {
+        flex-basis: 100%;
+    }
+
+    .happy-agent-invites__send > .happy-agent-members__email {
+        flex-basis: 100%;
+    }
+
+    .happy-agent-invites__send > .happy-button {
+        flex: 1 1 auto;
+    }
+}
+
+@media (max-width: 599px), (pointer: coarse) {
+    .happy-agent-members .happy-button,
+    .happy-agent-invites .happy-button,
+    .happy-agent-members__dialog .happy-button,
+    .happy-modal__footer .happy-button {
+        min-height: 44px;
+    }
+
+    /*
+     * The small controls keep how they look and take a 44px hit box around
+     * it: a dialog's close and back, a switch, and Copy link.
+     */
+    .happy-modal__header .happy-button[data-icon-only],
+    .happy-agent-zones__form .happy-switch,
+    .happy-agent-zones__entry .happy-switch,
+    .happy-agent-members__notice .happy-copy-button {
+        position: relative;
+    }
+
+    .happy-modal__header .happy-button[data-icon-only]::after,
+    .happy-agent-zones__form .happy-switch::after,
+    .happy-agent-zones__entry .happy-switch::after,
+    .happy-agent-members__notice .happy-copy-button::after {
+        position: absolute;
+        inset: min(0px, calc((100% - 44px) / 2));
+        content: "";
+    }
+}
+
+/* ---- Credential import -------------------------------------------------- */
+
+.happy-agent-credential-import {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+}
+
+.happy-agent-credential-import__pending {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    min-height: 52px;
+    color: var(--text-secondary);
+    font-size: 13px;
+    line-height: 18px;
+}
+
+/* The shell choice and "Look again" share one row under the list. */
+.happy-agent-credential-import .happy-agent-credential-import__actions {
+    justify-content: space-between;
+}
+
+.happy-agent-credential-import__actions {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    padding: 8px 0;
+}
+
+.happy-agent-credential-import__list {
+    display: flex;
+    flex-direction: column;
+}
+
+.happy-agent-credential-import__row {
+    box-sizing: border-box;
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    min-height: 52px;
+    padding: 8px 0;
+    border-bottom: 1px solid var(--divider);
+}
+
+/* Rows without a checkbox keep their text in the same column as rows with one. */
+.happy-agent-credential-import__spacer {
+    flex: none;
+    width: 18px;
+}
+
+.happy-agent-credential-import__text {
+    display: flex;
+    flex: 1 1 0%;
+    flex-direction: column;
+    gap: 2px;
+    min-width: 0;
+}
+
+.happy-agent-credential-import__name {
+    overflow: hidden;
+    color: var(--text);
+    font-size: 13px;
+    line-height: 18px;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.happy-agent-credential-import__meta,
+.happy-agent-credential-import__empty {
+    overflow: hidden;
+    color: var(--text-secondary);
+    font-size: 12px;
+    line-height: 16px;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.happy-agent-credential-import__empty {
+    padding: 8px 0;
+}
+
+.happy-agent-credential-import__error {
+    color: var(--status-error);
+    font-size: 12px;
+    line-height: 16px;
+}
+
+.happy-agent-credential-import__scope {
+    flex: none;
+    width: 160px;
+}
+
+/* ---- AI providers ------------------------------------------------------ */
+
+.happy-agent-ai-providers {
+    display: flex;
+    flex-direction: column;
+    gap: 24px;
+}
+
+/* Every pool at the page's head, two to a line in one card, as the
+   providers' cards below: each a 40px dial with its provider and one
+   sentence, clear of the card's edges. */
+.happy-agent-ai-providers__pools {
+    box-sizing: border-box;
+    display: flex;
+    flex-wrap: wrap;
+    gap: 16px 32px;
+    padding: 16px;
+    border: 1px solid var(--divider);
+    border-radius: var(--happy-radius-md);
+    background: var(--surface);
+}
+
+.happy-agent-ai-providers__pools > .happy-cloud-pool-summary {
+    /* Half the line, a lone last one too, so every dial sits in one of two columns. */
+    flex: 0 1 calc(50% - 16px);
+}
+
+/* Whose providers on the leading edge, adding one on the trailing edge. */
+.happy-agent-ai-providers__actions {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+}
+
+.happy-agent-ai-provider-dialogs__text {
+    color: var(--text);
+    font-size: 13px;
+    line-height: 18px;
+}
+
+/* An action's dialog over the page: its note or fields, stacked. */
+.happy-agent-ai-provider-dialogs__dialog {
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+}
+
+.happy-agent-provider-add {
+    display: flex;
+    flex-direction: column;
+    gap: 16px;
+}
+
+.happy-agent-provider-add__field {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 6px;
+}
+
+.happy-agent-provider-add__label {
+    color: var(--text);
+    font-size: 12px;
+    font-weight: 500;
+    line-height: 16px;
+}
+
+.happy-agent-provider-add__text {
+    color: var(--text);
+    font-size: 13px;
+    line-height: 18px;
+}
+
+/* Who or what a dialog over the sheet is about, under its title. */
+.happy-agent-provider-add__subject,
+.happy-agent-provider-add__hint,
+.happy-agent-provider-add__waiting {
+    color: var(--text-secondary);
+    font-size: 12px;
+    line-height: 16px;
+}
+
+.happy-agent-provider-add__link {
+    padding: 0;
+    border: 0;
+    background: transparent;
+    color: var(--text-link);
+    font: inherit;
+    cursor: pointer;
+}
+
+.happy-agent-provider-add__link:hover {
+    text-decoration: underline;
+}
+
+.happy-agent-provider-add__divider {
+    flex: none;
+    height: 1px;
+    background: var(--divider);
+}
+
+.happy-agent-provider-add__waiting,
+.happy-agent-provider-add__row,
+.happy-agent-provider-add__code,
+.happy-agent-provider-add__done {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+}
+
+.happy-agent-provider-add__row {
+    gap: 12px;
+}
+
+.happy-agent-provider-add__sign-in {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+}
+
+/* The vendors: one chip each, its mark and its name. Chosen or not, a chip
+   keeps its box; only its ring is drawn in. */
+.happy-agent-provider-add__vendors {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+}
+
+.happy-agent-provider-add__vendor {
+    box-sizing: border-box;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    height: 36px;
+    padding-inline: 8px 12px;
+    border: 1px solid var(--divider);
+    border-radius: 10px;
+    background: transparent;
+    color: var(--text);
+    font: inherit;
+    cursor: pointer;
+}
+
+.happy-agent-provider-add__vendor:hover {
+    background: var(--happy-hover-fill);
+}
+
+.happy-agent-provider-add__vendor:focus-visible {
+    outline: 2px solid var(--radio-active);
+    outline-offset: 1px;
+}
+
+.happy-agent-provider-add__vendor:disabled {
+    cursor: default;
+    opacity: 0.6;
+}
+
+.happy-agent-provider-add__vendor[aria-checked="true"] {
+    border-color: var(--radio-active);
+    box-shadow: inset 0 0 0 1px var(--radio-active);
+}
+
+.happy-agent-provider-add__vendor-name {
+    font-size: 13px;
+    font-weight: 500;
+    line-height: 18px;
+    white-space: nowrap;
+}
+
+/* "Connect with": one radio row per way, its name over what it runs on. The
+   rows' fill reaches past the text column, so their rings line up with it. */
+.happy-agent-provider-add__options {
+    display: flex;
+    flex-direction: column;
+    align-self: stretch;
+    gap: 2px;
+    margin-inline: -8px;
+}
+
+.happy-agent-provider-add__option {
+    box-sizing: border-box;
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    width: 100%;
+    min-height: 48px;
+    padding: 8px;
+    border: 0;
+    border-radius: var(--happy-hover-radius);
+    background: transparent;
+    color: var(--text);
+    font: inherit;
+    text-align: start;
+    cursor: pointer;
+}
+
+.happy-agent-provider-add__option:hover {
+    background: var(--happy-hover-fill);
+}
+
+.happy-agent-provider-add__option:focus-visible {
+    outline: 2px solid var(--radio-active);
+    outline-offset: 0;
+}
+
+.happy-agent-provider-add__option:disabled {
+    cursor: default;
+}
+
+/* The radio's ring is the same box chosen or not; only its dot is filled in. */
+.happy-agent-provider-add__radio {
+    display: flex;
+    flex: none;
+    align-items: center;
+    justify-content: center;
+    width: 16px;
+    height: 16px;
+    box-sizing: border-box;
+    border: 1px solid var(--radio-inactive);
+    border-radius: var(--happy-radius-pill);
+}
+
+.happy-agent-provider-add__radio::after {
+    content: "";
+    width: 8px;
+    height: 8px;
+    border-radius: var(--happy-radius-pill);
+    background: transparent;
+}
+
+.happy-agent-provider-add__option[aria-checked="true"] .happy-agent-provider-add__radio {
+    border-color: var(--radio-active);
+}
+
+.happy-agent-provider-add__option[aria-checked="true"] .happy-agent-provider-add__radio::after {
+    background: var(--radio-active);
+}
+
+.happy-agent-provider-add__option-text {
+    display: flex;
+    flex: 1 1 0%;
+    flex-direction: column;
+    gap: 2px;
+    min-width: 0;
+}
+
+.happy-agent-provider-add__option-name {
+    font-size: 13px;
+    font-weight: 500;
+    line-height: 18px;
+}
+
+.happy-agent-provider-add__option-detail {
+    color: var(--text-secondary);
+    font-size: 12px;
+    line-height: 16px;
+}
+
+/* Headers: a name, its masked value and a way to take it out, per row. */
+.happy-agent-provider-headers {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+}
+
+.happy-agent-provider-headers__row {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+}
+
+.happy-agent-provider-headers__row > :first-child {
+    flex: 2 1 0%;
+    min-width: 0;
+}
+
+.happy-agent-provider-headers__row > :nth-child(2) {
+    flex: 3 1 0%;
+    min-width: 0;
+}
+
+/* "Add header" starts where the fields do; a ghost button's own padding is taken back. */
+.happy-agent-provider-headers__add {
+    display: flex;
+    margin-inline-start: -8px;
+}
+
+.happy-agent-provider-headers__stored {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+}
+
+.happy-agent-provider-add__user-code {
+    font-family: var(--happy-font-mono);
+    font-size: 20px;
+    font-weight: 600;
+    letter-spacing: 0.08em;
+    line-height: 28px;
+    user-select: all;
+}
+
+.happy-agent-provider-add__done {
+    min-height: 52px;
+    color: var(--text);
+    font-size: 14px;
+    line-height: 20px;
+}
+
+.happy-agent-provider-add__done .happy-icon {
+    color: var(--status-connected);
+}
+
+/* ---- Nodes ------------------------------------------------------------- */
+
+/* One node reads as the same kind of card a provider does: they are both a
+   thing this HappyAgent is connected to, listed with what it currently reports. */
+.happy-agent-node {
+    box-sizing: border-box;
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+    padding: 16px;
+    background: var(--surface-high);
+    border: 1px solid var(--divider);
+    border-radius: 10px;
+}
+
+.happy-agent-node__header {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+}
+
+.happy-agent-node__identity {
+    display: flex;
+    align-items: center;
+    flex: 1 1 0%;
+    gap: 12px;
+    min-width: 0;
+}
+
+.happy-agent-node__glyph {
+    box-sizing: border-box;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    flex: none;
+    width: 32px;
+    height: 32px;
+    /* An independent rounded tile inside the 16px card padding, so it parallels
+       no outer curve and carries its own 8px radius. */
+    border-radius: 8px;
+    background: var(--surface);
+    border: 1px solid var(--divider);
+    color: var(--text-secondary);
+}
+
+.happy-agent-node[data-state="connected"] .happy-agent-node__glyph {
+    color: var(--text);
+}
+
+.happy-agent-node__naming {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    min-width: 0;
+}
+
+.happy-agent-node__name {
+    overflow: hidden;
+    color: var(--text);
+    font-size: 14px;
+    font-weight: 600;
+    line-height: 18px;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.happy-agent-node__meta {
+    overflow: hidden;
+    color: var(--text-secondary);
+    font-size: 12px;
+    line-height: 16px;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.happy-agent-node__message {
+    margin: 0;
+    color: var(--text-secondary);
+    font-size: 12px;
+    line-height: 16px;
+}
+
+/* What this window actually holds from the machine, as distinct from the state
+   of the link above it. Accent ink because it is the good case, and the only
+   line on the card that is about this window rather than about the host. */
+.happy-agent-node__work {
+    display: block;
+    color: var(--text-link);
+    font-size: 12px;
+    line-height: 16px;
+}
+
+/* The host's own identity is a fact about this machine rather than a card of
+   its own, so it sits above the transports as one labelled line. */
+.happy-agent-node__host {
+    display: flex;
+    align-items: baseline;
+    gap: 8px;
+    min-width: 0;
+}
+
+.happy-agent-node__host-label {
+    flex: none;
+    color: var(--text-secondary);
+    font-size: 12px;
+    line-height: 16px;
+}
+
+.happy-agent-node__host-value {
+    overflow: hidden;
+    color: var(--text);
+    font-family: var(--happy-font-mono);
+    font-size: 12px;
+    line-height: 16px;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+/*
+ * The profile is a category of settings like every other one in this window:
+ * its fields are one inset group of rows, with its notices above the group and
+ * its Revert and Save under it.
+ */
+.happy-agent-profile {
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+    margin: 0;
+}
+
+/* Trailing, and never squeezed: the naming column absorbs a narrow window. */
+.happy-agent-profile__keys.happy-button {
+    flex: none;
+    margin-left: auto;
+}
+
+/* Wide enough for an email address, which is the longest thing either field
+   holds, and fixed so the two rows' controls line up with each other. */
+.happy-agent-profile__field {
+    width: 260px;
+}
+
+/* The revealed secret key. It is the one piece of text on this screen that must
+   be transcribed exactly, so it is set in the mono face and given a frame of its
+   own rather than sitting inline in a row's description. */
+.happy-agent-profile__secret {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    box-sizing: border-box;
+    width: 100%;
+    padding: 10px 8px 10px 12px;
+    border: 1px solid var(--divider);
+    border-radius: 8px;
+    background: var(--surface-high);
+}
+
+.happy-agent-profile__secret > code {
+    color: var(--text);
+    font-family: var(--happy-font-mono);
+    font-size: 13px;
+    letter-spacing: 0.02em;
+    overflow-wrap: anywhere;
+    user-select: text;
+}
+
+.happy-agent-profile__actions {
+    display: flex;
+    align-items: center;
+    justify-content: flex-end;
+    gap: 8px;
+}
+
+/* Remove leads and the picker trails, so the picker stays at the row's edge
+   whether or not there is a photo to remove. */
+.happy-agent-profile__photo-actions {
+    display: flex;
+    flex: none;
+    align-items: center;
+    gap: 8px;
+}
+
+.happy-agent-settings-status {
+    display: inline-flex;
+    flex: none;
+    align-items: center;
+    gap: 6px;
+    color: var(--text-secondary);
+    font-size: 13px;
+    line-height: 18px;
+    white-space: nowrap;
+}
+
+.happy-agent-settings-status__dot {
+    flex: none;
+    width: 7px;
+    height: 7px;
+    border-radius: 50%;
+    background: var(--status-default);
+}
+
+.happy-agent-settings-status[data-variant="success"] .happy-agent-settings-status__dot {
+    background: var(--status-connected);
+}
+
+.happy-agent-settings-status[data-variant="info"] .happy-agent-settings-status__dot {
+    background: var(--status-connecting);
+}
+
+.happy-agent-settings-status[data-variant="warning"] .happy-agent-settings-status__dot {
+    background: var(--box-warning-text);
+}
+
+.happy-agent-settings-status[data-variant="danger"] .happy-agent-settings-status__dot {
+    background: var(--status-error);
+}
+
+.happy-agent-settings-status[data-variant="accent"] .happy-agent-settings-status__dot {
+    background: var(--text-link);
+}
+
+/* ---- Team's own providers ------------------------------------------------ */
+
+.happy-agent-provider__add {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    padding: 12px 0;
+}
+
+.happy-agent-provider__add-note {
+    color: var(--text-secondary);
+    font-size: 12px;
+    line-height: 16px;
+}
+
+.happy-agent-custom-provider__form {
+    display: flex;
+    flex-direction: column;
+    gap: 16px;
+}
+
+.happy-agent-custom-provider__pair {
+    display: flex;
+    gap: 12px;
+}
+
+.happy-agent-custom-provider__pair > * {
+    flex: 1 1 0%;
+    min-width: 0;
+}
+
+.happy-agent-custom-provider__models {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+}
+
+.happy-agent-custom-provider__models-title {
+    color: var(--text);
+    font-size: 13px;
+    font-weight: 600;
+    line-height: 18px;
+}
+
+.happy-agent-custom-provider__model {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+}
+
+.happy-agent-custom-provider__model > :nth-child(1),
+.happy-agent-custom-provider__model > :nth-child(2) {
+    flex: 2 1 0%;
+    min-width: 0;
+}
+
+.happy-agent-custom-provider__model > :nth-child(3) {
+    flex: 1 1 0%;
+    min-width: 0;
+}
+
+.happy-agent-custom-provider__model > :nth-child(4) {
+    flex: none;
+}
+
+.happy-agent-custom-provider__models-add {
+    display: flex;
+}
+
+.happy-agent-custom-provider__remove {
+    margin-inline-end: auto;
+}
+
+.happy-agent-custom-provider__confirm {
+    flex: 1 1 auto;
+    min-width: 0;
+    color: var(--text-secondary);
+    font-size: 13px;
+    line-height: 18px;
+}
+
+/* ---- Repositories -------------------------------------------------------- */
+
+.happy-agent-repositories__empty {
+    display: flex;
+    flex: 1 1 auto;
+    align-items: center;
+    justify-content: center;
+    min-height: 360px;
+}
+
+.happy-agent-repositories__list {
+    display: flex;
+    flex-direction: column;
+}
+
+.happy-agent-repositories__row {
+    box-sizing: border-box;
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    width: 100%;
+    min-height: 56px;
+    padding: 8px 0;
+    border: 0;
+    border-bottom: 1px solid var(--divider);
+    background: none;
+    color: var(--text-secondary);
+    font: inherit;
+    text-align: start;
+    cursor: pointer;
+}
+
+.happy-agent-repositories__row:hover .happy-agent-repositories__name {
+    text-decoration: underline;
+}
+
+.happy-agent-repositories__text {
+    display: flex;
+    flex: 1 1 0%;
+    flex-direction: column;
+    gap: 2px;
+    min-width: 0;
+}
+
+.happy-agent-repositories__name {
+    overflow: hidden;
+    color: var(--text);
+    font-size: 13px;
+    line-height: 18px;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.happy-agent-repositories__meta,
+.happy-agent-repositories__access {
+    overflow: hidden;
+    color: var(--text-secondary);
+    font-size: 12px;
+    line-height: 16px;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.happy-agent-repositories__access {
+    flex: none;
+}
+
+.happy-agent-repositories__access[data-access="reachable"] {
+    color: var(--status-connected);
+}
+
+.happy-agent-repositories__access[data-access="failed"] {
+    color: var(--status-error);
+}
+
+.happy-agent-repositories__access[data-access="warning"] {
+    color: var(--box-warning-text);
+}
+
+.happy-agent-repositories__plugin-tag {
+    display: flex;
+    flex: none;
+    align-items: center;
+    gap: 6px;
+    color: var(--text-secondary);
+    font-size: 12px;
+    line-height: 16px;
+}
+
+.happy-agent-repositories__actions,
+.happy-agent-repositories__check-row {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    padding: 8px 0;
+}
+
+.happy-agent-repositories__form {
+    display: flex;
+    flex-direction: column;
+    gap: 16px;
+}
+
+.happy-agent-repositories__check {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    min-width: 0;
+    color: var(--text-secondary);
+    font-size: 12px;
+    line-height: 16px;
+}
+
+.happy-agent-repositories__check[data-state="ok"] {
+    color: var(--status-connected);
+}
+
+.happy-agent-repositories__url {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    min-width: 0;
+}
+
+.happy-agent-repositories__url code {
+    flex: 1 1 0%;
+    min-width: 0;
+    overflow: hidden;
+    color: var(--text-secondary);
+    font-family: var(--happy-font-mono);
+    font-size: 12px;
+    line-height: 16px;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.happy-agent-repositories__inline {
+    display: flex;
+    align-items: flex-end;
+    gap: 8px;
+}
+
+.happy-agent-repositories__facts {
+    display: flex;
+    flex-wrap: wrap;
+    row-gap: 8px;
+    font-size: 13px;
+    line-height: 18px;
+}
+
+.happy-agent-repositories__facts > :nth-child(odd) {
+    flex: 0 0 140px;
+    color: var(--text-secondary);
+}
+
+.happy-agent-repositories__facts > :nth-child(even) {
+    flex: 1 0 calc(100% - 140px);
+    color: var(--text);
+}
+
+.happy-agent-repositories__credential {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+}
+
+.happy-agent-repositories__credential-action {
+    display: flex;
+}
+
+.happy-agent-repositories__plugin-section {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+}
+
+.happy-agent-repositories__plugin {
+    box-sizing: border-box;
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    min-height: 52px;
+    padding: 8px 0;
+    border-top: 1px solid var(--divider);
+    border-bottom: 1px solid var(--divider);
+}
+
+.happy-agent-repositories__note {
+    color: var(--text-secondary);
+    font-size: 12px;
+    line-height: 16px;
+}
+
+.happy-agent-repositories__danger {
+    box-sizing: border-box;
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    min-height: 52px;
+    padding: 8px 0;
+    border-bottom: 1px solid var(--divider);
+}
+
+.happy-agent-repositories__danger {
+    border-top: 1px solid var(--divider);
+    border-bottom: 0;
+}
+
+.happy-agent-repositories__confirm {
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+}
+
+.happy-agent-repositories__confirm p {
+    margin: 0;
+    color: var(--text-secondary);
+    font-size: 13px;
+    line-height: 18px;
+}
+
+/* ---- Compute ------------------------------------------------------------- */
+
+.happy-agent-compute__empty {
+    display: flex;
+    flex: 1 1 auto;
+    align-items: center;
+    justify-content: center;
+    min-height: 360px;
+}
+
+.happy-agent-compute__list {
+    display: flex;
+    flex-direction: column;
+}
+
+.happy-agent-compute__row {
+    box-sizing: border-box;
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    width: 100%;
+    min-height: 56px;
+    padding: 8px 0;
+    border-bottom: 1px solid var(--divider);
+}
+
+.happy-agent-compute__text {
+    display: flex;
+    flex: 1 1 0%;
+    flex-direction: column;
+    gap: 2px;
+    min-width: 0;
+}
+
+.happy-agent-compute__title {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    min-width: 0;
+}
+
+.happy-agent-compute__name {
+    overflow: hidden;
+    color: var(--text);
+    font-size: 13px;
+    line-height: 18px;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.happy-agent-compute__meta,
+.happy-agent-compute__description,
+.happy-agent-compute__warning,
+.happy-agent-compute__status {
+    overflow: hidden;
+    color: var(--text-secondary);
+    font-size: 12px;
+    line-height: 16px;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.happy-agent-compute__meta[data-wrap] {
+    white-space: normal;
+}
+
+.happy-agent-compute__description {
+    color: var(--text);
+}
+
+.happy-agent-compute__warning {
+    color: var(--box-warning-text);
+}
+
+/* Who a machine is for, and whose it is: a word in a quiet pill, in sentence case. */
+.happy-agent-compute__tag {
+    flex: none;
+    padding: 0 6px;
+    border: 1px solid var(--radio-inactive);
+    border-radius: var(--happy-radius-pill);
+    color: var(--text-secondary);
+    font-size: 11px;
+    font-weight: 500;
+    line-height: 16px;
+}
+
+.happy-agent-compute__tag[data-owner="reader"] {
+    border-color: var(--radio-active);
+    color: var(--text-link);
+}
+
+.happy-agent-compute__row-actions {
+    display: flex;
+    flex: none;
+    align-items: center;
+    gap: 8px;
+}
+
+.happy-agent-compute__status {
+    display: flex;
+    flex: none;
+    align-items: center;
+    gap: 6px;
+    width: 76px;
+}
+
+.happy-agent-compute__dot {
+    flex: none;
+    width: 8px;
+    height: 8px;
+    border-radius: 50%;
+    background-color: var(--status-default);
+}
+
+.happy-agent-compute__status[data-status="online"] {
+    color: var(--status-connected);
+}
+
+.happy-agent-compute__status[data-status="online"] .happy-agent-compute__dot {
+    background-color: var(--status-connected);
+}
+
+.happy-agent-compute__status[data-status="full"] {
+    color: var(--box-warning-text);
+}
+
+.happy-agent-compute__status[data-status="full"] .happy-agent-compute__dot {
+    background-color: var(--box-warning-border);
+}
+
+.happy-agent-compute__status[data-status="draining"] .happy-agent-compute__dot,
+.happy-agent-compute__status[data-status="enrolling"] .happy-agent-compute__dot {
+    background-color: var(--status-connecting);
+}
+
+.happy-agent-compute__none {
+    padding: 12px 0;
+    border-bottom: 1px solid var(--divider);
+    color: var(--text-secondary);
+    font-size: 13px;
+    line-height: 18px;
+}
+
+.happy-agent-compute__actions {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    padding: 8px 0;
+}
+
+.happy-agent-compute__form {
+    display: flex;
+    flex-direction: column;
+    gap: 16px;
+}
+
+.happy-agent-compute__summary,
+.happy-agent-compute__agents {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    min-width: 0;
+}
+
+.happy-agent-compute__heading {
+    color: var(--text);
+    font-size: 12px;
+    font-weight: 600;
+    line-height: 16px;
+}
+
+.happy-agent-compute__agent {
+    box-sizing: border-box;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    min-height: 40px;
+    padding: 4px 0;
+    border-bottom: 1px solid var(--divider);
+}
+
+/* Deleting a computer, set apart below its fields. */
+.happy-agent-compute__danger {
+    box-sizing: border-box;
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    min-height: 52px;
+    padding: 8px 0 0;
+    border-top: 1px solid var(--divider);
+}
+
+.happy-agent-compute__options {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+}
+
+.happy-agent-compute__option {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    width: 100%;
+    padding: 8px;
+    border: 0;
+    border-radius: var(--happy-radius-sm);
+    background: transparent;
+    color: var(--text);
+    font: inherit;
+    text-align: left;
+    cursor: pointer;
+}
+
+.happy-agent-compute__option:hover:not(:disabled) {
+    background: var(--surface-ripple);
+}
+
+.happy-agent-compute__option[aria-checked="true"] {
+    background: var(--surface-selected);
+}
+
+.happy-agent-compute__option:disabled {
+    cursor: default;
+}
+
+.happy-agent-compute__option:disabled .happy-agent-compute__option-label,
+.happy-agent-compute__option:disabled .happy-agent-compute__option-description,
+.happy-agent-compute__option:disabled .happy-agent-compute__radio {
+    opacity: 0.45;
+}
+
+.happy-agent-compute__option:focus-visible {
+    outline: 2px solid var(--radio-active);
+    outline-offset: -2px;
+}
+
+/* The radio's ring is the same box chosen or not; only its dot is filled in. */
+.happy-agent-compute__radio {
+    display: flex;
+    flex: none;
+    align-items: center;
+    justify-content: center;
+    width: 16px;
+    height: 16px;
+    border: 1px solid var(--radio-inactive);
+    border-radius: var(--happy-radius-pill);
+}
+
+.happy-agent-compute__radio::after {
+    content: "";
+    width: 8px;
+    height: 8px;
+    border-radius: var(--happy-radius-pill);
+    background: transparent;
+}
+
+.happy-agent-compute__option[aria-checked="true"] .happy-agent-compute__radio {
+    border-color: var(--radio-active);
+}
+
+.happy-agent-compute__option[aria-checked="true"] .happy-agent-compute__radio::after {
+    background: var(--radio-active);
+}
+
+.happy-agent-compute__option-text {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    min-width: 0;
+}
+
+.happy-agent-compute__option-line {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+}
+
+.happy-agent-compute__option-label {
+    font-size: 13px;
+    font-weight: 600;
+    line-height: 20px;
+}
+
+.happy-agent-compute__option-lock {
+    color: var(--text-secondary);
+    font-size: 12px;
+    line-height: 16px;
+}
+
+.happy-agent-compute__option-description {
+    color: var(--text-secondary);
+    font-size: 12px;
+    line-height: 16px;
+}
+
+.happy-agent-compute__concurrency {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+}
+
+.happy-agent-compute__field-label {
+    color: var(--text);
+    font-size: 13px;
+    font-weight: 600;
+    line-height: 16px;
+}
+
+/* "Limit to [N] agents at once": the radio is the label's button; the row is the option. */
+.happy-agent-compute__limit {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    border-radius: var(--happy-radius-sm);
+}
+
+.happy-agent-compute__limit > .happy-agent-compute__option {
+    flex: none;
+    width: auto;
+    padding-right: 0;
+}
+
+.happy-agent-compute__limit > .happy-agent-compute__option,
+.happy-agent-compute__limit > .happy-agent-compute__option:hover:not(:disabled),
+.happy-agent-compute__limit > .happy-agent-compute__option[aria-checked="true"] {
+    background: transparent;
+}
+
+.happy-agent-compute__limit:hover:not(:has(> .happy-agent-compute__option:disabled)) {
+    background: var(--surface-ripple);
+}
+
+.happy-agent-compute__limit:has(> .happy-agent-compute__option[aria-checked="true"]) {
+    background: var(--surface-selected);
+}
+
+.happy-agent-compute__limit-field {
+    flex: none;
+    width: 64px;
+}
+
+.happy-agent-compute__limit-unit {
+    color: var(--text);
+    font-size: 13px;
+    line-height: 20px;
+}
+
+.happy-agent-compute__note {
+    margin: 0;
+    color: var(--text-secondary);
+    font-size: 13px;
+    line-height: 18px;
+}
+
+.happy-agent-compute__command {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    min-width: 0;
+}
+
+.happy-agent-compute__command-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    color: var(--text);
+    font-size: 12px;
+    font-weight: 600;
+    line-height: 16px;
+}
+
+/* The command is the whole point of the dialog, so its copy is always shown. */
+.happy-agent-compute__copy.happy-copy-button {
+    opacity: 1;
+}
+
+.happy-agent-compute__command-text {
+    box-sizing: border-box;
+    display: block;
+    padding: 10px 12px;
+    border-radius: 8px;
+    background-color: var(--surface-selected);
+    color: var(--text);
+    font-family: var(--happy-font-mono);
+    font-size: 12px;
+    line-height: 18px;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+    user-select: text;
+}
+
+/* One settings page alone, without the category column: the header band over
+   its scrolling body, filling whatever holds it. */
+.happy-agent-settings__page {
+    display: flex;
+    flex-direction: column;
+    width: 100%;
+    height: 100%;
+    min-width: 0;
+    background: var(--groupped-background);
+    color: var(--text);
+    font-family: var(--happy-font-ui);
+}
+
+/* The categories, as a phone shows them: the column takes the whole pane. */
+.happy-agent-settings__page[data-pane="categories"] > .happy-sidebar {
+    flex: 1 1 auto;
+    width: 100%;
+}
+
+.happy-agent-provider-connect__copy {
+    color: var(--text-secondary);
+    font-size: 13px;
+    line-height: 18px;
+}

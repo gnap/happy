@@ -29,6 +29,10 @@ const usageDataSchema = z.object({
     // Real provider-reported model from assistant message (e.g. "claude-sonnet-5").
     // Unlike the configured model code, this reflects what the provider actually used.
     model: z.string().optional(),
+    // The provider's model-usage key the turn was accounted under (the configured
+    // code, e.g. "glm-5.3-mb"). `model` can be a display alias of the same model.
+    model_key: z.string().optional(),
+    modelKey: z.string().optional(),
 });
 
 export type UsageData = z.infer<typeof usageDataSchema>;
@@ -78,6 +82,18 @@ const agentEventSchema = z.discriminatedUnion('type', [z.object({
 }), z.object({
     type: z.literal('ready'),
 }), z.object({
+    type: z.literal('queue'),
+    size: z.number().int().nonnegative(),
+}), z.object({
+    type: z.literal('prompt-state'),
+    prompt: z.string(),
+    state: z.enum(['queued', 'steered', 'started']),
+}), z.object({
+    type: z.literal('turn-start'),
+    turn: z.string(),
+    prompt: z.string().optional(),
+    origin: z.string().optional(),
+}), z.object({
     type: z.literal('permission-result'),
     call: z.string(),
     status: z.enum(['approved', 'denied', 'canceled']),
@@ -91,6 +107,15 @@ const agentEventSchema = z.discriminatedUnion('type', [z.object({
     call: z.string(),
     tool: z.string(),
     input: z.unknown().optional(),
+}), z.object({
+    type: z.literal('safeguard'),
+    kind: z.enum(['stopped', 'fallback']),
+    originalModel: z.string().optional(),
+    fallbackModel: z.string().optional(),
+    category: z.string().optional(),
+    explanation: z.string().optional(),
+    scope: z.enum(['session', 'message']).optional(),
+    detail: z.string().optional(),
 })]);
 export type AgentEvent = z.infer<typeof agentEventSchema>;
 
@@ -118,6 +143,11 @@ const sessionToolCallEndEventSchema = z.object({
     t: z.literal('tool-call-end'),
     call: z.string(),
     result: z.union([z.string(), z.record(z.string(), z.unknown()), z.array(z.unknown())]).optional(),
+    /**
+     * Set by a producer that had to send a structured result as a string for a
+     * string-only reader. The mark keeps a plain string result unambiguous.
+     */
+    resultEncoding: z.literal('json').optional(),
 });
 
 const sessionFileEventSchema = z.object({
@@ -125,6 +155,7 @@ const sessionFileEventSchema = z.object({
     ref: z.string(),
     name: z.string(),
     size: z.number(),
+    mimeType: z.string().optional(),
     image: z.object({
         width: z.number(),
         height: z.number(),
@@ -134,6 +165,8 @@ const sessionFileEventSchema = z.object({
 
 const sessionTurnStartEventSchema = z.object({
     t: z.literal('turn-start'),
+    prompt: z.string().min(1).optional(),
+    origin: z.string().min(1).optional(),
 });
 
 const sessionStartEventSchema = z.object({
@@ -168,11 +201,15 @@ const sessionUsagePayloadSchema = z.object({
     }).optional(),
     // Real provider-reported model from assistant message (e.g. "claude-sonnet-5").
     model: z.string().optional(),
+    // The configured/provider model code the result's modelUsage named.
+    model_key: z.string().optional(),
+    modelKey: z.string().optional(),
 });
 
 const sessionTurnEndEventSchema = z.object({
     t: z.literal('turn-end'),
     status: z.enum(['completed', 'failed', 'cancelled']),
+    reason: z.enum(['completed', 'steering', 'aborted', 'error', 'compaction']).optional(),
     usage: sessionUsagePayloadSchema.optional(),
     // /context snapshot from backgroundContextFetcher — authoritative context usage
     contextUsage: z.object({
@@ -194,6 +231,12 @@ const sessionTurnEndEventSchema = z.object({
 
 const sessionStopEventSchema = z.object({
     t: z.literal('stop'),
+});
+
+const sessionPromptStateEventSchema = z.object({
+    t: z.literal('prompt-state'),
+    prompt: z.string().min(1),
+    state: z.enum(['queued', 'steered', 'started']),
 });
 
 /** Permission result event — embeds permission decisions into the replayable message stream. */
@@ -240,6 +283,23 @@ const sessionGoalStatusEventSchema = z.object({
     tokens: z.number().int().nonnegative().optional(),
 });
 
+/**
+ * A provider safeguard refused a request and the harness kept going. Mirrors
+ * `sessionSafeguardEventSchema` in @slopus/happy-wire. Claude records these as `system`
+ * messages (`model_refusal_fallback` and the informational notice before it); without this
+ * envelope the App only saw the header's model change, with no explanation.
+ */
+const sessionSafeguardEventSchema = z.object({
+    t: z.literal('safeguard'),
+    kind: z.enum(['stopped', 'fallback']),
+    originalModel: z.string().optional(),
+    fallbackModel: z.string().optional(),
+    category: z.string().optional(),
+    explanation: z.string().optional(),
+    scope: z.enum(['session', 'message']).optional(),
+    detail: z.string().optional(),
+});
+
 const sessionEventSchema = z.discriminatedUnion('t', [
     sessionTextEventSchema,
     sessionServiceMessageEventSchema,
@@ -250,9 +310,11 @@ const sessionEventSchema = z.discriminatedUnion('t', [
     sessionStartEventSchema,
     sessionTurnEndEventSchema,
     sessionStopEventSchema,
+    sessionPromptStateEventSchema,
     sessionPermissionResultEventSchema,
     sessionPermissionRequestEventSchema,
     sessionGoalStatusEventSchema,
+    sessionSafeguardEventSchema,
 ]);
 
 const sessionEnvelopeSchema = z.object({
@@ -260,10 +322,15 @@ const sessionEnvelopeSchema = z.object({
     time: z.number(),
     role: z.enum(['user', 'agent']),
     turn: z.string().optional(),
+    /** How a user prompt was consumed: injected into the running turn, or queued. */
+    delivery: z.enum(['steer', 'queue']).optional(),
     subagent: z.string().refine((value) => isCuid(value), {
         message: 'subagent must be a cuid2 value',
     }).optional(),
     taskCall: z.string().optional(),
+    /** Underlying provider message id, used by native readers for fork points. */
+    claudeUuid: z.string().optional(),
+    codexItemId: z.string().optional(),
     /**
      * Usage of the API call that produced this envelope. Sent only on the first envelope of a
      * main-thread inference; turn-end later carries the authoritative rollup.
@@ -619,7 +686,7 @@ const rawRecordSchema = z.preprocess(
             content: z.union([
                 z.object({
                     type: z.literal('text'),
-                    text: z.string()
+                    text: z.string(),
                 }),
                 z.object({
                     type: z.literal('content'),
@@ -744,6 +811,8 @@ export type NormalizedMessage = ({
     /** Server-assigned seq — unique per message. Used for cache dedup. */
     seq?: number,
     isSidechain: boolean,
+    /** The sub-agent stream this envelope belongs to, when the protocol says. */
+    subagent?: string,
     /**
      * The writer's own `(site, n)` stamp, when the record carries one.
      *
@@ -788,13 +857,17 @@ function toEnvelopeUsage(raw: z.infer<typeof sessionUsagePayloadSchema>): UsageD
     const outputTokens = raw.output_tokens ?? raw.outputTokens;
     return {
         input_tokens: inputTokens ?? 0,
-        ...(outputTokens !== undefined ? { output_tokens: outputTokens } : {}),
+        // A live inference envelope reports 0 output for every content block. The
+        // CLI now fills that field for string-only readers; keep it out of the App's
+        // usage update so the last known output survives until the turn-end rollup.
+        ...(typeof outputTokens === 'number' && outputTokens > 0 ? { output_tokens: outputTokens } : {}),
         cache_creation_input_tokens: cacheCreation,
         cache_read_input_tokens: cacheRead,
         contextSize: raw.contextSize ?? raw.context_size,
         context_window_tokens: raw.context_window_tokens ?? raw.contextWindowTokens,
         cache_creation: raw.cache_creation,
         ...(raw.model ? { model: raw.model } : {}),
+        ...((raw.model_key ?? raw.modelKey) ? { model_key: raw.model_key ?? raw.modelKey } : {}),
     };
 }
 
@@ -805,13 +878,18 @@ function normalizeSessionEnvelope(
     meta: MessageMeta | undefined,
 ): NormalizedMessage | null {
     const normalized = normalizeSessionEnvelopeContent(envelope, localId, createdAt, meta);
+    // Keep the sub-agent identity on the normalized row: the reducer still treats taskCall as the
+    // parent link, but the sub-agent chat page and its live subscription filter by this id.
+    const tagged = normalized !== null && envelope.subagent !== undefined
+        ? { ...normalized, subagent: envelope.subagent }
+        : normalized;
     // The envelope-level usage is the live per-inference report; turn-end keeps its own
     // (authoritative) copy inside ev. Attach it to whatever visible message the envelope became.
-    if (!normalized || envelope.usage === undefined || normalized.role !== 'agent') {
-        return normalized;
+    if (!tagged || envelope.usage === undefined || tagged.role !== 'agent') {
+        return tagged;
     }
     const usage = toEnvelopeUsage(envelope.usage);
-    return usage ? { ...normalized, usage } : normalized;
+    return usage ? { ...tagged, usage } : tagged;
 }
 
 function normalizeSessionEnvelopeContent(
@@ -834,7 +912,36 @@ function normalizeSessionEnvelopeContent(
     const contentUUID = envelope.id;
 
     if (envelope.ev.t === 'turn-start') {
-        return null;
+        return {
+            id: messageId,
+            localId,
+            createdAt: messageCreatedAt,
+            role: 'event',
+            isSidechain: false,
+            content: {
+                type: 'turn-start',
+                turn: envelope.turn ?? '',
+                ...(envelope.ev.prompt ? { prompt: envelope.ev.prompt } : {}),
+                ...(envelope.ev.origin ? { origin: envelope.ev.origin } : {}),
+            },
+            meta,
+        } satisfies NormalizedMessage;
+    }
+
+    if (envelope.ev.t === 'prompt-state') {
+        return {
+            id: messageId,
+            localId,
+            createdAt: messageCreatedAt,
+            role: 'event',
+            isSidechain: false,
+            content: {
+                type: 'prompt-state',
+                prompt: envelope.ev.prompt,
+                state: envelope.ev.state,
+            },
+            meta,
+        } satisfies NormalizedMessage;
     }
 
     if (envelope.ev.t === 'start' || envelope.ev.t === 'stop') {
@@ -854,6 +961,7 @@ function normalizeSessionEnvelopeContent(
             || contextWindowTokens !== undefined
         );
         const rawModel = (rawUsage as any)?.model as string | undefined;
+        const rawModelKey = ((rawUsage as any)?.model_key ?? (rawUsage as any)?.modelKey) as string | undefined;
         const normalizedUsage: UsageData | undefined = hasUsage
             ? {
                 input_tokens: inputTokens ?? 0,
@@ -867,6 +975,7 @@ function normalizeSessionEnvelopeContent(
                 context_window_tokens: contextWindowTokens,
                 cache_creation: (rawUsage as any)?.cache_creation,
                 ...(rawModel ? { model: rawModel } : {}),
+                ...(rawModelKey ? { model_key: rawModelKey } : {}),
             }
             : undefined;
         return {
@@ -876,7 +985,11 @@ function normalizeSessionEnvelopeContent(
             role: 'event',
             isSidechain: false,
             content: { type: 'ready' },
-            meta,
+            meta: {
+                ...(meta ?? {}),
+                ...(envelope.turn ? { turn: envelope.turn } : {}),
+                ...(envelope.ev.reason ? { turnReason: envelope.ev.reason } : {}),
+            },
             ...(normalizedUsage ? { usage: normalizedUsage } : {}),
             ...(envelope.ev.contextUsage ? { contextUsage: envelope.ev.contextUsage } : {}),
         } satisfies NormalizedMessage;
@@ -924,13 +1037,19 @@ function normalizeSessionEnvelopeContent(
             if (!isPeer && !isSessionProtocolSendEnabled()) {
                 return null;
             }
-            const userMeta = isPeer
-                ? {
+            const userMeta = (meta === undefined && !envelope.turn && !envelope.delivery && !isPeer)
+                ? undefined
+                : {
                     ...(meta ?? {}),
-                    origin: 'peer' as const,
-                    ...(envelope.peerFrom ? { peerFrom: envelope.peerFrom } : {}),
-                }
-                : meta;
+                    ...(envelope.turn ? { turn: envelope.turn } : {}),
+                    ...(envelope.delivery ? { delivery: envelope.delivery } : {}),
+                    ...(isPeer
+                        ? {
+                            origin: 'peer' as const,
+                            ...(envelope.peerFrom ? { peerFrom: envelope.peerFrom } : {}),
+                        }
+                        : {}),
+                };
             return {
                 id: messageId,
                 localId,
@@ -999,6 +1118,18 @@ function normalizeSessionEnvelopeContent(
     }
 
     if (envelope.ev.t === 'tool-call-end') {
+        // A producer may JSON-encode a structured result for a string-only reader
+        // (the native client). The mark is what keeps a real string result—one that
+        // happens to look like JSON—from being parsed by mistake.
+        let result: unknown = envelope.ev.result ?? null;
+        if (envelope.ev.resultEncoding === 'json' && typeof result === 'string') {
+            try {
+                result = JSON.parse(result);
+            } catch {
+                // Keep the original string; an older or partial producer may have
+                // marked a value it did not actually JSON-encode.
+            }
+        }
         return {
             id: messageId,
             localId,
@@ -1008,7 +1139,7 @@ function normalizeSessionEnvelopeContent(
             content: [{
                 type: 'tool-result',
                 tool_use_id: envelope.ev.call,
-                content: envelope.ev.result ?? null,
+                content: result,
                 is_error: false,
                 uuid: contentUUID,
                 parentUUID
@@ -1087,6 +1218,28 @@ function normalizeSessionEnvelopeContent(
                 call: envelope.ev.call,
                 tool: envelope.ev.tool,
                 input: envelope.ev.input,
+            },
+            meta,
+        } satisfies NormalizedMessage;
+    }
+
+    if (envelope.ev.t === 'safeguard') {
+        const ev = envelope.ev;
+        return {
+            id: messageId,
+            localId,
+            createdAt: messageCreatedAt,
+            role: 'event',
+            isSidechain: false,
+            content: {
+                type: 'safeguard',
+                kind: ev.kind,
+                ...(ev.originalModel ? { originalModel: ev.originalModel } : {}),
+                ...(ev.fallbackModel ? { fallbackModel: ev.fallbackModel } : {}),
+                ...(ev.category ? { category: ev.category } : {}),
+                ...(ev.explanation ? { explanation: ev.explanation } : {}),
+                ...(ev.scope ? { scope: ev.scope } : {}),
+                ...(ev.detail ? { detail: ev.detail } : {}),
             },
             meta,
         } satisfies NormalizedMessage;

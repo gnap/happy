@@ -22,7 +22,7 @@ const INFO = new TextEncoder().encode('happy-relay-v1');
 const HASH_LEN = 32;
 
 /** RFC 5869 with SHA-256: extract, then expand. */
-async function hkdfSha256(ikm: Uint8Array, info: Uint8Array, length: number, crypto: RelayCrypto): Promise<Uint8Array> {
+export async function hkdfSha256(ikm: Uint8Array, info: Uint8Array, length: number, crypto: RelayCrypto): Promise<Uint8Array> {
     const prk = await crypto.hmacSha256(new Uint8Array(HASH_LEN), ikm);
     const out = new Uint8Array(length);
     let block: Uint8Array = new Uint8Array(0);
@@ -43,10 +43,20 @@ async function hkdfSha256(ikm: Uint8Array, info: Uint8Array, length: number, cry
 const toHex = (bytes: Uint8Array): string =>
     Array.from(bytes, (byte) => byte.toString(16).padStart(2, '0')).join('');
 
-export async function relayTagFor(machineKey: Uint8Array, crypto: RelayCrypto): Promise<string> {
+export async function relayIdentityFor(
+    machineKey: Uint8Array,
+    crypto: RelayCrypto,
+): Promise<{ publicKey: Uint8Array; tag: string }> {
     const seed = await hkdfSha256(machineKey, INFO, HASH_LEN, crypto);
     const pair = crypto.signKeyPairFromSeed(seed);
-    return toHex(await crypto.sha256(pair.publicKey)).slice(0, 32);
+    return {
+        publicKey: pair.publicKey,
+        tag: toHex(await crypto.sha256(pair.publicKey)).slice(0, 32),
+    };
+}
+
+export async function relayTagFor(machineKey: Uint8Array, crypto: RelayCrypto): Promise<string> {
+    return (await relayIdentityFor(machineKey, crypto)).tag;
 }
 
 /** `https://relay.example` + tag → the route under which the relay serves a machine's LAN API. */

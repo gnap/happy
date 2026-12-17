@@ -9,6 +9,7 @@
  */
 
 import { normalizeChannelPriority } from '@/sync/lan/channelOrder';
+import { getExpectedSessionStatus, getExpectedStatusSince } from '@/sync/sessionExpectedStatus';
 import { DEFAULT_RELAY_URL, relayOriginOf } from '@/sync/lan/relayHub';
 import { candidateInputsFor, orderedCandidates, type Candidate } from './candidates';
 import { candidateKey, type CandidateHealth } from './health';
@@ -26,7 +27,11 @@ import { ownerReportsPresent } from '@/utils/sessionRestart';
  */
 export type ChannelState = {
     socketStatus: string;
-    sessions: Record<string, { active: boolean; activeAt: number }>;
+    sessions: Record<string, {
+        active: boolean;
+        activeAt: number;
+        metadata?: { expectedStatus?: string; expectedStatusSince?: number } | null;
+    }>;
     machines: Record<string, { active?: boolean } | undefined>;
     daemonSockets: Record<string, DaemonConnectionState>;
     daemonSessionList: Record<string, { isAlive: boolean; via: string; at: number; origin?: 'daemon' | 'server'; restartingSince?: number }>;
@@ -64,6 +69,9 @@ const DAEMON_OPERATIONS: ReadonlySet<ChannelOperation> = new Set([
     // lifecycle log, and the server only names the session afterwards. Listing it here is what
     // lets a new session be created while the server channel is down.
     'spawn',
+    // Links are installed by the machine and verified by its account proof; the server has no
+    // concept of them.
+    'federation',
 ]);
 
 /**
@@ -188,6 +196,18 @@ function serverDriver(state: ChannelState): ChannelDriver {
             const session = state.sessions[sessionId];
             if (!session) {
                 return null;
+            }
+            // An owner-stated expectation outranks the server's presence record. The server's
+            // `active` is a heartbeat timeout, so an idle session falls away after ten minutes
+            // while its owner still expects it to be online. An explicit `offline` is the owner
+            // saying it is not, and its negative settles the reach just like the daemon's own.
+            const expected = getExpectedSessionStatus(session.metadata);
+            if (expected !== undefined) {
+                return {
+                    reaching: expected === 'online',
+                    ...(expected === 'offline' ? { fromOwner: true } : {}),
+                    seenAt: getExpectedStatusSince(session.metadata) ?? session.activeAt,
+                };
             }
             return { reaching: session.active, seenAt: session.activeAt };
         },

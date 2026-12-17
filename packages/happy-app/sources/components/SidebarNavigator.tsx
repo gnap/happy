@@ -5,10 +5,15 @@ import { useHasSidebar } from '@/utils/responsive';
 import { SidebarView } from './SidebarView';
 import { Slot } from 'expo-router';
 import { Platform, View, useWindowDimensions } from 'react-native';
+import { useUnistyles } from 'react-native-unistyles';
 import { useSidebar } from './SidebarContext';
 
 // Shared constant — also imported by ChatHeaderView for the Tauri resize delta.
-export const DESKTOP_SIDEBAR_WIDTH = 280;
+/**
+ * Desktop's navigation column opens at 288, the same measure as the inspector on the opposite
+ * edge. The two panels mirror each other; 280 left the pair visibly off by eight pixels.
+ */
+export const DESKTOP_SIDEBAR_WIDTH = 288;
 
 // ─── Desktop layout (web / Tauri) ────────────────────────────────────────────
 //
@@ -21,21 +26,55 @@ export const DESKTOP_SIDEBAR_WIDTH = 280;
 const DesktopLayout = React.memo(() => {
     const auth = useAuth();
     const sidebar = useSidebar();
+    const { theme } = useUnistyles();
+    const { width } = useWindowDimensions();
     const isCollapsed = sidebar?.isCollapsed ?? false;
+    const sidebarWidth = sidebar?.width ?? DESKTOP_SIDEBAR_WIDTH;
+    // The desktop shell needs room for a rail plus a workable conversation.
+    // Narrow browser windows keep the previous flat split.
+    const shell = width >= 1000;
 
     if (!auth.isAuthenticated) {
         return <Slot />;
     }
 
+    if (!shell) {
+        return (
+            <View style={{ flex: 1, flexDirection: 'row' }}>
+                {!isCollapsed && (
+                    <View style={{ width: sidebarWidth }}>
+                        <SidebarView />
+                    </View>
+                )}
+                <View style={{ flex: 1 }}>
+                    <Slot />
+                </View>
+            </View>
+        );
+    }
+
     return (
-        <View style={{ flex: 1, flexDirection: 'row' }}>
+        <View style={{ flex: 1, flexDirection: 'row', backgroundColor: theme.colors.surfaceHighest }}>
             {!isCollapsed && (
-                <View style={{ width: DESKTOP_SIDEBAR_WIDTH }}>
+                <View style={{ width: sidebarWidth }}>
                     <SidebarView />
                 </View>
             )}
-            <View style={{ flex: 1 }}>
-                <Slot />
+            {/*
+             * The official desktop's 56pt left rail is a list of Happy Agent
+             * connections. We don't have that connection model yet, so the
+             * sidebar starts at the window edge instead of inventing a rail of
+             * app destinations. The workspace keeps the card inset and radius.
+             */}
+            <View style={{ flex: 1, paddingTop: 8, paddingRight: 8, paddingBottom: 8, paddingLeft: 0 }}>
+                <View testID="desktop-content-card" style={{
+                    flex: 1,
+                    borderRadius: 10,
+                    overflow: 'hidden',
+                    backgroundColor: theme.colors.surface,
+                }}>
+                    <Slot />
+                </View>
             </View>
         </View>
     );
@@ -51,13 +90,18 @@ const DrawerLayout = React.memo(() => {
     const hasSidebar = useHasSidebar();
     const sidebar = useSidebar();
     const isCollapsed = sidebar?.isCollapsed ?? false;
+    const sidebarWidth = sidebar?.width ?? DESKTOP_SIDEBAR_WIDTH;
     const showPermanentDrawer = auth.isAuthenticated && hasSidebar && !isCollapsed;
     const { width: windowWidth } = useWindowDimensions();
 
     const drawerWidth = React.useMemo(() => {
         if (!showPermanentDrawer) return 280;
-        return Math.min(Math.max(Math.floor(windowWidth * 0.3), 250), 360);
-    }, [windowWidth, showPermanentDrawer]);
+        if (sidebar?.width != null) return sidebar.width;
+        // Cap at the desktop column's 288: on an iPad in landscape 30% was
+        // 358pt, which took the width out of the conversation. The navigation
+        // column mirrors the inspector now, as it does on a desktop window.
+        return Math.min(Math.max(Math.floor(windowWidth * 0.3), 250), DESKTOP_SIDEBAR_WIDTH);
+    }, [windowWidth, showPermanentDrawer, sidebar?.width]);
 
     const drawerNavigationOptions = React.useMemo(() => {
         if (!showPermanentDrawer) {

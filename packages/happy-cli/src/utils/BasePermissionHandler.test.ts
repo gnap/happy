@@ -100,6 +100,23 @@ describe('BasePermissionHandler', () => {
       expect(result.decision).toBe('approved_for_session');
     });
 
+    it('passes updatedInput back with an approval', async () => {
+      const { session, getPermissionHandler } = createMockSession();
+      const handler = new TestPermissionHandler(session);
+
+      const toolCallId = 'call-answer';
+      const resultPromise = handler.handleToolCall(toolCallId, 'AskUserQuestion', {
+        questions: [{ question: 'Proceed?', header: 'Action', options: [], multiSelect: false }],
+      });
+
+      const rpcHandler = getPermissionHandler();
+      const updatedInput = { questions: [], answers: { 'Proceed?': 'Yes' } };
+      await rpcHandler!({ id: toolCallId, approved: true, updatedInput });
+
+      const result = await resultPromise;
+      expect(result).toEqual({ decision: 'approved', updatedInput });
+    });
+
     it('resolves with denied when approved is false and decision is denied', async () => {
       const { session, getPermissionHandler } = createMockSession();
       const handler = new TestPermissionHandler(session);

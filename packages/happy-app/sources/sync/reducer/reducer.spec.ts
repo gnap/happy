@@ -3037,7 +3037,7 @@ describe('reducer', () => {
     });
 
     describe('session protocol lifecycle and subagent sidechains', () => {
-        it('sets hasReadyEvent for ready events without creating visible messages', () => {
+        it('keeps the turn-end as a hidden boundary row', () => {
             const state = createReducer();
             const result = reducer(state, [{
                 id: 'ready-1',
@@ -3048,7 +3048,13 @@ describe('reducer', () => {
                 isSidechain: false
             }]);
 
-            expect(result.messages).toHaveLength(0);
+            // The row draws nothing, but turn grouping reads it as the
+            // durable boundary between turns.
+            expect(result.messages).toHaveLength(1);
+            expect(result.messages[0].kind).toBe('agent-event');
+            if (result.messages[0].kind === 'agent-event') {
+                expect(result.messages[0].event.type).toBe('ready');
+            }
             expect(result.hasReadyEvent).toBe(true);
         });
 
@@ -3155,6 +3161,111 @@ describe('reducer', () => {
                 contextSize: 128_526,
                 outputTokens: 500,
             });
+        });
+
+        it('keeps the provider model across a context reset', () => {
+            const state = createReducer();
+            reducer(state, [{
+                id: 'live-model-1',
+                localId: null,
+                createdAt: 1,
+                role: 'agent',
+                isSidechain: false,
+                content: [{ type: 'text', text: 'tick', uuid: 'live-model-1', parentUUID: null }],
+                usage: { input_tokens: 10, model: 'claude-opus-5-5' },
+            }]);
+
+            expect(state.latestUsage?.model).toBe('claude-opus-5-5');
+
+            reducer(state, [{
+                id: 'reset-1',
+                localId: null,
+                createdAt: 2,
+                role: 'event',
+                isSidechain: false,
+                content: { type: 'message', message: 'Context was reset' },
+            }]);
+
+            // The context numbers reset; the model that produced them did not change. Dropping
+            // it here made the header fall back to the configured model until the next call.
+            expect(state.latestUsage?.contextSize).toBe(0);
+            expect(state.latestUsage?.model).toBe('claude-opus-5-5');
+        });
+
+        it('keeps the provider model across a compaction', () => {
+            const state = createReducer();
+            reducer(state, [{
+                id: 'live-model-2',
+                localId: null,
+                createdAt: 1,
+                role: 'agent',
+                isSidechain: false,
+                content: [{ type: 'text', text: 'tick', uuid: 'live-model-2', parentUUID: null }],
+                usage: { input_tokens: 10, model: 'claude-opus-5' },
+            }]);
+
+            reducer(state, [{
+                id: 'compact-1',
+                localId: null,
+                createdAt: 2,
+                role: 'event',
+                isSidechain: false,
+                content: { type: 'message', message: 'Compaction completed' },
+            }]);
+
+            expect(state.latestUsage?.model).toBe('claude-opus-5');
+        });
+
+        it('does not flip between spellings of the same model', () => {
+            const state = createReducer();
+            reducer(state, [{
+                id: 'live-spelling-1',
+                localId: null,
+                createdAt: 1,
+                role: 'agent',
+                isSidechain: false,
+                content: [{ type: 'text', text: 'tick', uuid: 'live-spelling-1', parentUUID: null }],
+                usage: { input_tokens: 10, model: 'claude-opus-5-5' },
+            }]);
+
+            // Turn-end names the spelling the tokens were accounted under. Same model — the
+            // header must keep the live provider name rather than flip at every turn boundary.
+            reducer(state, [{
+                id: 'turn-end-spelling-1',
+                localId: null,
+                createdAt: 2,
+                role: 'event',
+                isSidechain: false,
+                content: { type: 'ready' },
+                usage: { input_tokens: 10, output_tokens: 5, model: 'claude-opus-5-5[1m]' },
+            }]);
+
+            expect(state.latestUsage?.model).toBe('claude-opus-5-5');
+        });
+
+        it('shows a genuinely different model, including a safeguard fallback', () => {
+            const state = createReducer();
+            reducer(state, [{
+                id: 'live-change-1',
+                localId: null,
+                createdAt: 1,
+                role: 'agent',
+                isSidechain: false,
+                content: [{ type: 'text', text: 'tick', uuid: 'live-change-1', parentUUID: null }],
+                usage: { input_tokens: 10, model: 'claude-opus-5-5' },
+            }]);
+
+            reducer(state, [{
+                id: 'live-change-2',
+                localId: null,
+                createdAt: 2,
+                role: 'agent',
+                isSidechain: false,
+                content: [{ type: 'text', text: 'fallback answer', uuid: 'live-change-2', parentUUID: null }],
+                usage: { input_tokens: 20, model: 'claude-opus-5' },
+            }]);
+
+            expect(state.latestUsage?.model).toBe('claude-opus-5');
         });
 
         it('ignores usage older than the latest one', () => {

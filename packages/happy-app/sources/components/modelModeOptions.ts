@@ -68,6 +68,44 @@ export function getGeminiPermissionModes(translate: Translate): PermissionMode[]
     ];
 }
 
+/**
+ * Antigravity's ACP permission modes: `default`/`accept-edits`/`plan`. The App's keys stay in the
+ * Claude vocabulary (`acceptEdits`); the ACP runner maps them to the agent's hyphenated value.
+ *
+ * `safe-yolo` and `yolo` are Happy-level modes, not ACP ones: Antigravity rejects `yolo` on
+ * `session/set_mode`, and its `auto` mode needs an OS terminal sandbox this harness may not have.
+ * The CLI accepts edits for `safe-yolo` and answers every permission request itself for `yolo`,
+ * so both stay in the catalog for active sessions too.
+ */
+export function getAgyPermissionModes(translate: Translate): PermissionMode[] {
+    return [
+        { key: 'default', name: translate('agentInput.permissionMode.default'), description: null },
+        { key: 'acceptEdits', name: translate('agentInput.permissionMode.acceptEdits'), description: null },
+        { key: 'plan', name: translate('agentInput.permissionMode.plan'), description: null },
+        { key: 'safe-yolo', name: translate('agentInput.geminiPermissionMode.safeYolo'), description: null },
+        { key: 'yolo', name: translate('agentInput.geminiPermissionMode.yolo'), description: null },
+    ];
+}
+
+/**
+ * Antigravity's model catalog. Active sessions replace this with the list `session/new`
+ * advertises; this is the pre-session fallback.
+ */
+const AGY_MODELS: ModelMode[] = [
+    { key: 'gemini-4-neon', name: 'Gemini 4 Neon', description: null },
+    { key: 'gemini-4-carbon', name: 'Gemini 4 Carbon', description: null },
+    { key: 'gemini-4-hydrogen', name: 'Gemini 4 Hydrogen', description: null },
+    { key: 'gemini-4-argon', name: 'Gemini 4 Argon', description: null },
+    { key: 'gemini-3.8-flash', name: 'Gemini 3.8 Flash', description: null },
+    { key: 'gemini-3.7-flash', name: 'Gemini 3.7 Flash', description: null },
+    { key: 'gemini-3.6-flash', name: 'Gemini 3.6 Flash', description: null },
+    { key: 'gemini-3.1-pro', name: 'Gemini 3.1 Pro', description: null },
+];
+
+export function getAgyModelModes(): ModelMode[] {
+    return AGY_MODELS;
+}
+
 export function getClaudeModelModes(): ModelMode[] {
     return [
         { key: 'default', name: 'Default', description: 'Use CLI settings' },
@@ -215,10 +253,16 @@ export function getHardcodedPermissionModes(flavor: AgentFlavor, translate: Tran
     if (flavor === 'gemini') {
         return getGeminiPermissionModes(translate);
     }
+    if (flavor === 'agy') {
+        return getAgyPermissionModes(translate);
+    }
     return getClaudePermissionModes(translate);
 }
 
 export function getHardcodedModelModes(flavor: AgentFlavor, translate: Translate): ModelMode[] {
+    if (flavor === 'happy-agent') {
+        return [{ key: 'default', name: 'Default', description: null }];
+    }
     if (flavor === 'codex') {
         return getCodexModelModes(translate);
     }
@@ -228,7 +272,33 @@ export function getHardcodedModelModes(flavor: AgentFlavor, translate: Translate
     if (flavor === 'gemini') {
         return getGeminiModelModes();
     }
+    if (flavor === 'agy') {
+        return getAgyModelModes();
+    }
     return getClaudeModelModes();
+}
+
+/**
+ * The model name a person should read in the session header and Session Info.
+ *
+ * Claude and Codex report the provider's actual model in `metadata.sessionModel`. ACP harnesses
+ * publish the selected catalog code (`currentModelCode`) instead, so resolve that code through
+ * the same catalog the composer uses rather than showing "Default" for a model that is chosen.
+ */
+export function getSessionModelName(
+    metadata: Metadata | null | undefined,
+    preferredKey: string | null | undefined,
+    translate: Translate,
+): string | undefined {
+    const reported = metadata?.sessionModel?.trim();
+    if (reported) {
+        return reported;
+    }
+    const models = getAvailableModels(metadata?.flavor, metadata, translate);
+    return resolveCurrentOption(models, [
+        preferredKey,
+        metadata?.currentModelCode,
+    ])?.name;
 }
 
 export function getAvailableModels(
@@ -250,6 +320,25 @@ export function getAvailablePermissionModes(
 ): PermissionMode[] {
     if (flavor === 'claude' || flavor === 'codex' || flavor === 'cursor' || flavor === 'cursor-acp' || flavor === 'acp-cursor') {
         return hackModes(getHardcodedPermissionModes(flavor, translate));
+    }
+
+    if (flavor === 'agy') {
+        const metadataModes = mapMetadataOptions(metadata?.operatingModes);
+        if (metadataModes.length > 0) {
+            // ACP names the mode `accept-edits`; the App's message meta uses `acceptEdits`,
+            // which the CLI maps back to the ACP value before switching.
+            const mapped = metadataModes.map((mode) =>
+                mode.key === 'accept-edits' ? { ...mode, key: 'acceptEdits' } : mode,
+            );
+            // The ACP catalog cannot report the Happy-level modes. Keep them offered next to the
+            // modes Antigravity actually advertises.
+            const known = new Set(mapped.map((mode) => mode.key));
+            const happyLevelModes = getAgyPermissionModes(translate).filter((mode) =>
+                (mode.key === 'safe-yolo' || mode.key === 'yolo') && !known.has(mode.key),
+            );
+            return hackModes([...mapped, ...happyLevelModes]);
+        }
+        return hackModes(getAgyPermissionModes(translate));
     }
 
     const metadataModes = mapMetadataOptions(metadata?.operatingModes);
@@ -289,6 +378,9 @@ export function getDefaultModelKey(flavor: AgentFlavor): string {
     }
     if (flavor === 'gemini') {
         return 'gemini-2.5-pro';
+    }
+    if (flavor === 'agy') {
+        return 'gemini-4-neon';
     }
     return 'default';
 }

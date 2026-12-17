@@ -10,7 +10,7 @@
 import { existsSync, readFileSync } from 'node:fs';
 import { logger } from '@/ui/logger';
 import { bridgeRpcFile } from '@/federation/paths';
-import type { BridgePeerView } from './types';
+import { BRIDGE_AGENTS, type BridgePeerView } from './types';
 
 type BridgeRpcAddress = { port: number; token: string };
 
@@ -73,7 +73,7 @@ export async function listFederatedPeers(): Promise<BridgePeerView[]> {
             if (!raw || typeof raw !== 'object') continue;
             const value = raw as RemotePeer;
             if (typeof value.peerId !== 'string' || value.peerId.length === 0) continue;
-            if (value.agent !== 'claude' && value.agent !== 'codex' && value.agent !== 'cursor' && value.agent !== 'gemini') continue;
+            if (typeof value.agent !== 'string' || !(BRIDGE_AGENTS as readonly string[]).includes(value.agent)) continue;
             peers.push({
                 peerId: value.peerId,
                 agent: value.agent,

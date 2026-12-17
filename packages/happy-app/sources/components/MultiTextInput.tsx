@@ -38,6 +38,9 @@ interface MultiTextInputProps {
     onKeyPress?: OnKeyPressCallback;
     onSelectionChange?: (selection: { start: number; end: number }) => void;
     onStateChange?: (state: TextInputState) => void;
+    onFocusChange?: (focused: boolean) => void;
+    /** Stable anchor for native UI flows; the placeholder is localized. */
+    testID?: string;
 }
 
 export const MultiTextInput = React.forwardRef<MultiTextInputHandle, MultiTextInputProps>((props, ref) => {
@@ -60,7 +63,9 @@ export const MultiTextInput = React.forwardRef<MultiTextInputHandle, MultiTextIn
         maxHeight = 120,
         onKeyPress,
         onSelectionChange,
-        onStateChange
+        onStateChange,
+        onFocusChange,
+        testID
     } = props;
 
     const { theme } = useUnistyles();
@@ -192,6 +197,7 @@ export const MultiTextInput = React.forwardRef<MultiTextInputHandle, MultiTextIn
         <View style={{ width: '100%' }}>
             <TextInput
                 ref={inputRef}
+                testID={testID}
                 style={{
                     width: '100%',
                     fontSize: 16,
@@ -214,6 +220,8 @@ export const MultiTextInput = React.forwardRef<MultiTextInputHandle, MultiTextIn
                 placeholderTextColor={theme.colors.input.placeholder}
                 value={value}
                 onChangeText={handleTextChange}
+                onFocus={() => onFocusChange?.(true)}
+                onBlur={() => onFocusChange?.(false)}
                 onKeyPress={handleKeyPress}
                 onSelectionChange={handleSelectionChange}
                 multiline={true}

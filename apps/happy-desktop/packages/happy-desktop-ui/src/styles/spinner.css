@@ -1,0 +1,822 @@
+/*
+ * Spinner — ASCII terminal loaders redrawn as compact geometric shapes.
+ *
+ * CSS draws and animates every variant; the component renders static markup
+ * only. All geometry derives from `--happy-spinner-size` (the line height of
+ * the box), so a variant keeps its proportions at 12px and at 48px.
+ *
+ * CSS frame parking: each animated part offsets its `animation-delay` by
+ * `--happy-spinner-offset` (frame ÷ frame count, set by the component) plus
+ * its own `--happy-spinner-phase`. With `[data-paused]` also freezing
+ * `animation-play-state`, a fixture renders any variant on an exact cell.
+ *
+ * Every keyframe moves only `transform` or `opacity`, so each loop runs on the
+ * compositor and keeps turning while the main thread is busy — a loader is on
+ * screen exactly when the page is doing the most work. A shape that once
+ * changed its size, colour, clip, or painted image now holds that shape still
+ * and scales, turns, or fades it instead.
+ *
+ * Declared widths: braille is twice its snapped dot pitch (8px at the 14px and
+ * 16px production sizes); blocks are size * 1.125, bounce size * 2.625, bar
+ * size * 3.5, and everything else is square.
+ */
+
+.happy-spinner {
+    --happy-spinner-size: 16px;
+    --happy-spinner-duration: 480ms;
+    --happy-spinner-offset: 0;
+    --happy-spinner-unit: calc(var(--happy-spinner-size) / 8);
+    --happy-spinner-dim: color-mix(in srgb, currentcolor 18%, transparent);
+
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    flex: none;
+    box-sizing: border-box;
+    width: var(--happy-spinner-width, var(--happy-spinner-size));
+    height: var(--happy-spinner-size);
+    color: var(--text);
+    vertical-align: middle;
+}
+
+/*
+ * Shared animation longhands for every part. Variants only ever set
+ * `animation-name` (plus a timing function or direction when they need one) —
+ * never the `animation` shorthand, which would reset the parking delay and
+ * `animation-play-state` back to their initial values.
+ */
+.happy-spinner * {
+    box-sizing: border-box;
+    animation-duration: var(--happy-spinner-duration);
+    animation-timing-function: steps(1, end);
+    animation-iteration-count: infinite;
+    /*
+     * Parking equation: the component's frame offset plus the part's own
+     * stagger, both in fractions of one cycle.
+     */
+    animation-delay: calc(
+        -1 * (var(--happy-spinner-offset) + var(--happy-spinner-phase, 0)) *
+            var(--happy-spinner-duration)
+    );
+}
+
+.happy-spinner[data-paused] * {
+    animation-play-state: paused;
+}
+
+.happy-spinner[data-tone="muted"] {
+    color: var(--text-secondary);
+}
+
+.happy-spinner[data-tone="accent"] {
+    color: var(--text-link);
+}
+
+.happy-spinner[data-tone="inverse"] {
+    color: var(--button-primary-tint);
+}
+
+/* ---- Shared parts ---------------------------------------------------- */
+
+.happy-spinner__dot {
+    flex: none;
+    width: calc(var(--happy-spinner-unit) * 1.5);
+    height: calc(var(--happy-spinner-unit) * 1.5);
+    border-radius: var(--happy-radius-pill);
+    background: currentcolor;
+}
+
+.happy-spinner__bracket {
+    flex: none;
+    width: calc(var(--happy-spinner-unit) * 1.5);
+    height: 100%;
+    border: 1px solid currentcolor;
+}
+
+.happy-spinner__bracket[data-side="left"] {
+    border-right: none;
+}
+
+.happy-spinner__bracket[data-side="right"] {
+    border-left: none;
+}
+
+.happy-spinner__track {
+    display: flex;
+    align-items: center;
+    flex: none;
+    height: 100%;
+}
+
+/* ---- braille cells — ⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏, ⣾⣽⣻⢿, ⢄⢂⢁⡁, … ------------------ */
+
+/*
+ * Shared outer geometry for every braille-cell variant. Every variant is the
+ * same full 2x4 cell — two columns of four dots in one compact box — so the
+ * family shares one silhouette even when a spinner never lights its bottom
+ * row.
+ *
+ * Dot diameter and dot pitch are independent: the pitch is the centre-to-centre
+ * distance the cell is laid out on, and the column height and column gap are
+ * both derived from it, so changing the diameter alone moves no dot centre.
+ *
+ * Dot diameter and pitch are snapped independently to whole CSS pixels. At the
+ * required 2x device scale, an integer-sized spinner can then centre that
+ * integer cell on whole physical pixels even when the CSS inset is 0.5px. This
+ * matters at the production 14px size: deriving everything directly from the
+ * size made each dot 1.75 CSS px (3.5 physical pixels), its pitch 3.5 CSS px,
+ * and every edge asymmetric. The snapped result is an 8 x 14 box containing
+ * 2px dots on a 4px pitch. The 16px default keeps its existing 8 x 16 box and
+ * 6 x 14 ink geometry.
+ *
+ * Whole CSS pixels are whole device pixels only at 1x and 2x. Under page zoom
+ * a 2px dot is 4.38 device pixels at 110% on a 2x screen, so each dot snapped
+ * to 4 or 5 of them by where it fell and the eight dots of one cell differed
+ * in size and spacing. The dot and the pitch are therefore rounded once more,
+ * to the window's device pixel (`--happy-device-pixel`, from ThemeScope): every
+ * dot is then the same whole number of device pixels and every pitch another,
+ * so the cell snaps as one piece wherever it lands. At 1x and 2x the second
+ * rounding changes nothing. The box keeps its CSS-pixel width, so the spinner
+ * takes the same room in its row at every zoom.
+ */
+
+.happy-spinner[data-variant^="braille"] {
+    --happy-spinner-dot: max(1px, round(calc(var(--happy-spinner-size) / 8), 1px));
+    --happy-spinner-pitch: max(
+        var(--happy-spinner-dot),
+        round(calc(var(--happy-spinner-size) / 4), 1px)
+    );
+    --happy-spinner-width: calc(var(--happy-spinner-pitch) * 2);
+    --happy-spinner-device-pixel: var(--happy-device-pixel, 1px);
+    --happy-spinner-device-dot: max(
+        var(--happy-spinner-device-pixel),
+        round(var(--happy-spinner-dot), var(--happy-spinner-device-pixel))
+    );
+    --happy-spinner-device-pitch: max(
+        var(--happy-spinner-device-dot) + var(--happy-spinner-device-pixel),
+        round(var(--happy-spinner-pitch), var(--happy-spinner-device-pixel))
+    );
+
+    gap: calc(var(--happy-spinner-device-pitch) - var(--happy-spinner-device-dot));
+}
+
+.happy-spinner[data-variant^="braille"] .happy-spinner__column {
+    display: flex;
+    flex-direction: column;
+    justify-content: space-between;
+    flex: none;
+    height: calc(var(--happy-spinner-device-pitch) * 3 + var(--happy-spinner-device-dot));
+}
+
+.happy-spinner[data-variant^="braille"] .happy-spinner__dot {
+    width: var(--happy-spinner-device-dot);
+    height: var(--happy-spinner-device-dot);
+    opacity: 0.18;
+    /*
+     * The braille cells are the one family that interpolates instead of using
+     * the shared `steps(1, end)` hold: their keyframes ramp each dot in and
+     * out over 60% of a frame (see spinner-braille.css), so the cell fades
+     * between glyphs instead of blinking.
+     */
+    animation-timing-function: linear;
+}
+
+/* ---- line — |/-\ ------------------------------------------------------ */
+
+.happy-spinner[data-variant="line"] .happy-spinner__glyph {
+    width: calc(var(--happy-spinner-unit) * 1.25);
+    height: calc(var(--happy-spinner-size) * 0.875);
+    border-radius: var(--happy-radius-pill);
+    background: currentcolor;
+    animation-name: happy-spinner-line;
+    animation-timing-function: steps(4);
+}
+
+@keyframes happy-spinner-line {
+    from {
+        transform: rotate(0deg);
+    }
+
+    to {
+        transform: rotate(180deg);
+    }
+}
+
+/* ---- arc — ◜◝◞◟ ------------------------------------------------------- */
+
+.happy-spinner[data-variant="arc"] .happy-spinner__glyph {
+    width: 100%;
+    height: 100%;
+    border-width: calc(var(--happy-spinner-unit) * 1.25);
+    border-style: solid;
+    border-color: transparent;
+    border-top-color: currentcolor;
+    border-radius: var(--happy-radius-pill);
+    animation-name: happy-spinner-turn;
+    animation-timing-function: steps(4);
+}
+
+/* ---- circle — ◐◓◑◒ ---------------------------------------------------- */
+
+/*
+ * This is the one spinner that stands in an icon's place — an activity row
+ * swaps it for the tool's glyph the moment the tool starts — so it is drawn to
+ * Ionicons' metrics rather than to the spinner box. An Ionicons outline is a
+ * 1px stroke inside a 13 x 13 ink box at a 16px box; a full-box disc with a
+ * fixed 1px border read a third heavier and a notch larger than the glyph it
+ * replaces, which is what made a run look louder than the work around it.
+ *
+ * The disc does not rotate, and that is what keeps it still. Rotating a
+ * half-filled disc through four right angles draws exactly the same four
+ * phases as filling the left, top, right, and bottom half in turn — but a
+ * transform resamples the whole shape, so the ring's antialiasing has to be
+ * recomputed against the device grid on every frame. Whenever the glyph's
+ * edges do not land on that grid, each frame rounds differently and the disc's
+ * own outline shifts by a device pixel: the reader sees an icon sliding side
+ * to side rather than one turning in place. Animating the fill instead leaves
+ * the bordered box untouched, so the outline rasterises once and only the
+ * boundary across it moves.
+ *
+ * This matters because the window zooms. Cmd +/- multiplies the device ratio,
+ * so a 2x display runs at 1.34, 2.2, 2.5, 3.5 and so on, and no amount of
+ * pixel snapping in CSS can anticipate those — `round()` works in CSS pixels,
+ * which zoom scales along with everything else. Measured over the four frames
+ * at every Chromium zoom step: rotated, the outline moves a device pixel at
+ * five of them (67%, 75%, 110%, 125%, 175% at the 16px size); with the fill
+ * animated instead it does not move at any of them, at any size.
+ *
+ * The dimensions are still snapped so the glyph is crisp at the common
+ * ratios, which is a separate concern from whether it holds still.
+ *
+ * Nor is the fill repainted. Each of the four half-discs is a still layer of
+ * its own over the outline's whole box, rasterised once, and the loop only
+ * shows one and hides the rest — an opacity step, which the compositor runs
+ * however busy the page is. Swapping the painted gradient instead repainted
+ * the glyph on every frame, on the main thread, so a page at work froze every
+ * running tool's spinner.
+ */
+.happy-spinner[data-variant="circle"] .happy-spinner__glyph {
+    --happy-spinner-ring: round(calc(var(--happy-spinner-size) / 16), 1px);
+
+    position: relative;
+    width: round(calc(var(--happy-spinner-size) * 0.8125), 1px);
+    height: round(calc(var(--happy-spinner-size) * 0.8125), 1px);
+    /* Longhands: the shorthand puts a non-theme var inside a colour-bearing
+     * declaration, which the theme rule forbids. */
+    border-width: var(--happy-spinner-ring);
+    border-style: solid;
+    border-color: currentcolor;
+    border-radius: var(--happy-radius-pill);
+}
+
+/* Over the border box, as the painted gradient was, so a half's edge lies
+   under the ring of the same ink rather than beside it. */
+.happy-spinner[data-variant="circle"] .happy-spinner__phase {
+    position: absolute;
+    inset: calc(-1 * var(--happy-spinner-ring));
+    border-radius: inherit;
+    background-image: linear-gradient(
+        var(--happy-spinner-phase-angle),
+        currentcolor 50%,
+        transparent 50%
+    );
+    opacity: 0;
+    animation-name: happy-spinner-phase;
+}
+
+/* Left, top, right, bottom — the same cycle a 90deg step rotation produced.
+   Each half shows for its own quarter of the loop; the shared `steps(1, end)`
+   holds it for the whole frame. The phase offsets a half's quarter forward. */
+.happy-spinner[data-variant="circle"] .happy-spinner__phase:nth-child(1) {
+    --happy-spinner-phase-angle: 90deg;
+
+    /* Frame 0, so a glyph with no running animation still reads as the moon. */
+    opacity: 1;
+}
+
+.happy-spinner[data-variant="circle"] .happy-spinner__phase:nth-child(2) {
+    --happy-spinner-phase-angle: 180deg;
+    --happy-spinner-phase: 0.75;
+}
+
+.happy-spinner[data-variant="circle"] .happy-spinner__phase:nth-child(3) {
+    --happy-spinner-phase-angle: 270deg;
+    --happy-spinner-phase: 0.5;
+}
+
+.happy-spinner[data-variant="circle"] .happy-spinner__phase:nth-child(4) {
+    --happy-spinner-phase-angle: 0deg;
+    --happy-spinner-phase: 0.25;
+}
+
+@keyframes happy-spinner-phase {
+    0% {
+        opacity: 1;
+    }
+
+    25%,
+    100% {
+        opacity: 0;
+    }
+}
+
+@keyframes happy-spinner-turn {
+    from {
+        transform: rotate(0deg);
+    }
+
+    to {
+        transform: rotate(360deg);
+    }
+}
+
+/* ---- blocks — ▁▃▅▇ equaliser ------------------------------------------ */
+
+.happy-spinner[data-variant="blocks"] {
+    --happy-spinner-width: calc(var(--happy-spinner-size) * 1.125);
+
+    align-items: flex-end;
+    gap: var(--happy-spinner-unit);
+}
+
+.happy-spinner[data-variant="blocks"] .happy-spinner__bar {
+    flex: none;
+    width: calc(var(--happy-spinner-unit) * 1.5);
+    /* Full height, scaled down from the floor. */
+    height: 100%;
+    border-radius: 1px;
+    background: currentcolor;
+    transform: scaleY(0.25);
+    transform-origin: bottom;
+    animation-name: happy-spinner-equalise;
+    animation-timing-function: linear;
+}
+
+.happy-spinner[data-variant="blocks"] .happy-spinner__bar:nth-child(2) {
+    --happy-spinner-phase: 0.25;
+}
+
+.happy-spinner[data-variant="blocks"] .happy-spinner__bar:nth-child(3) {
+    --happy-spinner-phase: 0.5;
+}
+
+.happy-spinner[data-variant="blocks"] .happy-spinner__bar:nth-child(4) {
+    --happy-spinner-phase: 0.75;
+}
+
+@keyframes happy-spinner-equalise {
+    0% {
+        transform: scaleY(0.25);
+        animation-timing-function: steps(1, end);
+    }
+
+    25% {
+        transform: scaleY(0.5);
+        animation-timing-function: steps(1, end);
+    }
+
+    50% {
+        transform: scaleY(1);
+        animation-timing-function: steps(1, end);
+    }
+
+    75% {
+        transform: scaleY(0.625);
+        animation-timing-function: steps(1, end);
+    }
+
+    100% {
+        transform: scaleY(0.25);
+    }
+}
+
+/* ---- bar — [####    ] -------------------------------------------------- */
+
+.happy-spinner[data-variant="bar"] {
+    --happy-spinner-width: calc(var(--happy-spinner-size) * 3.5);
+    --happy-spinner-duration: 720ms;
+    --happy-spinner-cell: calc(var(--happy-spinner-unit) * 3);
+
+    gap: var(--happy-spinner-unit);
+}
+
+.happy-spinner[data-variant="bar"] .happy-spinner__track {
+    /* Eight cells of 3 units, the last one without its trailing gutter. */
+    width: calc(var(--happy-spinner-cell) * 8 - var(--happy-spinner-unit));
+    overflow: clip;
+    background-image: repeating-linear-gradient(
+        90deg,
+        var(--happy-spinner-dim) 0 calc(var(--happy-spinner-unit) * 2),
+        transparent calc(var(--happy-spinner-unit) * 2) var(--happy-spinner-cell)
+    );
+}
+
+.happy-spinner[data-variant="bar"] .happy-spinner__fill {
+    width: 100%;
+    height: 100%;
+    /*
+     * The fill keeps the track's full width and slides in from the left a
+     * whole cell at a time, clipped by the track, so the block pitch never
+     * rescales and every lit block lands on a track cell.
+     */
+    flex: none;
+    background-image: repeating-linear-gradient(
+        90deg,
+        currentcolor 0 calc(var(--happy-spinner-unit) * 2),
+        transparent calc(var(--happy-spinner-unit) * 2) var(--happy-spinner-cell)
+    );
+    animation-name: happy-spinner-progress;
+    animation-timing-function: steps(8, jump-start);
+}
+
+@keyframes happy-spinner-progress {
+    from {
+        transform: translateX(calc(var(--happy-spinner-cell) * -8));
+    }
+
+    to {
+        transform: translateX(0);
+    }
+}
+
+/* ---- bounce — [ =   ] -------------------------------------------------- */
+
+.happy-spinner[data-variant="bounce"] {
+    --happy-spinner-width: calc(var(--happy-spinner-size) * 2.625);
+    --happy-spinner-duration: 800ms;
+
+    gap: var(--happy-spinner-unit);
+}
+
+.happy-spinner[data-variant="bounce"] .happy-spinner__track {
+    width: calc(var(--happy-spinner-size) * 2);
+}
+
+.happy-spinner[data-variant="bounce"] .happy-spinner__block {
+    flex: none;
+    width: calc(var(--happy-spinner-unit) * 2);
+    height: calc(var(--happy-spinner-unit) * 2);
+    border-radius: 1px;
+    background: currentcolor;
+    animation-name: happy-spinner-bounce;
+    animation-timing-function: linear;
+}
+
+@keyframes happy-spinner-bounce {
+    0% {
+        transform: translateX(0);
+        animation-timing-function: steps(5, end);
+    }
+
+    50% {
+        transform: translateX(calc(var(--happy-spinner-size) * 2 - var(--happy-spinner-unit) * 2));
+        animation-timing-function: steps(5, end);
+    }
+
+    100% {
+        transform: translateX(0);
+    }
+}
+
+/* ---- dots — . .. ... --------------------------------------------------- */
+
+.happy-spinner[data-variant="dots"] {
+    --happy-spinner-duration: 1040ms;
+
+    gap: var(--happy-spinner-unit);
+}
+
+/*
+ * cli-spinners' `simpleDots`: ".  ", ".. ", "...", "   ". The ellipsis
+ * accumulates and then clears, so dot n is lit from frame n-1 until the blank
+ * frame — one on-window each, not a phase-shifted blink.
+ */
+
+.happy-spinner[data-variant="dots"] .happy-spinner__dot {
+    width: calc(var(--happy-spinner-unit) * 2);
+    height: calc(var(--happy-spinner-unit) * 2);
+    opacity: 0.18;
+}
+
+.happy-spinner[data-variant="dots"] .happy-spinner__dot:nth-child(1) {
+    animation-name: happy-spinner-ellipsis-1;
+}
+
+.happy-spinner[data-variant="dots"] .happy-spinner__dot:nth-child(2) {
+    animation-name: happy-spinner-ellipsis-2;
+}
+
+.happy-spinner[data-variant="dots"] .happy-spinner__dot:nth-child(3) {
+    animation-name: happy-spinner-ellipsis-3;
+}
+
+@keyframes happy-spinner-ellipsis-1 {
+    0% {
+        opacity: 1;
+    }
+
+    75% {
+        opacity: 0.18;
+    }
+}
+
+@keyframes happy-spinner-ellipsis-2 {
+    0% {
+        opacity: 0.18;
+    }
+
+    25% {
+        opacity: 1;
+    }
+
+    75% {
+        opacity: 0.18;
+    }
+}
+
+@keyframes happy-spinner-ellipsis-3 {
+    0% {
+        opacity: 0.18;
+    }
+
+    50% {
+        opacity: 1;
+    }
+
+    75% {
+        opacity: 0.18;
+    }
+}
+
+/* ---- toggle — ▮▯ ------------------------------------------------------- */
+
+.happy-spinner[data-variant="toggle"] {
+    --happy-spinner-duration: 800ms;
+}
+
+.happy-spinner[data-variant="toggle"] .happy-spinner__glyph {
+    position: relative;
+    width: calc(var(--happy-spinner-size) * 0.75);
+    height: 100%;
+    border: 1px solid currentcolor;
+    border-radius: 1px;
+}
+
+/* The filled half of ▮▯, a still layer over the border box that fades out and
+   back in. */
+.happy-spinner[data-variant="toggle"] .happy-spinner__glyph::before {
+    content: "";
+    position: absolute;
+    inset: -1px;
+    border-radius: inherit;
+    background-color: currentcolor;
+    animation-name: happy-spinner-toggle;
+    animation-duration: var(--happy-spinner-duration);
+    animation-timing-function: steps(2, jump-none);
+    animation-iteration-count: infinite;
+    animation-delay: calc(-1 * var(--happy-spinner-offset) * var(--happy-spinner-duration));
+}
+
+.happy-spinner[data-paused][data-variant="toggle"] .happy-spinner__glyph::before {
+    animation-play-state: paused;
+}
+
+@keyframes happy-spinner-toggle {
+    from {
+        opacity: 1;
+    }
+
+    to {
+        opacity: 0;
+    }
+}
+
+/* ---- pulse — .oO@ ------------------------------------------------------ */
+
+.happy-spinner[data-variant="pulse"] {
+    --happy-spinner-duration: 640ms;
+}
+
+.happy-spinner[data-variant="pulse"] .happy-spinner__glyph {
+    width: 100%;
+    height: 100%;
+    border-radius: var(--happy-radius-pill);
+    background: currentcolor;
+    animation-name: happy-spinner-pulse;
+    animation-timing-function: steps(4, jump-none);
+    animation-direction: alternate;
+}
+
+@keyframes happy-spinner-pulse {
+    from {
+        transform: scale(0.25);
+    }
+
+    to {
+        transform: scale(1);
+    }
+}
+
+/* ---- grow-vertical — ▁▃▄▅▆▇ -------------------------------------------- */
+
+.happy-spinner[data-variant="grow-vertical"] {
+    --happy-spinner-duration: 720ms;
+
+    align-items: flex-end;
+}
+
+.happy-spinner[data-variant="grow-vertical"] .happy-spinner__glyph {
+    width: calc(var(--happy-spinner-size) * 0.75);
+    height: 100%;
+    border-radius: 1px;
+    transform-origin: bottom;
+    background: currentcolor;
+    animation-name: happy-spinner-grow-vertical;
+    animation-timing-function: steps(6, jump-none);
+    animation-direction: alternate;
+}
+
+@keyframes happy-spinner-grow-vertical {
+    from {
+        transform: scaleY(0.125);
+    }
+
+    to {
+        transform: scaleY(1);
+    }
+}
+
+/* ---- grow-horizontal — ▏▎▍▌▋▊▉ ----------------------------------------- */
+
+.happy-spinner[data-variant="grow-horizontal"] {
+    --happy-spinner-duration: 840ms;
+
+    justify-content: flex-start;
+}
+
+.happy-spinner[data-variant="grow-horizontal"] .happy-spinner__glyph {
+    width: 100%;
+    height: 100%;
+    border-radius: 1px;
+    transform-origin: left;
+    background: currentcolor;
+    animation-name: happy-spinner-grow-horizontal;
+    animation-timing-function: steps(7, jump-none);
+    animation-direction: alternate;
+}
+
+@keyframes happy-spinner-grow-horizontal {
+    from {
+        transform: scaleX(0.125);
+    }
+
+    to {
+        transform: scaleX(1);
+    }
+}
+
+/* ---- triangle — ◢◣◤◥ ---------------------------------------------------- */
+
+.happy-spinner[data-variant="triangle"] .happy-spinner__glyph {
+    width: 100%;
+    height: 100%;
+    background: currentcolor;
+    clip-path: polygon(100% 0, 100% 100%, 0 100%);
+    animation-name: happy-spinner-turn;
+    animation-timing-function: steps(4);
+}
+
+/* ---- quadrant — ◰◳◲◱ ---------------------------------------------------- */
+
+.happy-spinner[data-variant="quadrant"] .happy-spinner__glyph {
+    width: 100%;
+    height: 100%;
+    border: 1px solid currentcolor;
+    /* One filled quarter inside the outline; the box turns 90° per frame. */
+    background-image: conic-gradient(currentcolor 0 90deg, transparent 90deg);
+    animation-name: happy-spinner-turn;
+    animation-timing-function: steps(4);
+}
+
+/* ---- box-bounce — ▖▘▝▗ -------------------------------------------------- */
+
+.happy-spinner[data-variant="box-bounce"] {
+    --happy-spinner-duration: 640ms;
+
+    align-items: flex-start;
+    justify-content: flex-start;
+}
+
+.happy-spinner[data-variant="box-bounce"] .happy-spinner__glyph {
+    width: 50%;
+    height: 50%;
+    background: currentcolor;
+    animation-name: happy-spinner-box-bounce;
+}
+
+/* Corner order ▖ ▘ ▝ ▗ — bottom-left, top-left, top-right, bottom-right. */
+@keyframes happy-spinner-box-bounce {
+    0% {
+        transform: translate(0, 100%);
+    }
+
+    25% {
+        transform: translate(0, 0);
+    }
+
+    50% {
+        transform: translate(100%, 0);
+    }
+
+    75% {
+        transform: translate(100%, 100%);
+    }
+}
+
+/* ---- hamburger — ☱☲☴ ---------------------------------------------------- */
+
+.happy-spinner[data-variant="hamburger"] {
+    --happy-spinner-duration: 750ms;
+
+    flex-direction: column;
+    justify-content: space-between;
+}
+
+.happy-spinner[data-variant="hamburger"] .happy-spinner__bar {
+    flex: none;
+    width: 100%;
+    height: calc(var(--happy-spinner-unit) * 1.5);
+    border-radius: 1px;
+    background: currentcolor;
+    opacity: 0.18;
+    animation-name: happy-spinner-hamburger;
+}
+
+.happy-spinner[data-variant="hamburger"] .happy-spinner__bar:nth-child(2) {
+    --happy-spinner-phase: 0.333333;
+}
+
+.happy-spinner[data-variant="hamburger"] .happy-spinner__bar:nth-child(3) {
+    --happy-spinner-phase: 0.666667;
+}
+
+@keyframes happy-spinner-hamburger {
+    0% {
+        opacity: 1;
+    }
+
+    33.3333% {
+        opacity: 0.18;
+    }
+}
+
+/* ---- noise — ▓▒░ -------------------------------------------------------- */
+
+.happy-spinner[data-variant="noise"] {
+    --happy-spinner-duration: 450ms;
+}
+
+.happy-spinner[data-variant="noise"] .happy-spinner__glyph {
+    width: 100%;
+    height: 100%;
+    border-radius: 1px;
+    background: currentcolor;
+    animation-name: happy-spinner-noise;
+}
+
+@keyframes happy-spinner-noise {
+    0% {
+        opacity: 0.75;
+    }
+
+    33.3333% {
+        opacity: 0.45;
+    }
+
+    66.6667% {
+        opacity: 0.2;
+    }
+}
+
+/* ---- arrow — ←↖↑↗→↘↓↙ --------------------------------------------------- */
+
+.happy-spinner[data-variant="arrow"] {
+    --happy-spinner-duration: 800ms;
+}
+
+.happy-spinner[data-variant="arrow"] .happy-spinner__glyph {
+    width: 100%;
+    height: 100%;
+    background: currentcolor;
+    /* Chevron head pointing up; the box turns 45° per frame through 8 headings. */
+    clip-path: polygon(50% 0, 100% 100%, 50% 72%, 0 100%);
+    animation-name: happy-spinner-turn;
+    animation-timing-function: steps(8);
+}
+
+@media (prefers-reduced-motion: reduce) {
+    /* Keep the loop legible but halve its rate rather than freezing progress. */
+    .happy-spinner[data-variant] {
+        --happy-spinner-duration: 1600ms;
+    }
+}

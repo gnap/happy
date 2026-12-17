@@ -47,12 +47,7 @@ async function pickImageWeb(): Promise<PickedImage | null> {
     });
 }
 
-async function pickImageNative(): Promise<PickedImage | null> {
-    const result = await ImagePicker.launchImageLibraryAsync({
-        mediaTypes: ['images'],
-        quality: 0.8,
-        base64: true,
-    });
+function toPickedImage(result: ImagePicker.ImagePickerResult): PickedImage | null {
     if (result.canceled || !result.assets[0]) return null;
     const asset = result.assets[0];
     return {
@@ -63,6 +58,26 @@ async function pickImageNative(): Promise<PickedImage | null> {
         name: asset.fileName ?? 'image.png',
         size: asset.fileSize ?? 0,
     };
+}
+
+async function pickImageNative(): Promise<PickedImage | null> {
+    const result = await ImagePicker.launchImageLibraryAsync({
+        mediaTypes: ['images'],
+        quality: 0.8,
+        base64: true,
+    });
+    return toPickedImage(result);
+}
+
+async function pickCameraNative(): Promise<PickedImage | null> {
+    const permission = await ImagePicker.requestCameraPermissionsAsync();
+    if (!permission.granted) return null;
+    const result = await ImagePicker.launchCameraAsync({
+        mediaTypes: ['images'],
+        quality: 0.8,
+        base64: true,
+    });
+    return toPickedImage(result);
 }
 
 export function useImagePicker() {
@@ -76,5 +91,13 @@ export function useImagePicker() {
             return null;
         }
     };
-    return { pickImage } as const;
+    const pickCamera = async (): Promise<PickedImage | null> => {
+        if (Platform.OS === 'web') return null;
+        try {
+            return await pickCameraNative();
+        } catch {
+            return null;
+        }
+    };
+    return { pickImage, pickCamera } as const;
 }

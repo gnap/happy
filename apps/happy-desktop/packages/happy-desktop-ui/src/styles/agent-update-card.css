@@ -1,0 +1,317 @@
+/*
+ * C-288 AgentUpdateCard. Except for a failed card's wrapped error, dimensions are fixed, so a phase
+ * change can only rewrite text; the width is the host's, and every line
+ * truncates inside it:
+ *
+ *   card      host width × 128, 1px border, 15px × 14px padding
+ *   row       snail 56 × 56 (bare, centred in 76)  |  gap 12  |  content 76 (title 22 + 3 × 18)
+ *   gap       16
+ *   bar       4px, four equal tracks, no labels
+ *
+ * The fold control sits at the bar's end, so the title and the clock beside it
+ * keep the whole width beside the snail. Under 240px — a sidebar narrower than
+ * 264px — the snail draws at 40px and the clock moves to the bar's end too.
+ */
+.happy-agent-update-card {
+    --happy-agent-update-card-title: 22px;
+    --happy-agent-update-card-line: 18px;
+    --happy-agent-update-card-row: calc(
+        var(--happy-agent-update-card-title) + 3 * var(--happy-agent-update-card-line)
+    );
+    position: relative;
+    container-type: inline-size;
+    display: flex;
+    flex: none;
+    flex-direction: column;
+    gap: 16px;
+    box-sizing: border-box;
+    width: 100%;
+    min-width: 0;
+    height: 128px;
+    padding: 15px 14px;
+    overflow: hidden;
+    border: 1px solid var(--modal-border);
+    border-radius: 12px;
+    background: var(--surface);
+    /* The footer's own popover shadow, as `.happy-sidebar-update__panel` casts
+       it. The card stands on the sidebar's 12px gutters, so a shadow reaching
+       further than that is cut off by the column's edge. */
+    box-shadow: 0 2px 8px var(--shadow-color);
+    color: var(--text);
+    font-family: var(--happy-font-ui);
+    font-synthesis: none;
+    user-select: none;
+}
+
+.happy-agent-update-card__row {
+    display: flex;
+    flex: none;
+    gap: 12px;
+    height: var(--happy-agent-update-card-row);
+}
+
+/* Bare: the snail sits directly on the card, a square that never gives up
+   width to the text beside it, centred on the row. */
+.happy-agent-update-card__scene {
+    display: flex;
+    flex: none;
+    align-items: center;
+    align-self: center;
+    justify-content: center;
+    width: 56px;
+    min-width: 56px;
+    height: 56px;
+}
+
+.happy-agent-update-card__content {
+    display: flex;
+    flex: 1 1 auto;
+    flex-direction: column;
+    min-width: 0;
+    height: var(--happy-agent-update-card-row);
+}
+
+/* The title slot: the step, then how long the update has been going. */
+.happy-agent-update-card__heading {
+    display: flex;
+    flex: none;
+    align-items: baseline;
+    gap: 8px;
+    min-width: 0;
+    height: var(--happy-agent-update-card-title);
+    overflow: hidden;
+    white-space: nowrap;
+}
+
+.happy-agent-update-card__title {
+    flex: 0 1 auto;
+    min-width: 0;
+    overflow: hidden;
+    font-size: 16px;
+    font-weight: 700;
+    line-height: var(--happy-agent-update-card-title);
+    text-overflow: ellipsis;
+}
+
+/* Tabular figures, so the clock ticking never nudges the title beside it. */
+.happy-agent-update-card__elapsed {
+    flex: none;
+    color: var(--text-secondary);
+    font-size: 13px;
+    font-variant-numeric: tabular-nums;
+    font-weight: 500;
+    line-height: var(--happy-agent-update-card-title);
+}
+
+.happy-agent-update-card__title[data-tone="failed"] {
+    color: var(--text-destructive);
+}
+
+.happy-agent-update-card__line {
+    display: flex;
+    flex: none;
+    align-items: center;
+    gap: 6px;
+    width: 100%;
+    min-width: 0;
+    height: var(--happy-agent-update-card-line);
+    overflow: hidden;
+    color: var(--text-secondary);
+    font-size: 13px;
+    font-weight: 400;
+    line-height: var(--happy-agent-update-card-line);
+    white-space: nowrap;
+}
+
+.happy-agent-update-card__text {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+/* Errors grow the frame up to six lines, then scroll without pushing the
+   recovery actions or the progress bar out of view. */
+.happy-agent-update-card[data-phase="failed"] {
+    height: auto;
+    min-height: 128px;
+}
+
+.happy-agent-update-card[data-phase="failed"] .happy-agent-update-card__row,
+.happy-agent-update-card[data-phase="failed"] .happy-agent-update-card__content {
+    height: auto;
+    min-height: var(--happy-agent-update-card-row);
+}
+
+.happy-agent-update-card__line[data-detail="error"] {
+    align-items: flex-start;
+    height: auto;
+    min-height: var(--happy-agent-update-card-line);
+    max-height: calc(6 * var(--happy-agent-update-card-line));
+    overflow: auto;
+    overscroll-behavior: contain;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+    user-select: text;
+}
+
+.happy-agent-update-card__line[data-detail="error"] .happy-agent-update-card__text {
+    width: 100%;
+    overflow: visible;
+    text-overflow: clip;
+}
+
+/* The link hugs its words inside the full-width slot, so the target is the text. */
+.happy-agent-update-card__agent {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    min-width: 0;
+    max-width: 100%;
+    margin: 0;
+    padding: 0;
+    border: 0;
+    background: none;
+    color: inherit;
+    font: inherit;
+    text-align: left;
+}
+
+button.happy-agent-update-card__agent {
+    cursor: pointer;
+}
+
+.happy-agent-update-card__agent-name {
+    flex: 0 1 auto;
+    min-width: 0;
+    overflow: hidden;
+    color: var(--text);
+    font-weight: 500;
+    text-overflow: ellipsis;
+}
+
+.happy-agent-update-card__agent-go {
+    flex: none;
+    margin-left: 2px;
+    opacity: 0.7;
+}
+
+button.happy-agent-update-card__agent:hover .happy-agent-update-card__agent-name {
+    text-decoration: underline;
+    text-decoration-color: color-mix(in srgb, var(--text) 50%, transparent);
+    text-underline-offset: 2px;
+}
+
+button.happy-agent-update-card__agent:hover .happy-agent-update-card__agent-go {
+    color: var(--text);
+    opacity: 1;
+}
+
+.happy-agent-update-card__action {
+    flex: none;
+    margin: 0;
+    padding: 0;
+    border: 0;
+    background: none;
+    color: var(--text);
+    font: inherit;
+    font-weight: 600;
+    text-decoration: underline;
+    text-decoration-color: color-mix(in srgb, var(--text) 40%, transparent);
+    text-underline-offset: 2px;
+    cursor: pointer;
+}
+
+.happy-agent-update-card__action[data-quiet] {
+    color: var(--text-secondary);
+    font-weight: 500;
+}
+
+.happy-agent-update-card__action:disabled {
+    cursor: default;
+    opacity: 0.6;
+}
+
+.happy-agent-update-card__agent:focus-visible,
+.happy-agent-update-card__action:focus-visible {
+    border-radius: 2px;
+    outline: 2px solid var(--radio-active);
+    outline-offset: 2px;
+}
+
+/* Centred on the bar, at its end. */
+.happy-agent-update-card__collapse.happy-button {
+    position: absolute;
+    right: 6px;
+    bottom: 4px;
+}
+
+/* The bar's row: 4px tall whatever it holds, and clear of the fold control. */
+.happy-agent-update-card__footer {
+    display: flex;
+    flex: none;
+    align-items: center;
+    gap: 8px;
+    height: 4px;
+    margin-right: 25px;
+}
+
+.happy-agent-update-card .happy-agent-update-card__bar {
+    flex: 1 1 auto;
+    width: auto;
+    min-width: 0;
+}
+
+.happy-agent-update-card__elapsed[data-form="narrow"] {
+    display: none;
+}
+
+/* The drain's three slots, list first and "Restart now" last, in the wide and
+   the narrow form; one shows. */
+.happy-agent-update-card__lines {
+    display: flex;
+    flex: none;
+    flex-direction: column;
+    min-width: 0;
+}
+
+.happy-agent-update-card__lines[data-form="narrow"] {
+    display: none;
+}
+
+/* A narrow sidebar: see the header. The query reads the card's content box, so
+   209px is a 240px card. The canvas keeps its 56px bitmap and is drawn scaled
+   into the smaller square, so the scene is not rebuilt when the sidebar
+   crosses the line. */
+@container (max-width: 209px) {
+    .happy-agent-update-card__row {
+        gap: 10px;
+    }
+
+    .happy-agent-update-card__scene {
+        width: 40px;
+        min-width: 40px;
+        height: 40px;
+    }
+
+    .happy-agent-update-card__scene > .happy-lottie-scene {
+        transform: scale(calc(40 / 56));
+    }
+
+    .happy-agent-update-card__elapsed[data-form="wide"] {
+        display: none;
+    }
+
+    .happy-agent-update-card__elapsed[data-form="narrow"] {
+        display: block;
+    }
+
+    .happy-agent-update-card__restart-cost,
+    .happy-agent-update-card__note,
+    .happy-agent-update-card__lines[data-form="wide"] {
+        display: none;
+    }
+
+    .happy-agent-update-card__lines[data-form="narrow"] {
+        display: flex;
+    }
+}

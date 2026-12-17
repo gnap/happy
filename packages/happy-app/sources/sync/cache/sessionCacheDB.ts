@@ -11,7 +11,7 @@
  */
 
 import type { Message } from '../typesMessage';
-import { collapseDuplicateMessages } from '../messageIdentity';
+import { collapseDuplicateMessages, messageIdentityKey } from '../messageIdentity';
 import { MAX_CACHED_MESSAGES, MAX_REDUCER_STATE_BYTES } from './limits';
 import { StatementQueue } from './statementQueue';
 import { log } from '@/log';
@@ -64,7 +64,26 @@ export interface CachedSessionRow {
     schemaVersion: number;
     cachedAt: number;
     reducerStateJson: string;
+    /**
+     * The oldest message the saved window covers, in the local display order.
+     *
+     * `oldestSeq` is a source cursor (a server seq, or zero on the daemon's numbering); this pair
+     * is what the cache uses to page locally. Rows older than it may still be on disk from a
+     * previous window, and are deliberately outside the contiguous coverage.
+     */
+    coverageOldestCreatedAt?: number;
+    coverageOldestMessageId?: string;
 }
+
+/** A page of already-reduced messages read from the local cache, newest older page first. */
+export interface CachedOlderMessages {
+    /** Oldest→newest, ready to prepend to a newest-first window. */
+    messages: Message[];
+    /** Whether the cache itself holds another page inside its coverage. */
+    hasMore: boolean;
+}
+
+export type MessageOrderCursor = { createdAt: number; messageId: string };
 
 export interface CachedMessageRow {
     sessionId: string;
@@ -83,6 +102,17 @@ export interface ISessionCacheDB {
     initialize(): Promise<void>;
     getSessionCache(sessionId: string): Promise<CachedSessionRow | null>;
     getSessionMessages(sessionId: string, limit?: number): Promise<Message[]>;
+    /**
+     * Reads the messages immediately older than `before`, bounded by `floor` (the oldest message
+     * the cached window covers). Returns oldest→newest. Rows below `floor` are not part of the
+     * contiguous window and must never be joined to it.
+     */
+    getSessionMessagesBefore(
+        sessionId: string,
+        before: MessageOrderCursor,
+        floor: MessageOrderCursor,
+        limit: number,
+    ): Promise<Message[]>;
     /**
      * Drops the rows that are the same message under a second delivery id.
      *
@@ -116,8 +146,28 @@ export class MemorySessionCacheDB implements ISessionCacheDB {
     }
 
     async getSessionMessages(sessionId: string, limit?: number): Promise<Message[]> {
-        const held = this.messages.get(sessionId) ?? [];
+        const held = [...(this.messages.get(sessionId) ?? [])]
+            .sort((a, b) => a.createdAt - b.createdAt || messageIdentityKey(a).localeCompare(messageIdentityKey(b)));
         return limit === undefined ? held : held.slice(-limit);
+    }
+
+    async getSessionMessagesBefore(
+        sessionId: string,
+        before: MessageOrderCursor,
+        floor: MessageOrderCursor,
+        limit: number,
+    ): Promise<Message[]> {
+        const held = this.messages.get(sessionId) ?? [];
+        return held
+            .filter((message) => {
+                const afterFloor = message.createdAt > floor.createdAt
+                    || (message.createdAt === floor.createdAt && messageIdentityKey(message) >= floor.messageId);
+                const beforeCursor = message.createdAt < before.createdAt
+                    || (message.createdAt === before.createdAt && messageIdentityKey(message) < before.messageId);
+                return afterFloor && beforeCursor;
+            })
+            .sort((a, b) => a.createdAt - b.createdAt || messageIdentityKey(a).localeCompare(messageIdentityKey(b)))
+            .slice(-limit);
     }
 
     async dedupeSessionMessages(sessionId: string): Promise<number> {
@@ -227,7 +277,7 @@ export class IndexedDBSessionCacheDB implements ISessionCacheDB {
         return new Promise((resolve, reject) => {
             const req = this.getStore().cache.get(sessionId);
             req.onsuccess = () => {
-                const row = req.result as { sessionId: string; lastSeq: number; oldestSeq?: number; hasOlderMessages?: boolean; schemaVersion: number; cachedAt: number; reducerState: string } | undefined;
+                const row = req.result as { sessionId: string; lastSeq: number; oldestSeq?: number; hasOlderMessages?: boolean; schemaVersion: number; cachedAt: number; reducerState: string; coverageOldestCreatedAt?: number; coverageOldestMessageId?: string } | undefined;
                 if (!row) {
                     resolve(null);
                     return;
@@ -240,6 +290,8 @@ export class IndexedDBSessionCacheDB implements ISessionCacheDB {
                     schemaVersion: row.schemaVersion,
                     cachedAt: row.cachedAt,
                     reducerStateJson: row.reducerState,
+                    coverageOldestCreatedAt: row.coverageOldestCreatedAt ?? 0,
+                    coverageOldestMessageId: row.coverageOldestMessageId ?? '',
                 });
             };
             req.onerror = () => reject(req.error);
@@ -256,19 +308,37 @@ export class IndexedDBSessionCacheDB implements ISessionCacheDB {
                     resolve([]);
                     return;
                 }
-                const held = limit === undefined ? entry.messages : entry.messages.slice(-limit);
                 const messages: Message[] = [];
-                for (const json of held) {
+                for (const json of entry.messages) {
                     try {
                         messages.push(JSON.parse(json) as Message);
                     } catch {
                         // skip malformed
                     }
                 }
-                resolve(messages);
+                messages.sort((a, b) => a.createdAt - b.createdAt || messageIdentityKey(a).localeCompare(messageIdentityKey(b)));
+                resolve(limit === undefined ? messages : messages.slice(-limit));
             };
             req.onerror = () => reject(req.error);
         });
+    }
+
+    async getSessionMessagesBefore(
+        sessionId: string,
+        before: MessageOrderCursor,
+        floor: MessageOrderCursor,
+        limit: number,
+    ): Promise<Message[]> {
+        const held = await this.getSessionMessages(sessionId);
+        return held
+            .filter((message) => {
+                const afterFloor = message.createdAt > floor.createdAt
+                    || (message.createdAt === floor.createdAt && messageIdentityKey(message) >= floor.messageId);
+                const beforeCursor = message.createdAt < before.createdAt
+                    || (message.createdAt === before.createdAt && messageIdentityKey(message) < before.messageId);
+                return afterFloor && beforeCursor;
+            })
+            .slice(-limit);
     }
 
     async dedupeSessionMessages(sessionId: string): Promise<number> {
@@ -317,6 +387,8 @@ export class IndexedDBSessionCacheDB implements ISessionCacheDB {
                 schemaVersion: row.schemaVersion,
                 cachedAt: row.cachedAt,
                 reducerState: row.reducerStateJson,
+                coverageOldestCreatedAt: row.coverageOldestCreatedAt ?? 0,
+                coverageOldestMessageId: row.coverageOldestMessageId ?? '',
             });
             const messageBlobs = messages.map((m) => JSON.stringify(m));
             messagesStore.put({ sessionId: row.sessionId, messages: messageBlobs });
@@ -411,39 +483,41 @@ const SCHEMA_VERSION = 2;
  * is the one case that needs the session rewritten outright.
  */
 export function diffMessages<T extends { id: string }>(
-    previous: Map<string, T> | undefined,
+    previous: Map<string, string>,
     messages: T[],
-): { next: Map<string, T>; inserts: T[]; removed: string[]; rewrite: boolean } {
-    const next = new Map<string, T>();
+    encoded: string[],
+): { next: Map<string, string>; inserts: T[]; insertJson: string[] } {
+    const next = new Map<string, string>();
     const inserts: T[] = [];
-    for (const message of messages) {
-        next.set(message.id, message);
-        if (previous?.get(message.id) !== message) {
+    const insertJson: string[] = [];
+    messages.forEach((message, index) => {
+        const json = encoded[index];
+        next.set(message.id, json);
+        if (previous.get(message.id) !== json) {
             inserts.push(message);
+            insertJson.push(json);
         }
-    }
-    return {
-        next,
-        inserts,
-        removed: previous ? [...previous.keys()].filter((id) => !next.has(id)) : [],
-        rewrite: !previous,
-    };
+    });
+    return { next, inserts, insertJson };
 }
 
 class ExpoSQLiteSessionCacheDB implements ISessionCacheDB {
     /**
-     * What this database believes it holds, per session: message id → the object that was written.
+     * What this database believes it holds, per session: message id → the row's JSON.
      *
      * The write path used to delete every row for a session and insert them all again, on a
      * 1.5-second timer, for whatever had changed — which for a long session is megabytes of
      * serialisation and thousands of statements per save, growing with the window rather than with
-     * the change. Comparing against what was written turns the steady state into a handful of
+     * the change. Comparing against what is written turns the steady state into a handful of
      * inserts, and the rows still end up describing exactly the messages the store holds.
      *
-     * Object identity is the change signal: the store rebuilds a message object when it changes and
-     * keeps the same one otherwise, so a re-render that touched nothing costs nothing here.
+     * The comparison is content, not object identity. A cold load parses only the newest sixty
+     * rows, and a store object rebuilt for a message that did not change is still the same message;
+     * identity made both look like writes, so the first save after opening the App rewrote the
+     * whole window (the "slow right after a reload" case). The JSON string is exact and already
+     * needed for any row that is written, so it is what the set holds.
      */
-    private written = new Map<string, Map<string, Message>>();
+    private written = new Map<string, Map<string, string>>();
     /** The watermark of those same rows, so a save that would change nothing is not made. */
     private writtenWatermark = new Map<string, { lastSeq: number; oldestSeq: number; hasOlderMessages: boolean }>();
 
@@ -477,6 +551,9 @@ class ExpoSQLiteSessionCacheDB implements ISessionCacheDB {
             -- "finalizeAsync has failed: database is locked", which lost saves outright; five
             -- seconds is longer than any statement here takes and shorter than a user's patience.
             PRAGMA busy_timeout = 5000;
+            -- The cache is reconstructible: a power loss may lose the last commits, but the
+            -- file stays consistent. WAL's per-commit fsync is the cost this removes.
+            PRAGMA synchronous = NORMAL;
 
             CREATE TABLE IF NOT EXISTS session_cache (
                 session_id          TEXT PRIMARY KEY,
@@ -485,7 +562,11 @@ class ExpoSQLiteSessionCacheDB implements ISessionCacheDB {
                 has_older_messages  INTEGER NOT NULL DEFAULT 0,
                 schema_version      INTEGER NOT NULL DEFAULT 2,
                 cached_at           INTEGER NOT NULL DEFAULT 0,
-                reducer_state       TEXT NOT NULL DEFAULT '{}'
+                reducer_state       TEXT NOT NULL DEFAULT '{}',
+                -- The oldest message this window covers, in display order. Rows below it may
+                -- still exist from an earlier window and are deliberately not contiguous.
+                coverage_oldest_created_at INTEGER NOT NULL DEFAULT 0,
+                coverage_oldest_message_id TEXT NOT NULL DEFAULT ''
             );
 
             CREATE TABLE IF NOT EXISTS session_messages (
@@ -502,6 +583,10 @@ class ExpoSQLiteSessionCacheDB implements ISessionCacheDB {
 
             CREATE INDEX IF NOT EXISTS idx_session_messages_session
                 ON session_messages(session_id, created_at);
+            -- Cache paging orders by local identity at a shared millisecond; an expression
+            -- index keeps that ordering without an extra column.
+            CREATE INDEX IF NOT EXISTS idx_session_messages_order
+                ON session_messages(session_id, created_at, COALESCE(local_id, message_id));
 
             CREATE TABLE IF NOT EXISTS sessions_list_cache (
                 id                    INTEGER PRIMARY KEY DEFAULT 1,
@@ -516,6 +601,19 @@ class ExpoSQLiteSessionCacheDB implements ISessionCacheDB {
             await this.db.execAsync('ALTER TABLE sessions_list_cache ADD COLUMN encryption_keys_json TEXT');
         } catch {
             // Column already exists or table doesn't exist yet — either is fine.
+        }
+        // The cache window's local coverage edges. Rows saved by older builds have no value;
+        // the next save fills them in, and until then cache-first paging simply falls back to
+        // the channel instead of guessing.
+        try {
+            await this.db.execAsync('ALTER TABLE session_cache ADD COLUMN coverage_oldest_created_at INTEGER NOT NULL DEFAULT 0');
+        } catch {
+            // Column already exists.
+        }
+        try {
+            await this.db.execAsync('ALTER TABLE session_cache ADD COLUMN coverage_oldest_message_id TEXT NOT NULL DEFAULT \'\'');
+        } catch {
+            // Column already exists.
         }
         await this.migrateMessageIdentity();
         log.log(`📦 sessionCacheDB: execAsync (schema) took ${Date.now() - t2}ms`);
@@ -897,7 +995,7 @@ class ExpoSQLiteSessionCacheDB implements ISessionCacheDB {
         await this.ensureReady();
         return this.enqueue(async () => {
             const row = await this.db.getFirstAsync(
-                'SELECT session_id, last_seq, oldest_seq, has_older_messages, schema_version, cached_at, reducer_state FROM session_cache WHERE session_id = ?',
+                'SELECT session_id, last_seq, oldest_seq, has_older_messages, schema_version, cached_at, reducer_state, coverage_oldest_created_at, coverage_oldest_message_id FROM session_cache WHERE session_id = ?',
                 [sessionId]
             ) as Record<string, unknown> | null;
 
@@ -910,6 +1008,8 @@ class ExpoSQLiteSessionCacheDB implements ISessionCacheDB {
                 schemaVersion: row['schema_version'] as number,
                 cachedAt: row['cached_at'] as number,
                 reducerStateJson: row['reducer_state'] as string,
+                coverageOldestCreatedAt: (row['coverage_oldest_created_at'] as number) ?? 0,
+                coverageOldestMessageId: (row['coverage_oldest_message_id'] as string) ?? '',
             };
         }, true);
     }
@@ -929,13 +1029,13 @@ class ExpoSQLiteSessionCacheDB implements ISessionCacheDB {
         return this.enqueue(async () => {
             const rows = limit === undefined
                 ? await this.db.getAllAsync(
-                    'SELECT message_json FROM session_messages WHERE session_id = ? ORDER BY created_at ASC',
+                    'SELECT message_json FROM session_messages WHERE session_id = ? ORDER BY created_at ASC, COALESCE(local_id, message_id) ASC',
                     [sessionId]
                 ) as Record<string, unknown>[]
                 // Newest first for the LIMIT, then reversed: the same index serves both, and the
                 // rows that fall off the end are the oldest ones.
                 : (await this.db.getAllAsync(
-                    'SELECT message_json FROM session_messages WHERE session_id = ? ORDER BY created_at DESC LIMIT ?',
+                    'SELECT message_json FROM session_messages WHERE session_id = ? ORDER BY created_at DESC, COALESCE(local_id, message_id) DESC LIMIT ?',
                     [sessionId, limit]
                 ) as Record<string, unknown>[]).reverse();
 
@@ -947,10 +1047,45 @@ class ExpoSQLiteSessionCacheDB implements ISessionCacheDB {
                     // Skip malformed rows
                 }
             }
-            // Reading is how the database learns what it holds: it has just seen every row, so the
-            // next save can be a delta rather than a rewrite.
-            this.written.set(sessionId, new Map(messages.map((message) => [message.id, message])));
+            // Deliberately not seeding `written` here: this read is a window (60 rows), and a
+            // partial set would make the save treat every row past it as new. The save learns the
+            // file's full row set itself, once, without parsing it.
             return messages;
+        }, true);
+    }
+
+    async getSessionMessagesBefore(
+        sessionId: string,
+        before: MessageOrderCursor,
+        floor: MessageOrderCursor,
+        limit: number,
+    ): Promise<Message[]> {
+        await this.ensureReady();
+        return this.enqueue(async () => {
+            const rows = await this.db.getAllAsync(
+                `SELECT message_json FROM session_messages
+                  WHERE session_id = ?
+                    AND (created_at < ? OR (created_at = ? AND COALESCE(local_id, message_id) < ?))
+                    AND (created_at > ? OR (created_at = ? AND COALESCE(local_id, message_id) >= ?))
+                  ORDER BY created_at DESC, COALESCE(local_id, message_id) DESC
+                  LIMIT ?`,
+                [
+                    sessionId,
+                    before.createdAt, before.createdAt, before.messageId,
+                    floor.createdAt, floor.createdAt, floor.messageId,
+                    limit,
+                ]
+            ) as Record<string, unknown>[];
+            const messages: Message[] = [];
+            for (const row of rows) {
+                try {
+                    messages.push(JSON.parse(row['message_json'] as string) as Message);
+                } catch {
+                    // Skip malformed rows, as the forward read does.
+                }
+            }
+            // Newest first from the LIMIT, oldest→newest for the caller.
+            return messages.reverse();
         }, true);
     }
 
@@ -968,14 +1103,8 @@ class ExpoSQLiteSessionCacheDB implements ISessionCacheDB {
             const identified = rows
                 .filter((row) => typeof row.localId === 'string' && row.localId !== '')
                 .map((row) => ({ id: row.id, localId: row.localId as string, createdAt: Number(row.createdAt) }));
-            if (identified.length === 0) {
-                return 0;
-            }
             const survivors = new Set(collapseDuplicateMessages(identified).map((row) => row.id));
             const doomed = identified.filter((row) => !survivors.has(row.id)).map((row) => row.id);
-            if (doomed.length === 0) {
-                return 0;
-            }
             const CHUNK = 100;
             for (let at = 0; at < doomed.length; at += CHUNK) {
                 const chunk = doomed.slice(at, at + CHUNK);
@@ -985,32 +1114,37 @@ class ExpoSQLiteSessionCacheDB implements ISessionCacheDB {
                     [sessionId, ...chunk]
                 );
             }
+            // And the copies that carry no localId: the reducer allocates a display id for every
+            // reduction, so re-reducing a message whose identity map had been trimmed away stored
+            // the same content under a second id. Same JSON except `id` is the signature; the
+            // invalid-JSON guard keeps a malformed row from being merged with another.
+            const content = await this.db.runAsync(
+                `DELETE FROM session_messages
+                  WHERE session_id = ?
+                    AND json_valid(message_json)
+                    AND rowid NOT IN (
+                        SELECT MAX(rowid) FROM session_messages
+                         WHERE session_id = ? AND json_valid(message_json)
+                         GROUP BY json_remove(message_json, '$.id')
+                    )`,
+                [sessionId, sessionId]
+            );
+            const removed = doomed.length + content.changes;
+            if (removed === 0) {
+                return 0;
+            }
             // What the database holds just changed, and the next save's delta is computed
             // against what it is believed to hold: forgetting the row set is what makes the
             // first save after this one rewrite rather than assume a row that is gone.
             this.written.delete(sessionId);
-            log.log(`📦 sessionCacheDB: dropped ${doomed.length} duplicate message rows for ${sessionId}`);
-            return doomed.length;
+            log.log(`📦 sessionCacheDB: dropped ${removed} duplicate message rows for ${sessionId}` +
+                ` (${doomed.length} by local id, ${content.changes} by content)`);
+            return removed;
         }, true);
     }
 
     async saveSessionCache(row: CachedSessionRow, messages: Message[]): Promise<void> {
         await this.ensureReady();
-        const { next, inserts, rewrite } = diffMessages(this.written.get(row.sessionId), messages);
-        // Nothing to add, and the window is where it was: the row on disk already says all of this.
-        // The reducer state needs no comparison of its own — it is only ever mutated by reducing
-        // messages, and any message that changed is one of the inserts.
-        const watermark = this.writtenWatermark.get(row.sessionId);
-        if (
-            !rewrite &&
-            inserts.length === 0 &&
-            watermark !== undefined &&
-            watermark.lastSeq === row.lastSeq &&
-            watermark.oldestSeq === row.oldestSeq &&
-            watermark.hasOlderMessages === row.hasOlderMessages
-        ) {
-            return;
-        }
 
         // A save yields to whatever interaction is in flight before it starts, and then queues
         // behind reads. Both are the same measurement: a statement runs synchronously on the JS
@@ -1022,9 +1156,43 @@ class ExpoSQLiteSessionCacheDB implements ISessionCacheDB {
         await new Promise<void>((resolve) => {
             InteractionManager.runAfterInteractions(() => resolve());
         });
+
+        // What the file holds, learned without parsing it: the raw row JSON is the signature. The
+        // in-memory set only exists for sessions this process has read or written, and a cold start
+        // has none — diffing against "nothing known" made the first save re-encode and rewrite the
+        // whole window, which is the stall at the top of a freshly launched App.
+        let previous = this.written.get(row.sessionId);
+        if (!previous) {
+            previous = await this.enqueue(async () => {
+                const rows = await this.db.getAllAsync(
+                    'SELECT message_id AS id, message_json AS json FROM session_messages WHERE session_id = ?',
+                    [row.sessionId]
+                ) as Record<string, unknown>[];
+                return new Map(rows.map((stored) => [stored['id'] as string, stored['json'] as string]));
+            }, true);
+            this.written.set(row.sessionId, previous);
+        }
+
         // Serialised before any statement runs: stringifying would otherwise happen between two
-        // statements of the save.
-        const encoded = inserts.map((message) => JSON.stringify(message));
+        // statements of the save. Every message is encoded, not only the inserts: the encoded form
+        // is the change signal.
+        const encoded = messages.map((message) => JSON.stringify(message));
+        const { next, inserts, insertJson } = diffMessages(previous, messages, encoded);
+
+        // Nothing to add, and the window is where it was: the row on disk already says all of this.
+        // The reducer state needs no comparison of its own — it is only ever mutated by reducing
+        // messages, and any message that changed is one of the inserts.
+        const watermark = this.writtenWatermark.get(row.sessionId);
+        if (
+            inserts.length === 0 &&
+            watermark !== undefined &&
+            watermark.lastSeq === row.lastSeq &&
+            watermark.oldestSeq === row.oldestSeq &&
+            watermark.hasOlderMessages === row.hasOlderMessages
+        ) {
+            return;
+        }
+
         const started = Date.now();
 
         await this.enqueue(async () => {
@@ -1067,7 +1235,7 @@ class ExpoSQLiteSessionCacheDB implements ISessionCacheDB {
                     // delivery of the same message into a replacement of its row rather than a
                     // second row. `INSERT OR REPLACE` is what performs that merge.
                     const localId = 'localId' in message ? message.localId ?? null : null;
-                    params.push(row.sessionId, message.id, message.createdAt, encoded[at + j], localId);
+                    params.push(row.sessionId, message.id, message.createdAt, insertJson[at + j], localId);
                 }
                 await this.db.runAsync(
                     `INSERT OR REPLACE INTO session_messages
@@ -1079,15 +1247,17 @@ class ExpoSQLiteSessionCacheDB implements ISessionCacheDB {
 
                 await this.db.runAsync(
                     `INSERT OR REPLACE INTO session_cache
-                        (session_id, last_seq, oldest_seq, has_older_messages, schema_version, cached_at, reducer_state)
-                     VALUES (?, ?, ?, ?, ?, ?, ?)`,
-                    [row.sessionId, row.lastSeq, row.oldestSeq, row.hasOlderMessages ? 1 : 0, row.schemaVersion, row.cachedAt, row.reducerStateJson]
+                        (session_id, last_seq, oldest_seq, has_older_messages, schema_version, cached_at, reducer_state,
+                         coverage_oldest_created_at, coverage_oldest_message_id)
+                     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+                    [row.sessionId, row.lastSeq, row.oldestSeq, row.hasOlderMessages ? 1 : 0, row.schemaVersion, row.cachedAt, row.reducerStateJson,
+                     row.coverageOldestCreatedAt ?? 0, row.coverageOldestMessageId ?? '']
                 );
 
             this.written.set(row.sessionId, next);
             const ms = Date.now() - started;
             if (ms > 50) {
-                log.log(`📦 sessionCacheDB: wrote ${inserts.length}/${messages.length} messages for ${row.sessionId} in ${ms}ms${rewrite ? ' (rewrite)' : ''}`);
+                log.log(`📦 sessionCacheDB: wrote ${inserts.length}/${messages.length} messages for ${row.sessionId} in ${ms}ms`);
             }
         }, false);
 
@@ -1218,6 +1388,15 @@ class LazySessionCacheDB implements ISessionCacheDB {
 
     async getSessionMessages(sessionId: string, limit?: number): Promise<Message[]> {
         return (await this.ensureDelegate()).getSessionMessages(sessionId, limit);
+    }
+
+    async getSessionMessagesBefore(
+        sessionId: string,
+        before: MessageOrderCursor,
+        floor: MessageOrderCursor,
+        limit: number,
+    ): Promise<Message[]> {
+        return (await this.ensureDelegate()).getSessionMessagesBefore(sessionId, before, floor, limit);
     }
 
     async dedupeSessionMessages(sessionId: string): Promise<number> {

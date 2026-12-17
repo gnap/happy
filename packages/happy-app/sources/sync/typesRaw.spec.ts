@@ -1592,6 +1592,7 @@ describe('Zod Transform - WOLOG Content Normalization', () => {
                     turn: 'turn-1',
                     usage: {
                         input_tokens: 142,
+                        output_tokens: 0,
                         cache_read_input_tokens: 128_384,
                         cache_creation_input_tokens: 0,
                         model: 'glm-5.3',
@@ -1609,6 +1610,65 @@ describe('Zod Transform - WOLOG Content Normalization', () => {
                 context_window_tokens: undefined,
                 cache_creation: undefined,
                 model: 'glm-5.3',
+            });
+        });
+
+        it('normalizes a safeguard fallback envelope to an event row', () => {
+            const normalized = normalizeRawMessage('db-safeguard-1', null, 1, {
+                role: 'session',
+                content: {
+                    id: 'safeguard-env-1',
+                    time: 1,
+                    role: 'agent',
+                    turn: 'turn-1',
+                    ev: {
+                        t: 'safeguard',
+                        kind: 'fallback',
+                        originalModel: 'claude-opus-5-5',
+                        fallbackModel: 'claude-opus-5',
+                        category: 'frontier_llm',
+                        explanation: 'This request was blocked.',
+                        scope: 'session',
+                        detail: "Opus 5.5's safeguards flagged this session.",
+                    },
+                }
+            } as any);
+
+            expect(normalized?.role).toBe('event');
+            expect(normalized?.content).toEqual({
+                type: 'safeguard',
+                kind: 'fallback',
+                originalModel: 'claude-opus-5-5',
+                fallbackModel: 'claude-opus-5',
+                category: 'frontier_llm',
+                explanation: 'This request was blocked.',
+                scope: 'session',
+                detail: "Opus 5.5's safeguards flagged this session.",
+            });
+        });
+
+        it('leaves optional safeguard fields out of the event row', () => {
+            const normalized = normalizeRawMessage('db-safeguard-2', null, 1, {
+                role: 'session',
+                content: {
+                    id: 'safeguard-env-2',
+                    time: 1,
+                    role: 'agent',
+                    ev: {
+                        t: 'safeguard',
+                        kind: 'stopped',
+                        originalModel: 'Opus 5.5',
+                        detail: "Opus 5.5's safeguards stopped the response above",
+                    },
+                }
+            } as any);
+
+            expect(normalized?.role).toBe('event');
+            expect(normalized?.content).toEqual({
+                type: 'safeguard',
+                kind: 'stopped',
+                originalModel: 'Opus 5.5',
+                detail: "Opus 5.5's safeguards stopped the response above",
             });
         });
 
@@ -1697,7 +1757,7 @@ describe('Zod Transform - WOLOG Content Normalization', () => {
             }
         });
 
-        it('drops legacy user text envelopes when send flag is enabled', () => {
+        it('renders legacy user text envelopes when send flag is enabled', () => {
             process.env.ENABLE_SESSION_PROTOCOL_SEND = 'true';
 
             const normalized = normalizeRawMessage('db-user-legacy-flag-on', null, 1, {
@@ -1708,7 +1768,16 @@ describe('Zod Transform - WOLOG Content Normalization', () => {
                 }
             } as any);
 
-            expect(normalized).toBeNull();
+            // The user text is the person's own message. The send flag suppresses duplicate
+            // agent streams, not the user record itself.
+            expect(normalized).toBeTruthy();
+            expect(normalized?.role).toBe('user');
+            if (normalized && normalized.role === 'user') {
+                expect(normalized.content).toEqual({
+                    type: 'text',
+                    text: 'legacy user protocol'
+                });
+            }
         });
 
         it('normalizes service events to visible agent text', () => {
@@ -1818,6 +1887,92 @@ describe('Zod Transform - WOLOG Content Normalization', () => {
             }
         });
 
+        it('parses a JSON-encoded tool result back into its structured value', () => {
+            const structured = { stdout: 'file.txt', exitCode: 0 };
+
+            const objectResult = normalizeRawMessage('db-tool-result-object', null, 1, {
+                ...base,
+                content: {
+                    type: 'session',
+                    data: {
+                        id: 'env-tool-result-object',
+                        time: 1,
+                        role: 'agent',
+                        turn: 'turn-1',
+                        ev: {
+                            t: 'tool-call-end',
+                            call: 'call-object',
+                            result: structured,
+                        },
+                    },
+                },
+            });
+            expect(objectResult).toBeTruthy();
+            if (objectResult && objectResult.role === 'agent') {
+                expect(objectResult.content[0]).toMatchObject({
+                    type: 'tool-result',
+                    tool_use_id: 'call-object',
+                    content: structured,
+                });
+            }
+
+            const encodedResult = normalizeRawMessage('db-tool-result-json', null, 1, {
+                ...base,
+                content: {
+                    type: 'session',
+                    data: {
+                        id: 'env-tool-result-json',
+                        time: 1,
+                        role: 'agent',
+                        turn: 'turn-1',
+                        ev: {
+                            t: 'tool-call-end',
+                            call: 'call-json',
+                            result: JSON.stringify(structured),
+                            resultEncoding: 'json',
+                        },
+                    },
+                },
+            });
+            expect(encodedResult).toBeTruthy();
+            if (encodedResult && encodedResult.role === 'agent') {
+                expect(encodedResult.content[0]).toMatchObject({
+                    type: 'tool-result',
+                    tool_use_id: 'call-json',
+                    content: structured,
+                });
+            }
+        });
+
+        it('keeps a string result when the JSON marker cannot parse', () => {
+            const normalized = normalizeRawMessage('db-tool-result-invalid-json', null, 1, {
+                ...base,
+                content: {
+                    type: 'session',
+                    data: {
+                        id: 'env-tool-result-invalid-json',
+                        time: 1,
+                        role: 'agent',
+                        turn: 'turn-1',
+                        ev: {
+                            t: 'tool-call-end',
+                            call: 'call-invalid',
+                            result: 'not json',
+                            resultEncoding: 'json',
+                        },
+                    },
+                },
+            });
+            expect(normalized).toBeTruthy();
+            if (normalized && normalized.role === 'agent') {
+                expect(normalized.content[0]).toMatchObject({
+                    type: 'tool-result',
+                    tool_use_id: 'call-invalid',
+                    content: 'not json',
+                });
+            }
+        });
+
         it('normalizes permission-request events without a turn', () => {
             const normalized = normalizeRawMessage('db-perm-req-1', null, 1, {
                 ...base,
@@ -1902,7 +2057,7 @@ describe('Zod Transform - WOLOG Content Normalization', () => {
             ]);
         });
 
-        it('maps turn-end to ready event and drops turn-start', () => {
+        it('keeps turn-start as a boundary and carries the prompt it started from', () => {
             const turnStart = normalizeRawMessage('db-5', null, 1, {
                 ...base,
                 content: {
@@ -1912,11 +2067,15 @@ describe('Zod Transform - WOLOG Content Normalization', () => {
                         time: 1,
                         role: 'agent',
                         turn: 'turn-5',
-                        ev: { t: 'turn-start' }
+                        ev: { t: 'turn-start', prompt: 'app-message-5' }
                     }
                 }
             });
-            expect(turnStart).toBeNull();
+            expect(turnStart).toMatchObject({
+                id: 'env-5',
+                role: 'event',
+                content: { type: 'turn-start', turn: 'turn-5', prompt: 'app-message-5' },
+            });
 
             const turnEnd = normalizeRawMessage('db-6', null, 1, {
                 ...base,
@@ -1927,14 +2086,59 @@ describe('Zod Transform - WOLOG Content Normalization', () => {
                         time: 1,
                         role: 'agent',
                         turn: 'turn-5',
-                        ev: { t: 'turn-end', status: 'completed' }
+                        ev: { t: 'turn-end', status: 'completed', reason: 'steering' }
                     }
                 }
             });
             expect(turnEnd).toMatchObject({
                 id: 'env-6',
                 role: 'event',
-                content: { type: 'ready' }
+                content: { type: 'ready' },
+                meta: { turn: 'turn-5', turnReason: 'steering' },
+            });
+        });
+
+        it('normalizes a prompt-state update without repeating the user text', () => {
+            const state = normalizeRawMessage('db-8', null, 1, {
+                role: 'session',
+                content: {
+                    type: 'session',
+                    data: {
+                        id: 'env-8',
+                        time: 1,
+                        role: 'agent',
+                        ev: { t: 'prompt-state', prompt: 'app-message-8', state: 'steered' },
+                    },
+                },
+                meta: { echoedMessageId: 'app-message-8' },
+            } as any);
+
+            expect(state).toMatchObject({
+                role: 'event',
+                content: { type: 'prompt-state', prompt: 'app-message-8', state: 'steered' },
+                meta: { echoedMessageId: 'app-message-8' },
+            });
+        });
+
+        it('carries how a user prompt was consumed', () => {
+            process.env.ENABLE_SESSION_PROTOCOL_SEND = 'true';
+            const queued = normalizeRawMessage('db-7', null, 1, {
+                role: 'session',
+                content: {
+                    type: 'session',
+                    data: {
+                        id: 'env-7',
+                        time: 1,
+                        role: 'user',
+                        turn: 'turn-5',
+                        delivery: 'steer',
+                        ev: { t: 'text', text: 'adjust the plan' },
+                    },
+                },
+            });
+            expect(queued).toMatchObject({
+                role: 'user',
+                meta: { turn: 'turn-5', delivery: 'steer' },
             });
         });
 

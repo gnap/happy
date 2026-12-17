@@ -1,0 +1,547 @@
+/*
+ * C-052 FileTree — code-editor file/folder explorer.
+ *
+ * A column of 28px rows 2px apart, so two highlighted rows never touch. Each
+ * row is a fixed 16px disclosure slot (chevron for directories) followed by a
+ * flexible entry button: a 14px file-type icon coloured by its family, the
+ * file's name at full contrast with its directory dimmed beside it, then the
+ * row's diff stat and a single-letter git decoration.
+ * Depth is expressed as left padding on the row (8px base + 16px per level), so
+ * nested names align under their parent's name.
+ *
+ * The name is never tinted by git state. A column where every changed file's
+ * name is orange or green is a column with no ordinary text left to read against
+ * — the state belongs on the small parts that exist to carry it. Colors and type
+ * are theme tokens only.
+ */
+
+.happy-file-tree,
+.happy-file-tree * {
+    box-sizing: border-box;
+}
+
+.happy-file-tree {
+    width: 100%;
+    font-family: var(--happy-font-ui);
+    font-synthesis: none;
+    color: var(--text);
+    -webkit-user-select: none;
+    user-select: none;
+}
+
+/* The gap is ROW_GAP in FileTree.tsx: the virtualizer places its rows with the
+   same 2px between them, so both listings keep one rhythm. */
+.happy-file-tree__viewport {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    width: 100%;
+}
+
+/* ---- Virtualized listing ---------------------------------------------- */
+
+/* A checkout listing owns its own scrolling, because only the rows on screen
+   exist and something has to be told how far the ones that do not would reach.
+   Scrollport: edge to edge, with no spacing of its own. */
+.happy-file-tree[data-virtualized] {
+    flex: 1 1 0%;
+    min-height: 0;
+}
+
+.happy-file-tree[data-virtualized] > .happy-file-tree__viewport {
+    overflow-x: hidden;
+    overflow-y: auto;
+}
+
+/* The inner wrapper carries the listing's inset, so the scrollport above it
+   stays flush with the panel and its scrollbar runs the full height. It is the
+   shared panel inset — see --happy-panel-inset. */
+.happy-file-tree__virtual {
+    display: flex;
+    flex: none;
+    flex-direction: column;
+    width: 100%;
+    padding: 0 var(--happy-panel-scroll-trailing-inset) var(--happy-panel-inset)
+        var(--happy-panel-inset);
+}
+
+.happy-file-tree__virtual-sizer {
+    position: relative;
+    flex: none;
+    width: 100%;
+}
+
+/* Rows leave the flow deliberately: their position is the virtualizer's answer
+   to where the row would be if every row existed, which no flow can express
+   while most of them do not. */
+.happy-file-tree__virtual-row {
+    position: absolute;
+    top: 0;
+    left: 0;
+    display: flex;
+    flex-direction: column;
+    width: 100%;
+    height: 28px;
+}
+
+/* A section heading after other rows keeps a 16px gap above it: the 2px row
+   gap, then a slot 14px taller than a row with the heading at its foot. */
+.happy-file-tree__virtual-row[data-separated],
+.happy-file-tree__section-frame {
+    display: flex;
+    flex: none;
+    flex-direction: column;
+    justify-content: flex-end;
+    height: 42px;
+}
+
+/* ---- Row -------------------------------------------------------------- */
+
+.happy-file-tree__row {
+    display: flex;
+    flex: none;
+    align-items: center;
+    height: 28px;
+    border-radius: var(--happy-radius-sm);
+}
+
+/* The row is the tab stop, and its ring is drawn inside its own box: a listing
+   this dense sits hard against the edge of a narrow panel, where an outset ring
+   is clipped by the scrollport on one side and overlaps its neighbours on the
+   others. */
+.happy-file-tree__row:focus-visible,
+.happy-file-tree__more:focus-visible {
+    outline: 2px solid var(--radio-active);
+    outline-offset: -2px;
+}
+
+.happy-file-tree__row:hover {
+    background: var(--surface-ripple);
+}
+
+.happy-file-tree__row[data-selected] {
+    background: var(--surface-selected);
+}
+
+.happy-file-tree__row[data-unavailable] {
+    color: var(--text-secondary);
+    cursor: default;
+}
+
+/* Picked as part of a set, which is a different fact from being the row that is
+   open: both can be true of the same row at once. Both file tabs use this same
+   neutral fill so selection never changes vocabulary with the listing. */
+.happy-file-tree__row[data-picked] {
+    background: var(--surface-selected);
+}
+
+/* ---- Disclosure ------------------------------------------------------- */
+
+.happy-file-tree__disc {
+    display: flex;
+    flex: none;
+    align-items: center;
+    justify-content: center;
+    width: 16px;
+    height: 28px;
+}
+
+.happy-file-tree__chevron {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    width: 16px;
+    height: 16px;
+    color: var(--text-secondary);
+    cursor: pointer;
+}
+
+.happy-file-tree__chevron:hover {
+    color: var(--text);
+}
+
+/* ---- Entry ------------------------------------------------------------ */
+
+/* The trailing padding is the shared row padding, so a row's last mark lands
+   where a sidebar row's does. The leading side is 2px because the fixed
+   disclosure slot ahead of it already carries the row's left inset. */
+.happy-file-tree__entry {
+    display: flex;
+    flex: 1;
+    align-items: center;
+    gap: 6px;
+    min-width: 0;
+    height: 28px;
+    padding: 0 var(--happy-panel-row-padding) 0 2px;
+    color: inherit;
+    font: inherit;
+    text-align: left;
+    cursor: pointer;
+}
+
+.happy-file-tree__icon {
+    display: flex;
+    flex: none;
+    color: var(--file-other);
+}
+
+/* ---- File families ---------------------------------------------------- */
+
+.happy-file-tree__row[data-family="archive"] .happy-file-tree__icon {
+    color: var(--file-archive);
+}
+
+.happy-file-tree__row[data-family="audio"] .happy-file-tree__icon {
+    color: var(--file-audio);
+}
+
+.happy-file-tree__row[data-family="code"] .happy-file-tree__icon {
+    color: var(--file-code);
+}
+
+.happy-file-tree__row[data-family="config"] .happy-file-tree__icon {
+    color: var(--file-config);
+}
+
+.happy-file-tree__row[data-family="data"] .happy-file-tree__icon {
+    color: var(--file-data);
+}
+
+.happy-file-tree__row[data-family="directory"] .happy-file-tree__icon {
+    color: var(--file-directory);
+}
+
+.happy-file-tree__row[data-family="image"] .happy-file-tree__icon {
+    color: var(--file-image);
+}
+
+.happy-file-tree__row[data-family="prose"] .happy-file-tree__icon {
+    color: var(--file-prose);
+}
+
+.happy-file-tree__row[data-family="secret"] .happy-file-tree__icon {
+    color: var(--file-secret);
+}
+
+.happy-file-tree__row[data-family="shell"] .happy-file-tree__icon {
+    color: var(--file-shell);
+}
+
+.happy-file-tree__row[data-family="style"] .happy-file-tree__icon {
+    color: var(--file-style);
+}
+
+.happy-file-tree__row[data-family="video"] .happy-file-tree__icon {
+    color: var(--file-video);
+}
+
+/* ---- Label ------------------------------------------------------------ */
+
+/* The directory and the name are one continuous path with no gap between them,
+   but they shrink independently: the name keeps its width until the directory
+   ahead of it has nothing left to give. */
+.happy-file-tree__label {
+    display: flex;
+    flex: 1;
+    align-items: baseline;
+    min-width: 0;
+}
+
+/* Last to give up width, because it is the word being looked for: the path
+   beside it shrinks a thousand times faster and is gone before the name loses
+   its first character. */
+.happy-file-tree__name {
+    display: block;
+    flex: 0 1 auto;
+    min-width: 0;
+    overflow: hidden;
+    color: var(--text);
+    font-size: 13px;
+    font-weight: 600;
+    line-height: 18px;
+    letter-spacing: -0.01em;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+/* A joined directory row's name is a path, so it elides in its middle like one:
+   the leading run collapses first and the segment that names this directory
+   survives at full length. */
+.happy-file-tree__name[data-joined] {
+    display: flex;
+    align-items: baseline;
+    overflow: visible;
+}
+
+.happy-file-tree__name-head {
+    display: block;
+    flex: 0 1000 auto;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+.happy-file-tree__name-tail {
+    display: block;
+    flex: 0 1 auto;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+/* A directory row is a container rather than a destination, so its name reads
+   at the same weight as a file's without the file's full-contrast ink. */
+.happy-file-tree__row[data-kind="directory"] .happy-file-tree__name {
+    color: var(--text-secondary);
+}
+
+/* The directory yields to the name: it is context, not the thing being looked
+   for, so it collapses to nothing before the name loses a character. It keeps
+   the name's size and line so the two still read as one path, and separates
+   itself by weight and colour — sharing both made the pair one grey run in
+   which the file being looked for was no longer the thing standing out. */
+.happy-file-tree__path {
+    display: flex;
+    flex: 0 1000 auto;
+    align-items: baseline;
+    min-width: 0;
+    overflow: hidden;
+    color: var(--file-path-text);
+    font-size: 13px;
+    font-weight: 400;
+    line-height: 18px;
+    letter-spacing: -0.01em;
+    white-space: nowrap;
+}
+
+/* Only the leading run elides, so the elision opens in the middle of the path
+   and its last segment — the part that says where the file actually lives —
+   survives at full length. */
+.happy-file-tree__path-head {
+    display: block;
+    flex: 0 1000 auto;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+/* Holds its whole width while the head still has any to give, then elides in
+   turn. Refusing to shrink at all let it overflow the path and print on top of
+   the file name once the panel was narrow enough. */
+.happy-file-tree__path-tail {
+    display: block;
+    flex: 0 1 auto;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+/* ---- Diff stat -------------------------------------------------------- */
+
+.happy-file-tree__stat {
+    display: flex;
+    flex: none;
+    align-items: baseline;
+    gap: 4px;
+    font-family: var(--happy-font-mono);
+    font-size: 11px;
+    font-weight: 600;
+    line-height: 16px;
+    font-feature-settings: "tnum" 1;
+}
+
+.happy-file-tree__stat-added {
+    color: var(--git-added-text);
+}
+
+.happy-file-tree__stat-deleted {
+    color: var(--git-removed-text);
+}
+
+/* ---- Git status decorations ------------------------------------------ */
+
+.happy-file-tree__status {
+    display: block;
+    flex: none;
+    min-width: 14px;
+    color: var(--text-secondary);
+    font-family: var(--happy-font-mono);
+    font-size: 11px;
+    font-weight: 700;
+    line-height: 16px;
+    text-align: center;
+    font-feature-settings: "tnum" 1;
+}
+
+.happy-file-tree__row[data-tone="new"] .happy-file-tree__status {
+    color: var(--git-status-new);
+}
+
+.happy-file-tree__row[data-tone="modified"] .happy-file-tree__status {
+    color: var(--git-status-modified);
+}
+
+.happy-file-tree__row[data-tone="renamed"] .happy-file-tree__status {
+    color: var(--git-status-renamed);
+}
+
+.happy-file-tree__row[data-tone="deleted"] .happy-file-tree__status {
+    color: var(--git-status-deleted);
+}
+
+/* A deleted file is the one case the name itself carries, because the row is
+   naming something that is no longer there. */
+.happy-file-tree__row[data-tone="deleted"] .happy-file-tree__name {
+    color: var(--text-secondary);
+    text-decoration: line-through;
+}
+
+.happy-file-tree__row[data-tone="ignored"] .happy-file-tree__icon,
+.happy-file-tree__row[data-tone="ignored"] .happy-file-tree__name {
+    color: var(--text-secondary);
+}
+
+/* ---- Section headings ------------------------------------------------ */
+
+/* A tier of the change: a block of its own rather than more of the list. Its
+   heading is a quiet band in the app's grouped tone, a 16px gap above it parts
+   it from the rows before, and its file count sits at the trailing edge where
+   a row's stat would be — so no rule has to be drawn across the column to say
+   where one run of files ends and the next begins. */
+.happy-file-tree__section {
+    display: flex;
+    flex: none;
+    align-items: center;
+    gap: 2px;
+    height: 28px;
+    padding-right: var(--happy-panel-row-padding);
+    border-radius: var(--happy-radius-sm);
+    background: var(--groupped-background);
+    color: var(--text);
+    cursor: pointer;
+}
+
+.happy-file-tree__section:hover .happy-file-tree__chevron,
+.happy-file-tree__section:hover .happy-file-tree__section-count {
+    color: var(--text);
+}
+
+/* A checkout's heading: the repository's picture in the lane a file icon
+   takes, its name in full weight, then the branch it is on, which is the part
+   that gives way when the column is narrow. */
+.happy-file-tree__section-mark {
+    display: flex;
+    flex: none;
+    align-items: center;
+    justify-content: center;
+    width: 20px;
+    height: 20px;
+    margin-right: 4px;
+}
+
+.happy-file-tree__section-name[data-checkout="detail"] {
+    flex: 0 1 auto;
+}
+
+.happy-file-tree__section-detail {
+    display: block;
+    flex: 1 1 0;
+    min-width: 0;
+    margin-left: 6px;
+    overflow: hidden;
+    color: var(--text-secondary);
+    font-size: 12px;
+    line-height: 16px;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.happy-file-tree__section-stats {
+    margin-right: 6px;
+}
+
+.happy-file-tree__section-stats [data-tone="added"] {
+    color: var(--git-added-text);
+}
+
+.happy-file-tree__section-stats [data-tone="deleted"] {
+    color: var(--git-removed-text);
+}
+
+.happy-file-tree__section:focus-visible {
+    outline: 2px solid var(--radio-active);
+    outline-offset: -2px;
+}
+
+.happy-file-tree__section .happy-file-tree__chevron {
+    color: var(--text-secondary);
+}
+
+.happy-file-tree__section-name {
+    display: block;
+    flex: 1 1 auto;
+    min-width: 0;
+    overflow: hidden;
+    font-size: 12px;
+    font-weight: 600;
+    line-height: 16px;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.happy-file-tree__section-count {
+    display: block;
+    flex: none;
+    color: var(--text-secondary);
+    font-family: var(--happy-font-mono);
+    font-size: 11px;
+    font-weight: 600;
+    line-height: 16px;
+    font-feature-settings: "tnum" 1;
+}
+
+/* ---- Paging, loading, and empty affordances -------------------------- */
+
+/* On the same 28px grid as every other row, because it is one: the virtualizer
+   places rows by counting them, and one row of a different height would put
+   every row after it in the wrong place. */
+.happy-file-tree__more {
+    display: flex;
+    flex: none;
+    align-items: center;
+    height: 28px;
+    padding-right: 10px;
+    border-radius: var(--happy-radius-sm);
+    color: var(--text-link);
+    font-family: var(--happy-font-ui);
+    font-size: 12px;
+    font-weight: 600;
+    line-height: 16px;
+    text-align: left;
+    cursor: pointer;
+}
+
+.happy-file-tree__more:hover {
+    background: var(--surface-ripple);
+}
+
+.happy-file-tree__loading,
+.happy-file-tree__status-line {
+    display: flex;
+    flex: none;
+    align-items: center;
+    height: 28px;
+    padding-right: 10px;
+    color: var(--text-secondary);
+    font-size: 12px;
+    font-weight: 500;
+    line-height: 16px;
+}
+
+/* The whole-tree note stands on its own rather than in the row grid, so it is
+   not indented to a level it does not belong to. */
+.happy-file-tree__status-line {
+    height: auto;
+    min-height: 28px;
+    padding: 8px 12px;
+}

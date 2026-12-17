@@ -18,7 +18,7 @@ import { QRCode } from '@/components/qr/QRCode';
 const stylesheet = StyleSheet.create((theme) => ({
     scrollView: {
         flex: 1,
-        backgroundColor: theme.colors.surface,
+        backgroundColor: theme.colors.groupped.background,
     },
     container: {
         flex: 1,
@@ -52,9 +52,9 @@ const stylesheet = StyleSheet.create((theme) => ({
         ...Typography.default(),
     },
     textInput: {
-        backgroundColor: theme.colors.input.background,
+        backgroundColor: theme.colors.surface,
         padding: 16,
-        borderRadius: 8,
+        borderRadius: 12,
         marginBottom: 24,
         fontFamily: 'IBMPlexMono-Regular',
         fontSize: 14,
@@ -112,10 +112,11 @@ export default function Restore() {
             <View style={styles.container}>
                 <View style={styles.contentWrapper}>
                     <Text style={styles.instructionText}>
-                        Enter your secret key to restore access to your account.
+                        {t('connect.restoreInstruction')}
                     </Text>
 
                     <TextInput
+                        testID="restore-secret-input"
                         style={styles.textInput}
                         placeholder="XXXXX-XXXXX-XXXXX..."
                         placeholderTextColor={theme.colors.input.placeholder}
@@ -128,6 +129,7 @@ export default function Restore() {
                     />
 
                     <RoundButton
+                        testID="restore-account-submit"
                         title={t('connect.restoreAccount')}
                         action={handleRestore}
                     />

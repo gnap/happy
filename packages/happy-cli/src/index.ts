@@ -546,8 +546,10 @@ import { captureSpawnProxyEnv } from './utils/networkProxy'
       let verbose = false;
       let resumeSessionTag: string | undefined = undefined;
       let resumeAfterSeq: number | undefined = undefined;
-      const parsedSandbox = extractSandboxConfigFlag(args.slice(1));
+      const noSandboxFlag = extractNoSandboxFlag(args.slice(1));
+      const parsedSandbox = extractSandboxConfigFlag(noSandboxFlag.args);
       const sandboxOverride = parsedSandbox.sandboxConfig;
+      const noSandbox = noSandboxFlag.noSandbox;
       const rest = parsedSandbox.args;
       for (let i = 0; i < rest.length; i++) {
         if (rest[i] === '--started-by') {
@@ -596,6 +598,7 @@ import { captureSpawnProxyEnv } from './utils/networkProxy'
         resumeSessionTag,
         resumeAfterSeq,
         sandboxOverride,
+        noSandbox,
       });
     } catch (error) {
       console.error(chalk.red('Error:'), error instanceof Error ? error.message : 'Unknown error')

@@ -1,6 +1,7 @@
 import { render } from "ink";
 import React from "react";
 import { ApiClient } from '@/api/api';
+import { reconcileSubagentRecords } from '@/api/subagents';
 import { CodexAppServerClient } from './codexAppServerClient';
 import {
     adoptCodexHomeContents,
@@ -415,7 +416,13 @@ export async function runCodex(opts: {
     session.sendSessionEvent({ type: 'queue', size: 0 });
     // A new process does not own the old process's background work. Leaving those entries in
     // agentState made clients draw a finished command (a push, for example) as running forever.
-    session.updateAgentState((state) => ({ ...state, backgroundTasks: [], subagents: [] }));
+    // Background commands from the previous process are gone, but sub-agent records are history
+    // the App keeps; only the ones that were still running become interrupted.
+    session.updateAgentState((state) => ({
+        ...state,
+        backgroundTasks: [],
+        subagents: reconcileSubagentRecords(state.subagents),
+    }));
 
     // Track current overrides to apply per message
     // Use shared PermissionMode type from api/types for cross-agent compatibility
@@ -565,9 +572,9 @@ export async function runCodex(opts: {
         };
         const isA2A = (message.meta as { origin?: string } | undefined)?.origin === 'a2a';
         if (isA2A) {
-            messageQueue.pushIsolated(getUserMessageText(message), enhancedMode);
+            messageQueue.pushIsolated(getUserMessageText(message), enhancedMode, message.meta);
         } else {
-            messageQueue.push(getUserMessageText(message), enhancedMode);
+            messageQueue.push(getUserMessageText(message), enhancedMode, message.meta);
         }
         const promptId = (message.meta as { appMessageId?: unknown } | undefined)?.appMessageId;
         if (typeof promptId === 'string' && promptId.length > 0 && session.getPresence().thinking) {
@@ -635,6 +642,12 @@ export async function runCodex(opts: {
         taskCall?: string;
         description: string;
         agentType?: string;
+        /** The prompt that spawned the collaborator; follow-up messages do not replace it. */
+        prompt?: string;
+        /** The first reported model; compared with `model` to notice a fallback. */
+        startModel?: string;
+        /** The collaborator's latest provider-reported model. */
+        model?: string;
         status: 'running' | 'completed' | 'failed' | 'interrupted';
         startedAt: number;
         started: boolean;
@@ -653,6 +666,9 @@ export async function runCodex(opts: {
             id: track.id,
             ...(track.taskCall !== undefined ? { taskCall: track.taskCall } : {}),
             ...(track.agentType !== undefined ? { agentType: track.agentType } : {}),
+            ...(track.prompt !== undefined ? { prompt: track.prompt } : {}),
+            ...(track.startModel !== undefined ? { startModel: track.startModel } : {}),
+            ...(track.model !== undefined ? { model: track.model } : {}),
             description: track.description,
             status: track.status,
             startedAt: track.startedAt,
@@ -762,13 +778,17 @@ export async function runCodex(opts: {
                 continue;
             }
             const existing = codexSubagents.get(agentId);
-            const agentType = existing?.agentType ?? model;
+            // The model gets its own field now; keeping it as agentType too drew it twice in the
+            // App's identity line ("gpt-… · gpt-…").
+            const agentType = existing?.agentType;
             const track = existing ?? {
                 id: agentId,
                 providerKey: taskCall ?? id,
                 ...(taskCall !== undefined ? { taskCall } : {}),
                 description: agentDescription(prompt, `${tool} · ${agentId.slice(0, 8)}`),
                 ...(agentType !== undefined ? { agentType } : {}),
+                ...(prompt !== undefined ? { prompt } : {}),
+                ...(model !== undefined ? { startModel: model, model } : {}),
                 status: 'running' as const,
                 startedAt: Date.now(),
                 started: false,
@@ -782,6 +802,13 @@ export async function runCodex(opts: {
                 }
                 if (existing.taskCall === undefined && taskCall !== undefined) {
                     existing.taskCall = taskCall;
+                }
+                if (prompt !== undefined && existing.prompt === undefined) {
+                    existing.prompt = prompt;
+                }
+                if (model !== undefined) {
+                    existing.startModel ??= model;
+                    existing.model = model;
                 }
             }
             // A resumed agent is live again; its stream needs a new start after the stop that
@@ -809,8 +836,9 @@ export async function runCodex(opts: {
             }
             return;
         }
-        const agentType = existing?.agentType
-            ?? (typeof msg.model === 'string' ? msg.model : undefined);
+        const model = typeof msg.model === 'string' ? msg.model : undefined;
+        const prompt = typeof msg.prompt === 'string' ? msg.prompt : undefined;
+        const agentType = existing?.agentType;
         const agentPath = typeof msg.agent_path === 'string'
             ? msg.agent_path
             : typeof msg.agentPath === 'string' ? msg.agentPath : undefined;
@@ -819,6 +847,8 @@ export async function runCodex(opts: {
             providerKey: agentThreadId,
             description: agentDescription(agentPath, `Sub-agent ${id.slice(0, 8)}`),
             ...(agentType !== undefined ? { agentType } : {}),
+            ...(prompt !== undefined ? { prompt } : {}),
+            ...(model !== undefined ? { startModel: model, model } : {}),
             status: 'running' as const,
             startedAt: Date.now(),
             started: false,
@@ -826,8 +856,17 @@ export async function runCodex(opts: {
         };
         if (existing === undefined) {
             codexSubagents.set(id, track);
-        } else if (existing.providerKey === undefined) {
-            existing.providerKey = agentThreadId;
+        } else {
+            if (existing.providerKey === undefined) {
+                existing.providerKey = agentThreadId;
+            }
+            if (prompt !== undefined && existing.prompt === undefined) {
+                existing.prompt = prompt;
+            }
+            if (model !== undefined) {
+                existing.startModel ??= model;
+                existing.model = model;
+            }
         }
         if (track.stopped) {
             track.stopped = false;
@@ -836,18 +875,29 @@ export async function runCodex(opts: {
         track.status = 'running';
         announceSubagent(track);
     };
-    const clearBackgroundActivity = (): void => {
+    const clearBackgroundActivity = (clearSubagentHistory = false): void => {
         backgroundTerminals.clear();
         codexSubagents.clear();
         codexSubagentIds.clear();
         codexProviderSubagentToSessionSubagent.clear();
         emitBackgroundTasks();
-        // The records are process-lived; history stays in the daemon's log listing.
-        session.clearSubagents();
+        if (clearSubagentHistory) {
+            // A new conversation has no sub-agent history either.
+            session.clearSubagents();
+        } else {
+            // Exiting or resuming: settled history stays, old running records become interrupted.
+            session.updateAgentState((state) => ({
+                ...state,
+                subagents: reconcileSubagentRecords(state.subagents),
+            }));
+        }
     };
     // Whatever a previous process left behind is not running in this one.
     emitBackgroundTasks();
-    session.clearSubagents();
+    session.updateAgentState((state) => ({
+        ...state,
+        subagents: reconcileSubagentRecords(state.subagents),
+    }));
     let codexStartedSubagents = new Set<string>();
     let codexActiveSubagents = new Set<string>();
 
@@ -932,6 +982,8 @@ export async function runCodex(opts: {
                         ...currentMetadata,
                         lifecycleState: 'paused',
                         lifecycleStateSince: Date.now(),
+                        expectedStatus: 'offline',
+                        expectedStatusSince: Date.now(),
                     }));
                 } else {
                     await session.updateMetadata((currentMetadata) => ({
@@ -939,7 +991,9 @@ export async function runCodex(opts: {
                         lifecycleState: 'archived',
                         lifecycleStateSince: Date.now(),
                         archivedBy: 'cli',
-                        archiveReason: 'User terminated'
+                        archiveReason: 'User terminated',
+                        expectedStatus: 'offline',
+                        expectedStatusSince: Date.now(),
                     }));
                     session.sendSessionDeath();
                 }
@@ -1108,7 +1162,7 @@ export async function runCodex(opts: {
         // A fresh thread has no goal and no background work; the old badges would otherwise
         // outlive the conversation.
         mirrorGoal(null);
-        clearBackgroundActivity();
+        clearBackgroundActivity(true);
         messageBuffer.addMessage('Conversation cleared', 'status');
         session.sendSessionEvent({ type: 'message', message: 'Conversation cleared' });
     };
@@ -1884,6 +1938,8 @@ export async function runCodex(opts: {
                 ...currentMetadata,
                 lifecycleState: 'paused',
                 lifecycleStateSince: Date.now(),
+                expectedStatus: 'offline',
+                expectedStatusSince: Date.now(),
             }));
             logger.debug('[codex]: flush begin');
             await session.flush();

@@ -174,6 +174,11 @@ export type SpawnSessionResult =
         phase: string;
     }
     | { type: 'requestToApproveDirectoryCreation'; directory: string }
+    /**
+     * Happy Agent accepted the request but has not opened the session yet. Retry with the same
+     * `clientRequestId`; the daemon answers the duplicate with the result it already has.
+     */
+    | { type: 'pending'; clientRequestId: string; retryAfterMs: number }
     | { type: 'error'; errorMessage: string };
 
 // Options for spawning a session
@@ -189,7 +194,9 @@ export interface SpawnSessionOptions {
     spawnRequestId?: string;
     approvedNewDirectoryCreation?: boolean;
     token?: string;
-    agent?: 'codex' | 'claude' | 'cursor' | 'cursor-acp' | 'gemini';
+    agent?: 'codex' | 'claude' | 'cursor' | 'cursor-acp' | 'gemini' | 'agy' | 'happy-agent';
+    /** Alternate spelling of `spawnRequestId`, kept for older callers. */
+    clientRequestId?: string;
     // Environment variables from AI backend profile
     // Accepts any environment variables - daemon will pass them to the agent process
     // Common variables include:
@@ -225,24 +232,42 @@ export interface SpawnSessionOptions {
 export async function machineSpawnNewSession(options: SpawnSessionOptions): Promise<SpawnSessionResult> {
     requireChannelFor('spawn');
 
-    const { machineId, directory, approvedNewDirectoryCreation = false, token, agent, environmentVariables, proxyViaRelay, sandboxConfig, requiresDesktop, spawnRequestId } = options;
+    const {
+        machineId, directory, approvedNewDirectoryCreation = false, token, agent,
+        environmentVariables, proxyViaRelay, sandboxConfig, requiresDesktop, spawnRequestId,
+        clientRequestId,
+    } = options;
 
     try {
+        const requestId = clientRequestId ?? spawnRequestId;
         const result = await apiSocket.machineRPC<SpawnSessionResult, {
             type: 'spawn-in-directory'
             directory: string
             approvedNewDirectoryCreation?: boolean,
             token?: string,
-            agent?: 'codex' | 'claude' | 'cursor' | 'cursor-acp' | 'gemini',
+            agent?: 'codex' | 'claude' | 'cursor' | 'cursor-acp' | 'gemini' | 'agy' | 'happy-agent',
             environmentVariables?: Record<string, string>;
             proxyViaRelay?: boolean;
             sandboxConfig?: typeof sandboxConfig;
             requiresDesktop?: boolean;
             spawnRequestId?: string;
+            clientRequestId?: string;
         }>(
             machineId,
             'spawn-happy-session',
-            { type: 'spawn-in-directory', directory, approvedNewDirectoryCreation, token, agent, environmentVariables, ...(proxyViaRelay !== undefined ? { proxyViaRelay } : {}), sandboxConfig, ...(requiresDesktop ? { requiresDesktop } : {}), ...(spawnRequestId ? { spawnRequestId } : {}) }
+            {
+                type: 'spawn-in-directory',
+                directory,
+                approvedNewDirectoryCreation,
+                token,
+                agent,
+                environmentVariables,
+                ...(proxyViaRelay !== undefined ? { proxyViaRelay } : {}),
+                sandboxConfig,
+                ...(requiresDesktop ? { requiresDesktop } : {}),
+                ...(spawnRequestId ? { spawnRequestId } : {}),
+                ...(requestId ? { clientRequestId: requestId } : {}),
+            }
         );
         return result;
     } catch (error) {
@@ -437,6 +462,31 @@ export async function sessionAllow(sessionId: string, id: string, mode?: 'defaul
 export async function sessionDeny(sessionId: string, id: string, mode?: 'default' | 'acceptEdits' | 'bypassPermissions' | 'plan', allowedTools?: string[], decision?: 'denied' | 'abort'): Promise<void> {
     const request: SessionPermissionRequest = { id, approved: false, mode, allowTools: allowedTools, decision };
     await sessionControl(sessionId, 'permission', request);
+}
+
+/**
+ * Answer a Happy Agent question (`agentState.communications`) through its `communication` RPC.
+ * Answers are keyed by question id and carry the chosen labels in `options`, with any free-form
+ * text in `custom`.
+ */
+export async function sessionAnswerCommunication(
+    sessionId: string,
+    id: string,
+    answers: Record<string, { options?: string[]; custom?: string }>,
+): Promise<void> {
+    await apiSocket.sessionRPC(serverSessionIdFor(sessionId), 'communication', {
+        id,
+        answers,
+        status: 'answered',
+    });
+}
+
+/** Dismiss a Happy Agent question without answering it. */
+export async function sessionDismissCommunication(sessionId: string, id: string): Promise<void> {
+    await apiSocket.sessionRPC(serverSessionIdFor(sessionId), 'communication', {
+        id,
+        status: 'cancelled',
+    });
 }
 
 /**

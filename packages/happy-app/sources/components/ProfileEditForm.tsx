@@ -14,6 +14,7 @@ import {
 import { EnvironmentVariablesList } from '@/components/EnvironmentVariablesList';
 import { useAllMachines } from '@/sync/storage';
 import { collectProxyRoutes, DIRECT_ROUTE } from '@/sync/proxyRoutes';
+import { nativeMenuAnchor, showNativeMenuOrFallback, type NativeMenuItem } from '@/utils/nativeMenu';
 import { isRunningInTauri } from '@/utils/platform';
 import {
     codexLoginCancel,
@@ -23,6 +24,15 @@ import {
     codexLoginPreflight,
     codexLoginStart,
 } from '@/sync/codexLogin';
+import {
+    agyLoginCancel,
+    agyLoginCloseWindow,
+    agyLoginFinish,
+    agyLoginOpenWindow,
+    agyLoginPreflight,
+    agyLoginStart,
+    agyLoginSubmitCode,
+} from '@/sync/agyLogin';
 
 /**
  * Who the login belongs to, for the status line only.
@@ -96,6 +106,7 @@ export function ProfileEditForm({
         { value: 'codex' as const, label: t('sessionInfo.aiProviderName.codex') },
         { value: 'cursor' as const, label: t('sessionInfo.aiProviderName.cursor') },
         { value: 'gemini' as const, label: t('sessionInfo.aiProviderName.gemini') },
+        { value: 'agy' as const, label: t('sessionInfo.aiProviderName.agy') },
     ]), []);
     const selectedAgentLabel = agentOptions.find((option) => option.value === agent)?.label ?? '';
 
@@ -104,6 +115,23 @@ export function ProfileEditForm({
     const [codexBaseUrl, setCodexBaseUrl] = React.useState(profile.codexConfig?.baseUrl ?? '');
     const [codexApiKey, setCodexApiKey] = React.useState(profile.codexConfig?.apiKey ?? '');
     const [codexModel, setCodexModel] = React.useState(profile.codexConfig?.model ?? '');
+
+    // An Antigravity profile either signs in with Google (the unified token file) or states an
+    // API key/endpoint. The managed Gemini directory is written by the CLI for each session.
+    const [agyBaseUrl, setAgyBaseUrl] = React.useState(profile.agyConfig?.baseUrl ?? '');
+    const [agyApiKey, setAgyApiKey] = React.useState(profile.agyConfig?.apiKey ?? '');
+    const [agyAuth, setAgyAuth] = React.useState(profile.agyConfig?.auth);
+    const [agyAuthMethod, setAgyAuthMethod] = React.useState<'apiKey' | 'google'>(
+        profile.agyConfig?.auth ? 'google' : 'apiKey',
+    );
+    const [agyAuthMethodOpen, setAgyAuthMethodOpen] = React.useState(false);
+    const [agyLogin, setAgyLogin] = React.useState<{
+        phase: 'idle' | 'starting' | 'waiting' | 'error';
+        message?: string;
+    }>({ phase: 'idle' });
+    const [agyCodeInput, setAgyCodeInput] = React.useState('');
+    const agyLoginCancelled = React.useRef(false);
+    const canSignInToAgy = Platform.OS === 'web' && isRunningInTauri();
 
     // The profile's egress is the named route. The old "traffic through relay" switch was a
     // second control that the route branch ignored, so it is not offered here any more: a person
@@ -137,6 +165,10 @@ export function ProfileEditForm({
     }>({ phase: 'idle' });
     const codexLoginCancelled = React.useRef(false);
     const canSignInToCodex = Platform.OS === 'web' && isRunningInTauri();
+
+    const openChoiceMenu = React.useCallback((event: unknown, items: NativeMenuItem[], fallback: () => void) => {
+        showNativeMenuOrFallback(items, nativeMenuAnchor(event), fallback);
+    }, []);
 
     const cancelCodexLogin = React.useCallback(async () => {
         codexLoginCancelled.current = true;
@@ -190,6 +222,70 @@ export function ProfileEditForm({
         }
     }, [codexLogin.phase, proxyRoute]);
 
+    const cancelAgyLogin = React.useCallback(async () => {
+        agyLoginCancelled.current = true;
+        await agyLoginCancel().catch(() => {});
+        await agyLoginCloseWindow().catch(() => {});
+        setAgyLogin({ phase: 'idle' });
+        setAgyCodeInput('');
+    }, []);
+
+    const startAgyLogin = React.useCallback(async () => {
+        if (agyLogin.phase === 'starting' || agyLogin.phase === 'waiting') return;
+        agyLoginCancelled.current = false;
+        setAgyLogin({ phase: 'starting' });
+        setAgyCodeInput('');
+        const route = proxyRoute.trim() || DIRECT_ROUTE;
+        try {
+            const preflight = await agyLoginPreflight(route);
+            if (!preflight.ok) {
+                setAgyLogin({ phase: 'error', message: preflight.error ?? t('profiles.agyLoginFailed') });
+                return;
+            }
+            const started = await agyLoginStart(route);
+            if (agyLoginCancelled.current) {
+                await agyLoginCancel().catch(() => {});
+                return;
+            }
+            setAgyLogin({ phase: 'waiting' });
+            await agyLoginOpenWindow(started.url, started.proxyUrl);
+            const result = await agyLoginFinish();
+            if (agyLoginCancelled.current) return;
+            setAgyAuth({
+                tokenJson: result.tokenJson,
+                savedAt: result.savedAt,
+                ...(result.email ? { email: result.email } : {}),
+                ...(result.tier ? { tier: result.tier } : {}),
+            });
+            setAgyLogin({ phase: 'idle' });
+        } catch (error) {
+            if (agyLoginCancelled.current) {
+                setAgyLogin({ phase: 'idle' });
+                return;
+            }
+            await agyLoginCancel().catch(() => {});
+            setAgyLogin({
+                phase: 'error',
+                message: error instanceof Error ? error.message : String(error),
+            });
+        } finally {
+            await agyLoginCloseWindow().catch(() => {});
+        }
+    }, [agyLogin.phase, proxyRoute]);
+
+    const submitAgyCode = React.useCallback(async () => {
+        if (!agyCodeInput.trim()) return;
+        try {
+            await agyLoginSubmitCode(agyCodeInput);
+            setAgyCodeInput('');
+        } catch (error) {
+            setAgyLogin({
+                phase: 'error',
+                message: error instanceof Error ? error.message : String(error),
+            });
+        }
+    }, [agyCodeInput]);
+
     const handleSave = () => {
         if (!name.trim()) return;
         const route = proxyRoute.trim();
@@ -209,11 +305,23 @@ export function ProfileEditForm({
                 ...(codexModel.trim() ? { model: codexModel.trim() } : {}),
             }
             : undefined;
+        const storedAgyAuth = agyAuthMethod === 'google' ? agyAuth : undefined;
+        const agyConfig = agent === 'agy' && (storedAgyAuth || agyBaseUrl.trim() || agyApiKey.trim())
+            ? {
+                ...(storedAgyAuth
+                    ? { auth: storedAgyAuth }
+                    : {
+                        ...(agyBaseUrl.trim() ? { baseUrl: agyBaseUrl.trim() } : {}),
+                        ...(agyApiKey.trim() ? { apiKey: agyApiKey.trim() } : {}),
+                    }),
+            }
+            : undefined;
         onSave({
             ...profile,
             name: name.trim(),
             environmentVariables,
             codexConfig,
+            agyConfig,
             compatibility: compatibilityForAgent(agent),
             proxyRoute: route ? route : undefined,
             updatedAt: Date.now(),
@@ -280,8 +388,18 @@ export function ProfileEditForm({
                         <View style={{ height: 8 }} />
                         <View style={formStyles.routeFieldBlock}>
                             <Pressable
+                                testID="profile-agent-picker"
                                 style={formStyles.routeField}
-                                onPress={() => setAgentPickerOpen((open) => !open)}
+                                onPress={(event) => openChoiceMenu(
+                                    event,
+                                    agentOptions.map((option) => ({
+                                        id: option.value,
+                                        label: option.label,
+                                        checked: option.value === agent,
+                                        onSelect: () => setAgent(option.value),
+                                    })),
+                                    () => setAgentPickerOpen((open) => !open),
+                                )}
                             >
                                 <Text style={formStyles.routeFieldText}>
                                     {selectedAgentLabel}
@@ -299,6 +417,7 @@ export function ProfileEditForm({
                                         return (
                                             <Pressable
                                                 key={option.value}
+                                                testID={`profile-agent-${option.value}`}
                                                 style={[formStyles.routeOption, selected && formStyles.routeOptionActive]}
                                                 onPress={() => {
                                                     setAgent(option.value);
@@ -336,7 +455,18 @@ export function ProfileEditForm({
                         <View style={formStyles.routeFieldBlock}>
                             <Pressable
                                 style={formStyles.routeField}
-                                onPress={() => setCodexAuthMethodOpen((open) => !open)}
+                                onPress={(event) => openChoiceMenu(
+                                    event,
+                                    (['apiKey', 'chatgpt'] as const).map((method) => ({
+                                        id: method,
+                                        label: method === 'chatgpt'
+                                            ? t('profiles.codexAuthMethodChatGPT')
+                                            : t('profiles.codexAuthMethodApiKey'),
+                                        checked: codexAuthMethod === method,
+                                        onSelect: () => setCodexAuthMethod(method),
+                                    })),
+                                    () => setCodexAuthMethodOpen((open) => !open),
+                                )}
                             >
                                 <Text style={formStyles.routeFieldText}>
                                     {codexAuthMethod === 'chatgpt'
@@ -478,6 +608,177 @@ export function ProfileEditForm({
                     </View>
                 )}
 
+                {/* Antigravity credential — a Google login or an API key/endpoint */}
+                {!profile.isBuiltIn && agent === 'agy' && (
+                    <View>
+                        <Text style={formStyles.sectionTitle}>
+                            {t('sessionInfo.aiProviderName.agy')}
+                        </Text>
+                        <Text style={formStyles.switchDescription}>
+                            {t('profiles.agyConfigDescription')}
+                        </Text>
+                        <View style={{ height: 8 }} />
+
+                        <Text style={formStyles.sectionTitle}>{t('profiles.agyAuthMethod')}</Text>
+                        <Text style={formStyles.switchDescription}>{t('profiles.agyAuthMethodDescription')}</Text>
+                        <View style={formStyles.routeFieldBlock}>
+                            <Pressable
+                                style={formStyles.routeField}
+                                onPress={(event) => openChoiceMenu(
+                                    event,
+                                    (['apiKey', 'google'] as const).map((method) => ({
+                                        id: method,
+                                        label: method === 'google'
+                                            ? t('profiles.agyAuthMethodGoogle')
+                                            : t('profiles.agyAuthMethodApiKey'),
+                                        checked: agyAuthMethod === method,
+                                        onSelect: () => setAgyAuthMethod(method),
+                                    })),
+                                    () => setAgyAuthMethodOpen((open) => !open),
+                                )}
+                            >
+                                <Text style={formStyles.routeFieldText}>
+                                    {agyAuthMethod === 'google'
+                                        ? t('profiles.agyAuthMethodGoogle')
+                                        : t('profiles.agyAuthMethodApiKey')}
+                                </Text>
+                                <Ionicons
+                                    name={agyAuthMethodOpen ? 'chevron-up' : 'chevron-down'}
+                                    size={18}
+                                    color={theme.colors.textSecondary}
+                                />
+                            </Pressable>
+                            {agyAuthMethodOpen && (
+                                <View style={formStyles.routeList}>
+                                    {(['apiKey', 'google'] as const).map((method) => {
+                                        const selected = agyAuthMethod === method;
+                                        return (
+                                            <Pressable
+                                                key={method}
+                                                style={[formStyles.routeOption, selected && formStyles.routeOptionActive]}
+                                                onPress={() => {
+                                                    setAgyAuthMethod(method);
+                                                    setAgyAuthMethodOpen(false);
+                                                }}
+                                            >
+                                                <Text style={formStyles.routeOptionText}>
+                                                    {method === 'google'
+                                                        ? t('profiles.agyAuthMethodGoogle')
+                                                        : t('profiles.agyAuthMethodApiKey')}
+                                                </Text>
+                                                {selected && (
+                                                    <Ionicons name="checkmark" size={18} color={theme.colors.button.primary.tint} />
+                                                )}
+                                            </Pressable>
+                                        );
+                                    })}
+                                </View>
+                            )}
+                        </View>
+
+                        {agyAuthMethod === 'google' ? (
+                            canSignInToAgy ? (
+                            <View style={formStyles.codexAuthBox}>
+                                {agyAuth ? (
+                                    <>
+                                        <Text style={formStyles.codexAuthText}>{t('profiles.agySignedIn')}</Text>
+                                        {(agyAuth.email || agyAuth.tier) && (
+                                            <Text style={formStyles.codexAuthText}>
+                                                {[agyAuth.email, agyAuth.tier].filter(Boolean).join(' · ')}
+                                            </Text>
+                                        )}
+                                        <View style={{ height: 8 }} />
+                                        <Pressable
+                                            style={formStyles.codexAuthButton}
+                                            onPress={() => setAgyAuth(undefined)}
+                                        >
+                                            <Ionicons name="log-out-outline" size={16} color={theme.colors.button.primary.tint} />
+                                            <Text style={formStyles.codexAuthButtonText} numberOfLines={1}>{t('profiles.agySignOut')}</Text>
+                                        </Pressable>
+                                    </>
+                                ) : agyLogin.phase === 'waiting' ? (
+                                    <>
+                                        <Text style={formStyles.codexAuthText}>{t('profiles.agyWaiting')}</Text>
+                                        <Text style={formStyles.codexAuthText}>{t('profiles.agyPasteCodeLabel')}</Text>
+                                        <TextInput
+                                            style={formStyles.textInput}
+                                            value={agyCodeInput}
+                                            onChangeText={setAgyCodeInput}
+                                            placeholder={t('profiles.agyPasteCodePlaceholder')}
+                                            placeholderTextColor={theme.colors.input.placeholder}
+                                            autoCapitalize="none"
+                                            autoCorrect={false}
+                                        />
+                                        <View style={{ height: 8 }} />
+                                        <Pressable
+                                            style={formStyles.codexAuthButton}
+                                            onPress={submitAgyCode}
+                                            disabled={!agyCodeInput.trim()}
+                                        >
+                                            <Ionicons name="checkmark-outline" size={16} color={theme.colors.button.primary.tint} />
+                                            <Text style={formStyles.codexAuthButtonText} numberOfLines={1}>{t('profiles.agySubmitCode')}</Text>
+                                        </Pressable>
+                                        <View style={{ height: 8 }} />
+                                        <Pressable
+                                            style={formStyles.codexAuthButton}
+                                            onPress={async () => { await cancelAgyLogin(); }}
+                                        >
+                                            <Ionicons name="close-outline" size={16} color={theme.colors.button.primary.tint} />
+                                            <Text style={formStyles.codexAuthButtonText}>{t('common.cancel')}</Text>
+                                        </Pressable>
+                                    </>
+                                ) : (
+                                    <>
+                                        <Text style={formStyles.codexAuthText}>{t('profiles.agyLoginDescription')}</Text>
+                                        <View style={{ height: 8 }} />
+                                        <Pressable
+                                            style={formStyles.codexAuthButton}
+                                            onPress={startAgyLogin}
+                                            disabled={agyLogin.phase === 'starting'}
+                                        >
+                                            {agyLogin.phase === 'starting'
+                                                ? <ActivityIndicator size="small" color={theme.colors.button.primary.tint} />
+                                                : <Ionicons name="log-in-outline" size={16} color={theme.colors.button.primary.tint} />}
+                                            <Text style={formStyles.codexAuthButtonText} numberOfLines={1}>{t('profiles.agySignIn')}</Text>
+                                        </Pressable>
+                                    </>
+                                )}
+                                {agyLogin.phase === 'error' && agyLogin.message && (
+                                    <Text style={formStyles.codexAuthError}>
+                                        {t('profiles.agyLoginFailed')}: {agyLogin.message}
+                                    </Text>
+                                )}
+                            </View>
+                            ) : (
+                                <Text style={formStyles.switchDescription}>{t('profiles.agyDesktopOnly')}</Text>
+                            )
+                        ) : (
+                            <>
+                                <Text style={formStyles.sectionTitle}>{t('profiles.baseURL')}</Text>
+                                <TextInput
+                                    style={formStyles.textInput}
+                                    value={agyBaseUrl}
+                                    onChangeText={setAgyBaseUrl}
+                                    autoCapitalize="none"
+                                    autoCorrect={false}
+                                    keyboardType="url"
+                                />
+                                <Text style={formStyles.sectionTitle}>{t('profiles.authToken')}</Text>
+                                <TextInput
+                                    style={formStyles.textInput}
+                                    value={agyApiKey}
+                                    onChangeText={setAgyApiKey}
+                                    placeholder={t('profiles.enterToken')}
+                                    placeholderTextColor={theme.colors.input.placeholder}
+                                    autoCapitalize="none"
+                                    autoCorrect={false}
+                                    secureTextEntry
+                                />
+                            </>
+                        )}
+                    </View>
+                )}
+
                 {/* Environment Variables */}
                 <EnvironmentVariablesList
                     environmentVariables={environmentVariables}
@@ -496,7 +797,19 @@ export function ProfileEditForm({
                     <View style={formStyles.routeFieldBlock}>
                         <Pressable
                             style={formStyles.routeField}
-                            onPress={() => setRoutePickerOpen((open) => !open)}
+                            onPress={(event) => {
+                                const current = proxyRoute.trim() || DIRECT_ROUTE;
+                                openChoiceMenu(
+                                    event,
+                                    [DIRECT_ROUTE, ...knownRoutes.filter((name) => name !== DIRECT_ROUTE)].map((route) => ({
+                                        id: route,
+                                        label: route === DIRECT_ROUTE ? t('profiles.proxyRouteNone') : route,
+                                        checked: current === route,
+                                        onSelect: () => setProxyRoute(route),
+                                    })),
+                                    () => setRoutePickerOpen((open) => !open),
+                                );
+                            }}
                         >
                             <Text style={formStyles.routeFieldText}>
                                 {proxyRoute.trim() || t('profiles.proxyRouteNone')}

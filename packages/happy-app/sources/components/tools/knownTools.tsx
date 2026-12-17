@@ -1361,6 +1361,106 @@ export const knownTools = {
             return 'scheduled wakeup';
         },
     },
+    // The in-CLI Happy Agent harness names its own tools in snake_case. Their titles are the
+    // primary argument, as the native clients draw a one-line activity row: the command for the
+    // shell, the path for a file, the pattern for a search. Older stored envelopes carried the
+    // bare tool name in `title`/`description`, which is why these read the arguments rather than
+    // trusting those fields.
+    'bash': {
+        title: ({ tool }: { metadata: Metadata | null; tool: ToolCall }) => {
+            const command = typeof tool.input?.command === 'string' ? tool.input.command.trim() : '';
+            if (!command) return t('tools.names.terminal');
+            const oneLine = command.replace(/\s+/g, ' ');
+            return oneLine.length > 80 ? `${oneLine.slice(0, 77)}...` : oneLine;
+        },
+        icon: ICON_TERMINAL,
+        minimal: true,
+        hideDefaultError: true,
+        isMutable: true,
+        input: z.object({
+            command: z.string(),
+            timeout_ms: z.number().optional(),
+        }).partial().passthrough(),
+    },
+    'read_file': {
+        title: ({ metadata, tool }: { metadata: Metadata | null; tool: ToolCall }) => {
+            const path = typeof tool.input?.path === 'string' && tool.input.path.trim() ? tool.input.path.trim() : null;
+            return path ? resolvePath(path, metadata) : t('tools.names.readFile');
+        },
+        icon: ICON_READ,
+        minimal: true,
+        input: z.object({
+            path: z.string(),
+            offset: z.number().optional(),
+            limit: z.number().optional(),
+        }).partial().passthrough(),
+    },
+    'write_file': {
+        title: ({ metadata, tool }: { metadata: Metadata | null; tool: ToolCall }) => {
+            const path = typeof tool.input?.path === 'string' && tool.input.path.trim() ? tool.input.path.trim() : null;
+            return path ? resolvePath(path, metadata) : t('tools.names.writeFile');
+        },
+        icon: ICON_EDIT,
+        minimal: true,
+        isMutable: true,
+        input: z.object({ path: z.string(), content: z.string() }).partial().passthrough(),
+    },
+    'edit_file': {
+        title: ({ metadata, tool }: { metadata: Metadata | null; tool: ToolCall }) => {
+            const path = typeof tool.input?.path === 'string' && tool.input.path.trim() ? tool.input.path.trim() : null;
+            return path ? resolvePath(path, metadata) : t('tools.names.editFile');
+        },
+        icon: ICON_EDIT,
+        minimal: true,
+        isMutable: true,
+        input: z.object({
+            path: z.string(),
+            old_string: z.string(),
+            new_string: z.string(),
+            replace_all: z.boolean().optional(),
+        }).partial().passthrough(),
+    },
+    'list_files': {
+        title: ({ metadata, tool }: { metadata: Metadata | null; tool: ToolCall }) => {
+            const path = typeof tool.input?.path === 'string' && tool.input.path.trim() ? tool.input.path.trim() : null;
+            return path ? resolvePath(path, metadata) : t('tools.names.listFiles');
+        },
+        icon: ICON_SEARCH,
+        minimal: true,
+        input: z.object({ path: z.string().optional(), depth: z.number().optional() }).partial().passthrough(),
+    },
+    'search_files': {
+        title: ({ tool }: { metadata: Metadata | null; tool: ToolCall }) => {
+            const pattern = typeof tool.input?.pattern === 'string' && tool.input.pattern.trim() ? tool.input.pattern.trim() : null;
+            return pattern ? pattern : t('tools.names.searchFiles');
+        },
+        icon: ICON_SEARCH,
+        minimal: true,
+        input: z.object({ pattern: z.string(), path: z.string().optional() }).partial().passthrough(),
+    },
+    'create_agent': {
+        title: ({ tool }: { metadata: Metadata | null; tool: ToolCall }) => {
+            const description = typeof tool.input?.description === 'string' ? tool.input.description.trim() : '';
+            if (description) return description;
+            const prompt = typeof tool.input?.prompt === 'string' ? tool.input.prompt.trim() : '';
+            if (prompt) {
+                const line = prompt.split(/\r?\n/)[0]!.replace(/\s+/g, ' ');
+                return line.length > 80 ? `${line.slice(0, 77)}...` : line;
+            }
+            return t('tools.names.agent');
+        },
+        // The compact transcript row names the delegated task (title above); harness/model
+        // live in the activity rail rather than replacing the row's subject.
+        icon: ICON_AGENTS,
+        minimal: true,
+        input: z.object({
+            prompt: z.string(),
+            description: z.string().optional(),
+            harness: z.string().optional(),
+            model: z.string().optional(),
+            effort: z.string().optional(),
+        }).partial().passthrough(),
+    },
 } satisfies Record<string, {
     title?: string | ((opts: { metadata: Metadata | null, tool: ToolCall }) => string);
     icon: (size: number, color: string) => React.ReactNode;

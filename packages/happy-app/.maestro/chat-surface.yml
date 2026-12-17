@@ -1,0 +1,121 @@
+appId: ${APP_ID}
+---
+# Opens the isolated dev-loop session so the chat surface (bubbles, time
+# dividers, composer) is captured with the same account and Metro build.
+- stopApp
+- launchApp:
+    stopApp: true
+# Fresh-install setup is restore-dev-account's job; this flow assumes the
+# dev-client URL and isolated account are already restored.
+- runFlow:
+    when:
+      visible: "Enjoying the app?"
+    commands:
+      - tapOn: "Not really"
+- setOrientation: PORTRAIT
+- extendedWaitUntil:
+    visible:
+      id: "home-account-pill"
+    timeout: 120000
+- extendedWaitUntil:
+    visible:
+      id: "session-row-.*"
+    timeout: 120000
+- tapOn:
+    id: "session-row-.*"
+- extendedWaitUntil:
+    visible:
+      id: "composer-input"
+    timeout: 60000
+- waitForAnimationToEnd
+- assertVisible:
+    id: "composer-permission"
+- takeScreenshot: "chat-surface"
+- tapOn:
+    id: "composer-input"
+- waitForAnimationToEnd
+- takeScreenshot: "chat-composer-focused"
+- tapOn:
+    id: "composer-attach"
+- waitForAnimationToEnd
+- assertVisible:
+    id: "attach-photos"
+- assertVisible:
+    id: "attach-camera"
+- assertVisible:
+    id: "attach-files"
+- takeScreenshot: "chat-attach-menu"
+# The anchored menu dismisses by tapping outside; it has no Cancel row.
+- tapOn:
+    point: "50%,50%"
+- waitForAnimationToEnd
+- tapOn:
+    id: "composer-model-selector"
+- waitForAnimationToEnd
+- takeScreenshot: "chat-model-menu"
+# The second level is an anchored glass list, not a sheet.
+- tapOn:
+    id: "model-menu-model"
+- waitForAnimationToEnd
+- takeScreenshot: "chat-model-submenu"
+- tapOn:
+    id: "model-option-default"
+# A concrete model adds the Effort submenu; verify it and put the dev
+# session back on Default afterwards.
+- tapOn:
+    id: "composer-model-selector"
+- waitForAnimationToEnd
+- tapOn:
+    id: "model-menu-model"
+- waitForAnimationToEnd
+- tapOn:
+    id: "model-option-opus"
+- waitForAnimationToEnd
+- tapOn:
+    id: "composer-model-selector"
+- waitForAnimationToEnd
+- takeScreenshot: "chat-model-menu-opus"
+- tapOn:
+    id: "model-menu-effort"
+- waitForAnimationToEnd
+- takeScreenshot: "chat-effort-submenu"
+- tapOn:
+    id: "effort-option-auto"
+- waitForAnimationToEnd
+- tapOn:
+    id: "composer-model-selector"
+- waitForAnimationToEnd
+- tapOn:
+    id: "model-menu-model"
+- waitForAnimationToEnd
+- tapOn:
+    id: "model-option-default"
+# Profile is a submenu even before any profiles are configured.
+- tapOn:
+    id: "composer-model-selector"
+- waitForAnimationToEnd
+- tapOn:
+    id: "model-menu-profile"
+- waitForAnimationToEnd
+- takeScreenshot: "chat-profile-submenu"
+- tapOn:
+    id: "profile-option-none"
+# Long-pressing a user block opens the native client's Copy card at the
+# finger. The assistant block's copy is covered by message-copy.yml.
+- tapOn:
+    point: "50%,17%"
+- waitForAnimationToEnd
+- scrollUntilVisible:
+    element:
+      id: "user-message-bubble-.*"
+    direction: DOWN
+    timeout: 30000
+- longPressOn:
+    id: "user-message-bubble-.*"
+- extendedWaitUntil:
+    visible:
+      id: "message-copy-menu"
+    timeout: 15000
+- takeScreenshot: "chat-copy-menu-user"
+- tapOn:
+    id: "message-copy-action"

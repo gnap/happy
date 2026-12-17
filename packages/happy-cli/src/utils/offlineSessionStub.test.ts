@@ -77,6 +77,7 @@ import { decodeBase64, decrypt } from '@/api/encryption';
 import { loadOutbox, outboxPath } from '@/api/outboxPersistence';
 import { readSessionKey, sessionKeyPath } from '@/api/sessionKeyPersistence';
 import { createOfflineSessionStub } from './offlineSessionStub';
+import { listSessionSubagents } from '@/api/sessionLog';
 
 const TAG = 'offline-tag';
 const UID = 'uid-offline-tag';
@@ -155,6 +156,79 @@ describe('offline session stub', () => {
         expect(record.content.sid).toBe(TAG);
         expect(record.content.site).toBe('machine-1');
         expect(mockAxiosPost).not.toHaveBeenCalled();
+    });
+
+    it('writes a terminal status for a sub-agent that completes without another stream entry', () => {
+        const stub = createOfflineSessionStub({ tag: TAG, sessionUid: UID, site: 'machine-1', encryptionKey: KEY, encryptionVariant: 'legacy' });
+        const streamId = 'csubagentcompletion000000000';
+        stub.sendSessionProtocolMessage({
+            id: 'env-start',
+            time: 1000,
+            role: 'agent',
+            subagent: streamId,
+            taskCall: 'call-1',
+            ev: { t: 'start' },
+        } as never);
+        expect(listSessionSubagents({ tag: TAG, site: 'machine-1' })[0]).toMatchObject({
+            subagent: streamId,
+            taskCall: 'call-1',
+            status: 'running',
+        });
+
+        stub.updateSubagentByTaskCall('call-1', { description: 'Background reviewer', status: 'running' });
+        stub.updateSubagentByTaskCall('call-1', { status: 'completed' });
+        stub.updateSubagentByTaskCall('call-1', { status: 'completed' });
+
+        const streams = listSessionSubagents({ tag: TAG, site: 'machine-1' });
+        expect(streams).toHaveLength(1);
+        expect(streams[0]).toMatchObject({
+            subagent: streamId,
+            taskCall: 'call-1',
+            description: 'Background reviewer',
+            status: 'completed',
+        });
+    });
+
+    it('publishes Claude sub-agent prompt and launch/actual model metadata without putting the prompt in the log', () => {
+        const stub = createOfflineSessionStub({ tag: TAG, sessionUid: UID, site: 'machine-1', encryptionKey: KEY, encryptionVariant: 'legacy' });
+        stub.sendClaudeSessionMessage({
+            type: 'assistant',
+            uuid: 'a-task-parent',
+            message: {
+                role: 'assistant',
+                model: 'claude-opus-5-5',
+                content: [{
+                    type: 'tool_use',
+                    id: 'task-call-1',
+                    name: 'Task',
+                    input: { description: 'Audit', prompt: 'Audit the parser for edge cases' },
+                }],
+            },
+        } as never);
+        stub.sendClaudeSessionMessage({
+            type: 'assistant',
+            uuid: 'a-task-child',
+            parent_tool_use_id: 'task-call-1',
+            message: {
+                role: 'assistant',
+                model: 'claude-sonnet-4-5',
+                content: [{ type: 'text', text: 'checking' }],
+            },
+        } as never);
+
+        const record = stub.getAgentState()?.subagents?.[0];
+        expect(record).toMatchObject({
+            prompt: 'Audit the parser for edge cases',
+            startModel: 'claude-opus-5-5',
+            model: 'claude-sonnet-4-5',
+        });
+        const streams = listSessionSubagents({ tag: TAG, site: 'machine-1' });
+        expect(streams).toHaveLength(1);
+        expect(streams[0]).toMatchObject({
+            startModel: 'claude-opus-5-5',
+            model: 'claude-sonnet-4-5',
+        });
+        expect(JSON.stringify(streams)).not.toContain('Audit the parser for edge cases');
     });
 
     it('hands queued messages to the reconnected client as identical ciphertext', async () => {

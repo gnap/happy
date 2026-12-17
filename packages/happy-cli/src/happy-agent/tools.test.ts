@@ -12,6 +12,7 @@ import { createRootContext, type Context } from '@steve.kite/stdlib';
 import { afterEach, describe, expect, it } from 'vitest';
 
 import { createHappyHarnessTools } from './tools';
+import { createHappyToolSandbox } from './toolSandbox';
 
 const roots: string[] = [];
 
@@ -122,5 +123,52 @@ describe('Happy harness tools', () => {
         const tools = createHappyHarnessTools();
         await expect(run(toolNamed(tools, 'bash'), ctx, { command: 'pwd' })).rejects.toThrow(/read-only/);
         await expect(run(toolNamed(tools, 'write_file'), ctx, { path: 'x', content: 'y' })).rejects.toThrow(/read-only/);
+    });
+
+    it('enforces sandbox read/write restrictions and wraps bash commands', async () => {
+        const root = await makeWorkspace();
+        const sandboxRoot = await makeWorkspace();
+        await writeFile(join(root, 'visible.txt'), 'visible', 'utf8');
+        await writeFile(join(root, '.env'), 'SECRET=1', 'utf8');
+        await writeFile(join(root, 'secret.txt'), 'hidden', 'utf8');
+        const ctx = ctxFor(root, 'full_access');
+        let wrappedCommand = '';
+        const sandboxConfig = {
+            enabled: true,
+            workspaceRoot: root,
+            sessionIsolation: 'workspace' as const,
+            customWritePaths: [],
+            denyReadPaths: [join(root, 'secret.txt')],
+            extraWritePaths: [sandboxRoot],
+            denyWritePaths: ['.env'],
+            networkMode: 'allowed' as const,
+            allowedDomains: [],
+            deniedDomains: [],
+            allowLocalBinding: true,
+        };
+        const sandbox = createHappyToolSandbox(sandboxConfig, root, async (command) => {
+            wrappedCommand = command;
+            return `printf sandboxed`;
+        });
+        const tools = createHappyHarnessTools({ sandbox });
+
+        expect(await run(toolNamed(tools, 'read_file'), ctx, { path: 'visible.txt' })).toMatchObject({
+            content: 'visible',
+        });
+        await expect(run(toolNamed(tools, 'read_file'), ctx, { path: 'secret.txt' }))
+            .rejects.toThrow(/not readable in the sandbox/);
+        await expect(run(toolNamed(tools, 'write_file'), ctx, { path: '.env', content: 'NOPE=1' }))
+            .rejects.toThrow(/not writable in the sandbox/);
+        expect(await readFile(join(root, '.env'), 'utf8')).toBe('SECRET=1');
+
+        const list = await run(toolNamed(tools, 'list_files'), ctx, { depth: 2 }) as { entries: string[] };
+        expect(list.entries).toContain('visible.txt');
+        expect(list.entries).not.toContain('secret.txt');
+        const search = await run(toolNamed(tools, 'search_files'), ctx, { pattern: 'hidden' }) as { matches: string[] };
+        expect(search.matches).toEqual([]);
+
+        const bash = await run(toolNamed(tools, 'bash'), ctx, { command: 'cat visible.txt' }) as { stdout: string };
+        expect(wrappedCommand).toBe('cat visible.txt');
+        expect(bash.stdout).toBe('sandboxed');
     });
 });

@@ -1,0 +1,337 @@
+/*
+ * ConversationView: the assembled conversation surface — entry
+ * list and the composer dock with its `/` palette.
+ * Layout is flexbox throughout; colors and type come only from theme roles.
+ */
+
+.happy-conversation {
+    display: flex;
+    flex-direction: column;
+    width: 100%;
+    height: 100%;
+    min-height: 0;
+    container-type: size;
+    background: var(--surface);
+}
+
+/*
+ * Center the scrolling column at the shared readable measure. The scrollport
+ * itself stays full-bleed (DESIGN → full-bleed scrollports): only its inner
+ * content wrapper caps its width and centers, so entries and the composer below
+ * share one column while the scrollbar still runs edge to edge.
+ */
+.happy-conversation .happy-message-list__content {
+    width: 100%;
+    max-width: var(--happy-content-measure);
+    margin-inline: auto;
+}
+
+/* Even a zoomed question leaves two lines of the transcript in view. The
+   dock yields its question's scrollport before taking those lines away. */
+.happy-conversation > .happy-message-list {
+    min-height: min(48px, 100cqh);
+}
+
+.happy-conversation .happy-message-list__content:not([data-virtualized]) {
+    /* The dock is seamless with the transcript, so the clearance beneath the
+       newest message is what keeps it from reading as part of the composer. */
+    padding-bottom: 24px;
+}
+
+.happy-conversation .happy-message[data-agent][data-grouped] {
+    padding-top: 2px;
+    padding-bottom: 2px;
+}
+
+/* Prose resuming under a run of tool rows opens the same gap that separates the
+   prose above from the first of those rows, so the run reads as belonging to the
+   text it followed. Both edges of that boundary are 8px: a fresh author's 16px
+   on the way in and a grouped row's 2px on the way out would make one run sit
+   closer to the text below it than to the text that introduced it. */
+.happy-conversation .happy-message[data-agent].happy-conversation__resumed {
+    padding-top: 8px;
+}
+
+.happy-conversation .happy-message[data-agent].happy-conversation__continues {
+    padding-bottom: 8px;
+}
+
+/* An answer and the status that closes it are one block. This row owns their
+   4px boundary in both the live and settled states so replacing the footer does
+   not move the transcript. Padding for a new author would put the turn's last
+   line and its own footer further apart than the paragraphs above them. */
+.happy-conversation .happy-message[data-agent].happy-conversation__closing {
+    padding-bottom: 4px;
+}
+
+/* The reader's own run keeps one rhythm from its first bubble on: the row that
+   opens it gives up a fresh group's trailing 16px for the 4px every grouped
+   row carries, so the first two bubbles sit as close as every later pair. */
+.happy-conversation .happy-message[data-own].happy-conversation__own-continued {
+    padding-bottom: 4px;
+}
+
+/* The run's one copy sits under its last bubble, and hovering or focusing any
+   bubble of the run shows it. Virtual rows stay in transcript order, so the
+   row closing the hovered run is the first one after it that does not
+   continue a run; any copy further down stays hidden. */
+.happy-message-list__virtual-row:has(
+        .happy-conversation__own-run-continues:is(:hover, :focus-within)
+    )
+    ~ .happy-message-list__virtual-row:not(:has(.happy-conversation__own-run-continues))
+    .happy-message__own-actions
+    .happy-copy-button {
+    opacity: 1;
+}
+
+.happy-message-list__virtual-row:has(
+        .happy-conversation__own-run-continues:is(:hover, :focus-within)
+    )
+    ~ .happy-message-list__virtual-row:not(:has(.happy-conversation__own-run-continues))
+    ~ .happy-message-list__virtual-row
+    .happy-message:not(:hover, :focus-within)
+    .happy-message__own-actions
+    .happy-copy-button:not([data-copied], :focus-visible) {
+    opacity: 0;
+}
+
+/* The live turn's one stable line; the status takes the whole of it and
+   truncates in place. */
+.happy-conversation__status-line {
+    display: flex;
+    align-items: center;
+    width: 100%;
+    min-width: 0;
+}
+
+.happy-conversation__status-line > .happy-agent-working-status {
+    flex: 1 1 auto;
+    width: auto;
+    min-width: 0;
+}
+
+/* A settled turn draws nothing on the live line. */
+.happy-conversation__status-line > .happy-agent-working-status:not([data-active]) {
+    flex: 0 0 0;
+    width: 0;
+    padding: 0;
+}
+
+/* When the live status opens the agent turn, Message supplies identity rather
+   than prose. Drop its prose-only right reserve so the line keeps the same
+   30px inset it owns on every other live status line. */
+.happy-message[data-agent].happy-message--working-lead {
+    padding-right: 0;
+}
+
+.happy-conversation
+    .happy-message[data-agent].happy-conversation__resumed:not([data-own])
+    .happy-message__gutter {
+    top: 10px;
+}
+
+/* The dangling avatar is positioned from the row's top edge, so it has to be
+   placed against whatever padding that row actually carries. A plain agent row
+   keeps the base 16px padding, so its author line spans 16px..36px and the 16px
+   avatar hangs at 18px to centre on it. Grouped and resumed rows halve or
+   quarter that padding and take their own offsets. */
+.happy-conversation .happy-message[data-agent]:not([data-own]) .happy-message__gutter {
+    top: 18px;
+}
+
+.happy-conversation
+    .happy-message[data-agent][data-grouped]:not([data-own])
+    .happy-message__gutter {
+    top: 4px;
+}
+
+/*
+ * The notice row: a fixed strip between the header and the transcript, taking
+ * only the height its contents ask for and never scrolling. What it says is a
+ * fact about the place the conversation is happening in, so it has to stay
+ * readable however far the transcript beneath it has been scrolled. Under a
+ * hidden pane bar it starts below the veil's fade, clear of the controls
+ * standing there, and the transcript under it owes those controls nothing.
+ */
+.happy-conversation__notice {
+    display: flex;
+    flex: 0 0 auto;
+    flex-direction: column;
+    padding: max(12px, var(--happy-main-veil-top, 0px)) 16px 0;
+}
+
+.happy-conversation__notice ~ * {
+    --happy-main-cover-top: 0px;
+}
+
+/*
+ * Steering the reader has queued but the turn has not taken yet. It sits below
+ * the live status line rather than among the rows above it, because it is the
+ * one thing in the transcript that has not happened: ordered as history it
+ * would read as something the agent had already been told.
+ *
+ * It is held back rather than greyed out — the words stay the reader's own, at
+ * their own colour, just short of full presence — and it comes forward as it is
+ * applied, at which point it becomes an ordinary row in the transcript above.
+ */
+.happy-conversation__queued {
+    opacity: 0.62;
+    transition: opacity 160ms ease;
+}
+
+.happy-conversation__panel,
+.happy-conversation__empty {
+    flex: 1 1 auto;
+    min-height: 0;
+    width: 100%;
+}
+
+.happy-conversation__panel-viewport,
+.happy-conversation__empty-viewport {
+    display: flex;
+    flex-direction: column;
+    overflow: auto;
+}
+
+/* A conversation that arrives within a moment shows nothing rather than
+   flashing the snail: the same 250ms `RetainedViews` holds a switch for. */
+.happy-conversation__loading-delayed {
+    animation: happy-conversation-loading-reveal 0s 250ms both;
+}
+
+@keyframes happy-conversation-loading-reveal {
+    from {
+        visibility: hidden;
+    }
+}
+
+/*
+ * The dock is a grounded solid surface whose boundary with the transcript is
+ * seamless — no hairline and no gap. The 16px returned to the input's lower
+ * inset is balanced by 16px less space below the complete stack, preserving
+ * its total height. The painted card ends 40px above the window in both modes,
+ * while the sidebar keeps its own 56px footer bar. Its contents center on the
+ * entry column's measure, so the input starts flush with the transcript.
+ */
+.happy-conversation__dock {
+    --happy-composer-footer-height: 28px;
+    --happy-composer-footer-gap: 4px;
+    --happy-composer-dock-bottom: 8px;
+    --happy-composer-card-bottom-offset: calc(
+        var(--happy-composer-dock-bottom) + var(--happy-composer-footer-height) +
+            var(--happy-composer-footer-gap)
+    );
+    display: flex;
+    flex: 0 1 auto;
+    flex-direction: column;
+    align-items: center;
+    gap: 8px;
+    min-height: 0;
+    max-height: calc(100% - 48px);
+    box-sizing: border-box;
+    padding-bottom: var(--happy-composer-card-bottom-offset);
+    background: var(--surface);
+}
+
+/* The footer row is already part of the 40px card-to-window offset, so only
+ * its terminal 8px remains outside the complete composer stack. */
+.happy-conversation__dock:has(.happy-composer__footer) {
+    padding-bottom: var(--happy-composer-dock-bottom);
+}
+
+.happy-conversation__dock > * {
+    width: 100%;
+    max-width: var(--happy-content-measure);
+    padding-right: 20px;
+    padding-left: 12px;
+}
+
+.happy-conversation__dock-inner {
+    display: flex;
+    flex: 1 1 auto;
+    flex-direction: column;
+    gap: 8px;
+    width: 100%;
+    min-height: 0;
+}
+
+.happy-conversation__dock-inner[data-disabled-note] {
+    position: relative;
+}
+
+/* Why a disabled composer takes nothing: a small popover over its top edge, in
+   the tooltip's language, out of the flow so nothing under it moves. */
+.happy-conversation__disabled-note {
+    position: absolute;
+    bottom: calc(100% + 6px);
+    left: 16px;
+    z-index: var(--happy-z-overlay);
+    max-width: 320px;
+    padding: 5px 10px;
+    background: var(--surface);
+    border: 1px solid var(--modal-border);
+    border-radius: var(--happy-radius-sm);
+    box-shadow: 0 2px 8px var(--shadow-color);
+    color: var(--text);
+    font-family: var(--happy-font-ui);
+    font-size: 13px;
+    line-height: 18px;
+    pointer-events: none;
+}
+
+/*
+ * Why sending is held, said directly above the input in the voice of the
+ * transcript's start-aligned service lines (a model or provider switch): the
+ * same muted text role at the same 14px/20px, one line each. The 20px inset is
+ * the card's 1px border plus the input's 19px side inset, so these lines start
+ * on the column the draft's own text starts on.
+ */
+.happy-conversation__dock-notice {
+    display: flex;
+    flex-direction: column;
+    padding: 0 20px;
+    font-family: var(--happy-font-ui);
+    font-synthesis: none;
+}
+
+.happy-conversation__dock-notice > .happy-system-notice__text {
+    font-size: 14px;
+    font-weight: 500;
+    overflow-wrap: anywhere;
+    text-align: left;
+    white-space: pre-wrap;
+}
+
+/*
+ * Composer footer accessory row: message controls lead, the target picker
+ * trails. It fills the footer so the two groups can sit at opposite edges.
+ */
+.happy-composer-footer-bar {
+    display: flex;
+    align-items: center;
+    flex: 1 1 0%;
+    gap: 8px;
+    justify-content: space-between;
+    min-width: 0;
+}
+
+.happy-composer-footer-bar__group {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    min-width: 0;
+}
+
+/* The quiet size, one line, giving way before the controls beside it do. */
+.happy-composer-footer-bar__note {
+    flex: 0 1 auto;
+    min-width: 0;
+    overflow: hidden;
+    color: var(--text-secondary);
+    font-family: var(--happy-font-ui);
+    font-size: 12px;
+    font-weight: 400;
+    line-height: 18px;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}

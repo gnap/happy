@@ -65,7 +65,7 @@ export default function TestsScreen() {
     const failedTests = totalTests - passedTests;
 
     return (
-        <ItemList>
+        <ItemList testID="dev-tests-screen">
             {/* Summary */}
             {state.results.length > 0 && (
                 <View style={{ padding: 16, backgroundColor: 'white' }}>

@@ -18,6 +18,7 @@ import { getServerUrl, setServerUrl, validateServerUrl } from '@/sync/serverConf
 import { Switch } from '@/components/Switch';
 import { useUnistyles } from 'react-native-unistyles';
 import { setLastViewedVersion, getLatestVersion } from '@/changelog';
+import { storeTempText } from '@/sync/persistence';
 
 /** One decimal for small rates, none for large: enough to tell "idle" from "working". */
 function formatRate(rate: number | undefined): string {
@@ -148,6 +149,7 @@ const RelayUnknownRow = React.memo(function RelayUnknownRow({ tag }: { tag: stri
 export default function DevScreen() {
     const router = useRouter();
     const [debugMode, setDebugMode] = useLocalSettingMutable('debugMode');
+    const [perfFrameProbe, setPerfFrameProbe] = useLocalSettingMutable('perfFrameProbe');
     const [verboseLogging, setVerboseLogging] = React.useState(false);
     // The one LAN socket this device is holding, for the transport line under the LAN block.
     const lanSocket = Object.entries(useDaemonSockets()).find(([key, socket]) => key.endsWith(':lan') && socket.phase === 'live')?.[1];
@@ -287,6 +289,18 @@ export default function DevScreen() {
                     showChevron={false}
                 />
                 <Item
+                    title="Frame Probe"
+                    subtitle="Log frame pacing while a conversation is open"
+                    rightElement={
+                        <Switch
+                            testID="dev-frame-probe"
+                            value={perfFrameProbe}
+                            onValueChange={setPerfFrameProbe}
+                        />
+                    }
+                    showChevron={false}
+                />
+                <Item
                     title="View Logs"
                     icon={<Ionicons name="document-text-outline" size={28} color="#007AFF" />}
                     onPress={() => router.push('/dev/logs')}
@@ -324,6 +338,34 @@ export default function DevScreen() {
                     subtitle="Various message types and components"
                     icon={<Ionicons name="chatbubbles-outline" size={28} color="#007AFF" />}
                     onPress={() => router.push('/dev/messages-demo')}
+                    testID="dev-message-demos"
+                />
+                <Item
+                    title="Chat Turns"
+                    subtitle="Settled summaries, trace folding and capped tool runs"
+                    icon={<Ionicons name="layers-outline" size={28} color="#007AFF" />}
+                    onPress={() => router.push('/dev/chat-turns')}
+                    testID="dev-chat-turns"
+                />
+                <Item
+                    title="Composer Status"
+                    subtitle="Permission, activity badges and the context bar"
+                    icon={<Ionicons name="options-outline" size={28} color="#007AFF" />}
+                    onPress={() => router.push('/dev/composer-stop')}
+                    testID="dev-composer-stop"
+                />
+                <Item
+                    title="Select Text"
+                    subtitle="Read-only selectable text card"
+                    icon={<Ionicons name="text-outline" size={28} color="#007AFF" />}
+                    onPress={() => {
+                        const textId = storeTempText(
+                            'The quick brown fox jumps over the lazy dog.\n\n' +
+                            'Select any part of this text; Copy in the header takes all of it.',
+                        );
+                        router.push(`/text-selection?textId=${textId}`);
+                    }}
+                    testID="dev-text-selection"
                 />
                 <Item
                     title="Inverted List Test"
@@ -336,6 +378,13 @@ export default function DevScreen() {
                     subtitle="Tool call visualization components"
                     icon={<Ionicons name="construct-outline" size={28} color="#007AFF" />}
                     onPress={() => router.push('/dev/tools2')}
+                />
+                <Item
+                    title="Session Status Fixture"
+                    subtitle="Live title sheen, background glyph and goal-free rows"
+                    icon={<Ionicons name="pulse-outline" size={28} color="#007AFF" />}
+                    onPress={() => router.push('/dev/session-status')}
+                    testID="dev-session-status-fixture"
                 />
                 <Item
                     title="Shimmer View"
@@ -366,12 +415,48 @@ export default function DevScreen() {
                     subtitle="Run tests in the app environment"
                     icon={<Ionicons name="flask-outline" size={28} color="#34C759" />}
                     onPress={() => router.push('/dev/tests')}
+                    testID="dev-unit-tests"
                 />
                 <Item
                     title="Timeline Clustering"
                     subtitle="Debug task timeline clustering logic"
                     icon={<Ionicons name="git-branch-outline" size={28} color="#007AFF" />}
                     onPress={() => router.push('/dev/timeline-demo')}
+                />
+                <Item
+                    title="Activity Rail Fixture"
+                    subtitle="Populated goal, scheduled work, tasks and sub-agents"
+                    icon={<Ionicons name="albums-outline" size={28} color="#FF9500" />}
+                    onPress={() => router.push('/dev/activity-rail-demo')}
+                    testID="dev-activity-rail-fixture"
+                />
+                <Item
+                    title="Session Inspector Fixture"
+                    subtitle="Tabbed Activity / Session / Files / Diff column"
+                    icon={<Ionicons name="grid-outline" size={28} color="#5856D6" />}
+                    onPress={() => router.push('/dev/inspector-fixture')}
+                    testID="dev-inspector-fixture"
+                />
+                <Item
+                    title="Checkout Tabs Fixture"
+                    subtitle="Sibling chats with a pending spawn placeholder"
+                    icon={<Ionicons name="apps-outline" size={28} color="#5856D6" />}
+                    onPress={() => router.push('/dev/checkout-tabs')}
+                    testID="dev-checkout-tabs-fixture"
+                />
+                <Item
+                    title="File Viewer Fixture"
+                    subtitle="Two thousand lines, line gutter and wrap switch"
+                    icon={<Ionicons name="document-text-outline" size={28} color="#5856D6" />}
+                    onPress={() => router.push('/dev/file-viewer')}
+                    testID="dev-file-viewer-fixture"
+                />
+                <Item
+                    title="Diff View Fixture"
+                    subtitle="Fixed old/new gutters and the wrap switch"
+                    icon={<Ionicons name="git-compare-outline" size={28} color="#5856D6" />}
+                    onPress={() => router.push('/dev/diff-view')}
+                    testID="dev-diff-view-fixture"
                 />
                 <Item
                     title="Unistyles Demo"
@@ -508,6 +593,7 @@ export default function DevScreen() {
                 footer="Reachability and use are different things: a daemon can be advertising while no session is using it — the socket only opens for a session whose machine is on this network and whose CLI declared it can serve one. So an idle socket is not a broken one."
             >
                 <Item
+                    testID="dev-channels"
                     title="Channel Priority"
                     subtitle="The order every decision is made in — a channel is on when it is in the list"
                     detail={channelPriority.map((c) => c === 'lan' ? 'LAN' : c === 'relay' ? 'Relay' : 'Server').join(' › ')}

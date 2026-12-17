@@ -27,6 +27,7 @@ import { createHash, randomBytes } from 'node:crypto';
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { connect as connectTcp, type Socket as TcpSocket } from 'node:net';
 import { parseSocks5Url, socks5Connect, type Socks5Endpoint } from './socks5';
+import { isVaultEnvelope, VaultStore, VAULT_ID_RE, vaultIdOf, verifyVaultProof } from './vault';
 
 export const REGISTER_CONTEXT = 'happy-relay-v1.register.';
 
@@ -52,6 +53,12 @@ export type RelayOptions = {
      * never reach a machine. Absent or empty means the relay only dials targets the daemon names.
      */
     routes?: Record<string, string | null>;
+    /**
+     * Durable directory for the versioned profile vault. Omitted means process-local storage,
+     * which is only useful in tests; production passes a directory so the version cannot reset
+     * across a relay restart.
+     */
+    vaultDir?: string;
 };
 
 export type RelayHandle = { port: number; stop: () => void; daemonCount: () => number };
@@ -304,6 +311,8 @@ type Daemon = {
      * on the LAN, and connect to it directly.
      */
     reachable: unknown | null;
+    /** Daemon vault public key + machine-key HMAC proof, verified by Apps before wrapping keys. */
+    vaultKey: { publicKey: string; proof: string } | null;
     /**
      * The session roster this daemon last published, narrowed to what the directory is for.
      *
@@ -381,6 +390,7 @@ export function startRelay(options: RelayOptions): RelayHandle {
     const httpTimeout = options.httpTimeoutMs ?? 15_000;
     const rate = options.ratePerMinute ?? 600;
     const daemons = new Map<string, Daemon>();
+    const vaults = new VaultStore(options.vaultDir);
     /**
      * Route name -> hop. Parsed once at startup: a route that cannot be parsed is refused here,
      * loudly, rather than turning every request through it into a runtime failure.
@@ -441,7 +451,7 @@ export function startRelay(options: RelayOptions): RelayHandle {
         'access-control-allow-origin': '*',
         'access-control-allow-headers':
             'authorization,content-type,x-happy-client-version,x-happy-proof-nonce,x-happy-proof-at,x-happy-proof-signature',
-        'access-control-allow-methods': 'GET,POST,OPTIONS',
+        'access-control-allow-methods': 'GET,POST,PUT,OPTIONS',
         'access-control-max-age': '600',
     };
 
@@ -495,6 +505,77 @@ export function startRelay(options: RelayOptions): RelayHandle {
                     return new Response(null, { status: 304, headers });
                 }
                 return new Response(req.method === 'HEAD' ? null : snapshot.body, { status: 200, headers });
+            }
+            const vaultMatch = url.pathname.match(/^\/vault\/([^/]+)$/);
+            if (vaultMatch) {
+                if (limited(ip)) return json(429, { error: 'rate' });
+                const vaultId = vaultMatch[1];
+                if (!VAULT_ID_RE.test(vaultId)) return json(404, { error: 'not found' });
+                if (req.method === 'GET' || req.method === 'HEAD') {
+                    let stored;
+                    try {
+                        stored = vaults.get(vaultId);
+                    } catch (error) {
+                        console.error(`[vault] ${error instanceof Error ? error.message : String(error)}`);
+                        return json(500, { error: 'vault-store' });
+                    }
+                    if (!stored) return json(404, { error: 'no-vault' });
+                    const etag = `"v${stored.version}"`;
+                    const headers = { 'content-type': 'application/json', 'cache-control': 'no-cache', etag, ...CORS };
+                    if (req.headers.get('if-none-match') === etag) {
+                        return new Response(null, { status: 304, headers });
+                    }
+                    return new Response(
+                        req.method === 'HEAD' ? null : JSON.stringify(stored),
+                        { status: 200, headers },
+                    );
+                }
+                if (req.method !== 'PUT' && req.method !== 'POST') return json(405, { error: 'method' });
+                let body: any;
+                try {
+                    body = await req.json();
+                } catch {
+                    return json(400, { error: 'bad-json' });
+                }
+                const expectedVersion = body?.expectedVersion;
+                if (typeof expectedVersion !== 'number' || !Number.isInteger(expectedVersion) || expectedVersion < 0) {
+                    return json(400, { error: 'bad-expected-version' });
+                }
+                if (typeof body?.accountPublicKey !== 'string' || typeof body?.proof !== 'string' || !isVaultEnvelope(body?.envelope)) {
+                    return json(400, { error: 'bad-vault-body' });
+                }
+                let accountPublicKey: Uint8Array;
+                let signature: Uint8Array;
+                try {
+                    accountPublicKey = Buffer.from(body.accountPublicKey, 'base64');
+                    signature = Buffer.from(body.proof, 'base64');
+                } catch {
+                    return json(400, { error: 'bad-base64' });
+                }
+                if (vaultIdOf(accountPublicKey) !== vaultId) return json(403, { error: 'vault-id-mismatch' });
+                const envelope = body.envelope;
+                if (envelope.vaultId !== vaultId) return json(400, { error: 'vault-id-mismatch' });
+                if (envelope.version !== expectedVersion + 1) return json(400, { error: 'bad-version' });
+                if (!verifyVaultProof(envelope, accountPublicKey, signature)) {
+                    return json(403, { error: 'bad-proof' });
+                }
+                let stored;
+                try {
+                    stored = vaults.put(vaultId, expectedVersion, envelope, body.proof);
+                } catch (error) {
+                    console.error(`[vault] put failed: ${error instanceof Error ? error.message : String(error)}`);
+                    return json(500, { error: 'vault-store' });
+                }
+                if (!stored) {
+                    const current = vaults.get(vaultId);
+                    return json(409, {
+                        error: 'version-mismatch',
+                        version: current?.version ?? 0,
+                        envelope: current?.envelope ?? null,
+                        ...(current ? { proof: current.proof } : {}),
+                    });
+                }
+                return json(200, { version: stored.version });
             }
             if (url.pathname === '/client') {
                 if (limited(ip)) return json(429, { error: 'rate' });
@@ -630,7 +711,12 @@ export function startRelay(options: RelayOptions): RelayHandle {
                     // legitimately replaces a stale one (daemon restart / NAT rebinding). The other
                     // lane is a different connection and is left alone.
                     const previous = daemons.get(key);
-                    const daemon: Daemon = { tag, lane, ws, pending: new Map(), clients: new Map(), hub: new Map(), sessions: [], reachable: null, egress: new Map(), nextId: 1 };
+                    const vaultKey = lane === 'control'
+                        && typeof msg.vaultKey === 'string' && msg.vaultKey.length > 0 && msg.vaultKey.length <= 256
+                        && typeof msg.vaultKeyProof === 'string' && msg.vaultKeyProof.length > 0 && msg.vaultKeyProof.length <= 256
+                        ? { publicKey: msg.vaultKey, proof: msg.vaultKeyProof }
+                        : null;
+                    const daemon: Daemon = { tag, lane, ws, pending: new Map(), clients: new Map(), hub: new Map(), sessions: [], reachable: null, vaultKey, egress: new Map(), nextId: 1 };
                     daemons.set(key, daemon);
                     data.tag = tag;
                     data.lane = lane;
@@ -795,10 +881,15 @@ export function startRelay(options: RelayOptions): RelayHandle {
      * What a client can reach: every daemon that is dialled in, with what it published — its
      * sessions, and where it says it can be reached.
      */
-    function directory(): { tag: string; sessions: DirectorySession[]; reachable: unknown | null }[] {
+    function directory(): { tag: string; sessions: DirectorySession[]; reachable: unknown | null; vaultKey?: { publicKey: string; proof: string } }[] {
         return [...daemons.values()]
             .filter((daemon) => daemon.lane === 'control')
-            .map((daemon) => ({ tag: daemon.tag, sessions: daemon.sessions, reachable: daemon.reachable }));
+            .map((daemon) => ({
+                tag: daemon.tag,
+                sessions: daemon.sessions,
+                reachable: daemon.reachable,
+                ...(daemon.vaultKey ? { vaultKey: daemon.vaultKey } : {}),
+            }));
     }
 
     /**
@@ -810,7 +901,7 @@ export function startRelay(options: RelayOptions): RelayHandle {
      * without ever receiving a second copy of something it already has.
      */
     function directorySnapshot(): {
-        machines: { tag: string; sessions: DirectorySession[]; reachable: unknown | null }[];
+        machines: { tag: string; sessions: DirectorySession[]; reachable: unknown | null; vaultKey?: { publicKey: string; proof: string } }[];
         body: string;
         etag: string;
     } {

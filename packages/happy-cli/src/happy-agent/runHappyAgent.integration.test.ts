@@ -1,0 +1,607 @@
+/**
+ * Credential-free integration coverage for the Happy Agent runner orchestration.
+ *
+ * The runner runs for real with its SQLite store, Agent Base loop, mapper and tools; only the
+ * provider, session transport and daemon/HTTP edges are replaced. This covers the orchestration
+ * that the live E2E lane exercises with real credentials: profile env switching, image
+ * attachment blocks, and an external-harness child agent with its subagent envelope stream.
+ */
+import { EventEmitter } from 'node:events';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { beforeEach, afterEach, describe, expect, it, vi } from 'vitest';
+import { BaseProvider, BaseSession } from '@slopus/happy-providers';
+import type { SessionEvent, SessionRunRequest } from '@slopus/happy-providers';
+
+const { state } = vi.hoisted(() => ({
+    state: {
+        happyHome: '',
+        session: null as any,
+        api: null as any,
+        mainProvider: null as any,
+        foreignProvider: null as any,
+        foreignHarnesses: [] as any[],
+        foreignEnvCalls: [] as NodeJS.ProcessEnv[],
+        resolveRuntime: null as ((env: NodeJS.ProcessEnv) => any) | null,
+        mainRequests: [] as SessionRunRequest[],
+        childRequests: [] as SessionRunRequest[],
+    },
+}));
+
+vi.mock('@/configuration', () => ({
+    configuration: {
+        get happyHomeDir() { return state.happyHome; },
+        get logsDir() { return join(state.happyHome, 'logs'); },
+        serverUrl: 'http://127.0.0.1:1',
+        currentCliVersion: 'test',
+    },
+    serverHttpsAgent: {},
+}));
+
+vi.mock('@/ui/logger', () => ({
+    logger: { debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn(), debugLargeJson: vi.fn() },
+}));
+
+vi.mock('@/persistence', () => ({
+    readSettings: vi.fn(async () => ({ machineId: 'machine-1' })),
+    writeSessionPidFile: vi.fn(),
+    removeSessionPidFile: vi.fn(),
+}));
+
+vi.mock('@/api/api', () => ({
+    ApiClient: {
+        create: vi.fn(async () => state.api),
+    },
+}));
+
+vi.mock('@/daemon/controlClient', () => ({
+    getDaemonA2aMessageUri: vi.fn(async () => ''),
+    notifyDaemonSessionStarted: vi.fn(async () => undefined),
+}));
+
+vi.mock('@/daemon/run', () => ({
+    initialMachineMetadata: { host: 'test', platform: 'test' },
+}));
+
+vi.mock('@/daemon/unixSocketClient', () => ({
+    reportLanDelivery: vi.fn(),
+    startUnixSocketClient: vi.fn(() => ({ stop: vi.fn() })),
+    forwardSessionEventToDaemon: vi.fn(() => false),
+    listDaemonProfiles: vi.fn(async () => []),
+    resolveDaemonProfile: vi.fn(async () => null),
+}));
+
+vi.mock('@/claude/registerKillSessionHandler', () => ({
+    registerKillSessionHandler: (manager: any, kill: () => Promise<void>) => {
+        manager.registerHandler('killSession', async () => {
+            setImmediate(() => { void kill(); });
+            return { success: true, message: '' };
+        });
+    },
+}));
+
+vi.mock('@/claude/utils/startHappyServer', () => ({
+    startHappyServer: vi.fn(async () => ({
+        url: 'http://127.0.0.1:1',
+        a2aUrl: 'http://127.0.0.1:1',
+        stop: vi.fn(),
+    })),
+}));
+
+vi.mock('@/bridge/adapter', () => ({
+    BridgeSessionAdapter: class {
+        token: string | null = null;
+        start(): void {}
+        stop(): Promise<void> { return Promise.resolve(); }
+    },
+}));
+
+vi.mock('@/bridge/protocol', () => ({
+    formatBridgeTurnText: vi.fn(() => ''),
+}));
+
+vi.mock('@/a2a/inboxTurnController', () => ({
+    isA2ATriggerMessage: vi.fn(() => false),
+    pruneA2AInboxOnSessionStart: vi.fn(),
+}));
+
+vi.mock('@/utils/createSessionMetadata', () => ({
+    createSessionMetadata: vi.fn(() => ({
+        state: { controlledByUser: false },
+        metadata: {
+            path: '/tmp/happy-agent-integration',
+            host: 'test',
+            version: 'test',
+            os: 'test',
+            machineId: 'machine-1',
+            flavor: 'happy-agent',
+        },
+    })),
+}));
+
+vi.mock('@/utils/setupOfflineReconnection', () => ({
+    setupOfflineReconnection: vi.fn(() => ({
+        session: state.session,
+        reconnectionHandle: { cancel: vi.fn() },
+    })),
+}));
+
+vi.mock('@/sandbox/manager', () => ({
+    initializeSandbox: vi.fn(),
+}));
+
+vi.mock('./harnessEnv', async (importOriginal) => {
+    const actual = await importOriginal<typeof import('./harnessEnv')>();
+    return {
+        ...actual,
+        resolveHappyHarnessRuntime: vi.fn(async (env: NodeJS.ProcessEnv = process.env) => state.resolveRuntime!(env)),
+    };
+});
+
+vi.mock('./foreignHarnesses', () => ({
+    createForeignHarnesses: vi.fn((_root: string, env: NodeJS.ProcessEnv) => {
+        state.foreignEnvCalls.push({ ...env });
+        return state.foreignHarnesses;
+    }),
+}));
+
+import { runHappyAgent } from './runHappyAgent';
+import { resolveDaemonProfile } from '@/daemon/unixSocketClient';
+
+const PNG_DATA = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=';
+
+class FakeProvider extends BaseProvider {
+    static readonly name = 'fake';
+    static readonly inputTypes = ['text', 'image'] as const;
+    static readonly outputTypes = ['text'] as const;
+
+    constructor(private readonly onRun: (request: SessionRunRequest, options: any) => SessionEvent[] | Promise<SessionEvent[]>) {
+        super();
+    }
+
+    async session(id: string, options: any): Promise<BaseSession> {
+        return new FakeBaseSession(id, options, this.onRun);
+    }
+}
+
+class FakeBaseSession extends BaseSession {
+    constructor(
+        id: string,
+        private readonly options: any,
+        private readonly onRun: (request: SessionRunRequest, options: any) => SessionEvent[] | Promise<SessionEvent[]>,
+    ) {
+        super(id);
+    }
+
+    async *run(_ctx: any, request: SessionRunRequest): AsyncIterable<SessionEvent> {
+        const events = await this.onRun(request, this.options);
+        for (const event of events) yield event;
+    }
+
+    async compact() {
+        return { status: 'failed', kind: 'inference_error', message: 'not used' } as any;
+    }
+
+    destroy(): void {}
+}
+
+class FakeSession extends EventEmitter {
+    sessionId = 'session-integration-1';
+    id = 'session-integration-1';
+    state: any = { requests: {}, completedRequests: {} };
+    metadata: any = {};
+    subagents: any[] = [];
+    envelopes: any[] = [];
+    sessionEvents: any[] = [];
+    thinking: boolean[] = [];
+    private messageHandler: ((message: any) => void) | null = null;
+    private handlers = new Map<string, (params: any) => Promise<any>>();
+    rpcHandlerManager = {
+        registerHandler: (method: string, handler: (params: any) => Promise<any>) => {
+            this.handlers.set(method, handler);
+        },
+        handleRequest: async ({ method, params }: { method: string; params?: string }) => {
+            const name = method.includes(':') ? method.slice(method.lastIndexOf(':') + 1) : method;
+            const handler = this.handlers.get(name);
+            return handler ? await handler(params ? JSON.parse(params) : undefined) : undefined;
+        },
+    };
+
+    onUserMessage(handler: (message: any) => void): void {
+        this.messageHandler = handler;
+    }
+
+    get ready(): boolean {
+        return this.messageHandler !== null && this.handlers.has('killSession');
+    }
+
+    sendUserMessage(content: any, meta?: any): void {
+        if (!this.messageHandler) throw new Error('user message handler not registered');
+        this.messageHandler({ role: 'user', content, ...(meta !== undefined ? { meta } : {}) });
+    }
+
+    async kill(): Promise<void> {
+        const handler = this.handlers.get('killSession');
+        if (!handler) return;
+        await handler(undefined);
+    }
+
+    getAgentState(): any { return this.state; }
+    updateAgentState(handler: (state: any) => any): void {
+        this.state = handler(this.state);
+    }
+    getMetadata(): any { return this.metadata; }
+    updateMetadata(handler: (metadata: any) => any): Promise<void> {
+        this.metadata = handler(this.metadata);
+        return Promise.resolve();
+    }
+    updateSubagent(record: any): void {
+        const index = this.subagents.findIndex((item) => item.id === record.id);
+        if (index >= 0) this.subagents[index] = record;
+        else this.subagents.push(record);
+    }
+    updateSubagentByTaskCall(): void {}
+    sendSessionProtocolMessage(envelope: any): void { this.envelopes.push(envelope); }
+    sendSessionEvent(event: any): void { this.sessionEvents.push(event); }
+    sendSessionDeath(): void {}
+    setThinking(value: boolean): void { this.thinking.push(value); }
+    flush(): Promise<void> { return Promise.resolve(); }
+    close(): Promise<void> { return Promise.resolve(); }
+    deliverLanUserMessage(): boolean { return false; }
+    getPresence(): any { return { thinking: false }; }
+    getA2AInbox(): any { return { messages: [], unreadCount: 0 }; }
+    shouldEnqueueA2AInboxTurn(): boolean { return false; }
+    markA2AInboxMessageRead(): void {}
+    markA2AMessageRead(): void {}
+    markA2AMessagesRead(): void {}
+}
+
+function lastUserMessage(request: SessionRunRequest) {
+    const messages = request.context.messages;
+    for (let index = messages.length - 1; index >= 0; index -= 1) {
+        if (messages[index]?.role === 'user') return messages[index] as any;
+    }
+    return undefined;
+}
+
+function messageText(message: any): string {
+    if (!message || !Array.isArray(message.content)) return '';
+    return message.content
+        .filter((block: any) => block.type === 'text' && typeof block.text === 'string')
+        .map((block: any) => block.text)
+        .join('\n');
+}
+
+function textEvents(text: string): SessionEvent[] {
+    return [
+        { type: 'block_start' },
+        { type: 'text_start' },
+        { type: 'text_delta', delta: text },
+        { type: 'text_end' },
+        { type: 'block_stop' },
+        { type: 'done', state: 'normal', tokens: { input: 10, output: 5 }, endTurn: true },
+    ];
+}
+
+function toolCallEvents(callId: string, name: string, args: Record<string, unknown>): SessionEvent[] {
+    const argumentsJson = JSON.stringify(args);
+    return [
+        { type: 'block_start' },
+        { type: 'toolcall_start', callId, name },
+        { type: 'toolcall_delta', callId, delta: argumentsJson },
+        { type: 'toolcall_end', callId, arguments: argumentsJson },
+        { type: 'block_stop' },
+        { type: 'done', state: 'tool_call', tokens: { input: 10, output: 5 } },
+    ];
+}
+
+async function waitForText(session: FakeSession, text: string, timeoutMs = 10_000): Promise<void> {
+    const started = Date.now();
+    let last = '';
+    while (Date.now() - started < timeoutMs) {
+        const texts = session.envelopes
+            .filter((envelope) => envelope.role === 'agent' && envelope.ev?.t === 'text')
+            .map((envelope) => String(envelope.ev.text ?? ''));
+        last = texts.join('\n');
+        if (last.includes(text)) return;
+        await new Promise((resolve) => setTimeout(resolve, 10));
+    }
+    throw new Error(`timed out waiting for agent text "${text}" in ${JSON.stringify(last)}`);
+}
+
+function mainResponder(request: SessionRunRequest): SessionEvent[] {
+    const user = lastUserMessage(request);
+    const text = user ? messageText(user) : '';
+    const messages = request.context.messages;
+    const lastUserIndex = messages.lastIndexOf(user as any);
+    const afterUser = lastUserIndex >= 0 ? messages.slice(lastUserIndex + 1) : [];
+    const toolMessage = afterUser.find((message) => message.role === 'tool') as any;
+    if (toolMessage) {
+        return textEvents(`PARENT:${messageText(toolMessage)}:${request.model}`);
+    }
+    if (text.includes('spawn profile claude child')) {
+        return toolCallEvents('call-profile-claude-child-1', 'create_agent', {
+            prompt: 'profile claude child thing',
+            harness: 'claude-code',
+            profile: 'vault-profile',
+            description: 'Profile Claude Child',
+        });
+    }
+    if (text.includes('spawn profile child')) {
+        return toolCallEvents('call-profile-child-1', 'create_agent', {
+            prompt: 'profile child thing',
+            harness: 'happy',
+            profile: 'vault-profile',
+            description: 'Profile Child',
+        });
+    }
+    if (text.includes('spawn child')) {
+        return toolCallEvents('call-child-1', 'create_agent', {
+            prompt: 'do child thing',
+            harness: 'claude-code',
+            model: 'sonnet',
+            description: 'Child Run',
+        });
+    }
+    const image = user?.content?.find((block: any) => block.type === 'image');
+    if (image) {
+        return textEvents(`IMAGE:${image.mimeType}:${image.data.length}:${request.model}`);
+    }
+    return textEvents(`${text}:${request.model}`);
+}
+
+function foreignResponder(request: SessionRunRequest): SessionEvent[] {
+    const user = lastUserMessage(request);
+    const prompt = user ? messageText(user) : '';
+    return textEvents(`CHILD:${prompt}:${request.model}`);
+}
+
+describe('runHappyAgent integration', () => {
+    let originalEnv: NodeJS.ProcessEnv;
+    let runPromise: Promise<void>;
+    let session: FakeSession;
+    let tempDir: string;
+
+    beforeEach(() => {
+        originalEnv = { ...process.env };
+        tempDir = mkdtempSync(join(tmpdir(), 'happy-agent-integration-'));
+        state.happyHome = tempDir;
+        state.mainRequests = [];
+        state.childRequests = [];
+        state.foreignEnvCalls = [];
+        vi.mocked(resolveDaemonProfile).mockReset();
+        vi.mocked(resolveDaemonProfile).mockResolvedValue(null);
+        state.foreignHarnesses = [];
+        session = new FakeSession();
+        state.session = session;
+        state.api = {
+            getOrCreateSession: vi.fn(async () => ({
+                id: session.sessionId,
+                sessionUid: 'uid-integration-1',
+                metadata: {},
+                metadataVersion: 0,
+                agentState: {},
+                agentStateVersion: 0,
+                encryptionKey: new Uint8Array(32),
+                encryptionVariant: 'legacy',
+                localFirst: false,
+            })),
+            getOrCreateMachine: vi.fn(async () => ({})),
+            resolveSessionEncryption: vi.fn(() => ({
+                encryptionKey: new Uint8Array(32),
+                encryptionVariant: 'legacy',
+            })),
+        };
+        const mainProvider = new FakeProvider((request) => {
+            state.mainRequests.push(request);
+            return mainResponder(request);
+        });
+        const foreignProvider = new FakeProvider((request) => {
+            state.childRequests.push(request);
+            return foreignResponder(request);
+        });
+        state.mainProvider = mainProvider;
+        state.foreignProvider = foreignProvider;
+        state.foreignHarnesses = [{
+            id: 'claude-code',
+            type: 'claude-code',
+            label: 'Claude Code',
+            description: 'test foreign harness',
+            models: [{
+                providerId: 'claude-code',
+                id: 'claude-code/sonnet',
+                name: 'Claude Code · Sonnet',
+                effortLevels: ['medium'],
+                defaultEffort: 'medium',
+            }],
+            defaultModel: 'claude-code/sonnet',
+            createProvider: () => foreignProvider,
+        }];
+        state.resolveRuntime = (env: NodeJS.ProcessEnv) => {
+            const model = env.ANTHROPIC_MODEL?.trim() || 'model-a';
+            return {
+                kind: 'claude',
+                provider: mainProvider,
+                model,
+                modelName: model,
+                models: [{
+                    providerId: 'happy',
+                    id: model,
+                    name: model,
+                    effortLevels: ['medium'],
+                    defaultEffort: 'medium',
+                }],
+                env,
+                defaultEffort: 'medium',
+            };
+        };
+        process.env.ANTHROPIC_MODEL = 'model-a';
+        process.env.ANTHROPIC_AUTH_TOKEN = 'token-a';
+        process.env.ANTHROPIC_BASE_URL = 'https://example.test';
+        runPromise = runHappyAgent({
+            credentials: { token: 't', encryption: { type: 'legacy', secret: new Uint8Array(32) } },
+            startedBy: 'terminal',
+            noSandbox: true,
+            verbose: true,
+        });
+    });
+
+    afterEach(async () => {
+        await session.kill();
+        await runPromise.catch(() => undefined);
+        process.env = originalEnv;
+        rmSync(tempDir, { recursive: true, force: true });
+    });
+
+    async function waitForReady(): Promise<void> {
+        const started = Date.now();
+        while (!session.ready) {
+            if (Date.now() - started > 10_000) throw new Error('runner did not register session handlers');
+            await new Promise((resolve) => setTimeout(resolve, 10));
+        }
+    }
+
+    it('rebuilds the provider and metadata when a message switches profile env, and delivers image blocks', async () => {
+        await waitForReady();
+        session.sendUserMessage({ type: 'text', text: 'first' }, { permissionMode: 'bypassPermissions' });
+        await waitForText(session, 'first:model-a');
+        expect(state.mainRequests[0]?.model).toBe('model-a');
+
+        session.sendUserMessage({ type: 'text', text: 'second' }, {
+            permissionMode: 'bypassPermissions',
+            environmentVariables: {
+                ANTHROPIC_AUTH_TOKEN: 'token-b',
+                ANTHROPIC_BASE_URL: 'https://example.test',
+                ANTHROPIC_MODEL: 'model-b',
+            },
+        });
+        await waitForText(session, 'second:model-b');
+        expect(state.mainRequests.at(-1)?.model).toBe('model-b');
+        expect(session.metadata.currentModelCode).toBe('model-b');
+
+        session.sendUserMessage({
+            type: 'content',
+            blocks: [
+                { type: 'text', text: 'look at this' },
+                { type: 'file', name: 'pixel.png', size: 68, mimeType: 'image/png', data: PNG_DATA },
+            ],
+        }, { permissionMode: 'bypassPermissions' });
+        await waitForText(session, `IMAGE:image/png:${PNG_DATA.length}:model-b`);
+        const imageRun = state.mainRequests.at(-1)!;
+        const imageUser = lastUserMessage(imageRun);
+        expect(imageUser.content).toEqual(expect.arrayContaining([
+            expect.objectContaining({ type: 'image', mimeType: 'image/png', data: PNG_DATA }),
+            expect.objectContaining({ type: 'text', text: 'look at this' }),
+        ]));
+    });
+
+    it('prefers daemon vault profiles for the main harness and falls back to message env', async () => {
+        await waitForReady();
+
+        const vaultProfile = (model: string) => ({
+            id: 'vault-main',
+            name: 'Vault Main',
+            environmentVariables: {
+                ANTHROPIC_MODEL: model,
+                ANTHROPIC_AUTH_TOKEN: 'token-vault',
+                ANTHROPIC_BASE_URL: 'https://vault.example.test',
+            },
+        });
+        vi.mocked(resolveDaemonProfile).mockResolvedValue(vaultProfile('model-vault-a'));
+        session.sendUserMessage({ type: 'text', text: 'vault first' }, {
+            permissionMode: 'bypassPermissions',
+            profileId: 'vault-main',
+            environmentVariables: {
+                ANTHROPIC_MODEL: 'model-meta',
+                ANTHROPIC_AUTH_TOKEN: 'token-meta',
+                ANTHROPIC_BASE_URL: 'https://meta.example.test',
+            },
+        });
+        await waitForText(session, 'vault first:model-vault-a');
+        expect(vi.mocked(resolveDaemonProfile)).toHaveBeenCalledWith('vault-main');
+        expect(session.metadata.profileId).toBe('vault-main');
+        expect(process.env.ANTHROPIC_AUTH_TOKEN).toBe('token-vault');
+
+        // A profile edit reaches the same session on the next message, without a new profile id.
+        vi.mocked(resolveDaemonProfile).mockResolvedValue(vaultProfile('model-vault-b'));
+        session.sendUserMessage({ type: 'text', text: 'vault changed' }, {
+            permissionMode: 'bypassPermissions',
+            profileId: 'vault-main',
+            environmentVariables: {
+                ANTHROPIC_MODEL: 'model-meta',
+                ANTHROPIC_AUTH_TOKEN: 'token-meta',
+                ANTHROPIC_BASE_URL: 'https://meta.example.test',
+            },
+        });
+        await waitForText(session, 'vault changed:model-vault-b');
+
+        // Vault unavailable: the App's per-message env remains the backward-compatible path.
+        vi.mocked(resolveDaemonProfile).mockResolvedValue(null);
+        session.sendUserMessage({ type: 'text', text: 'fallback env' }, {
+            permissionMode: 'bypassPermissions',
+            profileId: 'legacy-profile',
+            environmentVariables: {
+                ANTHROPIC_MODEL: 'model-fallback',
+                ANTHROPIC_AUTH_TOKEN: 'token-fallback',
+                ANTHROPIC_BASE_URL: 'https://fallback.example.test',
+            },
+        });
+        await waitForText(session, 'fallback env:model-fallback');
+        expect(session.metadata.profileId).toBe('legacy-profile');
+        expect(process.env.ANTHROPIC_AUTH_TOKEN).toBe('token-fallback');
+    });
+
+    it('runs create_agent with a daemon vault profile without changing the main provider env', async () => {
+        vi.mocked(resolveDaemonProfile).mockResolvedValue({
+            id: 'vault-profile',
+            name: 'Vault Profile',
+            environmentVariables: {
+                ANTHROPIC_MODEL: 'model-p',
+                ANTHROPIC_AUTH_TOKEN: 'token-p',
+                ANTHROPIC_BASE_URL: 'https://profile.example.test',
+            },
+        });
+        await waitForReady();
+        session.sendUserMessage({ type: 'text', text: 'spawn profile child' }, { permissionMode: 'bypassPermissions' });
+        await waitForText(session, 'profile child thing:model-p:model-a');
+
+        expect(vi.mocked(resolveDaemonProfile)).toHaveBeenCalledWith('vault-profile');
+        expect(state.mainRequests.some((request) => request.model === 'model-p')).toBe(true);
+        expect(process.env.ANTHROPIC_MODEL).toBe('model-a');
+        expect(process.env.ANTHROPIC_AUTH_TOKEN).toBe('token-a');
+        const record = session.subagents.find((item) => item.description === 'Profile Child');
+        expect(record).toMatchObject({ status: 'completed', model: 'model-p' });
+
+        session.sendUserMessage({ type: 'text', text: 'spawn profile claude child' }, { permissionMode: 'bypassPermissions' });
+        await waitForText(session, 'CHILD:profile claude child thing:claude-code/sonnet');
+        expect(state.foreignEnvCalls.some((env) => env.ANTHROPIC_MODEL === 'model-p' && env.ANTHROPIC_AUTH_TOKEN === 'token-p')).toBe(true);
+        expect(process.env.ANTHROPIC_MODEL).toBe('model-a');
+    });
+
+    it('runs an external-harness child through create_agent and emits its subagent stream and metadata', async () => {
+        await waitForReady();
+        session.sendUserMessage({ type: 'text', text: 'spawn child' }, { permissionMode: 'bypassPermissions' });
+        await waitForText(session, 'PARENT:Sub-agent');
+        await waitForText(session, 'CHILD:do child thing:claude-code/sonnet');
+
+        expect(state.childRequests).toHaveLength(1);
+        expect(lastUserMessage(state.childRequests[0]!)).toMatchObject({
+            role: 'user',
+            content: [{ type: 'text', text: 'do child thing' }],
+        });
+        expect(state.childRequests[0]?.model).toBe('claude-code/sonnet');
+
+        const record = session.subagents.find((item) => item.description === 'Child Run');
+        expect(record).toMatchObject({
+            agentType: 'Claude Code',
+            prompt: 'do child thing',
+            startModel: 'sonnet',
+            model: 'sonnet',
+        });
+        expect(session.subagents.some((item) => item.id === record.id)).toBe(true);
+        expect(session.envelopes.some((envelope) =>
+            envelope.subagent === record.id && envelope.ev?.t === 'text' && envelope.ev.text.includes('CHILD:do child thing')))
+            .toBe(true);
+    });
+});

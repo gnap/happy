@@ -7,7 +7,11 @@ import { bump } from './metrics';
 import { Message } from "./typesMessage";
 import { collapseDuplicateMessages, mergePageIntoWindow } from "./messageIdentity";
 import { visibleWindow } from "./reducer/standIns";
+import { sessionActivityAt } from './sessionActivity';
+import { isSessionArchived } from './sessionArchive';
+import { getExpectedSessionStatus, getExpectedStatusSince } from './sessionExpectedStatus';
 import { NormalizedMessage } from "./typesRaw";
+import { withoutSubagentSidechains } from './subagentStream';
 import type { DaemonRoute, LanSighting, RelayEndpoint, SessionChannel, SessionDivergence } from './lan/types';
 import { daemonSessionListSignature, daemonSessionRows, dropDeletedDaemonSessionRows, isStaleSessionRuntimeStatement, keepPendingDaemonSessionRows, mergeSessionRuntime, type DaemonSessionEntry, type DaemonSessionReport, type SessionRuntimeEntry, type SessionRuntimeReport } from './daemonSessionList';
 
@@ -61,7 +65,7 @@ import { LocalSettings, applyLocalSettings } from "./localSettings";
 import { Purchases, customerInfoToPurchases } from "./purchases";
 import { Profile } from "./profile";
 import { UserProfile, RelationshipUpdatedEvent } from "./friendTypes";
-import { loadSettings, loadLocalSettings, saveLocalSettings, saveSettings, loadPurchases, savePurchases, loadProfile, saveProfile, loadSessionDrafts, saveSessionDrafts, loadSessionPermissionModes, saveSessionPermissionModes, loadSessionModelModes, saveSessionModelModes, loadSessionMaxModes, saveSessionMaxModes, loadSessionProfileIds, saveSessionProfileIds, loadSessionSandboxIsolations, saveSessionSandboxIsolations, loadRelayEndpoints, saveRelayEndpoints, loadDeletedSessions, saveDeletedSessions, loadDeletedSessionUids, saveDeletedSessionUids } from "./persistence";
+import { loadSettings, loadLocalSettings, saveLocalSettings, saveSettings, loadPurchases, savePurchases, loadProfile, saveProfile, loadSessionDrafts, saveSessionDrafts, loadSessionPermissionModes, saveSessionPermissionModes, loadSessionModelModes, saveSessionModelModes, loadSessionMaxModes, saveSessionMaxModes, loadSessionServiceTiers, saveSessionServiceTiers, loadSessionProfileIds, saveSessionProfileIds, loadSessionSandboxIsolations, saveSessionSandboxIsolations, loadRelayEndpoints, saveRelayEndpoints, loadDeletedSessions, saveDeletedSessions, loadDeletedSessionUids, saveDeletedSessionUids, loadUnreadSessions, saveUnreadSessions } from "./persistence";
 import type { PermissionModeKey } from '@/components/PermissionModeSelector';
 import type { CustomerInfo } from './revenueCat/types';
 import React from "react";
@@ -80,7 +84,14 @@ const REALTIME_MODE_DEBOUNCE_MS = 150;
  * Centralized session online state resolver
  * Returns either "online" (string) or a timestamp (number) for last seen
  */
-function resolveSessionOnlineState(session: { active: boolean; activeAt: number }): "online" | number {
+function resolveSessionOnlineState(session: {
+    active: boolean;
+    activeAt: number;
+    metadata?: { expectedStatus?: string; expectedStatusSince?: number } | null;
+}): "online" | number {
+    const expected = getExpectedSessionStatus(session.metadata);
+    if (expected === 'online') return "online";
+    if (expected === 'offline') return getExpectedStatusSince(session.metadata) ?? session.activeAt;
     // Session is online if the active flag is true
     return session.active ? "online" : session.activeAt;
 }
@@ -122,6 +133,12 @@ export interface SessionMessages {
     hasOlderMessages: boolean;
     /** True while an older-messages fetch is in flight */
     isLoadingOlder: boolean;
+    /** Last older-page failure, if the reader can retry it. */
+    olderError?: string | null;
+    /** Stopped auto-paging after repeated pages with no visible rows. */
+    olderPaused?: boolean;
+    /** Consecutive older pages that added no visible row. */
+    olderEmptyPages?: number;
     /** True while a fetchMessages (incremental/cold-start) call is in flight */
     isFetching: boolean;
 }
@@ -135,6 +152,12 @@ export type SessionListViewItem =
     | { type: 'project-group'; displayPath: string; machine: Machine }
     | { type: 'worktree-group'; projectPath: string; homeDir?: string; branch?: string }
     | { type: 'host-group'; projectPath: string; host: string; machineId?: string; onlineCount: number; totalCount: number }
+    /**
+     * The archived section at the end of the list. Archived rows always stay visible below it,
+     * muted and labelled, so they never mix into live or offline date groups and never vanish on
+     * one client while another still shows them.
+     */
+    | { type: 'archive-header' }
     | {
         type: 'session';
         session: Session;
@@ -306,6 +329,8 @@ interface StorageState {
         serverSessionId?: string;
         /** The machine's private tag, kept for tag-addressed routes. */
         daemonTag?: string;
+        /** When the machine's message log last grew. */
+        lastMessageAt?: number;
     }>) => void;
     channelOverride: Record<string, SessionChannel>;
     /** Pass null to return the session to automatic. */
@@ -326,6 +351,10 @@ interface StorageState {
     socketLastDisconnectedAt: number | null;
     isDataReady: boolean;
     nativeUpdateStatus: { available: boolean; updateUrl?: string } | null;
+    /** Session ids whose latest completed turn has not been opened yet; drives the blue history dot. */
+    unreadSessionIds: Record<string, true>;
+    /** The session currently on screen, so it is never marked unread by its own turn finishing. */
+    visibleSessionId: string | null;
     applySessions: (sessions: (Omit<Session, 'presence'> & { presence?: "online" | number })[], fullRefresh?: boolean) => void;
     applyMachines: (machines: Machine[], replace?: boolean) => void;
     /** Replace the LAN sighting set with the result of one scan. */
@@ -335,12 +364,16 @@ interface StorageState {
     /** Record the live LAN socket, or null once it is gone. */
     setDaemonSocketStatus: (id: string, status: DaemonConnectionState) => void;
     applyReady: () => void;
+    setVisibleSession: (sessionId: string | null) => void;
+    markSessionRead: (sessionId: string) => void;
     applyMessages: (sessionId: string, messages: NormalizedMessage[]) => { changed: string[], hasReadyEvent: boolean };
     applyMessagesLoaded: (sessionId: string) => void;
     setFetching: (sessionId: string, fetching: boolean) => void;
     applyHydratedCache: (sessionId: string, messages: Message[], reducerState: ReducerState, oldestSeq: number, hasOlderMessages: boolean, lastSeq: number) => void;
     setNewestSeq: (sessionId: string, newestSeq: number) => void;
     applyOlderMessages: (sessionId: string, olderMessages: NormalizedMessage[], newOldestSeq: number, hasOlderMessages: boolean) => void;
+    /** Prepends messages that are already reduced — the cache-first page, not a wire page. */
+    applyCachedOlderMessages: (sessionId: string, olderMessages: Message[], newOldestSeq: number, hasOlderMessages: boolean) => void;
     /**
      * Replace a session's loaded window with a page that does not abut it.
      *
@@ -351,7 +384,18 @@ interface StorageState {
      * starting over, and this is that statement — the page becomes the whole window.
      */
     applyWindow: (sessionId: string, messages: NormalizedMessage[], oldestSeq: number, newestSeq: number, hasOlderMessages: boolean) => void;
+    /**
+     * Makes a page the whole window. Used when a source says its cursor was not honoured
+     * (a reset) or when a replacement page is strictly newer than what is held: the page is a
+     * new range, and merging it with the old one would join two ranges across a hole.
+     */
+    replaceWindow: (sessionId: string, messages: NormalizedMessage[], oldestSeq: number, newestSeq: number, hasOlderMessages: boolean) => void;
     setLoadingOlder: (sessionId: string, loading: boolean) => void;
+    setOlderError: (sessionId: string, error: string | null) => void;
+    /** Records whether an older page added a visible row; pauses after five empty pages. */
+    noteOlderPage: (sessionId: string, addedVisible: boolean) => void;
+    /** Clears the pause/error before a reader-requested Load more. */
+    resumeOlder: (sessionId: string) => void;
     applySettings: (settings: Settings, version: number) => void;
     applySettingsLocal: (settings: Partial<Settings>) => void;
     applyLocalSettings: (settings: Partial<LocalSettings>) => void;
@@ -374,8 +418,10 @@ interface StorageState {
     clearSessionModelMode: (sessionId: string) => void;
     updateSessionMaxMode: (sessionId: string, maxMode: boolean) => void;
     clearSessionMaxMode: (sessionId: string) => void;
-    updateSessionThinkingLevel: (sessionId: string, level: 'auto' | 'low' | 'medium' | 'high' | 'xhigh' | 'max' | null) => void;
+    updateSessionThinkingLevel: (sessionId: string, level: string | null) => void;
     clearSessionThinkingLevel: (sessionId: string) => void;
+    updateSessionServiceTier: (sessionId: string, tier: string | null) => void;
+    clearSessionServiceTier: (sessionId: string) => void;
     updateSessionProfileId: (sessionId: string, profileId: string | null) => void;
     clearSessionProfileId: (sessionId: string) => void;
     /** Clear in-memory profileId override at turn end so remote metadata wins next resolution. MMKV is preserved for cold-start fallback. */
@@ -478,6 +524,7 @@ function sameUsage(previous: Session['latestUsage'], next: Session['latestUsage'
         && previous.contextSize === next.contextSize
         && previous.contextWindowTokens === next.contextWindowTokens
         && previous.model === next.model
+        && previous.modelKey === next.modelKey
         && previous.timestamp === next.timestamp
         && previous.cacheCreationBreakdown === next.cacheCreationBreakdown;
 }
@@ -504,6 +551,7 @@ function sameListRowSession(previous: Session, next: Session): boolean {
         && previous.thinkingAt === next.thinkingAt
         && previous.metadataVersion === next.metadataVersion
         && previous.agentStateVersion === next.agentStateVersion
+        && previous.lastMessageAt === next.lastMessageAt
         && previous.presence === next.presence
         && (previous.restartingAt ?? null) === (next.restartingAt ?? null)
         && previous.metadata === next.metadata
@@ -514,6 +562,7 @@ function sameListRowSession(previous: Session, next: Session): boolean {
         && previous.modelMode === next.modelMode
         && previous.maxMode === next.maxMode
         && previous.thinkingLevel === next.thinkingLevel
+        && previous.serviceTier === next.serviceTier
         && previous.profileId === next.profileId
         && previous.sandboxIsolation === next.sandboxIsolation
         && previous.todos === next.todos
@@ -598,6 +647,9 @@ function buildSessionListViewData(
      * was counted offline — in the same row that showed it online, and in the count directly above.
      */
     drivers: readonly ChannelDriver[] = [],
+    /** What each machine says it wants a session to be; an archived want hides the row even
+     *  before the session's own metadata says archived. */
+    runtime: Readonly<Record<string, { desiredLifecycle?: string } | undefined>> = {},
 ): SessionListViewItem[] {
     /** Whether anything is reaching this session, from any channel, the way the rest of the App asks. */
     const reached = (session: Session) => resolveSessionReach(session.id, session.metadata?.machineId, drivers).online;
@@ -648,12 +700,27 @@ function buildSessionListViewData(
         return item;
     };
 
-    // Separate active and inactive sessions
+    // Separate active, inactive and archived sessions. Archived rows leave the live list
+    // entirely and are emitted at the end behind the archive divider; a stopped-but-live session
+    // must never sort next to an archived one.
     const activeSessions: Session[] = [];
     const inactiveSessions: Session[] = [];
+    const archivedSessions: Session[] = [];
 
-    Object.values(sessions).forEach(session => {
-        if (reached(session)) {
+    Object.values(sessions).forEach(original => {
+        const runtimeEntry = runtime[original.id]
+            ?? (original.sessionUid ? runtime[original.sessionUid] : undefined)
+            ?? (original.serverSessionId ? runtime[original.serverSessionId] : undefined);
+        const archived = isSessionArchived(original, runtimeEntry);
+        // The row and everything downstream (menus, row styling, project grouping) read
+        // `metadata.lifecycleState`; give them the archived fact the machine stated when the
+        // session's own metadata predates the archive.
+        const session = archived && original.metadata?.lifecycleState !== 'archived'
+            ? { ...original, metadata: { ...(original.metadata ?? {}), lifecycleState: 'archived' } as Session['metadata'] }
+            : original;
+        if (archived) {
+            archivedSessions.push(session);
+        } else if (reached(session)) {
             activeSessions.push(session);
         } else {
             inactiveSessions.push(session);
@@ -665,7 +732,7 @@ function buildSessionListViewData(
     // session inside gets an update (e.g. draft, metadata sync).
     activeSessions.sort((a, b) => b.createdAt - a.createdAt);
     // Inactive sessions sort by last activity so the date headers make sense.
-    inactiveSessions.sort((a, b) => b.updatedAt - a.updatedAt);
+    inactiveSessions.sort((a, b) => sessionActivityAt(b) - sessionActivityAt(a));
 
     // Helper: emit a date group, inserting project-group headers with host sub-groups.
     const emitSessionGroup = (group: Session[]) => {
@@ -690,7 +757,7 @@ function buildSessionListViewData(
         }
 
         // Standard sessions sort by last activity for the date headers.
-        standard.sort((a, b) => b.updatedAt - a.updatedAt);
+        standard.sort((a, b) => sessionActivityAt(b) - sessionActivityAt(a));
         for (const s of standard) {
             listData.push(sessionRow(s));
         }
@@ -833,30 +900,30 @@ function buildSessionListViewData(
     const today = new Date(now.getFullYear(), now.getMonth(), now.getDate());
     const yesterday = new Date(today.getTime() - 24 * 60 * 60 * 1000);
 
+    /** "Today", "Yesterday" or "N days ago" above a date's rows. */
+    const dateHeaderTitle = (date: Date): string => {
+        const day = new Date(date.getFullYear(), date.getMonth(), date.getDate());
+        if (day.getTime() === today.getTime()) {
+            return 'Today';
+        }
+        if (day.getTime() === yesterday.getTime()) {
+            return 'Yesterday';
+        }
+        const diffDays = Math.floor((today.getTime() - day.getTime()) / (1000 * 60 * 60 * 24));
+        return `${diffDays} days ago`;
+    };
+
     let currentDateGroup: Session[] = [];
     let currentDateString: string | null = null;
 
     for (const session of inactiveSessions) {
-        const sessionDate = new Date(session.updatedAt);
+        const sessionDate = new Date(sessionActivityAt(session));
         const dateString = sessionDate.toDateString();
 
         if (currentDateString !== dateString) {
             // Process previous group
             if (currentDateGroup.length > 0 && currentDateString) {
-                const groupDate = new Date(currentDateString);
-                const sessionDateOnly = new Date(groupDate.getFullYear(), groupDate.getMonth(), groupDate.getDate());
-
-                let headerTitle: string;
-                if (sessionDateOnly.getTime() === today.getTime()) {
-                    headerTitle = 'Today';
-                } else if (sessionDateOnly.getTime() === yesterday.getTime()) {
-                    headerTitle = 'Yesterday';
-                } else {
-                    const diffTime = today.getTime() - sessionDateOnly.getTime();
-                    const diffDays = Math.floor(diffTime / (1000 * 60 * 60 * 24));
-                    headerTitle = `${diffDays} days ago`;
-                }
-
+                const headerTitle = dateHeaderTitle(new Date(currentDateString));
                 listData.push(groupItem(`header:${headerTitle}`, { type: 'header', title: headerTitle }));
                 emitSessionGroup(currentDateGroup);
             }
@@ -871,22 +938,20 @@ function buildSessionListViewData(
 
     // Process final group
     if (currentDateGroup.length > 0 && currentDateString) {
-        const groupDate = new Date(currentDateString);
-        const sessionDateOnly = new Date(groupDate.getFullYear(), groupDate.getMonth(), groupDate.getDate());
-
-        let headerTitle: string;
-        if (sessionDateOnly.getTime() === today.getTime()) {
-            headerTitle = 'Today';
-        } else if (sessionDateOnly.getTime() === yesterday.getTime()) {
-            headerTitle = 'Yesterday';
-        } else {
-            const diffTime = today.getTime() - sessionDateOnly.getTime();
-            const diffDays = Math.floor(diffTime / (1000 * 60 * 60 * 24));
-            headerTitle = `${diffDays} days ago`;
-        }
-
+        const headerTitle = dateHeaderTitle(new Date(currentDateString));
         listData.push(groupItem(`header:${headerTitle}`, { type: 'header', title: headerTitle }));
         emitSessionGroup(currentDateGroup);
+    }
+
+    // The archived section sits below every live and offline group, newest activity first, so it
+    // has one consistent place on every client. The rows stay in the data whether or not the App
+    // that archived the session is the one looking at it.
+    if (archivedSessions.length > 0) {
+        listData.push(groupItem('archive-header', { type: 'archive-header' }));
+        archivedSessions.sort((a, b) => sessionActivityAt(b) - sessionActivityAt(a));
+        for (const session of archivedSessions) {
+            listData.push(sessionRow(session));
+        }
     }
 
     // Every row above was taken from the last build when it still says the same thing. If that
@@ -960,6 +1025,7 @@ function sameWireSession(a: WireSession, b: WireSession): boolean {
         && a.metadataVersion === b.metadataVersion
         && a.agentStateVersion === b.agentStateVersion
         && a.updatedAt === b.updatedAt
+        && a.lastMessageAt === b.lastMessageAt
         && a.seq === b.seq
         // The lineage name is lifted out of the metadata ciphertext, so it can arrive while every
         // versioned field stays put — a machine that only learned the uid, or a metadata payload
@@ -1003,12 +1069,14 @@ function withSessions(state: StorageState): StorageState & { sessions: Record<st
     return { ...state, sessions: sessionLive.snapshot() };
 }
 
+
 export const storage = create<StorageState>()((set, get) => {
     let { settings, version } = loadSettings();
     let localSettings = loadLocalSettings();
     let purchases = loadPurchases();
     let profile = loadProfile();
     let sessionDrafts = loadSessionDrafts();
+    const initialUnreadSessions = loadUnreadSessions();
     let sessionPermissionModes = loadSessionPermissionModes();
     let sessionModelModes = loadSessionModelModes();
     let sessionMaxModes = loadSessionMaxModes();
@@ -1050,6 +1118,8 @@ export const storage = create<StorageState>()((set, get) => {
         socketLastConnectedAt: null,
         socketLastDisconnectedAt: null,
         isDataReady: false,
+        unreadSessionIds: initialUnreadSessions,
+        visibleSessionId: null,
         nativeUpdateStatus: null,
         isMutableToolCall: (sessionId: string, callId: string) => {
             const sessionMessages = sessionMessagesLive.get(sessionId);
@@ -1215,6 +1285,7 @@ export const storage = create<StorageState>()((set, get) => {
             const savedPermissionModes = loadSessionPermissionModes();
             const savedModelModes = loadSessionModelModes();
             const savedMaxModes = loadSessionMaxModes();
+            const savedServiceTiers = loadSessionServiceTiers();
             const savedProfileIds = loadSessionProfileIds();
             const savedSandboxIsolations = loadSessionSandboxIsolations();
 
@@ -1225,6 +1296,8 @@ export const storage = create<StorageState>()((set, get) => {
                 ? Object.fromEntries(Object.entries(heldSessions).filter(([, session]) => session.origin === 'daemon'))
                 : { ...heldSessions };
 
+            const nextUnread: Record<string, true> = { ...state.unreadSessionIds };
+            let unreadChanged = false;
             // Update sessions with calculated presence using centralized resolver
             sessions.forEach(session => {
                 // One changed session used to rebuild every offered session's object, because the
@@ -1234,6 +1307,21 @@ export const storage = create<StorageState>()((set, get) => {
                 const current = fullRefresh ? undefined : heldSessions[session.id];
                 if (current && sameWireSession(current, session)) {
                     return;
+                }
+
+                // New iOS's unread rule: a session that was working (or awaiting permission) and
+                // is now idle while the reader is elsewhere has history they have not seen. A dot
+                // on its row is the cue to open it. Never mark the session that is on screen.
+                const previous = heldSessions[session.id];
+                if (previous
+                    && session.id !== state.visibleSessionId
+                    && (previous.thinking || Object.keys(previous.agentState?.requests ?? {}).length > 0)
+                    && !session.thinking
+                    && session.active
+                    && Object.keys(session.agentState?.requests ?? {}).length === 0
+                    && nextUnread[session.id] === undefined) {
+                    nextUnread[session.id] = true;
+                    unreadChanged = true;
                 }
 
                 // Use centralized resolver for consistent state management
@@ -1262,7 +1350,9 @@ export const storage = create<StorageState>()((set, get) => {
                 // User's explicit local choice (existingModelMode / savedModelMode) takes priority over
                 // server-pushed metadata so a model change in the UI is not immediately overwritten.
                 // metadataModel (what the agent is currently running) is used only as a fallback.
-                const resolvedModelMode = existingModelMode ?? savedModelMode ?? (metadataModel && metadataModel !== '' ? metadataModel : undefined) ?? session.modelMode ?? undefined;
+                //
+                const resolvedModelMode =
+                    existingModelMode ?? savedModelMode ?? (metadataModel && metadataModel !== '' ? metadataModel : undefined) ?? session.modelMode ?? undefined;
                 const existingMaxMode = existing?.maxMode;
                 const savedMaxMode = savedMaxModes[session.id];
                 const metadataMaxMode = session.metadata?.currentMaxMode;
@@ -1274,6 +1364,14 @@ export const storage = create<StorageState>()((set, get) => {
                             : metadataMaxMode !== undefined
                                 ? metadataMaxMode
                                 : session.maxMode ?? undefined;
+                const existingServiceTier = existing?.serviceTier;
+                const savedServiceTier = savedServiceTiers[session.id];
+                const resolvedServiceTier =
+                    existingServiceTier !== undefined
+                        ? existingServiceTier
+                        : savedServiceTier !== undefined
+                            ? savedServiceTier
+                            : session.serviceTier;
                 const existingProfileId = existing?.profileId;
                 const savedProfileId = savedProfileIds[session.id];
                 // '__none__' sentinel means user explicitly chose 'No Profile'.
@@ -1317,6 +1415,7 @@ export const storage = create<StorageState>()((set, get) => {
                     permissionMode: resolvedPermissionMode,
                     modelMode: resolvedModelMode,
                     maxMode: resolvedMaxMode,
+                    serviceTier: resolvedServiceTier,
                     profileId: resolvedProfileId,
                     sandboxIsolation: resolvedSandboxIsolation,
                     todos: resolvedTodos,
@@ -1429,9 +1528,24 @@ export const storage = create<StorageState>()((set, get) => {
             // Entries that did not move keep their identity, so this wakes only the keys that
             // changed. The list rebuild rides the flush, not this call.
             sessionLive.replaceAll(mergedSessions);
+            if (unreadChanged) {
+                saveUnreadSessions(nextUnread);
+                return { ...state, unreadSessionIds: nextUnread };
+            }
             return state;
         }),
         applyReady: () => set((state) => ({ ...state, isDataReady: true })),
+        setVisibleSession: (sessionId: string | null) => set((state) => (
+            state.visibleSessionId === sessionId ? state : { ...state, visibleSessionId: sessionId }
+        )),
+        markSessionRead: (sessionId: string) => {
+            const current = get();
+            if (current.unreadSessionIds[sessionId] === undefined) return;
+            const next = { ...current.unreadSessionIds };
+            delete next[sessionId];
+            saveUnreadSessions(next);
+            set((state) => ({ ...state, unreadSessionIds: next }));
+        },
         applyMessages: (sessionId: string, messages: NormalizedMessage[]) => {
             bump('storeWrites');
             bump('messagesApplied', messages.length);
@@ -1458,7 +1572,7 @@ export const storage = create<StorageState>()((set, get) => {
                 const agentState = session?.agentState;
 
                 // Messages are already normalized, no need to process them again
-                const normalizedMessages = messages;
+                const normalizedMessages = withoutSubagentSidechains(session, messages);
 
                 // Run reducer with agentState
                 const reducerResult = reducer(existingSession.reducerState, normalizedMessages, agentState);
@@ -1603,6 +1717,7 @@ export const storage = create<StorageState>()((set, get) => {
             bump('messagesApplied', messages.length);
             const session = sessionLive.get(sessionId);
             const held = sessionMessagesLive.get(sessionId);
+            messages = withoutSubagentSidechains(session, messages);
 
             // The page MERGES into whatever is held rather than replacing it. A channel is a
             // source, and no source has the right to discard messages this App already showed —
@@ -1685,6 +1800,36 @@ export const storage = create<StorageState>()((set, get) => {
                 isFetching: false,
             });
         },
+        replaceWindow: (sessionId: string, messages: NormalizedMessage[], oldestSeq: number, newestSeq: number, hasOlderMessages: boolean) => {
+            bump('storeWrites');
+            bump('messagesApplied', messages.length);
+            const session = sessionLive.get(sessionId);
+            const reducerState = createReducer();
+            const reducerResult = reducer(reducerState, withoutSubagentSidechains(session, messages), session?.agentState ?? undefined);
+            const messagesMap: Record<string, Message> = {};
+            for (const msg of reducerResult.messages) {
+                messagesMap[msg.id] = msg;
+            }
+            const visible = visibleWindow(
+                collapseDuplicateMessages(Object.values(messagesMap).sort((a, b) => b.createdAt - a.createdAt))
+            );
+            const totalSeq = session?.seq ?? 0;
+            sessionMessagesLive.set(sessionId, {
+                messages: visible.messages,
+                messagesMap: visible.messagesMap,
+                reducerState,
+                isLoaded: true,
+                oldestSeq,
+                newestSeq,
+                cachedBitmap: computeBitmap(oldestSeq, newestSeq, totalSeq),
+                hasOlderMessages,
+                isLoadingOlder: false,
+                isFetching: false,
+                olderError: null,
+                olderPaused: false,
+                olderEmptyPages: 0,
+            });
+        },
         setNewestSeq: (sessionId: string, newestSeq: number) => {
             const existing = sessionMessagesLive.get(sessionId);
             if (!existing) return;
@@ -1709,7 +1854,7 @@ export const storage = create<StorageState>()((set, get) => {
             // The main reducerState is left intact so incremental (new) messages keep working.
             const tempReducer = createReducer();
             const session = sessionLive.get(sessionId);
-            const reducerResult = reducer(tempReducer, olderMessages, session?.agentState ?? undefined);
+            const reducerResult = reducer(tempReducer, withoutSubagentSidechains(session, olderMessages), session?.agentState ?? undefined);
 
             const mergedMap = { ...existing.messagesMap };
             for (const msg of reducerResult.messages) {
@@ -1719,10 +1864,42 @@ export const storage = create<StorageState>()((set, get) => {
                 }
             }
 
+            // The older batch is reduced in a fresh state, so the reducer cannot see the
+            // localIds already held by the window. The same prompt paged in from the other
+            // channel (the daemon log and the server count it with different wire ids and
+            // slightly different insert times) would otherwise become a second bubble. Collapse
+            // on the cross-channel identity before projecting; applyWindow already does this.
             const visible = visibleWindow(
-                Object.values(mergedMap).sort((a, b) => b.createdAt - a.createdAt)
+                collapseDuplicateMessages(Object.values(mergedMap).sort((a, b) => b.createdAt - a.createdAt))
             );
 
+            const totalSeq = sessionLive.get(sessionId)?.seq ?? 0;
+            const cachedBitmap = computeBitmap(newOldestSeq, existing.newestSeq, totalSeq);
+
+            sessionMessagesLive.set(sessionId, {
+                ...existing,
+                messages: visible.messages,
+                messagesMap: visible.messagesMap,
+                oldestSeq: newOldestSeq,
+                cachedBitmap,
+                hasOlderMessages,
+                isLoadingOlder: false,
+                isFetching: false,
+            });
+        },
+        applyCachedOlderMessages: (sessionId: string, olderMessages: Message[], newOldestSeq: number, hasOlderMessages: boolean) => {
+            const existing = sessionMessagesLive.get(sessionId);
+            if (!existing || olderMessages.length === 0) return;
+
+            // These messages were reduced when they were cached. Running them through the reducer
+            // again would allocate new display ids and can change tool state; merge them as the
+            // projection they already are, exactly as a window load does. The merge is by the
+            // cross-channel identity (`localId`), not by display id, so a page that reaches back
+            // across a delivery boundary cannot add a second bubble for one message.
+            const merged = mergePageIntoWindow(existing.messages, olderMessages);
+            const visible = visibleWindow(
+                [...(merged?.messages ?? existing.messages)].sort((a, b) => b.createdAt - a.createdAt)
+            );
             const totalSeq = sessionLive.get(sessionId)?.seq ?? 0;
             const cachedBitmap = computeBitmap(newOldestSeq, existing.newestSeq, totalSeq);
 
@@ -1741,6 +1918,35 @@ export const storage = create<StorageState>()((set, get) => {
             const existing = sessionMessagesLive.get(sessionId);
             if (!existing || existing.isLoadingOlder === loading) return;
             sessionMessagesLive.set(sessionId, { ...existing, isLoadingOlder: loading });
+        },
+        setOlderError: (sessionId: string, error: string | null) => {
+            const existing = sessionMessagesLive.get(sessionId);
+            if (!existing || (existing.olderError ?? null) === error) return;
+            sessionMessagesLive.set(sessionId, { ...existing, olderError: error });
+        },
+        noteOlderPage: (sessionId: string, addedVisible: boolean) => {
+            const existing = sessionMessagesLive.get(sessionId);
+            if (!existing) return;
+            const emptyPages = addedVisible ? 0 : (existing.olderEmptyPages ?? 0) + 1;
+            const paused = emptyPages >= 5;
+            if (existing.olderEmptyPages === emptyPages && existing.olderPaused === paused) return;
+            sessionMessagesLive.set(sessionId, {
+                ...existing,
+                olderEmptyPages: emptyPages,
+                olderPaused: paused,
+                olderError: null,
+            });
+        },
+        resumeOlder: (sessionId: string) => {
+            const existing = sessionMessagesLive.get(sessionId);
+            if (!existing) return;
+            if (!existing.olderPaused && (existing.olderError ?? null) === null) return;
+            sessionMessagesLive.set(sessionId, {
+                ...existing,
+                olderPaused: false,
+                olderEmptyPages: 0,
+                olderError: null,
+            });
         },
         applySettingsLocal: (settings: Partial<Settings>) => set((state) => {
             saveSettings(applySettings(state.settings, settings), state.settingsVersion ?? 0);
@@ -1931,7 +2137,7 @@ export const storage = create<StorageState>()((set, get) => {
 
             sessionLive.set(sessionId, { ...session, maxMode: undefined });
         },
-        updateSessionThinkingLevel: (sessionId: string, level: 'auto' | 'low' | 'medium' | 'high' | 'xhigh' | 'max' | null) => {
+        updateSessionThinkingLevel: (sessionId: string, level: string | null) => {
             const session = sessionLive.get(sessionId);
             if (!session) return;
 
@@ -1942,6 +2148,30 @@ export const storage = create<StorageState>()((set, get) => {
             if (!session) return;
 
             sessionLive.set(sessionId, { ...session, thinkingLevel: undefined });
+        },
+        updateSessionServiceTier: (sessionId: string, tier: string | null) => {
+            const session = sessionLive.get(sessionId);
+            if (!session) return;
+
+            sessionLive.set(sessionId, { ...session, serviceTier: tier });
+
+            const allTiers: Record<string, string | null> = {};
+            Object.entries(sessionLive.snapshot()).forEach(([id, sess]) => {
+                if (sess.serviceTier !== undefined) {
+                    allTiers[id] = sess.serviceTier;
+                }
+            });
+            saveSessionServiceTiers(allTiers);
+        },
+        clearSessionServiceTier: (sessionId: string) => {
+            const tiers = loadSessionServiceTiers();
+            delete tiers[sessionId];
+            saveSessionServiceTiers(tiers);
+
+            const session = sessionLive.get(sessionId);
+            if (!session) return;
+
+            sessionLive.set(sessionId, { ...session, serviceTier: undefined });
         },
         updateSessionProfileId: (sessionId: string, profileId: string | null) => {
             // Persist to MMKV. '__none__' sentinel for explicit "No Profile" choice.
@@ -2212,7 +2442,9 @@ export const storage = create<StorageState>()((set, get) => {
                     && update.serverSessionId !== existing.serverSessionId;
                 const daemonTagWins = update.daemonTag !== undefined
                     && existing.daemonTag === undefined;
-                if (!metadataWins && !agentStateWins && !serverIdWins && !daemonTagWins) continue;
+                const activityWins = update.lastMessageAt !== undefined
+                    && update.lastMessageAt !== existing.lastMessageAt;
+                if (!metadataWins && !agentStateWins && !serverIdWins && !daemonTagWins && !activityWins) continue;
                 sessionLive.set(update.id, {
                     ...existing,
                     ...(metadataWins ? { metadata: update.metadata!, metadataVersion: update.metadataVersion! } : {}),
@@ -2221,6 +2453,7 @@ export const storage = create<StorageState>()((set, get) => {
                     // address the channel resolver and every live store use.
                     ...(serverIdWins ? { serverSessionId: update.serverSessionId } : {}),
                     ...(daemonTagWins ? { daemonTag: update.daemonTag } : {}),
+                    ...(activityWins ? { lastMessageAt: update.lastMessageAt } : {}),
                 });
             }
             return state;
@@ -2385,6 +2618,9 @@ export const storage = create<StorageState>()((set, get) => {
             const maxModes = loadSessionMaxModes();
             delete maxModes[sessionId];
             saveSessionMaxModes(maxModes);
+            const serviceTiers = loadSessionServiceTiers();
+            delete serviceTiers[sessionId];
+            saveSessionServiceTiers(serviceTiers);
             const profileIds = loadSessionProfileIds();
             delete profileIds[sessionId];
             saveSessionProfileIds(profileIds);
@@ -2585,6 +2821,8 @@ const builtFrom: {
     relayDirectory: unknown;
     socketStatus: unknown;
     daemonSessionList: unknown;
+    /** Session ids whose machine wants them archived, sorted: the only runtime fact the list draws. */
+    archivedWants: string;
     lanEndpoints: unknown;
     candidateHealth: unknown;
     relayEndpoints: unknown;
@@ -2609,6 +2847,7 @@ const builtFrom: {
     relayDirectory: null,
     socketStatus: null,
     daemonSessionList: null,
+    archivedWants: '',
     lanEndpoints: null,
     candidateHealth: null,
     relayEndpoints: null,
@@ -2670,8 +2909,13 @@ function channelAnswers(
  */
 function recomputeDerived(state: StorageState): void {
     const sessionsVersion = sessionLive.allVersion();
+    const archivedWants = Object.keys(state.sessionRuntime)
+        .filter((id) => state.sessionRuntime[id]?.desiredLifecycle === 'archived')
+        .sort()
+        .join(',');
     const contentChanged = builtFrom.sessionsVersion !== sessionsVersion
-        || builtFrom.machines !== state.machines;
+        || builtFrom.machines !== state.machines
+        || builtFrom.archivedWants !== archivedWants;
     const channelChanged = builtFrom.daemonSockets !== state.daemonSockets
         || builtFrom.lanSightings !== state.lanSightings
         || builtFrom.relayDirectory !== state.relayDirectory
@@ -2695,6 +2939,7 @@ function recomputeDerived(state: StorageState): void {
     builtFrom.relayDirectory = state.relayDirectory;
     builtFrom.socketStatus = state.socketStatus;
     builtFrom.daemonSessionList = state.daemonSessionList;
+    builtFrom.archivedWants = archivedWants;
     builtFrom.lanEndpoints = state.lanEndpoints;
     builtFrom.candidateHealth = state.candidateHealth;
     builtFrom.relayEndpoints = state.relayEndpoints;
@@ -2711,6 +2956,7 @@ function recomputeDerived(state: StorageState): void {
         sessions,
         state.machines,
         drivers,
+        state.sessionRuntime,
     );
     // The list lives in its own store: writing it does not notify the zustand store, and an array
     // that did not move is not a write at all.
@@ -2762,6 +3008,11 @@ export function useSessions(): Session[] {
 
 export function useSession(id: string): Session | null {
     return useKeyedValue(sessionLive, id) ?? null;
+}
+
+/** Whether a session has unseen history since its last finished turn, for the row's blue dot. */
+export function useSessionUnread(sessionId: string): boolean {
+    return storage((state) => state.unreadSessionIds[sessionId] === true);
 }
 
 /** One field of a session, re-rendering only when that field changes. */
@@ -2826,7 +3077,7 @@ export function useOutboxEntry(localId: string | null | undefined): OutboxEntry 
     return storage((state) => (localId ? state.outbox[localId] ?? null : null));
 }
 
-export function useSessionMessages(sessionId: string): { messages: Message[], isLoaded: boolean, hasOlderMessages: boolean, isLoadingOlder: boolean, isFetching: boolean, oldestSeq: number, newestSeq: number, cachedBitmap: number } {
+export function useSessionMessages(sessionId: string): { messages: Message[], isLoaded: boolean, hasOlderMessages: boolean, isLoadingOlder: boolean, isFetching: boolean, oldestSeq: number, newestSeq: number, cachedBitmap: number, olderError: string | null, olderPaused: boolean } {
     return useKeyedSelector(sessionMessagesLive, sessionId, selectSessionMessages, shallowEqual);
 }
 
@@ -2843,6 +3094,8 @@ function selectSessionMessages(entry: SessionMessages | undefined) {
         oldestSeq: entry?.oldestSeq ?? 0,
         newestSeq: entry?.newestSeq ?? 0,
         cachedBitmap: entry?.cachedBitmap ?? 0,
+        olderError: entry?.olderError ?? null,
+        olderPaused: entry?.olderPaused ?? false,
     };
 }
 
@@ -3155,7 +3408,7 @@ export function useAllSessions(): Session[] {
     const ready = storage((state) => state.isDataReady);
     const sessions = useAllKeyedValues(sessionLive);
     return React.useMemo(
-        () => ready ? [...sessions].sort((a, b) => b.updatedAt - a.updatedAt) : [],
+        () => ready ? [...sessions].sort((a, b) => sessionActivityAt(b) - sessionActivityAt(a)) : [],
         [ready, sessions],
     );
 }
@@ -3264,7 +3517,7 @@ export function useRealtimeMode(): 'idle' | 'speaking' {
  * a fact about the channel layer, and a hook that named a different subset would be answering from
  * a different picture of the same store.
  */
-const selectChannelState = (state: StorageState): ChannelState => ({
+export const selectChannelState = (state: StorageState): ChannelState => ({
     socketStatus: state.socketStatus,
     // Non-reactive on purpose: the callers of this selector ask machine-level questions (badges,
     // links, presence), where a session's own answer is never read. The snapshot is taken here

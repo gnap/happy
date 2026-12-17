@@ -1,0 +1,484 @@
+/*
+ * C-270 SetupAssistants — the assistants side by side, on a setup page, with
+ * a last column for model access configured some other way.
+ *
+ * Equal columns with nothing drawn around them. The row sits under a
+ * centred paragraph on a plain surface, and a card, a border or a tile behind
+ * each mark would be three boxes' worth of furniture around nine words. What
+ * separates the columns is the space between them.
+ *
+ * They do not wrap: four fit the setup measure at any window size this app
+ * opens at, and a wrapped column would leave a stranded one under a centred
+ * column of text. Every dimension is on the 4px grid.
+ */
+
+.happy-setup-assistants,
+.happy-setup-assistants__row,
+.happy-setup-assistants__item,
+.happy-setup-assistants__mark {
+    box-sizing: border-box;
+}
+
+.happy-setup-assistants {
+    display: flex;
+    flex: none;
+    flex-direction: column;
+    width: 100%;
+}
+
+.happy-setup-assistants__row {
+    display: flex;
+    flex: none;
+    align-items: flex-start;
+    gap: 16px;
+    width: 100%;
+}
+
+.happy-setup-assistants__item {
+    display: flex;
+    /* Equal thirds from an equal basis: the lines below differ in length, and
+       columns sized by their content would make "Codex" narrower than "Claude
+       Code" for no reason a reader could use. */
+    flex: 1 1 0;
+    flex-direction: column;
+    align-items: center;
+    /* Mark, name and state read as one label; the remedy keeps 20px below it. */
+    gap: 4px;
+    min-width: 0;
+    text-align: center;
+    transition: opacity 180ms ease;
+}
+
+.happy-setup-assistants__mark {
+    display: flex;
+    flex: none;
+    align-items: center;
+    justify-content: center;
+    height: 56px;
+    margin-bottom: 8px;
+    color: var(--text);
+}
+
+.happy-setup-assistants__name {
+    color: var(--text);
+    font-size: 18px;
+    font-weight: 500;
+    line-height: 24px;
+}
+
+/* Below 800px a column is too narrow for "Custom configuration" on one line
+   at 18px, and a wrapped name drops that column's remedy out of the row. */
+@container (max-width: 799px) {
+    .happy-setup-assistants__name {
+        font-size: 16px;
+    }
+}
+
+.happy-setup-assistants__detail {
+    color: var(--text-secondary);
+    font-size: 13px;
+    font-weight: 400;
+    line-height: 20px;
+    text-wrap: pretty;
+}
+
+/* A window under 700px tall has no slack between the remedies and the action
+   pinned under them, so the state line keeps its compact height there. */
+@container (max-height: 699px) {
+    .happy-setup-assistants__detail {
+        line-height: 16px;
+    }
+}
+
+/* A sentence is one line, so every column's remedy starts at one height and
+   the row of actions reads across as a single line. */
+.happy-setup-assistants__detail[data-kind="sentence"] {
+    overflow: hidden;
+    max-width: 100%;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+/* A location rather than a sentence: the monospace face, one size down, and
+   free to break at the separators the path already has. */
+.happy-setup-assistants__detail[data-kind="path"] {
+    font-family: var(--happy-font-mono);
+    font-size: 11px;
+    line-height: 15px;
+    overflow-wrap: anywhere;
+}
+
+/*
+ * The whole column carries its own status, because there is no badge to carry
+ * it. A machine that does not have the command at all keeps its place in the row
+ * and steps back out of the reading order. Only a usable assistant is at full
+ * ink; finding an installed command alone does not make it ready.
+ */
+/* Dims what the column says about itself, never what it asks you to do: the
+   column nobody has signed into is precisely the one with something to act on.
+   The mark and the name keep full ink, since a washed-out logo or name reads
+   as a broken one. */
+.happy-setup-assistants__item:not([data-status="found"]) .happy-setup-assistants__detail {
+    opacity: 0.45;
+}
+
+/* A remedy's instruction uses primary text with the unresolved emphasis above. */
+.happy-setup-assistants__item[data-status="signed-out"] .happy-setup-assistants__detail,
+.happy-setup-assistants__item[data-status="missing"] .happy-setup-assistants__detail {
+    color: var(--text);
+}
+
+/* The remedy sits under the column it belongs to and is never dimmed: a
+   machine missing an assistant is exactly the column somebody has to act on.
+   It is never wider than its column; a long command scrolls in its own well. */
+.happy-setup-assistants__action {
+    display: flex;
+    flex: none;
+    flex-direction: column;
+    align-items: center;
+    gap: 6px;
+    min-width: 0;
+    max-width: 100%;
+    margin-top: 16px;
+    opacity: 1;
+    /* "Checking" and the answer that replaces it each fade in where they
+       stand, in the same box, so nothing in the row moves. */
+    animation: happy-setup-assistants-fade-in 240ms ease both;
+}
+
+/* While a card is checked: a quiet spinner and word in the box a button
+   takes (36px tall, the same width). */
+.happy-setup-assistants__checking {
+    display: flex;
+    flex: none;
+    align-items: center;
+    justify-content: center;
+    gap: 8px;
+    height: 36px;
+    color: var(--text-secondary);
+    font-size: 13px;
+    font-weight: 500;
+    line-height: 18px;
+}
+
+/* Connected, in the box a medium button takes (36px tall, the same width),
+   so the column holds still when a button becomes this line. The word, not the
+   word with its check, sits on the column's axis under the logo and the name;
+   the check hangs off its left edge and adds nothing to the centred width. */
+.happy-setup-assistants__done {
+    display: flex;
+    flex: none;
+    align-items: center;
+    justify-content: center;
+    box-sizing: border-box;
+    height: 36px;
+    color: var(--text);
+    font-size: 13px;
+    font-weight: 600;
+    line-height: 18px;
+}
+
+.happy-setup-assistants__done-word {
+    position: relative;
+}
+
+.happy-setup-assistants__done-word > :first-child {
+    position: absolute;
+    top: 50%;
+    right: 100%;
+    margin-right: 4px;
+    transform: translateY(-50%);
+    /* The plain success green reads pale beside 600-weight text. */
+    color: color-mix(in srgb, var(--success) 80%, var(--text));
+}
+
+/* The code a device sign-in asks for, set to be read across a room. */
+.happy-setup-assistants__code {
+    color: var(--text);
+    font-family: var(--happy-font-mono);
+    font-size: 15px;
+    font-weight: 600;
+    line-height: 20px;
+    letter-spacing: 0.08em;
+    user-select: all;
+}
+
+.happy-setup-assistants__links {
+    display: flex;
+    gap: 16px;
+}
+
+/*
+ * Providers configured some other way, one row each under the cards: a state
+ * mark, the name, and a box saying what is checked, that it works, or why it
+ * does not. The box is two lines tall in every state, so a check settling
+ * changes words and the mark, never where any row or anything under them is.
+ */
+.happy-setup-assistants__providers {
+    display: flex;
+    flex: none;
+    flex-direction: column;
+    gap: 8px;
+    width: 100%;
+    margin: 20px 0 0;
+    padding: 0;
+    list-style: none;
+}
+
+.happy-setup-assistants__provider {
+    display: flex;
+    align-items: flex-start;
+    gap: 12px;
+    min-width: 0;
+    text-align: left;
+}
+
+/* A 16px box on the name's line, whichever mark is in it. */
+.happy-setup-assistants__provider-state {
+    display: flex;
+    flex: none;
+    align-items: center;
+    justify-content: center;
+    width: 16px;
+    height: 20px;
+    color: var(--text-secondary);
+    animation: happy-setup-assistants-fade-in 240ms ease both;
+}
+
+.happy-setup-assistants__provider[data-status="found"] .happy-setup-assistants__provider-state {
+    /* The plain success green reads pale beside the name, as on the cards. */
+    color: color-mix(in srgb, var(--success) 80%, var(--text));
+}
+
+.happy-setup-assistants__provider[data-status="failed"] .happy-setup-assistants__provider-state {
+    color: var(--warning-critical);
+}
+
+.happy-setup-assistants__provider-words {
+    display: flex;
+    flex: 1 1 auto;
+    flex-direction: column;
+    min-width: 0;
+}
+
+.happy-setup-assistants__provider-name {
+    overflow: hidden;
+    color: var(--text);
+    font-size: 14px;
+    font-weight: 500;
+    line-height: 20px;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.happy-setup-assistants__provider-detail {
+    display: -webkit-box;
+    overflow: hidden;
+    height: 36px;
+    color: var(--text-secondary);
+    font-size: 13px;
+    line-height: 18px;
+    overflow-wrap: anywhere;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 2;
+    line-clamp: 2;
+}
+
+/* The compact height the cards' state line keeps in a short window. */
+@container (max-height: 699px) {
+    .happy-setup-assistants__provider-detail {
+        height: 32px;
+        line-height: 16px;
+    }
+}
+
+/* A reason is something to read and act on: not stepped back, and
+   selectable, since it names what to run. */
+.happy-setup-assistants__provider[data-status="failed"] .happy-setup-assistants__provider-detail {
+    color: var(--text);
+    -webkit-user-select: text;
+    user-select: text;
+}
+
+/* A command, profile or variable inside a reason, in the monospace face. */
+.happy-setup-assistants__code-span {
+    padding: 0 4px;
+    border-radius: 4px;
+    background: color-mix(in srgb, var(--text) 10%, transparent);
+    font-family: var(--happy-font-mono);
+    font-size: 12px;
+}
+
+/* Why a card's check failed, under its button, in a slot two lines tall that
+   every Checking, button and done box holds, empty or not; a longer reason
+   ends in an ellipsis and is whole in the tooltip. */
+.happy-setup-assistants__reason {
+    display: -webkit-box;
+    overflow: hidden;
+    flex: none;
+    width: 100%;
+    height: 32px;
+    color: var(--text);
+    font-size: 11px;
+    line-height: 16px;
+    overflow-wrap: anywhere;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 2;
+    line-clamp: 2;
+    -webkit-user-select: text;
+    user-select: text;
+}
+
+/* A way in that is none of the cards, one quiet line under them. */
+.happy-setup-assistants__aside {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 8px;
+    /* As tall as its link, held while it is empty, so the row above never
+       shifts when what it says arrives. */
+    min-height: 36px;
+    margin: 16px 0 0;
+    color: var(--text-secondary);
+    font-size: 13px;
+    line-height: 16px;
+}
+
+.happy-setup-assistants__aside > * {
+    animation: happy-setup-assistants-fade-in 240ms ease both;
+}
+
+@keyframes happy-setup-assistants-fade-in {
+    from {
+        opacity: 0;
+    }
+
+    to {
+        opacity: 1;
+    }
+}
+
+/* Under the row the prompts open centred on their link, not from its right edge. */
+.happy-setup-assistants__aside .happy-setup-assistants__popover {
+    right: auto;
+    left: 50%;
+    transform: translateX(-50%);
+}
+
+.happy-setup-assistants__note {
+    color: var(--text-secondary);
+    font-size: 11px;
+    line-height: 16px;
+    text-wrap: pretty;
+}
+
+/* As tall as a command well, with its line centred the same way, so a link and
+   a command in neighbouring columns share one text baseline. */
+.happy-setup-assistants__link {
+    display: block;
+    margin: 0;
+    padding: 10px 0;
+    border: 0;
+    background: none;
+    color: var(--text-link);
+    font-family: inherit;
+    font-size: 13px;
+    font-weight: 500;
+    line-height: 16px;
+    text-decoration: underline;
+    text-underline-offset: 3px;
+    cursor: pointer;
+}
+
+/*
+ * The prompts for the person's own coding agent, opened right over the link
+ * that asked for them. Right-aligned to it, because this is the last column
+ * and a popover centred on it would run off the window.
+ */
+.happy-setup-assistants__prompts {
+    position: relative;
+    display: flex;
+    flex: none;
+    justify-content: center;
+}
+
+.happy-setup-assistants__prompts-backdrop {
+    position: fixed;
+    inset: 0;
+    z-index: calc(var(--happy-z-overlay) - 1);
+    margin: 0;
+    padding: 0;
+    border: 0;
+    background: transparent;
+    cursor: default;
+}
+
+.happy-setup-assistants__popover {
+    position: absolute;
+    right: 0;
+    bottom: calc(100% + 8px);
+    z-index: var(--happy-z-overlay);
+    display: flex;
+    flex-direction: column;
+    width: 380px;
+    max-width: calc(100vw - 32px);
+    padding: 4px;
+    background: var(--surface);
+    border: 1px solid var(--modal-border);
+    border-radius: var(--happy-radius-md);
+    box-shadow: 0 2px 8px var(--shadow-color);
+    color: var(--text);
+    text-align: left;
+}
+
+.happy-setup-assistants__popover-title {
+    padding: 8px 12px 4px;
+    color: var(--text-secondary);
+    font-size: 12px;
+    font-weight: 500;
+    line-height: 16px;
+}
+
+.happy-setup-assistants__prompt {
+    display: flex;
+    align-items: flex-start;
+    gap: 12px;
+    padding: 8px 8px 8px 12px;
+}
+
+.happy-setup-assistants__prompt + .happy-setup-assistants__prompt {
+    border-top: 1px solid var(--modal-border);
+}
+
+.happy-setup-assistants__prompt-words {
+    display: flex;
+    flex: 1 1 auto;
+    flex-direction: column;
+    gap: 4px;
+    min-width: 0;
+}
+
+.happy-setup-assistants__prompt-label {
+    font-size: 13px;
+    font-weight: 600;
+    line-height: 16px;
+}
+
+.happy-setup-assistants__prompt-text {
+    color: var(--text-secondary);
+    font-size: 12px;
+    line-height: 16px;
+    -webkit-user-select: text;
+    user-select: text;
+}
+
+/* Copying is the whole point here, so the icon never hides behind hover. */
+.happy-setup-assistants__popover .happy-copy-button {
+    opacity: 1;
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .happy-setup-assistants__item {
+        transition: none;
+    }
+}

@@ -1495,6 +1495,8 @@ export async function runAcp(opts: RunAcpOptions): Promise<void> {
         lifecycleStateSince: Date.now(),
         archivedBy: 'cli',
         archiveReason: 'Session ended',
+        expectedStatus: 'offline',
+        expectedStatusSince: Date.now(),
       }));
       session.sendSessionDeath();
       await session.flush();

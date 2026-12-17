@@ -1,0 +1,46 @@
+/*
+ * C-064 DefaultAgentForm — the modality-neutral default-agent naming form.
+ * The form is one flex column on the 8px rhythm; the preset row aligns its
+ * action to the leading edge, and the whole-form error retains the calibrated
+ * danger-text treatment below the fields.
+ */
+
+.happy-default-agent-form,
+.happy-default-agent-form__preset {
+    box-sizing: border-box;
+}
+
+.happy-default-agent-form {
+    display: flex;
+    flex-direction: column;
+    gap: 16px;
+    width: 100%;
+    margin: 0;
+}
+
+.happy-default-agent-form__description {
+    margin: 0;
+    color: var(--text-secondary);
+    font-family: var(--happy-font-ui);
+    font-size: 13px;
+    line-height: 20px;
+}
+
+.happy-default-agent-form__preset {
+    display: flex;
+    align-items: center;
+}
+
+.happy-default-agent-form__error {
+    margin: 0;
+    color: var(--text-destructive);
+    font-family: var(--happy-font-ui);
+    font-size: 13px;
+    line-height: 20px;
+}
+
+/* The 16px spark has the same one-backing-pixel low raster centroid in the
+ * medium preset button across Blink, Gecko, and WebKit. */
+.happy-default-agent-form__preset .happy-button__icon svg {
+    transform: translateY(-0.5px);
+}

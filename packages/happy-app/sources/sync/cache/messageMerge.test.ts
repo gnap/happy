@@ -23,6 +23,17 @@ describe('mergeForCache', () => {
         expect(merged).toHaveLength(1);
         expect((merged[0] as any).text).toBe('final');
     });
+
+    it('does not store a second row for one message projected twice', () => {
+        // A display id is allocated per reduction; the same prompt can arrive from the server and
+        // the daemon log with two ids and timestamps a few hundred milliseconds apart. They share
+        // `localId`, which is the identity a cache write must key on.
+        const fromServer = { id: 'server-row', localId: 'prompt-local', createdAt: 100, kind: 'user-text' as const, text: 'hi' };
+        const fromDaemon = { id: 'daemon-row', localId: 'prompt-local', createdAt: 50, kind: 'user-text' as const, text: 'hi' };
+        const merged = mergeForCache([fromDaemon], [fromServer]);
+        expect(merged).toHaveLength(1);
+        expect(merged[0].id).toBe('server-row');
+    });
 });
 
 describe('newestMessages', () => {

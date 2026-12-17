@@ -12,8 +12,13 @@
 import type { Message } from '../typesMessage';
 
 const keyOf = (message: Message): string => {
-    const identity = message as { id?: string; localId?: string };
-    return identity.id ?? identity.localId ?? JSON.stringify(message);
+    const identity = message as { id?: string; localId?: string | null };
+    // One message, however many window writes projected it. The display id is allocated per
+    // reduction, so keying on it stored the same prompt twice when a save from a fresh reducer
+    // met a row written by an earlier one (the server copy and the daemon copy differ in id and
+    // by a few milliseconds). `localId` is the identity every delivery agrees on; only rows
+    // without one fall back to their display id.
+    return identity.localId ?? identity.id ?? JSON.stringify(message);
 };
 
 /**

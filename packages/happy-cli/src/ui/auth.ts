@@ -1,6 +1,7 @@
 import { decodeBase64, encodeBase64, encodeBase64Url } from "@/api/encryption";
 import { configuration, serverHttpsAgent } from "@/configuration";
 import { randomBytes } from "node:crypto";
+import http from "node:http";
 import https from "node:https";
 import tweetnacl from 'tweetnacl';
 import axios from 'axios';
@@ -165,16 +166,20 @@ async function doWebAuth(keypair: tweetnacl.BoxKeyPair): Promise<Credentials | n
 function checkAuthStatusWithHttps(url: string, body: string): Promise<{ state?: string; token?: string; response?: string }> {
     return new Promise((resolve, reject) => {
         const u = new URL(url);
-        const req = https.request(
-            {
-                hostname: u.hostname,
-                port: u.port || 443,
-                path: u.pathname,
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(body) },
-                agent: serverHttpsAgent,
-            },
-            (res) => {
+        const isHttp = u.protocol === 'http:';
+        // `HAPPY_SERVER_URL=http://localhost:3005` is the documented local-dev setup, but this
+        // poll used `https.request` unconditionally and died with ERR_SSL_WRONG_VERSION_NUMBER.
+        const options: http.RequestOptions = {
+            hostname: u.hostname,
+            port: u.port || (isHttp ? 80 : 443),
+            path: u.pathname,
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(body) },
+            ...(isHttp ? {} : { agent: serverHttpsAgent }),
+        };
+        const req = (isHttp ? http.request : https.request)(
+            options,
+            (res: http.IncomingMessage) => {
                 let data = '';
                 res.on('data', (chunk) => { data += chunk; });
                 res.on('end', () => {

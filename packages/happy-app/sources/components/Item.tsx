@@ -24,8 +24,8 @@ export interface ItemProps {
     icon?: React.ReactNode;
     leftElement?: React.ReactNode;
     rightElement?: React.ReactNode;
-    onPress?: () => void;
-    onLongPress?: () => void;
+    onPress?: (event?: any) => void;
+    onLongPress?: (event?: any) => void;
     disabled?: boolean;
     loading?: boolean;
     selected?: boolean;
@@ -39,6 +39,40 @@ export interface ItemProps {
     dividerInset?: number;
     pressableStyle?: StyleProp<ViewStyle>;
     copy?: boolean | string;
+    testID?: string;
+}
+
+const isIOS = Platform.OS === 'ios';
+
+/**
+ * The new iOS settings row leads with a 30-point coloured tile and a 20-point
+ * white glyph. Our pages already describe the glyph and its colour; on iOS the
+ * tile is derived from that pair instead of asking every page to change.
+ *
+ * Images and custom left elements are left alone: an account's picture is a
+ * round avatar, not a glyph tile.
+ */
+function iosIconTile(icon: React.ReactNode): React.ReactNode {
+    if (!isIOS || !React.isValidElement(icon)) return icon;
+    const element = icon as React.ReactElement<{ color?: unknown; size?: unknown }>;
+    const type = element.type as { glyphMap?: unknown } | undefined;
+    const color = element.props.color;
+    if (!type?.glyphMap || typeof color !== 'string') return icon;
+    if (color.toLowerCase() === '#fff' || color.toLowerCase() === '#ffffff') return icon;
+    return (
+        <View
+            style={{
+                width: 30,
+                height: 30,
+                borderRadius: 8,
+                alignItems: 'center',
+                justifyContent: 'center',
+                backgroundColor: color,
+            }}
+        >
+            {React.cloneElement(element, { color: '#FFFFFF', size: 20 })}
+        </View>
+    );
 }
 
 const stylesheet = StyleSheet.create((theme, runtime) => ({
@@ -46,18 +80,22 @@ const stylesheet = StyleSheet.create((theme, runtime) => ({
         flexDirection: 'row',
         alignItems: 'center',
         paddingHorizontal: 16,
-        minHeight: Platform.select({ ios: 44, default: 56 }),
+        minHeight: Platform.select({ ios: 52, default: 56 }),
     },
     containerWithSubtitle: {
-        paddingVertical: Platform.select({ ios: 11, default: 16 }),
+        paddingVertical: Platform.select({ ios: 10, default: 16 }),
     },
     containerWithoutSubtitle: {
-        paddingVertical: Platform.select({ ios: 12, default: 16 }),
+        paddingVertical: Platform.select({ ios: 15, default: 16 }),
+    },
+    /** The one selected-row language: the same fill the inspector's file rows use. */
+    containerSelected: {
+        backgroundColor: theme.colors.surfaceHighest,
     },
     iconContainer: {
-        marginRight: 12,
-        width: Platform.select({ ios: 29, default: 32 }),
-        height: Platform.select({ ios: 29, default: 32 }),
+        marginRight: Platform.select({ ios: 16, default: 12 }),
+        width: Platform.select({ ios: 30, default: 30 }),
+        height: Platform.select({ ios: 30, default: 30 }),
         alignItems: 'center',
         justifyContent: 'center',
     },
@@ -68,8 +106,8 @@ const stylesheet = StyleSheet.create((theme, runtime) => ({
     title: {
         ...Typography.default('regular'),
         fontSize: Platform.select({ ios: 17, default: 16 }),
-        lineHeight: Platform.select({ ios: 22, default: 24 }),
-        letterSpacing: Platform.select({ ios: -0.41, default: 0.15 }),
+        lineHeight: Platform.select({ ios: 22, default: 21 }),
+        letterSpacing: Platform.select({ ios: 0, default: -0.15 }),
     },
     titleNormal: {
         color: theme.colors.text,
@@ -83,10 +121,10 @@ const stylesheet = StyleSheet.create((theme, runtime) => ({
     subtitle: {
         ...Typography.default('regular'),
         color: theme.colors.textSecondary,
-        fontSize: Platform.select({ ios: 15, default: 14 }),
-        lineHeight: 20,
-        letterSpacing: Platform.select({ ios: -0.24, default: 0.1 }),
-        marginTop: Platform.select({ ios: 2, default: 0 }),
+        fontSize: 13,
+        lineHeight: 18,
+        letterSpacing: 0,
+        marginTop: 2,
     },
     rightSection: {
         flexDirection: 'row',
@@ -96,11 +134,11 @@ const stylesheet = StyleSheet.create((theme, runtime) => ({
     detail: {
         ...Typography.default('regular'),
         color: theme.colors.textSecondary,
-        fontSize: 17,
-        letterSpacing: -0.41,
+        fontSize: Platform.select({ ios: 17, default: 15 }),
+        letterSpacing: Platform.select({ ios: 0, default: -0.1 }),
     },
     divider: {
-        height: Platform.select({ ios: 0.33, default: 0 }),
+        height: StyleSheet.hairlineWidth,
         backgroundColor: theme.colors.divider,
     },
     pressablePressed: {
@@ -142,7 +180,8 @@ export const Item = React.memo<ItemProps>((props) => {
         showDivider = true,
         dividerInset = isIOS ? 15 : 16,
         pressableStyle,
-        copy
+        copy,
+        testID
     } = props;
 
     // Handle copy functionality
@@ -206,11 +245,11 @@ export const Item = React.memo<ItemProps>((props) => {
     
     const content = (
         <>
-            <View style={[styles.container, containerPadding, style]}>
+            <View style={[styles.container, containerPadding, selected ? styles.containerSelected : null, style]}>
                 {/* Left Section */}
                 {(icon || leftElement) && (
                     <View style={styles.iconContainer}>
-                        {leftElement || icon}
+                        {leftElement || iosIconTile(icon)}
                     </View>
                 )}
 
@@ -277,7 +316,9 @@ export const Item = React.memo<ItemProps>((props) => {
                     style={[
                         styles.divider,
                         { 
-                            marginLeft: (isAndroid || isWeb) ? 0 : (dividerInset + (icon || leftElement ? (16 + ((isIOS && !isWeb) ? 29 : 32) + 15) : 16))
+                            marginLeft: isIOS
+                                ? ((icon || leftElement) ? 62 : 16)
+                                : ((isAndroid || isWeb) ? 0 : (dividerInset + (icon || leftElement ? (16 + 32 + 15) : 16)))
                         }
                     ]}
                 />
@@ -288,6 +329,7 @@ export const Item = React.memo<ItemProps>((props) => {
     if (isInteractive) {
         return (
             <Pressable
+                testID={testID}
                 onPress={handlePress}
                 onLongPress={onLongPress}
                 onPressIn={handlePressIn}
@@ -311,5 +353,5 @@ export const Item = React.memo<ItemProps>((props) => {
         );
     }
 
-    return <View style={[{ opacity: disabled ? 0.5 : 1 }, pressableStyle]}>{content}</View>;
+    return <View testID={testID} style={[{ opacity: disabled ? 0.5 : 1 }, pressableStyle]}>{content}</View>;
 });

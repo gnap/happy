@@ -25,6 +25,12 @@ const mirrorSchema = z.object({
     /** The address the daemon mirrors this row under (uid for a local-first session). */
     wireId: z.string().optional(),
     sessionUid: z.string().optional(),
+    /**
+     * Why this file exists: a local-first lineage whose real client has not taken over yet. A
+     * mirror written without it (older daemons wrote one for every session that had a uid) is not
+     * evidence that the daemon should speak for the session after a restart.
+     */
+    localFirst: z.boolean().optional(),
     metadata: z.object({ version: z.number(), value: z.string() }).optional(),
     agentState: z.object({ version: z.number(), value: z.string().nullable() }).optional(),
     updatedAt: z.number(),

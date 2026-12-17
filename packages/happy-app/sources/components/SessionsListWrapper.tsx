@@ -4,6 +4,7 @@ import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { SessionsList } from './SessionsList';
 import { EmptyMainScreen } from './EmptyMainScreen';
 import { useVisibleSessionListViewData } from '@/hooks/useVisibleSessionListViewData';
+import { useHasSidebar } from '@/utils/responsive';
 
 const stylesheet = StyleSheet.create((theme) => ({
     container: {
@@ -39,6 +40,7 @@ export const SessionsListWrapper = React.memo(() => {
     const { theme } = useUnistyles();
     const sessionListViewData = useVisibleSessionListViewData();
     const styles = stylesheet;
+    const hasSidebar = useHasSidebar();
 
     if (sessionListViewData === null) {
         return (

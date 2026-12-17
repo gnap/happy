@@ -1,0 +1,44 @@
+appId: ${APP_ID}
+---
+# The iPhone landscape activity rail is an overlay, not a column. Its reveal is a left swipe
+# that starts at the right edge; the backdrop closes it again.
+- stopApp
+- launchApp:
+    stopApp: true
+- setOrientation: PORTRAIT
+- extendedWaitUntil:
+    visible:
+      id: "home-account-pill"
+    timeout: 120000
+- extendedWaitUntil:
+    visible:
+      id: "session-row-.*"
+    timeout: 60000
+- tapOn:
+    id: "session-row-.*"
+    index: 0
+- extendedWaitUntil:
+    visible:
+      id: "chat-list"
+    timeout: 120000
+- setOrientation: LANDSCAPE_LEFT
+- waitForAnimationToEnd
+- extendedWaitUntil:
+    visible:
+      id: "activity-drawer-edge"
+    timeout: 30000
+- takeScreenshot: "activity-drawer-closed"
+- swipe:
+    start: 92%, 50%
+    end: 60%, 50%
+    duration: 400
+- waitForAnimationToEnd
+- extendedWaitUntil:
+    visible:
+      id: "session-inspector"
+    timeout: 30000
+- takeScreenshot: "activity-drawer-open"
+- tapOn:
+    point: "80%,50%"
+- waitForAnimationToEnd
+- takeScreenshot: "activity-drawer-closed-again"

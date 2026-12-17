@@ -28,6 +28,8 @@ export type RelayDirectoryEntry = {
      * goes to the same parser the server's copy of it goes through.
      */
     reachable?: unknown;
+    /** Daemon vault public key + proof; Apps verify the proof with the machine key before wrapping. */
+    vaultKey?: { publicKey: string; proof: string };
     /** When this answer was received. */
     at: number;
 };

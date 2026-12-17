@@ -1,0 +1,36 @@
+appId: ${APP_ID}
+---
+# A diff line selects like native text: long press shows the system Copy callout, not the message
+# hold overlay.
+- stopApp
+- launchApp:
+    stopApp: true
+- extendedWaitUntil:
+    visible:
+      id: "home-settings"
+    timeout: 120000
+- tapOn:
+    id: "home-settings"
+- scrollUntilVisible:
+    element:
+      id: "settings-developer-tools"
+    direction: DOWN
+    timeout: 30000
+- tapOn:
+    id: "settings-developer-tools"
+- scrollUntilVisible:
+    element:
+      id: "dev-diff-view-fixture"
+    direction: DOWN
+    timeout: 30000
+- tapOn:
+    id: "dev-diff-view-fixture"
+- extendedWaitUntil:
+    visible:
+      id: "diff-view-demo"
+    timeout: 30000
+- longPressOn: ".*line two changed.*"
+- extendedWaitUntil:
+    visible: "Copy|拷贝|复制"
+    timeout: 15000
+- takeScreenshot: "diff-selection"

@@ -56,3 +56,15 @@ export const db = createClient();
 export function getPGlite(): PGlite | null {
     return pgliteInstance;
 }
+
+/**
+ * Prisma's Bytes input for PGlite.
+ *
+ * Prisma's client requires a Uint8Array; pglite-prisma-adapter used to pass that object straight
+ * to PGlite, which rejects a bytea parameter shaped like `{"0":..,"1":..}`. The adapter patch in
+ * `patches/pglite-prisma-adapter+0.7.2.patch` converts binary parameters to a number array at the
+ * driver boundary, so routes can keep passing the type Prisma declares.
+ */
+export function dbBytes(value: Uint8Array): Uint8Array<ArrayBuffer> {
+    return value as Uint8Array<ArrayBuffer>;
+}

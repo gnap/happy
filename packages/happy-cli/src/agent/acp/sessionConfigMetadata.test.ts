@@ -184,4 +184,24 @@ describe('sessionConfigMetadata', () => {
     expect(extractConfigOptionsFromPayload({ configOptions: [option] })).toEqual([option]);
     expect(extractConfigOptionsFromPayload({})).toBeNull();
   });
+
+  it('publishes a model the App has never heard of', () => {
+    // Antigravity's catalog moves faster than this App: the harness must pass an advertised code
+    // through unchanged instead of filtering it against a hardcoded list.
+    const next = mergeAcpSessionConfigIntoMetadata(createBaseMetadata(), {
+      configOptions: [
+        selectOption({
+          id: 'model',
+          name: 'Model',
+          category: 'model',
+          currentValue: 'gemini-6.3-astra',
+          options: [{ value: 'gemini-6.3-astra', name: 'Gemini 6.3 Astra' }],
+        }),
+      ],
+    });
+
+    expect(next.models).toEqual([{ code: 'gemini-6.3-astra', value: 'Gemini 6.3 Astra' }]);
+    expect(next.currentModelCode).toBe('gemini-6.3-astra');
+    expect(next.sessionModel).toBe('Gemini 6.3 Astra');
+  });
 });

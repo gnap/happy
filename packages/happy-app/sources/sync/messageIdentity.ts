@@ -24,6 +24,17 @@ type Identified = {
     createdAt?: number;
 };
 
+/**
+ * The identity the cache pages and coverage edges are keyed by.
+ *
+ * It is the producer's local id where there is one — the same value every channel carries —
+ * and the display id only for records that predate it. A server row id or a display id is not
+ * a stable order across a channel switch; this is ours.
+ */
+export function messageIdentityKey(message: { id: string; localId?: string | null }): string {
+    return message.localId ?? message.id;
+}
+
 /** Whether this copy of a message is the one the server assigned an id to. */
 function carriesServerId(message: Identified, localId: string): boolean {
     return message.id !== localId;
@@ -84,6 +95,31 @@ export function collapseDuplicateMessages<T extends Identified>(messages: T[]): 
  * Returns null when the page brings nothing the window does not already hold, so a caller can
  * leave its state untouched rather than rewrite it to say the same thing.
  */
+export type HydratedWindowRelation = 'overlap' | 'cached-newer' | 'held-newer';
+
+/**
+ * Whether a cached window can be joined to the few messages a live socket already delivered.
+ *
+ * A cache read races the channel, so the store can hold a handful of just-pushed messages while
+ * the disk still has the previous window. Those two are joinable only when they name the same
+ * message — an identity shared at the seam. Two disjoint windows are not: the cache may end hours
+ * before the live slice, and unioning them hides the range between them, which is exactly the
+ * conversation whose earlier turns suddenly appear at a time from the morning.
+ *
+ * When they are disjoint the newer window wins: a stale cache must not replace what the channel
+ * just delivered, and a stale live slice must not replace a newer cache. `overlap` means the
+ * caller may merge by identity; the other two mean it must not.
+ */
+export function hydrateWindowRelation<T extends Identified>(held: T[], cached: T[]): HydratedWindowRelation {
+    const heldKeys = new Set(held.map(messageIdentityKey));
+    if (cached.some((message) => heldKeys.has(messageIdentityKey(message)))) {
+        return 'overlap';
+    }
+    const newestHeld = held.reduce((max, message) => Math.max(max, message.createdAt ?? 0), 0);
+    const newestCached = cached.reduce((max, message) => Math.max(max, message.createdAt ?? 0), 0);
+    return newestCached > newestHeld ? 'cached-newer' : 'held-newer';
+}
+
 export function mergePageIntoWindow<T extends Identified>(held: T[], page: T[]): { messages: T[]; added: T[]; fresh: number } | null {
     const byIdentity = new Map<string, T>();
     const keyOf = (message: T): string => message.localId ?? message.id;

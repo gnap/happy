@@ -1,0 +1,28 @@
+.happy-onboarding-steps {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    width: 100%;
+    max-width: 560px;
+    color: var(--onboarding-foreground);
+    font-family: var(--happy-font-ui);
+}
+
+/* The bar follows the backdrop's ink in both appearances. */
+.happy-onboarding-steps .happy-segmented-progress[data-tone="inverse"] {
+    color: var(--onboarding-foreground);
+}
+
+/* Five steps on one line: the bar is the whole report, so nothing counts them
+   in words above it. */
+.happy-onboarding-steps {
+    max-width: 640px;
+}
+
+/* A step not yet begun stays plainly behind the live one, but legible over
+   the gradient. */
+.happy-onboarding-steps
+    .happy-segmented-progress__segment[data-state="pending"]
+    .happy-segmented-progress__label {
+    opacity: 0.7;
+}

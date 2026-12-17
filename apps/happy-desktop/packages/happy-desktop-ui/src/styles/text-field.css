@@ -1,0 +1,250 @@
+/*
+ * C-018 TextField — labeled text input / textarea on the Happy inset well.
+ *
+ * Contract: three control heights (28/36/44, box-sizing border-box, 1px
+ * hairline border included), 6px radius, inset background, muted leading
+ * icon, 500-weight text, muted placeholder. The single-line input fills the
+ * full inner lane (control height − 2px border) and uses a line box equal to
+ * that lane, so the text centers vertically without any per-engine nudge
+ * (same mechanism proven by SearchField). Label sits above the control,
+ * hint/error below. All geometry is integer on the 4px grid.
+ */
+
+.happy-text-field {
+    display: inline-flex;
+    flex-direction: column;
+    gap: 6px;
+    box-sizing: border-box;
+    /* Standard single-field width; `fullWidth` stretches to the container. */
+    width: 240px;
+    margin: 0;
+    color: var(--text);
+    font-family: var(--happy-font-ui);
+    font-synthesis: none;
+}
+
+.happy-text-field * {
+    box-sizing: border-box;
+}
+
+.happy-text-field[data-full-width] {
+    display: flex;
+    width: 100%;
+}
+
+.happy-text-field[data-disabled] {
+    opacity: 0.5;
+}
+
+/* ---- Label ------------------------------------------------------------- */
+
+.happy-text-field__label {
+    display: inline-flex;
+    align-items: center;
+    gap: 2px;
+    color: var(--text);
+    font-size: 13px;
+    font-weight: 600;
+    line-height: 16px;
+    letter-spacing: 0;
+}
+
+.happy-text-field__required {
+    color: var(--box-error-text);
+}
+
+/* ---- Control box ------------------------------------------------------- */
+
+.happy-text-field__control {
+    display: flex;
+    align-items: center;
+    width: 100%;
+    margin: 0;
+    background: var(--input-background);
+    border: 1px solid var(--divider);
+    border-radius: var(--happy-radius-sm);
+    transition: border-color 120ms ease;
+}
+
+.happy-text-field__control[data-size="small"] {
+    height: 28px;
+    padding: 0 10px;
+    column-gap: 8px;
+}
+
+.happy-text-field__control[data-size="medium"] {
+    height: 36px;
+    padding: 0 12px;
+    column-gap: 8px;
+}
+
+.happy-text-field__control[data-size="large"] {
+    height: 44px;
+    padding: 0 14px;
+    column-gap: 8px;
+}
+
+/* Multiline: the box grows with the textarea, icon/text align to the top. */
+.happy-text-field__control[data-multiline] {
+    height: auto;
+    align-items: flex-start;
+}
+
+.happy-text-field__control[data-multiline][data-size="small"] {
+    padding: 8px 10px;
+}
+
+.happy-text-field__control[data-multiline][data-size="medium"] {
+    padding: 8px 12px;
+}
+
+.happy-text-field__control[data-multiline][data-size="large"] {
+    padding: 8px 14px;
+}
+
+.happy-text-field__control:focus-within {
+    border-color: var(--divider);
+    outline: 2px solid var(--radio-active);
+    outline-offset: 1px;
+}
+
+.happy-text-field__control[data-invalid] {
+    border-color: var(--box-error-border);
+}
+
+/* Invalid + focused keeps the danger identity in the ring. */
+.happy-text-field__control[data-invalid]:focus-within {
+    outline-color: var(--box-error-border);
+}
+
+.happy-text-field[data-disabled] .happy-text-field__control {
+    cursor: not-allowed;
+}
+
+/* ---- Leading icon ------------------------------------------------------ */
+
+.happy-text-field__icon {
+    display: flex;
+    flex: none;
+    color: var(--input-placeholder);
+}
+
+/* Fixed text before the value: the value's own font, in the placeholder's tone. */
+.happy-text-field__leading-text {
+    flex: none;
+    margin-right: -7px;
+    color: var(--input-placeholder);
+    font-family: var(--happy-font-ui);
+    font-size: 13px;
+    font-weight: 500;
+    white-space: pre;
+}
+
+.happy-text-field__control[data-size="small"] .happy-text-field__leading-text {
+    font-size: 12px;
+}
+
+.happy-text-field__control[data-size="large"] .happy-text-field__leading-text {
+    font-size: 14px;
+}
+
+/* ---- Input / textarea -------------------------------------------------- */
+
+.happy-text-field__input {
+    flex: 1 1 auto;
+    min-width: 0;
+    margin: 0;
+    padding: 0;
+    background: transparent;
+    border: none;
+    outline: none;
+    appearance: none;
+    -webkit-appearance: none;
+    color: var(--input-text);
+    font-family: var(--happy-font-ui);
+    font-weight: 500;
+    letter-spacing: 0;
+    font-synthesis: none;
+    caret-color: var(--radio-active);
+}
+
+.happy-text-field__input::placeholder {
+    color: var(--input-placeholder);
+    opacity: 1;
+}
+
+/* Strip the native search decorations so geometry stays engine-agnostic. */
+.happy-text-field__input::-webkit-search-decoration,
+.happy-text-field__input::-webkit-search-cancel-button {
+    appearance: none;
+    -webkit-appearance: none;
+}
+
+.happy-text-field[data-disabled] .happy-text-field__input {
+    cursor: not-allowed;
+}
+
+/*
+ * Single-line lanes fill the inner box (height − 2px border) and set an equal
+ * line box, so the text/caret centers on the control's optical midline.
+ */
+.happy-text-field__control[data-size="small"] input.happy-text-field__input {
+    height: 26px;
+    font-size: 12px;
+    line-height: 26px;
+}
+
+.happy-text-field__control[data-size="medium"] input.happy-text-field__input {
+    height: 34px;
+    font-size: 13px;
+    line-height: 34px;
+}
+
+.happy-text-field__control[data-size="large"] input.happy-text-field__input {
+    height: 42px;
+    font-size: 14px;
+    line-height: 42px;
+}
+
+/* Multiline uses a real 20px reading line box; height is set inline from rows. */
+.happy-text-field__textarea-scroll {
+    flex: 1 1 auto;
+    min-width: 0;
+}
+
+textarea.happy-text-field__input {
+    display: block;
+    width: 100%;
+    line-height: 20px;
+    resize: none;
+    overflow-y: auto;
+}
+
+.happy-text-field__control[data-size="small"] textarea.happy-text-field__input {
+    font-size: 12px;
+}
+
+.happy-text-field__control[data-size="medium"] textarea.happy-text-field__input {
+    font-size: 13px;
+}
+
+.happy-text-field__control[data-size="large"] textarea.happy-text-field__input {
+    font-size: 14px;
+}
+
+/* ---- Hint / error message ---------------------------------------------- */
+
+.happy-text-field__message {
+    font-size: 12px;
+    font-weight: 500;
+    line-height: 16px;
+    letter-spacing: 0;
+}
+
+.happy-text-field__message[data-tone="hint"] {
+    color: var(--text-secondary);
+}
+
+.happy-text-field__message[data-tone="error"] {
+    color: var(--box-error-text);
+}

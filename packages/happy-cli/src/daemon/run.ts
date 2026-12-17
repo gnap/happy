@@ -23,6 +23,7 @@ import { startDaemonControlServer } from './controlServer';
 import { startUnixSocketServer } from './unixSocketServer';
 import { SessionRegistrar } from './sessionRegistrar';
 import { SessionStateSink, type MirroredSessionState } from './sessionStateSink';
+import { SessionExpectedStatusReconciler } from './sessionExpectedStatus';
 import { listSessionMirrors, removeSessionMirror, writeSessionMirror, type SessionMirrorRecord } from './sessionMirrorPersistence';
 import { loadSessionCreateRecord, removeSessionCreateRecord } from '@/api/sessionCreateRecord';
 import { readFileSync, writeFileSync } from 'fs';
@@ -63,6 +64,7 @@ import { decodeBase64, encodeBase64, libsodiumEncryptForPublicKey } from '@/api/
 import { startLanDiscovery, type LanDiscoveryHandle } from './lanDiscovery';
 import { ENDPOINT_PROTOCOL_VERSION, startEndpointPublisher, type EndpointPublisherHandle, type LanEndpoint } from './lanEndpoints';
 import { startRelayClient, type RelayClientHandle } from './relay/relayClient';
+import { createProfileVaultClient, vaultIdOf, type ProfileVaultClient } from './profileVault';
 import { startLocalProxy, type LocalProxyHandle } from './proxy/httpProxy';
 import { loadLocalRoutes } from './proxy/routes';
 import type { ProxyRoute } from './proxy/transport';
@@ -448,6 +450,12 @@ export async function startDaemon(): Promise<void> {
       }
     }
 
+    /**
+     * Carries the owner's expected offline status to the server when a process dies without
+     * writing it itself (crash, SIGKILL, daemon-side replacement).
+     */
+    const expectedStatusReconciler = new SessionExpectedStatusReconciler({ credentials });
+
     /** Server-state sinks for local-first sessions, keyed by the CLI's private tag. */
     const sessionStateSinks = new Map<string, SessionStateSink>();
 
@@ -511,8 +519,14 @@ export async function startDaemon(): Promise<void> {
       // window — before that process adopts the server id — needs the daemon to speak for it. A
       // persisted mirror is the evidence that a dead process was local-first.
       if (tracked?.adopted === true) return;
-      if (!tracked && !persisted) return;
-      if (tracked && tracked.localFirst !== true && !persisted) return;
+      // A live process decides ownership: a server-first process owns its own state even if an
+      // old mirror exists on disk. Only a process that is gone can be represented by its mirror,
+      // and only when that mirror says the lineage was local-first.
+      if (tracked) {
+        if (tracked.localFirst !== true) return;
+      } else if (persisted?.localFirst !== true) {
+        return;
+      }
       // The last state seen stays available after the process exits: the point of the sink is
       // that a dead session can still be replayed to the server. The mirror itself may be pruned
       // once the process is no longer tracked, so the sink keeps its own copy.
@@ -853,6 +867,43 @@ export async function startDaemon(): Promise<void> {
       }
       scheduleSessionWakePoll();
     };
+    /**
+     * A process died while its owner still expected it online (crash, SIGKILL, or a daemon-side
+     * replacement). Hand the last metadata ciphertext to the reconciler, which flips the expected
+     * status to offline and retries on a backoff ladder; the CLI's own graceful exit path already
+     * writes the same field, so this only fills the case the process could not.
+     */
+    const noteExpectedOfflineOnExit = (session: TrackedSession) => {
+      if (!session.happySessionId || !session.sessionTag) return;
+      if (archivedSessionIds[session.happySessionId] !== undefined
+        || archivedSessionIds[session.sessionTag] !== undefined) return;
+      // A duplicate replacement can kill an old PID while its successor is already serving the
+      // same session. The live process is the owner's current intent; its predecessor's exit is
+      // not a reason to flip the session offline.
+      const anotherLive = Array.from(pidToTrackedSession.values()).some((other) =>
+        other.pid !== session.pid
+        && other.exitTime === undefined
+        && (other.happySessionId === session.happySessionId
+          || other.sessionTag === session.sessionTag));
+      if (anotherLive) return;
+      const wireId = session.wireId ?? session.happySessionId;
+      const mirror = lanSessionState.get(wireId)?.metadata
+        ?? lanSessionState.get(session.happySessionId)?.metadata;
+      const target = {
+        sessionId: session.happySessionId,
+        tag: session.sessionTag,
+        exitAt: session.exitTime ?? Date.now(),
+        ...(mirror ? { mirror } : {}),
+      };
+      const archivedWant = specFor(session.happySessionId, session.sessionTag)?.lifecycle === 'archived'
+        || specFor(wireId, session.sessionTag)?.lifecycle === 'archived'
+        || (session.sessionUid ? specFor(session.sessionUid, session.sessionTag)?.lifecycle === 'archived' : false);
+      if (archivedWant) {
+        expectedStatusReconciler.markArchived(target);
+      } else {
+        expectedStatusReconciler.markOffline(target);
+      }
+    };
     const persistSessionTagBeforeRemove = (session: TrackedSession) => {
       if (session.happySessionId && session.sessionTag) {
         const existing = sessions[session.happySessionId];
@@ -916,6 +967,7 @@ export async function startDaemon(): Promise<void> {
         generation,
       });
       markSessionArchived(sessionId);
+      expectedStatusReconciler.cancel(sessionId, tag);
       // The session is gone for good; a sink would keep a socket open for a row nobody wants,
       // and its last mirror is not a reflection of anything the person still holds.
       stopSessionStateSink(tag);
@@ -952,6 +1004,7 @@ export async function startDaemon(): Promise<void> {
           session.exitReason = resolveExitReason(code ?? null, signal);
         }
         session.exitTime = session.exitTime ?? Date.now();
+        if (!session.pendingArchive) noteExpectedOfflineOnExit(session);
         const lanId = session.wireId ?? session.happySessionId;
         if (lanId) {
           markLanSessionInactive(lanId);
@@ -992,6 +1045,7 @@ export async function startDaemon(): Promise<void> {
       logger.debug(`[DAEMON RUN] ${reason}: terminating PID ${pid}`);
       session.exitReason = reason;
       session.exitTime = session.exitTime ?? Date.now();
+      noteExpectedOfflineOnExit(session);
       const lanId = session.wireId ?? session.happySessionId;
       if (lanId) {
         markLanSessionInactive(lanId);
@@ -1197,11 +1251,12 @@ export async function startDaemon(): Promise<void> {
       // process uses. Without this the row is tracked under the server id only, while the App
       // addresses it by uid — every send and restart then lands on a name no socket is keyed by.
       const knownUid = identity.sessionUid ?? sessionUidOfTag(tag);
-      // A lineage that has a public uid is named by it on every local channel, whatever the caller
-      // said: the App keys its row by the uid it reads from the session's metadata, so pushes and
-      // history addressed by the server id arrive for a row it does not hold and are dropped. Only
-      // a caller that explicitly says otherwise keeps the server id as its wire address.
-      const localFirst = identity.localFirst ?? (knownUid !== undefined);
+      // Ownership is declared by the session process, not inferred from the existence of a public
+      // uid: every session now carries metadata.sessionUid, including server-first ones. Treating
+      // that field as proof of local-first gave a server-first session the uid wire address and a
+      // daemon state sink, which then fought the real client over metadata/agentState versions.
+      // Absence means server-first (the old CLI contract); only an explicit `true` opts in.
+      const localFirst = identity.localFirst === true;
       const sessionUid = knownUid ?? (localFirst ? sessionId : undefined);
       // The caller's address is the server id unless it *is* the uid — a local-first process
       // reports under its uid until adoption and under the server id afterwards.
@@ -1220,6 +1275,8 @@ export async function startDaemon(): Promise<void> {
         signalSession({ pid }, 'SIGTERM');
         return;
       }
+      // A process that is live now supersedes any pending offline write for its dead predecessor.
+      expectedStatusReconciler.cancel(serverSessionId ?? wireId, tag);
       if (!replaceDuplicateActiveSessions(wireId, pid)) {
         return;
       }
@@ -1287,18 +1344,27 @@ export async function startDaemon(): Promise<void> {
         existingSession.lastHeartbeat = Date.now();
         if (!existingSession.wireId) existingSession.wireId = wireId;
         if (!existingSession.sessionUid) existingSession.sessionUid = sessionUid;
-        if (localFirst) existingSession.localFirst = true;
+        // A report with no `localFirst` field is an older CLI (server-first); leave what this row
+        // already knows. A report that names ownership replaces it, so a stale local-first mark
+        // from an earlier daemon build cannot outlive the fact.
+        if (identity.localFirst !== undefined) existingSession.localFirst = localFirst;
         if (!existingSession.happySessionId && serverSessionId !== undefined) existingSession.happySessionId = serverSessionId;
         if (!existingSession.directory && sessionMetadata.path) existingSession.directory = sessionMetadata.path;
         if (!existingSession.sessionTag && tag) existingSession.sessionTag = tag;
         if (!existingSession.agent && sessionMetadata.flavor) existingSession.agent = sessionMetadata.flavor as TrackedSession['agent'];
       }
       const s = pidToTrackedSession.get(pid);
+      const mirrorTag = s?.sessionTag ?? tag ?? identity.sessionTag;
       if (identity.adopted === true) {
         // The process now owns its own server state; a sink writing the stub's last snapshot
         // would fight it over the version counter, and the persisted copy is no longer the truth.
-        const mirrorTag = s?.sessionTag ?? tag ?? identity.sessionTag;
         if (s) s.adopted = true;
+      }
+      if (mirrorTag && (identity.adopted === true || s?.localFirst !== true)) {
+        // Either the real client took over, or this was never a local-first lineage. In both cases
+        // the daemon must not keep writing state (or a stale mirror) beside the client that owns
+        // it; forgetting the mirror also removes files written while an earlier daemon misread the
+        // session as local-first.
         stopSessionStateSink(mirrorTag);
         forgetSessionMirror(mirrorTag);
       }
@@ -1345,9 +1411,21 @@ export async function startDaemon(): Promise<void> {
           announceLifecycle();
         }
         // If the server poll already imported this id as a separate row, fold that record into the
-        // local-first row rather than leaving two rows for one lineage.
-        const imported = s.happySessionId !== storeKey ? sessions[s.happySessionId] : undefined;
+        // local-first row rather than leaving two rows for one lineage. The reverse legacy shape
+        // is also possible: an earlier daemon mistook every session with a uid for local-first and
+        // stored a server-first session under that uid. Now that the process says otherwise, fold
+        // that row in and drop it instead of listing one session under two names.
+        const staleLocalFirstRow = s.localFirst === true
+          ? undefined
+          : Object.values(sessions).find((row) =>
+              row.sessionId !== storeKey
+              && row.sessionTag === s.sessionTag
+              && (row.sessionId === s.sessionUid || row.serverSessionId === s.happySessionId));
+        const imported = sessions[s.happySessionId] ?? staleLocalFirstRow;
         const existing = sessions[storeKey] ?? imported;
+        if (staleLocalFirstRow !== undefined) {
+          delete sessions[staleLocalFirstRow.sessionId];
+        }
         sessions[storeKey] = {
           // Spread first so what the server imported for this row — its ciphertext and versions —
           // is not thrown away by this machine running the session itself. The fields below are
@@ -1356,7 +1434,7 @@ export async function startDaemon(): Promise<void> {
           sessionId: storeKey,
           ...(s.sessionUid ? { sessionUid: s.sessionUid } : {}),
           serverSessionId: s.happySessionId,
-          ...(s.localFirst ? { localFirst: true } : {}),
+          localFirst: s.localFirst === true,
           directory: s.directory ?? existing?.directory ?? '',
           sessionTag: s.sessionTag ?? existing?.sessionTag ?? '',
           agent: s.agent ?? existing?.agent ?? 'cursor',
@@ -2272,6 +2350,19 @@ export async function startDaemon(): Promise<void> {
       // for its state too. The mirror stays for LAN readers, and a later running want starts a
       // fresh sink when the process reports again.
       stopSessionStateSink(tag);
+      if (!tracked) {
+        // No live process will report its own exit; put the archived lifecycle on the server so
+        // clients that only see server metadata agree with the machine's lifecycle log.
+        const wireId = stopped ? (resolved.stopped?.session.wireId ?? resolved.stopped?.session.sessionUid) : undefined;
+        const mirror = (wireId ? lanSessionState.get(wireId)?.metadata : undefined)
+          ?? lanSessionState.get(archiveId)?.metadata;
+        expectedStatusReconciler.markArchived({
+          sessionId: archiveId,
+          tag,
+          exitAt: Date.now(),
+          ...(mirror ? { mirror } : {}),
+        });
+      }
       announceLifecycle();
       persistNow();
       return {
@@ -2317,6 +2408,11 @@ export async function startDaemon(): Promise<void> {
     // A persisted mirror is enough to start a sink for a session whose process is gone, but not
     // for one this machine put away: the archive is the newer want, and its state no longer moves.
     for (const mirror of persistedMirrors.values()) {
+      // Mirrors written before ownership was recorded are ambiguous — an earlier daemon wrote one
+      // for every session whose metadata carried a uid. Those must not start a sink beside a live
+      // real client; only a mirror that says `localFirst: true` is evidence of a local-first
+      // lineage whose process is gone.
+      if (mirror.localFirst !== true) continue;
       if (specFor(undefined, mirror.tag)?.lifecycle === 'archived') continue;
       const record = loadSessionCreateRecord(mirror.tag);
       if (record?.serverSessionId) {
@@ -2945,6 +3041,9 @@ export async function startDaemon(): Promise<void> {
     let federationService: FederationService | null = null;
     let sidecarHub: SidecarHub | null = null;
     let relayClient: RelayClientHandle | null = null;
+    let profileVaultClient: ProfileVaultClient | null = null;
+    let profileVaultTimer: ReturnType<typeof setInterval> | null = null;
+    let refreshProfileVault: (() => void) | null = null;
     /** Only has to make the envelope's `id` unique; the App does not key on it. */
     let lanEventCounter = 0;
 
@@ -3529,12 +3628,19 @@ export async function startDaemon(): Promise<void> {
         }
         const tracked = activeSessionsBySessionId(record.sessionUid)[0]?.[1]
           ?? Array.from(pidToTrackedSession.values()).find((candidate) => candidate.sessionTag === record.tag);
+        // Registration answers a local-first create; a server-first process creates its own row
+        // and already owns its state. Do not turn the latter into a daemon-owned lineage merely
+        // because the registrar happened to replay its create record.
+        const localFirst = tracked?.localFirst === true
+          || sessions[tracked?.wireId ?? record.sessionUid]?.localFirst === true;
         if (tracked) {
           tracked.happySessionId = serverSessionId;
-          tracked.wireId = tracked.wireId ?? record.sessionUid;
+          if (localFirst) {
+            tracked.wireId = tracked.wireId ?? record.sessionUid;
+          }
           tracked.sessionUid = tracked.sessionUid ?? record.sessionUid;
         }
-        const key = tracked?.wireId ?? record.sessionUid;
+        const key = tracked?.wireId ?? (localFirst ? record.sessionUid : serverSessionId);
         const existing = sessions[key] ?? sessions[serverSessionId];
         sessions[key] = {
           ...(existing ?? {
@@ -3548,7 +3654,7 @@ export async function startDaemon(): Promise<void> {
           sessionId: key,
           sessionUid: record.sessionUid,
           serverSessionId,
-          localFirst: true,
+          ...(localFirst ? { localFirst: true } : {}),
           lastSeq: Math.max(existing?.lastSeq ?? -1, seq),
           lastHeartbeat: Date.now(),
           origin: 'daemon',
@@ -3562,7 +3668,9 @@ export async function startDaemon(): Promise<void> {
         }
         persistNow();
         relayClient?.publishDirectory();
-        startSessionStateSink(record.tag, serverSessionId);
+        if (localFirst) {
+          startSessionStateSink(record.tag, serverSessionId);
+        }
         logger.debug(`[DAEMON RUN] Session ${key} registered with the server as ${serverSessionId}`);
       },
     });
@@ -3572,6 +3680,46 @@ export async function startDaemon(): Promise<void> {
     // Sessions connect on startup and register via { type: 'hello' }.
     // Replaces the periodic HTTP webhook for registration and heartbeat.
     const { stop: stopSocketServer, socketPath, isSessionConnected, sendToSession } = startUnixSocketServer({
+      onProfileRequest: async (_address, request) => {
+        if (!profileVaultClient) return { ok: false, error: 'profile vault is not available' };
+        if (!profileVaultClient.snapshot()) {
+          await profileVaultClient.refresh().catch((error) => {
+            logger.debug('[profile-vault] refresh on request failed:', error);
+          });
+        }
+        const profiles = profileVaultClient.profiles();
+        if (request.method === 'list') {
+          return {
+            ok: true,
+            profiles: profiles.map((profile) => ({
+              id: profile.id,
+              name: profile.name,
+              ...(profile.compatibility ? { compatibility: profile.compatibility } : {}),
+            })),
+          };
+        }
+        if (request.method === 'resolve' && typeof request.profileId === 'string') {
+          let profile = profiles.find((candidate) => candidate.id === request.profileId);
+          if (!profile) {
+            const byName = profiles.filter((candidate) => candidate.name === request.profileId);
+            if (byName.length === 1) profile = byName[0];
+            else if (byName.length > 1) return { ok: false, error: 'profile name is ambiguous; use its id' };
+          }
+          if (!profile) return { ok: false, error: 'profile not found' };
+          return {
+            ok: true,
+            profile: {
+              id: profile.id,
+              name: profile.name,
+              ...(profile.compatibility ? { compatibility: profile.compatibility } : {}),
+              environmentVariables: expandEnvironmentVariables(profile.environmentVariables ?? {}, process.env),
+              ...(profile.proxyRoute ? { proxyRoute: profile.proxyRoute } : {}),
+              ...(profile.proxyViaRelay !== undefined ? { proxyViaRelay: profile.proxyViaRelay } : {}),
+            },
+          };
+        }
+        return { ok: false, error: 'invalid profile request' };
+      },
       onSessionEvent(sessionId, event) {
         // The fan-out point for the LAN socket: a session forwarding one of its own server-shaped
         // updates so a LAN reader can see it live. The daemon has no other view of session traffic
@@ -3656,6 +3804,7 @@ export async function startDaemon(): Promise<void> {
               v: 1,
               tag: mirrorTag,
               wireId,
+              localFirst: true,
               ...(tracked?.sessionUid ? { sessionUid: tracked.sessionUid } : {}),
               ...(known.metadata ? { metadata: known.metadata } : {}),
               ...(known.agentState ? { agentState: known.agentState } : {}),
@@ -3685,10 +3834,36 @@ export async function startDaemon(): Promise<void> {
         const { sessionId, pid, sessionTag, sessionUid, serverSessionId, localFirst, metadata, presence } = msg;
         if (!sessionId || !pid) return;
         logger.debug(`[DAEMON RUN] Socket session registered: ${sessionId} (pid=${pid})`);
+        // Build sessionMetadata — must match Metadata type. hostPid is required by the handler.
+        const sessionMetadata: any = {
+          ...(metadata ?? {}),
+          path: metadata?.path ?? '',
+          sessionTag: sessionTag ?? '',
+          flavor: metadata?.flavor ?? 'claude',
+          startedBy: metadata?.startedBy ?? 'daemon',
+          hostPid: pid,
+          lifecycleState: 'running',
+          lifecycleStateSince: Date.now(),
+          expectedStatus: metadata?.expectedStatus ?? 'online',
+          expectedStatusSince: metadata?.expectedStatusSince ?? Date.now(),
+          sandbox: metadata?.sandbox ?? null,
+          dangerouslySkipPermissions: metadata?.dangerouslySkipPermissions ?? false,
+        };
+        onHappySessionWebhook(sessionId, sessionMetadata, {
+          ...(sessionUid !== undefined ? { sessionUid } : {}),
+          ...(sessionTag !== undefined ? { sessionTag } : {}),
+          ...(serverSessionId !== undefined ? { serverSessionId } : {}),
+          ...(localFirst !== undefined ? { localFirst } : {}),
+        });
         // The daemon may have restarted with an empty mirror; the hello carries the session's
         // current state so a LAN reader is not left with "idle" until the next turn boundary.
+        // Addressed by the stable wire id, not the name this process happened to hello with: a
+        // local-first process and an App row are keyed by uid while a server-first process says
+        // its server id, and a presence frame under the wrong name is dropped. That is how a
+        // restarted session could stay "Working" on a reader that never saw the initial idle.
+        const helloWireId = activeSessionsBySessionId(sessionId)[0]?.[1]?.wireId ?? sessionId;
         if (presence) {
-          const known = lanSessionState.get(sessionId) ?? {};
+          const known = lanSessionState.get(helloWireId) ?? {};
           const previous = known.activity;
           const thinking = presence.thinking === true;
           const thinkingAt = thinking
@@ -3700,33 +3875,14 @@ export async function startDaemon(): Promise<void> {
             thinking,
             thinkingAt,
           };
-          lanSessionState.set(sessionId, { ...known, activity });
+          lanSessionState.set(helloWireId, { ...known, activity });
           if (!previous
             || previous.active !== activity.active
             || previous.thinking !== activity.thinking
             || previous.thinkingAt !== activity.thinkingAt) {
-            lanServer?.broadcast('ephemeral', { type: 'activity', id: sessionId, ...activity });
+            lanServer?.broadcast('ephemeral', { type: 'activity', id: helloWireId, ...activity });
           }
         }
-        // Build sessionMetadata — must match Metadata type. hostPid is required by the handler.
-        const sessionMetadata: any = {
-          ...(metadata ?? {}),
-          path: metadata?.path ?? '',
-          sessionTag: sessionTag ?? '',
-          flavor: metadata?.flavor ?? 'claude',
-          startedBy: metadata?.startedBy ?? 'daemon',
-          hostPid: pid,
-          lifecycleState: 'running',
-          lifecycleStateSince: Date.now(),
-          sandbox: metadata?.sandbox ?? null,
-          dangerouslySkipPermissions: metadata?.dangerouslySkipPermissions ?? false,
-        };
-        onHappySessionWebhook(sessionId, sessionMetadata, {
-          ...(sessionUid !== undefined ? { sessionUid } : {}),
-          ...(sessionTag !== undefined ? { sessionTag } : {}),
-          ...(serverSessionId !== undefined ? { serverSessionId } : {}),
-          ...(localFirst !== undefined ? { localFirst } : {}),
-        });
       },
       onSessionDisconnect(sessionId) {
         if (!sessionId) return;
@@ -3747,7 +3903,7 @@ export async function startDaemon(): Promise<void> {
           // Gone: fall through and record the exit.
         }
         tracked.exitTime = Date.now();
-        markLanSessionInactive(sessionId);
+        markLanSessionInactive(tracked.wireId ?? sessionId);
         relayClient?.publishDirectory();
         onSessionEnding(sessionId, tracked.pid, 'socket disconnected');
       },
@@ -4598,6 +4754,35 @@ export async function startDaemon(): Promise<void> {
           lanServer = started;
           if (configuration.relayUrl) {
             const relayUrl = new URL(configuration.relayUrl);
+            if (credentials.encryption.type === 'dataKey' && credentials.encryption.signPublicKey) {
+              try {
+                const accountPublicKey = credentials.encryption.signPublicKey;
+                profileVaultClient = createProfileVaultClient({
+                  relayUrl: configuration.relayUrl,
+                  vaultId: vaultIdOf(accountPublicKey),
+                  accountPublicKey,
+                  machineKey: credentials.encryption.machineKey,
+                  happyHomeDir: configuration.happyHomeDir,
+                });
+                refreshProfileVault = () => {
+                  const client = profileVaultClient;
+                  if (!client) return;
+                  void client.refresh()
+                    .then((vault) => {
+                      if (vault) {
+                        logger.debug(`[profile-vault] loaded version=${vault.version} profiles=${vault.profiles.length}`);
+                      }
+                    })
+                    .catch((error) => logger.debug('[profile-vault] refresh failed:', error));
+                };
+                refreshProfileVault();
+                profileVaultTimer = setInterval(() => refreshProfileVault?.(), 30_000);
+                (profileVaultTimer as unknown as { unref?: () => void }).unref?.();
+              } catch (error) {
+                logger.warn('[DAEMON RUN] profile vault unavailable:', error);
+                profileVaultClient = null;
+              }
+            }
             relayClient = startRelayClient({
               relayUrl: configuration.relayUrl,
               machineKey: credentials.encryption.machineKey,
@@ -4612,8 +4797,16 @@ export async function startDaemon(): Promise<void> {
                 const entry = lifecycleLog.latestReachable();
                 return entry ? { endpoints: entry.endpoints, at: entry.at, rev: entry.rev } : null;
               },
+              // Vault public key + machine-key proof for Apps that wrap profile keys per daemon.
+              getVaultKey: () => {
+                const registration = profileVaultClient?.registration();
+                return registration ? { publicKey: registration.publicKey, proof: registration.proof } : null;
+              },
               // Republish as soon as the relay is (un)available rather than at the next slow tick.
-              onStatus: () => { void endpointPublisher?.tick(); },
+              onStatus: (connected) => {
+                void endpointPublisher?.tick();
+                if (connected) refreshProfileVault?.();
+              },
             });
             relayEndpoint = {
               t: 'relay',
@@ -4655,6 +4848,12 @@ export async function startDaemon(): Promise<void> {
           logger.warn('[DAEMON RUN] LAN API not started', { error: String(error) });
           relayClient?.stop();
           relayClient = null;
+          if (profileVaultTimer) {
+            clearInterval(profileVaultTimer);
+            profileVaultTimer = null;
+          }
+          profileVaultClient = null;
+          refreshProfileVault = null;
           relayEndpoint = null;
           await federationService?.stop().catch(() => undefined);
           federationService = null;
@@ -4682,6 +4881,7 @@ export async function startDaemon(): Promise<void> {
               session.exitReason = 'evicted (pid missing or zombie — no exit event received)';
               session.exitTime = session.exitTime ?? Date.now();
             }
+            noteExpectedOfflineOnExit(session);
             logger.debug(`[DAEMON RUN] Evicting dead session ${session.happySessionId} (PID ${pid} not found or zombie, reason: ${session.exitReason})`);
             persistSessionTagBeforeRemove(session);
             pushRecentlyExited(session);
@@ -5253,6 +5453,7 @@ export async function startDaemon(): Promise<void> {
         logger.debug('[DAEMON RUN] Health check interval cleared');
       }
       sessionRegistrar.stop();
+      expectedStatusReconciler.dispose();
       for (const sink of sessionStateSinks.values()) {
         sink.stop();
       }

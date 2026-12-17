@@ -95,7 +95,7 @@ interface ExtendedNavigationOptions extends Partial<NativeStackHeaderProps['opti
 // Default back button component
 const DefaultBackButton: React.FC<{ tintColor?: ColorValue; onPress: () => void }> = ({ tintColor = '#000', onPress }) => {
     return (
-        <Pressable onPress={onPress} hitSlop={15}>
+        <Pressable testID="header-back" onPress={onPress} hitSlop={15}>
             <Ionicons
                 name={Platform.OS === 'ios' ? 'chevron-back' : 'arrow-back'}
                 size={24}

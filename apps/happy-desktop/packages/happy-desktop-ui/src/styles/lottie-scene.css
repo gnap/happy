@@ -1,0 +1,40 @@
+/*
+ * C-237 LottieScene — the canvas one vector animation is drawn onto by a
+ * worker.
+ *
+ * There is deliberately almost nothing here. The artwork is transparent and
+ * sits on whatever surface hosts it: no background, no border, no radius, no
+ * shadow. Its size comes from the `size` prop, because the same number also
+ * sizes the bitmap the worker rasterises into, and the two must not be able to
+ * disagree.
+ */
+
+.happy-lottie-scene {
+    /* A canvas is inline by default, so a text line box would add a few pixels
+       under it and the declared square would not be the rendered square. */
+    display: block;
+    /* The box is the bitmap's size, fixed when the canvas is handed to the
+       worker, so a flex host must never squeeze it: a squeezed canvas draws
+       the scene stretched. */
+    flex: none;
+}
+
+/* It is a control only where it can be replayed — under reduced motion it is
+   not a button at all, and must not look like one. */
+.happy-lottie-scene[role="button"] {
+    cursor: pointer;
+}
+
+.happy-lottie-scene:focus-visible {
+    outline: 2px solid var(--radio-active);
+    outline-offset: 2px;
+    border-radius: var(--happy-radius-sm);
+}
+
+/* The rest frame as a picture, under the canvas until the player has drawn it
+   (`still`), so the scene is on screen with the page rather than a moment
+   after it. The canvas is transparent until then, and the two are the same
+   frame, so the hand-over does not show. */
+.happy-lottie-scene[data-still="shown"] {
+    background: var(--happy-lottie-scene-still) center / contain no-repeat;
+}

@@ -1,10 +1,10 @@
 import { ChannelIcons } from '@/components/ChannelIcons';
 import * as React from 'react';
-import { View, ActivityIndicator, Text, Pressable } from 'react-native';
+import { View, ActivityIndicator, Text, Pressable, Platform } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { useFriendRequests, useSocketStatus, useRealtimeStatus } from '@/sync/storage';
 import { useVisibleSessionListViewData } from '@/hooks/useVisibleSessionListViewData';
-import { useIsTablet, useHasSidebar } from '@/utils/responsive';
+import { useHasSidebar } from '@/utils/responsive';
 import { useRouter } from 'expo-router';
 import { EmptySessionsTablet } from './EmptySessionsTablet';
 import { SessionsList } from './SessionsList';
@@ -13,6 +13,7 @@ import { TabBar, TabType } from './TabBar';
 import { InboxView } from './InboxView';
 import { SettingsViewWrapper } from './SettingsViewWrapper';
 import { SessionsListWrapper } from './SessionsListWrapper';
+import { IosHome } from './IosHome';
 import { Header } from './navigation/Header';
 import { HeaderLogo } from './HeaderLogo';
 import { VoiceAssistantStatusBar } from './VoiceAssistantStatusBar';
@@ -69,9 +70,39 @@ const styles = StyleSheet.create((theme) => ({
         flexBasis: 0,
         flexGrow: 1,
     },
-    titleContainer: {
+    desktopEmpty: {
         flex: 1,
         alignItems: 'center',
+        justifyContent: 'center',
+        paddingHorizontal: 32,
+    },
+    desktopEmptyIcon: {
+        marginBottom: 16,
+    },
+    desktopEmptyTitle: {
+        fontSize: 20,
+        lineHeight: 26,
+        color: theme.colors.text,
+        marginBottom: 18,
+        ...Typography.default('semiBold'),
+    },
+    desktopEmptyButton: {
+        flexDirection: 'row',
+        alignItems: 'center',
+        gap: 6,
+        paddingHorizontal: 16,
+        paddingVertical: 10,
+        borderRadius: 14,
+        backgroundColor: theme.colors.button.primary.background,
+    },
+    desktopEmptyButtonText: {
+        fontSize: 15,
+        color: theme.colors.button.primary.tint,
+        ...Typography.default('semiBold'),
+    },
+    titleContainer: {
+        flex: 1,
+        alignItems: 'flex-start',
     },
     titleText: {
         fontSize: 17,
@@ -227,7 +258,6 @@ const HeaderRight = React.memo(({ activeTab }: { activeTab: ActiveTabType }) => 
 export const MainView = React.memo(({ variant }: MainViewProps) => {
     const { theme } = useUnistyles();
     const sessionListViewData = useVisibleSessionListViewData();
-    const isTablet = useIsTablet();
     const hasSidebar = useHasSidebar();
     const router = useRouter();
     const friendRequests = useFriendRequests();
@@ -295,7 +325,15 @@ export const MainView = React.memo(({ variant }: MainViewProps) => {
     if (hasSidebar) {
         // Just show an empty view on tablets for the index view
         // The sessions list is shown in the sidebar, so the main area should be blank
-        return <View style={styles.emptyStateContentContainer} />;
+        return Platform.OS === 'web'
+            ? <DesktopEmptySessions />
+            : <View style={styles.emptyStateContentContainer} />;
+    }
+
+    // The native client's phone home has no bottom tabs: its account,
+    // inbox/settings and compose live around the list instead.
+    if (Platform.OS === 'ios') {
+        return <IosHome />;
     }
 
     // Regular phone mode with tabs
@@ -324,3 +362,29 @@ export const MainView = React.memo(({ variant }: MainViewProps) => {
         </>
     );
 });
+
+
+/** The desktop shell's detail pane before a conversation is chosen. */
+function DesktopEmptySessions() {
+    const { theme } = useUnistyles();
+    const router = useRouter();
+    return (
+        <View style={styles.desktopEmpty}>
+            <Ionicons
+                name="terminal-outline"
+                size={56}
+                color={theme.colors.textSecondary}
+                style={styles.desktopEmptyIcon}
+            />
+            <Text style={styles.desktopEmptyTitle}>{t('session.noneOpen')}</Text>
+            <Pressable
+                testID="desktop-empty-new-session"
+                onPress={() => router.push('/new')}
+                style={({ pressed }) => [styles.desktopEmptyButton, { opacity: pressed ? 0.7 : 1 }]}
+            >
+                <Ionicons name="add" size={18} color={theme.colors.button.primary.tint} />
+                <Text style={styles.desktopEmptyButtonText}>{t('newSession.title')}</Text>
+            </Pressable>
+        </View>
+    );
+}

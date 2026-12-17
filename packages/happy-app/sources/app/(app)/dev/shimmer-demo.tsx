@@ -2,6 +2,7 @@ import React from 'react';
 import { View, Text, ScrollView, StyleSheet } from 'react-native';
 import { Stack } from 'expo-router';
 import { ShimmerView } from '@/components/ShimmerView';
+import { ShimmerText } from '@/components/ShimmerText';
 import { ItemGroup } from '@/components/ItemGroup';
 import { Ionicons } from '@expo/vector-icons';
 
@@ -22,6 +23,15 @@ export default function ShimmerDemoScreen() {
                     </Text>
 
                     <ItemGroup title="Text Shimmer">
+                        <View style={styles.example}>
+                            <ShimmerText
+                                testID="shimmer-text-demo"
+                                style={styles.runningTitle}
+                                numberOfLines={1}
+                            >
+                                A chat title while it runs
+                            </ShimmerText>
+                        </View>
                         <View style={styles.example}>
                             <ShimmerView style={styles.shimmerContainer}>
                                 <Text style={styles.shimmerText}>Loading Content...</Text>
@@ -151,6 +161,13 @@ const styles = StyleSheet.create({
         paddingHorizontal: 16,
         alignItems: 'center',
         backgroundColor: '#FFFFFF',
+    },
+    runningTitle: {
+        fontSize: 14,
+        lineHeight: 20,
+        fontWeight: '600',
+        color: '#000000',
+        width: 220,
     },
     shimmerText: {
         fontSize: 24,

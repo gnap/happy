@@ -1,0 +1,95 @@
+appId: ${APP_ID}
+---
+# The App Store client's new-session screen: a full-surface compose with a back chevron,
+# the machine/project/worktree/harness capsules centred in the empty conversation, and the
+# chat composer at the foot. It is not a page with a navigation bar.
+- stopApp
+- launchApp:
+    stopApp: true
+- extendedWaitUntil:
+    visible:
+      id: "home-compose"
+    timeout: 120000
+- tapOn:
+    id: "home-compose"
+- extendedWaitUntil:
+    visible:
+      id: "new-session-dialog"
+    timeout: 15000
+- assertVisible:
+    id: "new-session-back"
+- assertVisible:
+    id: "new-session-block"
+- assertVisible:
+    id: "new-session-row-machine"
+- assertVisible:
+    id: "new-session-row-path"
+- assertVisible:
+    id: "new-session-row-agent"
+- assertVisible:
+    id: "new-session-row-sandbox"
+- assertVisible:
+    id: "new-session-composer"
+# The compose screen shares the chat composer's foot: permission is a chip
+# under the card, opened from the same control on both screens.
+- assertVisible:
+    id: "composer-permission"
+- assertNotVisible:
+    id: "composer-settings"
+- takeScreenshot: "new-session-dialog"
+- tapOn:
+    id: "composer-permission"
+- extendedWaitUntil:
+    visible:
+      id: "composer-permission-menu"
+    timeout: 15000
+- takeScreenshot: "new-session-permission-menu"
+- tapOn:
+    point: "50%,20%"
+- waitForAnimationToEnd
+# Sandbox is a target row in the same block, with the same anchored menu.
+- tapOn:
+    id: "new-session-row-sandbox"
+- extendedWaitUntil:
+    visible:
+      id: "new-session-target-menu"
+    timeout: 15000
+- takeScreenshot: "new-session-sandbox-menu"
+- tapOn:
+    point: "90%,50%"
+- waitForAnimationToEnd
+
+# With the keyboard up, the block stays above the composer, as the App Store screen does.
+- tapOn:
+    id: "composer-input"
+- inputText: "Hello"
+- takeScreenshot: "new-session-dialog-keyboard"
+- eraseText: 20
+# The screen dismisses the keyboard on a tap outside the composer.
+- tapOn:
+    point: "50%,6%"
+- waitForAnimationToEnd
+
+# A row opens its target menu in place over the compose screen, not a picker page.
+- tapOn:
+    id: "new-session-row-machine"
+- extendedWaitUntil:
+    visible:
+      id: "new-session-target-menu"
+    timeout: 15000
+- takeScreenshot: "new-session-machine-menu"
+# Choosing the current machine closes the menu and leaves the compose screen in place.
+- tapOn:
+    point: "50%,47%"
+- extendedWaitUntil:
+    visible:
+      id: "new-session-dialog"
+    timeout: 15000
+
+# The back chevron leaves the compose screen for home.
+- tapOn:
+    id: "new-session-back"
+- extendedWaitUntil:
+    visible:
+      id: "home-compose"
+    timeout: 15000

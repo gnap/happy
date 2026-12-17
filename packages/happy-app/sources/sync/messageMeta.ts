@@ -20,7 +20,9 @@ export function resolveProfileById(
 }
 
 export function resolveMessageProfileEnv(
-    session: Pick<Session, 'profileId'> & { metadata?: { flavor?: string | null } | null },
+    session: Pick<Session, 'profileId'> & {
+        metadata?: { flavor?: string | null } | null;
+    },
     customProfiles: AIBackendProfile[],
 ): Record<string, string> | undefined {
     const profile = profileForSession(session, customProfiles);
@@ -41,7 +43,9 @@ export function resolveMessageProfileEnv(
  * what sent a Codex-only profile's CODEX_HOME to a Claude session.
  */
 function profileForSession(
-    session: Pick<Session, 'profileId'> & { metadata?: { flavor?: string | null } | null },
+    session: Pick<Session, 'profileId'> & {
+        metadata?: { flavor?: string | null } | null;
+    },
     customProfiles: AIBackendProfile[],
 ): AIBackendProfile | null {
     const profile = resolveProfileById(session.profileId, customProfiles);
@@ -66,7 +70,9 @@ function profileForSession(
  * the current route", which would let a relay choice outlive the profile that made it.
  */
 export function resolveMessageProxyViaRelay(
-    session: Pick<Session, 'profileId'> & { metadata?: { flavor?: string | null } | null },
+    session: Pick<Session, 'profileId'> & {
+        metadata?: { flavor?: string | null } | null;
+    },
     customProfiles: AIBackendProfile[],
 ): boolean | undefined {
     const profile = profileForSession(session, customProfiles);
@@ -77,8 +83,16 @@ export function resolveMessageProxyViaRelay(
 }
 
 export function resolveMessageModeMeta(
-    session: Pick<Session, 'permissionMode' | 'modelMode' | 'maxMode' | 'thinkingLevel' | 'metadata' | 'sandboxIsolation'>,
-): { permissionMode: PermissionModeKey; model: string | null; maxMode?: boolean; effort?: string; sandboxIsolation?: string } {
+    session: Pick<Session, 'permissionMode' | 'modelMode' | 'maxMode' | 'thinkingLevel' | 'serviceTier' | 'metadata' | 'sandboxIsolation'>,
+): {
+    permissionMode: PermissionModeKey;
+    model: string | null;
+    modelProviderId?: string;
+    maxMode?: boolean;
+    effort?: string;
+    serviceTier?: string | null;
+    sandboxIsolation?: string;
+} {
     // Explicit local choice (including 'off') takes priority over stale metadata.
     // This ensures toggling sandbox off immediately affects the permission mode
     // on the next message, even before the CLI processes the metadata update.

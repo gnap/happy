@@ -1,0 +1,149 @@
+/*
+ * ConversationErrorCard — a failed turn's reason on the assistant activity rail.
+ *
+ * The heading and full pre-wrapped reason share one text column. The icon stays
+ * aligned with its first line as the diagnostic grows.
+ */
+
+.happy-conversation-error-card,
+.happy-conversation-error-card * {
+    box-sizing: border-box;
+}
+
+.happy-conversation-error-card {
+    display: flex;
+    width: 100%;
+    padding: 6px 96px 6px 30px;
+    color: var(--text);
+    font-family: var(--happy-font-ui);
+    font-synthesis: none;
+    -webkit-user-select: text;
+    user-select: text;
+}
+
+/* A turn that failed before it did anything else puts its first notice inside
+   the Message that owns the agent identity line. Message already supplies the
+   transcript inset, so keeping the card's own would indent it past the notices
+   beneath it. */
+.happy-message--activity-lead .happy-conversation-error-card {
+    padding-right: 0;
+    padding-left: 0;
+}
+
+.happy-conversation-error-card__bubble {
+    display: flex;
+    align-items: flex-start;
+    gap: 8px;
+    width: 100%;
+    min-width: 0;
+}
+
+.happy-conversation-error-card__icon {
+    display: flex;
+    flex: none;
+    align-items: center;
+    justify-content: center;
+    width: 14px;
+    height: 20px;
+    color: color-mix(in srgb, var(--status-error) 38%, var(--text-secondary));
+}
+
+.happy-conversation-error-card__content {
+    display: flex;
+    flex: 1 1 auto;
+    flex-direction: column;
+    gap: 4px;
+    min-width: 0;
+}
+
+.happy-conversation-error-card__title {
+    flex: none;
+    min-height: 20px;
+    overflow-wrap: anywhere;
+    color: color-mix(in srgb, var(--status-error) 38%, var(--text-secondary));
+    font-size: 14px;
+    font-weight: 500;
+    line-height: 20px;
+}
+
+.happy-conversation-error-card[data-tone="warning"] .happy-conversation-error-card__icon,
+.happy-conversation-error-card[data-tone="warning"] .happy-conversation-error-card__title,
+.happy-conversation-error-card[data-tone="warning"] .happy-conversation-error-card__reason {
+    color: color-mix(in srgb, var(--box-warning-text) 38%, var(--text-secondary));
+}
+
+/* Keep the exact diagnostic's hard breaks and indentation. Even an unbroken
+   provider identifier must wrap instead of pushing the row beyond its measure. */
+.happy-conversation-error-card__reason {
+    min-width: 0;
+    min-height: 20px;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+    color: color-mix(in srgb, var(--status-error) 38%, var(--text-secondary));
+    font-size: 14px;
+    font-weight: 400;
+    line-height: 20px;
+}
+
+.happy-conversation-error-card__assistance {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    min-width: 0;
+}
+
+.happy-conversation-error-card__detail {
+    min-width: 0;
+    min-height: 20px;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+    color: var(--text-secondary);
+    font-size: 14px;
+    font-weight: 400;
+    line-height: 20px;
+}
+
+.happy-conversation-error-card__command {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    min-width: 0;
+}
+
+.happy-conversation-error-card__assistance-action,
+.happy-conversation-error-card__assistance-detail {
+    min-width: 0;
+    min-height: 20px;
+    padding: 0;
+    border: 0;
+    background: transparent;
+    font-family: var(--happy-font-ui);
+    font-size: 14px;
+    font-weight: 400;
+    line-height: 20px;
+    text-align: left;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+}
+
+.happy-conversation-error-card__assistance-action {
+    color: var(--text);
+    cursor: pointer;
+    text-decoration: underline;
+    text-underline-offset: 3px;
+}
+
+.happy-conversation-error-card__assistance-action:focus-visible {
+    outline: 2px solid var(--text);
+    outline-offset: 2px;
+}
+
+.happy-conversation-error-card__assistance-action:disabled,
+.happy-conversation-error-card__assistance-detail {
+    color: var(--text-secondary);
+}
+
+.happy-conversation-error-card__assistance-action:disabled {
+    cursor: default;
+    text-decoration: none;
+}

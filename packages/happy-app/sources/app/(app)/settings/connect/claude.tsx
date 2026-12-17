@@ -1,178 +1,100 @@
 import React from 'react';
-import { useRouter } from 'expo-router';
-import { OAuthView } from '@/components/OAuthView';
-import { buildAuthorizationUrl, ClaudeAuthTokens, exchangeCodeForTokens } from '@/utils/oauth';
-import { Modal } from '@/modal';
+import { Platform, Pressable, ScrollView, Text, View } from 'react-native';
+import * as Clipboard from 'expo-clipboard';
+import { Ionicons } from '@expo/vector-icons';
+import { StyleSheet, useUnistyles } from 'react-native-unistyles';
+import { Typography } from '@/constants/Typography';
+import { layout } from '@/components/layout';
 import { t } from '@/text';
-import { StatusBar } from 'expo-status-bar';
-import { useAuth } from '@/auth/AuthContext';
-import { connectService } from '@/sync/apiServices';
-import { sync } from '@/sync/sync';
-import { View } from 'react-native';
-import { Text } from '@/components/StyledText';
-import { StyleSheet } from 'react-native-unistyles';
-import { Platform } from 'react-native';
 
+/**
+ * Claude OAuth is not wired into the App yet. The supported path is the CLI connection, so this
+ * page is only the exact command to run; it is styled as one iOS inset card rather than a
+ * separate terminal page.
+ */
 export default function ClaudeOAuth() {
-    // const router = useRouter();
-    // const auth = useAuth();
-
-    // const handleSuccess = async (tokens: ClaudeAuthTokens) => {
-    //     try {
-    //         // Send tokens to server which will update profile.connectedServices
-    //         // Pass the raw token response to the server
-    //         await connectService(auth.credentials!, 'anthropic', tokens);
-    //         await sync.refreshProfile();
-
-    //         // The server will handle updating the profile's connectedServices array
-    //         // and it will sync back to the client automatically
-    //         Modal.alert(
-    //             t('common.success'),
-    //             t('settings.claudeAuthSuccess'),
-    //             [
-    //                 {
-    //                     text: t('common.ok'),
-    //                     onPress: () => router.back(),
-    //                 }
-    //             ]
-    //         );
-    //     } catch (error) {
-    //         console.error('Failed to connect Claude account:', error);
-    //         Modal.alert(
-    //             t('common.error'),
-    //             t('errors.connectServiceFailed', { service: 'Claude' })
-    //         );
-    //     }
-    // };
+    const { theme } = useUnistyles();
+    const command = 'happy connect claude';
 
     return (
-        <>
-            <OAuthViewUnsupported name="Claude" command="happy connect claude" />
-            {/* <OAuthView
-                name="Claude"
-                command="happy connect claude"
-                backgroundColor={'#1F1E1C'}
-                foregroundColor={'#FFFFFF'}
-                config={{
-                    authUrl: (pkce, state, _redirectUri) =>
-                        buildAuthorizationUrl(pkce.challenge, state),
-                    tokenExchange: exchangeCodeForTokens,
-                    onSuccess: handleSuccess,
-                }}
-            /> */}
-        </>
+        <ScrollView style={styles.scroll} contentContainerStyle={styles.content}>
+            <View style={styles.column}>
+                <Text style={styles.instruction}>{t('settings.connectCommandInstruction')}</Text>
+                <View testID="connect-claude-card" style={[styles.card, { borderColor: theme.colors.divider }]}>
+                    <View style={styles.tile}>
+                        <Ionicons name="terminal-outline" size={20} color="#FFFFFF" />
+                    </View>
+                    <Text selectable style={[styles.command, { color: theme.colors.text }]}>
+                        <Text style={styles.prompt}>$ </Text>
+                        {command}
+                    </Text>
+                    <Pressable
+                        testID="connect-claude-copy"
+                        accessibilityRole="button"
+                        accessibilityLabel={t('common.copy')}
+                        onPress={() => {
+                            void Clipboard.setStringAsync(command);
+                        }}
+                        hitSlop={10}
+                        style={({ pressed }) => [styles.copy, { opacity: pressed ? 0.5 : 0.7 }]}
+                    >
+                        <Ionicons name="copy-outline" size={20} color={theme.colors.textSecondary} />
+                    </Pressable>
+                </View>
+            </View>
+        </ScrollView>
     );
 }
 
-const OAuthViewUnsupported = React.memo((props: {
-    name: string;
-    command?: string;
-}) => {
-    const command = props.command || `happy connect ${props.name.toLowerCase()}`;
-
-    return (
-        <View style={styles.unsupportedContainer}>
-            <Text style={styles.unsupportedTitle}>Connect {props.name}</Text>
-            <Text style={styles.unsupportedText}>
-                Run the following command in your terminal:
-            </Text>
-            <View style={styles.terminalContainer}>
-                <Text style={styles.terminalCommand}>
-                    <Text style={styles.terminalPrompt}>$ </Text>
-                    {command}
-                </Text>
-            </View>
-        </View>
-    );
-});
-
 const styles = StyleSheet.create((theme) => ({
-    container: {
+    scroll: {
         flex: 1,
-        backgroundColor: theme.colors.surface,
+        backgroundColor: theme.colors.groupped.background,
     },
-    webview: {
-        flex: 1,
-        backgroundColor: 'rgba(255, 255, 255, 0)',
-    },
-    loadingContainer: {
-        ...StyleSheet.absoluteFillObject,
-        flex: 1,
-        justifyContent: 'center',
+    content: {
+        flexGrow: 1,
         alignItems: 'center',
-        backgroundColor: theme.colors.surface,
+        paddingHorizontal: 16,
+        paddingVertical: 24,
     },
-    loadingOverlay: {
-        ...StyleSheet.absoluteFillObject,
-        backgroundColor: theme.colors.surface,
-        justifyContent: 'center',
-        alignItems: 'center',
-        zIndex: 1000,
+    column: {
+        width: '100%',
+        maxWidth: layout.maxWidth,
     },
-    loadingText: {
-        marginTop: 16,
-        fontSize: 16,
-        color: theme.colors.text,
-    },
-    errorContainer: {
-        flex: 1,
-        justifyContent: 'center',
-        alignItems: 'center',
-        padding: 20,
-        backgroundColor: theme.colors.surface,
-    },
-    errorText: {
-        fontSize: 16,
-        color: theme.colors.textDestructive,
-        textAlign: 'center',
-        marginBottom: 20,
-    },
-    retryButton: {
-        paddingHorizontal: 20,
-        paddingVertical: 10,
-        backgroundColor: '#007AFF',
-        borderRadius: 8,
-    },
-    retryButtonText: {
-        color: '#FFFFFF',
-        fontSize: 16,
-        fontWeight: '600',
-    },
-    unsupportedContainer: {
-        flex: 1,
-        justifyContent: 'center',
-        alignItems: 'center',
-        padding: 20,
-        backgroundColor: theme.colors.surface,
-    },
-    unsupportedTitle: {
-        fontSize: 18,
-        fontWeight: '600',
-        color: theme.colors.text,
-        marginBottom: 20,
-    },
-    unsupportedText: {
-        fontSize: 14,
+    instruction: {
+        ...Typography.default(),
+        fontSize: 17,
+        lineHeight: 24,
         color: theme.colors.textSecondary,
-        textAlign: 'center',
         marginBottom: 24,
     },
-    terminalContainer: {
-        backgroundColor: '#1e1e1e',
-        borderRadius: 8,
+    card: {
+        flexDirection: 'row',
+        alignItems: 'center',
+        gap: 12,
         padding: 16,
-        minWidth: 280,
-        borderWidth: 1,
-        borderColor: 'rgba(255, 255, 255, 0.1)',
+        borderRadius: 26,
+        borderWidth: StyleSheet.hairlineWidth,
+        backgroundColor: theme.colors.surface,
     },
-    terminalPrompt: {
+    tile: {
+        width: 30,
+        height: 30,
+        borderRadius: 8,
+        alignItems: 'center',
+        justifyContent: 'center',
+        backgroundColor: '#1F1E1C',
+    },
+    command: {
+        flex: 1,
         fontFamily: Platform.OS === 'ios' ? 'Menlo' : 'monospace',
         fontSize: 14,
-        color: '#00ff00',
+        lineHeight: 20,
     },
-    terminalCommand: {
-        fontFamily: Platform.OS === 'ios' ? 'Menlo' : 'monospace',
-        fontSize: 14,
-        color: '#ffffff',
+    prompt: {
+        color: '#00A86B',
+    },
+    copy: {
+        padding: 4,
     },
 }));

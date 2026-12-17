@@ -476,12 +476,14 @@ describe('sub-agent streams', () => {
             description: 'Review the auth module',
             agentType: 'general-purpose',
             status: 'running',
+            startModel: 'claude-opus-5-5',
         });
         appendSessionLog(tag, SITE, {
             ...entry(2),
             subagent: 'a',
             taskCall: 'call-a',
             status: 'completed',
+            model: 'claude-sonnet-4-5',
         });
 
         expect(listSessionSubagents({ tag, site: SITE })).toEqual([{
@@ -493,6 +495,8 @@ describe('sub-agent streams', () => {
             description: 'Review the auth module',
             agentType: 'general-purpose',
             status: 'completed',
+            startModel: 'claude-opus-5-5',
+            model: 'claude-sonnet-4-5',
         }]);
     });
 });

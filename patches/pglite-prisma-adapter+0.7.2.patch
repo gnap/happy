@@ -1,0 +1,30 @@
+diff --git a/node_modules/pglite-prisma-adapter/dist/index.cjs b/node_modules/pglite-prisma-adapter/dist/index.cjs
+index 1e37125..ee37bb5 100644
+--- a/node_modules/pglite-prisma-adapter/dist/index.cjs
++++ b/node_modules/pglite-prisma-adapter/dist/index.cjs
+@@ -312,7 +312,9 @@ function normalizeByteaArray(x) {
+ * boundary.
+ */
+ function convertBytes(serializedBytes) {
+-	return parsePgBytes(serializedBytes);
++	if (typeof serializedBytes === "string") return Array.from(parsePgBytes(serializedBytes));
++	if (ArrayBuffer.isView(serializedBytes)) return Array.from(new Uint8Array(serializedBytes.buffer, serializedBytes.byteOffset, serializedBytes.byteLength));
++	return serializedBytes;
+ }
+ function normalizeBit(bit) {
+ 	return bit;
+diff --git a/node_modules/pglite-prisma-adapter/dist/index.mjs b/node_modules/pglite-prisma-adapter/dist/index.mjs
+index b2e810c..9bb6cb3 100644
+--- a/node_modules/pglite-prisma-adapter/dist/index.mjs
++++ b/node_modules/pglite-prisma-adapter/dist/index.mjs
+@@ -285,7 +285,9 @@ function normalizeByteaArray(x) {
+ * boundary.
+ */
+ function convertBytes(serializedBytes) {
+-	return parsePgBytes(serializedBytes);
++	if (typeof serializedBytes === "string") return Array.from(parsePgBytes(serializedBytes));
++	if (ArrayBuffer.isView(serializedBytes)) return Array.from(new Uint8Array(serializedBytes.buffer, serializedBytes.byteOffset, serializedBytes.byteLength));
++	return serializedBytes;
+ }
+ function normalizeBit(bit) {
+ 	return bit;

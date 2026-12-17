@@ -17,8 +17,11 @@ interface BashViewFullProps {
 export const BashViewFull = React.memo<BashViewFullProps>(({ tool, metadata, sessionId, messageId }) => {
     // A long command's output is truncated on the wire and fetched here, when the detail view is
     // what the user asked for — the transcript's card never shows stdout at all.
-    const { loading } = useLazyToolInput(tool, sessionId, messageId);
-    const { input, result, state } = tool;
+    const { loading, resolvedInput, resolvedResult } = useLazyToolInput(tool, sessionId, messageId);
+    const input = resolvedInput;
+    const result = resolvedResult !== undefined ? resolvedResult : tool.result;
+    const command = typeof input.command === 'string' ? input.command : '';
+    const { state } = tool;
 
     // Parse the result
     let parsedResult: { stdout?: string; stderr?: string } | null = null;
@@ -56,7 +59,7 @@ export const BashViewFull = React.memo<BashViewFullProps>(({ tool, metadata, ses
                 >
                     <View style={styles.commandWrapper}>
                         <CommandView
-                            command={input.command}
+                            command={command}
                             stdout={parsedResult?.stdout || unparsedOutput}
                             stderr={parsedResult?.stderr}
                             error={error}

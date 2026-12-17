@@ -1,0 +1,57 @@
+/*
+ * File tiers settings — one row per tier, in match order.
+ *
+ * Each tier is a plain row closed by a form row's hairline: its position in the
+ * match order, its name and the controls that reorder or remove it on one line,
+ * and its patterns beneath, under the name.
+ */
+
+.happy-agent-file-tier {
+    box-sizing: border-box;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    padding: 16px 0;
+    border-bottom: 1px solid var(--divider);
+}
+
+.happy-agent-file-tier__header {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    min-width: 0;
+}
+
+/* The tier's place in the match order, in the column a secret's glyph takes. */
+.happy-agent-file-tier__order {
+    box-sizing: border-box;
+    display: flex;
+    flex: none;
+    align-items: center;
+    justify-content: center;
+    width: 20px;
+    height: 20px;
+    color: var(--text-secondary);
+    font-family: var(--happy-font-mono);
+    font-size: 12px;
+    font-weight: 600;
+    line-height: 16px;
+    font-feature-settings: "tnum" 1;
+}
+
+.happy-agent-file-tier__name {
+    flex: 1 1 auto;
+    min-width: 0;
+}
+
+.happy-agent-file-tier__actions {
+    display: flex;
+    flex: none;
+    align-items: center;
+    gap: 4px;
+}
+
+/* Patterns sit under the name, past the order number and its gap. */
+.happy-agent-file-tier__patterns {
+    padding-left: 32px;
+}

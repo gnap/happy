@@ -1,7 +1,19 @@
 import { expandEnvironmentVariables } from '@/utils/expandEnvVars';
 
 /** Env prefixes owned by AI backend profiles (cleared before applying profile vars). */
-const PROFILE_MANAGED_PREFIXES = ['ANTHROPIC_', 'CLAUDE_CODE_'] as const;
+const PROFILE_MANAGED_PREFIXES = [
+    'ANTHROPIC_',
+    'CLAUDE_CODE_',
+    'OPENAI_',
+    'CODEX_',
+    'AZURE_OPENAI_',
+    'GEMINI_',
+    'GOOGLE_GEMINI_',
+    'AGY_',
+    'TOGETHER_',
+    'XAI_',
+    'GROK_',
+] as const;
 
 /**
  * The profile the App selected when it spawned this session.
@@ -48,13 +60,20 @@ export function mergeProfileIntoEnv(
     return { ...stripProfileManagedEnv(baseEnv), ...expanded };
 }
 
-/** Apply profile env to the current process (per-turn), replacing prior managed keys. */
-export function applyProfileEnvToProcess(profileEnv: Record<string, string>): void {
+/**
+ * Apply profile env to the current process (per-turn), replacing prior managed keys.
+ * Pass `expanded: true` when the caller already holds final values (e.g. resolved by the daemon
+ * from the vault), so literal `$` sequences in a secret are not expanded a second time.
+ */
+export function applyProfileEnvToProcess(
+    profileEnv: Record<string, string>,
+    options?: { expanded?: boolean },
+): void {
     for (const key of Object.keys(process.env)) {
         if (isProfileManagedEnvKey(key)) {
             delete process.env[key];
         }
     }
-    const expanded = expandEnvironmentVariables(profileEnv, process.env);
-    Object.assign(process.env, expanded);
+    const next = options?.expanded ? profileEnv : expandEnvironmentVariables(profileEnv, process.env);
+    Object.assign(process.env, next);
 }

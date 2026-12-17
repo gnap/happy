@@ -6,11 +6,13 @@ import { useAllMachines, useMachinePresenceMap, useSessions } from '@/sync/stora
 import { Ionicons } from '@expo/vector-icons';
 import { machineIsReachable } from '@/utils/machineUtils';
 import type { MachinePresence } from '@/sync/machinePresence';
+import { collectMachineChoices, machineChoiceFor, type MachineChoice } from '@/sync/machineChoices';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { t } from '@/text';
 import { ItemList } from '@/components/ItemList';
 import { SearchableListSelector } from '@/components/SearchableListSelector';
 import { onMachineSelected } from '../index';
+import { NewSessionPickerClose } from '@/components/NewSessionPickerClose';
 
 const stylesheet = StyleSheet.create((theme) => ({
     container: {
@@ -31,6 +33,10 @@ const stylesheet = StyleSheet.create((theme) => ({
     },
 }));
 
+function choiceOnline(choice: MachineChoice, presence: Record<string, MachinePresence>): boolean {
+    return choice.machineIds.some((id) => machineIsReachable(presence[id] ?? 'offline'));
+}
+
 export default function MachinePickerScreen() {
     const { theme } = useUnistyles();
     const styles = stylesheet;
@@ -41,49 +47,51 @@ export default function MachinePickerScreen() {
     const presence = useMachinePresenceMap();
     const sessions = useSessions();
 
-    const selectedMachine = machines.find(m => m.id === params.selectedId) || null;
+    // One row per computer: a machine that runs both Happy CLI and Happy Agent is one computer.
+    const choices = React.useMemo(() => collectMachineChoices(machines), [machines]);
+    const selectedChoice = machineChoiceFor(params.selectedId, choices) ?? null;
 
-    const handleSelectMachine = (machine: typeof machines[0]) => {
-        onMachineSelected(machine.id);
+    const handleSelectMachine = (choice: MachineChoice) => {
+        onMachineSelected(choice.id);
         router.back();
     };
 
     // Compute recent machines from sessions
     const recentMachines = React.useMemo(() => {
-        const machineIds = new Set<string>();
-        const machinesWithTimestamp: Array<{ machine: typeof machines[0]; timestamp: number }> = [];
+        const seen = new Set<string>();
+        const withTimestamp: Array<{ machine: MachineChoice; timestamp: number }> = [];
 
         sessions?.forEach(item => {
             if (typeof item === 'string') return; // Skip section headers
             const session = item as any;
-            if (session.metadata?.machineId && !machineIds.has(session.metadata.machineId)) {
-                const machine = machines.find(m => m.id === session.metadata.machineId);
-                if (machine) {
-                    machineIds.add(machine.id);
-                    machinesWithTimestamp.push({
-                        machine,
-                        timestamp: session.updatedAt || session.createdAt
-                    });
-                }
+            if (!session.metadata?.machineId) return;
+            const choice = machineChoiceFor(session.metadata.machineId, choices);
+            if (choice && !seen.has(choice.id)) {
+                seen.add(choice.id);
+                withTimestamp.push({
+                    machine: choice,
+                    timestamp: session.updatedAt || session.createdAt
+                });
             }
         });
 
-        return machinesWithTimestamp
+        return withTimestamp
             .sort((a, b) => b.timestamp - a.timestamp)
             .map(item => item.machine);
-    }, [sessions, machines]);
+    }, [sessions, choices]);
 
-    if (machines.length === 0) {
+    if (choices.length === 0) {
         return (
             <>
                 <Stack.Screen
                     options={{
                         headerShown: true,
                         headerTitle: 'Select Machine',
-                        headerBackTitle: t('common.back')
+                        headerBackTitle: t('common.back'),
+                        headerLeft: () => <NewSessionPickerClose />,
                     }}
                 />
-                <View style={styles.container}>
+                <View style={styles.container} testID="new-session-machine-picker">
                     <View style={styles.emptyContainer}>
                         <Text style={styles.emptyText}>
                             No machines available
@@ -100,49 +108,53 @@ export default function MachinePickerScreen() {
                 options={{
                     headerShown: true,
                     headerTitle: 'Select Machine',
-                    headerBackTitle: t('common.back')
+                    headerBackTitle: t('common.back'),
+                    headerLeft: () => <NewSessionPickerClose />,
                 }}
             />
-            <ItemList>
-                <SearchableListSelector<typeof machines[0]>
+            <ItemList testID="new-session-machine-picker">
+                <SearchableListSelector<MachineChoice>
                     config={{
-                        getItemId: (machine) => machine.id,
-                        getItemTitle: (machine) => machine.metadata?.displayName || machine.metadata?.host || machine.id,
+                        getItemId: (choice) => choice.id,
+                        getItemTitle: (choice) => choice.name,
                         getItemSubtitle: undefined,
-                        getItemIcon: (machine) => (
+                        getItemIcon: () => (
                             <Ionicons
                                 name="desktop-outline"
                                 size={24}
                                 color={theme.colors.textSecondary}
                             />
                         ),
-                        getRecentItemIcon: (machine) => (
+                        getRecentItemIcon: () => (
                             <Ionicons
                                 name="time-outline"
                                 size={24}
                                 color={theme.colors.textSecondary}
                             />
                         ),
-                        getItemStatus: (machine) => {
-                            const offline = !machineIsReachable(presence[machine.id] ?? 'offline');
+                        getItemStatus: (choice) => {
+                            const online = choiceOnline(choice, presence);
                             return {
-                                text: offline ? 'offline' : 'online',
-                                color: offline ? theme.colors.status.disconnected : theme.colors.status.connected,
-                                dotColor: offline ? theme.colors.status.disconnected : theme.colors.status.connected,
-                                isPulsing: !offline,
+                                text: online ? 'online' : 'offline',
+                                color: online ? theme.colors.status.connected : theme.colors.status.disconnected,
+                                dotColor: online ? theme.colors.status.connected : theme.colors.status.disconnected,
+                                isPulsing: online,
                             };
                         },
-                        formatForDisplay: (machine) => machine.metadata?.displayName || machine.metadata?.host || machine.id,
+                        formatForDisplay: (choice) => choice.name,
                         parseFromDisplay: (text) => {
-                            return machines.find(m =>
-                                m.metadata?.displayName === text || m.metadata?.host === text || m.id === text
+                            return choices.find(choice =>
+                                choice.name === text || choice.id === text || choice.machineIds.includes(text)
                             ) || null;
                         },
-                        filterItem: (machine, searchText) => {
-                            const displayName = (machine.metadata?.displayName || '').toLowerCase();
-                            const host = (machine.metadata?.host || '').toLowerCase();
+                        filterItem: (choice, searchText) => {
                             const search = searchText.toLowerCase();
-                            return displayName.includes(search) || host.includes(search);
+                            if (choice.name.toLowerCase().includes(search)) {
+                                return true;
+                            }
+                            return choice.machines.some((machine) =>
+                                (machine.metadata?.host || '').toLowerCase().includes(search)
+                            );
                         },
                         searchPlaceholder: "Type to filter machines...",
                         recentSectionTitle: "Recent Machines",
@@ -154,10 +166,10 @@ export default function MachinePickerScreen() {
                         allowCustomInput: false,
                         compactItems: true,
                     }}
-                    items={machines}
+                    items={choices}
                     recentItems={recentMachines}
                     favoriteItems={[]}
-                    selectedItem={selectedMachine}
+                    selectedItem={selectedChoice}
                     onSelect={handleSelectMachine}
                 />
             </ItemList>

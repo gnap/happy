@@ -1,0 +1,34 @@
+appId: ${APP_ID}
+---
+# The phone conversation header: the centred title/online capsule and the inspector toggle at
+# the top right. The actual model now sits in the composer status row.
+- stopApp
+- launchApp:
+    stopApp: true
+- extendedWaitUntil:
+    visible:
+      id: "home-account-pill"
+    timeout: 120000
+- tapOn:
+    id: "session-row-.*"
+- extendedWaitUntil:
+    visible:
+      id: "composer-input"
+    timeout: 60000
+- waitForAnimationToEnd
+- assertVisible:
+    id: "chat-title"
+- assertVisible:
+    id: "chat-title-glass"
+- assertVisible:
+    id: "chat-model"
+- assertVisible:
+    id: "session-activity-toggle"
+- takeScreenshot: "chat-header"
+- tapOn:
+    id: "session-activity-toggle"
+- extendedWaitUntil:
+    visible:
+      id: "session-inspector"
+    timeout: 30000
+- takeScreenshot: "chat-header-sidebar"

@@ -7,6 +7,27 @@ function isA2AInboxTurnMeta(meta: unknown): boolean {
     return (meta as { a2aInboxTurn?: boolean }).a2aInboxTurn === true;
 }
 
+/**
+ * The App's id for a prompt, wherever the queue wrapped it.
+ *
+ * Every App prompt is its own turn and its own bubble; batching two of them into one turn drops
+ * the second prompt's metadata and leaves its queued state behind. A prompt that carries this id
+ * is therefore never coalesced with another message.
+ */
+function queueAppMessageIdOf(meta: unknown): string | undefined {
+    if (!meta || typeof meta !== 'object') {
+        return undefined;
+    }
+    const wrapper = meta as { appMessageId?: unknown; meta?: unknown };
+    const direct = wrapper.appMessageId;
+    if (typeof direct === 'string' && direct.length > 0) return direct;
+    if (wrapper.meta && typeof wrapper.meta === 'object') {
+        const nested = (wrapper.meta as { appMessageId?: unknown }).appMessageId;
+        if (typeof nested === 'string' && nested.length > 0) return nested;
+    }
+    return undefined;
+}
+
 interface QueueItem<T> {
     message: string;
     mode: T;
@@ -355,6 +376,7 @@ export class MessageQueue2<T> {
         const meta = firstItem.meta;
         const targetModeHash = firstItem.modeHash;
 
+        const firstAppMessageId = queueAppMessageIdOf(firstItem.meta);
         // If the first message requires isolation, only process it alone
         if (firstItem.isolate) {
             const item = this.queue.shift()!;
@@ -370,11 +392,17 @@ export class MessageQueue2<T> {
             } else {
                 logger.debug(`[MessageQueue2] Collected isolated message with mode hash: ${targetModeHash}`);
             }
+        } else if (firstAppMessageId !== undefined) {
+            // An App prompt opens its own turn; keep its metadata and queued/started state intact.
+            const item = this.queue.shift()!;
+            sameModeMessages.push(item.message);
+            logger.debug(`[MessageQueue2] Collected App prompt ${firstAppMessageId} alone with mode hash: ${targetModeHash}`);
         } else {
             // Collect all messages with the same mode until we hit an isolated message
             while (this.queue.length > 0 &&
                 this.queue[0].modeHash === targetModeHash &&
-                !this.queue[0].isolate) {
+                !this.queue[0].isolate &&
+                queueAppMessageIdOf(this.queue[0].meta) === undefined) {
                 const item = this.queue.shift()!;
                 sameModeMessages.push(item.message);
             }
@@ -417,6 +445,10 @@ export class MessageQueue2<T> {
             messages.push(this.queue.shift()!.message);
         }
         logger.debug(`[MessageQueue2] tryConsumeIsolated: consumed ${messages.length} inbox turn(s)`);
+        // Shifting here is a dequeue like any other; without this the producer's last reported
+        // depth survives the message it counted, and every reader keeps drawing a backlog that no
+        // longer exists.
+        this.notifySizeChange();
         return { message: messages.join('\n'), mode: item.mode, hash: item.modeHash, meta: item.meta };
     }
 

@@ -1,0 +1,87 @@
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+
+const { state } = vi.hoisted(() => ({
+    state: {
+        entries: [] as Array<{ id: string; localId: string; dir: 'in' | 'out'; at: number; c: string }>,
+    },
+}));
+
+const KEY = new Uint8Array(32).fill(9);
+
+vi.mock('@/configuration', () => ({
+    configuration: {
+        serverUrl: 'https://server.test',
+        happyHomeDir: '/tmp/happy-fetch-profile-test',
+    },
+}));
+
+vi.mock('@/persistence', () => ({
+    readCredentials: vi.fn(async () => ({
+        token: 'token',
+        encryption: {
+            type: 'dataKey',
+            publicKey: new Uint8Array(32),
+            machineKey: new Uint8Array(32),
+        },
+    })),
+}));
+
+vi.mock('@/daemon/sendA2aMessage', () => ({
+    readDaemonSessionKey: vi.fn(async () => KEY),
+}));
+
+vi.mock('@/api/sessionLog', () => ({
+    readSessionLogPage: vi.fn(() => ({
+        entries: state.entries,
+        cursor: '0:0',
+        older: '0:0',
+        hasNewer: false,
+        hasOlder: false,
+        reset: false,
+    })),
+}));
+
+vi.mock('@/ui/logger', () => ({
+    logger: { debug: vi.fn(), warn: vi.fn(), info: vi.fn(), error: vi.fn() },
+}));
+
+import { encodeBase64, encrypt } from '@/api/encryption';
+import { fetchSessionProfileMeta } from './fetchSessionProfileMeta';
+
+function entry(id: string, meta: Record<string, unknown>): typeof state.entries[number] {
+    return {
+        id,
+        localId: id,
+        dir: 'in',
+        at: 1,
+        c: encodeBase64(encrypt(KEY, 'dataKey', { role: 'user', meta })),
+    };
+}
+
+describe('fetchSessionProfileMeta', () => {
+    beforeEach(() => {
+        state.entries = [];
+    });
+
+    it('recovers the newest profile from the local log, not the oldest page entry', async () => {
+        state.entries = [
+            entry('old', { profileId: 'profile-old', environmentVariables: { ANTHROPIC_AUTH_TOKEN: 'old' } }),
+            entry('new', { profileId: 'profile-new', environmentVariables: { ANTHROPIC_AUTH_TOKEN: 'new' } }),
+        ];
+        expect(await fetchSessionProfileMeta('session', 'site', 'tag')).toMatchObject({
+            profileId: 'profile-new',
+            environmentVariables: { ANTHROPIC_AUTH_TOKEN: 'new' },
+        });
+    });
+
+    it('skips a newer profile-less message and still recovers the older env-bearing profile', async () => {
+        state.entries = [
+            entry('env', { profileId: 'profile-last', environmentVariables: { ANTHROPIC_AUTH_TOKEN: 'last' } }),
+            entry('bare', { profileId: null }),
+        ];
+        expect(await fetchSessionProfileMeta('session', 'site', 'tag')).toMatchObject({
+            profileId: 'profile-last',
+            environmentVariables: { ANTHROPIC_AUTH_TOKEN: 'last' },
+        });
+    });
+});

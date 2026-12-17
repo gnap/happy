@@ -394,6 +394,15 @@ export type Metadata = {
   lifecycleStateSince?: number,
   archivedBy?: string,
   archiveReason?: string,
+  /**
+   * Whether this session's owner expects it to be online.
+   *
+   * This is intent, not liveness: the CLI process writes `online` when it starts and `offline`
+   * when it pauses, archives or exits. The App uses it instead of inferring presence from the
+   * server's heartbeat timeout. Absent on older CLIs, where the App keeps its previous behavior.
+   */
+  expectedStatus?: 'online' | 'offline',
+  expectedStatusSince?: number,
   flavor?: string
   /** Active environment profile ID (synced from App message meta, persisted to session metadata). */
   profileId?: string | null
@@ -487,6 +496,8 @@ export function sanitizeSessionMetadataForApp(metadata: Metadata): AppCompatible
     profileId,
     dangerouslySkipPermissions,
     gitStatus,
+    expectedStatus,
+    expectedStatusSince,
   } = metadata;
 
   return {
@@ -525,6 +536,8 @@ export function sanitizeSessionMetadataForApp(metadata: Metadata): AppCompatible
     ...(sandbox !== undefined ? { sandbox } : {}),
     ...(dangerouslySkipPermissions !== undefined ? { dangerouslySkipPermissions } : {}),
     ...(gitStatus !== undefined ? { gitStatus } : {}),
+    ...(expectedStatus !== undefined ? { expectedStatus } : {}),
+    ...(expectedStatusSince !== undefined ? { expectedStatusSince } : {}),
   } as AppCompatibleSessionMetadata;
 }
 
@@ -537,6 +550,12 @@ export function shouldSyncSessionMetadata(current: Metadata | null, next: Metada
   // but once the record has one, a process that disagrees (its local file was lost and the uid
   // re-minted) does not get to rename the lineage: the server's copy is the first one written.
   if (next.sessionUid !== undefined && current.sessionUid === undefined) {
+    return true;
+  }
+
+  // A restarted process's expected status is newer than the server's record even when its
+  // static fields (host, version, paths) are unchanged: a paused session resumes as online.
+  if (next.expectedStatus !== undefined && current.expectedStatus !== next.expectedStatus) {
     return true;
   }
 
@@ -565,6 +584,14 @@ export function buildSyncedSessionMetadata(current: Metadata | null, next: Metad
     flavor: next.flavor,
     sandbox: next.sandbox,
     dangerouslySkipPermissions: next.dangerouslySkipPermissions,
+    ...(next.expectedStatus !== undefined
+      ? {
+          expectedStatus: next.expectedStatus,
+          ...(next.expectedStatusSince !== undefined
+            ? { expectedStatusSince: next.expectedStatusSince }
+            : {}),
+        }
+      : {}),
   };
 }
 
@@ -574,7 +601,7 @@ export function buildSyncedSessionMetadata(current: Metadata | null, next: Metad
  * `id` is the same id the session log stamps on the sub-agent's entries and the daemon filters
  * history by, so the list, the badge and the transcript all name the same thing.
  */
-export type SubagentStatus = 'running' | 'completed' | 'failed' | 'interrupted'
+export type SubagentStatus = 'pending' | 'running' | 'paused' | 'completed' | 'failed' | 'interrupted'
 
 export type SubagentState = {
   id: string
@@ -585,6 +612,11 @@ export type SubagentState = {
   status: SubagentStatus
   startedAt: number
   updatedAt: number
+  /** The task prompt that started it. Lives only in encrypted agentState. */
+  prompt?: string
+  /** The model it started on: requested by the caller or inherited from the parent. */
+  startModel?: string
+  /** The latest model the provider reported running it; differs from startModel after a fallback. */
   model?: string
 }
 

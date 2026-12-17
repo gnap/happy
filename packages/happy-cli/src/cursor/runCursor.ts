@@ -976,6 +976,8 @@ export async function runCursor(opts: {
             ...currentMetadata,
             lifecycleState: 'paused',
             lifecycleStateSince: Date.now(),
+            expectedStatus: 'offline',
+            expectedStatusSince: Date.now(),
           }));
           // Let the WebSocket disconnect naturally — no sendSessionDeath()
         } else {
@@ -986,6 +988,8 @@ export async function runCursor(opts: {
             lifecycleStateSince: Date.now(),
             archivedBy: 'cli',
             archiveReason: 'User terminated',
+            expectedStatus: 'offline',
+            expectedStatusSince: Date.now(),
           }));
           session.sendSessionDeath();
         }
@@ -1721,6 +1725,8 @@ export async function runCursor(opts: {
         ...currentMetadata,
         lifecycleState: 'paused',
         lifecycleStateSince: Date.now(),
+        expectedStatus: 'offline',
+        expectedStatusSince: Date.now(),
       }));
       await session.flush();
       await session.close();

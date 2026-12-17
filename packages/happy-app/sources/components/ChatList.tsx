@@ -1,75 +1,208 @@
 import * as React from 'react';
-import { useSession, useSessionMessages } from "@/sync/storage";
+import { useSessionMessages } from "@/sync/storage";
 import { log } from "@/log";
-import { ActivityIndicator, FlatList, Keyboard, NativeScrollEvent, NativeSyntheticEvent, Platform, StyleSheet, Text, View } from 'react-native';
+import { ActivityIndicator, FlatList, Keyboard, NativeScrollEvent, NativeSyntheticEvent, Platform, Pressable, Text, View } from 'react-native';
+import { Ionicons } from '@expo/vector-icons';
 import { useCallback, useEffect, useMemo, useRef } from 'react';
 import { useHeaderHeight } from '@/utils/responsive';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { MessageView } from './MessageView';
 import { TaskListView } from './TaskListView';
 import { computeMessageClusters, ClusterOptions, type TaskClusterMessage } from './clusterTimeline';
+import { ComposerInsetContext } from './ComposerInsetContext';
 import { Metadata, Session } from '@/sync/storageTypes';
 import { layout } from './layout';
 import { ChatFooter } from './ChatFooter';
 import { Message } from '@/sync/typesMessage';
 import { sync } from '@/sync/sync';
-import { useUnistyles } from 'react-native-unistyles';
-import { dividerKindFor, formatClock, formatDividerDate, type DividerKind } from '@/sync/messageDividers';
+import { StyleSheet, useUnistyles } from 'react-native-unistyles';
+import { useSessionStatus } from '@/utils/sessionUtils';
+import { useChatFrameProbe } from '@/hooks/useChatFrameProbe';
+import { deriveTurnState } from '@/sync/turnState';
+import { TurnSummary } from './TurnSummary';
+import { LiveTurnSummary } from './LiveTurnSummary';
+import { AgentTurnRow } from './AgentTurnRow';
 import { t } from '@/text';
+import { Typography } from '@/constants/Typography';
+
+/** One row of the list: a message, a tool run, or a turn's closing line. */
+/**
+ * A settled turn's folded work: one `Worked for …` line where the oldest
+ * intermediate message used to be. Expanding it puts the hidden agent text and
+ * tool calls back, in order; the final answer was never inside.
+ */
+type WorkGroupRow = {
+    kind: 'work-group';
+    id: string;
+    createdAt: number;
+    durationMs: number;
+    hidden: boolean;
+    onToggle: () => void;
+};
+
+/** Desktop's closing line; the new iOS folds the same turn into WorkGroupRow. */
+type TurnSummaryRow = {
+    kind: 'turn-summary';
+    id: string;
+    createdAt: number;
+    durationMs?: number;
+    /** Why the turn ended, from the durable turn-end boundary. */
+    reason?: string;
+    /** The turn's final answer, for the leading copy button. */
+    copyText?: string;
+    steered: boolean;
+    steeredAfterMs?: number;
+};
+
+/** The harness identity at the start of an injected turn. */
+type AgentTurnRowNode = {
+    kind: 'agent-turn';
+    id: string;
+    createdAt: number;
+    flavor: string | null | undefined;
+    /** Why an injected turn exists; the identity row marks it with the origin's icon. */
+    origin?: string;
+    traces?: { hidden: boolean; onToggle: () => void };
+};
 
 /**
- * One row of the list: the thing to draw, and the divider that belongs to it. A row's divider is
- * drawn above it, except for the newest message — whose time belongs *below* it, at the end of the
- * content, where it reads as the end of the conversation rather than as a heading for the message
- * that happens to be last.
+ * A run of consecutive tool calls. Past a screen's worth of rows it scrolls
+ * inside itself, so a long run never pushes the conversation out of view.
  */
-type ChatRow = { node: Message | TaskClusterMessage; divider: DividerKind; dividerBelow: boolean };
+type ToolRunRow = {
+    kind: 'tool-run';
+    id: string;
+    createdAt: number;
+    messages: Array<Extract<Message, { kind: 'tool-call' }>>;
+    /** Only the running turn clips; history keeps its height so paging works. */
+    clipped: boolean;
+};
+
+type ChatRowNode = Message | TaskClusterMessage | WorkGroupRow | TurnSummaryRow | ToolRunRow | AgentTurnRowNode;
+type ChatRow = { node: ChatRowNode };
+
+const isIOS = Platform.OS === 'ios';
+
+/** How many calls a capped run shows before folding the rest behind a control. */
+const TOOL_RUN_VISIBLE = 8;
 
 /**
- * A time divider above a group of messages, the way a chat app marks "when" without repeating a
- * clock on every bubble. Sits inside the row it belongs to, which on an inverted list is the row
- * above the message it labels.
+ * How long the newest turn must be quiet before it may close. Codex ends a
+ * model task between tool rounds, not the whole user turn, and the session's
+ * thinking flag drops for that gap; a short settle window keeps those pauses
+ * from drawing Completed in the middle of a running turn.
  */
-const TimeDivider = React.memo(({ kind, at }: { kind: DividerKind; at: number }) => {
-    const { theme } = useUnistyles();
-    const label = kind === 'yesterday'
-        ? `${t('time.yesterday')} ${formatClock(at)}`
-        : kind === 'date'
-            ? `${formatDividerDate(at, Date.now())} ${formatClock(at)}`
-            : formatClock(at);
+const TURN_END_GRACE_MS = 2_500;
+
+/** A `running` tool this quiet after the turn stops is a missed end, not work. */
+const TURN_STALE_TOOL_MS = 30_000;
+
+/** A turn-end followed only by late content settles after this long. */
+const TURN_MARKER_STALE_MS = 60_000;
+
+/**
+ * The run's rows, in reading order: the data is newest first, so the newest
+ * call ends at the bottom, where the reader is. A run longer than a screenful
+ * clips to its newest calls and folds the rest behind one line — the
+ * conversation itself still owns the vertical gesture, which a nested
+ * scroll view inside the list would take away.
+ */
+const ToolRun = React.memo(function ToolRun(props: {
+    messages: Array<Extract<Message, { kind: 'tool-call' }>>;
+    metadata: Metadata | null;
+    sessionId: string;
+    clipped: boolean;
+}) {
+    const [expanded, setExpanded] = React.useState(false);
+    const ordered = React.useMemo(() => [...props.messages].reverse(), [props.messages]);
+    const visible = props.clipped && !expanded ? ordered.slice(-TOOL_RUN_VISIBLE) : ordered;
+    const earlier = ordered.length - visible.length;
+
     return (
-        <View style={styles.dividerRow}>
-            <Text style={[styles.dividerText, { color: theme.colors.textSecondary, backgroundColor: theme.colors.surfaceHigh }]}>{label}</Text>
+        <View testID="tool-run">
+            {earlier > 0 ? (
+                <Pressable
+                    testID="tool-run-expand"
+                    onPress={() => setExpanded(true)}
+                    hitSlop={6}
+                    style={styles.toolRunExpand}
+                    accessibilityRole="button"
+                >
+                    <Text style={styles.toolRunExpandLabel}>
+                        {t('session.earlierToolCalls', { count: earlier })}
+                    </Text>
+                </Pressable>
+            ) : expanded && ordered.length > TOOL_RUN_VISIBLE ? (
+                <Pressable
+                    testID="tool-run-collapse"
+                    onPress={() => setExpanded(false)}
+                    hitSlop={6}
+                    style={styles.toolRunExpand}
+                    accessibilityRole="button"
+                >
+                    <Text style={styles.toolRunExpandLabel}>{t('session.showLess')}</Text>
+                </Pressable>
+            ) : null}
+            {visible.map((message) => (
+                <MessageView
+                    key={message.id}
+                    message={message}
+                    metadata={props.metadata}
+                    sessionId={props.sessionId}
+                />
+            ))}
         </View>
     );
 });
 
-export const ChatList = React.memo((props: { session: Session }) => {
-    const { messages, hasOlderMessages, isLoadingOlder, isFetching } = useSessionMessages(props.session.id);
+function formatWorkDuration(ms: number): string {
+    const total = Math.max(0, Math.floor(ms / 1000));
+    return total < 60
+        ? `${total}s`
+        : total < 3600
+            ? `${Math.floor(total / 60)}m ${total % 60}s`
+            : `${Math.floor(total / 3600)}h ${Math.floor(total / 60) % 60}m`;
+}
+
+/**
+ * The native client's settled-turn fold: one `Worked for …` line over the
+ * work the turn did before its final answer. The chevron opens the hidden
+ * agent text and tool calls in place; it never hides the answer itself.
+ */
+const WorkGroup = React.memo(function WorkGroup(props: {
+    durationMs: number;
+    hidden: boolean;
+    onToggle: () => void;
+}) {
+    const { theme } = useUnistyles();
+    const label = t('session.workedFor', { duration: formatWorkDuration(props.durationMs) });
     return (
-        <ChatListInternal
-            metadata={props.session.metadata}
-            sessionId={props.session.id}
-            messages={messages}
-            hasOlderMessages={hasOlderMessages}
-            isLoadingOlder={isLoadingOlder}
-            isFetching={isFetching}
-            tasks={props.session.tasks}
-        />
-    )
+        <Pressable
+            testID="work-group-header"
+            onPress={props.onToggle}
+            accessibilityRole="button"
+            accessibilityLabel={label}
+            accessibilityState={{ expanded: !props.hidden }}
+            style={({ pressed }) => [styles.workGroup, { opacity: pressed ? 0.6 : 1 }]}
+        >
+            <Text style={styles.workGroupLabel}>{label}</Text>
+            <Ionicons
+                name={props.hidden ? 'chevron-forward' : 'chevron-up'}
+                size={13}
+                color={theme.colors.textSecondary}
+            />
+        </Pressable>
+    );
 });
 
-const ListHeader = React.memo(() => {
+const ListHeader = React.memo((props: { topExtra?: number }) => {
     const headerHeight = useHeaderHeight();
     const safeArea = useSafeAreaInsets();
-    return <View style={{ flexDirection: 'row', alignItems: 'center', height: headerHeight + safeArea.top + 32 }} />;
+    return <View style={{ flexDirection: 'row', alignItems: 'center', height: headerHeight + safeArea.top + 32 + (props.topExtra ?? 0) }} />;
 });
 
-const ListFooter = React.memo((props: { sessionId: string }) => {
-    const session = useSession(props.sessionId)!;
-    return (
-        <ChatFooter controlledByUser={session.agentState?.controlledByUser || false} />
-    )
+const ListFooter = React.memo((props: { controlledByUser: boolean }) => {
+    return <ChatFooter controlledByUser={props.controlledByUser} />;
 });
 
 /** Shown at the visual top of the inverted list while older messages are loading. */
@@ -78,6 +211,46 @@ const OlderMessagesLoader = React.memo(() => {
     return (
         <View style={{ paddingVertical: 16, alignItems: 'center' }}>
             <ActivityIndicator size="small" color={theme.colors.textSecondary} />
+        </View>
+    );
+});
+
+/**
+ * Prompts the harness has accepted but not yet turned into their own turn, in the order it
+ * will take them. They stay ordinary message bubbles, styled as queued (no separate label or
+ * count): the harness's own prompt-state is what decides when a send joins the queue and when
+ * it starts, so the reader sees their words waiting rather than a detached summary.
+ */
+const QueuedPrompts = React.memo((props: {
+    messages: Message[];
+    metadata: Metadata | null;
+    sessionId: string;
+}) => {
+    if (props.messages.length === 0) return null;
+    return (
+        <View style={styles.queuedPrompts} testID="queued-prompts">
+            {props.messages.map((message) => message.kind === 'user-text' ? (
+                <MessageView
+                    key={message.id}
+                    message={message}
+                    metadata={props.metadata}
+                    sessionId={props.sessionId}
+                    queued
+                />
+            ) : null)}
+        </View>
+    );
+});
+
+/** Retry / Load more at the visual top when auto-paging stopped. */
+const OlderPagingFooter = React.memo((props: { error: string | null; onPress: () => void }) => {
+    return (
+        <View style={styles.olderPaging}>
+            <Pressable testID="older-paging" onPress={props.onPress} style={styles.olderPagingButton}>
+                <Text style={styles.olderPagingLabel}>
+                    {props.error ? t('common.retry') : t('session.loadOlder')}
+                </Text>
+            </Pressable>
         </View>
     );
 });
@@ -92,6 +265,31 @@ const NewerMessagesLoader = React.memo(() => {
     );
 });
 
+export const ChatList = React.memo((props: { session: Session; onScrollOffset?: (offset: number) => void; topExtra?: number }) => {
+    const { messages, hasOlderMessages, isLoadingOlder, isFetching, olderError, olderPaused } = useSessionMessages(props.session.id);
+    // The durable session state can still say thinking while the machine is replacing the
+    // process. The runtime status knows that period; a transcript must not draw a live turn from
+    // the old process's flag while it is restarting.
+    const status = useSessionStatus(props.session);
+    return (
+        <ChatListInternal
+            metadata={props.session.metadata}
+            sessionId={props.session.id}
+            messages={messages}
+            hasOlderMessages={hasOlderMessages}
+            isLoadingOlder={isLoadingOlder}
+            isFetching={isFetching}
+            olderError={olderError}
+            olderPaused={olderPaused}
+            tasks={props.session.tasks}
+            controlledByUser={props.session.agentState?.controlledByUser || false}
+            working={status.state === 'working'}
+            onScrollOffset={props.onScrollOffset}
+            topExtra={props.topExtra}
+        />
+    );
+});
+
 const ChatListInternal = React.memo((props: {
     metadata: Metadata | null,
     sessionId: string,
@@ -99,12 +297,45 @@ const ChatListInternal = React.memo((props: {
     hasOlderMessages: boolean,
     isLoadingOlder: boolean,
     isFetching: boolean,
+    olderError: string | null,
+    olderPaused: boolean,
     tasks: Session['tasks'],
+    controlledByUser: boolean,
+    working: boolean,
+    onScrollOffset?: (offset: number) => void,
+    topExtra?: number,
 }) => {
+    useChatFrameProbe(props.sessionId);
+    const { theme } = useUnistyles();
+    const composerInset = React.useContext(ComposerInsetContext);
     const flatListRef = useRef<FlatList<ChatRow>>(null);
-    // Track whether the user is near the visual bottom (newest messages).
-    // In an inverted FlatList, offset 0 = visual bottom.
-    const isNearBottomRef = useRef(true);
+    /**
+     * Settled turns whose traces the reader chose to show. Settled turns hide
+     * their tool rows by default, as desktop does; this set is the exception.
+     * It is view state: leaving the conversation forgets it.
+     */
+    const [shownTurns, setShownTurns] = React.useState<Set<string>>(() => new Set());
+    /** Re-evaluate a quiet newest turn once its settle window has passed. */
+    const [settleTick, setSettleTick] = React.useState(0);
+    React.useEffect(() => {
+        const newest = props.messages[0];
+        if (!newest) return;
+        const wait = TURN_END_GRACE_MS - (Date.now() - newest.createdAt);
+        if (wait <= 0) return;
+        const timer = setTimeout(() => setSettleTick((tick) => tick + 1), wait + 50);
+        return () => clearTimeout(timer);
+    }, [props.messages[0]?.id, props.messages[0]?.createdAt]);
+    /**
+     * Whether the conversation follows new messages.
+     *
+     * Staying at the newest row is only desirable while the reader is actually at the bottom.
+     * A running turn appends a tool row every few seconds; scrolling up to read them used to be
+     * undone by the next append, because "near the bottom" was a distance rather than a choice.
+     * The reader now takes over the moment they drag, and gets the follow back by returning to
+     * the bottom (release or momentum end within a few points of it).
+     */
+    const followNewestRef = useRef(true);
+    const [awayFromLatest, setAwayFromLatest] = React.useState(false);
     const prevMessagesLengthRef = useRef(props.messages.length);
     /**
      * Whether the keyboard is up. A new message triggers a scroll to the newest row; doing that
@@ -127,56 +358,583 @@ const ChatListInternal = React.memo((props: {
         return m.size > 0 ? { taskContentMap: m } : undefined;
     }, [props.tasks]);
 
-    // Each row carries the divider that belongs above it. The list renders newest first and is
-    // inverted, so the row *below* a message in the data is the older one — which is the neighbour
-    // the divider is decided against.
-    const rows = useMemo<ChatRow[]>(() => {
+    /**
+     * Rows newest first: the messages, the tool rows the reader folded away,
+     * and one closing line per settled turn. A turn runs from its prompt to
+     * the message just before the next prompt; its summary sits where that
+     * turn's newest reply did, which is how history keeps one per turn rather
+     * than deriving only the latest from the list header.
+     */
+    const view = useMemo<{
+        rows: ChatRow[];
+        liveTurn: { startedAt: number; label: string } | null;
+        queuedPromptIds: Set<string>;
+        queuedPrompts: Message[];
+    }>(() => {
         const clustered = computeMessageClusters(props.messages, clusterOptions);
-        const now = Date.now();
-        return clustered.map((node, index) => {
-            // Both ends of the loaded window always carry a divider, for the same reason in opposite
-            // directions: the top is where the conversation continues past what this device holds,
-            // and the bottom is the time of the latest thing said — the first thing a reader looks
-            // for, and exactly what the pace rule hides while a conversation is moving.
-            const newest = index === 0;
-            const older = newest || index + 1 >= clustered.length
-                ? null
-                : clustered[index + 1].createdAt;
-            return { node, divider: dividerKindFor(node.createdAt, older, now), dividerBelow: newest };
+
+        const isReadyNode = (node: ChatRowNode): boolean =>
+            node.kind === 'agent-event' && node.event.type === 'ready';
+        /** A delegated-agent spawn is a conversation entry, not a trace row to fold away. */
+        const isDelegatedAgentSpawn = (node: ChatRowNode): boolean =>
+            node.kind === 'tool-call' && node.tool?.name === 'create_agent';
+        const rawUserIndices = clustered
+            .map((node, index) => (node.kind === 'user-text' ? index : -1))
+            .filter((index) => index >= 0);
+        /**
+         * The protocol now says what the send-time flag could only guess: a prompt is `steer`
+         * when the harness injected it into the running turn, and `pending`/`queue` until a
+         * turn-start names it as the next turn's opener. The old `steering` flag remains for
+         * older producers, but is only trusted while a turn is actually open.
+         */
+        const hasReadyMarkers = clustered.some(isReadyNode);
+        // The classification lives with the message log, not in this component: the same
+        // prompt-state/turn-start events are what every device and every cache restore sees.
+        const turnState = deriveTurnState(props.messages);
+        const steeringIds = new Set<string>();
+        const pendingIds = new Set<string>();
+        const classifyUser = (node: Extract<ChatRowNode, { kind: 'user-text' }>, turnOpen: boolean) =>
+            turnState.dispositionFor(node, turnOpen);
+        if (hasReadyMarkers) {
+            let turnOpen = false;
+            for (let i = clustered.length - 1; i >= 0; i--) {
+                const node = clustered[i];
+                if (isReadyNode(node)) {
+                    turnOpen = false;
+                    continue;
+                }
+                if (node.kind !== 'user-text') continue;
+                const role = classifyUser(node, turnOpen);
+                if (role === 'steer') {
+                    steeringIds.add(node.id);
+                    continue;
+                }
+                if (role === 'pending') {
+                    pendingIds.add(node.id);
+                    continue;
+                }
+                turnOpen = true;
+            }
+        } else {
+            // Without a durable ready boundary there is no proof any turn has closed, so a
+            // steered prompt is trusted as an injection into the open transcript.
+            for (const index of rawUserIndices) {
+                const node = clustered[index];
+                if (node.kind !== 'user-text') continue;
+                const role = classifyUser(node, true);
+                if (role === 'steer') steeringIds.add(node.id);
+                if (role === 'pending') pendingIds.add(node.id);
+            }
+        }
+        /** Waiting prompts, oldest first: the order the agent will take them. */
+        const queuedPrompts = clustered
+            .filter((node): node is Extract<ChatRowNode, { kind: 'user-text' }> =>
+                node.kind === 'user-text' && pendingIds.has(node.id))
+            .reverse();
+        /** Prompts that open a turn, newest first. Queued and steered prompts do not. */
+        const userIndices = rawUserIndices.filter((index) => {
+            const node = clustered[index];
+            return node.kind === 'user-text'
+                && !steeringIds.has(node.id)
+                && !pendingIds.has(node.id);
         });
-    }, [props.messages, clusterOptions]);
+
+        const promptIndexById = new Map<string, number>();
+        for (const index of rawUserIndices) {
+            const node = clustered[index];
+            if (node.kind !== 'user-text') continue;
+            promptIndexById.set(node.id, index);
+            if (node.localId) promptIndexById.set(node.localId, index);
+        }
+        const turnStartIndices = clustered
+            .map((node, index) => (node.kind === 'agent-event' && node.event.type === 'turn-start' ? index : -1))
+            .filter((index) => index >= 0);
+        /**
+         * A promptless turn-start can be a real turn the user did not type — a tool round, a cron
+         * continuation, a background-task wake-up. It is drawn separately, but only when no user
+         * prompt owns it: a normal App message often has a turn-start without `prompt`, and that
+         * start belongs to the message. The nearest older prompt owns the start when no other
+         * turn-start sits between them; a later internal start has the original one in between.
+         * Oldest first, so the original start claims its prompt before a later round.
+         */
+        const claimedUserIndices = new Set<number>();
+        const independentTurnStarts: number[] = [];
+        for (const turnStartIndex of [...turnStartIndices].sort((a, b) => b - a)) {
+            const node = clustered[turnStartIndex];
+            const prompt = node.kind === 'agent-event' && node.event.type === 'turn-start'
+                ? node.event.prompt
+                : undefined;
+            let opener = prompt !== undefined ? promptIndexById.get(prompt) : undefined;
+            if (opener === undefined) {
+                opener = userIndices.find((userIndex) =>
+                    userIndex > turnStartIndex
+                    && !turnStartIndices.some((other) => other > turnStartIndex && other < userIndex));
+            }
+            if (opener !== undefined && !claimedUserIndices.has(opener)) {
+                claimedUserIndices.add(opener);
+                continue;
+            }
+            independentTurnStarts.push(turnStartIndex);
+        }
+        const anchorIndices = [...userIndices, ...independentTurnStarts].sort((a, b) => a - b);
+        /** The origin a turn's identity row marks: an injected start, or a peer/cron user turn. */
+        const anchorOriginOf = (node: ChatRowNode): string | undefined => {
+            if (node.kind === 'agent-event' && node.event.type === 'turn-start') {
+                return node.event.origin;
+            }
+            if (node.kind === 'user-text') {
+                return node.meta?.origin === 'auto-continuation' ? 'cron' : node.meta?.origin;
+            }
+            return undefined;
+        };
+        const anchorKeyOf = (node: ChatRowNode, index: number): string => {
+            if (node.kind === 'user-text') return node.id;
+            if (node.kind === 'agent-event' && node.event.type === 'turn-start') {
+                return node.event.turn || node.id;
+            }
+            return `anchor-${index}`;
+        };
+        const turnForIndex = (index: number): { id: string } | undefined => {
+            const owner = anchorIndices.find((anchorIndex) => anchorIndex >= index);
+            if (owner === undefined) return undefined;
+            return { id: anchorKeyOf(clustered[owner], owner) };
+        };
+
+        const settledTurnIds = new Set<string>();
+        const toggleTraces = (userId: string) => {
+            setShownTurns((previous) => {
+                const next = new Set(previous);
+                if (next.has(userId)) {
+                    next.delete(userId);
+                } else {
+                    next.add(userId);
+                }
+                return next;
+            });
+        };
+
+        const summariesBefore = new Map<number, TurnSummaryRow>();
+        const workGroupAfter = new Map<number, WorkGroupRow>();
+        const hiddenWorkIds = new Set<string>();
+        const agentTurnBefore = new Map<number, AgentTurnRowNode>();
+        for (const anchorIndex of anchorIndices) {
+            const anchor = clustered[anchorIndex];
+            const isUserAnchor = anchor.kind === 'user-text';
+            const isTurnStartAnchor = anchor.kind === 'agent-event' && anchor.event.type === 'turn-start';
+            if (!isUserAnchor && !isTurnStartAnchor) continue;
+            const newerAnchorIndex = anchorIndices.filter((index) => index < anchorIndex).pop();
+            const start = newerAnchorIndex === undefined ? 0 : newerAnchorIndex + 1;
+            if (start > anchorIndex - 1) continue; // the turn has no reply yet
+            const replies = clustered.slice(start, anchorIndex);
+            const newestReply = replies[0];
+            // Only a turn-end that is still the newest message closes the
+            // turn. Codex ends a model task between tool rounds; a later tool
+            // message means the user's turn is still running, and finding any
+            // earlier marker here was what drew Completed mid-turn.
+            const end = newestReply !== undefined && isReadyNode(newestReply)
+                ? newestReply
+                : undefined;
+            const sawMarker = replies.some(isReadyNode);
+            const runningTool = replies.some(
+                (node) => node.kind === 'tool-call' && node.tool?.state === 'running',
+            );
+            const pendingApproval = replies.some(
+                (node) => node.kind === 'tool-call' && node.tool?.permission?.status === 'pending',
+            );
+            const quietFor = newestReply === undefined
+                ? Number.POSITIVE_INFINITY
+                : Date.now() - newestReply.createdAt;
+            /**
+             * A turn the protocol has named (a turn-start for this prompt, or a turn-start
+             * anchor) is open until a durable turn-end arrives. The quiet/thinking fallback is
+             * for producers that never wrote markers; applying it to a named turn made a
+             * background turn look Completed the moment its chat was opened — the App's presence
+             * flag for a session it was not watching is false, and a long model/tool silence is
+             * routine. While the owner is online, marker absence is "still running", not "done".
+             */
+            // Claude emits a promptless turn-start for an App message; it still owns the nearest
+            // user prompt. Without this, a normal turn had no protocol id here and fell through
+            // to the quiet/thinking fallback — the false Completed this fixes.
+            const ownTurnStart = replies.find((node) =>
+                node.kind === 'agent-event'
+                && node.event.type === 'turn-start'
+                && (node.event.prompt === undefined
+                    || (isUserAnchor && anchor.kind === 'user-text'
+                        && (node.event.prompt === anchor.id || node.event.prompt === anchor.localId))));
+            const turnId = isUserAnchor && anchor.kind === 'user-text'
+                ? (anchor.meta?.turn
+                    ?? (anchor.localId ? turnState.turnByPrompt.get(anchor.localId) : undefined)
+                    ?? turnState.turnByPrompt.get(anchor.id)
+                    ?? (ownTurnStart?.kind === 'agent-event' && ownTurnStart.event.type === 'turn-start'
+                        ? ownTurnStart.event.turn
+                        : undefined))
+                : (isTurnStartAnchor && anchor.kind === 'agent-event' && anchor.event.type === 'turn-start'
+                    ? anchor.event.turn
+                    : undefined);
+            const protocolOpen = turnId !== undefined
+                && end === undefined
+                && !sawMarker
+                && !turnState.turnEndReasons.has(turnId);
+            // A newest turn-end settles even if the thinking flag lags; with
+            // no marker, the turn must be quiet, idle and not waiting on a
+            // permission before it can close. Background work is deliberately
+            // not part of this: it is not this turn. Its completion notification
+            // opens its own turn, so holding this one open would move the
+            // closing line every time a task finishes.
+            const settled = !pendingApproval
+                && (newerAnchorIndex !== undefined
+                || (protocolOpen
+                    // A protocol-opened turn is closed only by its durable end. The quiet
+                    // fallback below exists for producers that wrote no markers; applying it here
+                    // was the false Completed. Presence is not a substitute: a session this
+                    // device was not watching has no fresh flag either.
+                    ? false
+                    : (!pendingApproval
+                        && (end !== undefined
+                        // A durable turn-end can arrive between a model task and the tool it
+                        // asked for (Codex does this). It is not the user's turn ending while a
+                        // tool is still running or the agent is still thinking — otherwise the
+                        // conversation says Completed as the tool output is still coming.
+                        // A durable end closes the turn, period. A tool row still running
+                        // belongs to background activity (the rail and its icons), not to this
+                        // turn; waiting for it is what left a finished turn on "Calling tools".
+                        ? quietFor >= TURN_END_GRACE_MS
+                        : sawMarker
+                            // A task-end with content after it is Codex still
+                            // between tool rounds; only a long silent tail or
+                            // a real newest turn-end closes the user turn.
+                            ? quietFor >= TURN_MARKER_STALE_MS
+                                && !props.working
+                                && !runningTool
+                            // No durable end in this turn's replies. Do not infer completion
+                            // from a short lull between tool rounds; only a long silence can
+                            // close it, and a real turn-end never waits for this branch.
+                            : quietFor >= TURN_MARKER_STALE_MS
+                                && !props.working
+                                && (!runningTool || quietFor >= TURN_STALE_TOOL_MS)))));
+            const anchorId = anchorKeyOf(anchor, anchorIndex);
+            if (settled) {
+                settledTurnIds.add(anchorId);
+            }
+            const origin = anchorOriginOf(anchor);
+
+            if (!isIOS) {
+                /** The first prompt injected into this turn; its time is when steering happened. */
+                const steeredPrompt = replies
+                    .filter((node): node is Extract<ChatRowNode, { kind: 'user-text' }> =>
+                        node.kind === 'user-text'
+                        && (node.meta?.delivery === 'steer'
+                            || node.meta?.steering === true
+                            || steeringIds.has(node.id)))
+                    .reduce<Extract<ChatRowNode, { kind: 'user-text' }> | null>(
+                        (first, node) => first === null || node.createdAt < first.createdAt ? node : first,
+                        null,
+                    );
+                const steered = isUserAnchor && (steeredPrompt !== null || (() => {
+                    const turn = anchor.meta?.turn
+                        ?? turnState.turnByPrompt.get(anchor.localId ?? '')
+                        ?? turnState.turnByPrompt.get(anchor.id);
+                    return turn !== undefined && turnState.turnEndReasons.get(turn) === 'steering';
+                })());
+                const hasTraces = replies.some(
+                    (node) => node.kind === 'tool-call' || node.kind === 'task-cluster',
+                );
+                agentTurnBefore.set(anchorIndex, {
+                    kind: 'agent-turn',
+                    id: `agent-turn-${anchorId}`,
+                    createdAt: anchor.createdAt,
+                    flavor: props.metadata?.flavor,
+                    ...(origin ? { origin } : {}),
+                    traces: settled && hasTraces
+                        ? { hidden: !shownTurns.has(anchorId), onToggle: () => toggleTraces(anchorId) }
+                        : undefined,
+                });
+                if (!settled) continue;
+                // The turn's own end boundary, not whatever ready arrived last: a later session
+                // start writes a promptless ready whose time is unrelated to this turn, and using
+                // it stretched an aborted turn's duration by minutes.
+                const turnEndMarker = replies.find((node) =>
+                    node.kind === 'agent-event'
+                    && node.event.type === 'ready'
+                    && node.meta?.turnReason !== undefined
+                    && (turnId === undefined || node.meta?.turn === turnId))
+                    ?? replies.find((node) =>
+                        node.kind === 'agent-event'
+                        && node.event.type === 'ready'
+                        && node.meta?.turnReason !== undefined);
+                const settledAt = turnEndMarker?.createdAt ?? newestReply.createdAt;
+                const reason = turnEndMarker?.kind === 'agent-event'
+                    ? turnEndMarker.meta?.turnReason
+                    : (turnId !== undefined ? turnState.turnEndReasons.get(turnId) : undefined);
+                const finalText = replies.find((node): node is Extract<ChatRowNode, { kind: 'agent-text' }> =>
+                    node.kind === 'agent-text' && !node.isThinking && node.text.trim().length > 0);
+                summariesBefore.set(start, {
+                    kind: 'turn-summary',
+                    id: `turn-summary-${anchorId}`,
+                    createdAt: anchor.createdAt,
+                    durationMs: Math.max(0, settledAt - anchor.createdAt),
+                    ...(reason !== undefined ? { reason } : {}),
+                    ...(finalText !== undefined ? { copyText: finalText.text } : {}),
+                    steered,
+                    ...(steeredPrompt !== null
+                        ? { steeredAfterMs: Math.max(0, steeredPrompt.createdAt - anchor.createdAt) }
+                        : {}),
+                });
+                continue;
+            }
+
+            // An injected turn keeps its origin line; a normal prompt's
+            // harness identity was the Desktop turn-start row, which the new
+            // iOS does not draw beside every turn.
+            if (origin) {
+                agentTurnBefore.set(anchorIndex, {
+                    kind: 'agent-turn',
+                    id: `agent-turn-${anchorId}`,
+                    createdAt: anchor.createdAt,
+                    flavor: props.metadata?.flavor,
+                    origin,
+                });
+            }
+            if (!settled) continue;
+
+            // Only the turn's ephemeral work folds: tool calls and task
+            // clusters, which can run to dozens of rows. Assistant prose is
+            // the conversation itself — never hide it, not even the
+            // intermediate messages between tools.
+            const hidden: number[] = [];
+            for (let offset = 0; offset < replies.length; offset++) {
+                const node = replies[offset];
+                if (node.kind !== 'tool-call' && node.kind !== 'task-cluster') {
+                    continue;
+                }
+                // A question is asking, not reporting: it stays visible.
+                // A question or a pending approval is asking, not reporting: it stays visible.
+                if (node.kind === 'tool-call'
+                    && (node.tool?.name === 'AskUserQuestion'
+                        || node.tool?.name === 'request_user_input'
+                        || node.tool?.name === 'create_agent'
+                        || node.tool?.permission?.status === 'pending')) {
+                    continue;
+                }
+                hidden.push(start + offset);
+            }
+            if (hidden.length === 0) continue;
+            for (const index of hidden) {
+                const node = clustered[index];
+                if (node) hiddenWorkIds.add(node.id);
+            }
+            const oldest = Math.max(...hidden);
+            workGroupAfter.set(oldest, {
+                kind: 'work-group',
+                id: `work-${anchorId}`,
+                createdAt: newestReply?.createdAt ?? anchor.createdAt,
+                durationMs: Math.max(0, (newestReply?.createdAt ?? anchor.createdAt) - anchor.createdAt),
+                hidden: !shownTurns.has(anchorId),
+                onToggle: () => toggleTraces(anchorId),
+            });
+        }
+
+        // Desktop keeps its closing line for a turn whose prompt is older
+        // than the loaded window. The new iOS fold needs the prompt's start
+        // time, so it leaves such a turn flat rather than inventing one.
+        if (!isIOS && anchorIndices.length === 0 && clustered.length > 0) {
+            const newest = clustered[0];
+            const runningTool = clustered.some(
+                (node) => node.kind === 'tool-call' && node.tool?.state === 'running',
+            );
+            const pendingApproval = clustered.some(
+                (node) => node.kind === 'tool-call' && node.tool?.permission?.status === 'pending',
+            );
+            const settled = !pendingApproval
+                && Date.now() - newest.createdAt >= TURN_END_GRACE_MS
+                && (isReadyNode(newest)
+                    || (!props.working
+                        && Date.now() - newest.createdAt >= TURN_MARKER_STALE_MS
+                        && (!runningTool || Date.now() - newest.createdAt >= TURN_STALE_TOOL_MS)));
+            if (settled) {
+                summariesBefore.set(0, {
+                    kind: 'turn-summary',
+                    id: 'turn-summary-orphan',
+                    createdAt: newest.createdAt,
+                    steered: false,
+                });
+            }
+        }
+
+        const ordered: ChatRow[] = [];
+        const clippedToolIds = new Set<string>();
+        clustered.forEach((node, index) => {
+            if (!isIOS) {
+                const summary = summariesBefore.get(index);
+                if (summary) {
+                    ordered.push({ node: summary });
+                }
+                const agentTurn = agentTurnBefore.get(index);
+                if (agentTurn) {
+                    ordered.push({ node: agentTurn });
+                }
+                // The turn-end row is a boundary, not content.
+                if (isReadyNode(node)) {
+                    return;
+                }
+                const turn = turnForIndex(index);
+                if (turn
+                    && settledTurnIds.has(turn.id)
+                    && !shownTurns.has(turn.id)
+                    && !(node.kind === 'tool-call' && node.tool?.permission?.status === 'pending')
+                    && !isDelegatedAgentSpawn(node)
+                    && (node.kind === 'tool-call' || node.kind === 'task-cluster')) {
+                    return;
+                }
+                if (node.kind === 'tool-call' && turn && !settledTurnIds.has(turn.id)) {
+                    clippedToolIds.add(node.id);
+                }
+                ordered.push({ node });
+                return;
+            }
+
+            const agentTurn = agentTurnBefore.get(index);
+            if (agentTurn) {
+                ordered.push({ node: agentTurn });
+            }
+            const turn = turnForIndex(index);
+            const folded = !isReadyNode(node)
+                && turn !== undefined
+                && settledTurnIds.has(turn.id)
+                && !shownTurns.has(turn.id)
+                && !(node.kind === 'tool-call' && node.tool?.permission?.status === 'pending')
+                && !isDelegatedAgentSpawn(node)
+                && hiddenWorkIds.has(node.id);
+            if (!folded && !isReadyNode(node)) {
+                if (node.kind === 'tool-call' && turn && !settledTurnIds.has(turn.id)) {
+                    clippedToolIds.add(node.id);
+                }
+                ordered.push({ node });
+            }
+            // The fold sits where its oldest member was: in the inverted
+            // list that is after the members, so reading top to bottom gives
+            // the header, the work, then the answer.
+            const work = workGroupAfter.get(index);
+            if (work) {
+                ordered.push({ node: work });
+            }
+        });
+
+        // Consecutive tool calls become one capped, internally scrolling run.
+        const out: ChatRow[] = [];
+        let run: Array<Extract<Message, { kind: 'tool-call' }>> = [];
+        const flush = () => {
+            if (run.length === 0) return;
+            if (run.length === 1) {
+                out.push({ node: run[0] });
+            } else {
+                out.push({
+                    node: {
+                        kind: 'tool-run',
+                        id: `tool-run-${run[run.length - 1].id}`,
+                        createdAt: run[0].createdAt,
+                        messages: run,
+                        clipped: run.some((message) => clippedToolIds.has(message.id)),
+                    },
+                });
+            }
+            run = [];
+        };
+        for (const row of ordered) {
+            if (row.node.kind === 'tool-call') {
+                run.push(row.node);
+                continue;
+            }
+            flush();
+            out.push(row);
+        }
+        flush();
+
+        let liveTurn: { startedAt: number; label: string } | null = null;
+        const promptIndex = anchorIndices[0];
+        const prompt = promptIndex === undefined ? undefined : clustered[promptIndex];
+        if (prompt
+            && (prompt.kind === 'user-text'
+                || (prompt.kind === 'agent-event' && prompt.event.type === 'turn-start'))
+            && !settledTurnIds.has(anchorKeyOf(prompt, promptIndex))) {
+            const replies = clustered.slice(0, promptIndex);
+            const runningTool = replies.some(
+                (message) => message.kind === 'tool-call' && message.tool?.state === 'running',
+            );
+            // The newest output decides what the model is doing: streamed text means it is
+            // producing text; a completed tool call (or a thinking block) means the next step is
+            // still being thought out. Earlier text in the same turn does not pin "Working" over
+            // a later tool round or the next reasoning step.
+            const newestOutput = replies.find((message) =>
+                message.kind === 'tool-call' || message.kind === 'agent-text');
+            liveTurn = {
+                startedAt: prompt.createdAt,
+                label: runningTool
+                    ? t('session.callingTools')
+                    : newestOutput?.kind === 'agent-text' && !newestOutput.isThinking
+                        ? t('session.working')
+                        : t('session.thinking'),
+            };
+        }
+
+        const visibleRows = out.filter((row) =>
+            !(row.node.kind === 'user-text' && pendingIds.has(row.node.id)));
+        // The prompt-state events name which sends are still waiting; a bare queue depth with
+        // no matching message is not enough to draw a queued bubble of its own.
+        return { rows: visibleRows, liveTurn, queuedPromptIds: pendingIds, queuedPrompts };
+    }, [props.messages, clusterOptions, props.working, shownTurns, settleTick]);
+    const rows = view.rows;
+    const liveTurn = view.liveTurn;
 
     const keyExtractor = useCallback((row: ChatRow) => row.node.id, []);
     const renderItem = useCallback(({ item: row }: { item: ChatRow }) => {
         const item = row.node;
-        const divider = row.divider !== 'none' ? <TimeDivider kind={row.divider} at={item.createdAt} /> : null;
-        if (item.kind === 'task-cluster') {
+        if (item.kind === 'turn-summary') {
             return (
-                <>
-                    {!row.dividerBelow && divider}
-                    <View style={{ flexDirection: 'row', justifyContent: 'center' }}>
-                        <View style={{ flexDirection: 'column', flexGrow: 1, flexBasis: 0, maxWidth: layout.maxWidth }}>
-                            <View style={{ marginHorizontal: 8, marginBottom: 12 }}>
-                                <TaskListView tasks={item.tasks} />
-                            </View>
-                        </View>
-                    </View>
-                {row.dividerBelow && divider}
-                </>
+                <TurnSummary durationMs={item.durationMs} steered={item.steered} steeredAfterMs={item.steeredAfterMs} reason={item.reason} copyText={item.copyText} />
             );
         }
-        return (
-            <>
-                {!row.dividerBelow && divider}
-                <MessageView message={item} metadata={props.metadata} sessionId={props.sessionId} />
-                {row.dividerBelow && divider}
-            </>
-        );
-    }, [props.metadata, props.sessionId]);
+        if (item.kind === 'work-group') {
+            return (
+                <WorkGroup durationMs={item.durationMs} hidden={item.hidden} onToggle={item.onToggle} />
+            );
+        }
+        if (item.kind === 'tool-run') {
+            return (
+                <ToolRun
+                    messages={item.messages}
+                    metadata={props.metadata}
+                    sessionId={props.sessionId}
+                    clipped={item.clipped}
+                />
+            );
+        }
+        if (item.kind === 'agent-turn') {
+            return <AgentTurnRow flavor={item.flavor} createdAt={item.createdAt} origin={item.origin} traces={item.traces} />;
+        }
+        if (item.kind === 'task-cluster') {
+            return (
+                <View style={{ flexDirection: 'row', justifyContent: 'center' }}>
+                    <View style={{ flexDirection: 'column', flexGrow: 1, flexBasis: 0, maxWidth: layout.maxWidth }}>
+                        <View style={{ marginHorizontal: 8, marginBottom: 12 }}>
+                            <TaskListView tasks={item.tasks} />
+                        </View>
+                    </View>
+                </View>
+            );
+        }
+        return <MessageView message={item} metadata={props.metadata} sessionId={props.sessionId} />;
+    }, [props.metadata, props.sessionId, view.queuedPromptIds]);
 
     const handleEndReached = useCallback(() => {
-        if (props.hasOlderMessages && !props.isLoadingOlder) {
+        if (props.hasOlderMessages && !props.isLoadingOlder && !props.olderPaused) {
             sync.fetchOlderMessages(props.sessionId);
+        }
+    }, [props.hasOlderMessages, props.isLoadingOlder, props.olderPaused, props.sessionId]);
+
+    const handleLoadOlder = useCallback(() => {
+        if (props.hasOlderMessages && !props.isLoadingOlder) {
+            sync.fetchOlderMessages(props.sessionId, { force: true });
         }
     }, [props.hasOlderMessages, props.isLoadingOlder, props.sessionId]);
 
@@ -186,19 +944,48 @@ const ChatListInternal = React.memo((props: {
      * Long enough to read a clock, short enough that it is gone by the time the reader is reading
      * the conversation again — the label is a peek, not a resident.
      */
+    // In an inverted list offset 0 is the visual bottom. These few points are the whole
+    // "at the bottom" band used to hand the follow back; anything looser keeps following
+    // while the reader is reading the last screenful of a running turn.
+    const BOTTOM_FOLLOW_SLOP = 24;
+    // A drag takes the list over at once, before the first scroll event settles. Any scroll that
+    // leaves the bottom band keeps it taken over — including a programmatic position change,
+    // which is what cache hydration uses to reveal older rows.
+    const handleScrollBeginDrag = useCallback(() => {
+        followNewestRef.current = false;
+    }, []);
     const handleScroll = useCallback((event: NativeSyntheticEvent<NativeScrollEvent>) => {
-        isNearBottomRef.current = event.nativeEvent.contentOffset.y < 80;
+        const offset = event.nativeEvent.contentOffset.y;
+        const atBottom = offset <= BOTTOM_FOLLOW_SLOP;
+        followNewestRef.current = atBottom;
+        setAwayFromLatest((previous) => previous === !atBottom ? previous : !atBottom);
+        props.onScrollOffset?.(offset);
+    }, [props.onScrollOffset]);
+    const resumeFollowIfAtBottom = useCallback((event: NativeSyntheticEvent<NativeScrollEvent>) => {
+        if (event.nativeEvent.contentOffset.y <= BOTTOM_FOLLOW_SLOP) {
+            followNewestRef.current = true;
+            setAwayFromLatest(false);
+        }
+    }, []);
+    const jumpToLatest = useCallback(() => {
+        followNewestRef.current = true;
+        setAwayFromLatest(false);
+        flatListRef.current?.scrollToOffset({ offset: 0, animated: Platform.OS !== 'web' });
     }, []);
 
-    // Auto-scroll to newest messages when new ones arrive, if already near the bottom.
+    // Follow new messages only while the reader has not taken the list over. Appends during a
+    // running turn are frequent; an animated scroll on each one is what made them look like the
+    // page was jumping. With the follow already at the bottom the offset needs no animation.
     useEffect(() => {
         const prev = prevMessagesLengthRef.current;
         const curr = props.messages.length;
         prevMessagesLengthRef.current = curr;
-        if (curr > prev && isNearBottomRef.current && !keyboardVisible.current) {
-            flatListRef.current?.scrollToOffset({ offset: 0, animated: true });
+        if (curr > prev && followNewestRef.current && !keyboardVisible.current) {
+            flatListRef.current?.scrollToOffset({ offset: 0, animated: false });
         }
     }, [rows]);
+
+
 
     // In an inverted FlatList:
     //   ListHeaderComponent → visual bottom (below newest message, above input)
@@ -208,21 +995,43 @@ const ChatListInternal = React.memo((props: {
     const listHeader = useMemo(() => (
         <>
             {props.isFetching && <NewerMessagesLoader />}
-            <ListFooter sessionId={props.sessionId} />
+            {liveTurn && (
+                <LiveTurnSummary startedAt={liveTurn.startedAt} label={liveTurn.label} />
+            )}
+            <QueuedPrompts
+                messages={view.queuedPrompts}
+                metadata={props.metadata}
+                sessionId={props.sessionId}
+            />
+            <ListFooter controlledByUser={props.controlledByUser} />
+            {/* The input floats over the end of the transcript; reserve its
+                height so the newest row can rest above it. */}
+            <View style={{ height: composerInset }} />
         </>
-    ), [props.isFetching, props.sessionId]);
+    ), [props.isFetching, props.controlledByUser, liveTurn, view.queuedPrompts, props.metadata, props.sessionId, composerInset]);
 
     const listFooter = useMemo(() => (
         props.isLoadingOlder
-            ? <><OlderMessagesLoader /><ListHeader /></>
-            : <ListHeader />
-    ), [props.isLoadingOlder]);
+            ? <><OlderMessagesLoader /><ListHeader topExtra={props.topExtra} /></>
+            // `hasOlderMessages` is the gate, not a pause: a conversation whose loaded page fits
+            // the viewport has nothing to scroll, so `onEndReached` never fires and the history
+            // behind it is unreachable without a control. The button is the visual top of the
+            // inverted list, where older messages would appear.
+            : (props.hasOlderMessages || props.olderError || props.olderPaused)
+                ? <><OlderPagingFooter error={props.olderError} onPress={handleLoadOlder} /><ListHeader topExtra={props.topExtra} /></>
+                : <ListHeader topExtra={props.topExtra} />
+    ), [props.hasOlderMessages, props.isLoadingOlder, props.olderError, props.olderPaused, props.topExtra, handleLoadOlder]);
 
     return (
-        <FlatList<ChatRow>
+        <View style={styles.root}>
+            <FlatList<ChatRow>
             ref={flatListRef}
+            testID="chat-list"
             data={rows}
             inverted={true}
+            // Desktop's transcript keeps 14px of the column edge outside its 16px row padding;
+            // new iOS uses its own tighter native gutter.
+            contentContainerStyle={(Platform.OS === 'web' || Platform.OS === 'macos') ? { paddingHorizontal: 14 } : undefined}
             keyExtractor={keyExtractor}
             // No maintainVisibleContentPosition here, deliberately. On an inverted list it defeats
             // windowing: it made the list mount far more cells than `windowSize` allows, and
@@ -238,6 +1047,9 @@ const ChatListInternal = React.memo((props: {
             onEndReached={handleEndReached}
             onEndReachedThreshold={0.3}
             onScroll={handleScroll}
+            onScrollBeginDrag={handleScrollBeginDrag}
+            onScrollEndDrag={resumeFollowIfAtBottom}
+            onMomentumScrollEnd={resumeFollowIfAtBottom}
             scrollEventThrottle={100}
             ListHeaderComponent={listHeader}
             ListFooterComponent={listFooter}
@@ -249,22 +1061,103 @@ const ChatListInternal = React.memo((props: {
             // the window's size, not any one cell.)
             initialNumToRender={8}
             maxToRenderPerBatch={8}
-            updateCellsBatchingPeriod={50}
+            // Mounting a cell is a Fabric subtree (message, markdown, meta row). Batching the
+            // mounts over 100ms rather than 50 halves the number of list commits a fast scroll
+            // produces. Measured on the 2,000-message Hermes lane: completeRoot 713→529/646ms,
+            // createTask 470→409/418ms, frame p95 unchanged at 16.8–17.0ms.
+            updateCellsBatchingPeriod={100}
             windowSize={7}
-        />
+            />
+            {awayFromLatest && props.messages.length > 0 ? (
+                <View pointerEvents="box-none" style={[styles.jumpLayer, { paddingBottom: composerInset + 12 }]}>
+                    <Pressable
+                        testID="jump-latest"
+                        accessibilityRole="button"
+                        accessibilityLabel={t('session.jumpToLatest')}
+                        onPress={jumpToLatest}
+                        style={({ pressed }) => [styles.jumpButton, pressed && styles.jumpButtonPressed]}
+                    >
+                        <Ionicons name="arrow-down-outline" size={16} color={theme.colors.text} />
+                    </Pressable>
+                </View>
+            ) : null}
+        </View>
     )
 });
 
-const styles = StyleSheet.create({
-    dividerRow: {
+const styles = StyleSheet.create((theme) => ({
+    root: {
+        flex: 1,
+    },
+    jumpLayer: {
+        position: 'absolute',
+        top: 0,
+        left: 0,
+        right: 0,
+        bottom: 0,
         alignItems: 'center',
-        paddingVertical: 10,
+        justifyContent: 'flex-end',
     },
-    dividerText: {
-        fontSize: 12,
-        paddingHorizontal: 8,
+    jumpButton: {
+        width: 32,
+        height: 32,
+        borderRadius: 16,
+        alignItems: 'center',
+        justifyContent: 'center',
+        backgroundColor: theme.colors.surfaceHigh,
+        borderWidth: StyleSheet.hairlineWidth,
+        borderColor: theme.colors.divider,
+        shadowColor: '#000',
+        shadowOffset: { width: 0, height: 2 },
+        shadowOpacity: 0.14,
+        shadowRadius: 8,
+        elevation: 4,
+    },
+    jumpButtonPressed: {
+        opacity: 0.6,
+    },
+    olderPaging: {
+        alignItems: 'center',
+        paddingVertical: 12,
+    },
+    olderPagingButton: {
+        paddingHorizontal: 14,
+        paddingVertical: 8,
+    },
+    olderPagingLabel: {
+        fontSize: 13,
+        lineHeight: 18,
+        color: theme.colors.textLink,
+        ...Typography.ui('medium'),
+    },
+    queuedPrompts: {
+        marginTop: 8,
+        marginBottom: 4,
+    },
+    workGroup: {
+        flexDirection: 'row',
+        alignItems: 'center',
+        gap: 6,
+        minHeight: 28,
+        paddingVertical: 4,
+        marginLeft: 16,
+        marginRight: (Platform.OS === 'web' || Platform.OS === 'macos') ? 50 : 16,
+    },
+    workGroupLabel: {
+        fontSize: 14,
+        lineHeight: 20,
+        color: theme.colors.textSecondary,
+        ...Typography.ui('regular'),
+    },
+    toolRunExpand: {
+        marginLeft: 16,
+        marginRight: (Platform.OS === 'web' || Platform.OS === 'macos') ? 50 : 16,
         paddingVertical: 2,
-        borderRadius: 10,
-        overflow: 'hidden',
     },
-});
+    toolRunExpandLabel: {
+        fontSize: 13,
+        lineHeight: 18,
+        color: theme.colors.textSecondary,
+        ...Typography.ui('medium'),
+    },
+}));

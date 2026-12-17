@@ -105,7 +105,9 @@ export type ChannelOperation =
     /** Stop a session, or the daemon. */
     | 'stop'
     /** Run something inside a session — a shell command, a file operation. */
-    | 'exec';
+    | 'exec'
+    /** Install/read a cross-daemon link; only the machine's own channels can carry it. */
+    | 'federation';
 
 /**
  * One channel, as far as anything above it is concerned.

@@ -399,7 +399,7 @@ export type ClaudeSessionOpts = {
     onCompletionEvent?: (message: string) => void,
     onSessionReset?: () => void,
     /** Called when env changed mid-turn — launcher should set this message as pending for re-spawn. */
-    onEnvChanged?: (msg: { message: string; mode: EnhancedMode }) => void;
+    onEnvChanged?: (msg: { message: string; mode: EnhancedMode; meta?: unknown; files?: unknown[] }) => void;
     /** Called when the SDK emits the system init message with model/capability info. */
     onModelInit?: (info: { model: string; version: string; sessionId: string }) => void;
     /** Called when the provider reports that safeguards switched the answering model. */
@@ -698,6 +698,10 @@ export class ClaudeSession {
         } : undefined,
         env: { ...process.env },
         includeHookEvents: true,
+        // Sub-agent transcripts are a first-class surface in Happy: without this the SDK forwards
+        // only the child's tool calls, so the App's agent chat shows a tool card or two and never
+        // the prose or reasoning that produced them.
+        forwardSubagentText: true,
         hooks: {
             // SessionStart hook: forwarded inline when sandbox is enabled (can't
             // use --settings + sandbox together). Mirrors session_hook_forwarder.cjs.
@@ -923,6 +927,44 @@ export class ClaudeSession {
     }
 
     /**
+     * Publish one task lifecycle update from the stream (`task_updated` / `task_notification`).
+     *
+     * Sub-agent status lives in the canonical list, fed through `onBackgroundTasks` by the
+     * launcher; keeping a summary here — even for a foreground agent, which is never shown as a
+     * background task — is what lets a paused or failed child reach the App immediately instead
+     * of waiting for a Stop-hook snapshot or being flattened to "completed" when it disappears.
+     */
+    function emitTaskStatus(taskId: string, status: string, description?: string): void {
+        const existing = backgroundTaskSummaries.get(taskId);
+        const taskCall = existing?.taskCall ?? toolUseIdByTaskId.get(taskId);
+        const toolName = taskCall ? toolNamesByCallId.get(taskCall) : undefined;
+        const type = existing?.type
+            ?? (toolName === 'Agent' || toolName === 'Task' ? 'subagent' : undefined);
+        if (type === undefined) {
+            return;
+        }
+        const next: LiveBackgroundTask = {
+            ...(existing ?? {
+                id: taskId,
+                type,
+                status: 'running',
+                description: description ?? '',
+                startedAt: Date.now(),
+            }),
+            status,
+            ...(description ? { description } : {}),
+            ...(taskCall ? { taskCall } : {}),
+        };
+        backgroundTaskSummaries.set(taskId, next);
+        if (status === 'running' || status === 'pending') {
+            if (existing) liveBackgroundTasks.add(taskId);
+        } else if (existing) {
+            liveBackgroundTasks.delete(taskId);
+        }
+        emitBackgroundTasks();
+    }
+
+    /**
      * The wakeup this session scheduled for itself, if one is pending.
      *
      * Separate from `backgroundTaskSummaries` because the Stop hook's snapshot replaces that set
@@ -972,7 +1014,12 @@ export class ClaudeSession {
         liveBackgroundTasks.clear();
         backgroundTaskSummaries.clear();
         for (const task of tasks) {
-            liveBackgroundTasks.add(task.id);
+            // Paused/pending/finished tasks are not in flight: keeping them out of the live set
+            // lets a deferred stop advance, while the summaries still carry their real status to
+            // the App's sub-agent list.
+            if (task.status === 'running' || task.status === 'pending') {
+                liveBackgroundTasks.add(task.id);
+            }
             backgroundTaskSummaries.set(task.id, mergeTask(previous.get(task.id), task));
         }
         logger.debug(`[claudeRemote] background tasks live: ${liveBackgroundTasks.size}`);
@@ -1040,7 +1087,12 @@ export class ClaudeSession {
             const latestGeneration = opts.getClaudeEnvVarsGeneration();
             if (latestGeneration !== currentGeneration) {
                 logger.debug(`[claudeRemote] Profile env changed (gen ${currentGeneration} → ${latestGeneration}), returning to re-spawn`);
-                opts.onEnvChanged?.({ message: next.message, mode: next.mode });
+                opts.onEnvChanged?.({
+                    message: next.message,
+                    mode: next.mode,
+                    meta: next.meta,
+                    ...((next as { files?: unknown[] }).files !== undefined ? { files: (next as { files?: unknown[] }).files } : {}),
+                });
                 // A process built with the other env is the only thing that can serve this message,
                 // so this session is done, not interrupted. Ending it is also what lets the launcher
                 // reach that replacement — a session that went away with a turn still open would
@@ -1152,24 +1204,18 @@ export class ClaudeSession {
                         }
                         const names = ac.map((b: any) => `${b.type}:${b.name ?? '?'}`).join(', ');
                         logger.debug(`[claudeRemote] ASSISTANT blocks: ${names}`);
-                        // The model has produced something: text or a tool call. Thinking is a
-                        // frame, not a flag that stays on until the whole turn ends — from here
-                        // the tools (or the reader) own the turn. A thinking-only block keeps it.
-                        if (ac.some((block: any) => block?.type === 'text' || block?.type === 'tool_use')) {
-                            updateThinking(false);
-                        }
+                        // Presence stays true for the whole foreground turn, through tool output
+                        // and further tool rounds; the SDK result is the turn boundary.
                     }
                 }
                 logger.debugLargeJson(`[claudeRemote] Message ${message.type}`, message);
                 if (message.type === 'user') {
                     const content = (message as any).message?.content;
-                    let sawToolResult = false;
                     if (Array.isArray(content)) {
                         for (const block of content) {
                             if (block?.type !== 'tool_result' || typeof block.tool_use_id !== 'string') {
                                 continue;
                             }
-                            sawToolResult = true;
                             const provisional = displayCrons.get(block.tool_use_id);
                             if (!provisional) {
                                 continue;
@@ -1184,11 +1230,6 @@ export class ClaudeSession {
                             }
                             emitDisplayCrons();
                         }
-                    }
-                    // The result is in the model's hands; it is generating the next step. This is
-                    // the matching start frame for the tool call that stopped thinking above.
-                    if (sawToolResult) {
-                        updateThinking(true);
                     }
                     logger.debug(`[claudeRemote] USER echo origin=${JSON.stringify((message as any).origin)} cronId=${(message as any).cronId} content=${JSON.stringify((message as any).message?.content)?.slice(0, 120)}`);
                 }
@@ -1294,26 +1335,49 @@ export class ClaudeSession {
                 // incremental set does not catch.
                 if (message.type === 'system' && message.subtype === 'task_started') {
                     const started = message as TaskStartedFrame;
-                    const deadlineAt = started.tool_use_id ? toolDeadlineByCallId.get(started.tool_use_id) : undefined;
+                    // A resumed background agent reports the same task_id with a fresh tool_use_id
+                    // (the resuming SendMessage call, or a new launch frame). The sub-agent's
+                    // stream and canonical record stay joined to the original Agent call, so
+                    // overwriting the map would park the running status on a taskCall no record
+                    // carries and leave the agent looking completed while it runs.
+                    const mappedCall = started.task_id !== undefined
+                        ? toolUseIdByTaskId.get(started.task_id)
+                        : undefined;
+                    const taskCall = mappedCall ?? started.tool_use_id;
+                    const deadlineAt = taskCall ? toolDeadlineByCallId.get(taskCall) : undefined;
                     const task = backgroundTaskFromStarted(
-                        started,
-                        started.tool_use_id ? toolNamesByCallId.get(started.tool_use_id) : undefined,
+                        taskCall === started.tool_use_id ? started : { ...started, tool_use_id: taskCall },
+                        taskCall ? toolNamesByCallId.get(taskCall) : undefined,
                         deadlineAt,
                         Date.now(),
                     );
+                    if (started.task_id !== undefined && taskCall !== undefined && mappedCall === undefined) {
+                        toolUseIdByTaskId.set(started.task_id, taskCall);
+                    }
                     if (task) {
                         liveBackgroundTasks.add(task.id);
-                        if (started.tool_use_id !== undefined) {
-                            toolUseIdByTaskId.set(task.id, started.tool_use_id);
-                        }
                         backgroundTaskSummaries.set(task.id, task);
                         emitBackgroundTasks();
                     }
                 }
+                if (message.type === 'system' && message.subtype === 'task_updated') {
+                    const updated = message as { task_id?: string; patch?: { status?: string; description?: string } };
+                    if (updated.task_id && updated.patch?.status) {
+                        emitTaskStatus(updated.task_id, updated.patch.status, updated.patch.description);
+                        if (stopDeferred && liveBackgroundTasks.size === 0) scheduleDeferredStop();
+                    }
+                }
                 if (message.type === 'system' && message.subtype === 'task_notification') {
-                    const settled = (message as { task_id?: string }).task_id;
-                    if (settled && liveBackgroundTasks.delete(settled)) {
+                    const notified = message as { task_id?: string; status?: string; summary?: string };
+                    const settled = notified.task_id;
+                    if (settled) {
+                        if (notified.status) {
+                            // `summary` is the task's output digest, not its title; keep the
+                            // description the launch or snapshot already gave it.
+                            emitTaskStatus(settled, notified.status);
+                        }
                         backgroundTaskSummaries.delete(settled);
+                        liveBackgroundTasks.delete(settled);
                         emitBackgroundTasks();
                         if (stopDeferred && liveBackgroundTasks.size === 0) scheduleDeferredStop();
                     }

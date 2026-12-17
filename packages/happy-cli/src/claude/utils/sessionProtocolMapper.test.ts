@@ -4,7 +4,9 @@ import { describe, expect, it } from 'vitest';
 import { createId, isCuid } from '@paralleldrive/cuid2';
 import {
     closeClaudeTurnWithStatus,
+    hydrateClaudeSubagentState,
     mapClaudeLogMessageToSessionEnvelopes,
+    takeClaudeSubagentMetadata,
     type ClaudeSessionProtocolState,
 } from './sessionProtocolMapper';
 
@@ -484,6 +486,74 @@ describe('mapClaudeLogMessageToSessionEnvelopes', () => {
         expect(state.taskCallBySubagent?.get(sessionSubagent!)).toBe('task-create-call-1');
     });
 
+    it('collects hidden Task launch prompt, inherited startup model and the child actual model', () => {
+        const state: ClaudeSessionProtocolState = { currentTurnId: 'turn-1' };
+        mapClaudeLogMessageToSessionEnvelopes({
+            type: 'assistant',
+            uuid: 'a-task-1',
+            message: {
+                role: 'assistant',
+                model: 'claude-opus-5-5',
+                content: [{
+                    type: 'tool_use',
+                    id: 'task-1',
+                    name: 'Task',
+                    input: { description: 'Audit', prompt: 'Audit the parser for edge cases' },
+                }],
+            },
+        } as any, state);
+
+        const streamId = state.providerSubagentToSessionSubagent?.get('task-1');
+        expect(streamId).toBeDefined();
+        expect(takeClaudeSubagentMetadata(state)).toEqual([{
+            id: streamId,
+            prompt: 'Audit the parser for edge cases',
+            startModel: 'claude-opus-5-5',
+        }]);
+
+        mapClaudeLogMessageToSessionEnvelopes({
+            type: 'assistant',
+            uuid: 'a-task-child',
+            parent_tool_use_id: 'task-1',
+            message: {
+                role: 'assistant',
+                model: 'claude-sonnet-4-5',
+                content: [{ type: 'text', text: 'checking' }],
+            },
+        } as any, state);
+
+        expect(takeClaudeSubagentMetadata(state)).toEqual([{
+            id: streamId,
+            prompt: 'Audit the parser for edge cases',
+            startModel: 'claude-opus-5-5',
+            model: 'claude-sonnet-4-5',
+        }]);
+    });
+
+    it('lets an explicit Agent model override the inherited main model', () => {
+        const state: ClaudeSessionProtocolState = { currentTurnId: 'turn-1' };
+        mapClaudeLogMessageToSessionEnvelopes({
+            type: 'assistant',
+            uuid: 'a-agent-model',
+            message: {
+                role: 'assistant',
+                model: 'claude-opus-5-5',
+                content: [{
+                    type: 'tool_use',
+                    id: 'agent-1',
+                    name: 'Agent',
+                    input: { description: 'Audit', prompt: 'Audit it', model: 'sonnet' },
+                }],
+            },
+        } as any, state);
+        const streamId = state.providerSubagentToSessionSubagent?.get('agent-1');
+        expect(takeClaudeSubagentMetadata(state)).toEqual([{
+            id: streamId,
+            prompt: 'Audit it',
+            startModel: 'sonnet',
+        }]);
+    });
+
     it('marks a turn opened by a synthetic tool round', () => {
         const result = mapClaudeLogMessageToSessionEnvelopes({
             type: 'user',
@@ -709,6 +779,83 @@ describe('mapClaudeLogMessageToSessionEnvelopes', () => {
             return envelope.ev.t === 'tool-call-end'
                 && envelope.ev.call === 'task-2';
         })).toBe(true);
+    });
+
+    it("keeps a background child's identity across turns and never opens a main turn for it", () => {
+        const state: ClaudeSessionProtocolState = { currentTurnId: null };
+        mapClaudeLogMessageToSessionEnvelopes({
+            type: 'assistant',
+            uuid: 'a-launch',
+            message: {
+                role: 'assistant',
+                content: [{
+                    type: 'tool_use',
+                    id: 'call-bg',
+                    name: 'Agent',
+                    input: { description: 'Background work', prompt: 'go' },
+                }],
+            },
+        } as any, state);
+        const mappedSubagent = state.providerSubagentToSessionSubagent?.get('call-bg');
+        expect(mappedSubagent).toBeTruthy();
+        expect(state.taskCallBySubagent?.get(mappedSubagent!)).toBe('call-bg');
+
+        const first = mapClaudeLogMessageToSessionEnvelopes({
+            type: 'assistant',
+            uuid: 'a-child-1',
+            parent_tool_use_id: 'call-bg',
+            message: { role: 'assistant', content: [{ type: 'text', text: 'child one' }] },
+        } as any, state);
+        expect(first.envelopes.some((e) => e.ev.t === 'start' && e.subagent === mappedSubagent)).toBe(true);
+        const turn = first.currentTurnId;
+        expect(turn).toBeTruthy();
+
+        // The parent turn ends; a background child can still emit in a later turn.
+        const ended = closeClaudeTurnWithStatus(state, 'completed');
+        expect(ended.envelopes.some((e) => e.ev.t === 'turn-end')).toBe(true);
+        expect(state.providerSubagentToSessionSubagent?.get('call-bg')).toBe(mappedSubagent);
+
+        const later = mapClaudeLogMessageToSessionEnvelopes({
+            type: 'assistant',
+            uuid: 'a-child-2',
+            parent_tool_use_id: 'call-bg',
+            message: { role: 'assistant', content: [{ type: 'text', text: 'child two' }] },
+        } as any, state);
+        expect(later.currentTurnId).toBeNull();
+        expect(later.envelopes.some((e) => e.ev.t === 'turn-start')).toBe(false);
+        expect(later.envelopes).toEqual([
+            expect.objectContaining({
+                subagent: mappedSubagent,
+                taskCall: 'call-bg',
+                ev: { t: 'text', text: 'child two' },
+            }),
+        ]);
+        expect(later.envelopes[0].turn).toBeUndefined();
+    });
+
+    it('resumes a persisted background sub-agent under its existing stream id after restart', () => {
+        const state: ClaudeSessionProtocolState = { currentTurnId: null };
+        const existingId = createId();
+        hydrateClaudeSubagentState(state, [{
+            id: existingId,
+            taskCall: 'call-old',
+            description: 'Background work',
+            status: 'interrupted',
+            startedAt: 1,
+            updatedAt: 2,
+        }]);
+
+        const resumed = mapClaudeLogMessageToSessionEnvelopes({
+            type: 'assistant',
+            uuid: 'a-child-after-restart',
+            parent_tool_use_id: 'call-old',
+            message: { role: 'assistant', content: [{ type: 'text', text: 'continuing' }] },
+        } as any, state);
+
+        expect(resumed.envelopes).toEqual(expect.arrayContaining([
+            expect.objectContaining({ subagent: existingId, taskCall: 'call-old', ev: { t: 'start' } }),
+            expect.objectContaining({ subagent: existingId, taskCall: 'call-old', ev: { t: 'text', text: 'continuing' } }),
+        ]));
     });
 
     it('drops the result fields the App never draws for an edit', () => {

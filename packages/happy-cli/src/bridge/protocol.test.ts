@@ -38,6 +38,11 @@ describe('parseBridgeInboundTurn', () => {
         expect(parseBridgeInboundTurn({ ...TURN, replyTo: 'm-0' })).toEqual({ ...TURN, replyTo: 'm-0' });
     });
 
+    it('accepts a happy-agent peer', () => {
+        const happy = { ...TURN, from: { peerId: 'happy-1', agent: 'happy-agent' } };
+        expect(parseBridgeInboundTurn(happy)).toEqual(happy);
+    });
+
     it('rejects a turn without an id, a sender or text', () => {
         expect(parseBridgeInboundTurn({ from: TURN.from, text: 'x' })).toBeNull();
         expect(parseBridgeInboundTurn({ msgId: 'm-1', text: 'x' })).toBeNull();

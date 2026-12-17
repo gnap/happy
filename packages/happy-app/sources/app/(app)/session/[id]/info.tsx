@@ -1,19 +1,25 @@
 import React, { useCallback, useEffect, useState } from 'react';
-import { View, Text, Animated } from 'react-native';
-import { useRouter, useLocalSearchParams } from 'expo-router';
+import { View, Text, Platform, Pressable } from 'react-native';
+import { Stack, useRouter, useLocalSearchParams } from 'expo-router';
+import { isRunningOnMac } from '@/utils/platform';
 import { Ionicons } from '@expo/vector-icons';
 import { Typography } from '@/constants/Typography';
 import { Item } from '@/components/Item';
 import { ItemGroup } from '@/components/ItemGroup';
 import { ItemList } from '@/components/ItemList';
 import { Avatar } from '@/components/Avatar';
-import { useDaemonVersions, useSession, useIsDataReady, useSessionMessages, useMachine, useSessionDesktop, useSessionRuntimeEntry } from '@/sync/storage';
+import { storage, useDaemonVersions, useSession, useIsDataReady, useSessionMessages, useMachine, useSessionDesktop, useSessionRuntimeEntry, useSetting } from '@/sync/storage';
 import { sync, type ChannelReason } from '@/sync/sync';
 import { useSessionChannel } from '@/hooks/useSessionChannel';
 import { CHANNEL_ICONS } from '@/sync/machinePresence';
 import { getSessionName, useSessionStatus, formatOSPlatform, formatPathRelativeToHome, getSessionAvatarId, sessionRuntimeStatusText } from '@/utils/sessionUtils';
+import { agentPresentation } from '@/components/AgentTurnRow';
+import { getAvailablePermissionModes, getSessionModelName, resolveCurrentOption } from '@/components/modelModeOptions';
+import { getBuiltInProfile, getProfilesForAgent } from '@/sync/profileUtils';
+import { SANDBOX_ISOLATION_LABELS, type SandboxIsolationLevel } from '@/components/AgentInput';
 import { sessionRuntimeDisplay } from '@/utils/sessionRuntimeStatus';
 import { sessionIsRestarting } from '@/utils/sessionRestart';
+import { resolveSessionModelIdentity } from '@/utils/sessionModelLabel';
 import * as Clipboard from 'expo-clipboard';
 import { Modal } from '@/modal';
 import { sessionArchive, sessionDelete, sessionRestart } from '@/sync/ops';
@@ -28,6 +34,31 @@ import { HappyError } from '@/utils/errors';
 import { getCachedLastSeq, subscribeToCachedLastSeq } from '@/sync/cache/messageCache';
 import type { SessionChannel } from '@/sync/lan/types';
 import { getBitmapSegments } from '@/sync/cacheSegment';
+import { nativeMenuAnchor, showNativeMenuOrFallback, type NativeMenuItem } from '@/utils/nativeMenu';
+
+function formatCompactTokens(value: number): string {
+    if (value >= 1_000_000) return `${(value / 1_000_000).toFixed(2)}M`;
+    if (value >= 1_000) return `${(value / 1_000).toFixed(1)}K`;
+    return String(value);
+}
+
+function usageContextLine(usage: NonNullable<Session['latestUsage']>): string {
+    const used = formatCompactTokens(usage.contextSize);
+    const window = usage.contextWindowTokens;
+    if (usage.contextPct !== undefined && window !== undefined && window > 0) {
+        return `${usage.contextPct}% · ${used} / ${formatCompactTokens(window)}`;
+    }
+    if (window !== undefined && window > 0) {
+        return `${used} / ${formatCompactTokens(window)}`;
+    }
+    return used;
+}
+
+function usageTokenLine(usage: NonNullable<Session['latestUsage']>): string {
+    return formatCompactTokens(
+        usage.inputTokens + usage.outputTokens + usage.cacheRead + usage.cacheCreation,
+    );
+}
 
 function channelReasonText(reason: ChannelReason): string {
     switch (reason) {
@@ -40,45 +71,6 @@ function channelReasonText(reason: ChannelReason): string {
         case 'server-down-relay': return t('sessionInfo.channelWhyServerDownRelay');
         default: return t('sessionInfo.channelWhyUnknown');
     }
-}
-
-// Animated status dot component
-function StatusDot({ color, isPulsing, size = 8 }: { color: string; isPulsing?: boolean; size?: number }) {
-    const pulseAnim = React.useRef(new Animated.Value(1)).current;
-
-    React.useEffect(() => {
-        if (isPulsing) {
-            Animated.loop(
-                Animated.sequence([
-                    Animated.timing(pulseAnim, {
-                        toValue: 0.3,
-                        duration: 1000,
-                        useNativeDriver: true,
-                    }),
-                    Animated.timing(pulseAnim, {
-                        toValue: 1,
-                        duration: 1000,
-                        useNativeDriver: true,
-                    }),
-                ])
-            ).start();
-        } else {
-            pulseAnim.setValue(1);
-        }
-    }, [isPulsing, pulseAnim]);
-
-    return (
-        <Animated.View
-            style={{
-                width: size,
-                height: size,
-                borderRadius: size / 2,
-                backgroundColor: color,
-                opacity: pulseAnim,
-                marginRight: 4,
-            }}
-        />
-    );
 }
 
 /**
@@ -181,9 +173,18 @@ function SessionInfoContent({ session }: { session: Session }) {
     const desktop = useSessionDesktop(session.id);
     const { theme } = useUnistyles();
     const router = useRouter();
+    // The native screen's bar is clear over the page and lets iOS 26's soft scroll edge be the
+    // shade as the list moves under it (`HeaderBar.appearance` in the native client). On older
+    // iOS there is no scroll edge, so the same bar keeps a real system material instead of letting
+    // content run under a clear strip. The wide layout keeps its flat header.
+    const nativeIosHeader = Platform.OS === 'ios' && !isRunningOnMac();
+    const iosMajorVersion = nativeIosHeader ? parseInt(String(Platform.Version), 10) : 0;
     const devModeEnabled = __DEV__;
     const sessionName = getSessionName(session);
     const sessionStatus = useSessionStatus(session);
+    const canUseProfiles = true;
+    const canUseSandbox = true;
+    const canRestart = true;
     /**
      * What the owning machine last said about this session's lifecycle, and what that adds up to.
      *
@@ -205,16 +206,121 @@ function SessionInfoContent({ session }: { session: Session }) {
     const channelSubtitle = channel.pinned
         ? t('sessionInfo.channelPinned')
         : `${t('sessionInfo.channelAuto')} · ${channelReasonText(channel.reason)}`;
-    const handleChooseChannel = useCallback(() => {
+    // Session-level choices live here, where the composer no longer has room for them.
+    const customProfiles = useSetting('profiles');
+    const flavor = session.metadata?.flavor;
+    const agentType = flavor === 'codex' ? 'codex'
+        : flavor === 'gemini' ? 'gemini'
+            : flavor === 'agy' ? 'agy'
+                : flavor === 'cursor' || flavor === 'cursor-acp' ? flavor
+                    : flavor === 'claude' ? 'claude'
+                        : undefined;
+    const availableProfiles = getProfilesForAgent(customProfiles, agentType);
+    const currentProfile = session.profileId
+        ? availableProfiles.find((profile) => profile.id === session.profileId)
+            ?? getBuiltInProfile(session.profileId)
+        : null;
+    const availablePermissionModes = getAvailablePermissionModes(flavor, session.metadata, t);
+    const currentPermissionMode = resolveCurrentOption(availablePermissionModes, [
+        session.permissionMode,
+        session.metadata?.currentOperatingModeCode,
+    ]);
+    const handleChooseProfile = useCallback((event?: unknown) => {
+        const apply = (profileId: string | null) => {
+            storage.getState().updateSessionProfileId(session.id, profileId);
+            sync.applySettings({ lastUsedProfile: profileId });
+        };
+        const items: NativeMenuItem[] = [
+            ...availableProfiles.map((profile) => ({
+                id: `profile-${profile.id}`,
+                label: profile.name,
+                checked: currentProfile?.id === profile.id,
+                onSelect: () => apply(profile.id),
+            })),
+            { separator: true },
+            {
+                id: 'profile-none',
+                label: t('agentInput.profile.none'),
+                checked: !session.profileId,
+                onSelect: () => apply(null),
+            },
+        ];
+        showNativeMenuOrFallback(items, nativeMenuAnchor(event), () => {
+            Modal.alert(t('agentInput.profile.title'), undefined, [
+                ...availableProfiles.map((profile) => ({
+                    text: profile.name,
+                    onPress: () => apply(profile.id),
+                })),
+                {
+                    text: t('agentInput.profile.none'),
+                    onPress: () => apply(null),
+                },
+                { text: t('common.cancel'), style: 'cancel' as const },
+            ]);
+        });
+    }, [availableProfiles, currentProfile?.id, session.id, session.profileId]);
+    const handleChoosePermissionMode = useCallback((event?: unknown) => {
+        const choose = (key: typeof availablePermissionModes[number]['key']) => {
+            storage.getState().updateSessionPermissionMode(session.id, key);
+        };
+        const items: NativeMenuItem[] = availablePermissionModes.map((mode) => ({
+            id: `permission-${mode.key}`,
+            label: mode.name,
+            checked: currentPermissionMode?.key === mode.key,
+            onSelect: () => choose(mode.key),
+        }));
+        showNativeMenuOrFallback(items, nativeMenuAnchor(event), () => {
+            Modal.alert(t('agentInput.permissionMode.title'), undefined, [
+                ...availablePermissionModes.map((mode) => ({
+                    text: mode.name,
+                    onPress: () => choose(mode.key),
+                })),
+                { text: t('common.cancel'), style: 'cancel' as const },
+            ]);
+        });
+    }, [availablePermissionModes, currentPermissionMode?.key, session.id]);
+    const currentSandboxIsolation = (session.sandboxIsolation ?? 'off') as SandboxIsolationLevel;
+    const handleChooseSandboxIsolation = useCallback((event?: unknown) => {
+        const choose = (level: SandboxIsolationLevel) => {
+            storage.getState().updateSessionSandboxIsolation(session.id, level);
+        };
+        const items: NativeMenuItem[] = (Object.entries(SANDBOX_ISOLATION_LABELS) as [SandboxIsolationLevel, string][]).map(([level, label]) => ({
+            id: `sandbox-${level}`,
+            label,
+            checked: level === currentSandboxIsolation,
+            onSelect: () => choose(level),
+        }));
+        showNativeMenuOrFallback(items, nativeMenuAnchor(event), () => {
+            Modal.alert(t('sandbox.isolationTitle'), undefined, [
+                ...(Object.entries(SANDBOX_ISOLATION_LABELS) as [SandboxIsolationLevel, string][]).map(([level, label]) => ({
+                    text: label,
+                    onPress: () => choose(level),
+                })),
+                { text: t('common.cancel'), style: 'cancel' as const },
+            ]);
+        });
+    }, [currentSandboxIsolation, session.id]);
+    const handleChooseChannel = useCallback((event?: unknown) => {
         const current = channel.pinned ? channel.channel : null;
-        const mark = (value: SessionChannel | null, label: string) => (current === value ? `✓ ${label}` : label);
-        Modal.alert(t('sessionInfo.connectionStatus'), undefined, [
-            { text: mark(null, t('sessionInfo.channelAuto')), onPress: () => sync.setSessionChannel(session.id, null) },
-            { text: mark('lan', t('status.lan')), onPress: () => sync.setSessionChannel(session.id, 'lan') },
-            { text: mark('relay', t('sessionInfo.channelRelay')), onPress: () => sync.setSessionChannel(session.id, 'relay') },
-            { text: mark('server', t('sessionInfo.channelServer')), onPress: () => sync.setSessionChannel(session.id, 'server') },
-            { text: t('common.cancel'), style: 'cancel' },
-        ]);
+        const choose = (value: SessionChannel | null) => {
+            sync.setSessionChannel(session.id, value);
+        };
+        const items: NativeMenuItem[] = [
+            { id: 'channel-auto', label: t('sessionInfo.channelAuto'), checked: current === null, onSelect: () => choose(null) },
+            { id: 'channel-lan', label: t('status.lan'), checked: current === 'lan', onSelect: () => choose('lan') },
+            { id: 'channel-relay', label: t('sessionInfo.channelRelay'), checked: current === 'relay', onSelect: () => choose('relay') },
+            { id: 'channel-server', label: t('sessionInfo.channelServer'), checked: current === 'server', onSelect: () => choose('server') },
+        ];
+        showNativeMenuOrFallback(items, nativeMenuAnchor(event), () => {
+            const mark = (value: SessionChannel | null, label: string) => (current === value ? `✓ ${label}` : label);
+            Modal.alert(t('sessionInfo.connectionStatus'), undefined, [
+                { text: mark(null, t('sessionInfo.channelAuto')), onPress: () => choose(null) },
+                { text: mark('lan', t('status.lan')), onPress: () => choose('lan') },
+                { text: mark('relay', t('sessionInfo.channelRelay')), onPress: () => choose('relay') },
+                { text: mark('server', t('sessionInfo.channelServer')), onPress: () => choose('server') },
+                { text: t('common.cancel'), style: 'cancel' },
+            ]);
+        });
     }, [channel.pinned, channel.channel, session.id]);
     const { cachedBitmap, oldestSeq, newestSeq } = useSessionMessages(session.id);
     
@@ -339,9 +445,14 @@ function SessionInfoContent({ session }: { session: Session }) {
         // instead of replacing the process a second time. It is the *observed* generation, not the
         // log's newest want — during a restart the want is one ahead of the process, and sending
         // that would read as a caller ahead of the machine.
+        //
+        // Zero means this device has no generation (a server-imported or local-first row), not
+        // "the process is at generation zero". Sending it to a machine that has actually observed
+        // generation 4 reads as a stale repeat and is refused as already applied.
+        const observedGeneration = runtime?.observedGeneration;
         const result = await sessionRestart(session.id, session.metadata.machineId, {
             ...(inDesktop ? { requiresDesktop: true } : {}),
-            ...(runtime?.observedGeneration !== undefined ? { generation: runtime.observedGeneration } : {}),
+            ...(observedGeneration !== undefined && observedGeneration > 0 ? { generation: observedGeneration } : {}),
         });
         if (!result.success) {
             throw new HappyError(result.error || t('sessionInfo.failedToRestartSession'), false);
@@ -422,6 +533,28 @@ function SessionInfoContent({ session }: { session: Session }) {
         );
     }, [performRebuildCache]);
 
+    /**
+     * The bar's overflow entry. The native screen keeps its loading diagnostics there so they stay
+     * reachable when the body never shows; ours always shows, so the same spot carries the two
+     * recovery actions that would otherwise be buried in the list: rebuild the cache and copy the
+     * facts a bug report needs.
+     */
+    const handleOpenHeaderActions = useCallback((event?: unknown) => {
+        const items: NativeMenuItem[] = [
+            { id: 'rebuild-cache', label: t('sessionInfo.rebuildMessageCache'), onSelect: handleRebuildMessageCache },
+            { id: 'copy-metadata', label: t('sessionInfo.copyMetadata'), onSelect: () => { void handleCopyMetadata(); } },
+            { id: 'copy-session-id', label: t('sessionInfo.happySessionId'), onSelect: () => { void handleCopySessionId(); } },
+        ];
+        showNativeMenuOrFallback(items, nativeMenuAnchor(event), () => {
+            Modal.alert(t('sessionInfo.quickActions'), undefined, [
+                { text: t('sessionInfo.rebuildMessageCache'), onPress: handleRebuildMessageCache },
+                { text: t('sessionInfo.copyMetadata'), onPress: handleCopyMetadata },
+                { text: t('sessionInfo.happySessionId'), onPress: handleCopySessionId },
+                { text: t('common.cancel'), style: 'cancel' as const },
+            ]);
+        });
+    }, [handleRebuildMessageCache, handleCopyMetadata, handleCopySessionId]);
+
     const formatDate = useCallback((timestamp: number) => {
         return new Date(timestamp).toLocaleString();
     }, []);
@@ -436,33 +569,121 @@ function SessionInfoContent({ session }: { session: Session }) {
         }
     }, []);
 
+    /**
+     * The two model facts the session holds: what the SDK was configured with
+     * at init, and what the latest result says actually answered. The header
+     * draws the result; this page is where both are visible together.
+     */
+    const modelIdentity = resolveSessionModelIdentity({
+        usageModel: session.latestUsage?.model,
+        modelKey: session.latestUsage?.modelKey,
+        configuredModel: session.metadata?.sessionModel,
+        fallbackOriginalModel: session.metadata?.modelFallback?.originalModel,
+        fallbackModel: session.metadata?.modelFallback?.fallbackModel,
+    });
+    /** Both sides of a mismatch, not just the model that answered. */
+    const modelMismatchLabel = (() => {
+        const answered = modelIdentity.resultKey ?? modelIdentity.resultModel;
+        if (!modelIdentity.mismatch || !answered) {
+            return t('sessionInfo.modelLabel');
+        }
+        const baseline = modelIdentity.fallbackFrom ?? modelIdentity.initModel;
+        return baseline ? `${baseline} → ${answered}` : `→ ${answered}`;
+    })();
+
     return (
         <>
-            <ItemList>
-                {/* Session Header */}
-                <View style={{ maxWidth: layout.maxWidth, alignSelf: 'center', width: '100%' }}>
-                    <View style={{ alignItems: 'center', paddingVertical: 24, backgroundColor: theme.colors.surface, marginBottom: 8, borderRadius: 12, marginHorizontal: 16, marginTop: 16 }}>
-                        <Avatar id={getSessionAvatarId(session)} size={80} monochrome={!sessionStatus.isLive} flavor={session.metadata?.flavor} />
+            <Stack.Screen
+                options={{
+                    // Kept on the bar rather than repeated in the list: the native screen puts its
+                    // recovery actions in an overflow menu for exactly the moment the body is the
+                    // thing that cannot tell you what went wrong.
+                    headerRight: () => (
+                        <Pressable
+                            testID="session-info-actions"
+                            onPress={handleOpenHeaderActions}
+                            hitSlop={12}
+                            accessibilityRole="button"
+                            accessibilityLabel={t('sessionInfo.quickActions')}
+                            style={{ paddingHorizontal: 8, paddingVertical: 4 }}
+                        >
+                            <Ionicons name="ellipsis-horizontal" size={22} color={theme.colors.header.tint} />
+                        </Pressable>
+                    ),
+                    ...(nativeIosHeader ? {
+                        headerTransparent: true,
+                        headerStyle: { backgroundColor: 'transparent' },
+                        ...(iosMajorVersion >= 26
+                            ? { scrollEdgeEffects: { top: 'soft' as const } }
+                            : { headerBlurEffect: 'systemMaterial' as const }),
+                    } : {}),
+                }}
+            />
+            <ItemList testID="session-info">
+                {/* Session Header — the profile head of the unified session detail. */}
+                <View style={{ maxWidth: layout.maxWidth, alignSelf: 'center', width: '100%', paddingHorizontal: 16 }}>
+                    <View style={{ alignItems: 'center', paddingTop: 12, paddingBottom: 24 }}>
+                        <Avatar id={getSessionAvatarId(session)} size={88} monochrome={!sessionStatus.isLive} flavor={session.metadata?.flavor} />
                         <Text style={{
-                            fontSize: 20,
-                            fontWeight: '600',
-                            marginTop: 12,
+                            fontSize: 28,
+                            lineHeight: 34,
+                            marginTop: 14,
                             textAlign: 'center',
                             color: theme.colors.text,
-                            ...Typography.default('semiBold')
+                            ...Typography.ui('medium')
                         }}>
                             {sessionName}
                         </Text>
-                        <View style={{ flexDirection: 'row', alignItems: 'center', marginTop: 8 }}>
-                            <StatusDot color={sessionStatus.statusDotColor} isPulsing={sessionStatus.isPulsing} size={10} />
-                            <Text style={{
-                                fontSize: 15,
-                                color: sessionStatus.statusColor,
-                                fontWeight: '500',
-                                ...Typography.default()
+                        <Text testID="session-info-subtitle" style={{
+                            fontSize: 17,
+                            lineHeight: 22,
+                            marginTop: 2,
+                            textAlign: 'center',
+                            color: theme.colors.textSecondary,
+                            ...Typography.ui('regular')
+                        }}>
+                            {agentPresentation(session.metadata?.flavor).name} · {sessionStatus.statusText}
+                        </Text>
+                        <View testID="session-info-tiles" style={{ flexDirection: 'row', gap: 10, marginTop: 24, alignSelf: 'stretch' }}>
+                            <View testID="session-info-tile-model" style={{
+                                flex: 1, height: 80, borderRadius: 22, backgroundColor: theme.colors.surface,
+                                paddingHorizontal: 16, justifyContent: 'center',
                             }}>
-                                {sessionStatus.statusText}
-                            </Text>
+                                <Text numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.6} style={{
+                                    fontSize: 24,
+                                    color: modelIdentity.mismatch ? theme.colors.textDestructive : theme.colors.text,
+                                    ...Typography.ui('semiBold'),
+                                }}>
+                                    {getSessionModelName(session.metadata, session.modelMode, t) ?? t('profiles.defaultModel')}
+                                </Text>
+                                <Text
+                                    testID={modelIdentity.mismatch ? 'session-info-model-mismatch' : undefined}
+                                    numberOfLines={1}
+                                    adjustsFontSizeToFit
+                                    minimumFontScale={0.7}
+                                    style={{
+                                        fontSize: 13,
+                                        color: modelIdentity.mismatch ? theme.colors.textDestructive : theme.colors.textSecondary,
+                                        marginTop: 2,
+                                        ...Typography.ui('regular'),
+                                    }}
+                                >
+                                    {modelMismatchLabel}
+                                </Text>
+                            </View>
+                            <View testID="session-info-tile-created" style={{
+                                flex: 1, height: 80, borderRadius: 22, backgroundColor: theme.colors.surface,
+                                paddingHorizontal: 16, justifyContent: 'center',
+                            }}>
+                                <Text numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.6} style={{
+                                    fontSize: 24, color: theme.colors.text, ...Typography.ui('semiBold'),
+                                }}>
+                                    {formatDate(session.createdAt)}
+                                </Text>
+                                <Text style={{ fontSize: 13, color: theme.colors.textSecondary, marginTop: 2, ...Typography.ui('regular') }}>
+                                    {t('sessionInfo.created')}
+                                </Text>
+                            </View>
                         </View>
                     </View>
                 </View>
@@ -480,51 +701,96 @@ function SessionInfoContent({ session }: { session: Session }) {
                     </ItemGroup>
                 )}
 
-                {/* What the machine says it is doing, when it says anything. An older daemon
-                    contributes no entry at all, which is why the group is absent rather than
-                    showing zeros. */}
-                {runtime && (
-                    <ItemGroup title={t('sessionInfo.machineStatus')}>
+                <ItemGroup title={t('session.sessionSettings')}>
+                    {canUseProfiles && (
                         <Item
-                            title={runtimeDisplay
-                                ? sessionRuntimeStatusText(runtimeDisplay)
-                                : runtime.phase ?? t('status.unknown')}
-                            subtitle={[
-                                // The want, the observed phase, then the two revisions behind
-                                // them: the machine's own values rather than a sentence about
-                                // them, so a wrong verdict can be traced to the field that is wrong.
-                                runtime.desiredLifecycle,
-                                runtimeDisplay && runtime.phase ? runtime.phase : undefined,
-                                t('sessionInfo.machineStatusDetail', {
-                                    generation: runtime.generation ?? 0,
-                                    observed: runtime.observedGeneration ?? 0,
-                                }),
-                            ].filter(Boolean).join(' · ')}
-                            subtitleLines={0}
-                            icon={<Ionicons
-                                name={runtimeDisplay?.kind === 'blocked'
-                                    ? 'alert-circle-outline'
-                                    : runtimeDisplay?.kind === 'applying'
-                                        ? 'sync-circle-outline'
-                                        : runtime.divergence !== undefined
-                                            // A want the reader stopped drawing because it went
-                                            // stale is not the same as a settled one: the phase
-                                            // shown is the last thing the machine said.
-                                            ? 'ellipse-outline'
-                                            : 'checkmark-circle-outline'}
-                                size={29}
-                                color={runtimeDisplay?.kind === 'blocked'
-                                    ? '#FF3B30'
-                                    : runtimeDisplay?.kind === 'applying'
-                                        ? '#007AFF'
-                                        : runtime.divergence !== undefined
-                                            ? '#8E8E93'
-                                            : '#34C759'}
-                            />}
+                            title={currentProfile?.name ?? t('agentInput.profile.none')}
+                            subtitle={t('agentInput.profileLabel')}
+                            icon={<Ionicons name="person-outline" size={29} color="#007AFF" />}
+                            onPress={handleChooseProfile}
+                        />
+                    )}
+                    {(
+                        <Item
+                            title={currentPermissionMode?.name ?? t('agentInput.permissionMode.default')}
+                            subtitle={currentPermissionMode?.description ?? t('agentInput.permissionMode.title')}
+                            icon={<Ionicons name="shield-checkmark-outline" size={29} color="#007AFF" />}
+                            onPress={handleChoosePermissionMode}
+                        />
+                    )}
+                    {canUseSandbox && (
+                        <Item
+                            title={SANDBOX_ISOLATION_LABELS[currentSandboxIsolation]}
+                            subtitle={t('sandbox.isolationTitle')}
+                            icon={<Ionicons name="cube-outline" size={29} color="#007AFF" />}
+                            onPress={handleChooseSandboxIsolation}
+                            showDivider={false}
+                        />
+                    )}
+                </ItemGroup>
+
+                {session.latestUsage && (
+                    <ItemGroup title={t('sessionInfo.usage')}>
+                        <Item
+                            title={t('sessionInfo.context')}
+                            subtitle={usageContextLine(session.latestUsage)}
+                            icon={<Ionicons name="pie-chart-outline" size={29} color="#007AFF" />}
                             showChevron={false}
+                        />
+                        <Item
+                            title={t('usage.totalTokens')}
+                            subtitle={usageTokenLine(session.latestUsage)}
+                            icon={<Ionicons name="analytics-outline" size={29} color="#007AFF" />}
+                            showChevron={false}
+                            showDivider={false}
                         />
                     </ItemGroup>
                 )}
+
+                {/* Quick Actions */}
+                <ItemGroup title={t('sessionInfo.quickActions')}>
+                    {session.metadata?.machineId && (
+                        <Item
+                            title={t('sessionInfo.viewMachine')}
+                            subtitle={t('sessionInfo.viewMachineSubtitle')}
+                            icon={<Ionicons name="server-outline" size={29} color="#007AFF" />}
+                            onPress={() => router.push(`/machine/${session.metadata?.machineId}`)}
+                        />
+                    )}
+                    {/* Restart is always available; what is not always true is that a newer build is
+                        waiting. That claim is only made when the session's build differs from the one the
+                        machine says it has, read from the machine itself over whichever channel is in
+                        use — the same baseline the machine page shows. A label that is always on says
+                        nothing, which is how a session running the current build came to be told it
+                        needed updating and why nobody could tell what the rule was. */}
+                    {canRestart && (
+                    <Item
+                        title={t('sessionInfo.restartSession')}
+                        subtitle={(() => {
+                            // The value the row is actually handed, next to the decision itself: the two
+                            // disagreeing is a rendering question, and agreeing is a question about the
+                            // decision — which is the difference between looking at the wrong place and
+                            // looking at the wrong rule.
+                            const subtitle = sessionNeedsRestart ? t('sessionInfo.restartSessionSubtitle') : undefined;
+                            console.log(`🔄 restart row: needsRestart=${sessionNeedsRestart} subtitle=${subtitle ? 'set' : 'none'}`);
+                            return subtitle;
+                        })()}
+                        icon={<Ionicons name="sync-circle-outline" size={29} color="#FF9500" />}
+                        onPress={handleRestartSession}
+                    />
+                    )}
+                    <Item
+                        title={t('session.subagents')}
+                        icon={<Ionicons name="git-branch-outline" size={29} color="#5856D6" />}
+                        onPress={() => router.push(`/session/${session.id}/agents`)}
+                    />
+                    <Item
+                        title={t('sessionInfo.rebuildMessageCache')}
+                        subtitle={t('sessionInfo.rebuildMessageCacheSubtitle')}
+                        icon={<Ionicons name="refresh-outline" size={29} color="#FF9500" />}
+                        onPress={handleRebuildMessageCache}
+                    />
+                </ItemGroup>
 
                 {/* Session Details */}
                 <ItemGroup>
@@ -534,14 +800,6 @@ function SessionInfoContent({ session }: { session: Session }) {
                         icon={<Ionicons name="finger-print-outline" size={29} color="#007AFF" />}
                         onPress={handleCopySessionId}
                     />
-                    {session.metadata?.sessionModel && (
-                        <Item
-                            title="Model"
-                            subtitle={`${session.metadata.sessionModel}${session.metadata.sessionProvider ? ' · ' + session.metadata.sessionProvider : ''}`}
-                            icon={<Ionicons name="hardware-chip-outline" size={29} color="#FF9500" />}
-                            showChevron={false}
-                        />
-                    )}
                     {session.metadata?.claudeSessionId && (
                         <Item
                             title={t('sessionInfo.claudeCodeSessionId')}
@@ -557,20 +815,6 @@ function SessionInfoContent({ session }: { session: Session }) {
                             }}
                         />
                     )}
-                    <Item
-                        title={t('sessionInfo.connectionStatus')}
-                        detail={`${connectionWord} · ${channel.channel === 'lan' ? t('status.lan') : channel.channel === 'relay' ? t('sessionInfo.channelRelay') : t('sessionInfo.channelServer')}${channel.link === 'connecting' ? ` · ${t('status.connecting')}` : channel.link === 'off' ? ` · ${t('status.disconnected')}` : ''}`}
-                        subtitle={channelSubtitle}
-                        subtitleLines={0}
-                        icon={<Ionicons name={CHANNEL_ICONS[channel.channel]} size={29} color={connectionTint} />}
-                        onPress={handleChooseChannel}
-                    />
-                    <Item
-                        title={t('sessionInfo.created')}
-                        subtitle={formatDate(session.createdAt)}
-                        icon={<Ionicons name="calendar-outline" size={29} color="#007AFF" />}
-                        showChevron={false}
-                    />
                     <Item
                         title={t('sessionInfo.lastUpdated')}
                         subtitle={formatDate(session.updatedAt)}
@@ -600,65 +844,6 @@ function SessionInfoContent({ session }: { session: Session }) {
                             />
                         )}
                     </View>
-                </ItemGroup>
-
-                {/* Quick Actions */}
-                <ItemGroup title={t('sessionInfo.quickActions')}>
-                    {session.metadata?.machineId && (
-                        <Item
-                            title={t('sessionInfo.viewMachine')}
-                            subtitle={t('sessionInfo.viewMachineSubtitle')}
-                            icon={<Ionicons name="server-outline" size={29} color="#007AFF" />}
-                            onPress={() => router.push(`/machine/${session.metadata?.machineId}`)}
-                        />
-                    )}
-                    {/* Restart is always available; what is not always true is that a newer build is
-                        waiting. That claim is only made when the session's build differs from the one the
-                        machine says it has, read from the machine itself over whichever channel is in
-                        use — the same baseline the machine page shows. A label that is always on says
-                        nothing, which is how a session running the current build came to be told it
-                        needed updating and why nobody could tell what the rule was. */}
-                    <Item
-                        title={t('sessionInfo.restartSession')}
-                        subtitle={(() => {
-                            // The value the row is actually handed, next to the decision itself: the two
-                            // disagreeing is a rendering question, and agreeing is a question about the
-                            // decision — which is the difference between looking at the wrong place and
-                            // looking at the wrong rule.
-                            const subtitle = sessionNeedsRestart ? t('sessionInfo.restartSessionSubtitle') : undefined;
-                            console.log(`🔄 restart row: needsRestart=${sessionNeedsRestart} subtitle=${subtitle ? 'set' : 'none'}`);
-                            return subtitle;
-                        })()}
-                        icon={<Ionicons name="sync-circle-outline" size={29} color="#FF9500" />}
-                        onPress={handleRestartSession}
-                    />
-                    {sessionStatus.isConnected && (
-                        <Item
-                            title={t('sessionInfo.archiveSession')}
-                            subtitle={t('sessionInfo.archiveSessionSubtitle')}
-                            icon={<Ionicons name="archive-outline" size={29} color="#FF3B30" />}
-                            onPress={handleArchiveSession}
-                        />
-                    )}
-                    {!sessionStatus.isConnected && !session.active && (
-                        <Item
-                            title={t('sessionInfo.deleteSession')}
-                            subtitle={t('sessionInfo.deleteSessionSubtitle')}
-                            icon={<Ionicons name="trash-outline" size={29} color="#FF3B30" />}
-                            onPress={handleDeleteSession}
-                        />
-                    )}
-                    <Item
-                        title={t('session.subagents')}
-                        icon={<Ionicons name="git-branch-outline" size={29} color="#5856D6" />}
-                        onPress={() => router.push(`/session/${session.id}/agents`)}
-                    />
-                    <Item
-                        title={t('sessionInfo.rebuildMessageCache')}
-                        subtitle={t('sessionInfo.rebuildMessageCacheSubtitle')}
-                        icon={<Ionicons name="refresh-outline" size={29} color="#FF9500" />}
-                        onPress={handleRebuildMessageCache}
-                    />
                 </ItemGroup>
 
                 {/* Metadata */}
@@ -700,7 +885,9 @@ function SessionInfoContent({ session }: { session: Session }) {
                                 if (flavor === 'claude') return t('sessionInfo.aiProviderName.claude');
                                 if (flavor === 'cursor' || flavor === 'acp-cursor') return t('sessionInfo.aiProviderName.cursor');
                                 if (flavor === 'gemini') return t('sessionInfo.aiProviderName.gemini');
+                                if (flavor === 'agy') return t('sessionInfo.aiProviderName.agy');
                                 if (flavor === 'codex' || flavor === 'gpt' || flavor === 'openai') return t('sessionInfo.aiProviderName.codex');
+                                if (flavor === 'happy-agent' || flavor === 'happy') return t('sessionInfo.aiProviderName.happy');
                                 return session.metadata.flavor ?? 'Claude';
                             })()}
                             icon={<Ionicons name="sparkles-outline" size={29} color="#5856D6" />}
@@ -781,6 +968,84 @@ function SessionInfoContent({ session }: { session: Session }) {
                             subtitle={formatDate(session.thinkingAt)}
                             icon={<Ionicons name="timer-outline" size={29} color="#FFCC00" />}
                             showChevron={false}
+                        />
+                    )}
+                </ItemGroup>
+
+                {/* The channel and the machine's lifecycle: diagnostics, at the end. */}
+                {/* What the machine says it is doing, when it says anything. An older daemon
+                    contributes no entry at all, which is why the group is absent rather than
+                    showing zeros. */}
+                {runtime && (
+                    <ItemGroup title={t('sessionInfo.machineStatus')}>
+                        <Item
+                            title={runtimeDisplay
+                                ? sessionRuntimeStatusText(runtimeDisplay)
+                                : runtime.phase ?? t('status.unknown')}
+                            subtitle={[
+                                // The want, the observed phase, then the two revisions behind
+                                // them: the machine's own values rather than a sentence about
+                                // them, so a wrong verdict can be traced to the field that is wrong.
+                                runtime.desiredLifecycle,
+                                runtimeDisplay && runtime.phase ? runtime.phase : undefined,
+                                t('sessionInfo.machineStatusDetail', {
+                                    generation: runtime.generation ?? 0,
+                                    observed: runtime.observedGeneration ?? 0,
+                                }),
+                            ].filter(Boolean).join(' · ')}
+                            subtitleLines={0}
+                            icon={<Ionicons
+                                name={runtimeDisplay?.kind === 'blocked'
+                                    ? 'alert-circle-outline'
+                                    : runtimeDisplay?.kind === 'applying'
+                                        ? 'sync-circle-outline'
+                                        : runtime.divergence !== undefined
+                                            // A want the reader stopped drawing because it went
+                                            // stale is not the same as a settled one: the phase
+                                            // shown is the last thing the machine said.
+                                            ? 'ellipse-outline'
+                                            : 'checkmark-circle-outline'}
+                                size={29}
+                                color={runtimeDisplay?.kind === 'blocked'
+                                    ? '#FF3B30'
+                                    : runtimeDisplay?.kind === 'applying'
+                                        ? '#007AFF'
+                                        : runtime.divergence !== undefined
+                                            ? '#8E8E93'
+                                            : '#34C759'}
+                            />}
+                            showChevron={false}
+                        />
+                    </ItemGroup>
+                )}
+
+                <ItemGroup title={t('sessionInfo.connectionStatus')}>
+                    <Item
+                        title={t('sessionInfo.connectionStatus')}
+                        detail={`${connectionWord} · ${channel.channel === 'lan' ? t('status.lan') : channel.channel === 'relay' ? t('sessionInfo.channelRelay') : t('sessionInfo.channelServer')}${channel.link === 'connecting' ? ` · ${t('status.connecting')}` : channel.link === 'off' ? ` · ${t('status.disconnected')}` : ''}`}
+                        subtitle={channelSubtitle}
+                        subtitleLines={0}
+                        icon={<Ionicons name={CHANNEL_ICONS[channel.channel]} size={29} color={connectionTint} />}
+                        onPress={handleChooseChannel}
+                    />
+                </ItemGroup>
+
+                {/* Destructive actions, together, last. */}
+                <ItemGroup>
+                    {sessionStatus.isConnected && (
+                        <Item
+                            title={t('sessionInfo.archiveSession')}
+                            subtitle={t('sessionInfo.archiveSessionSubtitle')}
+                            icon={<Ionicons name="archive-outline" size={29} color="#FF3B30" />}
+                            onPress={handleArchiveSession}
+                        />
+                    )}
+                    {!sessionStatus.isConnected && !session.active && (
+                        <Item
+                            title={t('sessionInfo.deleteSession')}
+                            subtitle={t('sessionInfo.deleteSessionSubtitle')}
+                            icon={<Ionicons name="trash-outline" size={29} color="#FF3B30" />}
+                            onPress={handleDeleteSession}
                         />
                     )}
                 </ItemGroup>

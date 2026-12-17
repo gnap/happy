@@ -1,11 +1,11 @@
 /**
  * What a session is doing besides answering, grouped the way the UI shows it.
  *
- * The CLI publishes one flat list of background tasks (`agentState.backgroundTasks`), each with the
- * `type` it was recorded under — `subagent`, `monitor`, `shell`, `workflow`. Every type is its own
- * group here: a subagent is an agent that can be addressed and answered, a monitor is a watch, a
- * shell command is neither, and counting them together would say "three things are running" without
- * saying which — which is the question the count exists to answer.
+ * The CLI publishes background work in two places: `agentState.backgroundTasks` for work that is
+ * not an addressable agent (shells, monitors, wakeups, workflows), and `agentState.subagents` for
+ * sub-agents. Every type is its own group here: a subagent is an agent that can be addressed and
+ * answered, a monitor is a watch, a shell command is neither, and counting them together would say
+ * "three things are running" without saying which — which is the question the count exists to answer.
  *
  * A type this file has never heard of still gets its own group, because the CLI learns kinds of
  * work on its own schedule and the one thing a count must never do is omit something that is
@@ -124,7 +124,107 @@ export function canonicalActivityType(type: string): string {
  * Fixed rather than derived from the data so a badge does not move when a task of another kind
  * starts: what a reader scans down the session list is badges that stay put.
  */
-const TYPE_ORDER = ['subagent', 'monitor', 'wakeup', 'shell', 'workflow'] as const;
+/** A canonical sub-agent record, as the CLI publishes it in `agentState.subagents`. */
+type SubagentRecord = NonNullable<import('@/sync/storageTypes').AgentState['subagents']>[number];
+
+/**
+ * The running sub-agents, as the activity badge draws them.
+ *
+ * The badge used to read sub-agents out of `backgroundTasks`; that list now carries only work
+ * that is not an addressable agent. This is the one place the canonical records become rows.
+ */
+export function subagentActivityTasks(subagents: readonly SubagentRecord[] | null | undefined): ActivityTask[] {
+    return (subagents ?? [])
+        .filter((subagent) => subagent.status === 'running')
+        .map((subagent) => ({
+            id: `subagent:${subagent.id}`,
+            type: 'subagent',
+            status: subagent.status,
+            description: subagent.description,
+            ...(subagent.agentType !== undefined ? { agentType: subagent.agentType } : {}),
+            startedAt: subagent.startedAt,
+        }));
+}
+
+/**
+ * What the badge counts: shell/monitor/wakeup background work plus the canonical sub-agents.
+ *
+ * Old CLIs still put sub-agents in `backgroundTasks`; those entries are dropped so the same
+ * agent is never counted twice once both fields are present.
+ */
+export function activityTasksForDisplay(
+    tasks: readonly ActivityTask[] | null | undefined,
+    subagents: readonly SubagentRecord[] | null | undefined,
+): ActivityTask[] {
+    return [
+        ...(tasks ?? []).filter((task) => canonicalActivityType(task.type) !== 'subagent'),
+        ...subagentActivityTasks(subagents),
+    ];
+}
+
+/**
+ * How long a task may outlive the deadline the tool that started it declared.
+ *
+ * A missed completion event is not evidence that the work is still running. The activity rail
+ * has always dropped such a row; the session status read the raw list and kept saying "background
+ * tasks running" for a row the rail no longer showed. One predicate keeps the two answers equal.
+ */
+export const ACTIVITY_TASK_DEADLINE_GRACE_MS = 60_000;
+
+/** Whether a task is still evidence of running work at `now`. */
+export function isLiveActivityTask(task: ActivityTask, now: number = Date.now()): boolean {
+    return !(task.status === 'running'
+        && task.deadlineAt !== undefined
+        && task.deadlineAt + ACTIVITY_TASK_DEADLINE_GRACE_MS < now);
+}
+
+/**
+ * Whether a task is live background work rather than a finished snapshot row.
+ *
+ * Running work ages out after its declared deadline; a scheduled wakeup or pending task is live
+ * until its own deadline passes (or indefinitely when it has none).
+ */
+function isLiveBackgroundTask(task: ActivityTask, now: number): boolean {
+    if (task.status === 'running') {
+        return isLiveActivityTask(task, now);
+    }
+    if (task.status === 'pending' || task.status === 'queued' || task.status === 'scheduled') {
+        return task.deadlineAt === undefined || task.deadlineAt + ACTIVITY_TASK_DEADLINE_GRACE_MS >= now;
+    }
+    return false;
+}
+
+/** Sub-agent states that mean the child is still owed work (running or waiting between turns). */
+export function isLiveBackgroundSubagentStatus(status: string | undefined): boolean {
+    switch ((status ?? '').toLowerCase()) {
+        case 'running':
+        case 'pending':
+        case 'queued':
+        case 'paused':
+        case 'suspended':
+            return true;
+        default:
+            return false;
+    }
+}
+
+/**
+ * Whether the session has background work the UI should report.
+ *
+ * Sub-agents run until they finish, so they have no deadline to age out; background tasks with a
+ * declared deadline stop counting once that deadline is comfortably past. Scheduled wakeups and
+ * waiting sub-agents count too: they are not working, but something is still pending.
+ */
+export function hasLiveBackgroundWork(
+    tasks: readonly ActivityTask[] | null | undefined,
+    subagents: readonly SubagentRecord[] | null | undefined,
+    now: number = Date.now(),
+): boolean {
+    return (tasks ?? []).some((task) => isLiveBackgroundTask(task, now))
+        || (subagents ?? []).some((subagent) => isLiveBackgroundSubagentStatus(subagent.status));
+}
+
+const TYPE_ORDER = ['subagent', 'monitor', 'wakeup', 'shell', 'workflow', 'process', 'task'] as const;
 
 const orderOf = (type: string): number => {
     const at = (TYPE_ORDER as readonly string[]).indexOf(type);
@@ -147,3 +247,4 @@ export function groupActivityTasks(tasks: readonly ActivityTask[] | null | undef
         .map(([type, group]) => ({ type, tasks: group }))
         .sort((a, b) => orderOf(a.type) - orderOf(b.type) || a.type.localeCompare(b.type));
 }
+

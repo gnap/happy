@@ -24,6 +24,7 @@ import { registerPushToken } from './apiPush';
 import { Platform, AppState, InteractionManager, type AppStateStatus } from 'react-native';
 import { isRunningOnMac, isRunningInTauri } from '@/utils/platform';
 import { NormalizedMessage, normalizeRawMessage, RawRecord } from './typesRaw';
+import { asSubagentRootMessages, subagentIdOfContent } from './subagentStream';
 import type { MessageMeta } from './typesMessageMeta';
 import { applySettings, Settings, settingsDefaults, settingsParse, SUPPORTED_SCHEMA_VERSION } from './settings';
 import { Profile, profileParse } from './profile';
@@ -42,7 +43,7 @@ import { AsyncLock } from '@/utils/lock';
 import { voiceHooks } from '@/realtime/hooks/voiceHooks';
 import { Message } from './typesMessage';
 import { EncryptionCache } from './encryption/encryptionCache';
-import { fetchIdentity, LanRequestError, archiveSessionAt, deleteSessionAt, deleteSessionAtLegacy, fetchSessionSubagents, restartAskBody, restartSessionAt, sessionControlAt, type LanRestartVerdict, type RestartAsk } from './lan/client';
+import { fetchIdentity, LanRequestError, archiveSessionAt, deleteSessionAt, deleteSessionAtLegacy, fetchSessionSubagents, restartAskBody, restartSessionAt, sessionControlAt, fetchFederationStatus, linkFederationAt, unlinkFederationAt, type LanFederationStatus, type LanFederationLinkBody, type LanRestartVerdict, type RestartAsk } from './lan/client';
 import { accountProofHeaders } from '@/auth/accountProof';
 import { getLanCredential } from './lan/credentials';
 import { readSessionOverLan, listSessionsOverLan, toNormalizedMessages, type LanConnection, type LanSessionRead } from './lan/sessionChannel';
@@ -52,6 +53,7 @@ import { openLanSocket, type LanSocketHandle } from './lan/socket';
 import { RelayHub, relayHubUrl, type HubMachine, type SocketLike } from './lan/relayHub';
 import type { RelayDirectoryEntry } from './lan/relayDirectory';
 import { normalizeChannelPriority, pickChannel } from './lan/channelOrder';
+import { federationKeysFor } from './lan/federationKeys';
 import { channelEnabled, enabledChannels } from '@/utils/enabledChannels';
 import { channelDrivers as buildChannelDrivers, relayOriginFrom } from './channels/measure';
 import { channelAvailability } from './channels/resolve';
@@ -68,10 +70,11 @@ import { sendBatch, type SendResult } from './channels/ops';
 import type { ChannelReason } from './channels/types';
 import { FetchSlots } from './fetchSlots';
 import { DaemonConnections, type DaemonTarget } from './lan/daemonConnections';
-import { judgeDaemonPage, judgeStaleAnchor, pageMovedTheLog, planDaemonRead } from './lan/windowPlan';
+import { carryOlderThanPage, daemonWindowEdges, judgeDaemonPage, judgeStaleAnchor, pageMovedTheLog, planDaemonRead } from './lan/windowPlan';
 import type { DaemonRoute, LanSessionLogEntry, LanSessionSummary, LanSubagentSummary, SessionChannel } from './lan/types';
 import { parseLanEndpoints, parseRelayEndpoint } from './lan/relay';
 import { fetchWithTimeout } from '@/utils/fetchWithTimeout';
+import { sessionIsWorking } from '@/utils/sessionDisplayState';
 import { systemPrompt } from './prompt/systemPrompt';
 import { fetchArtifact, fetchArtifacts, createArtifact, updateArtifact } from './apiArtifacts';
 import { DecryptedArtifact, Artifact, ArtifactCreateRequest, ArtifactUpdateRequest } from './artifactTypes';
@@ -81,16 +84,32 @@ import { fetchFeed } from './apiFeed';
 import { FeedItem } from './feedTypes';
 import { UserProfile } from './friendTypes';
 import { resolveMessageModeMeta, resolveMessageProfileEnv, resolveMessageProxyViaRelay } from './messageMeta';
-import { loadMessageCache, saveMessageCache, clearMessageCache, clearAllMessageCaches, preloadSessionCacheDB, getCachedLastSeq } from './cache/messageCache';
-import { mergePageIntoWindow } from './messageIdentity';
+import {
+    buildVaultSnapshot,
+    decryptVaultSnapshotWithOpenBox,
+    fetchVaultSnapshot,
+    profileSnapshot,
+    publishVaultSnapshot,
+    vaultIdForPublicKey,
+} from './profileVault';
+import { loadMessageCache, loadOlderCachedMessages, saveMessageCache, clearMessageCache, clearAllMessageCaches, preloadSessionCacheDB, getCachedLastSeq, compactCacheMessages } from './cache/messageCache';
+import { hydrateWindowRelation, mergePageIntoWindow } from './messageIdentity';
 import { findMessageGaps, type SessionMessageGap } from './messageGaps';
 import { MAX_CACHED_MESSAGES } from './cache/limits';
 import { preloadSessionsListCache, loadSessionsListCache, saveSessionsListCache, clearSessionsListCache } from './cache/sessionsListCache';
 import { olderAfterSeq } from './cacheSegment';
+import { messageIdentityKey } from './messageIdentity';
+import { resolveWindowEdges } from './pagingWindow';
 import { overrideSessionCacheDB, IndexedDBSessionCacheDB } from './cache/sessionCacheDB';
 import {
     getSessionThinkingPatchFromMessageContent,
     isSessionTurnStartMessageContent,
+    isLaggingIdlePresence,
+    isStalePresenceIdle,
+    isStalePresenceThinking,
+    nextThinkingBoundaryState,
+    thinkingBoundaryFromMessage,
+    type NormalizedThinkingBoundary,
 } from './sessionThinkingLifecycle';
 
 type V3GetSessionMessagesResponse = {
@@ -179,6 +198,30 @@ type MachineLifecycleVerdict = {
     message?: string;
     generation?: number;
 };
+
+/** The one sentence the link dialog can show for a carry that did not finish. */
+function federationFailure(outcome: CarryOutcome<unknown>): string {
+    if (outcome.kind === 'bad-request') {
+        return outcome.body || `The machine rejected the request (${outcome.status}).`;
+    }
+    if (outcome.kind === 'refused') {
+        return outcome.reason === 'unsupported'
+            ? 'One of these machines cannot carry federation requests.'
+            : outcome.body || `The machine refused the request (${outcome.status ?? 'refused'}).`;
+    }
+    if (outcome.kind === 'unreachable') {
+        return 'No reachable channel answered the machine.';
+    }
+    return 'The machine did not confirm the link.';
+}
+
+function sameBytes(a: Uint8Array, b: Uint8Array): boolean {
+    if (a.length !== b.length) return false;
+    for (let index = 0; index < a.length; index += 1) {
+        if (a[index] !== b[index]) return false;
+    }
+    return true;
+}
 
 class Sync {
     private static readonly BACKGROUND_SEND_TIMEOUT_MS = 30_000;
@@ -294,6 +337,21 @@ class Sync {
     /** In-flight hydrations, so two opens of one session read the cache once. */
     private hydratingSessions = new Map<string, Promise<void>>();
     /**
+     * Sessions whose message fetch ran before their encryption was initialized.
+     *
+     * A cold start applies the cached list and lets the screen open before the key batch lands.
+     * The first `fetchMessages` then has nothing to decrypt with; without this set it returns and
+     * nothing asks again, so the conversation stays on its spinner until another event happens.
+     */
+    private messagesAwaitingEncryption = new Set<string>();
+    /**
+     * The cold-start key restore for the cached session list, when one is running.
+     *
+     * The first session fetch must see the restored keys or it unwraps the same keys a second
+     * time: the restore is what the cached list started, and the fetch is what follows it.
+     */
+    private sessionKeyRestore: Promise<void> | null = null;
+    /**
      * How long a message lock may be held before it is treated as abandoned.
      *
      * Longer than the read path's own cap (a LAN page is bounded at 45s): a fetch legitimately
@@ -398,6 +456,15 @@ class Sync {
     private lanMachineConnections = new Map<string, LanConnection>();
     /** Pending coalesced cache writes, one per session. */
     private cacheSaveTimers = new Map<string, ReturnType<typeof setTimeout>>();
+    /**
+     * How long the last cache write for a session took.
+     *
+     * A write is a synchronous SQLite statement on the JS thread, and a tool-heavy session can take
+     * a second or more. With a fixed 1.5s debounce that is a ~60% duty cycle — the sustained CPU
+     * the device's `cpu_resource` reports caught — so the next burst waits in proportion to the
+     * cost of the last one instead of assuming writes are cheap.
+     */
+    private cacheSaveDurations = new Map<string, number>();
     /**
      * The live daemon socket per route, when one is open. The two routes are independent: a LAN
      * socket and a relay socket can be up at once, each carrying the sessions that resolve to its
@@ -513,6 +580,15 @@ class Sync {
     private sendRetryTimers = new Map<string, ReturnType<typeof setTimeout>>();
     private sendRetryAttempts = new Map<string, number>();
     /**
+     * Session-list reconciliations scheduled after a send.
+     *
+     * A reply is normally pushed over the server socket, and that path applies it immediately.
+     * When a push is missed — the socket is between reconnects, or the list sync is busy — the
+     * visible read keeps comparing against the session's old seq and skips forever. These probes
+     * ask the server list for the seq that advanced, so the reply arrives without a reload.
+     */
+    private replyReconcileTimers = new Map<string, ReturnType<typeof setTimeout>[]>();
+    /**
      * When this App last asked a machine to start a session that had no process.
      *
      * One window, not one attempt forever: a session that exits again has to be wakeable, and two
@@ -520,6 +596,16 @@ class Sync {
      * — the daemon serves it, and after a reboot the daemon is the only thing up.
      */
     private lastSessionWakeAt = new Map<string, number>();
+    /**
+     * How long after a wake the session is treated as coming up, not as dead.
+     *
+     * A restart is accepted before the new process has authenticated and registered. A message
+     * written in that gap is answered "no process" — and the old rule failed it on the second
+     * such answer, so a session that was starting perfectly well produced a failed message. In
+     * this window the queue keeps retrying instead: the message stays the user's, and the first
+     * write the process can read settles it.
+     */
+    private wakingUntil = new Map<string, number>();
     /** How many times a single outgoing message has been answered with "no process". One retry. */
     private deliveryWakeAttempts = new Map<string, number>();
     /** Gap intervals already asked the server for, by session and bounds. */
@@ -548,6 +634,15 @@ class Sync {
     private readonly staleRosterAnswers = new Map<string, number>();
     private static readonly ROSTER_STALE_ANSWER_LIMIT = 3;
     private static readonly SESSION_WAKE_WINDOW_MS = 20_000;
+    /**
+     * How long a wake is allowed to take before a message aimed at it may be failed.
+     *
+     * The daemon answers a wake at acceptance; booting the CLI, authenticating and registering
+     * the new process takes several seconds after that. The window is long enough for that and
+     * short enough that a machine which accepted the wake and then never came up still ends with
+     * the message failed rather than queued forever.
+     */
+    private static readonly WAKE_SETTLE_MS = 30_000;
 
     /** How long a LAN send waits for the session's verdict before it is treated as lost. */
     private static readonly LAN_DELIVERY_TIMEOUT_MS = 15_000;
@@ -599,6 +694,21 @@ class Sync {
     private lastUserActivityAt = Date.now();
     /** Per-session turn-start time; used to drop lagging session-alive thinking=false. */
     private sessionTurnStartAt = new Map<string, number>();
+    /**
+     * The envelope time of the newest turn boundary applied per session.
+     *
+     * A backlog can deliver an old turn-start after the ready that closed it, and applying that
+     * turn-start would put the session back into Working with no later boundary to end it.
+     */
+    private lastThinkingBoundaryAt = new Map<string, number>();
+    /**
+     * The envelope time of the newest turn-end applied per session.
+     *
+     * Presence is a second writer of the same fact and can be a beat behind. A `thinking=true`
+     * frame whose turn started before this end is describing a turn that is already over, and
+     * applying it is what leaves a finished session drawn as Working.
+     */
+    private lastTurnEndAt = new Map<string, number>();
     /** Last known network connectivity; null until first change event fires. */
     private lastNetworkConnected: boolean | null = null;
     /** Last known network type; used to detect interface switches (e.g. WiFi → Cellular). */
@@ -1141,6 +1251,12 @@ class Sync {
                 ) {
                     this.reconcileDaemonSockets();
                 }
+                if (state.relayEndpoints !== previous.relayEndpoints) {
+                    // A machine publishing the relay it dialled is how the App learns an isolated
+                    // relay's origin; the hub must follow it rather than stay on the built-in
+                    // default it connected to while no machine had said anything.
+                    this.ensureRelayHub();
+                }
                 if (state.localSettings.channelPriority !== previous.localSettings.channelPriority) {
                     // The relay being switched on or off is the hub's lifetime, not just a filter.
                     this.ensureRelayHub();
@@ -1206,7 +1322,7 @@ class Sync {
         // fetchSessions(true) to recover — a brief recovery on first launch is
         // preferable to a visible delay every cold start.
         if (cachedEncryptionKeys && Object.keys(cachedEncryptionKeys).length > 0) {
-            void (async () => {
+            this.sessionKeyRestore = (async () => {
                 const keyMap = new Map<string, Uint8Array | null>();
                 for (const [sid, encKey] of Object.entries(cachedEncryptionKeys!)) {
                     try {
@@ -1220,8 +1336,12 @@ class Sync {
                 if (keyMap.size > 0) {
                     await this.encryption.initializeSessions(keyMap);
                     log.log(`📦 sessionsListCache: restored ${keyMap.size} encryption keys from cache (background)`);
+                    this.retryMessagesAwaitingEncryption();
                 }
-            })();
+            })().catch((error) => {
+                log.log(`📦 sessionsListCache: key restore failed: ${String(error)}`);
+            });
+            void this.sessionKeyRestore;
         }
 
         // Invalidate sync
@@ -1268,6 +1388,8 @@ class Sync {
             return;
         }
         this.currentVisibleSessionId = sessionId;
+        storage.getState().setVisibleSession(sessionId);
+        storage.getState().markSessionRead(sessionId);
         // The scheduler owns the fallback poll and the read order from here; setting the visible
         // session also wakes it once for the first read.
         this.readScheduler.setVisible(sessionId);
@@ -1311,6 +1433,7 @@ class Sync {
         }
         if (this.currentVisibleSessionId === sessionId) {
             this.currentVisibleSessionId = null;
+            storage.getState().setVisibleSession(null);
             // The one fallback timer follows the screen. A hidden session refreshes when it is
             // opened again, not on a timer of its own.
             this.readScheduler.setVisible(null);
@@ -1344,10 +1467,19 @@ class Sync {
         if (this.cacheSaveTimers.has(sessionId)) {
             return;
         }
+        // Ten times the cost of the previous write, bounded: a write that took a second earns a
+        // ten-second window (a ~10% duty cycle instead of ~60%), while a cheap session keeps the
+        // original 1.5s. Backgrounding flushes pending saves immediately, so this only changes
+        // how much of a live turn is spent writing, not whether it is persisted.
+        const lastMs = this.cacheSaveDurations.get(sessionId) ?? 0;
+        const delay = Math.min(30_000, Math.max(Sync.CACHE_SAVE_DEBOUNCE_MS, lastMs * 10));
         const timer = setTimeout(() => {
             this.cacheSaveTimers.delete(sessionId);
-            void this.saveSessionCache(sessionId);
-        }, Sync.CACHE_SAVE_DEBOUNCE_MS);
+            const started = Date.now();
+            void this.saveSessionCache(sessionId).finally(() => {
+                this.cacheSaveDurations.set(sessionId, Date.now() - started);
+            });
+        }, delay);
         // Node/web only; keeps the timer from holding the process open in tests.
         (timer as unknown as { unref?: () => void }).unref?.();
         this.cacheSaveTimers.set(sessionId, timer);
@@ -1393,6 +1525,12 @@ class Sync {
         const session = getSession(sessionId);
         const sessionMsgs = getSessionMessages(sessionId);
         if (!session || !sessionMsgs) return;
+        // A live socket applies entries for sessions the reader has not opened too. That creates a
+        // store entry holding only those entries — an unloaded window of one message — and saving
+        // it would overwrite the durable window with a near-empty one, which is how a conversation
+        // reopened from cache came back as a single message. Only a window that was actually
+        // loaded (hydrated, replaced, or paged) describes what the cache should keep.
+        if (!sessionMsgs.isLoaded) return;
         const lastSeq = watermark?.lastSeq ?? this.sessionLastSeq.get(sessionId) ?? 0;
         const oldestSeq = watermark?.oldestSeq ?? sessionMsgs.oldestSeq;
         const hasOlderMessages = watermark?.hasOlderMessages ?? sessionMsgs.hasOlderMessages ?? false;
@@ -1401,9 +1539,10 @@ class Sync {
         const servedByDaemon = this.preferredChannel(sessionId) !== 'server';
         // The store may hold a whole session in memory; the cache keeps the newest window and lets
         // the channel page the rest back if it is needed. `messages` is sorted newest-first.
-        const cachedMessages = sessionMsgs.messages.length > MAX_CACHED_MESSAGES
-            ? sessionMsgs.messages.slice(0, MAX_CACHED_MESSAGES)
-            : sessionMsgs.messages;
+        const cacheWindow = compactCacheMessages(sessionMsgs.messages);
+        const cachedMessages = cacheWindow.length > MAX_CACHED_MESSAGES
+            ? cacheWindow.slice(0, MAX_CACHED_MESSAGES)
+            : cacheWindow;
         const saved = await saveMessageCache(session, cachedMessages, sessionMsgs.reducerState, lastSeq, oldestSeq, hasOlderMessages, servedByDaemon);
         // The window's anchors are written only once the messages they describe are on disk, and
         // never before. A crash between the two then leaves anchors *older* than the window they
@@ -1453,6 +1592,20 @@ class Sync {
             this.messagesSync.set(sessionId, sync);
         }
         return sync;
+    }
+
+    /**
+     * The key batch that a skipped message fetch was waiting for has landed; ask again.
+     * One retry per landing, not a timer loop: a session that still has no encryption is added
+     * back by the fetch itself and waits for the next batch.
+     */
+    private retryMessagesAwaitingEncryption(): void {
+        if (this.messagesAwaitingEncryption.size === 0) return;
+        const ids = [...this.messagesAwaitingEncryption];
+        this.messagesAwaitingEncryption.clear();
+        for (const id of ids) {
+            this.getMessagesSync(id).invalidate();
+        }
     }
 
     private getSendSync(sessionId: string): InvalidateSync {
@@ -1741,7 +1894,7 @@ class Sync {
             return;
         }
 
-        const { permissionMode, model, maxMode, effort, sandboxIsolation } = resolveMessageModeMeta(session);
+        const { permissionMode, model, modelProviderId, maxMode, effort, serviceTier, sandboxIsolation } = resolveMessageModeMeta(session);
         const settings = storage.getState().settings;
         const environmentVariables = resolveMessageProfileEnv(session, settings.profiles ?? []);
         const proxyViaRelay = resolveMessageProxyViaRelay(session, settings.profiles ?? []);
@@ -1803,12 +1956,25 @@ class Sync {
             },
             meta: {
                 sentFrom,
+                // Do not decide the prompt's fate from the App's `thinking` flag. That flag can
+                // lag the machine — the CLI may already be idle while this screen still says
+                // working — and a `pending` mark the producer never resolves leaves the prompt
+                // stuck outside every turn. Claude/Codex now report the real delivery
+                // (queued/steered/started) from the machine; until then the prompt is drawn as a
+                // normal opener, which is recoverable. Other harnesses keep the old mark.
+                ...(sessionIsWorking(session)
+                    && session.metadata?.flavor !== 'claude'
+                    && session.metadata?.flavor !== 'codex'
+                    ? { steering: true }
+                    : {}),
                 permissionMode,
                 model,
+                ...(modelProviderId ? { modelProviderId } : {}),
                 fallbackModel,
                 appendSystemPrompt: systemPrompt,
                 ...(maxMode !== undefined ? { maxMode } : {}),
                 ...(effort !== undefined ? { effort } : {}),
+                ...(serviceTier !== undefined ? { serviceTier } : {}),
                 ...(sandboxIsolation !== undefined ? { sandboxIsolation } : {}),
                 profileId: session.profileId ?? null,
                 ...(environmentVariables ? { environmentVariables } : {}),
@@ -1823,26 +1989,27 @@ class Sync {
         // through normalizeRawMessage because session-protocol mode (dev/preview) returns null
         // for role:'user' raw records (they're expected to arrive back as session envelopes).
         const createdAt = Date.now();
+        const optimisticContent = hasFiles ? {
+            type: 'content' as const,
+            blocks: [
+                ...(text.trim() ? [{ type: 'text' as const, text }] : []),
+                ...(files ?? []).map((f) => ({
+                    type: 'file' as const,
+                    name: f.name,
+                    size: f.size,
+                    mimeType: f.mimeType,
+                    data: f.data,
+                    ...(f.width ? { width: f.width } : {}),
+                    ...(f.height ? { height: f.height } : {}),
+                })),
+            ],
+        } : { type: 'text' as const, text };
         const optimisticMessage: NormalizedMessage = {
             id: localId,
             localId,
             createdAt,
             role: 'user',
-            content: hasFiles ? {
-                type: 'content',
-                blocks: [
-                    ...(text.trim() ? [{ type: 'text' as const, text }] : []),
-                    ...(files ?? []).map((f) => ({
-                        type: 'file' as const,
-                        name: f.name,
-                        size: f.size,
-                        mimeType: f.mimeType,
-                        data: f.data,
-                        ...(f.width ? { width: f.width } : {}),
-                        ...(f.height ? { height: f.height } : {}),
-                    })),
-                ],
-            } : { type: 'text', text },
+            content: optimisticContent,
             isSidechain: false,
             meta: content.meta as MessageMeta | undefined,
         };
@@ -1878,6 +2045,44 @@ class Sync {
 
         this.getSendSync(sessionId).invalidate();
         this.maybeStartBackgroundSendWatchdog();
+        this.scheduleReplyReconcile(sessionId);
+    }
+
+    /**
+     * Ask the server's list for this session's new seq a few times after a send.
+     *
+     * The reply usually arrives by push. If that push is missed, the visible read sees the old
+     * `session.seq`, calls itself up-to-date, and the conversation stays one turn behind until a
+     * reload. A delta list read updates the seq; the visible message read then pulls the reply.
+     * The delays cover a normal turn and a slow one without polling forever.
+     */
+    private scheduleReplyReconcile(sessionId: string): void {
+        const previous = this.replyReconcileTimers.get(sessionId);
+        if (previous) {
+            for (const timer of previous) clearTimeout(timer);
+        }
+        const timers = [5_000, 15_000, 45_000].map((delay) => setTimeout(() => {
+            void (async () => {
+                // `true` bypasses the list's cooldown; after the first fetch this is a delta, not
+                // the 1MB full list. It must not wait behind InteractionManager either: nothing is
+                // being tapped at this point, and the reply is what the reader is waiting for.
+                await this.fetchSessions(true).catch((error) => {
+                    log.log(`🔄 reply reconcile: session list failed for ${sessionId}: ${String(error)}`);
+                });
+                if (this.currentVisibleSessionId === sessionId) {
+                    this.getMessagesSync(sessionId).invalidate();
+                }
+            })();
+        }, delay));
+        this.replyReconcileTimers.set(sessionId, timers);
+    }
+
+    /** The turn's answer arrived by push; the fallback probes are no longer needed. */
+    private cancelReplyReconcile(sessionId: string): void {
+        const timers = this.replyReconcileTimers.get(sessionId);
+        if (!timers) return;
+        for (const timer of timers) clearTimeout(timer);
+        this.replyReconcileTimers.delete(sessionId);
     }
 
     applySettings = (delta: Partial<Settings>) => {
@@ -1899,6 +2104,7 @@ class Sync {
 
         // Invalidate settings sync
         this.settingsSync.invalidate();
+        this.scheduleProfileVaultPublish();
     }
 
     refreshPurchases = () => {
@@ -2103,74 +2309,7 @@ class Sync {
         try {
             const t0 = performance.now();
             const API_ENDPOINT = getServerUrl();
-            const params = new URLSearchParams();
-            if (this.lastSessionRefreshNonDeltaAt && this.encryption.hasAnySessionEncryption) {
-                params.set('changedSince', String(this.lastSessionRefreshNonDeltaAt));
-            }
-            params.set('limit', '200');
-            const qs = params.toString();
-            log.log(`📥 fetchSessions: GET ${API_ENDPOINT}/v2/sessions?${qs}`);
-            const fetchStart = performance.now();
-            // The deadline covers the body, not just the headers. `instrumentedFetch` clears its
-            // 30s timer when the response arrives, and a device log then showed the 1.1MB body
-            // still being read 85 seconds later — a request that never ends and is never retried.
-            // The signal is forwarded, so aborting here aborts the read too.
-            const bodyController = new AbortController();
-            const bodyDeadline = setTimeout(() => bodyController.abort(), 30_000);
-            const response = await this.instrumentedFetch(`${API_ENDPOINT}/v2/sessions?${qs}`, {
-                headers: {
-                    'Authorization': `Bearer ${this.credentials.token}`,
-                    'Content-Type': 'application/json',
-                    'Accept-Encoding': 'gzip, deflate',
-                },
-                signal: bodyController.signal,
-            });
-            const networkMs = Math.round(performance.now() - fetchStart);
-
-            if (!response.ok) {
-                const body = await response.text();
-                log.log(`📥 fetchSessions: failed status=${response.status} body=${body.slice(0, 200)}`);
-                throw new Error(`Failed to fetch sessions: ${response.status}`);
-            }
-
-            const parseStart = performance.now();
-            // Split the read from the parse: `response.json()` hides both, and a device log showed
-            // "parse 18s" for a 1.1MB list with no way to tell a slow body from a slow parser.
-            const textStart = performance.now();
-            const body = await readResponseTextCooperatively(response);
-            clearTimeout(bodyDeadline);
-            const rawText = body.text;
-            const textMs = Math.round(performance.now() - textStart);
-            const jsonStart = performance.now();
-            const data = JSON.parse(rawText) as { sessions?: unknown };
-            const jsonMs = Math.round(performance.now() - jsonStart);
-            log.log(`📥 fetchSessions body: read ${textMs}ms (${Math.round(rawText.length / 1024)}KB, ${body.streamed ? 'streamed' : 'whole'}), parse ${jsonMs}ms`);
-            // Payload size comes from the header. This used to call JSON.stringify(data).length,
-            // which re-serialised the entire (multi-hundred-KB) response on every fetch purely to
-            // produce a log line.
-            //
-            // The header is not always there — the server answers chunked, so this logged 0KB and
-            // the largest cost in the app was invisible. Summing the encrypted field lengths is
-            // O(sessions) over strings already in memory, and gives a real number without
-            // re-serialising anything.
-            const contentLength = response.headers.get('content-length');
-            const respSizeKb = contentLength ? Math.round(parseInt(contentLength) / 1024) : 0;
-            const ciphertextKb = Math.round(
-                ((data.sessions as Array<{ metadata?: string | null; agentState?: string | null; dataEncryptionKey?: string | null; lastMessage?: { content?: { c?: string } } | null }> | undefined) ?? [])
-                    .reduce((total, s) =>
-                        total
-                        + (s.metadata?.length ?? 0)
-                        + (s.agentState?.length ?? 0)
-                        + (s.dataEncryptionKey?.length ?? 0)
-                        + (s.lastMessage?.content?.c?.length ?? 0), 0) / 1024,
-            );
-            const xferKb = respSizeKb || ciphertextKb;
-            const parseMs = Math.round(performance.now() - parseStart);
-            const rawSessions = data.sessions;
-            if (!Array.isArray(rawSessions)) {
-                log.log(`📥 fetchSessions: API did not return sessions array (got ${typeof rawSessions})`);
-            }
-            const sessions = (rawSessions ?? []) as Array<{
+            type RawSessionRow = {
                 id: string;
                 tag: string;
                 seq: number;
@@ -2186,7 +2325,89 @@ class Sync {
                 createdAt: number;
                 updatedAt: number;
                 lastMessage: ApiMessage | null;
-            }>;
+            };
+            const pageLimit = 200;
+            const maxPages = 50;
+            const rawSessions: RawSessionRow[] = [];
+            let pages = 0;
+            let networkMs = 0;
+            let parseMs = 0;
+            let respSizeKb = 0;
+            let ciphertextKb = 0;
+            let cursor: string | null = null;
+            let hasNext = false;
+            // The server caps a page at 200 rows. Accounts larger than that used to lose the
+            // tail of their list — including whichever session was not on the first page — so
+            // follow its id cursor until it says there is no next page.
+            do {
+                const params = new URLSearchParams();
+                if (this.lastSessionRefreshNonDeltaAt && this.encryption.hasAnySessionEncryption) {
+                    params.set('changedSince', String(this.lastSessionRefreshNonDeltaAt));
+                }
+                params.set('limit', String(pageLimit));
+                if (cursor) {
+                    params.set('cursor', cursor);
+                }
+                const qs = params.toString();
+                const pageNumber = pages + 1;
+                log.log(`📥 fetchSessions: GET ${API_ENDPOINT}/v2/sessions?${qs}`);
+                const fetchStart = performance.now();
+                const bodyController = new AbortController();
+                const bodyDeadline = setTimeout(() => bodyController.abort(), 30_000);
+                try {
+                    const response = await this.instrumentedFetch(`${API_ENDPOINT}/v2/sessions?${qs}`, {
+                        headers: {
+                            'Authorization': `Bearer ${this.credentials.token}`,
+                            'Content-Type': 'application/json',
+                            'Accept-Encoding': 'gzip, deflate',
+                        },
+                        signal: bodyController.signal,
+                    });
+                    networkMs += Math.round(performance.now() - fetchStart);
+
+                    if (!response.ok) {
+                        const body = await response.text();
+                        log.log(`📥 fetchSessions: failed status=${response.status} body=${body.slice(0, 200)}`);
+                        throw new Error(`Failed to fetch sessions: ${response.status}`);
+                    }
+
+                    const parseStart = performance.now();
+                    const body = await readResponseTextCooperatively(response);
+                    const rawText = body.text;
+                    const data = JSON.parse(rawText) as {
+                        sessions?: unknown;
+                        nextCursor?: unknown;
+                        hasNext?: unknown;
+                    };
+                    if (!Array.isArray(data.sessions)) {
+                        log.log(`📥 fetchSessions: API did not return a sessions array (got ${typeof data.sessions})`);
+                    }
+                    const pageSessions = (Array.isArray(data.sessions) ? data.sessions : []) as RawSessionRow[];
+                    const contentLength = response.headers.get('content-length');
+                    respSizeKb += contentLength ? Math.round(parseInt(contentLength) / 1024) : 0;
+                    ciphertextKb += Math.round(
+                        pageSessions.reduce((total, session) =>
+                            total
+                            + (session.metadata?.length ?? 0)
+                            + (session.agentState?.length ?? 0)
+                            + (session.dataEncryptionKey?.length ?? 0)
+                            + (session.lastMessage?.content?.c?.length ?? 0), 0) / 1024,
+                    );
+                    rawSessions.push(...pageSessions);
+                    pages += 1;
+                    parseMs += Math.round(performance.now() - parseStart);
+                    cursor = typeof data.nextCursor === 'string' ? data.nextCursor : null;
+                    hasNext = data.hasNext === true && cursor !== null;
+                    log.log(`📥 fetchSessions: page ${pageNumber} ${pageSessions.length} sessions (hasNext=${hasNext}, ${Math.round(rawText.length / 1024)}KB)`);
+                } finally {
+                    clearTimeout(bodyDeadline);
+                }
+            } while (hasNext && cursor && pages < maxPages);
+            if (hasNext) {
+                log.log(`📥 fetchSessions: stopped after ${pages} pages; the server still reports more`);
+            }
+            const xferKb = respSizeKb || ciphertextKb;
+            const sessions = rawSessions;
 
             // --- Cache: collect encryption keys for persistence ---
             // Merge new keys into the accumulated map so delta fetches don't overwrite
@@ -2197,8 +2418,27 @@ class Sync {
                 }
             }
 
+            // The cached-list restore and this fetch both want the session keys. Letting the
+            // restore finish first turns the fetch's key pass into a set of lookups instead of a
+            // second unwrap of the same keys; it is bounded by the same small number of keys the
+            // cached list started with.
+            if (this.sessionKeyRestore) {
+                await this.sessionKeyRestore;
+            }
+            // One hop per *chunk of work*, not one per session. A fixed hop costs a timer turn on
+            // web whether or not the session had anything to decrypt, and seven fast sessions
+            // spent more time yielding than decrypting. Eight milliseconds is the same starvation
+            // bound the old loop was aiming at: a tap waits at most one chunk, and a large
+            // account still yields between chunks instead of holding the thread.
+            let lastYieldAt = performance.now();
+            const cooperativeYield = async (): Promise<void> => {
+                if (performance.now() - lastYieldAt < 8) return;
+                lastYieldAt = performance.now();
+                await yieldTask();
+            };
             // Initialize all session encryptions first
             const keyDecryptStart = performance.now();
+            let keyYieldMs = 0;
             const sessionKeys = new Map<string, Uint8Array | null>();
             // Retry decryption up to 3 times with backoff — libsodium WASM can be
             // unstable after Linux sleep/wake, causing transient crypto_box_open_easy failures.
@@ -2214,13 +2454,21 @@ class Sync {
                 return null;
             };
             for (const session of sessions) {
-                // One event-loop hop per session. A burst of these decrypts is otherwise a long
+                // Yield by chunk, not by session. A burst of decrypts is otherwise a long
                 // unbroken stay on the JS thread, and it starts exactly when the user comes back
                 // to the App (a reconnect is what asked for the list). Measured on a device: 91
                 // sessions = 17.5s of decrypt, during which a tap from the list starved for
-                // seconds behind the batch. A hop per session bounds any one wait to one
-                // session's worth of work.
-                await yieldTask();
+                // seconds behind the batch. The time budget keeps a tap's wait bounded while not
+                // paying a timer turn for a session with nothing to do.
+                const keyYieldStartedAt = performance.now();
+                await cooperativeYield();
+                keyYieldMs += performance.now() - keyYieldStartedAt;
+                // A cold start restores the cached session list's keys in the background before
+                // this fetch. Unwrapping them again is pure repeated work: the key is immutable
+                // for the session, and `initializeSessions` would skip the registered one anyway.
+                if (this.encryption.getSessionEncryption(session.id)) {
+                    continue;
+                }
                 if (session.dataEncryptionKey) {
                     let decrypted = await decryptWithRetry(session.dataEncryptionKey, session.id);
                     if (!decrypted) {
@@ -2234,14 +2482,21 @@ class Sync {
             }
             await this.encryption.initializeSessions(sessionKeys);
             const keyDecryptMs = Math.round(performance.now() - keyDecryptStart);
+            this.retryMessagesAwaitingEncryption();
 
-            // Decrypt sessions
+            // Decrypt sessions. The key phase has its own budget; start this one fresh so the
+            // first metadata iteration is not charged for the key batch's time and forced into a
+            // timer turn before it has done any work of its own.
+            lastYieldAt = performance.now();
             const metadataDecryptStart = performance.now();
+            let loopYieldMs = 0;
             let decryptedSessions: (Omit<Session, 'presence'> & { presence?: "online" | number })[] = [];
             for (const session of sessions) {
-                // Same hop as the key loop above: metadata + agentState per session is the
-                // larger half of the batch (17.5s of 91), and it is paid on the JS thread.
-                await yieldTask();
+                // Same chunked hop as the key loop above: metadata + agentState per session is
+                // the larger half of the batch (17.5s of 91), and it is paid on the JS thread.
+                const yieldStartedAt = performance.now();
+                await cooperativeYield();
+                loopYieldMs += performance.now() - yieldStartedAt;
                 // Get session encryption (should always exist after initialization)
                 const sessionEncryption = this.encryption.getSessionEncryption(session.id);
                 if (!sessionEncryption) {
@@ -2249,17 +2504,17 @@ class Sync {
                     continue;
                 }
 
-                // Decrypt metadata using session-specific encryption
-                let metadata = await sessionEncryption.decryptMetadata(session.metadataVersion, session.metadata);
-
-                // Decrypt agent state using session-specific encryption
-                let agentState = await sessionEncryption.decryptAgentState(session.agentStateVersion, session.agentState);
+                // The cached list carries decrypted metadata, but the server sends ciphertext and
+                // this cache is in memory only. Decrypt; the EncryptionCache makes a repeat of the
+                // same version+ciphertext cheap within one run.
+                const existingThinking = getSession(session.id);
+                const metadata = await sessionEncryption.decryptMetadata(session.metadataVersion, session.metadata);
+                const agentState = await sessionEncryption.decryptAgentState(session.agentStateVersion, session.agentState);
 
                 // Put it all together
                 // The deployed server has no presence field in its list response. Keep what this
                 // device already knows rather than resetting every session to idle on each fetch;
                 // a turn transition still arrives immediately over the activity frame.
-                const existingThinking = getSession(session.id);
                 const processedSession = {
                     ...session,
                     // A row first learned from a machine keeps that origin across server refreshes;
@@ -2275,6 +2530,9 @@ class Sync {
                 };
                 decryptedSessions.push(processedSession);
             }
+            // Stop the decrypt timer here: the apply below is a different phase and was being
+            // folded into "meta", which made a list rebuild look like crypto.
+            const metadataDecryptMs = Math.round(performance.now() - metadataDecryptStart);
 
             // Apply to storage — full refresh replaces stale cache, delta merges.
             const applyStart = performance.now();
@@ -2292,14 +2550,19 @@ class Sync {
             }
             this.lastSessionRefreshNonDeltaAt = Date.now();
             const applyMs = Math.round(performance.now() - applyStart);
-            const metadataDecryptMs = Math.round(performance.now() - metadataDecryptStart);
             const totalMs = Math.round(performance.now() - t0);
-            const decryptTotalMs = keyDecryptMs + metadataDecryptMs;
+            // The phase timers include any cooperative yield. On a busy main thread that wait can
+            // be much larger than the work, and reporting it as "decrypt" made the list fetch look
+            // like crypto. Separate the work from the wait; the wall time is `totalMs`.
+            const yieldTotalMs = Math.round(keyYieldMs + loopYieldMs);
+            const keyWorkMs = Math.round(keyDecryptMs - keyYieldMs);
+            const metaWorkMs = Math.round(metadataDecryptMs - loopYieldMs);
+            const decryptWorkMs = keyWorkMs + metaWorkMs;
             console.warn(
                 `⏱️ fetchSessions: ${totalMs}ms total | ` +
                 `network ${networkMs}ms | parse ${parseMs}ms (${respSizeKb}KB${xferKb !== respSizeKb ? `, ${xferKb}KB on wire` : ''}) | ` +
-                `decrypt ${decryptTotalMs}ms (keys ${keyDecryptMs}ms + meta ${metadataDecryptMs}ms) | ` +
-                `apply ${applyMs}ms | ${decryptedSessions.length} sessions (delta)`
+                `decrypt ${decryptWorkMs}ms (keys ${keyWorkMs}ms + meta ${metaWorkMs}ms, yield ${yieldTotalMs}ms) | ` +
+                `apply ${applyMs}ms | ${decryptedSessions.length} sessions (${fullRefresh ? 'full' : 'delta'}, ${pages} pages)`
             );
             // Save full merged state (cached + delta), not just the delta results.
             const fullState = getSessions();
@@ -2760,6 +3023,7 @@ class Sync {
         // First, collect and decrypt encryption keys for all machines
         const machineKeysMap = new Map<string, Uint8Array | null>();
         const wrappedKeys: Record<string, string> = {};
+        let learnedMachineKey = false;
         for (const machine of machines) {
             if (machine.dataEncryptionKey) {
                 const decryptedKey = await this.encryption.decryptEncryptionKey(machine.dataEncryptionKey);
@@ -2767,6 +3031,8 @@ class Sync {
                     console.error(`Failed to decrypt data encryption key for machine ${machine.id}`);
                     continue;
                 }
+                const previous = this.machineDataKeys.get(machine.id);
+                if (!previous || !sameBytes(previous, decryptedKey)) learnedMachineKey = true;
                 machineKeysMap.set(machine.id, decryptedKey);
                 this.machineDataKeys.set(machine.id, decryptedKey);
                 wrappedKeys[machine.id] = machine.dataEncryptionKey;
@@ -2778,6 +3044,9 @@ class Sync {
         saveWrappedMachineKeys({ ...loadWrappedMachineKeys(), ...wrappedKeys });
         // A key that arrives after the sighting is what makes the machine usable; nothing else re-checks.
         this.reconcileDaemonSockets();
+        if (learnedMachineKey) {
+            void this.deriveRelayRoutes();
+        }
 
         // Initialize machine encryptions
         await this.encryption.initializeMachines(machineKeysMap);
@@ -2995,6 +3264,7 @@ class Sync {
 
                     // Update local storage with merged result at server's version
                     storage.getState().applySettings(mergedSettings, data.currentVersion);
+                    this.scheduleProfileVaultPublish();
 
                     // Sync tracking state with merged settings
                     if (tracking) {
@@ -3043,14 +3313,16 @@ class Sync {
             parsedSettings = { ...settingsDefaults };
         }
 
-        // Log
+        // Log a summary, never the settings themselves: the profiles carry environment values
+        // (API tokens among them), and a console log reaches Metro's terminal and its log file.
         console.log('settings', JSON.stringify({
-            settings: parsedSettings,
-            version: data.settingsVersion
+            version: data.settingsVersion,
+            profiles: Array.isArray(parsedSettings.profiles) ? parsedSettings.profiles.length : 0,
         }));
 
         // Apply settings to storage
         storage.getState().applySettings(parsedSettings, data.settingsVersion);
+        this.scheduleProfileVaultPublish();
 
         // Sync PostHog opt-out state with settings
         if (tracking) {
@@ -3236,6 +3508,13 @@ class Sync {
         // Starting the process is the daemon's own call, so it works when this is the only session
         // and it is down — which is the state a reboot leaves every session in.
         if (this.sessionReportedDown(sessionId)) {
+            // A wake that is still coming up is not a dead session: look again once the new
+            // process has had time to register. Writing now is the gap that turns "starting"
+            // into "the session could not read this message".
+            if (this.isWaking(sessionId)) {
+                this.scheduleSendRetry(sessionId);
+                return;
+            }
             const wake = await this.wakeSession(sessionId);
             if (wake === 'failed') {
                 for (const msg of batch) {
@@ -3250,6 +3529,10 @@ class Sync {
                 }
                 return;
             }
+            // The daemon accepted the wake before the process registered; keep the batch queued
+            // and try again rather than writing into the gap.
+            this.scheduleSendRetry(sessionId);
+            return;
         }
 
         // The walk itself lives in `channels/ops.ts`, where its order and what each rung's answer
@@ -3776,22 +4059,37 @@ class Sync {
             // identity so neither side is dropped.
             const heldWindow = getSessionMessages(sessionId);
             const held = heldWindow?.messages ?? [];
-            const merged = held.length > 0 ? mergePageIntoWindow(held, cached.messages) : null;
-            if (held.length > 0 && !merged) {
+            // A cached window is only joined when it shares a message with what the channel just
+            // delivered. Two disjoint windows stay apart: their union would draw a continuous
+            // conversation across a range neither of them holds.
+            const relation = held.length > 0 ? hydrateWindowRelation(held, cached.messages) : 'cached-newer';
+            if (relation === 'held-newer') {
+                this.hydratedSessions.add(sessionId);
+                log.log(`💬 hydrate: ${sessionId} holds a newer window than the cache; keeping it`);
+                return;
+            }
+            const merged = relation === 'overlap' ? mergePageIntoWindow(held, cached.messages) : null;
+            if (held.length > 0 && relation === 'overlap' && !merged) {
                 this.hydratedSessions.add(sessionId);
                 log.log(`💬 hydrate: ${sessionId} already held all ${held.length} cached message(s)`);
                 return;
             }
-            const messages = merged ? merged.messages : cached.messages;
+            const useCacheWindow = relation === 'cached-newer';
+            const messages = merged ? merged.messages : (held.length > 0 && !useCacheWindow ? held : cached.messages);
             // The edges of the union, so a merged window never claims to be smaller — or newer —
-            // than what it already held.
-            const lastSeq = held.length > 0
+            // than what it already held. A cache-only replacement takes the cache's own edges:
+            // the discarded live slice may have carried a newer seq without the history behind it.
+            const lastSeq = held.length > 0 && !useCacheWindow
                 ? Math.max(cached.lastSeq, heldWindow?.newestSeq ?? 0)
                 : cached.lastSeq;
-            const oldestSeq = cached.oldestSeq > 0 && (heldWindow?.oldestSeq ?? 0) > 0
-                ? Math.min(cached.oldestSeq, heldWindow!.oldestSeq)
-                : Math.max(cached.oldestSeq, heldWindow?.oldestSeq ?? 0);
-            const hasOlderMessages = cached.hasOlderMessages || (heldWindow?.hasOlderMessages ?? false);
+            const oldestSeq = held.length > 0 && !useCacheWindow
+                ? (cached.oldestSeq > 0 && (heldWindow?.oldestSeq ?? 0) > 0
+                    ? Math.min(cached.oldestSeq, heldWindow!.oldestSeq)
+                    : Math.max(cached.oldestSeq, heldWindow?.oldestSeq ?? 0))
+                : cached.oldestSeq;
+            const hasOlderMessages = useCacheWindow
+                ? cached.hasOlderMessages
+                : cached.hasOlderMessages || (heldWindow?.hasOlderMessages ?? false);
             storage.getState().applyHydratedCache(
                 sessionId,
                 messages,
@@ -3800,6 +4098,10 @@ class Sync {
                 hasOlderMessages,
                 lastSeq,
             );
+            // The cached transcript carries the same durable boundaries. Apply its newest one so
+            // a reload does not wait for a server presence frame to learn that the open turn is
+            // still running (or that the cached one already ended).
+            this.applyThinkingBoundaryFromMessages(sessionId, messages);
             // The watermark describes the window that is actually held, not everything this
             // process has ever fetched. A truncated cache (the hot window was evicted, or a
             // web/Tauri cache could not keep the whole window) hydrates with `lastSeq` at 0 or
@@ -3863,8 +4165,18 @@ class Sync {
      * one request sat on its thirty-second deadline and the session showed nothing new the whole
      * time. A short deadline lets the next tick try the channel that is actually up.
      */
-    private serverReadOptions(): RequestInit | undefined {
-        if (apiSocket.isConnected) {
+    /**
+     * A short abort for a read taken while the server socket is down — except a cold history
+     * read, which has nowhere else to go and is the one read a person is waiting on.
+     *
+     * The 5s bound exists so a dead server does not hold a session's read lock while the LAN
+     * could answer. A first read has no LAN answer to fall back to (the daemon already said it
+     * has no log), and the server commonly streams a full page for longer than that. Aborting it
+     * left a freshly opened session on a spinner and asked the same slow request again. Its own
+     * 60s deadline is the bound that matters there.
+     */
+    private serverReadOptions(coldStart = false): RequestInit | undefined {
+        if (apiSocket.isConnected || apiSocket.connectionStatus === 'connecting' || coldStart) {
             return undefined;
         }
         const controller = new AbortController();
@@ -3937,8 +4249,12 @@ class Sync {
     }
 
     private fetchMessages = async (sessionId: string) => {
-        // The cached window first, outside the lock: this is the tap's first frame.
+        // The cached window first, outside the lock: this is the tap's first frame. The two
+        // numbers are logged separately because they answer different questions: hydrate is the
+        // tap's time to first content, the total is how long the read behind it took.
+        const startedAt = performance.now();
         await this.hydrateSession(sessionId);
+        const hydratedAt = performance.now();
         log.log(`💬 fetchMessages starting for session ${sessionId} - acquiring lock`);
         const lock = this.getSessionMessageLock(sessionId);
         const held = lock.heldFor(Date.now());
@@ -3977,6 +4293,10 @@ class Sync {
                     // tick resolves to the server explicitly, with the reason on record.
                     if (served) {
                         this.daemonSessionUnavailable.delete(sessionId);
+                        log.log(
+                            `💬 fetchMessages completed for ${sessionId} via daemon in ${Math.round(performance.now() - startedAt)}ms` +
+                            ` (hydrate ${Math.round(hydratedAt - startedAt)}ms)`
+                        );
                         return;
                     }
                     if (storage.getState().channelOverride[sessionId] !== undefined) {
@@ -4008,7 +4328,8 @@ class Sync {
 
                 const encryption = this.encryption.getSessionEncryption(sessionId);
                 if (!encryption) {
-                    log.log(`💬 fetchMessages: Session encryption not ready for ${sessionId}, skipping`);
+                    log.log(`💬 fetchMessages: Session encryption not ready for ${sessionId}, waiting for the key batch`);
+                    this.messagesAwaitingEncryption.add(sessionId);
                     return;
                 }
 
@@ -4023,6 +4344,16 @@ class Sync {
                 // only by this path, so the comparison is at last apples to apples.
                 const sessionSeq = this.serverAxisSeq(sessionId, currentSession?.seq ?? 0);
                 const storedNewestSeq = this.serverNewestSeq.get(sessionId) ?? 0;
+
+                // Without the server's own seq there is no way to ask for the latest page:
+                // `after_seq=0` is the oldest page, and treating it as the present is how a
+                // long conversation opened on its first messages and then refused to scroll.
+                // The cache and the daemon can still answer; the server read waits for the
+                // server-served list to say where its end is.
+                if (sessionSeq <= 0) {
+                    log.log(`💬 fetchMessages: no server seq for ${sessionId} yet; keeping the local window`);
+                    return;
+                }
 
                 // Already up-to-date: skip the API call and loading indicator entirely.
                 if (storedNewestSeq > 0 && storedNewestSeq >= sessionSeq && sessionSeq > 0) {
@@ -4046,7 +4377,8 @@ class Sync {
                 // Using the store's newestSeq (not sessionLastSeq) ensures a missed-message gap
                 // is re-fetched from the last message actually in the list, not from a seq that
                 // was only ever seen over the wire.
-                const latestAnchor = Math.max(0, sessionSeq - 100);
+                const pageLimit = 100;
+                const latestAnchor = Math.max(0, sessionSeq - pageLimit);
                 const afterSeq = storedNewestSeq > 0
                     ? Math.max(storedNewestSeq, latestAnchor)
                     : latestAnchor;
@@ -4063,8 +4395,8 @@ class Sync {
                 const serverSessionId = this.serverIdForRow(sessionId);
                 const read = (async () => {
                     const response = await apiSocket.request(
-                        `/v3/sessions/${serverSessionId}/messages?after_seq=${afterSeq}&limit=100`,
-                        this.serverReadOptions(),
+                        `/v3/sessions/${serverSessionId}/messages?after_seq=${afterSeq}&limit=${pageLimit}`,
+                        this.serverReadOptions(storedNewestSeq === 0),
                     );
                     if (!response.ok) {
                         throw new Error(`Failed to fetch messages for ${sessionId}: ${response.status}`);
@@ -4079,7 +4411,11 @@ class Sync {
                         new Promise<never>((_, reject) => {
                             this.messageReadDeadlines.set(
                                 sessionId,
-                                setTimeout(() => reject(new Error('server read stalled past its deadline')), 35_000),
+                                // The server can spend tens of seconds streaming a full history
+                                // page (measured ~35s for 100 messages on a long session). A
+                                // deadline below that turned a slow answer into a failed read,
+                                // and the retry started the same expensive request again.
+                                setTimeout(() => reject(new Error('server read stalled past its deadline')), 60_000),
                             );
                         }),
                     ]);
@@ -4121,7 +4457,10 @@ class Sync {
                     }
                     normalizedMessages.push(normalized);
 
-                    this.applySessionThinkingFromRawContent(sessionId, decrypted.content);
+                    // The envelope's own time, not the server insertion time: a backlog flush can
+                    // insert a message the CLI wrote minutes ago, and judging the boundary by the
+                    // flush would let it close a turn that started after the original write.
+                    this.applySessionThinkingFromRawContent(sessionId, decrypted.content, normalized.createdAt);
                     // A page can be a hundred entries and each one is a JSON parse plus the
                     // reducer's normalization — all on the JS thread. One hop per 25 bounds any
                     // interaction's wait to a chunk instead of the whole page (the daemon path
@@ -4139,23 +4478,25 @@ class Sync {
 
                 this.sessionLastSeq.set(sessionId, maxSeq);
 
-                // Determine pagination state.
-                // - Incremental update (cachedLastSeq > 0): new messages arrive at the top;
-                //   the bottom of our loaded window (oldestSeq) does NOT change.
-                //   Preserve whatever applyHydratedCache already set.
-                // - Cold start (cachedLastSeq = 0): compute from this page's min seq.
-                let oldestSeq: number;
-                let hasOlderMessages: boolean;
-                if (cachedLastSeq > 0) {
-                    const existingState = getSessionMessages(sessionId);
-                    oldestSeq = existingState?.oldestSeq ?? 0;
-                    hasOlderMessages = existingState?.hasOlderMessages ?? false;
-                } else {
-                    oldestSeq = messages.length > 0 ? minSeqInPage : 1;
-                    hasOlderMessages = oldestSeq > 1;
-                }
+                // Determine pagination state. A cached hot window and this read's anchor need not
+                // meet: the cache may hold rows 141-200 while the latest page carries 103-202, in
+                // which case the held window really did grow older and the cache's previous edges
+                // are now too narrow. `resolveWindowEdges` takes the floor from what is actually
+                // held; see its comment for why preserving the cache's answer stalls scrollback.
+                const stateAfterMerge = getSessionMessages(sessionId);
+                const { oldestSeq, hasOlderMessages } = resolveWindowEdges({
+                    heldMessages: stateAfterMerge?.messages ?? [],
+                    previousOldestSeq: stateAfterMerge?.oldestSeq ?? 0,
+                    previousHasOlderMessages: stateAfterMerge?.hasOlderMessages ?? false,
+                    pageMinSeq: messages.length > 0 ? minSeqInPage : 0,
+                    coldStart: cachedLastSeq === 0,
+                });
 
-                log.log(`💬 fetchMessages completed for ${sessionId}: ${normalizedMessages.length} messages, maxSeq=${maxSeq}, oldestSeq=${oldestSeq}, hasOlderMessages=${hasOlderMessages}, sessionSeq=${sessionSeq}`);
+                log.log(
+                    `💬 fetchMessages completed for ${sessionId}: ${normalizedMessages.length} messages, ` +
+                    `maxSeq=${maxSeq}, oldestSeq=${oldestSeq}, hasOlderMessages=${hasOlderMessages}, sessionSeq=${sessionSeq}, ` +
+                    `in ${Math.round(performance.now() - startedAt)}ms (hydrate ${Math.round(hydratedAt - startedAt)}ms)`
+                );
 
                 // If we're still behind session.seq, kick off another fetch — but only if
                 // the last re-invalidation wasn't too recent (debounce 2s) to avoid tight
@@ -4172,12 +4513,12 @@ class Sync {
                     }
                 }
 
-                // Only patch store for cold-start path; incremental path already has correct values.
-                if (cachedLastSeq === 0) {
-                    const stateAfter = getSessionMessages(sessionId);
-                    if (stateAfter) {
-                        storage.getState().applyOlderMessages(sessionId, [], oldestSeq, hasOlderMessages);
-                    }
+                // Patch the window edges when this read established different ones. The hydrated
+                // cache can be narrower (or claim less history) than the page just read, so the
+                // cold/incremental distinction no longer decides whether the store needs the
+                // correction; the empty patch is a no-op when both values already agree.
+                if (stateAfterMerge) {
+                    storage.getState().applyOlderMessages(sessionId, [], oldestSeq, hasOlderMessages);
                 }
 
                 // Update the high-water mark for the progress bar.
@@ -4258,16 +4599,79 @@ class Sync {
      * Fetch the next older page of messages (100 before the currently oldest loaded seq).
      * Called when the user scrolls to the top of the message list.
      */
-    fetchOlderMessages = async (sessionId: string): Promise<void> => {
+    fetchOlderMessages = async (sessionId: string, opts?: { force?: boolean }): Promise<void> => {
         const stateNow = getSessionMessages(sessionId);
-        if (!stateNow?.hasOlderMessages || stateNow.isLoadingOlder) return;
+        const preferred = this.preferredChannel(sessionId);
+        const pinned = storage.getState().channelOverride[sessionId] !== undefined;
+        // A daemon log is only what its process saw. When it runs out, the server's copy may
+        // still hold the rest of the conversation, so a daemon window is allowed to continue
+        // through the server even though its own `hasOlderMessages` is false. A pin keeps the
+        // daemon channel deliberate and does not fall through.
+        const mayFallBackToServer = preferred !== 'server' && !pinned;
+        log.log(
+            `💬 fetchOlderMessages: ${sessionId} ` +
+            `(hasOlder=${stateNow?.hasOlderMessages ?? false} loading=${stateNow?.isLoadingOlder ?? false} ` +
+            `paused=${stateNow?.olderPaused ?? false} channel=${preferred})`,
+        );
+        if (!stateNow) return;
+        if (stateNow.isLoadingOlder) return;
+        if (!stateNow.hasOlderMessages && !mayFallBackToServer) return;
+        if (stateNow.olderPaused && !opts?.force) return;
+        if (opts?.force) {
+            storage.getState().resumeOlder(sessionId);
+        }
+        storage.getState().setOlderError(sessionId, null);
 
-        // A session on a daemon channel scrolls back through the daemon's log, not the server's.
-        // Same window, same prepend, different transport — the window fields and the UI gate are
-        // shared, so only the page request differs.
-        if (this.preferredChannel(sessionId) !== 'server') {
-            await this.fetchOlderViaDaemon(sessionId);
-            return;
+        // The local cache is a page source in its own right. Opening reads only the newest
+        // sixty rows, while the same save wrote up to five hundred; the rows immediately behind
+        // the window are already reduced and contiguous, so reaching for the network before
+        // asking them is what made a cached conversation spin on every scroll. The read is
+        // bounded by the coverage edge the save wrote, so it cannot join two windows across a
+        // gap.
+        const oldestLoaded = stateNow.messages.length > 0
+            ? stateNow.messages[stateNow.messages.length - 1]
+            : null;
+        if (oldestLoaded) {
+            const cached = await loadOlderCachedMessages(
+                sessionId,
+                { createdAt: oldestLoaded.createdAt, messageId: messageIdentityKey(oldestLoaded) },
+                100,
+            );
+            if (cached && cached.messages.length > 0) {
+                // The cache page is contiguous in LOCAL order. Its server seqs only advance the
+                // server cursor when they actually abut it; otherwise the page is shown, but
+                // the server cursor stays where it was until a page that does abut arrives.
+                const cachedOldestSeq = minSeqOf(cached.messages);
+                const cachedNewestSeq = maxSeqOf(cached.messages);
+                const abutsServerCursor = cachedNewestSeq === 0
+                    || stateNow.oldestSeq === 0
+                    || cachedNewestSeq >= stateNow.oldestSeq - 1;
+                const newOldestSeq = abutsServerCursor && cachedOldestSeq > 0
+                    ? cachedOldestSeq
+                    : stateNow.oldestSeq;
+                const hasOlder = cached.hasMore || stateNow.hasOlderMessages;
+                const beforeVisible = stateNow.messages.length;
+                storage.getState().applyCachedOlderMessages(sessionId, cached.messages, newOldestSeq, hasOlder);
+                const afterVisible = getSessionMessages(sessionId)?.messages.length ?? beforeVisible;
+                storage.getState().noteOlderPage(sessionId, afterVisible > beforeVisible);
+                void this.saveSessionCache(sessionId, {
+                    lastSeq: this.sessionLastSeq.get(sessionId) ?? 0,
+                    oldestSeq: newOldestSeq,
+                    hasOlderMessages: hasOlder,
+                });
+                return;
+            }
+        }
+
+        // A session on a daemon channel scrolls back through the daemon's log first. Same window,
+        // same prepend, different transport — the window fields and the UI gate are shared, so
+        // only the page request differs. That log is not the durable history: when it has no more
+        // pages, the server still might, and the window continues there below.
+        if (preferred !== 'server') {
+            const outcome = await this.fetchOlderViaDaemon(sessionId);
+            if (outcome === 'has-older' || pinned) {
+                return;
+            }
         }
 
         storage.getState().setLoadingOlder(sessionId, true);
@@ -4279,10 +4683,42 @@ class Sync {
                 const encryption = this.encryption.getSessionEncryption(sessionId);
                 if (!encryption) throw new Error(`Session encryption not ready for ${sessionId}`);
 
-                const currentState = getSessionMessages(sessionId);
-                if (!currentState?.hasOlderMessages) return;
+                let currentState = getSessionMessages(sessionId);
+                if (!currentState) return;
 
-                const oldestSeq = currentState.oldestSeq;
+                // The server cursor is a property of the oldest message we actually hold,
+                // not of a cache row: the cache is ordered by our own message identity, and
+                // its rows may have come from the daemon, where server seqs do not exist.
+                // A daemon window that has run out of its own log has no cursor either; read the
+                // server's newest page, merge it by identity into that window, and take the floor
+                // of that page as the cursor. Refusing this left a restarted CLI's conversation
+                // with a handful of messages and no way back into the server's older history.
+                let oldestLoaded: Message | undefined = currentState.messages[currentState.messages.length - 1];
+                let oldestSeq = oldestLoaded && typeof oldestLoaded.seq === 'number'
+                    ? oldestLoaded.seq
+                    : 0;
+                if (oldestSeq === 0) {
+                    log.log(`💬 fetchOlderMessages: no server cursor at the local boundary for ${sessionId}; reading the newest server page to anchor history`);
+                    oldestSeq = await this.fetchServerAnchorPage(sessionId);
+                    currentState = getSessionMessages(sessionId);
+                    if (!currentState) return;
+                    oldestLoaded = currentState.messages[currentState.messages.length - 1];
+                    if (oldestSeq === 0) {
+                        // The newest server page did not overlap the held window, so joining them
+                        // would hide the range between. Stop paging here instead of spinning.
+                        storage.getState().applyOlderMessages(
+                            sessionId,
+                            [],
+                            currentState?.oldestSeq ?? 0,
+                            false,
+                        );
+                        return;
+                    }
+                }
+                if (oldestSeq <= 1) {
+                    storage.getState().applyOlderMessages(sessionId, [], oldestSeq, false);
+                    return;
+                }
                 // Align to the segment boundary that precedes oldestSeq so that:
                 //  1. The new oldestSeq lands on a segment start after the fetch.
                 //  2. The bitmap can mark the entire newly-loaded segment as cached.
@@ -4302,27 +4738,49 @@ class Sync {
                 // Keep only messages strictly before the current oldest to avoid overlap
                 const olderApiMessages = messages.filter(m => m.seq < oldestSeq);
 
+                // An empty page is the server saying there is nothing older; a page whose
+                // newest seq is not adjacent would join two ranges across a hole, so it is
+                // refused rather than merged.
+                if (messages.length === 0) {
+                    storage.getState().applyOlderMessages(sessionId, [], oldestSeq, false);
+                    return;
+                }
+                const olderPageMaxSeq = maxSeqOf(olderApiMessages);
+                if (olderPageMaxSeq > 0 && olderPageMaxSeq < oldestSeq - 1) {
+                    log.log(`💬 fetchOlderMessages: refusing a disjoint page for ${sessionId} (page max ${olderPageMaxSeq}, cursor ${oldestSeq})`);
+                    return;
+                }
+
                 // Compute new oldestSeq from the raw API messages (seq is always present there)
                 let newOldestSeq = oldestSeq;
                 for (const m of olderApiMessages) {
                     if (m.seq < newOldestSeq) newOldestSeq = m.seq;
                 }
 
+                const pageStartedAt = performance.now();
                 const decryptedMessages = await encryption.decryptMessages(olderApiMessages);
                 const normalizedMessages: NormalizedMessage[] = [];
                 for (let i = 0; i < decryptedMessages.length; i++) {
                     const decrypted = decryptedMessages[i];
                     if (!decrypted) continue;
-                    const normalized = normalizeRawMessage(decrypted.id, decrypted.localId, decrypted.createdAt, decrypted.content);
-                    if (normalized) normalizedMessages.push(normalized);
+                    let normalized = normalizeRawMessage(decrypted.id, decrypted.localId, decrypted.createdAt, decrypted.content);
+                    if (normalized) {
+                        // The older window's next page is addressed by the oldest message's
+                        // server seq. Without it the boundary has no cursor and the reader can
+                        // only reload the newest page, which is the "cannot scroll past the
+                        // first older page" failure on a long session.
+                        normalized = { ...normalized, seq: olderApiMessages[i]?.seq };
+                        normalizedMessages.push(normalized);
+                    }
                     if ((i + 1) % 25 === 0) {
                         await yieldTask();
                     }
                 }
 
                 const newHasOlderMessages = newOldestSeq > 1;
+                const decodeMs = Math.round(performance.now() - pageStartedAt);
 
-                log.log(`💬 fetchOlderMessages: got ${normalizedMessages.length} older messages for ${sessionId}, newOldestSeq=${newOldestSeq}, hasMore=${newHasOlderMessages}`);
+                log.log(`💬 fetchOlderMessages: got ${normalizedMessages.length} older messages for ${sessionId}, newOldestSeq=${newOldestSeq}, hasMore=${newHasOlderMessages}, decode ${decodeMs}ms`);
 
                 if (normalizedMessages.length > 1) {
                     const gaps = findMessageGaps(normalizedMessages);
@@ -4331,7 +4789,15 @@ class Sync {
                     }
                 }
 
+                const beforeVisible = currentState.messages.length;
+                const applyStartedAt = performance.now();
                 storage.getState().applyOlderMessages(sessionId, normalizedMessages, newOldestSeq, newHasOlderMessages);
+                const applyMs = Math.round(performance.now() - applyStartedAt);
+                if (__DEV__ && applyMs >= 16) {
+                    log.log(`💬 fetchOlderMessages: applied ${normalizedMessages.length} older messages in ${applyMs}ms for ${sessionId}`);
+                }
+                const afterVisible = getSessionMessages(sessionId)?.messages.length ?? beforeVisible;
+                storage.getState().noteOlderPage(sessionId, afterVisible > beforeVisible);
 
                 // Persist updated cache, with the window this page established.
                 void this.saveSessionCache(sessionId, {
@@ -4341,6 +4807,7 @@ class Sync {
                 });
             } catch (err) {
                 log.log(`💬 fetchOlderMessages failed for ${sessionId}: ${err}`);
+                storage.getState().setOlderError(sessionId, err instanceof Error ? err.message : String(err));
             } finally {
                 // In `finally`, because a path that returns early — a window that no longer wants
                 // older messages — used to leave the flag set, and the spinner above the history
@@ -4408,6 +4875,114 @@ class Sync {
     }
 
     /**
+     * Puts a server cursor on a window that only carries daemon messages.
+     *
+     * The daemon's log is not the durable history: a CLI process that restarted holds only what
+     * it has seen since. Its page has no server `seq`, so the App cannot ask the server for the
+     * rows behind it. Reading the newest server page — addressed by the session's server seq —
+     * and merging it by message identity gives the window those coordinates and, when the page
+     * overlaps what is held, makes the rest of the server history reachable through the ordinary
+     * older-page path.
+     *
+     * Returns the page's floor, or 0 when no page can be joined. A page with no shared message is
+     * never merged: joining two disjoint ranges would hide everything between them.
+     */
+    private async fetchServerAnchorPage(sessionId: string): Promise<number> {
+        const session = getSession(sessionId);
+        const serverSeq = this.serverAxisSeq(sessionId, session?.seq ?? 0);
+        if (serverSeq <= 0) {
+            return 0;
+        }
+        const encryption = this.encryption.getSessionEncryption(sessionId);
+        if (!encryption) {
+            return 0;
+        }
+        const afterSeq = Math.max(0, serverSeq - 100);
+        const serverSessionId = this.serverIdForRow(sessionId);
+        const response = await apiSocket.request(
+            `/v3/sessions/${serverSessionId}/messages?after_seq=${afterSeq}&limit=100`,
+            this.serverReadOptions(),
+        );
+        if (!response.ok) {
+            throw new Error(`Failed to anchor older messages for ${sessionId}: ${response.status}`);
+        }
+        const data = await response.json() as V3GetSessionMessagesResponse;
+        const raw = Array.isArray(data.messages) ? data.messages : [];
+        if (raw.length === 0) {
+            return 0;
+        }
+
+        const decryptedMessages = await encryption.decryptMessages(raw);
+        const normalized: NormalizedMessage[] = [];
+        for (let i = 0; i < decryptedMessages.length; i++) {
+            const decrypted = decryptedMessages[i];
+            if (!decrypted) continue;
+            let message = normalizeRawMessage(decrypted.id, decrypted.localId, decrypted.createdAt, decrypted.content);
+            if (!message) continue;
+            message = { ...message, seq: raw[i]?.seq };
+            if (message.role === 'user') {
+                const previewText = message.content.type === 'text' ? message.content.text : '';
+                const claimedLocalId = this.resolveLocalIdForIncoming(sessionId, message.id, previewText, decrypted.localId);
+                if (claimedLocalId) {
+                    message = { ...message, localId: claimedLocalId };
+                }
+            }
+            normalized.push(message);
+            if ((i + 1) % 25 === 0) {
+                await yieldTask();
+            }
+        }
+        if (normalized.length === 0) {
+            return 0;
+        }
+
+        const held = getSessionMessages(sessionId)?.messages ?? [];
+        if (held.length > 0) {
+            const heldIdentities = new Set(held.map((message) => messageIdentityKey(message)));
+            const overlaps = normalized.some((message) => heldIdentities.has(messageIdentityKey(message)));
+            if (!overlaps) {
+                log.log(`💬 fetchServerAnchorPage: newest server page does not overlap the held window for ${sessionId}; not joining`);
+                return 0;
+            }
+        }
+
+        const pageMinSeq = minSeqOf(normalized);
+        const pageMaxSeq = maxSeqOf(normalized);
+        storage.getState().applyWindow(sessionId, normalized, pageMinSeq, pageMaxSeq, pageMinSeq > 1);
+        this.serverNewestSeq.set(sessionId, Math.max(this.serverNewestSeq.get(sessionId) ?? 0, pageMaxSeq));
+        this.serverSessionSeq.set(sessionId, Math.max(this.serverSessionSeq.get(sessionId) ?? 0, pageMaxSeq));
+        const merged = getSessionMessages(sessionId);
+        void this.saveSessionCache(sessionId, {
+            lastSeq: Math.max(this.sessionLastSeq.get(sessionId) ?? 0, pageMaxSeq),
+            oldestSeq: merged?.oldestSeq ?? pageMinSeq,
+            hasOlderMessages: merged?.hasOlderMessages ?? pageMinSeq > 1,
+        });
+        log.log(`💬 fetchServerAnchorPage: merged ${normalized.length} server messages into ${sessionId} (floor ${pageMinSeq})`);
+        return pageMinSeq;
+    }
+
+    /**
+     * Whether the server may hold history this daemon window does not.
+     *
+     * True only while the window has no server coordinate: once a server page has been merged,
+     * its floor answers the question on the server's own axis. A session that has never reached
+     * the server (seq 0) has nowhere else to read.
+     */
+    private serverProbablyHasOlder(sessionId: string): boolean {
+        const state = getSessionMessages(sessionId);
+        if (!state || state.oldestSeq > 0) {
+            return false;
+        }
+        return this.serverMayHaveHistory(sessionId);
+    }
+
+    /** Whether this session has ever reached the server, so its durable copy may hold history. */
+    private serverMayHaveHistory(sessionId: string): boolean {
+        const session = getSession(sessionId);
+        return this.serverAxisSeq(sessionId, session?.seq ?? 0) > 0;
+    }
+
+    /**
      * Scrolls back one page through the daemon's log.
      *
      * The anchor comes from the read that established the window — every daemon page carries both
@@ -4416,8 +4991,9 @@ class Sync {
      * whose window came from the cache and has never been read in this process has no anchor yet,
      * so the first scroll reads the newest page to establish one before walking back from it.
      */
-    private async fetchOlderViaDaemon(sessionId: string): Promise<void> {
+    private async fetchOlderViaDaemon(sessionId: string): Promise<'has-older' | 'exhausted' | 'unavailable'> {
         storage.getState().setLoadingOlder(sessionId, true);
+        let outcome: 'has-older' | 'exhausted' | 'unavailable' = 'unavailable';
         const lock = this.getSessionMessageLock(sessionId);
         await lock.inLock(async () => {
             const slot = await this.acquireMessageFetchSlot();
@@ -4427,8 +5003,13 @@ class Sync {
                 }
                 const link = this.daemonLinks.get(sessionId);
                 const machineKey = link ? this.getMachineKey(link.machineId) : null;
-                if (!link || !link.hasOlder || !machineKey) {
-                    storage.getState().setLoadingOlder(sessionId, false);
+                if (!link || !machineKey) {
+                    outcome = 'unavailable';
+                    return;
+                }
+                if (!link.hasOlder) {
+                    // The daemon's own log is spent. The caller may continue on the server.
+                    outcome = 'exhausted';
                     return;
                 }
                 // Paging back stays on the route the window was read over — that is the address
@@ -4454,7 +5035,7 @@ class Sync {
                     storage.getState().candidateSucceeded(link.machineId, attempt.read.connection.route, attempt.read.connection.baseUrl);
                 }
                 if (!read) {
-                    storage.getState().setLoadingOlder(sessionId, false);
+                    outcome = 'unavailable';
                     return;
                 }
                 this.daemonLinks.set(sessionId, { ...link, older: read.older, hasOlder: read.hasOlder });
@@ -4464,23 +5045,46 @@ class Sync {
                         this.backfillMessageGaps(sessionId, gaps);
                     }
                 }
+                // A daemon page has no server seq. When its own log ends, the window is not
+                // necessarily the whole conversation — the server's durable copy may continue
+                // behind it — so the gate stays open until a server page supplies a floor.
+                const hasOlder = read.hasOlder || this.serverProbablyHasOlder(sessionId);
                 const oldestSeq = read.messages.length > 0
                     ? minSeqOf(read.messages)
                     : getSessionMessages(sessionId)?.oldestSeq ?? 0;
-                storage.getState().applyOlderMessages(sessionId, read.messages, oldestSeq, read.hasOlder);
+                const beforeVisible = getSessionMessages(sessionId)?.messages.length ?? 0;
+                if (read.reset) {
+                    // The daemon did not honour the requested older anchor. This page is a
+                    // range of its own, not a predecessor of the held window; replacing is
+                    // the only merge that cannot leave a hole between the two.
+                    const newestSeq = maxSeqOf(read.messages);
+                    storage.getState().replaceWindow(sessionId, read.messages, oldestSeq, newestSeq, hasOlder);
+                } else {
+                    storage.getState().applyOlderMessages(sessionId, read.messages, oldestSeq, hasOlder);
+                }
+                const afterVisible = getSessionMessages(sessionId)?.messages.length ?? beforeVisible;
+                storage.getState().noteOlderPage(sessionId, afterVisible > beforeVisible);
                 void this.saveSessionCache(
                     sessionId,
-                    { lastSeq: this.sessionLastSeq.get(sessionId) ?? 0, oldestSeq, hasOlderMessages: read.hasOlder },
+                    { lastSeq: this.sessionLastSeq.get(sessionId) ?? 0, oldestSeq, hasOlderMessages: hasOlder },
+                    // The anchor describes the daemon's own log, not the server fallback gate.
                     { machineId: link.machineId, cursor: link.cursor, floor: read.older, hasOlder: read.hasOlder },
                 );
-                log.log(`📡 fetchOlderViaDaemon: ${read.messages.length} older read for ${sessionId} (hasOlder=${read.hasOlder})`);
+                outcome = read.hasOlder ? 'has-older' : 'exhausted';
+                log.log(`📡 fetchOlderViaDaemon: ${read.messages.length} older read for ${sessionId} (hasOlder=${read.hasOlder}, serverFallback=${hasOlder && !read.hasOlder})`);
             } catch (error) {
                 log.log(`📡 fetchOlderViaDaemon failed for ${sessionId}: ${String(error)}`);
-                storage.getState().setLoadingOlder(sessionId, false);
+                storage.getState().setOlderError(sessionId, error instanceof Error ? error.message : String(error));
+                outcome = 'unavailable';
             } finally {
+                // Every outcome clears the gate: a successful page used to
+                // leave it set, so the next `onEndReached` returned early and
+                // the conversation stopped paging after the first page.
+                storage.getState().setLoadingOlder(sessionId, false);
                 this.releaseMessageFetchSlot(slot);
             }
         });
+        return outcome;
     }
 
     private registerPushToken = async () => {
@@ -4663,7 +5267,10 @@ class Sync {
                     const thinkingPatch = this.applySessionThinkingFromRawContent(
                         sid,
                         decrypted?.content,
-                        updateData.createdAt,
+                        // `lastMessage.createdAt` is the envelope's own time. The server's
+                        // `updateData.createdAt` is only when it stored the message — an outbox
+                        // catch-up can be minutes late and must not end a newer turn.
+                        lastMessage?.createdAt ?? updateData.createdAt,
                     );
                     const shouldClearThinking = thinkingPatch?.thinking === false;
 
@@ -4738,6 +5345,8 @@ class Sync {
                     // The server already received and processed our message(s) — any sending/acked
                     // entries should be removed since the agent turn is now producing output.
                     if (lastMessage && lastMessage.role !== 'user') {
+                        // The answer arrived through the live channel; no reconciliation needed.
+                        this.cancelReplyReconcile(sid);
                         storage.getState().removeOutboxEntriesForSession(sid);
                     }
                 }
@@ -4970,6 +5579,7 @@ class Sync {
                     }
 
                     storage.getState().applySettings(parsedSettings, accountUpdate.settings.version);
+                    this.scheduleProfileVaultPublish();
                     log.log(`📋 Settings synced from server (schema v${settingsSchemaVersion}, version ${accountUpdate.settings.version})`);
                 } catch (error) {
                     console.error('❌ Failed to process settings update:', error);
@@ -4993,7 +5603,10 @@ class Sync {
                 this.machinesSync.invalidate();
                 return;
             }
+            let learnedMachineKey = false;
             if (dataKey) {
+                const previous = this.machineDataKeys.get(machineId);
+                learnedMachineKey = !previous || !sameBytes(previous, dataKey);
                 this.machineDataKeys.set(machineId, dataKey);
                 saveWrappedMachineKeys({
                     ...loadWrappedMachineKeys(),
@@ -5001,6 +5614,9 @@ class Sync {
                 });
             }
             await this.encryption.initializeMachines(new Map([[machineId, dataKey]]));
+            if (learnedMachineKey) {
+                void this.deriveRelayRoutes();
+            }
 
             const machineEncryption = this.encryption.getMachineEncryption(machineId);
             if (!machineEncryption) {
@@ -5297,13 +5913,31 @@ class Sync {
                 let thinkingAt = thinking
                     ? (update.thinkingAt ?? (session.thinking ? session.thinkingAt : update.activeAt))
                     : 0;
-                const turnStartAt = this.sessionTurnStartAt.get(rowId);
+                // Presence can trail the turn-end it is describing. A true frame whose turn
+                // started before the newest end applied from the transcript is stale, and
+                // applying it is what keeps a finished turn lit as Working.
+                if (isStalePresenceThinking(thinking, thinkingAt, this.lastTurnEndAt.get(rowId))) {
+                    thinking = false;
+                    thinkingAt = 0;
+                }
+                // A delayed idle frame from before this turn started must not close it. Tool
+                // rounds produce long turns while the transcript carries no new boundary, so a
+                // stale false here is what drew Completed between two calls.
+                if (!thinking && session.thinking && isStalePresenceIdle(update.activeAt, session.thinkingAt)) {
+                    thinking = true;
+                    thinkingAt = session.thinkingAt;
+                }
                 if (
                     thinking === false
-                    && turnStartAt !== undefined
-                    && now - turnStartAt < Sync.TURN_START_EPHEMERAL_GRACE_MS
+                    && session.thinking
+                    && isLaggingIdlePresence(
+                        update.activeAt,
+                        this.sessionTurnStartAt.get(rowId),
+                        now,
+                        Sync.TURN_START_EPHEMERAL_GRACE_MS,
+                    )
                 ) {
-                    thinking = session.thinking;
+                    thinking = true;
                     thinkingAt = session.thinkingAt;
                 }
                 // A duplicate that survived the accumulator must not rebuild the list.
@@ -5465,6 +6099,50 @@ class Sync {
     /** Machines whose version has been asked for, so a burst of reads does not ask repeatedly. */
     private daemonVersionChecks = new Set<string>();
 
+    /** Live listeners for one sub-agent's envelopes, keyed by session + sub-agent id. */
+    private subagentMessageListeners = new Map<string, Set<(message: NormalizedMessage) => void>>();
+
+    /**
+     * Follow one sub-agent's conversation as envelopes arrive on whichever channel is live.
+     *
+     * The agent chat also reads a page on open; this is what turns that snapshot into a live
+     * transcript for both the server push and the daemon log-entry paths, which all funnel
+     * through applyMessages with the normalized row's subagent id.
+     */
+    subscribeSubagentMessages(
+        sessionId: string,
+        subagentId: string,
+        listener: (message: NormalizedMessage) => void,
+    ): () => void {
+        const key = `${sessionId}\u0000${subagentId}`;
+        let listeners = this.subagentMessageListeners.get(key);
+        if (!listeners) {
+            listeners = new Set();
+            this.subagentMessageListeners.set(key, listeners);
+        }
+        listeners.add(listener);
+        return () => {
+            const current = this.subagentMessageListeners.get(key);
+            if (!current) return;
+            current.delete(listener);
+            if (current.size === 0) {
+                this.subagentMessageListeners.delete(key);
+            }
+        };
+    }
+
+    private notifySubagentMessages(sessionId: string, messages: readonly NormalizedMessage[]): void {
+        if (this.subagentMessageListeners.size === 0) return;
+        for (const message of messages) {
+            if (!message.subagent) continue;
+            const listeners = this.subagentMessageListeners.get(`${sessionId}\u0000${message.subagent}`);
+            if (!listeners) continue;
+            for (const listener of [...listeners]) {
+                listener(message);
+            }
+        }
+    }
+
     /**
      * The sub-agent streams the owning machine's log holds for a session.
      *
@@ -5494,6 +6172,106 @@ class Sync {
         page: { kind: 'tail' } | { kind: 'follow'; cursor: string } | { kind: 'older'; before: string },
     ): Promise<LanSessionRead | null> {
         return this.readOverLan(sessionId, page, subagentId);
+    }
+
+    /**
+     * The initial read for a sub-agent's chat.
+     *
+     * The daemon log is the canonical stream while this machine holds one, but a server-only
+     * session (or a daemon that restarted with a short log) has no daemon page even though the
+     * session channel already carries the sub-agent's envelopes. Try the daemon, then derive the
+     * stream from the server's recent messages so the page has a clear answer instead of a blank.
+     * An empty server answer and a missing channel are distinguished: the former is a real "no
+     * transcript", the latter is unavailable rather than empty.
+     */
+    async loadSubagentStream(
+        sessionId: string,
+        subagentId: string,
+    ): Promise<
+        | { source: 'daemon'; read: LanSessionRead }
+        | { source: 'session'; messages: NormalizedMessage[] }
+        | { source: 'empty' }
+        | { source: 'unavailable' }
+    > {
+        const read = await this.readSubagentPage(sessionId, subagentId, { kind: 'tail' });
+        if (read && read.messages.length > 0) {
+            return { source: 'daemon', read };
+        }
+        let fallback: { messages: NormalizedMessage[] } | null = null;
+        try {
+            fallback = await this.readSubagentFromSessionChannel(sessionId, subagentId);
+        } catch (error) {
+            log.log(`💬 loadSubagentStream: session fallback failed for ${sessionId}/${subagentId}: ${String(error)}`);
+        }
+        if (fallback && fallback.messages.length > 0) {
+            return { source: 'session', messages: fallback.messages };
+        }
+        if (read) {
+            return { source: 'daemon', read };
+        }
+        if (fallback) {
+            return { source: 'empty' };
+        }
+        return { source: 'unavailable' };
+    }
+
+    /** The sub-agent envelopes in the server's recent session messages, reduced as roots. */
+    private async readSubagentFromSessionChannel(
+        sessionId: string,
+        subagentId: string,
+    ): Promise<{ messages: NormalizedMessage[] } | null> {
+        const encryption = this.encryption.getSessionEncryption(sessionId);
+        if (!encryption) {
+            return null;
+        }
+        const session = getSession(sessionId);
+        const serverSeq = this.serverAxisSeq(sessionId, session?.seq ?? 0);
+        const serverSessionId = this.serverIdForRow(sessionId);
+        const pageSize = 500;
+        let pageEnd = serverSeq;
+        let decryptedCount = 0;
+        for (let page = 0; page < 10; page += 1) {
+            const afterSeq = pageEnd > pageSize ? pageEnd - pageSize : 0;
+            const response = await apiSocket.request(
+                `/v3/sessions/${serverSessionId}/messages?after_seq=${afterSeq}&limit=${pageSize}`,
+                this.serverReadOptions(),
+            );
+            if (!response.ok) {
+                log.log(`💬 subagent session fallback: ${sessionId} answered ${response.status}`);
+                return null;
+            }
+            const data = await response.json() as V3GetSessionMessagesResponse;
+            const raw = Array.isArray(data.messages) ? data.messages : [];
+            if (raw.length === 0) {
+                return { messages: [] };
+            }
+            const decryptedMessages = await encryption.decryptMessages(raw);
+            const normalized: NormalizedMessage[] = [];
+            for (let i = 0; i < decryptedMessages.length; i++) {
+                const decrypted = decryptedMessages[i];
+                if (!decrypted) continue;
+                decryptedCount += 1;
+                if (subagentIdOfContent(decrypted.content) !== subagentId) continue;
+                const message = normalizeRawMessage(decrypted.id, decrypted.localId, decrypted.createdAt, decrypted.content);
+                if (message) {
+                    normalized.push(message);
+                }
+                if ((i + 1) % 25 === 0) {
+                    await yieldTask();
+                }
+            }
+            log.log(`💬 subagent session fallback: ${sessionId}/${subagentId} raw=${raw.length} decrypted=${decryptedCount} matched=${normalized.length} after=${afterSeq}`);
+            if (normalized.length > 0) {
+                return { messages: asSubagentRootMessages(normalized) };
+            }
+            // A sub-agent from earlier in a long session is not in the newest page; walk back
+            // page by page until its stream appears rather than claiming it has no transcript.
+            if (afterSeq === 0) {
+                return { messages: [] };
+            }
+            pageEnd = afterSeq;
+        }
+        return { messages: [] };
     }
 
     /**
@@ -5567,6 +6345,15 @@ class Sync {
             : persisted && persisted.machineId === machineId
                 ? { cursor: persisted.cursor, older: persisted.floor, hasOlder: persisted.hasOlder }
                 : null;
+        /**
+         * Whether the window the store holds was read from this daemon.
+         *
+         * Only then may a replacement carry its older messages across: a window that came from
+         * the server numbers and identifies its messages differently, so joining the two would
+         * duplicate what both carry. A daemon window's ids are the ones the replacement page uses.
+         */
+        const daemonWindowHeld = inMemory !== undefined
+            || (persisted !== undefined && persisted.machineId === machineId);
         const routes = this.readRoutes(sessionId, machineId, forceRoute);
         // The session's own connection when it has one, otherwise whatever this machine was last
         // reached over — same machine, so the same address and a token that covers it.
@@ -5702,17 +6489,13 @@ class Sync {
         }
         this.daemonReadOutcome.delete(sessionId);
         this.settleReceivedMessages(read.received);
-        const window = replace
-            ? { cursor: read.cursor, older: read.older, hasOlder: read.hasOlder }
-            : {
-                // A follow read advances the forward anchor only. Its `older` edge belongs to the
-                // page it read, which is newer than the window the user may have scrolled back to:
-                // taking it would point the next "load older" at entries already on screen. The
-                // window's own floor is what stands, wherever it was recovered from.
-                cursor: read.cursor,
-                older: anchor?.older ?? read.older,
-                hasOlder: anchor?.hasOlder ?? read.hasOlder,
-            };
+        const edges = daemonWindowEdges({
+            replace,
+            staleReRead: stalePersistedAnchor,
+            ...(anchor ? { anchor } : {}),
+            read,
+        });
+        const window = { cursor: read.cursor, ...edges };
         this.daemonLinks.set(sessionId, {
             machineId: read.machineId,
             ...window,
@@ -5731,13 +6514,37 @@ class Sync {
             });
         }
 
+        // A daemon replacement lands on the newest page, and a page is bounded by bytes: the newest
+        // page of a long conversation can be a handful of messages. Keeping only those is what
+        // makes a conversation the reader already had look erased, so a daemon window carries its
+        // older messages across the replacement. The next "load older" walks back from the page
+        // and fills whatever stretch lies between them, deduplicated by id.
+        const carried = replace && !keepWindow && hasWindow && daemonWindowHeld
+            ? carryOlderThanPage(getSessionMessages(sessionId)?.messages ?? [], read.messages)
+            : [];
         const oldestSeq = minSeqOf(read.messages);
         const newestSeq = maxSeqOf(read.messages);
+        // A replacement discards the previous window's server edges, so the daemon's own
+        // `hasOlder` cannot be the only answer: the server may hold the history behind this
+        // page. Keeping the gate open lets the first scroll-back anchor on the server.
+        const daemonWindowHasOlder = read.hasOlder || (replace && this.serverMayHaveHistory(sessionId));
         if (replace && !keepWindow) {
-            // The page becomes the window: everything before it is "older", reachable by scrolling,
-            // and nothing that was held is merged with it — merging is what would hide the range
-            // between them.
-            storage.getState().applyWindow(sessionId, read.messages, oldestSeq, newestSeq, read.hasOlder);
+            // The page becomes the window: everything before it is "older", reachable by scrolling.
+            // The daemon window's own older messages are carried rather than thrown away; the two
+            // spans may not abut, and paging back is what closes the gap.
+            storage.getState().replaceWindow(sessionId, read.messages, oldestSeq, newestSeq, daemonWindowHasOlder);
+            if (carried.length > 0) {
+                storage.getState().applyCachedOlderMessages(
+                    sessionId,
+                    carried,
+                    minSeqOf(carried),
+                    daemonWindowHasOlder,
+                );
+            }
+            // A replacement window bypasses `ingestChannelRead`, and its newest boundary is the
+            // machine's current answer about the turn. The daemon channel has no presence of its
+            // own, so without this a replaced window would leave thinking on the server's frame.
+            this.applyThinkingBoundaryFromMessages(sessionId, read.messages);
             this.sessionLastSeq.set(sessionId, Math.max(this.sessionLastSeq.get(sessionId) ?? 0, newestSeq));
         } else if (!replace) {
             // Adjacent by construction, so the shared pipeline's append and dedup apply: a repeat
@@ -5766,7 +6573,15 @@ class Sync {
         if (read.messages.length > 0) {
             void this.saveSessionCache(
                 sessionId,
-                { lastSeq: newestSeq, oldestSeq, hasOlderMessages: read.hasOlder },
+                {
+                    lastSeq: newestSeq,
+                    // The cache now holds the carried older messages too, so its floor is theirs.
+                    oldestSeq: carried.length > 0 ? minSeqOf(carried) : oldestSeq,
+                    // A follow page says nothing about the window's history behind it.
+                    hasOlderMessages: replace
+                        ? daemonWindowHasOlder
+                        : getSessionMessages(sessionId)?.hasOlderMessages ?? read.hasOlder,
+                },
                 { machineId: read.machineId, cursor: window.cursor, floor: window.older, hasOlder: window.hasOlder },
             );
         }
@@ -5774,6 +6589,7 @@ class Sync {
             `📡 fetchSessionFromDaemon: ${read.messages.length} read ` +
             `(${read.decryptedCount}/${read.total} decrypted, tag ${read.tag}` +
             `${replace ? ', replaced window' : `, since ${inMemory?.cursor ?? anchor?.cursor}`}` +
+            `${carried.length > 0 ? `, kept ${carried.length} older` : ''}` +
             `${read.hasOlder ? ', older available' : ''}${read.reset ? ', anchor reset' : ''})`
         );
         return read;
@@ -6597,12 +7413,14 @@ class Sync {
         // answers a repeated id with the result it already has, so an answer lost after the process
         // started cannot become a second session on the fallback.
         const spawnRequestId = options.spawnRequestId ?? randomUUID();
+        const clientRequestId = options.clientRequestId ?? spawnRequestId;
         const machineKey = this.getMachineKey(options.machineId);
         const routes = this.daemonRoutesEnabled();
         if (machineKey && (routes.lan || routes.relay)) {
             const body = {
                 directory: options.directory,
                 spawnRequestId,
+                clientRequestId,
                 ...(options.approvedNewDirectoryCreation !== undefined
                     ? { approvedNewDirectoryCreation: options.approvedNewDirectoryCreation }
                     : {}),
@@ -6631,6 +7449,12 @@ class Sync {
                         return { type: 'success', sessionId: verdict.sessionId };
                     case 'requestToApproveDirectoryCreation':
                         return { type: 'requestToApproveDirectoryCreation', directory: verdict.directory };
+                    case 'pending':
+                        return {
+                            type: 'pending',
+                            clientRequestId: verdict.clientRequestId,
+                            retryAfterMs: verdict.retryAfterMs,
+                        };
                     case 'accepted':
                         // Only produced for a caller that asks for it. The row is addressable by
                         // uid right away; the server id arrives through the machine's sink and is
@@ -6828,6 +7652,143 @@ class Sync {
     }
 
     /**
+     * The links a machine's daemon currently holds.
+     *
+     * Read-only, over the same channel ladder as every other machine question. A machine that is
+     * offline or predates the route answers with null; the UI says "unknown", not "no links".
+     */
+    async federationStatus(machineId: string): Promise<LanFederationStatus | null> {
+        const outcome = await this.carryAtDaemon<LanFederationStatus>({
+            machineId,
+            operation: 'federation',
+            run: (baseUrl, token) => fetchFederationStatus(baseUrl, token),
+        });
+        return outcome.kind === 'done' ? outcome.value : null;
+    }
+
+    /**
+     * Links two daemons, as one user action.
+     *
+     * Both directions are installed by the App, because the trust record lives on the daemon that
+     * has to verify the other's signature. If the second install fails the first is removed again:
+     * a half-link would show as "linked" in one machine's status and refuse every message it tries
+     * to send. The account proof is the consent; the machine token is the channel.
+     */
+    async linkFederation(machineA: string, machineB: string): Promise<{ ok: boolean; error?: string }> {
+        if (machineA === machineB) {
+            return { ok: false, error: 'Choose two different machines.' };
+        }
+        const keyA = this.getMachineKey(machineA);
+        const keyB = this.getMachineKey(machineB);
+        if (!keyA || !keyB) {
+            return { ok: false, error: 'Both machines must be paired with this account.' };
+        }
+        const crypto = this.federationCrypto();
+        const [keysA, keysB] = await Promise.all([
+            federationKeysFor(keyA, crypto),
+            federationKeysFor(keyB, crypto),
+        ]);
+        const relayUrl = relayOriginFrom(storage.getState().relayEndpoints);
+        const nameOf = (id: string): string => {
+            const machine = storage.getState().machines[id];
+            return machine?.metadata?.displayName || machine?.metadata?.host || id;
+        };
+        const linkId = randomUUID();
+        const bodyFor = (
+            peer: { machineId: string; tag: string; signPublicKey: string; boxPublicKey: string },
+            name: string,
+        ): LanFederationLinkBody => ({
+            linkId,
+            relayUrl,
+            name,
+            peer,
+        });
+        const installedA = await this.carryAtDaemon<{ ok: boolean }>({
+            machineId: machineA,
+            operation: 'federation',
+            proofAction: { operation: 'federation-link', target: keysB.tag },
+            run: (baseUrl, token, proof) => linkFederationAt(
+                baseUrl,
+                token,
+                bodyFor({ machineId: machineB, ...keysB }, nameOf(machineB)),
+                proof ?? undefined,
+            ),
+        });
+        if (installedA.kind !== 'done' || installedA.value.ok !== true) {
+            return { ok: false, error: federationFailure(installedA) };
+        }
+
+        const installedB = await this.carryAtDaemon<{ ok: boolean }>({
+            machineId: machineB,
+            operation: 'federation',
+            proofAction: { operation: 'federation-link', target: keysA.tag },
+            run: (baseUrl, token, proof) => linkFederationAt(
+                baseUrl,
+                token,
+                bodyFor({ machineId: machineA, ...keysA }, nameOf(machineA)),
+                proof ?? undefined,
+            ),
+        });
+        if (installedB.kind !== 'done' || installedB.value.ok !== true) {
+            // Leave neither side half-linked. Best effort: the failure that caused this is the one
+            // worth reporting, and the user can retry either way.
+            await this.carryAtDaemon<{ ok: boolean }>({
+                machineId: machineA,
+                operation: 'federation',
+                proofAction: { operation: 'federation-unlink', target: keysB.tag },
+                run: (baseUrl, token, proof) => unlinkFederationAt(baseUrl, token, keysB.tag, proof ?? undefined),
+            }).catch(() => undefined);
+            return { ok: false, error: federationFailure(installedB) };
+        }
+        log.log(`🔗 federation linked ${machineA} ↔ ${machineB} (${linkId})`);
+        return { ok: true };
+    }
+
+    /** Removes both directions; a machine that is offline simply has nothing to remove. */
+    async unlinkFederation(machineA: string, machineB: string): Promise<{ ok: boolean; error?: string }> {
+        const keyA = this.getMachineKey(machineA);
+        const keyB = this.getMachineKey(machineB);
+        if (!keyA || !keyB) {
+            return { ok: false, error: 'Both machines must be paired with this account.' };
+        }
+        const crypto = this.federationCrypto();
+        const [keysA, keysB] = await Promise.all([
+            federationKeysFor(keyA, crypto),
+            federationKeysFor(keyB, crypto),
+        ]);
+        const results = await Promise.all([
+            this.carryAtDaemon<{ ok: boolean }>({
+                machineId: machineA,
+                operation: 'federation',
+                proofAction: { operation: 'federation-unlink', target: keysB.tag },
+                run: (baseUrl, token, proof) => unlinkFederationAt(baseUrl, token, keysB.tag, proof ?? undefined),
+            }),
+            this.carryAtDaemon<{ ok: boolean }>({
+                machineId: machineB,
+                operation: 'federation',
+                proofAction: { operation: 'federation-unlink', target: keysA.tag },
+                run: (baseUrl, token, proof) => unlinkFederationAt(baseUrl, token, keysA.tag, proof ?? undefined),
+            }),
+        ]);
+        const failed = results.find((result) => result.kind !== 'done');
+        if (failed) return { ok: false, error: federationFailure(failed) };
+        const refused = results.find((result) => result.kind === 'done' && result.value.ok !== true);
+        return refused
+            ? { ok: false, error: 'The machine did not confirm the unlink.' }
+            : { ok: true };
+    }
+
+    /** The derivation inputs the App already holds for the relay tag. */
+    private federationCrypto() {
+        return {
+            hmacSha256: hmac_sha256,
+            sha256: async (data: Uint8Array) => new Uint8Array(await Crypto.digest(Crypto.CryptoDigestAlgorithm.SHA256, new Uint8Array(data))),
+            signKeyPairFromSeed: (seed: Uint8Array) => sodium.crypto_sign_seed_keypair(seed),
+            boxKeyPairFromSeed: (seed: Uint8Array) => sodium.crypto_box_seed_keypair(seed),
+        };
+    }
+
+    /**
      * Queues one roster read for a machine's "the log moved" hint.
      *
      * Not the entry: the daemon owns that transaction. This is only the signal that the state it
@@ -6905,6 +7866,7 @@ class Sync {
             agentStateVersion?: number;
             serverSessionId?: string;
             daemonTag?: string;
+            lastMessageAt?: number;
         }> = [];
         const created: Array<Omit<Session, 'presence'>> = [];
 
@@ -6942,6 +7904,10 @@ class Sync {
                 && serverId !== undefined && serverId !== id && existing.serverSessionId !== serverId;
             const learnedTag = existing !== undefined
                 && summary.tag !== undefined && existing.daemonTag === undefined;
+            // Activity is a plain fact from the machine's own log, independent of the versioned
+            // state above: it can move while nothing else about the row does.
+            const learnedLastMessageAt = summary.lastMessageAt !== undefined
+                && (existing === undefined || summary.lastMessageAt > (existing.lastMessageAt ?? 0));
 
             // The key first: the metadata and agentState are sealed with it. A row adopted from a
             // local-first start may have the key registered under either name.
@@ -6951,6 +7917,7 @@ class Sync {
                 .find((encryption) => encryption != null) ?? null;
             if (existing !== undefined
                 && !metadataIsNewer && !agentStateIsNewer && !learnedServerId && !learnedTag
+                && !learnedLastMessageAt
                 && (sessionEncryption || summary.dataEncryptionKey === undefined)) {
                 continue;
             }
@@ -6978,13 +7945,14 @@ class Sync {
                 : null;
 
             if (existing) {
-                if (metadata || agentState || learnedServerId || learnedTag) {
+                if (metadata || agentState || learnedServerId || learnedTag || learnedLastMessageAt) {
                     updates.push({
                         id,
                         ...(metadata ? { metadata, metadataVersion: summary.metadataVersion } : {}),
                         ...(agentState ? { agentState, agentStateVersion: summary.agentStateVersion } : {}),
                         ...(learnedServerId ? { serverSessionId: serverId } : {}),
                         ...(learnedTag ? { daemonTag: summary.tag } : {}),
+                        ...(learnedLastMessageAt ? { lastMessageAt: summary.lastMessageAt } : {}),
                     });
                 }
                 continue;
@@ -7003,6 +7971,7 @@ class Sync {
                 seq: 0,
                 createdAt: summary.createdAt ?? now,
                 updatedAt: summary.updatedAt ?? now,
+                ...(summary.lastMessageAt !== undefined ? { lastMessageAt: summary.lastMessageAt } : {}),
                 active: summary.isAlive,
                 activeAt: summary.lastHeartbeat ?? now,
                 metadata: displayMetadata,
@@ -7239,11 +8208,15 @@ class Sync {
             const at = summary.lastHeartbeat ?? now;
             const active = owner ? summary.isAlive : (existing?.active ?? summary.isAlive);
             const activeAt = owner ? at : (existing?.activeAt ?? at);
+            const lastMessageAt = summary.lastMessageAt !== undefined
+                ? Math.max(summary.lastMessageAt, existing?.lastMessageAt ?? 0)
+                : existing?.lastMessageAt;
             if (existing
                 && existing.metadataVersion === metadataVersion
                 && existing.agentStateVersion === agentStateVersion
                 && existing.active === active
-                && existing.activeAt === activeAt) {
+                && existing.activeAt === activeAt
+                && existing.lastMessageAt === lastMessageAt) {
                 continue;
             }
             catalogRows.push({
@@ -7252,6 +8225,7 @@ class Sync {
                 seq: existing?.seq ?? 0,
                 createdAt: summary.createdAt ?? existing?.createdAt ?? at,
                 updatedAt: summary.updatedAt ?? existing?.updatedAt ?? at,
+                ...(lastMessageAt !== undefined ? { lastMessageAt } : {}),
                 active,
                 activeAt,
                 metadata,
@@ -7575,6 +8549,11 @@ class Sync {
     private relayHubEndpoint: string | null = null;
     /** Each machine's relay tag — the relay's name for it — derived from its key. */
     private machineTags = new Map<string, string>();
+    /** Profile-vault publication: debounced so settings/machine bursts produce one snapshot. */
+    private profileVaultPublishTimer: ReturnType<typeof setTimeout> | null = null;
+    private profileVaultPublishInFlight = false;
+    private profileVaultPublishAgain = false;
+    private profileVaultSignature: string | null = null;
     /**
      * Machines whose daemon does not answer heartbeats, so a live socket to them is not proof that
      * anything is arriving.
@@ -7609,6 +8588,9 @@ class Sync {
                     tag: machine.tag,
                     sessions: Array.isArray(machine.sessions) ? (machine.sessions as RelayDirectoryEntry['sessions']) : [],
                     ...(machine.reachable ? { reachable: machine.reachable } : {}),
+                    ...(machine.vaultKey && typeof machine.vaultKey.publicKey === 'string' && typeof machine.vaultKey.proof === 'string'
+                        ? { vaultKey: machine.vaultKey }
+                        : {}),
                     at,
                 });
             } else {
@@ -7634,6 +8616,7 @@ class Sync {
         log.log(`📡 relay directory: ${this.relayDirectoryRaw.length} machine(s) held by the relay, ${entries.length} named, ${unknownTags.length} unnamed${named ? ` — ${named}` : ''}`);
         storage.getState().applyRelayDirectory(entries, unknownTags);
         this.reconcileDaemonSockets();
+        this.scheduleProfileVaultPublish();
     }
 
     /** Which machine a relay tag belongs to, or null when this device holds no key for it. */
@@ -7654,6 +8637,112 @@ class Sync {
      * held since pairing, and the relay's own address is a setting. What the server publishes still
      * wins where it exists, so this only fills a gap.
      */
+    /**
+     * Debounce a vault publication after settings, machines, or relay keys move.
+     *
+     * The existing per-message profile env send is untouched; this is only the daemon-side vault
+     * that lets sub-agents choose another profile.
+     */
+    private scheduleProfileVaultPublish(delay = 750): void {
+        if (this.profileVaultPublishTimer) return;
+        this.profileVaultPublishTimer = setTimeout(() => {
+            this.profileVaultPublishTimer = null;
+            void this.publishProfileVault();
+        }, delay);
+        (this.profileVaultPublishTimer as unknown as { unref?: () => void }).unref?.();
+    }
+
+    private async publishProfileVault(): Promise<void> {
+        if (!this.credentials?.secret || !this.encryption) return;
+        if (this.profileVaultPublishInFlight) {
+            this.profileVaultPublishAgain = true;
+            return;
+        }
+        this.profileVaultPublishInFlight = true;
+        try {
+            const state = storage.getState();
+            const profiles = state.settings.profiles ?? [];
+            const accountSigningSecret = decodeBase64(this.credentials.secret, 'base64url');
+            const accountSign = sodium.crypto_sign_seed_keypair(accountSigningSecret);
+            const vaultId = await vaultIdForPublicKey(accountSign.publicKey);
+            const relayUrl = relayOriginFrom(state.relayEndpoints);
+            const machines = Object.values(state.relayDirectory)
+                .filter((entry) => entry.vaultKey?.publicKey && entry.vaultKey.proof)
+                .map((entry) => ({
+                    tag: entry.tag,
+                    machineKey: this.getMachineKey(entry.machineId),
+                    vaultPublicKey: entry.vaultKey!.publicKey,
+                    proof: entry.vaultKey!.proof,
+                }))
+                .filter((entry): entry is { tag: string; machineKey: Uint8Array; vaultPublicKey: string; proof: string } => entry.machineKey !== null)
+                .sort((a, b) => a.tag.localeCompare(b.tag));
+            const signature = JSON.stringify({
+                settingsVersion: state.settingsVersion,
+                profiles: profileSnapshot(profiles),
+                machines: machines.map((machine) => [machine.tag, machine.vaultPublicKey]),
+            });
+            if (this.profileVaultSignature === signature) return;
+            const settingsVersion = state.settingsVersion ?? 0;
+            for (let attempt = 0; attempt < 3; attempt += 1) {
+                const current = await fetchVaultSnapshot({ relayUrl, vaultId });
+                if (current) {
+                    try {
+                        const decrypted = await decryptVaultSnapshotWithOpenBox(
+                            current,
+                            (bundle) => this.encryption.decryptAccountBox(bundle),
+                        );
+                        if (decrypted.payload.sourceSettingsVersion > settingsVersion) {
+                            log.log(`🔐 profile vault: relay has newer settings ${decrypted.payload.sourceSettingsVersion} > ${settingsVersion}; waiting for settings sync`);
+                            return;
+                        }
+                        if (decrypted.payload.sourceSettingsVersion === settingsVersion) {
+                            const canonical = (list: typeof profiles | typeof decrypted.payload.profiles) => JSON.stringify(
+                                [...list].sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0)),
+                            );
+                            if (canonical(decrypted.payload.profiles) !== canonical(profileSnapshot(profiles))) {
+                                log.log('🔐 profile vault: relay has a different profile snapshot at the same settings version; waiting for settings sync');
+                                return;
+                            }
+                        }
+                    } catch (error) {
+                        log.log(`🔐 profile vault: current snapshot could not be opened (${String(error)}); republishing`);
+                    }
+                }
+                const expectedVersion = current?.version ?? 0;
+                const built = await buildVaultSnapshot({
+                    profiles,
+                    settingsVersion,
+                    accountSigningSecret,
+                    accountBoxPublicKey: this.encryption.accountBoxPublicKey,
+                    machines,
+                    expectedVersion,
+                });
+                const result = await publishVaultSnapshot({
+                    relayUrl,
+                    accountPublicKey: accountSign.publicKey,
+                    expectedVersion,
+                    snapshot: built.snapshot,
+                });
+                if (result.kind === 'published') {
+                    this.profileVaultSignature = signature;
+                    log.log(`🔐 profile vault published v${result.version} profiles=${profiles.length} machines=${machines.length}`);
+                    return;
+                }
+                if (result.kind === 'conflict') continue;
+                log.log(`🔐 profile vault publish failed status=${result.status}${result.error ? ` error=${result.error}` : ''}`);
+                return;
+            }
+        } catch (error) {
+            log.log(`🔐 profile vault publish failed: ${String(error)}`);
+        } finally {
+            this.profileVaultPublishInFlight = false;
+            if (this.profileVaultPublishAgain) {
+                this.profileVaultPublishAgain = false;
+                this.scheduleProfileVaultPublish(250);
+            }
+        }
+    }
+
     async deriveRelayRoutes(): Promise<void> {
         // Derived regardless of whether the channel is switched on: the routes are what the daemons
         // published, and switching a channel on later must not need a new read to build them.
@@ -7677,10 +8766,13 @@ class Sync {
                 // need one; the hub does not, since it addresses machines by tag. Marked `derived`
                 // because that is all it is: a route we computed, not one the machine published —
                 // it is worth trying, and it is not evidence the machine runs a relay client.
-                if (storage.getState().relayEndpoints[machineId]?.source !== 'published') {
+                const derivedBaseUrl = relayBaseUrlFor(relayUrl, tag);
+                const existingEndpoint = storage.getState().relayEndpoints[machineId];
+                if (existingEndpoint?.source !== 'published'
+                    && (existingEndpoint?.source !== 'derived' || existingEndpoint.baseUrl !== derivedBaseUrl)) {
                     storage.getState().applyRelayEndpoint(machineId, {
                         machineId,
-                        baseUrl: relayBaseUrlFor(relayUrl, tag),
+                        baseUrl: derivedBaseUrl,
                         source: 'derived',
                         at: Date.now(),
                     });
@@ -7691,6 +8783,12 @@ class Sync {
             }
         }
         this.ensureRelayHub();
+        // A directory that arrived before these machine keys were named had to leave every tag
+        // unknown; now that the tags exist it is the same directory, named again.
+        if (this.relayDirectoryRaw.length > 0) {
+            this.mapRelayDirectory();
+        }
+        this.scheduleProfileVaultPublish();
     }
 
     /**
@@ -8096,9 +9194,19 @@ class Sync {
         // fact; when that read lagged or failed, a message the session had actually taken sat on
         // the orange clock with nothing left watching it.
         if (result.delivered) {
+            // The session is up: the next time it dies, a wake must be allowed again, and this
+            // message no longer needs its one retry.
+            this.wakingUntil.delete(result.sessionId);
+            this.deliveryWakeAttempts.delete(result.localId);
             storage.getState().markOutboxMessageDelivered(result.localId);
             this.pruneSettledOutbox(result.sessionId);
             this.afterOutboxSettlement();
+            return;
+        }
+        // The process may simply not be registered yet. A wake was accepted moments ago; failing
+        // the message here is how a healthy restart produced "could not read" on the second try.
+        if (this.isWaking(result.sessionId)) {
+            this.scheduleSendRetry(result.sessionId);
             return;
         }
         // "No process" is not a failed message. The daemon is up — it is who answered — and starting
@@ -8117,6 +9225,7 @@ class Sync {
             [result.localId],
             'The session could not read this message.',
         );
+        this.deliveryWakeAttempts.delete(result.localId);
         this.pruneSettledOutbox(result.sessionId);
         this.afterOutboxSettlement();
     }
@@ -8162,13 +9271,30 @@ class Sync {
             return 'failed';
         }
         this.lastSessionWakeAt.set(sessionId, Date.now());
-        const verdict = await this.restartSession(sessionId, machineId);
+        // Wait for the machine to take responsibility, not for the new process to finish booting:
+        // the full spawn takes seconds, and a caller that waits for it is the caller that times
+        // out and reports a restart that did happen as failed.
+        const verdict = await this.restartSession(sessionId, machineId, { expectAccepted: true });
         if (verdict?.success) {
+            // The first look after a wake should be soon, not at the tail of a backoff that was
+            // already running when the session was found dead.
+            this.clearSendRetry(sessionId);
+            this.wakingUntil.set(sessionId, Date.now() + Sync.WAKE_SETTLE_MS);
             log.log(`🔄 wake ${sessionId}: the machine is starting its process`);
             return 'woken';
         }
         log.log(`🔄 wake ${sessionId}: ${verdict?.error ?? 'no channel could start it'}`);
         return 'failed';
+    }
+
+    /** Whether a wake the machine accepted is still within the window where its process may boot. */
+    private isWaking(sessionId: string): boolean {
+        const until = this.wakingUntil.get(sessionId) ?? 0;
+        if (until <= Date.now()) {
+            this.wakingUntil.delete(sessionId);
+            return false;
+        }
+        return true;
     }
 
     /** A connection came up: the sessions on that machine no longer need their polling fallback. */
@@ -8532,9 +9658,14 @@ class Sync {
     /**
      * Kept for the call sites: a channel fallback no longer owns a timer. The scheduler polls the
      * visible session and nothing else; hidden sessions are read when they are opened.
+     *
+     * Deliberately does not wake the scheduler: a "start polling" requested from the end of a read
+     * would schedule the next read as a microtask, and the next read ends by asking to poll again
+     * — an unbroken microtask chain that starves every timer in the App (send retries, socket
+     * reconnects, heartbeats). The scheduler's interval timer is already running for the visible
+     * session and asks `visibleNeedsPolling` on each tick, which is the poll this names.
      */
     private startDaemonPolling(_sessionId: string): void {
-        this.readScheduler.markStale();
     }
 
     private stopDaemonPolling(_sessionId: string): void {
@@ -8605,6 +9736,11 @@ class Sync {
         if (fresh.length === 0) {
             return 0;
         }
+        // The daemon channel delivers messages, not presence. Its turn-start/ready entries are
+        // the same durable boundaries the server path applies, so thinking must follow them
+        // here too — otherwise a slow server activity frame decides the status, and a live turn
+        // goes Quiet and then Completed while its tools are still running.
+        this.applyThinkingBoundaryFromMessages(sessionId, fresh);
         const applyStartedAt = Date.now();
         this.applyMessages(sessionId, fresh);
         const applyMs = Date.now() - applyStartedAt;
@@ -8645,6 +9781,11 @@ class Sync {
     }
 
     private applyMessages = (sessionId: string, messages: NormalizedMessage[]) => {
+        const startedAt = performance.now();
+        if (this.currentVisibleSessionId === sessionId) {
+            storage.getState().markSessionRead(sessionId);
+        }
+        this.notifySubagentMessages(sessionId, messages);
         const result = storage.getState().applyMessages(sessionId, messages);
         let m: Message[] = [];
         for (let messageId of result.changed) {
@@ -8658,32 +9799,85 @@ class Sync {
         }
         if (result.hasReadyEvent) {
             voiceHooks.onReady(sessionId);
-            // Do not clear thinking here: ready replays after abort/reconnect must not
-            // override an active turn. turn-end / turn_aborted close thinking via durable messages.
+            // Thinking is closed by applySessionThinkingFromRawContent, which ignores a ready
+            // older than the live turn so a reconnect replay cannot abort it.
+        }
+        const elapsed = Math.round(performance.now() - startedAt);
+        if (__DEV__ && elapsed >= 16) {
+            log.log(`🧮 applyMessages ${sessionId}: ${messages.length} msgs in ${elapsed}ms (changed ${result.changed.length})`);
         }
     }
 
     /**
      * Apply durable lifecycle thinking patch and track turn-start for ephemeral grace window.
      */
+    /**
+     * Apply the newest turn boundary a daemon page carries.
+     *
+     * Newest by the envelope's own clock, not by position in the page: a backlog flush can append
+     * an old turn-end after a newer turn-start, and position would give it the last word. One
+     * boundary per batch is enough — an older one in the same batch is already history.
+     */
+    private applyThinkingBoundaryFromMessages(
+        sessionId: string,
+        messages: readonly Parameters<typeof thinkingBoundaryFromMessage>[0][],
+    ): void {
+        let latest: NormalizedThinkingBoundary | null = null;
+        for (const message of messages) {
+            const boundary = thinkingBoundaryFromMessage(message);
+            if (boundary && (latest === null || boundary.at >= latest.at)) {
+                latest = boundary;
+            }
+        }
+        if (!latest) {
+            return;
+        }
+        const raw = latest.thinking
+            ? { role: 'session', content: { ev: { t: 'turn-start' } } }
+            : { role: 'agent', content: { type: 'event', data: { type: 'ready' } } };
+        this.applySessionThinkingFromRawContent(sessionId, raw, latest.at);
+    }
+
     private applySessionThinkingFromRawContent(
         sessionId: string,
         rawContent: unknown,
         thinkingAt?: number,
     ): { thinking: boolean } | null {
+        const thinkingPatch = getSessionThinkingPatchFromMessageContent(rawContent);
+        if (!thinkingPatch) {
+            return null;
+        }
+        const session = getSession(sessionId);
+        const next = nextThinkingBoundaryState({
+            thinking: session?.thinking ?? false,
+            thinkingAt: session?.thinkingAt ?? 0,
+            ...(this.lastThinkingBoundaryAt.has(sessionId)
+                ? { lastBoundaryAt: this.lastThinkingBoundaryAt.get(sessionId) }
+                : {}),
+            ...(this.lastTurnEndAt.has(sessionId)
+                ? { lastEndAt: this.lastTurnEndAt.get(sessionId) }
+                : {}),
+        }, thinkingPatch, thinkingAt);
+        if (!next) {
+            return null;
+        }
+        if (next.lastBoundaryAt !== undefined) {
+            this.lastThinkingBoundaryAt.set(sessionId, next.lastBoundaryAt);
+        }
+        if (next.lastEndAt !== undefined) {
+            this.lastTurnEndAt.set(sessionId, next.lastEndAt);
+        }
         if (isSessionTurnStartMessageContent(rawContent)) {
-            this.sessionTurnStartAt.set(sessionId, Date.now());
+            // The boundary's own time, not arrival: a replayed start must not open the ephemeral
+            // grace window that suppresses a current thinking=false heartbeat.
+            this.sessionTurnStartAt.set(sessionId, thinkingAt ?? Date.now());
         }
 
-        const thinkingPatch = getSessionThinkingPatchFromMessageContent(rawContent);
-        const session = getSession(sessionId);
-        const wasThinking = session?.thinking ?? false;
-
-        if (thinkingPatch?.thinking === false) {
+        if (!next.thinking) {
             this.sessionTurnStartAt.delete(sessionId);
             // Keep local model/maxMode until this turn finishes (not on send), so UI does not
             // snap back to stale metadata mid-turn. Only release on active thinking -> idle transition.
-            if (wasThinking) {
+            if (session?.thinking) {
                 storage.getState().clearSessionModelMode(sessionId);
                 storage.getState().clearSessionMaxMode(sessionId);
                 // Release local profile override so remote metadata wins next turn,
@@ -8695,18 +9889,13 @@ class Sync {
             }
         }
 
-        if (!thinkingPatch) {
-            return null;
-        }
-
-        if (session && session.thinking !== thinkingPatch.thinking) {
-            const at = thinkingAt ?? Date.now();
+        if (session && (session.thinking !== next.thinking || session.thinkingAt !== next.thinkingAt)) {
             this.applySessions([{
                 ...session,
-                ...thinkingPatch,
-                thinkingAt: thinkingPatch.thinking ? at : 0,
+                thinking: next.thinking,
+                thinkingAt: next.thinkingAt,
             }]);
-            if (thinkingPatch.thinking === false) {
+            if (!next.thinking) {
                 storage.getState().finalizeRunningTools(sessionId);
             }
         }
@@ -8730,7 +9919,15 @@ class Sync {
         // can hold, and the axis flag retires whatever the daemon fallback last wrote.
         this.sessionsListAxis = 'server';
         for (const applied of sessions) {
-            this.serverSessionSeq.set(rowIdOf(applied), applied.seq);
+            const rowId = rowIdOf(applied);
+            const hadSeq = this.serverSessionSeq.get(rowId) ?? 0;
+            this.serverSessionSeq.set(rowId, applied.seq);
+            // A session read before the server list answered had no server-axis position and
+            // deliberately did not ask for an oldest page. Now that the position exists, let
+            // the open session fill from the real end.
+            if (hadSeq <= 0 && applied.seq > 0) {
+                this.messagesSync.get(rowId)?.invalidate();
+            }
         }
         storage.getState().applySessions(sessions, fullRefresh);
         this.applyPublishedGitStatus(sessions);

@@ -43,7 +43,6 @@ import * as React from 'react';
 import * as SplashScreen from 'expo-splash-screen';
 import * as Fonts from 'expo-font';
 import * as Notifications from 'expo-notifications';
-import { FontAwesome } from '@expo/vector-icons';
 import { AuthCredentials, TokenStorage } from '@/auth/tokenStorage';
 import { AuthProvider } from '@/auth/AuthContext';
 import { DarkTheme, DefaultTheme, ThemeProvider } from '@react-navigation/native';
@@ -158,7 +157,13 @@ async function loadFonts() {
                 // Bricolage Grotesque  
                 'BricolageGrotesque-Bold': require('@/assets/fonts/BricolageGrotesque-Bold.ttf'),
 
-                ...FontAwesome.font,
+                // Figtree: the desktop UI face
+                'Figtree-Regular': require('@/assets/fonts/Figtree-Regular.ttf'),
+                'Figtree-Italic': require('@/assets/fonts/Figtree-Italic.ttf'),
+                'Figtree-Medium': require('@/assets/fonts/Figtree-Medium.ttf'),
+                'Figtree-SemiBold': require('@/assets/fonts/Figtree-SemiBold.ttf'),
+                'Figtree-Bold': require('@/assets/fonts/Figtree-Bold.ttf'),
+                'Figtree-ExtraBold': require('@/assets/fonts/Figtree-ExtraBold.ttf'),
             });
         } else {
             // For Tauri, skip Font Face Observer as fonts are loaded via CSS
@@ -182,7 +187,13 @@ async function loadFonts() {
                         // Bricolage Grotesque  
                         'BricolageGrotesque-Bold': require('@/assets/fonts/BricolageGrotesque-Bold.ttf'),
 
-                        ...FontAwesome.font,
+                        // Figtree: the desktop UI face
+                        'Figtree-Regular': require('@/assets/fonts/Figtree-Regular.ttf'),
+                        'Figtree-Italic': require('@/assets/fonts/Figtree-Italic.ttf'),
+                        'Figtree-Medium': require('@/assets/fonts/Figtree-Medium.ttf'),
+                        'Figtree-SemiBold': require('@/assets/fonts/Figtree-SemiBold.ttf'),
+                        'Figtree-Bold': require('@/assets/fonts/Figtree-Bold.ttf'),
+                        'Figtree-ExtraBold': require('@/assets/fonts/Figtree-ExtraBold.ttf'),
                     });
                 } catch (e) {
                     // Ignore

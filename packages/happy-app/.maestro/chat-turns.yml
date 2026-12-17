@@ -1,0 +1,46 @@
+appId: ${APP_ID}
+---
+# The new iOS settled-turn fold: one Worked for line per turn, expanded in
+# place; the final answer is never inside it. Reached through Settings →
+# Developer Tools.
+- stopApp
+- launchApp:
+    stopApp: true
+# The dedicated loop simulator remembers http://localhost:8083; a fresh one can
+# be pointed there once by hand, rather than racing the launcher here.
+- extendedWaitUntil:
+    visible:
+      id: "home-settings"
+    timeout: 120000
+- tapOn:
+    id: "home-settings"
+- scrollUntilVisible:
+    element:
+      id: "settings-developer-tools"
+    direction: DOWN
+    timeout: 60000
+- tapOn:
+    id: "settings-developer-tools"
+- scrollUntilVisible:
+    element:
+      id: "dev-chat-turns"
+    direction: DOWN
+    timeout: 60000
+- tapOn:
+    id: "dev-chat-turns"
+- extendedWaitUntil:
+    visible:
+      id: "work-group-header"
+    timeout: 60000
+- waitForAnimationToEnd
+# Settled turns hide their intermediate work by default.
+- takeScreenshot: "chat-turns-work-hidden"
+# Opening the fold brings back only the turn's hidden rows.
+- tapOn:
+    id: "work-group-header"
+- waitForAnimationToEnd
+- takeScreenshot: "chat-turns-work-shown"
+- tapOn:
+    id: "work-group-header"
+- waitForAnimationToEnd
+- takeScreenshot: "chat-turns-work-hidden-again"

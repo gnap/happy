@@ -61,11 +61,43 @@ const openBrackets = Object.keys(bracketPairs);
 const closeBrackets = Object.values(bracketPairs);
 
 // Enhanced tokenizer with comprehensive token types
+/**
+ * How large one nested <Text> may get.
+ *
+ * iOS stops drawing a single Text once it is very large — a plain-text preview of tens of
+ * kilobytes rendered as an empty page while its gutter still drew. Splitting the token at line
+ * boundaries keeps the text identical and each child small enough to lay out.
+ */
+const MAX_TOKEN_CHARS = 2_000;
+
+function splitLongTokens(tokens: Array<{ text: string; type: string; nestLevel?: number }>) {
+  const out: Array<{ text: string; type: string; nestLevel?: number }> = [];
+  for (const token of tokens) {
+    if (token.text.length <= MAX_TOKEN_CHARS) {
+      out.push(token);
+      continue;
+    }
+    let start = 0;
+    while (start < token.text.length) {
+      let end = Math.min(token.text.length, start + MAX_TOKEN_CHARS);
+      if (end < token.text.length) {
+        const newline = token.text.lastIndexOf('\n', end);
+        if (newline > start) {
+          end = newline + 1;
+        }
+      }
+      out.push({ ...token, text: token.text.slice(start, end) });
+      start = end;
+    }
+  }
+  return out;
+}
+
 const tokenizeCode = (code: string, language: string | null) => {
   const tokens: Array<{ text: string; type: string; nestLevel?: number }> = [];
   
   if (!language) {
-    return [{ text: code, type: 'default' }];
+    return splitLongTokens([{ text: code, type: 'default' }]);
   }
 
   const lang = language.toLowerCase();
@@ -244,7 +276,7 @@ const tokenizeCode = (code: string, language: string | null) => {
     globalOffset += line.length;
   });
 
-  return tokens;
+  return splitLongTokens(tokens);
 };
 
 export const SimpleSyntaxHighlighter: React.FC<SimpleSyntaxHighlighterProps> = React.memo(({

@@ -1,8 +1,9 @@
 import { useShallow } from 'zustand/react/shallow';
-import { storage, useMachineBadgeInputs, useSessionMachineId } from '@/sync/storage';
+import { selectChannelState, storage, useSessionMachineId } from '@/sync/storage';
 import type { SessionChannel } from '@/sync/lan/types';
 import type { ChannelLinkState } from '@/sync/channels/types';
-import { machineChannelIcons } from '@/sync/machinePresence';
+import { machineBadgeInputs, machineChannelIcons } from '@/sync/machinePresence';
+import { channelDrivers } from '@/sync/channels/measure';
 import { normalizeChannelPriority } from '@/sync/lan/channelOrder';
 import { sync, type ChannelReason } from '@/sync/sync';
 
@@ -31,17 +32,21 @@ export function useSessionChannel(sessionId: string): {
     pinned: boolean;
     link: ChannelLinkState | null;
 } {
-    const badgeInputs = useMachineBadgeInputs();
     const machineId = useSessionMachineId(sessionId);
-    const priority = storage(useShallow((state) => normalizeChannelPriority(state.localSettings.channelPriority)));
+    // One subscription, one shallow-compared answer. Building the badge inputs through their own
+    // hook subscribed this screen to the whole channel state: a session snapshot or a socket
+    // heartbeat re-rendered it every 20 s even when the session's channel and link were unchanged.
+    // Here the inputs are derived inside the same selector that returns what the caller reads, so
+    // only a changed `{channel, reason, pinned, link}` wakes the screen.
     return storage(useShallow((state) => {
+        const priority = normalizeChannelPriority(state.localSettings.channelPriority);
         const { channel, reason } = sync.describeChannel(sessionId);
         // The channel's own link for this machine, merged the way a machine badge merges it: a
         // reported socket state wins, and an absent one falls back to whether the channel reaches
         // the machine at all.
         let link: ChannelLinkState | null = null;
         if (channel !== 'server' && machineId) {
-            const inputs = badgeInputs(machineId);
+            const inputs = machineBadgeInputs(channelDrivers(selectChannelState(state), priority), machineId);
             link = machineChannelIcons(priority, inputs.reach, inputs.capability, inputs.link)
                 .find((entry) => entry.channel === channel)?.state ?? 'off';
         }

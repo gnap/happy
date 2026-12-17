@@ -8,6 +8,7 @@ import { isRunningOnMac } from '@/utils/platform';
 import { useUnistyles } from 'react-native-unistyles';
 import { t } from '@/text';
 import { useLanScanner } from '@/hooks/useLanScanner';
+import { useSetting } from '@/sync/storage';
 
 export const unstable_settings = {
     initialRouteName: 'index',
@@ -17,6 +18,8 @@ export default function RootLayout() {
     // Use custom header on Android and Mac Catalyst, native header on iOS (non-Catalyst)
     const shouldUseCustomHeader = Platform.OS === 'android' || isRunningOnMac() || Platform.OS === 'web';
     const { theme } = useUnistyles();
+    // The old profile-first wizard is still a page; the default composer is a dialog over home.
+    const useEnhancedSessionWizard = useSetting('useEnhancedSessionWizard');
 
     // Owns the periodic LAN browse for the whole authenticated app; mounted here (not in a screen)
     // so the cadence is not restarted by navigation.
@@ -70,7 +73,16 @@ export default function RootLayout() {
             <Stack.Screen
                 name="session/[id]"
                 options={{
-                    headerShown: false
+                    headerShown: false,
+                    // iOS 26 draws automatic scroll-edge effects on the transcript; the chat
+                    // supplies its own header/composer chrome, so the system shadow is wrong in
+                    // light mode (a hard grey band at the top and bottom of the message list).
+                    scrollEdgeEffects: {
+                        top: 'hidden',
+                        bottom: 'hidden',
+                        left: 'hidden',
+                        right: 'hidden',
+                    },
                 }}
             />
             <Stack.Screen
@@ -79,6 +91,22 @@ export default function RootLayout() {
                     headerShown: true,
                     headerBackTitle: t('common.back'),
                     headerTitle: t('common.message')
+                }}
+            />
+            <Stack.Screen
+                name="session/[id]/agents"
+                options={{
+                    headerShown: true,
+                    headerTitle: t('session.subagents'),
+                    headerBackTitle: t('common.back'),
+                }}
+            />
+            <Stack.Screen
+                name="session/[id]/agent/[subagentId]"
+                options={{
+                    headerShown: true,
+                    headerTitle: t('session.subagentStream'),
+                    headerBackTitle: t('common.back'),
                 }}
             />
             <Stack.Screen
@@ -127,6 +155,36 @@ export default function RootLayout() {
                 }}
             />
             <Stack.Screen
+                name="settings/profiles"
+                options={{
+                    headerTitle: t('profiles.title'),
+                }}
+            />
+            <Stack.Screen
+                name="settings/language"
+                options={{
+                    headerTitle: t('settingsLanguage.title'),
+                }}
+            />
+            <Stack.Screen
+                name="settings/usage"
+                options={{
+                    headerTitle: t('settings.usage'),
+                }}
+            />
+            <Stack.Screen
+                name="settings/voice"
+                options={{
+                    headerTitle: t('settings.voiceAssistant'),
+                }}
+            />
+            <Stack.Screen
+                name="settings/voice/language"
+                options={{
+                    headerTitle: t('settingsVoice.language.title'),
+                }}
+            />
+            <Stack.Screen
                 name="terminal/connect"
                 options={{
                     headerTitle: t('navigation.connectTerminal'),
@@ -142,7 +200,7 @@ export default function RootLayout() {
                 name="restore/index"
                 options={{
                     headerShown: true,
-                    headerTitle: t('navigation.linkNewDevice'),
+                    headerTitle: t('connect.restoreAccount'),
                     headerBackTitle: t('common.back'),
                 }}
             />
@@ -284,6 +342,13 @@ export default function RootLayout() {
                 }}
             />
             <Stack.Screen
+                name="dev/session-status"
+                options={{
+                    headerTitle: 'Session Status Fixture',
+                    headerShown: false,
+                }}
+            />
+            <Stack.Screen
                 name="dev/shimmer-demo"
                 options={{
                     headerTitle: 'Shimmer View Demo',
@@ -307,7 +372,7 @@ export default function RootLayout() {
                 name="settings/connect/claude"
                 options={{
                     headerShown: true,
-                    headerTitle: 'Connect to Claude',
+                    headerTitle: t('settings.connectClaude'),
                     headerBackTitle: t('common.back'),
                     // headerStyle: {
                     //     backgroundColor: Platform.OS === 'web' ? theme.colors.header.background : '#1F1E1C',
@@ -323,6 +388,9 @@ export default function RootLayout() {
                 options={{
                     headerTitle: '',
                     headerBackTitle: t('common.back'),
+                    // A picker is a short-lived choice over the compose screen,
+                    // not a page the reader navigates into.
+                    ...(Platform.OS === 'ios' ? { presentation: 'modal' as const } : {}),
                 }}
             />
             <Stack.Screen
@@ -330,6 +398,7 @@ export default function RootLayout() {
                 options={{
                     headerTitle: '',
                     headerBackTitle: t('common.back'),
+                    ...(Platform.OS === 'ios' ? { presentation: 'modal' as const } : {}),
                 }}
             />
             <Stack.Screen
@@ -341,9 +410,16 @@ export default function RootLayout() {
             />
             <Stack.Screen
                 name="new/index"
-                options={{
+                options={useEnhancedSessionWizard ? {
                     headerTitle: t('newSession.title'),
                     headerBackTitle: t('common.back'),
+                } : {
+                    // The App Store client's new-session screen is a full-surface modal: a
+                    // back chevron, the target block centred in the empty conversation, and
+                    // the composer at the foot — not a page with a navigation bar.
+                    headerShown: false,
+                    presentation: 'fullScreenModal',
+                    contentStyle: { backgroundColor: theme.colors.surface },
                 }}
             />
         </Stack>

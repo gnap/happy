@@ -1,51 +1,61 @@
 import React from 'react';
-import { View, Pressable, Platform, ActivityIndicator } from 'react-native';
-import { Swipeable } from 'react-native-gesture-handler';
+import { View, Pressable, Platform } from 'react-native';
 import { Text } from '@/components/StyledText';
 import { router, useRouter } from 'expo-router';
 import { Session, Machine } from '@/sync/storageTypes';
 import { Ionicons } from '@expo/vector-icons';
-import { getSessionName, useSessionStatus, getSessionAvatarId, formatPathRelativeToHome } from '@/utils/sessionUtils';
+import { getSessionName, getSessionSubtitle, useSessionStatus, getSessionAvatarId, formatPathRelativeToHome } from '@/utils/sessionUtils';
 import { Avatar } from './Avatar';
 import { Typography } from '@/constants/Typography';
 import { SessionStatusDot } from './SessionStatusDot';
-import { useAllMachines, useSetting } from '@/sync/storage';
+import { useAllMachines, useSetting, useSessionUnread } from '@/sync/storage';
+import { collectMachineChoices, machineChoiceFor } from '@/sync/machineChoices';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { machineSpawnNewSession, sessionArchive } from '@/sync/ops';
 import { resolveAbsolutePath } from '@/utils/pathUtils';
 import { storage } from '@/sync/storage';
 import { Modal } from '@/modal';
 import { t } from '@/text';
+import { formatMessageTime } from '@/sync/messageDividers';
+import { sessionLastTurnEndAt } from '@/sync/sessionActivity';
 import { useNavigateToSession } from '@/hooks/useNavigateToSession';
-import { useIsTablet } from '@/utils/responsive';
+import { useHasSidebar } from '@/utils/responsive';
 import { ProjectGitStatus } from './ProjectGitStatus';
 import { useHappyAction } from '@/hooks/useHappyAction';
 import { HappyError } from '@/utils/errors';
+import { ShimmerText } from './ShimmerText';
+import { SessionRowDot } from './SessionRowDot';
 
 const stylesheet = StyleSheet.create((theme, runtime) => ({
     container: {
         backgroundColor: theme.colors.groupped.background,
+        paddingTop: 4,
+    },
+    containerCarded: {
+        backgroundColor: theme.colors.surface,
         paddingTop: 8,
     },
+    containerSidebar: {
+        backgroundColor: 'transparent',
+    },
     projectCard: {
-        backgroundColor: theme.colors.surface,
-        marginBottom: 8,
-        marginHorizontal: Platform.select({ ios: 16, default: 12 }),
-        borderRadius: Platform.select({ ios: 10, default: 16 }),
         overflow: 'hidden',
-        shadowColor: theme.colors.shadow.color,
-        shadowOffset: { width: 0, height: 0.33 },
-        shadowOpacity: theme.colors.shadow.opacity,
-        shadowRadius: 0,
-        elevation: 1,
+        backgroundColor: theme.colors.groupped.background,
+    },
+    projectCardCarded: {
+        backgroundColor: 'transparent',
     },
     sectionHeader: {
-        paddingTop: 12,
-        paddingBottom: Platform.select({ ios: 6, default: 8 }),
-        paddingHorizontal: Platform.select({ ios: 32, default: 24 }),
+        paddingTop: 16,
+        paddingBottom: 7,
+        paddingHorizontal: 20,
         flexDirection: 'row',
         justifyContent: 'space-between',
         alignItems: 'center',
+    },
+    sectionHeaderCarded: {
+        paddingTop: 24,
+        paddingHorizontal: 16,
     },
     sectionHeaderLeft: {
         flexDirection: 'row',
@@ -57,12 +67,12 @@ const stylesheet = StyleSheet.create((theme, runtime) => ({
         marginRight: 8,
     },
     sectionHeaderPath: {
-        ...Typography.default('regular'),
-        color: theme.colors.groupped.sectionTitle,
-        fontSize: Platform.select({ ios: 13, default: 14 }),
-        lineHeight: Platform.select({ ios: 18, default: 20 }),
-        letterSpacing: Platform.select({ ios: -0.08, default: 0.1 }),
-        fontWeight: Platform.select({ ios: 'normal', default: '500' }),
+        ...Typography.default('semiBold'),
+        color: theme.colors.text,
+        fontSize: 13,
+        lineHeight: 18,
+        letterSpacing: -0.05,
+        fontWeight: '600',
         flex: 1,
     },
     sessionRow: {
@@ -71,6 +81,9 @@ const stylesheet = StyleSheet.create((theme, runtime) => ({
         alignItems: 'center',
         paddingHorizontal: 16,
         backgroundColor: theme.colors.surface,
+    },
+    sessionRowCarded: {
+        backgroundColor: 'transparent',
     },
     sessionRowWithBorder: {
         borderBottomWidth: StyleSheet.hairlineWidth,
@@ -86,6 +99,19 @@ const stylesheet = StyleSheet.create((theme, runtime) => ({
     sessionTitleRow: {
         flexDirection: 'row',
         alignItems: 'center',
+    },
+    sessionTime: {
+        marginLeft: 8,
+        fontSize: 13,
+        lineHeight: 22,
+        color: theme.colors.textSecondary,
+        ...Typography.default('regular'),
+    },
+    sessionSubtitle: {
+        fontSize: 15,
+        lineHeight: 20,
+        color: theme.colors.textSecondary,
+        ...Typography.default(),
     },
     sessionTitle: {
         fontSize: 15,
@@ -132,20 +158,6 @@ const stylesheet = StyleSheet.create((theme, runtime) => ({
         color: theme.colors.textSecondary,
         ...Typography.default('regular'),
     },
-    swipeAction: {
-        width: 112,
-        height: '100%',
-        alignItems: 'center',
-        justifyContent: 'center',
-        backgroundColor: theme.colors.status.error,
-    },
-    swipeActionText: {
-        marginTop: 4,
-        fontSize: 12,
-        color: '#FFFFFF',
-        textAlign: 'center',
-        ...Typography.default('semiBold'),
-    },
 }));
 
 interface ActiveSessionsGroupProps {
@@ -156,6 +168,8 @@ interface ActiveSessionsGroupProps {
 
 export function ActiveSessionsGroupCompact({ sessions, selectedSessionId }: ActiveSessionsGroupProps) {
     const styles = stylesheet;
+    const hasSidebar = useHasSidebar();
+    const carded = Platform.OS === 'ios' && !hasSidebar;
     const machines = useAllMachines();
 
     const machinesMap = React.useMemo(() => {
@@ -165,6 +179,7 @@ export function ActiveSessionsGroupCompact({ sessions, selectedSessionId }: Acti
         });
         return map;
     }, [machines]);
+    const machineChoices = React.useMemo(() => collectMachineChoices(machines), [machines]);
 
     // Group sessions by project, then associate with machine
     const projectGroups = React.useMemo(() => {
@@ -181,13 +196,20 @@ export function ActiveSessionsGroupCompact({ sessions, selectedSessionId }: Acti
         sessions.forEach(session => {
             const projectPath = session.metadata?.path || '';
             const unknownText = t('status.unknown');
-            const machineId = session.metadata?.machineId || unknownText;
+            const rawMachineId = session.metadata?.machineId || unknownText;
+            const choice = rawMachineId !== unknownText
+                ? machineChoiceFor(rawMachineId, machineChoices)
+                : undefined;
+            const machineId = choice?.id ?? rawMachineId;
 
-            // Get machine info
-            const machine = machineId !== unknownText ? machinesMap[machineId] : null;
-            const machineName = machine?.metadata?.displayName ||
-                machine?.metadata?.host ||
-                (machineId !== unknownText ? machineId : `<${unknownText}>`);
+            // Get machine info (the computer's Happy CLI machine when the pair has one)
+            const machine = choice
+                ? choice.machines[0] ?? null
+                : (rawMachineId !== unknownText ? machinesMap[rawMachineId] : null);
+            const machineName = choice?.name
+                ?? machine?.metadata?.displayName
+                ?? machine?.metadata?.host
+                ?? (machineId !== unknownText ? machineId : `<${unknownText}>`);
 
             // Get or create project group
             let projectGroup = groups.get(projectPath);
@@ -224,7 +246,7 @@ export function ActiveSessionsGroupCompact({ sessions, selectedSessionId }: Acti
         });
 
         return groups;
-    }, [sessions, machinesMap]);
+    }, [sessions, machinesMap, machineChoices]);
 
     // Sort project groups by display path
     const sortedProjectGroups = React.useMemo(() => {
@@ -234,7 +256,7 @@ export function ActiveSessionsGroupCompact({ sessions, selectedSessionId }: Acti
     }, [projectGroups]);
 
     return (
-        <View style={styles.container}>
+        <View style={[styles.container, carded && styles.containerCarded, hasSidebar && styles.containerSidebar]}>
             {sortedProjectGroups.map(([projectPath, projectGroup]) => {
 
                 // Get the avatar ID from the first session
@@ -243,8 +265,8 @@ export function ActiveSessionsGroupCompact({ sessions, selectedSessionId }: Acti
 
                 return (
                     <View key={projectPath}>
-                        {/* Section header on grouped background */}
-                        <View style={styles.sectionHeader}>
+                        {/* The phone home lists by date, not by project path. */}
+                        {!carded && <View style={styles.sectionHeader}>
                             <View style={styles.sectionHeaderLeft}>
                                 {avatarId && (
                                     <View style={styles.sectionHeaderAvatar}>
@@ -259,10 +281,10 @@ export function ActiveSessionsGroupCompact({ sessions, selectedSessionId }: Acti
                             {firstSession ? (
                                 <ProjectGitStatus sessionId={firstSession.id} />
                             ) : null}
-                        </View>
+                        </View>}
 
                         {/* Card with just the sessions */}
-                        <View style={styles.projectCard}>
+                        <View style={[styles.projectCard, carded && styles.projectCardCarded]}>
                             {/* Sessions grouped by machine within the card */}
                             {Array.from(projectGroup.machines.entries())
                                 .sort(([, machineA], [, machineB]) => machineA.machineName.localeCompare(machineB.machineName))
@@ -273,8 +295,9 @@ export function ActiveSessionsGroupCompact({ sessions, selectedSessionId }: Acti
                                                 key={session.id}
                                                 session={session}
                                                 selected={selectedSessionId === session.id}
-                                                showBorder={index < machineGroup.sessions.length - 1 ||
-                                                    Array.from(projectGroup.machines.keys()).indexOf(machineId) < projectGroup.machines.size - 1}
+                                                carded={carded}
+                                                showBorder={!carded && (index < machineGroup.sessions.length - 1 ||
+                                                    Array.from(projectGroup.machines.keys()).indexOf(machineId) < projectGroup.machines.size - 1)}
                                             />
                                         ))}
                                     </View>
@@ -288,15 +311,15 @@ export function ActiveSessionsGroupCompact({ sessions, selectedSessionId }: Acti
 }
 
 // Compact session row component with status line
-const CompactSessionRow = React.memo(({ session, selected, showBorder }: { session: Session; selected?: boolean; showBorder?: boolean }) => {
+const CompactSessionRow = React.memo(({ session, selected, showBorder, carded }: { session: Session; selected?: boolean; showBorder?: boolean; carded?: boolean }) => {
     const styles = stylesheet;
     const { theme } = useUnistyles();
     const sessionStatus = useSessionStatus(session);
+    const unread = useSessionUnread(session.id);
+    const working = sessionStatus.state === 'working';
     const sessionName = getSessionName(session);
     const navigateToSession = useNavigateToSession();
-    const isTablet = useIsTablet();
-    const swipeableRef = React.useRef<Swipeable | null>(null);
-    const swipeEnabled = Platform.OS !== 'web';
+    const hasSidebar = useHasSidebar();
 
     const [archivingSession, performArchive] = useHappyAction(async () => {
         const result = await sessionArchive(session.id, session.metadata?.machineId!);
@@ -312,7 +335,6 @@ const CompactSessionRow = React.memo(({ session, selected, showBorder }: { sessi
     });
 
     const handleArchive = React.useCallback(() => {
-        swipeableRef.current?.close();
         Modal.alert(
             t('sessionInfo.archiveSession'),
             t('sessionInfo.archiveSessionConfirm'),
@@ -320,7 +342,7 @@ const CompactSessionRow = React.memo(({ session, selected, showBorder }: { sessi
                 { text: t('common.cancel'), style: 'cancel' },
                 {
                     text: t('sessionInfo.archiveSession'),
-                    style: 'destructive',
+                    style: 'default',
                     onPress: performArchive
                 }
             ]
@@ -331,19 +353,13 @@ const CompactSessionRow = React.memo(({ session, selected, showBorder }: { sessi
         <Pressable
             style={[
                 styles.sessionRow,
+                carded && styles.sessionRowCarded,
                 showBorder && styles.sessionRowWithBorder,
                 selected && styles.sessionRowSelected
             ]}
-            onPressIn={() => {
-                if (isTablet) {
-                    navigateToSession(session.id);
-                }
-            }}
-            onPress={() => {
-                if (!isTablet) {
-                    navigateToSession(session.id);
-                }
-            }}
+            onPress={() => navigateToSession(session.id)}
+            onLongPress={handleArchive}
+            delayLongPress={400}
         >
             <View style={styles.sessionContent}>
                 {/* Title line with status */}
@@ -351,7 +367,7 @@ const CompactSessionRow = React.memo(({ session, selected, showBorder }: { sessi
                     {/* Status dot or draft icon on the left */}
                     {(() => {
                         // Show draft icon when online with draft
-                        if (sessionStatus.state === 'waiting' && session.draft) {
+                        if (sessionStatus.state === 'idle' && session.draft) {
                             return (
                                 <Ionicons
                                     name="create-outline"
@@ -364,9 +380,9 @@ const CompactSessionRow = React.memo(({ session, selected, showBorder }: { sessi
                         
                         // Show the dot for the states the compact row has no line of text for:
                         // something is asked of the reader (permission), something is happening
-                        // (thinking, applying), or the machine gave up (blocked).
+                        // (working, applying), or the machine gave up (blocked).
                         if (sessionStatus.state === 'permission_required'
-                            || sessionStatus.state === 'thinking'
+                            || sessionStatus.state === 'working'
                             || sessionStatus.state === 'applying'
                             || sessionStatus.state === 'blocked') {
                             return (
@@ -377,7 +393,7 @@ const CompactSessionRow = React.memo(({ session, selected, showBorder }: { sessi
                         }
                         
                         // Show grey dot for online without draft
-                        if (sessionStatus.state === 'waiting') {
+                        if (sessionStatus.state === 'idle') {
                             return (
                                 <View style={[styles.statusDotContainer, { marginRight: 8 }]}>
                                     <SessionStatusDot sessionId={session.id} color={theme.colors.textSecondary} isPulsing={false} />
@@ -388,45 +404,45 @@ const CompactSessionRow = React.memo(({ session, selected, showBorder }: { sessi
                         return null;
                     })()}
                     
-                    <Text
-                        style={[
-                            styles.sessionTitle,
-                            sessionStatus.isLive ? styles.sessionTitleConnected : styles.sessionTitleDisconnected
-                        ]}
-                        numberOfLines={2}
-                    >
-                        {sessionName}
-                    </Text>
+                    {working ? (
+                        <ShimmerText
+                            style={[
+                                styles.sessionTitle,
+                                sessionStatus.isLive ? styles.sessionTitleConnected : styles.sessionTitleDisconnected
+                            ]}
+                            numberOfLines={2}
+                        >
+                            {sessionName}
+                        </ShimmerText>
+                    ) : (
+                        <Text
+                            style={[
+                                styles.sessionTitle,
+                                sessionStatus.isLive ? styles.sessionTitleConnected : styles.sessionTitleDisconnected
+                            ]}
+                            numberOfLines={2}
+                        >
+                            {sessionName}
+                        </Text>
+                    )}
+                    <SessionRowDot
+                        sessionId={session.id}
+                        background={sessionStatus.state === 'background'}
+                        unread={unread}
+                    />
+                    {(!sessionStatus.isLive || sessionStatus.state === 'idle')
+                        && sessionLastTurnEndAt(session) !== undefined && (
+                        <Text style={styles.sessionTime}>
+                            {formatMessageTime(sessionLastTurnEndAt(session)!, undefined, t('time.yesterday'))}
+                        </Text>
+                    )}
                 </View>
+                <Text style={styles.sessionSubtitle} numberOfLines={1}>
+                    {getSessionSubtitle(session)}
+                </Text>
             </View>
         </Pressable>
     );
 
-    if (!swipeEnabled) {
-        return itemContent;
-    }
-
-    const renderRightActions = () => (
-        <Pressable
-            style={styles.swipeAction}
-            onPress={handleArchive}
-            disabled={archivingSession}
-        >
-            <Ionicons name="archive-outline" size={20} color="#FFFFFF" />
-            <Text style={styles.swipeActionText} numberOfLines={2}>
-                {t('sessionInfo.archiveSession')}
-            </Text>
-        </Pressable>
-    );
-
-    return (
-        <Swipeable
-            ref={swipeableRef}
-            renderRightActions={renderRightActions}
-            overshootRight={false}
-            enabled={!archivingSession}
-        >
-            {itemContent}
-        </Swipeable>
-    );
+    return itemContent;
 });

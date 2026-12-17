@@ -216,6 +216,12 @@ export type ReducerState = {
         contextWindowTokens?: number;
         /** Real provider-reported model from the assistant message (e.g. "claude-sonnet-5"). */
         model?: string;
+        /**
+         * Canonical `modelUsage` key from the result (e.g. "glm-5.3-mb"). Unlike `model`,
+         * this is the configured/provider code the SDK init also named, so it is what a
+         * session's init-vs-result comparison should use.
+         */
+        modelKey?: string;
         /** /contextUsage snapshot — accurate display value (from turn-end, not estimated). */
         contextPct?: number;
         contextModel?: string;
@@ -404,12 +410,36 @@ export function reducer(state: ReducerState, messages: NormalizedMessage[], agen
             continue;
         }
 
-        // Filter out ready events completely - they should not create any message
-        if (msg.role === 'event' && msg.content.type === 'ready') {
-            // Mark as processed to prevent duplication but don't add to messages
-            state.messageIds.set(msg.id, msg.id);
-            hasReadyEvent = true;
-            // Turn-end carries usage + contextUsage; update latestUsage so they're available in App
+        // Turn-end keeps its place in the stream: the chat draws nothing for it,
+        // but turn grouping needs the durable boundary (a user prompt after it
+        // opens a new turn; one before it steers the open turn). It is stored
+        // directly, so it never runs through the tool/text phases.
+        if (msg.role === 'event' && (msg.content.type === 'ready' || msg.content.type === 'turn-start')) {
+            const mid = allocateId();
+            state.messages.set(mid, {
+                id: mid,
+                realID: msg.id,
+                ...(msg.writer ? { writer: msg.writer } : {}),
+                ...(msg.seq !== undefined ? { seq: msg.seq } : {}),
+                role: 'agent',
+                createdAt: msg.createdAt,
+                event: msg.content,
+                tool: null,
+                text: null,
+                meta: msg.meta,
+            });
+            state.messageIds.set(msg.id, mid);
+            changed.add(mid);
+            // A turn boundary ends any streaming text/thinking run. Without this a long streamed
+            // reply reopened a new bubble after the merge window, and thinking after a tool call
+            // appended to the bubble before it.
+            state.lastThinkingMessageId = null;
+            state.lastAgentTextMessageId = null;
+            // A turn-start is a boundary for grouping, not a settled turn: only the turn-end
+            // (`ready`) says the agent is done.
+            if (msg.content.type === 'ready') {
+                hasReadyEvent = true;
+            }
             if (msg.usage) {
                 processUsageData(state, msg.usage, msg.createdAt);
             }
@@ -443,6 +473,11 @@ export function reducer(state: ReducerState, messages: NormalizedMessage[], agen
                 cacheRead: 0,
                 contextSize: 0,
                 contextWindowTokens: state.latestUsage?.contextWindowTokens,
+                // The reset clears the context numbers, not which model the provider was using.
+                // Dropping it here made the header fall back to the session's configured model
+                // until the next inference reported itself — a visible flicker mid-session.
+                model: state.latestUsage?.model,
+                modelKey: state.latestUsage?.modelKey,
                 timestamp: msg.createdAt  // Use message timestamp to avoid blocking older usage data
             };
             // Don't continue - let the event be processed normally to create a message
@@ -458,6 +493,9 @@ export function reducer(state: ReducerState, messages: NormalizedMessage[], agen
                 cacheRead: 0,
                 contextSize: 0,
                 contextWindowTokens: state.latestUsage?.contextWindowTokens,
+                // Compaction replaces the context, not the provider model that produced it.
+                model: state.latestUsage?.model,
+                modelKey: state.latestUsage?.modelKey,
                 timestamp: msg.createdAt  // Use message timestamp to avoid blocking older usage data
             };
             // Don't continue - let the event be processed normally to create a message
@@ -934,12 +972,15 @@ export function reducer(state: ReducerState, messages: NormalizedMessage[], agen
                 processContextUsageData(state, msg.contextUsage, msg.createdAt);
             }
 
-            // Process text and thinking content (tool calls handled in Phase 2)
-            const MERGE_WINDOW_MS = 60000; // merge streaming chunks within 60s (same turn)
+            // Process text and thinking content (tool calls handled in Phase 2). Consecutive
+            // chunks of the same stream merge into one bubble; the pointers reset at every
+            // boundary that ends a run (user prompt, tool call, thinking/text switch, turn
+            // start/end), so a long-running stream is never split by an arbitrary time window.
             for (let c of msg.content) {
                 if (c.type === 'tool-call') {
                     // A tool call interrupts text streaming — next text should be a new bubble
                     state.lastAgentTextMessageId = null;
+                    state.lastThinkingMessageId = null;
                     continue;
                 }
                 if (c.type === 'text' || c.type === 'thinking') {
@@ -947,8 +988,7 @@ export function reducer(state: ReducerState, messages: NormalizedMessage[], agen
                     if (isThinking && state.lastThinkingMessageId !== null) {
                         // Merge streaming thinking into the same message (avoid one bubble per token)
                         const existing = state.messages.get(state.lastThinkingMessageId);
-                        const withinWindow = existing?.createdAt != null && (msg.createdAt - existing.createdAt) <= MERGE_WINDOW_MS;
-                        if (existing?.isThinking && existing.text !== null && withinWindow) {
+                        if (existing?.isThinking && existing.text !== null && msg.id !== existing.realID) {
                             const prev = existing.text.endsWith('*') ? existing.text.slice(0, -1) : existing.text;
                             existing.text = prev + c.thinking + '*';
                             state.messageIds.set(msg.id, state.lastThinkingMessageId);
@@ -962,8 +1002,7 @@ export function reducer(state: ReducerState, messages: NormalizedMessage[], agen
                         // Merge consecutive regular text chunks into the same bubble
                         if (state.lastAgentTextMessageId !== null) {
                             const existing = state.messages.get(state.lastAgentTextMessageId);
-                            const withinWindow = existing?.createdAt != null && (msg.createdAt - existing.createdAt) <= MERGE_WINDOW_MS;
-                            if (existing && !existing.isThinking && existing.text !== null && withinWindow) {
+                            if (existing && !existing.isThinking && existing.text !== null && msg.id !== existing.realID) {
                                 // Direct concatenation: the CLI preserves trailing newlines in each
                                 // flush chunk, so the original line-break structure is maintained
                                 // without adding spurious newlines between chunks.
@@ -1091,8 +1130,8 @@ export function reducer(state: ReducerState, messages: NormalizedMessage[], agen
                                 decision: permission.decision
                             };
 
-                            // Update state based on permission status
-                            if (permission.status !== 'approved') {
+                            // A pending approval leaves the call running; only a decided denial ends it.
+                            if (permission.status !== 'approved' && permission.status !== 'pending') {
                                 toolCall.state = 'error';
                                 toolCall.completedAt = permission.completedAt || msg.createdAt;
                                 if (permission.reason) {
@@ -1738,6 +1777,26 @@ function trackTaskFromToolInput(
     }
 }
 
+/** A model name without its `[...]` opt-in suffix. */
+function modelBaseName(name: string): string {
+    return name.replace(/\[[^\]]*\]$/, '');
+}
+
+/**
+ * Which spelling of the provider model the header should keep.
+ *
+ * The live assistant message reports the bare name (`claude-opus-5-5`), while the turn-end
+ * rollup names the configured spelling (`claude-opus-5-5[1m]`) its tokens were accounted under.
+ * Those are the same model; letting the turn-end overwrite the live spelling flipped the header
+ * at every turn boundary. A genuinely different model — a safeguard fallback, or a switch the
+ * user made — keeps its new name.
+ */
+function stableModelName(previous: string | undefined, reported: string | undefined): string | undefined {
+    if (reported === undefined || reported.length === 0) return previous;
+    if (previous && modelBaseName(previous) === modelBaseName(reported)) return previous;
+    return reported;
+}
+
 function processUsageData(state: ReducerState, usage: UsageData, timestamp: number) {
     // Only update if this is newer than the current latest usage
     if (!state.latestUsage || timestamp > state.latestUsage.timestamp) {
@@ -1754,9 +1813,11 @@ function processUsageData(state: ReducerState, usage: UsageData, timestamp: numb
             } : state.latestUsage?.cacheCreationBreakdown,
             contextSize: usage.contextSize ?? ((usage.cache_creation_input_tokens || 0) + (usage.cache_read_input_tokens || 0) + usage.input_tokens),
             contextWindowTokens: usage.context_window_tokens ?? state.latestUsage?.contextWindowTokens,
-            // Carry forward the real provider-reported model from prior turns
-            // so it persists until a new turn reports a different model.
-            model: usage.model ?? state.latestUsage?.model,
+            // Carry forward the real provider-reported model from prior turns so it persists
+            // until the provider actually names a different model. Same model under another
+            // spelling (the `[1m]` opt-in suffix) is not a change.
+            model: stableModelName(state.latestUsage?.model, usage.model),
+            modelKey: usage.model_key ?? usage.modelKey ?? state.latestUsage?.modelKey,
             timestamp: timestamp
         };
     }
@@ -1807,7 +1868,14 @@ function processContextUsageData(state: ReducerState, cu: {
  */
 export function materializeReducerMessages(state: ReducerState): Message[] {
     const messages: Message[] = [];
+    // Sidechain entries live in `state.messages` as well as inside their parent's `sidechains`
+    // array so the parent can convert them recursively; they are not root transcript rows.
+    const sidechainIds = new Set<string>();
+    for (const chain of state.sidechains.values()) {
+        for (const message of chain) sidechainIds.add(message.id);
+    }
     for (const reducerMessage of state.messages.values()) {
+        if (sidechainIds.has(reducerMessage.id)) continue;
         const message = convertReducerMessageToMessage(reducerMessage, state);
         if (message) {
             messages.push(message);

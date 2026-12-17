@@ -1,0 +1,74 @@
+import type { NormalizedMessage } from './typesRaw';
+
+/**
+ * A sub-agent's stream is a conversation of its own, not a sidechain of the page we show it on.
+ *
+ * Session envelopes carry `subagent`/`taskCall`, which `typesRaw` projects into `isSidechain` and
+ * a content `parentUUID`. On the main transcript the reducer uses those to nest the stream under
+ * the Task tool call — and buffers it as an orphan when that parent is not in the batch. A
+ * sub-agent page reads only the sub-agent's entries, so the parent Task call is never present and
+ * an unmodified page reduces to nothing. Clearing the parent link here keeps every envelope as a
+ * root message while preserving its own uuid, tool call ids and content.
+ */
+export function asSubagentRootMessages(messages: readonly NormalizedMessage[]): NormalizedMessage[] {
+    return messages.map((message) => {
+        if (message.role !== 'agent') {
+            return message.isSidechain ? { ...message, isSidechain: false } : message;
+        }
+        const content = message.content.map((block) => {
+            if ('parentUUID' in block && block.parentUUID !== null) {
+                return { ...block, parentUUID: null };
+            }
+            return block;
+        });
+        return { ...message, isSidechain: false, content };
+    });
+}
+
+/**
+ * The sub-agent an envelope names, read from the decrypted raw record.
+ *
+ * `normalizeRawMessage` projects the id into a parent link, which is enough for the main
+ * transcript but ambiguous when a Task tool call and a sub-agent have different ids. The channel
+ * fallback filters at this level, before normalization.
+ */
+export function subagentIdOfContent(content: unknown): string | undefined {
+    if (!content || typeof content !== 'object') {
+        return undefined;
+    }
+    const record = content as {
+        role?: unknown;
+        content?: { type?: unknown; data?: unknown; subagent?: unknown; taskCall?: unknown };
+        subagent?: unknown;
+    };
+    // Three shapes reach this reader: the wrapped record the server stores, the canonical
+    // `{ type: 'session', data }` wrapper that validation writes back into a cached record, and an
+    // already-unwrapped envelope. Read the sub-agent id from whichever one this is.
+    let envelope: unknown = record;
+    if (record.role === 'session' && record.content && typeof record.content === 'object') {
+        const inner = record.content;
+        envelope = inner.type === 'session' && inner.data && typeof inner.data === 'object'
+            ? inner.data
+            : inner;
+    } else if (record.content && typeof record.content === 'object' && 'type' in record.content && record.content.type === 'session') {
+        envelope = record.content.data ?? record;
+    }
+    const subagent = (envelope as { subagent?: unknown } | null)?.subagent;
+    return typeof subagent === 'string' && subagent.length > 0 ? subagent : undefined;
+}
+
+/**
+ * Happy Agent sub-agents are their own conversations, loaded on demand from the daemon log.
+ * Their envelopes stay out of the main reducer/cache entirely: wrapping them as sidechains
+ * under the spawn call both bloats the main cache and leaks child rows into the transcript
+ * when a cached window is materialized. Legacy Claude/Codex Task sidechains keep their inline
+ * behavior.
+ */
+export function withoutSubagentSidechains(
+    session: { metadata?: { flavor?: string | null } | null } | null | undefined,
+    messages: readonly NormalizedMessage[],
+): NormalizedMessage[] {
+    const flavor = session?.metadata?.flavor;
+    if (flavor !== 'happy-agent' && flavor !== 'happy') return [...messages];
+    return messages.filter((message) => !message.isSidechain);
+}

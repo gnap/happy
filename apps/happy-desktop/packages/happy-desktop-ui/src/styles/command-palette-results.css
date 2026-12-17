@@ -1,0 +1,225 @@
+/*
+ * C-273 CommandPaletteResults — the ⌘K palette's result body.
+ *
+ * Sections stack with an 8px breath under a 28px sentence-case caption;
+ * captions name a section and nothing else, so there are no rules or stripes
+ * between them. A command row is one compact 40px line, Linear-style: a 20px
+ * leading lane (avatar, mark, or glyph), a 12px gutter, the 14px title, then
+ * its muted 13px secondary text — what it is, or where — on the same baseline,
+ * both truncating on that one line, and an optional trailing cap. A settings
+ * row hosts the settings page's own row (C-029 FormRow) at its compact 56px
+ * after the same lane, so its label starts on the titles' column. The
+ * highlighted row carries the rounded selected fill and lifts its glyph to the
+ * text colour, so keyboard travel is visible while focus stays in the palette
+ * input — which is also why the settings list's hairlines are left out here: a
+ * list read by its highlight has no use for rules between its rows.
+ */
+
+.happy-command-palette-results,
+.happy-command-palette-results * {
+    box-sizing: border-box;
+}
+
+.happy-command-palette-results {
+    display: flex;
+    flex: 1 0 auto;
+    flex-direction: column;
+    width: 100%;
+    color: var(--text);
+    font-family: var(--happy-font-ui);
+    font-synthesis: none;
+}
+
+.happy-command-palette-results__list {
+    display: flex;
+    flex: none;
+    flex-direction: column;
+    gap: 8px;
+    width: 100%;
+}
+
+/* Spoken, never drawn, and never in the way of a pointer travelling the rows
+   under it — the highlight follows the pointer, and a clipped 1px span must not
+   be what the pointer lands on. */
+.happy-command-palette-results__announcement {
+    pointer-events: none;
+}
+
+.happy-command-palette-results__section {
+    display: flex;
+    flex: none;
+    flex-direction: column;
+}
+
+.happy-command-palette-results__caption {
+    display: flex;
+    flex: none;
+    align-items: center;
+    height: 28px;
+    padding: 0 12px;
+    color: var(--text-secondary);
+    font-size: 12px;
+    font-weight: 500;
+    line-height: 16px;
+    white-space: nowrap;
+}
+
+/* ---- Rows ------------------------------------------------------------- */
+
+.happy-command-palette-results__row {
+    display: flex;
+    flex: none;
+    align-items: center;
+    gap: 12px;
+    width: 100%;
+    min-height: 40px;
+    margin: 0;
+    padding: 0 12px;
+    border: none;
+    border-radius: var(--happy-radius-sm);
+    background: transparent;
+    color: var(--text);
+    font-family: var(--happy-font-ui);
+    font-synthesis: none;
+    text-align: left;
+    appearance: none;
+    transition: background-color 120ms ease;
+}
+
+.happy-command-palette-results__row[data-kind="command"] {
+    cursor: pointer;
+}
+
+/* The hosted settings row spans what is left of the row after the leading
+   lane, and keeps its own vertical rhythm: its label over its description is
+   the compact density's 56px, the one row allowed to stand taller. */
+.happy-command-palette-results__control {
+    display: flex;
+    flex: 1 1 auto;
+    flex-direction: column;
+    min-width: 0;
+}
+
+/* The FormRow's divider is how rows tile into a settings list; this list is
+   told apart by its highlight instead, so the hairline and the pixel it holds
+   are left out, on every row alike. */
+.happy-command-palette-results__control > .happy-form-row {
+    border-bottom: none;
+}
+
+/* Nothing found is said in a row's place and columns, never as a row to pick. */
+.happy-command-palette-results__empty {
+    background: transparent;
+}
+
+.happy-command-palette-results__empty .happy-command-palette-results__title {
+    color: var(--text-secondary);
+    font-weight: 400;
+}
+
+/* The highlight is the one row Enter would open. Pointer travel moves it
+   there (see CommandPaletteResults), so a hover fill of its own would only
+   ever mark a second row: the one a resting cursor sits on while the arrow
+   keys have moved on. */
+.happy-command-palette-results__row[data-active] {
+    background: var(--surface-selected);
+}
+
+.happy-command-palette-results__row:focus-visible {
+    outline: 2px solid var(--radio-active);
+    outline-offset: -2px;
+}
+
+/* A segmented control paints its chosen segment in the same role a selected row
+   uses (see segmented-control.css), so on the highlighted row — the one row
+   whose value Enter is about to cycle — the current choice sinks into the
+   highlight and reads as unchosen. Lift the chosen segment one surface step
+   instead: the fill still means "chosen", it is the raised surface a control
+   sits on in either appearance, and it stays a theme role. In the dark
+   appearance that lift is only a dozen values, so the segment also wears the
+   edge a raised surface wears against what is behind it — the same pairing the
+   palette card itself uses, and translucent, so it darkens the light row and
+   lightens the dark one from whatever it lands on. The 1px is already reserved
+   and kept transparent by segmented-control.css, so wearing it moves nothing. */
+.happy-command-palette-results__row[data-active] .happy-segmented-control__segment[data-active] {
+    border-color: var(--modal-border);
+    background: var(--surface);
+}
+
+.happy-command-palette-results__leading {
+    display: flex;
+    flex: none;
+    align-items: center;
+    justify-content: center;
+    width: 20px;
+    height: 20px;
+    color: var(--text-secondary);
+}
+
+/* A row's own news keeps its colour when highlighted. */
+.happy-command-palette-results__row[data-active]
+    .happy-command-palette-results__leading:not([data-emphasis]) {
+    color: var(--text);
+}
+
+/* An image mark stands as drawn, in the 20px box the sidebar gives it. */
+.happy-command-palette-results__image-mark {
+    display: block;
+    flex: none;
+    width: 20px;
+    height: 20px;
+    object-fit: contain;
+}
+
+/* A waiting update is the one piece of news in the list, and it wears the same
+   warning role as the sidebar footer's mark — the only colour among neutral
+   glyphs, in both places, so it is recognized rather than read. */
+.happy-command-palette-results__leading[data-emphasis="update"] {
+    color: var(--box-warning-text);
+}
+
+/* One line: the title, then what it is or where it lives, muted, on the
+   title's baseline. The secondary text gives way first, so a long path never
+   hides whose it is; the title truncates only once the secondary text is
+   gone. */
+.happy-command-palette-results__body {
+    display: flex;
+    flex: 1 1 auto;
+    align-items: baseline;
+    gap: 8px;
+    min-width: 0;
+    overflow: hidden;
+    white-space: nowrap;
+    line-height: 20px;
+}
+
+.happy-command-palette-results__title {
+    flex: 0 1 auto;
+    min-width: 0;
+    overflow: hidden;
+    color: var(--text);
+    font-size: 14px;
+    font-weight: 500;
+    text-overflow: ellipsis;
+}
+
+.happy-command-palette-results__meta {
+    flex: 0 100000 auto;
+    min-width: 0;
+    overflow: hidden;
+    color: var(--text-secondary);
+    font-size: 13px;
+    font-weight: 400;
+    text-overflow: ellipsis;
+}
+
+/* A path gives up its head, as a diff's file title does: `direction: rtl`
+   puts the ellipsis at the start, and the `bdi` inside keeps the characters in
+   their own order. */
+.happy-command-palette-results__meta[data-overflow="start"] {
+    direction: rtl;
+}
+
+.happy-command-palette-results__caps {
+    flex: none;
+}

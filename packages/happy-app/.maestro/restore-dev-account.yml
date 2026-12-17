@@ -1,0 +1,134 @@
+appId: ${APP_ID}
+---
+# Restores the isolated dev-loop account into the development build.
+# Usage: maestro test -e BACKUP_KEY=XXXXX-... .maestro/restore-dev-account.yml
+- launchApp:
+    clearState: false
+- setOrientation: PORTRAIT
+# A fresh install shows the developer-menu onboarding over the dev-client launcher. Dismiss it
+# before touching the launcher: its sheet intercepts every later tap.
+- runFlow:
+    when:
+      visible: ".*This is the developer menu.*"
+    commands:
+      - tapOn: "Continue"
+# "Continue" opens the developer menu itself; its close control carries no text, so close it by
+# position (the X in the sheet's top-right) before the app's own screen can be driven.
+- runFlow:
+    when:
+      visible: "Go home"
+    commands:
+      - tapOn:
+          point: "90%,24%"
+# The newer dev menu is a sheet with no "Go home"; its close control is the X in the top-right.
+# Left open, it sits over home and every later tap hits the sheet instead of the App.
+- runFlow:
+    when:
+      visible: "Toggle performance monitor"
+    commands:
+      - tapOn:
+          point: "90%,48%"
+      - waitForAnimationToEnd
+# On a fresh install the dev-client launcher shows "Enter URL manually". The row opens the
+# remembered Metro URL (the current dev-client build has no separate Connect button) and the
+# App loads a moment later. If the URL is already remembered and the App is running, skip this.
+- runFlow:
+    when:
+      visible: "Enter URL manually"
+    commands:
+      - tapOn: "Enter URL manually"
+      # A remembered URL connects as the row is tapped; a fresh install expands the manual
+      # entry and needs the URL typed into the field before Connect.
+      - runFlow:
+          when:
+            visible: "Connect"
+          commands:
+            - tapOn: "http://"
+            - inputText: "http://localhost:8083"
+            - tapOn: "Connect"
+      - extendedWaitUntil:
+          visible:
+            id: "welcome-link-or-restore"
+          timeout: 120000
+# A fresh account gets the one-time App Store review prompt over the home screen; it follows the
+# device language, and this simulator is Chinese.
+- runFlow:
+    when:
+      visible: "Enjoying the app?"
+    commands:
+      - tapOn: "Not really"
+- runFlow:
+    when:
+      visible: "不太喜欢"
+    commands:
+      - tapOn: "不太喜欢"
+# A previous interrupted run may have left the app on the manual restore form. Finish it there.
+- runFlow:
+    when:
+      visible:
+        id: "restore-secret-input"
+    commands:
+      - tapOn:
+          id: "restore-secret-input"
+      - inputText: ${BACKUP_KEY}
+      - hideKeyboard
+      # RoundButton's testID is not a reliable tap target on iOS; its title is.
+      - tapOn: "恢复账户|Restore Account"
+      - waitForAnimationToEnd
+
+# The welcome and restore screens are localized; their controls carry test ids so the flow does
+# not depend on the simulator's language.
+- runFlow:
+    when:
+      visible:
+        id: "welcome-link-or-restore"
+    commands:
+      # The control's title is localized and tapping testID on this RoundButton does not
+      # activate it on the dev simulator. Match the visible title instead; the simulator runs
+      # English or Chinese, and the next screen's control is hardcoded English.
+      - tapOn: "Link or restore account|链接或恢复账户"
+      - extendedWaitUntil:
+          visible:
+            id: "restore-qr"
+          timeout: 15000
+      - extendedWaitUntil:
+          visible:
+            id: "restore-qr-code"
+          timeout: 15000
+      - takeScreenshot: "restore-qr"
+      - tapOn:
+          id: "restore-with-secret-key"
+      - waitForAnimationToEnd
+      - extendedWaitUntil:
+          visible:
+            id: "restore-secret-input"
+          timeout: 15000
+      - takeScreenshot: "restore-secret-key"
+      - tapOn:
+          id: "restore-secret-input"
+      - inputText: ${BACKUP_KEY}
+      - hideKeyboard
+      # RoundButton's testID is not a reliable tap target on iOS; its title is.
+      - tapOn: "恢复账户|Restore Account"
+      - waitForAnimationToEnd
+
+# Manual restore returns to the QR screen; its header back control is localized. Accept the
+# simulator's language and the English label; when the account change already landed on home,
+# neither is visible and the flow goes straight to the pill.
+- runFlow:
+    when:
+      visible: "返回"
+    commands:
+      - tapOn: "返回"
+- runFlow:
+    when:
+      visible: "Back"
+    commands:
+      - tapOn: "Back"
+# The authenticated home is the account pill over the session list; this holds whether the list
+# is empty or has sessions.
+- extendedWaitUntil:
+    visible:
+      id: "home-account-pill"
+    timeout: 120000
+- takeScreenshot: "dev-loop-home"

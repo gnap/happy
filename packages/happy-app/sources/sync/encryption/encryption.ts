@@ -185,6 +185,16 @@ export class Encryption {
         return result;
     }
 
+    /** Account box public key, for vault keys an App wraps to itself for conflict resolution. */
+    get accountBoxPublicKey(): Uint8Array {
+        return this.contentKeyPair.publicKey;
+    }
+
+    /** Open a box addressed to the account content key (the vault's account recipient). */
+    decryptAccountBox(encryptedBundle: Uint8Array): Uint8Array | null {
+        return decryptBox(encryptedBundle, this.contentKeyPair.privateKey);
+    }
+
     generateId(): string {
         return randomUUID();
     }

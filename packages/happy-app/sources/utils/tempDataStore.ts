@@ -9,8 +9,14 @@ export interface NewSessionData {
     prompt?: string;
     machineId?: string;
     path?: string;
-    agentType?: 'claude' | 'codex' | 'cursor' | 'gemini';
+    agentType?: 'claude' | 'codex' | 'cursor' | 'cursor-acp' | 'gemini' | 'agy' | 'happy-agent';
     sessionType?: 'simple' | 'worktree';
+    /** Configuration carried into the composer from an existing chat. */
+    permissionMode?: string;
+    modelMode?: string | null;
+    maxMode?: boolean;
+    sandboxIsolation?: 'off' | 'strict' | 'workspace' | 'custom';
+    profileId?: string | null;
     taskId?: string;
     taskTitle?: string;
 }

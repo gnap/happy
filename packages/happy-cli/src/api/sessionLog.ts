@@ -65,11 +65,13 @@ export type SessionLogEntry = {
    *
    * The daemon cannot decrypt, and the App's agents page must list a sub-agent even after the
    * process that ran it is gone. These are the same values the CLI publishes in
-   * `agentState.subagents`; the log is the durable copy, the agentState is the live one.
+   * `agentState.subagents` except the launch prompt, which stays encrypted there and is never
+   * mirrored here: the log is the durable copy of display metadata, agentState the live one.
    */
   description?: string;
   agentType?: string;
   status?: string;
+  startModel?: string;
   model?: string;
   /**
    * The writer's identity and ordering stamp, mirrored as plaintext.
@@ -822,6 +824,7 @@ export type SessionSubagentSummary = {
   description?: string;
   agentType?: string;
   status?: string;
+  startModel?: string;
   model?: string;
 };
 
@@ -863,6 +866,7 @@ export function listSessionSubagents(query: { tag: string; site: string | undefi
           ...(entry.description !== undefined && entry.description.length > 0 ? { description: entry.description } : {}),
           ...(entry.agentType !== undefined && entry.agentType.length > 0 ? { agentType: entry.agentType } : {}),
           ...(entry.status !== undefined && entry.status.length > 0 ? { status: entry.status } : {}),
+          ...(entry.startModel !== undefined && entry.startModel.length > 0 ? { startModel: entry.startModel } : {}),
           ...(entry.model !== undefined && entry.model.length > 0 ? { model: entry.model } : {}),
         });
         continue;
@@ -881,6 +885,9 @@ export function listSessionSubagents(query: { tag: string; site: string | undefi
       }
       if (entry.status !== undefined && entry.status.length > 0) {
         existing.status = entry.status;
+      }
+      if (entry.startModel !== undefined && entry.startModel.length > 0) {
+        existing.startModel = entry.startModel;
       }
       if (entry.model !== undefined && entry.model.length > 0) {
         existing.model = entry.model;

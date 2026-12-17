@@ -1,0 +1,56 @@
+diff --git a/packages/happy-ios/Sources/HappyCore/Chat/ChatNormalizer.swift b/packages/happy-ios/Sources/HappyCore/Chat/ChatNormalizer.swift
+index bb46770..e434367 100644
+--- a/packages/happy-ios/Sources/HappyCore/Chat/ChatNormalizer.swift
++++ b/packages/happy-ios/Sources/HappyCore/Chat/ChatNormalizer.swift
+@@ -141,7 +141,7 @@ public enum ChatNormalizer {
+                 ])
+             case .toolCallEnd(let call, let result, let error):
+                 record.body = .agent([
+-                    .result(id: call, value: result.map(JSONValue.string) ?? .null, error: error ?? false)
++                    .result(id: call, value: result ?? .null, error: error ?? false)
+                 ])
+             case .file(let ref, let name, let size, let mimeType, let image):
+                 var input: [String: JSONValue] = [
+diff --git a/packages/happy-ios/Sources/HappyWire/SessionProtocol.swift b/packages/happy-ios/Sources/HappyWire/SessionProtocol.swift
+index 3002515..94e480e 100644
+--- a/packages/happy-ios/Sources/HappyWire/SessionProtocol.swift
++++ b/packages/happy-ios/Sources/HappyWire/SessionProtocol.swift
+@@ -31,6 +31,20 @@ public struct SessionUsage: Codable, Hashable, Sendable {
+         case contextWindow = "context_window"
+         case serviceTier = "service_tier"
+     }
++
++    /// Producers may omit either token count on an inference envelope: the
++    /// wire schema marks all usage fields optional, and the CLI deliberately
++    /// leaves `output_tokens` to the turn-end rollup. Decode a missing count
++    /// as zero instead of failing the whole envelope.
++    public init(from decoder: Decoder) throws {
++        let container = try decoder.container(keyedBy: CodingKeys.self)
++        inputTokens = try container.decodeIfPresent(Int.self, forKey: .inputTokens) ?? 0
++        cacheCreationInputTokens = try container.decodeIfPresent(Int.self, forKey: .cacheCreationInputTokens)
++        cacheReadInputTokens = try container.decodeIfPresent(Int.self, forKey: .cacheReadInputTokens)
++        outputTokens = try container.decodeIfPresent(Int.self, forKey: .outputTokens) ?? 0
++        contextWindow = try container.decodeIfPresent(Int.self, forKey: .contextWindow)
++        serviceTier = try container.decodeIfPresent(String.self, forKey: .serviceTier)
++    }
+ }
+ 
+ public struct SessionFileImage: Codable, Hashable, Sendable {
+@@ -43,7 +57,7 @@ public enum SessionEvent: Hashable, Sendable {
+     case text(text: String, thinking: Bool)
+     case service(text: String)
+     case toolCallStart(call: String, name: String, title: String, description: String, args: [String: JSONValue])
+-    case toolCallEnd(call: String, result: String?, isError: Bool?)
++    case toolCallEnd(call: String, result: JSONValue?, isError: Bool?)
+     case file(ref: String, name: String, size: Double, mimeType: String?, image: SessionFileImage?)
+     case turnStart
+     case start(title: String?)
+@@ -91,7 +105,7 @@ extension SessionEvent: Codable {
+         case "tool-call-end":
+             self = .toolCallEnd(
+                 call: try container.decode(String.self, forKey: .call),
+-                result: try container.decodeIfPresent(String.self, forKey: .result),
++                result: try container.decodeIfPresent(JSONValue.self, forKey: .result),
+                 isError: try container.decodeIfPresent(Bool.self, forKey: .isError)
+             )
+         case "file":

@@ -1,0 +1,1748 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import { expect, test, type Page } from '@playwright/test';
+import { seedIsolatedAuth } from './auth';
+
+test.describe.configure({ mode: 'serial' });
+
+async function screenshot(page: Page, name: string): Promise<void> {
+    const dir = process.env.HAPPY_DEV_LOOP_ARTIFACTS ?? 'test-results';
+    fs.mkdirSync(dir, { recursive: true });
+    await page.screenshot({ path: path.join(dir, `${name}.png`), fullPage: true });
+}
+
+/**
+ * The seeded layout fixture, not simply the newest row.
+ *
+ * The isolated account may accumulate live sessions from the dev daemon lane; a test that
+ * clicks the first row then asserts the fixture's path or summary fails as soon as one exists.
+ */
+function devSessionRow(page: Page) {
+    return page
+        .getByTestId('sessions-list')
+        .locator('[data-testid^="session-row-"]')
+        .filter({ hasText: 'happy-dev-session' })
+        .first();
+}
+
+function cacheSessionRow(page: Page, tag: string) {
+    return page
+        .getByTestId('sessions-list')
+        .locator('[data-testid^="session-row-"]')
+        .filter({ hasText: tag })
+        .first();
+}
+
+async function openCacheSession(page: Page, tag: string): Promise<string> {
+    const row = cacheSessionRow(page, tag);
+    await expect(row).toBeVisible({ timeout: 60_000 });
+    await row.click();
+    await expect(page.getByPlaceholder('Type a message ...')).toBeVisible({ timeout: 60_000 });
+    const url = new URL(page.url());
+    return decodeURIComponent(url.pathname.split('/').filter(Boolean).pop() ?? '');
+}
+
+/**
+ * What IndexedDB holds for a session, read the same way the web cache does: the message count
+ * and the local coverage edge that makes cache-first paging possible.
+ */
+async function cachedState(page: Page, sessionId: string): Promise<{ count: number; coverage: number }> {
+    return page.evaluate((id) => new Promise<{ count: number; coverage: number }>((resolve, reject) => {
+        const open = indexedDB.open('happy_message_cache');
+        open.onerror = () => reject(open.error);
+        open.onsuccess = () => {
+            const db = open.result;
+            if (!db.objectStoreNames.contains('session_messages')) {
+                resolve({ count: 0, coverage: 0 });
+                return;
+            }
+            const tx = db.transaction(['session_messages', 'session_cache'], 'readonly');
+            const messagesRequest = tx.objectStore('session_messages').get(id);
+            const cacheRequest = tx.objectStore('session_cache').get(id);
+            tx.onerror = () => reject(tx.error);
+            tx.oncomplete = () => {
+                const messages = (messagesRequest.result as { messages?: string[] } | undefined)?.messages;
+                const cache = cacheRequest.result as { coverageOldestCreatedAt?: number } | undefined;
+                resolve({
+                    count: messages?.length ?? 0,
+                    coverage: cache?.coverageOldestCreatedAt ?? 0,
+                });
+            };
+        };
+    }), sessionId);
+}
+
+/** Scrolls the inverted transcript toward older messages, as a wheel gesture would. */
+async function scrollChatToOlder(page: Page, rounds = 1): Promise<void> {
+    const list = page.getByTestId('chat-list');
+    for (let i = 0; i < rounds; i += 1) {
+        await list.evaluate((element) => {
+            element.scrollTop = element.scrollHeight;
+        });
+        await page.waitForTimeout(1_200);
+    }
+}
+
+/** Scrolls until a message is mounted, without assuming how many pages that takes. */
+async function scrollUntilMounted(page: Page, text: string, rounds = 8): Promise<void> {
+    const list = page.getByTestId('chat-list');
+    for (let i = 0; i < rounds; i += 1) {
+        if (await page.getByText(text, { exact: true }).count() > 0) return;
+        await list.evaluate((element) => {
+            element.scrollTop = element.scrollHeight;
+        });
+        await page.waitForTimeout(1_200);
+    }
+}
+
+
+test('the restore screens use the native centred QR and secret-key layouts', async ({ page }) => {
+    // No seeded auth: these are the logged-out surfaces.
+    await page.goto('/restore');
+    await expect(page.getByTestId('restore-qr')).toBeVisible({ timeout: 60_000 });
+    await expect(page.getByTestId('restore-qr-code')).toBeVisible({ timeout: 30_000 });
+    await expect(page.getByText('Scan this code with your other phone.')).toBeVisible();
+    await expect(page.getByText(/Happy › Settings › Account › Link New Device/)).toBeVisible();
+    const qrBox = await page.getByTestId('restore-qr').boundingBox();
+    expect(qrBox).not.toBeNull();
+    expect(Math.round(qrBox!.width)).toBe(284);
+    expect(Math.round(qrBox!.height)).toBe(284);
+    await screenshot(page, 'restore-qr');
+
+    await page.getByTestId('restore-with-secret-key').click();
+    await expect(page.getByTestId('restore-secret-input')).toBeVisible({ timeout: 30_000 });
+    await expect(page.getByText('Enter your secret key to restore access to your account.')).toBeVisible();
+    const inputBox = await page.getByTestId('restore-secret-input').boundingBox();
+    expect(inputBox).not.toBeNull();
+    expect(Math.round(inputBox!.height)).toBeGreaterThanOrEqual(120);
+    await screenshot(page, 'restore-secret-key');
+});
+
+
+test('the text-selection screen is a selectable hairline card', async ({ context, page }) => {
+    await seedIsolatedAuth(context);
+    await context.addInitScript(() => {
+        localStorage.setItem(
+            'mmkv.default\\temp_text_selection_test',
+            'The quick brown fox jumps over the lazy dog.',
+        );
+    });
+    await page.goto('/text-selection?textId=selection_test');
+    await expect(page.getByTestId('text-selection-card')).toBeVisible({ timeout: 60_000 });
+    await expect(page.getByText('The quick brown fox jumps over the lazy dog.')).toBeVisible();
+    const sidebarBox = await page.getByTestId('sidebar').boundingBox();
+    const contentBox = await page.getByTestId('desktop-content-card').boundingBox();
+    const cardBox = await page.getByTestId('text-selection-card').boundingBox();
+    expect(sidebarBox).not.toBeNull();
+    expect(contentBox).not.toBeNull();
+    expect(cardBox).not.toBeNull();
+    // Shell: 288 flush sidebar; workspace card inset 8 on the top/right/bottom.
+    expect(Math.round(sidebarBox!.x)).toBe(0);
+    expect(Math.round(sidebarBox!.width)).toBe(288);
+    expect(Math.round(contentBox!.x)).toBe(Math.round(sidebarBox!.x + sidebarBox!.width));
+    expect(Math.round(contentBox!.y)).toBe(8);
+    expect(Math.round(cardBox!.x)).toBe(Math.round(contentBox!.x) + 16);
+    expect(Math.round(cardBox!.width)).toBe(Math.round(contentBox!.width) - 32);
+    await expect(page.getByTestId('text-selection-copy')).toBeVisible();
+    await screenshot(page, 'text-selection');
+});
+
+
+test('the connect Claude page shows the CLI command in an iOS card', async ({ context, page }) => {
+    await seedIsolatedAuth(context);
+    await page.goto('/settings/connect/claude');
+    const card = page.getByTestId('connect-claude-card');
+    await expect(card).toBeVisible({ timeout: 60_000 });
+    await expect(page.getByText('Run this command in your terminal:')).toBeVisible();
+    await expect(page.getByText(/happy connect claude/)).toBeVisible();
+    await expect(page.getByTestId('connect-claude-copy')).toBeVisible();
+    const box = await card.boundingBox();
+    expect(box).not.toBeNull();
+    expect(box!.width).toBeGreaterThan(300);
+    expect(Math.round(box!.height)).toBeGreaterThan(50);
+    await screenshot(page, 'connect-claude');
+});
+
+test('the isolated account boots the App shell', async ({ context, page }) => {
+    const pageErrors: string[] = [];
+    page.on('pageerror', (error) => pageErrors.push(error.message));
+
+    await seedIsolatedAuth(context);
+    await page.goto('/');
+
+    // The isolated account may hold sessions (the dev daemon lane creates one), so this asserts
+    // the authenticated shell and server connection rather than an empty list.
+    await expect(page.getByText('Happy').first()).toBeVisible({ timeout: 60_000 });
+    await expect(page.getByTestId('sidebar')).toBeVisible();
+    await screenshot(page, 'home');
+
+    expect(pageErrors).toEqual([]);
+});
+
+test('the sidebar session row keeps the desktop rhythm', async ({ context, page }) => {
+    await seedIsolatedAuth(context);
+    await page.goto('/');
+
+    const list = page.getByTestId('sessions-list');
+    const row = devSessionRow(page);
+    await expect(row).toBeVisible({ timeout: 60_000 });
+
+    const listBox = await list.boundingBox();
+    const rowBox = await row.boundingBox();
+    expect(listBox).not.toBeNull();
+    expect(rowBox).not.toBeNull();
+    // The desktop sidebar insets its rows 8px; the row is compact, not a card.
+    expect(Math.round(rowBox!.x - listBox!.x)).toBe(8);
+    expect(Math.round(rowBox!.width)).toBeGreaterThanOrEqual(Math.round(listBox!.width) - 17);
+
+    const title = row.getByText('happy-dev-session', { exact: true });
+    await expect(title).toBeVisible();
+    const titleBox = await title.boundingBox();
+    expect(titleBox).not.toBeNull();
+    // 10px row padding + 22px avatar + 8px gap, inside the 8px row inset.
+    expect(Math.round(titleBox!.x - rowBox!.x)).toBe(40);
+    expect(
+        await title.evaluate((element) => getComputedStyle(element).fontSize),
+    ).toBe('13px');
+
+    await screenshot(page, 'home-flat');
+});
+
+test('archived sessions stay visible in a labelled section at the end', async ({ context, page }) => {
+    await seedIsolatedAuth(context);
+    await page.goto('/');
+
+    const list = page.getByTestId('sessions-list');
+    await expect(list).toBeVisible({ timeout: 60_000 });
+    const archivedRow = list
+        .locator('[data-testid^="session-row-"]')
+        .filter({ hasText: 'happy-dev-archived' });
+    const header = page.getByTestId('archive-header');
+    for (let i = 0; i < 8 && await header.count() === 0; i += 1) {
+        await list.evaluate((element) => {
+            element.scrollTop = element.scrollHeight;
+        });
+        await page.waitForTimeout(300);
+    }
+    await expect(header).toBeVisible({ timeout: 30_000 });
+    await expect(header).toContainText('Archived');
+    await expect(archivedRow).toBeVisible();
+    await expect(archivedRow).toContainText('Archived');
+    // The archived section comes after the live rows in the same list.
+    const archivedAfterLive = await list.evaluate((element) => {
+        const archived = [...element.querySelectorAll('[data-testid^="session-row-"]')]
+            .find((row) => (row.textContent ?? '').includes('happy-dev-archived'));
+        const live = [...element.querySelectorAll('[data-testid^="session-row-"]')]
+            .find((row) => (row.textContent ?? '').includes('happy-dev-session'));
+        if (!archived || !live) return false;
+        return Boolean(live.compareDocumentPosition(archived) & Node.DOCUMENT_POSITION_FOLLOWING);
+    });
+    expect(archivedAfterLive).toBe(true);
+    await screenshot(page, 'home-archive');
+});
+
+test('a session with unseen history wears the blue dot until opened', async ({ context, page }) => {
+    const fixtureDir = path.dirname(process.env.HAPPY_DEV_LOOP_ACCOUNT!);
+    const sessionId = fs.readFileSync(path.join(fixtureDir, 'happy-dev-session-id'), 'utf8').trim();
+    await seedIsolatedAuth(context);
+    await context.addInitScript((id) => {
+        localStorage.setItem('mmkv.default\\session-unread', JSON.stringify({ [id]: true }));
+    }, sessionId);
+    await page.goto('/');
+    const row = page.getByTestId(`session-row-${sessionId}`);
+    await expect(row).toBeVisible({ timeout: 60_000 });
+    const dot = page.getByTestId(`session-unread-${sessionId}`);
+    await expect(dot).toBeVisible();
+    const dotStyle = await dot.evaluate((element) => {
+        const style = getComputedStyle(element);
+        return { width: style.width, height: style.height, radius: style.borderRadius, background: style.backgroundColor };
+    });
+    expect(dotStyle).toEqual({ width: '8px', height: '8px', radius: '4px', background: 'rgb(43, 172, 204)' });
+    await screenshot(page, 'home-unread-dot');
+
+    await row.click();
+    await expect(page.getByTestId('chat-list')).toBeVisible({ timeout: 60_000 });
+    await page.goBack();
+    await expect(page.getByTestId(`session-row-${sessionId}`)).toBeVisible({ timeout: 60_000 });
+    await expect(page.getByTestId(`session-unread-${sessionId}`)).toHaveCount(0);
+});
+
+test('a running chat shimmers its title in the chats list', async ({ context, page }) => {
+    const fixtureDir = path.dirname(process.env.HAPPY_DEV_LOOP_ACCOUNT!);
+    const sessionId = fs.readFileSync(path.join(fixtureDir, 'happy-dev-session-id'), 'utf8').trim();
+    await seedIsolatedAuth(context);
+    await page.route('**/v2/sessions*', async (route) => {
+        const response = await route.fetch();
+        const data = await response.json() as { sessions?: Array<Record<string, unknown>> };
+        for (const session of data.sessions ?? []) {
+            if (session.id === sessionId) {
+                session.thinking = true;
+                session.thinkingAt = Date.now();
+                session.active = true;
+            }
+        }
+        const headers = { ...response.headers() };
+        delete headers['content-encoding'];
+        delete headers['content-length'];
+        await route.fulfill({ status: response.status(), headers, body: JSON.stringify(data) });
+    });
+    await page.goto('/');
+    const row = page.getByTestId(`session-row-${sessionId}`);
+    await expect(row).toBeVisible({ timeout: 60_000 });
+    const title = row.getByText('happy-dev-session', { exact: true }).first();
+    await expect(title).toBeVisible();
+    await expect.poll(async () => title.evaluate((element) => {
+        const style = getComputedStyle(element);
+        return style.backgroundImage.includes('linear-gradient') && element.getAnimations().length > 0;
+    }), { timeout: 30_000 }).toBe(true);
+    await screenshot(page, 'home-running-shimmer');
+});
+
+test('the home list can group by project or stay flat', async ({ context, page }) => {
+    await seedIsolatedAuth(context);
+    await page.goto('/settings/appearance');
+    const grouping = page.getByTestId('settings-appearance-grouping');
+    await expect(grouping).toBeVisible({ timeout: 60_000 });
+    // Project grouping is the default: the seeded project has its own header.
+    await expect(grouping).toContainText('Group by project');
+    await page.goto('/');
+    const projectHeader = page.getByTestId('project-group-~/happy-dev-project').first();
+    await expect(projectHeader).toBeVisible({ timeout: 60_000 });
+
+    // Flat keeps the rows but folds the project and machine lines away.
+    await page.goto('/settings/appearance');
+    await grouping.click();
+    await expect(grouping).toContainText('Flat list');
+    await page.goto('/');
+    await expect(projectHeader).toHaveCount(0);
+
+    await page.goto('/settings/appearance');
+    await grouping.click();
+    await page.goto('/');
+    await expect(projectHeader).toBeVisible({ timeout: 60_000 });
+    await screenshot(page, 'home-project-grouping');
+});
+
+test('a checkout folds its chats and switches them from the tab strip', async ({ context, page }) => {
+    const fixtureDir = path.dirname(process.env.HAPPY_DEV_LOOP_ACCOUNT!);
+    const readId = (name: string) => fs.readFileSync(path.join(fixtureDir, name), 'utf8').trim();
+    const mainId = readId('happy-dev-project-id');
+    const chat2Id = readId('happy-dev-project-chat-2-id');
+    const chat3Id = readId('happy-dev-project-chat-3-id');
+    const worktreeId = readId('happy-dev-project-worktree-id');
+
+    await page.setViewportSize({ width: 1400, height: 900 });
+    await seedIsolatedAuth(context);
+    await page.goto('/');
+
+    const list = page.getByTestId('sessions-list');
+    const projectGroup = page.getByTestId('project-group-~/happy-dev-project').first();
+    await expect(projectGroup).toBeVisible({ timeout: 60_000 });
+
+    // Two chats in the same directory fold into one sidebar row under the
+    // project's existing header; the worktree checkout stays its own row.
+    const checkoutIds = [mainId, chat2Id, chat3Id];
+    await expect.poll(async () => {
+        let count = 0;
+        for (const id of checkoutIds) count += await page.getByTestId(`session-row-${id}`).count();
+        return count;
+    }).toBe(1);
+    await expect(page.getByTestId(`session-row-${worktreeId}`)).toBeVisible();
+
+    let foldedId = mainId;
+    for (const id of checkoutIds) {
+        if (await page.getByTestId(`session-row-${id}`).count() > 0) foldedId = id;
+    }
+    await page.getByTestId(`session-row-${foldedId}`).click();
+    await expect(page.getByPlaceholder('Type a message ...')).toBeVisible({ timeout: 60_000 });
+    // Grouped by project the header bubble names the checkout's branch, not the chat — the
+    // chat's own name lives on its tab.
+    await expect(page.getByTestId('chat-title')).toContainText('main');
+    const firstId = decodeURIComponent(new URL(page.url()).pathname.split('/').filter(Boolean).pop() ?? '');
+
+    const tabs = page.getByTestId('worktree-tabs');
+    await expect(tabs).toBeVisible();
+    const tabIds = await tabs
+        .locator('[data-testid^="worktree-tab-"]')
+        .evaluateAll((elements) => elements.map((element) => (element.getAttribute('data-testid') ?? '').replace('worktree-tab-', '')));
+    expect(tabIds).toEqual(expect.arrayContaining(checkoutIds));
+    expect(tabIds).toContain(firstId);
+    await expect(page.getByTestId(`worktree-tab-${firstId}`)).toHaveAttribute('aria-selected', 'true');
+    // The harness mark belongs on the floating chat tab's title, not the session row.
+    await expect(page.getByTestId(`worktree-tab-harness-${firstId}`)).toBeVisible();
+
+    const secondId = checkoutIds.find((id) => id !== firstId)!;
+    // Long-pressing a tab offers Archive Session without switching to it.
+    await page.getByTestId(`worktree-tab-${secondId}`).click({ delay: 600 });
+    await expect(page.getByText('Are you sure you want to archive this session?')).toBeVisible();
+    await screenshot(page, 'chat-tabs-long-press');
+    await page.getByText('Cancel', { exact: true }).click();
+    await expect(page.getByText('Are you sure you want to archive this session?')).toHaveCount(0);
+    expect(decodeURIComponent(new URL(page.url()).pathname.split('/').filter(Boolean).pop() ?? '')).toBe(firstId);
+
+    await page.getByTestId(`worktree-tab-${secondId}`).click();
+    await expect.poll(() => decodeURIComponent(new URL(page.url()).pathname.split('/').filter(Boolean).pop() ?? '')).toBe(secondId);
+    await expect(page.getByPlaceholder('Type a message ...')).toBeVisible();
+    await expect(tabs).toBeVisible();
+    await expect(page.getByTestId(`worktree-tab-${secondId}`)).toHaveAttribute('aria-selected', 'true');
+    await screenshot(page, 'chat-tabs');
+
+    // A single-chat checkout keeps the floating strip for its `+` new-chat control.
+    await page.getByTestId(`session-row-${worktreeId}`).click();
+    await expect.poll(() => decodeURIComponent(new URL(page.url()).pathname.split('/').filter(Boolean).pop() ?? '')).toBe(worktreeId);
+    await expect(page.getByPlaceholder('Type a message ...')).toBeVisible({ timeout: 60_000 });
+    await expect(page.getByTestId('worktree-tabs')).toBeVisible();
+    await expect(page.getByTestId('chat-title')).toContainText('feature');
+
+    // Long press on `+` opens the full composer, prefilled from this chat's directory.
+    const add = page.getByTestId('worktree-new-chat');
+    await expect(add).toBeVisible();
+    await add.click({ delay: 600 });
+    await expect(page.getByTestId('new-session-dialog')).toBeVisible({ timeout: 60_000 });
+    const dialog = page.getByTestId('new-session-dialog');
+    await expect(dialog.getByTestId('new-session-row-path')).toContainText('happy-dev-project/.dev/worktree/feature');
+    await expect(dialog.getByTestId('new-session-row-agent')).toContainText('Claude');
+    await expect(dialog.getByTestId('new-session-row-sandbox')).toContainText('Strict');
+    await expect(dialog.getByTestId('composer-model-selector')).toContainText('DeepSeek (Reasoner)');
+    await expect(dialog.getByTestId('composer-model-selector')).toContainText('Sonnet');
+    await expect(dialog.getByTestId('composer-permission')).toContainText('Accept Edits');
+    void list;
+});
+
+test('the checkout tab strip shows a pending sibling placeholder', async ({ context, page }) => {
+    await page.setViewportSize({ width: 1200, height: 700 });
+    await seedIsolatedAuth(context);
+    await page.goto('/dev/checkout-tabs');
+
+    await expect(page.getByTestId('checkout-tabs-fixture')).toBeVisible({ timeout: 60_000 });
+    const pending = page.getByTestId('worktree-tab-pending');
+    await expect(pending).toBeVisible();
+    await expect(pending).toContainText('Starting session...');
+
+    const selectedTab = page.getByTestId('worktree-tab-demo-chat-b');
+    const tabBox = await selectedTab.boundingBox();
+    const pendingBox = await pending.boundingBox();
+    expect(tabBox).not.toBeNull();
+    expect(pendingBox).not.toBeNull();
+    // The placeholder is appended as the newest tab, to the right of the current chat.
+    expect(pendingBox!.x).toBeGreaterThan(tabBox!.x);
+
+    // A tab whose chat has a foreground turn carries the sheen; a resting tab does not.
+    const workingTitle = page.getByTestId('worktree-tab-title-demo-chat-a');
+    const restingTitle = page.getByTestId('worktree-tab-title-demo-chat-b');
+    await expect(workingTitle).toBeVisible();
+    await expect(restingTitle).toBeVisible();
+    await expect.poll(async () => workingTitle.evaluate((element) => {
+        const style = getComputedStyle(element);
+        return style.backgroundImage.includes('linear-gradient') && element.getAnimations().length > 0;
+    })).toBe(true);
+    expect(await restingTitle.evaluate((element) => getComputedStyle(element).backgroundImage)).not.toContain('linear-gradient');
+    await screenshot(page, 'checkout-tabs-pending');
+});
+
+test('the desktop sidebars are resizable', async ({ context, page }) => {
+    await page.setViewportSize({ width: 1400, height: 900 });
+    await seedIsolatedAuth(context);
+    await page.goto('/');
+
+    const sidebar = page.getByTestId('sidebar');
+    await expect(sidebar).toBeVisible({ timeout: 60_000 });
+    const sidebarBefore = await sidebar.boundingBox();
+    expect(sidebarBefore).not.toBeNull();
+
+    const sidebarHandle = page.getByTestId('sidebar-resize');
+    const sidebarHandleBox = await sidebarHandle.boundingBox();
+    expect(sidebarHandleBox).not.toBeNull();
+    const sx = sidebarHandleBox!.x + sidebarHandleBox!.width / 2;
+    const sy = sidebarHandleBox!.y + 200;
+    await page.mouse.move(sx, sy);
+    await page.mouse.down();
+    await page.mouse.move(sx + 100, sy, { steps: 8 });
+    await page.mouse.up();
+    await expect.poll(async () => (await sidebar.boundingBox())?.width ?? 0).toBeGreaterThan(sidebarBefore!.width + 10);
+
+    await devSessionRow(page).click();
+    await expect(page.getByPlaceholder('Type a message ...')).toBeVisible({ timeout: 60_000 });
+
+    // The right sidebar is shown by default on the desktop shell.
+    await page.waitForTimeout(300);
+    const rail = page.getByTestId('session-activity-rail');
+    await expect(rail).toBeVisible();
+    const railBefore = await rail.boundingBox();
+    expect(railBefore).not.toBeNull();
+    expect(Math.abs(railBefore!.width - 302)).toBeLessThanOrEqual(2);
+
+    const railHandle = page.getByTestId('activity-rail-resize');
+    const railHandleBox = await railHandle.boundingBox();
+    expect(railHandleBox).not.toBeNull();
+    const rx = railHandleBox!.x + railHandleBox!.width / 2;
+    const ry = railHandleBox!.y + 200;
+    await page.mouse.move(rx, ry);
+    await page.mouse.down();
+    await page.mouse.move(rx - 100, ry, { steps: 8 });
+    await page.mouse.up();
+    await expect.poll(async () => (await rail.boundingBox())?.width ?? 0).toBeGreaterThan(railBefore!.width + 10);
+
+    await screenshot(page, 'resizable-sidebars');
+});
+
+test('the chat surface keeps the flat transcript rhythm', async ({ context, page }) => {
+    await page.setViewportSize({ width: 1400, height: 900 });
+    await seedIsolatedAuth(context);
+    await page.goto('/');
+
+    const list = page.getByTestId('sessions-list');
+    await devSessionRow(page).click();
+    const composer = page.getByPlaceholder('Type a message ...');
+    await expect(composer).toBeVisible({ timeout: 60_000 });
+
+    // The desktop header is one band: a glass title/status bubble on the left, the
+    // provider-reported model (when known) on the right. The status is part of the
+    // bubble, not a separate bare icon.
+    const headerBox = await page.getByTestId('chat-header').boundingBox();
+    const titleGlassBox = await page.getByTestId('chat-title-glass').boundingBox();
+    await expect(page.getByTestId('chat-header')).toBeVisible();
+    await expect(page.getByTestId('chat-title-glass')).toBeVisible();
+    await expect(page.getByTestId('chat-status')).toContainText(/online|offline/i);
+    expect(headerBox).not.toBeNull();
+    expect(titleGlassBox).not.toBeNull();
+    // The desktop header keeps the title bubble on the column's centre line, not left-aligned
+    // against the back control.
+    expect(Math.abs(
+        (headerBox!.x + headerBox!.width / 2) - (titleGlassBox!.x + titleGlassBox!.width / 2),
+    )).toBeLessThan(6);
+
+    const panel = page.getByTestId('composer-panel');
+    const restingBorder = await panel.evaluate(
+        (element) => getComputedStyle(element).borderTopColor,
+    );
+    await composer.click();
+    await page.waitForTimeout(100);
+    const focusedBorder = await panel.evaluate(
+        (element) => getComputedStyle(element).borderTopColor,
+    );
+    // The composer wears a real frame only while it is the thing being written in.
+    expect(restingBorder).toBe('rgba(0, 0, 0, 0)');
+    expect(focusedBorder).not.toBe(restingBorder);
+    // The composer itself is floating glass, not an opaque input card.
+    const composerGlass = page.getByTestId('composer-glass');
+    const composerFilter = await composerGlass.evaluate((element) => {
+        const style = getComputedStyle(element);
+        return (style as CSSStyleDeclaration & { webkitBackdropFilter?: string }).backdropFilter
+            || (style as CSSStyleDeclaration & { webkitBackdropFilter?: string }).webkitBackdropFilter
+            || 'none';
+    });
+    expect(composerFilter).not.toBe('none');
+    // Sessions have no settings gear: the permission chip in the foot opens the same menu.
+    await expect(page.getByTestId('composer-settings')).toHaveCount(0);
+    // The permission status shares the foot outside the card with the context meter,
+    // on wide/Tauri composers as well as the compact phone one.
+    const permission = page.getByTestId('composer-permission');
+    await expect(permission).toBeVisible();
+    const panelBox = await panel.boundingBox();
+    const permissionBox = await permission.boundingBox();
+    expect(panelBox).not.toBeNull();
+    expect(permissionBox).not.toBeNull();
+    expect(permissionBox!.y).toBeGreaterThan(panelBox!.y + panelBox!.height - 1);
+    const meter = page.getByTestId('context-meter');
+    if (await meter.count()) {
+        const meterBox = await meter.boundingBox();
+        expect(meterBox).not.toBeNull();
+        expect(Math.abs(
+            (permissionBox!.y + permissionBox!.height / 2) - (meterBox!.y + meterBox!.height / 2),
+        )).toBeLessThan(6);
+        expect(permissionBox!.x).toBeLessThan(meterBox!.x);
+    }
+
+    // The permission menu hangs from the permission chip's side of the composer,
+    // not from the far right where the model menu lives.
+    await permission.click();
+    const permissionMenuBox = await page.getByTestId('composer-permission-menu').boundingBox();
+    expect(permissionMenuBox).not.toBeNull();
+    expect(Math.abs(permissionMenuBox!.x - permissionBox!.x)).toBeLessThan(16);
+    await page.mouse.click(700, 500);
+    await expect(page.getByTestId('composer-permission-menu')).toHaveCount(0);
+
+    // One composer selector carries the model and the thinking effort; permission
+    // and profile live in Session info instead.
+    const modelSelector = page.getByTestId('composer-model-selector');
+    await expect(modelSelector).toBeVisible();
+    await expect(modelSelector).toContainText('Default');
+    await expect(modelSelector).not.toContainText('Auto');
+    await expect(page.getByTestId('composer-attach')).toBeVisible();
+    await expect(page.getByTestId('composer-profile')).toHaveCount(0);
+    await page.getByTestId('composer-attach').click();
+    await expect(page.getByTestId('attach-photos')).toBeVisible();
+    await expect(page.getByTestId('attach-files')).toBeVisible();
+    // Camera is a native composer affordance; the wide/web menu stays compact.
+    await expect(page.getByTestId('attach-camera')).toHaveCount(0);
+    // The menu is the platform material, not an opaque surface: Chromium gets
+    // the browser's backdrop-filter from the shared glass surface.
+    const glass = page.getByTestId('floating-overlay-glass');
+    await expect(glass).toBeVisible();
+    const glassFilter = await glass.evaluate((element) => {
+        const style = getComputedStyle(element);
+        return (style as CSSStyleDeclaration & { webkitBackdropFilter?: string }).backdropFilter
+            || (style as CSSStyleDeclaration & { webkitBackdropFilter?: string }).webkitBackdropFilter
+            || 'none';
+    });
+    expect(glassFilter).not.toBe('none');
+    await page.mouse.click(700, 500);
+
+    // One control opens a two-level menu: Model and Effort. Claude's effort
+    // scale belongs to the harness, so Default still offers it; the selector
+    // then reads `Default · Medium`, as the new iOS composer does.
+    await modelSelector.click();
+    await expect(page.getByTestId('model-menu-profile')).toBeVisible();
+    await expect(page.getByTestId('model-menu-model')).toBeVisible();
+    await expect(page.getByTestId('model-menu-effort')).toBeVisible();
+    // The model menu belongs to the right-hand selector cluster.
+    const selectorBox = await modelSelector.boundingBox();
+    const modelMenuBox = await page.getByTestId('composer-model-menu').boundingBox();
+    expect(selectorBox).not.toBeNull();
+    expect(modelMenuBox).not.toBeNull();
+    expect(modelMenuBox!.x + modelMenuBox!.width).toBeGreaterThanOrEqual(selectorBox!.x + selectorBox!.width - 1);
+    await expect(page.getByText('PERMISSION MODE', { exact: true })).toHaveCount(0);
+    await page.getByTestId('model-menu-effort').click();
+    await page.getByTestId('effort-option-medium').click();
+    await expect(modelSelector).toContainText('Default · Medium');
+
+    // The profile list is a leaf of the same menu, with the current profile
+    // checked rather than repeated in the first-level row.
+    await modelSelector.click();
+    await page.getByTestId('model-menu-profile').click();
+    await expect(page.getByTestId('profile-option-none')).toContainText('No Profile');
+    await expect(page.getByTestId('profile-manage')).toBeVisible();
+    await page.mouse.click(700, 500);
+    await expect(page.getByTestId('model-menu-model')).toBeVisible();
+    await page.getByTestId('model-menu-model').click();
+    await page.getByTestId('model-option-opus').click();
+    await expect(modelSelector).toContainText('Opus · Medium');
+    await modelSelector.click();
+    await page.getByTestId('model-menu-model').click();
+    await page.getByTestId('model-option-default').click();
+    await expect(modelSelector).toContainText('Default · Medium');
+
+    const bubble = page.locator('[data-testid^="user-message-bubble-"]').first();
+    await expect(bubble).toBeVisible();
+    const bubbleStyle = await bubble.evaluate((element) => {
+        const style = getComputedStyle(element);
+        return {
+            borderRadius: style.borderRadius,
+            paddingLeft: style.paddingLeft,
+            paddingTop: style.paddingTop,
+        };
+    });
+    expect(bubbleStyle).toEqual({
+        borderRadius: '12px',
+        paddingLeft: '12px',
+        paddingTop: '4px',
+    });
+
+    // The turn's closing line now carries the time context; the old centred
+    // dividers between turns are gone.
+    await expect(page.getByTestId('chat-time-divider')).toHaveCount(0);
+
+    await screenshot(page, 'chat-flat');
+});
+
+test('session info owns profile, permission and sandbox', async ({ context, page }) => {
+    await seedIsolatedAuth(context);
+    await page.goto('/');
+    await devSessionRow(page).click();
+    await expect(page.getByPlaceholder('Type a message ...')).toBeVisible({ timeout: 60_000 });
+
+    const sessionId = new URL(page.url()).pathname.split('/')[2];
+    await page.goto(`/session/${sessionId}/info`);
+    await expect(page.getByText(/session settings/i).first()).toBeVisible({ timeout: 30_000 });
+    await expect(page.getByText('No Profile', { exact: true })).toBeVisible();
+    await expect(page.getByText('Default', { exact: true }).first()).toBeVisible();
+    await expect(page.getByText('Sandbox Isolation', { exact: true })).toBeVisible();
+
+    // The bar's overflow keeps the recovery actions reachable without scrolling the page.
+    await page.getByTestId('session-info-actions').click();
+    await expect(page.getByText('Quick Actions', { exact: true })).toHaveCount(2);
+    await page.getByText('Cancel', { exact: true }).click();
+    await expect(page.getByText('Quick Actions', { exact: true })).toHaveCount(1);
+
+    await screenshot(page, 'session-info');
+});
+
+test('the stop control is neutral, rounded, and long-press only', async ({ context, page }) => {
+    await seedIsolatedAuth(context);
+    await page.goto('/dev/composer-stop');
+
+    const stop = page.getByTestId('composer-stop-glyph');
+    await expect(stop).toBeVisible({ timeout: 30_000 });
+    const glyph = await stop.evaluate((element) => {
+        const style = getComputedStyle(element);
+        return {
+            width: style.width,
+            height: style.height,
+            borderRadius: style.borderRadius,
+            backgroundColor: style.backgroundColor,
+        };
+    });
+    expect(glyph).toMatchObject({ width: '14px', height: '14px', borderRadius: '4px' });
+    expect(glyph.backgroundColor).not.toBe('rgba(0, 0, 0, 0)');
+
+    const action = page.getByTestId('composer-primary-action');
+    const circle = await action.evaluate((element) => getComputedStyle(element.parentElement!).backgroundColor);
+    // Stop keeps send's neutral surface; it is not the black send fill.
+    expect(circle).not.toBe('rgb(0, 0, 0)');
+    await screenshot(page, 'composer-stop-rest');
+
+    // A short tap does nothing; the same control stops only when held.
+    await action.click();
+    await expect(page.getByText('Stopped', { exact: true })).toHaveCount(0);
+    const box = await action.boundingBox();
+    expect(box).not.toBeNull();
+    await page.mouse.move(box!.x + box!.width / 2, box!.y + box!.height / 2);
+    await page.mouse.down();
+    await page.waitForTimeout(650);
+    await page.mouse.up();
+    await expect(page.getByText('Stopped', { exact: true })).toBeVisible();
+
+    await screenshot(page, 'composer-stop');
+});
+
+test('settings groups use the flat item rhythm', async ({ context, page }) => {
+    await seedIsolatedAuth(context);
+    await page.goto('/settings');
+
+    await expect(page.getByText('Settings').first()).toBeVisible({ timeout: 60_000 });
+    const group = page.getByTestId('item-group').first();
+    await expect(group).toBeVisible();
+
+    const groupStyle = await group.evaluate((element) => {
+        const style = getComputedStyle(element);
+        return {
+            borderRadius: style.borderRadius,
+            boxShadow: style.boxShadow,
+            marginLeft: style.marginLeft,
+        };
+    });
+    // A group is a flat band in the content column, not a floating card.
+    expect(groupStyle).toEqual({
+        borderRadius: '0px',
+        boxShadow: 'none',
+        marginLeft: '0px',
+    });
+
+    await screenshot(page, 'settings-flat');
+});
+
+test('each settled turn closes with its own summary and trace toggle', async ({ context, page }) => {
+    await seedIsolatedAuth(context);
+    await page.goto('/dev/chat-turns');
+
+    // One closing line per turn, in the place that turn ended, rather than one
+    // footer derived from the newest prompt.
+    await expect(page.getByTestId('turn-summary')).toHaveCount(2, { timeout: 60_000 });
+    // The harness identity and its trace toggle open each turn.
+    await expect(page.getByTestId('agent-turn-row')).toHaveCount(2);
+    await expect(page.getByText('Claude', { exact: true })).toHaveCount(2);
+    // Settled turns hide their tool rows by default; the toggle offers them.
+    await expect(page.getByText('View traces', { exact: true })).toHaveCount(2);
+    await expect(page.getByText('Hide traces', { exact: true })).toHaveCount(0);
+    // A prompt sent into the running turn closes it as Steered, inside the
+    // same turn rather than opening another one.
+    await expect(page.getByText('Completed in 3s · Steered after 1s', { exact: true })).toBeVisible();
+    // The clock and trace action ride the identity line and reveal on hover,
+    // as desktop's message meta does.
+    const turnRow = page.getByTestId('agent-turn-row').first();
+    const turnMeta = page.getByTestId('agent-turn-meta').first();
+    expect(await turnMeta.evaluate((element) => getComputedStyle(element).opacity)).toBe('0');
+    await turnRow.hover();
+    expect(await turnMeta.evaluate((element) => getComputedStyle(element).opacity)).toBe('1');
+    await expect(page.getByText('ls /demo', { exact: true })).toBeHidden();
+    await expect(page.getByText('second.ts', { exact: true })).toBeHidden();
+
+    // Showing the newest turn's traces brings back only its rows. History
+    // keeps the run's full height; only a running turn is clipped, because
+    // collapsing history is what left the list with blank space above it.
+    await page.getByText('View traces', { exact: true }).first().click();
+    await expect(page.getByText('second.ts', { exact: true })).toBeVisible();
+    await expect(page.getByText('ls /demo', { exact: true })).toBeHidden();
+    const run = page.getByTestId('tool-run');
+    const runBox = await run.boundingBox();
+    expect(runBox).not.toBeNull();
+    expect(Math.round(runBox!.height)).toBeGreaterThan(300);
+    await expect(page.getByText('9.ts', { exact: true })).toBeVisible();
+    await expect(page.getByText('3 earlier calls', { exact: true })).toHaveCount(0);
+
+    // Folding it away again leaves the assistant text and hides its rows.
+    await page.getByText('Hide traces', { exact: true }).first().click();
+    await expect(page.getByText('second.ts', { exact: true })).toBeHidden();
+    await expect(page.getByText('The second turn is finished.', { exact: true })).toBeVisible();
+    await expect(page.getByText('View traces', { exact: true })).toHaveCount(2);
+
+    await screenshot(page, 'chat-turns-traces');
+});
+
+test('a finished turn still closes when a tool row is stuck running', async ({ context, page }) => {
+    await seedIsolatedAuth(context);
+    await page.goto('/dev/chat-turns?stale=1');
+
+    // The session is idle and the turn's tool row never saw its end event;
+    // the durable turn-end / idle session still closes the turn.
+    await expect(page.getByTestId('live-turn-summary')).toHaveCount(0, { timeout: 60_000 });
+    await expect(page.getByTestId('turn-summary')).toHaveCount(3);
+    await expect(page.getByText('Completed in 1s', { exact: true })).toBeVisible();
+    await expect(page.getByText('npm test', { exact: true })).toBeHidden();
+});
+
+test('a turn running while the App was elsewhere is not drawn as completed', async ({ context, page }) => {
+    await seedIsolatedAuth(context);
+    await page.goto('/dev/chat-turns?running=1');
+
+    // The turn-start names an open turn and no durable end has arrived; the
+    // session's presence flag is false because this device was on another
+    // conversation, and the newest message is older than the 60s stale window.
+    // The fallback used to turn that into Completed on the first frame after
+    // switching. A protocol-opened turn stays open until its durable end, and draws
+    // its live line instead.
+    await expect(page.getByTestId('agent-turn-row')).toHaveCount(1, { timeout: 60_000 });
+    await expect(page.getByTestId('turn-summary')).toHaveCount(0);
+    await expect(page.getByTestId('live-turn-summary')).toHaveCount(1);
+
+    await screenshot(page, 'chat-turns-background-running');
+});
+
+test('a turn whose prompt is outside the window still closes and keeps height', async ({ context, page }) => {
+    await seedIsolatedAuth(context);
+    await page.goto('/dev/chat-turns?orphan=1');
+
+    // The prompt is older than the loaded window, so the duration is unknown
+    // — but the durable turn-end still closes the turn.
+    await expect(page.getByTestId('live-turn-summary')).toHaveCount(0, { timeout: 60_000 });
+    await expect(page.getByTestId('turn-summary')).toHaveCount(1);
+    await expect(page.getByText('Completed', { exact: true })).toBeVisible();
+
+    // A history run keeps its full height, so the list can still page; only a
+    // running turn's run is clipped.
+    const run = page.getByTestId('tool-run');
+    const runBox = await run.boundingBox();
+    expect(runBox).not.toBeNull();
+    expect(Math.round(runBox!.height)).toBeGreaterThan(500);
+    await expect(page.getByText('None earlier calls', { exact: true })).toHaveCount(0);
+});
+
+test('a stale steering flag does not turn a successful turn into Steered', async ({ context, page }) => {
+    await seedIsolatedAuth(context);
+    await page.goto('/dev/chat-turns?stale-steer=1');
+
+    // The send happened just after the first turn-end, so the flag is stale;
+    // the durable boundary wins and the second turn opens normally.
+    await expect(page.getByTestId('turn-summary')).toHaveCount(2, { timeout: 60_000 });
+    await expect(page.getByText('Steered', { exact: false })).toHaveCount(0);
+    await expect(page.getByText('Completed in 0s', { exact: true })).toHaveCount(2);
+});
+
+test('a late steered echo after a turn-end opens its own turn', async ({ context, page }) => {
+    await page.setViewportSize({ width: 1400, height: 900 });
+    await seedIsolatedAuth(context);
+    await page.goto('/dev/chat-turns?late-steer=1');
+
+    // The prompt was echoed as steered after the first turn had already ended, then opened
+    // the second turn. Its bubble sits after the first turn's closing line, not between that
+    // line and the second turn's identity row.
+    const summary = page.getByTestId('turn-summary');
+    await expect(summary).toHaveCount(1, { timeout: 60_000 });
+    await expect(page.getByTestId('agent-turn-row')).toHaveCount(2);
+    await expect(page.getByText('Steered', { exact: false })).toHaveCount(0);
+
+    const center = async (locator: ReturnType<Page['getByTestId']>): Promise<number> => {
+        const box = await locator.boundingBox();
+        expect(box).not.toBeNull();
+        return box!.y + box!.height / 2;
+    };
+    const a1 = await center(page.getByTestId('agent-message-block-late-steer-a1'));
+    const s1 = await center(summary);
+    const u2 = await center(page.getByTestId('user-message-bubble-late-steer-prompt-2'));
+    const rows = await page.getByTestId('agent-turn-row').all();
+    const turnCenters: number[] = [];
+    for (const row of rows) {
+        const box = await row.boundingBox();
+        expect(box).not.toBeNull();
+        turnCenters.push(box!.y + box!.height / 2);
+    }
+    turnCenters.sort((a, b) => a - b);
+    const a2 = await center(page.getByTestId('agent-message-block-late-steer-a2'));
+    expect(a1).toBeLessThan(s1);
+    expect(s1).toBeLessThan(u2);
+    expect(u2).toBeLessThan(turnCenters[1]!);
+    expect(turnCenters[1]!).toBeLessThan(a2);
+
+    // Desktop's user lane is right-aligned inside 76% of the column, so even a long bubble
+    // keeps its left edge well to the right of the assistant prose start.
+    const bubble = await page.getByTestId('user-message-bubble-late-steer-prompt-1').boundingBox();
+    const assistant = await page.getByTestId('agent-message-block-late-steer-a1').boundingBox();
+    expect(bubble).not.toBeNull();
+    expect(assistant).not.toBeNull();
+    expect(bubble!.x - assistant!.x).toBeGreaterThan(80);
+
+    await screenshot(page, 'chat-turns-late-steer');
+});
+
+test('a finished turn closes while a background task is still running', async ({ context, page }) => {
+    await seedIsolatedAuth(context);
+    await page.goto('/dev/chat-turns?background=1');
+
+    // A background task is not this turn. Its row still exists in agentState, but the
+    // user's turn settled when its own boundary arrived, so both closing lines are drawn.
+    await expect(page.getByTestId('turn-summary')).toHaveCount(2, { timeout: 60_000 });
+    await expect(page.getByTestId('live-turn-summary')).toHaveCount(0);
+});
+
+test('an injected cron turn is drawn separately with its origin mark', async ({ context, page }) => {
+    await seedIsolatedAuth(context);
+    await page.goto('/dev/chat-turns?promptless-turn=1');
+
+    // The cron wake-up is its own turn, and the mark says what started it. The user's turn
+    // before it still closes on its own boundary.
+    await expect(page.getByTestId('turn-summary')).toHaveCount(2, { timeout: 60_000 });
+    await expect(page.getByTestId('agent-turn-row')).toHaveCount(2);
+    await expect(page.getByTestId('agent-turn-origin-cron')).toHaveCount(1);
+    await expect(page.getByText('The background task finished.', { exact: true })).toBeVisible();
+    await expect(page.getByText('The user turn finished.', { exact: true })).toBeVisible();
+    await expect(page.getByTestId('live-turn-summary')).toHaveCount(0);
+});
+
+test('a promptless turn-start does not split a normal turn into two', async ({ context, page }) => {
+    await seedIsolatedAuth(context);
+    await page.goto('/dev/chat-turns?single-turn=1');
+
+    // Claude's turn-start often omits the prompt even though the user message is right there.
+    // It belongs to that message, so the turn is drawn once, not once per boundary.
+    await expect(page.getByTestId('turn-summary')).toHaveCount(1, { timeout: 60_000 });
+    await expect(page.getByTestId('agent-turn-row')).toHaveCount(1);
+    await expect(page.getByTestId('live-turn-summary')).toHaveCount(0);
+});
+
+test('a steered turn says it completed and when the steer landed', async ({ context, page }) => {
+    await seedIsolatedAuth(context);
+    await page.goto('/dev/chat-turns?steered-timing=1');
+
+    // The prompt was injected at 5m; the turn ended at 8m. The footer is a settled record,
+    // so it states both — a steer time alone read like a pending intervention after the end.
+    await expect(page.getByText('Completed in 8m 0s · Steered after 5m 0s', { exact: true })).toBeVisible({ timeout: 60_000 });
+});
+
+test('a durable turn-end settles even when a stale thinking flag survives', async ({ context, page }) => {
+    await seedIsolatedAuth(context);
+    await page.goto('/dev/chat-turns?settled-thinking=1');
+
+    // The turn-end is authoritative; a thinking flag that outlived it must not keep the live
+    // line on "working". This is the stale presence the session list also showed.
+    await expect(page.getByTestId('turn-summary')).toHaveCount(1, { timeout: 60_000 });
+    await expect(page.getByTestId('live-turn-summary')).toHaveCount(0);
+});
+
+test('a durable turn-end closes while a background tool is still running', async ({ context, page }) => {
+    await seedIsolatedAuth(context);
+    await page.goto('/dev/chat-turns?stale-end=1');
+
+    // The end is the newest message; the running tool belongs to background work. Waiting
+    // for it is what left the finished turn on "Calling tools".
+    await expect(page.getByTestId('turn-summary')).toHaveCount(1, { timeout: 60_000 });
+    await expect(page.getByTestId('live-turn-summary')).toHaveCount(0);
+});
+
+test('a task-end with content after it does not close the running turn', async ({ context, page }) => {
+    await seedIsolatedAuth(context);
+    await page.goto('/dev/chat-turns?midturn=1');
+
+    // Codex closes a model task before the tools it asked for run. That
+    // turn-end is not the newest row and must not produce Completed.
+    await expect(page.getByTestId('live-turn-summary')).toBeVisible({ timeout: 60_000 });
+    await page.waitForTimeout(3_500);
+    await expect(page.getByTestId('live-turn-summary')).toBeVisible();
+    await expect(page.getByTestId('turn-summary')).toHaveCount(0);
+});
+
+test('a queued prompt does not open its own turn while the agent is working', async ({ context, page }) => {
+    await seedIsolatedAuth(context);
+    await page.goto('/dev/chat-turns?queued=1');
+
+    // The prompt is waiting behind the running turn: it stays its own dimmed bubble below the
+    // live status, without a separate label or count, and the transcript still has one live
+    // turn rather than a second turn opened prematurely.
+    const queuedBubble = page.getByTestId('user-message-bubble-queued-prompt');
+    await expect(queuedBubble).toBeVisible({ timeout: 60_000 });
+    const queuedStyle = await queuedBubble.evaluate((element) => {
+        const bubble = getComputedStyle(element);
+        const row = element.parentElement?.parentElement;
+        return {
+            borderWidth: bubble.borderTopWidth,
+            opacity: row ? getComputedStyle(row).opacity : null,
+        };
+    });
+    expect(queuedStyle.borderWidth).toBe('1px');
+    expect(Number(queuedStyle.opacity)).toBeLessThan(1);
+    await expect(page.getByTestId('queued-prompts')).toBeVisible();
+    await expect(page.getByText('Queued · 2', { exact: true })).toHaveCount(0);
+    await expect(page.getByText('Queued', { exact: true })).toHaveCount(0);
+    await expect(page.getByTestId('live-turn-summary')).toHaveCount(1);
+    await expect(page.getByTestId('turn-summary')).toHaveCount(0);
+    await screenshot(page, 'chat-queued');
+});
+
+test('a queued prompt becomes the next turn when turn-start names it', async ({ context, page }) => {
+    await seedIsolatedAuth(context);
+    await page.goto('/dev/chat-turns?queued-promoted=1');
+
+    // The same message is now the opener its turn-start named, so the queued state is gone
+    // and both turns have settled summaries.
+    await expect(page.getByTestId('turn-summary')).toHaveCount(2, { timeout: 60_000 });
+    const bubble = page.getByTestId('user-message-bubble-queued-prompt');
+    await expect(bubble).toBeVisible();
+    expect(await bubble.evaluate((element) => getComputedStyle(element).borderTopWidth)).toBe('0px');
+    await expect(page.getByTestId('queued-prompts')).toHaveCount(0);
+});
+
+test('a non-image attachment renders as a file card', async ({ context, page }) => {
+    await seedIsolatedAuth(context);
+    await page.goto('/dev/messages-demo');
+
+    await expect(page.getByText('Here are the two files.')).toBeVisible({ timeout: 60_000 });
+    await expect(page.getByTestId('user-attachment-image-0')).toBeVisible();
+    const fileCard = page.getByTestId('user-attachment-file-1');
+    await expect(fileCard).toBeVisible();
+    await expect(fileCard).toContainText('report.pdf');
+    await expect(fileCard).toContainText('18 KB');
+    await screenshot(page, 'message-file-attachment');
+});
+
+test('safeguard events render the model, fallback and reason', async ({ context, page }) => {
+    await seedIsolatedAuth(context);
+    await page.goto('/dev/messages-demo');
+
+    // The informational notice names the refused model by display name.
+    await expect(page.getByText(
+        "Opus 5.5's safeguards stopped the response; continuing once with that noted.",
+    )).toBeVisible({ timeout: 60_000 });
+    // The fallback names both provider models and says the turn continues.
+    await expect(page.getByText(
+        'Safeguards flagged claude-opus-5-5; claude-opus-5 is answering instead and the turn continues.',
+    )).toBeVisible();
+    // The provider's reason travels with the row.
+    await expect(page.getByText(
+        'Reason: This request was blocked as our automated systems flagged a policy restriction.',
+    )).toBeVisible();
+    await screenshot(page, 'message-safeguard-events');
+});
+
+test('a running chat title carries the sheen sweep instead of blue thinking copy', async ({ context, page }) => {
+    await seedIsolatedAuth(context);
+    await page.goto('/dev/shimmer-demo');
+    const shimmer = page.getByTestId('shimmer-text-demo');
+    await expect(shimmer).toBeVisible({ timeout: 60_000 });
+    await expect(shimmer).toContainText('A chat title while it runs');
+    const paint = await shimmer.evaluate((element) => {
+        const style = getComputedStyle(element);
+        return {
+            backgroundImage: style.backgroundImage,
+            backgroundClip: style.webkitBackgroundClip || style.backgroundClip,
+            textFill: style.webkitTextFillColor,
+            animations: element.getAnimations().length,
+        };
+    });
+    expect(paint.backgroundImage).toContain('linear-gradient');
+    expect(paint.backgroundClip).toBe('text');
+    expect(paint.textFill).toBe('rgba(0, 0, 0, 0)');
+    expect(paint.animations).toBeGreaterThan(0);
+    await screenshot(page, 'shimmer-text');
+});
+
+test('the isolated context can open a dev page', async ({ context, page }) => {
+    await seedIsolatedAuth(context);
+    await page.goto('/dev/timeline-demo');
+    await expect(page.getByTestId('task-list-view')).toBeVisible({ timeout: 60_000 });
+    await screenshot(page, 'timeline-demo');
+});
+
+test('the right sidebar hosts the session, files and diff panes as tabs', async ({ context, page }) => {
+    await page.setViewportSize({ width: 1400, height: 900 });
+    await seedIsolatedAuth(context);
+    await page.goto('/');
+
+    await devSessionRow(page).click();
+    const inspector = page.getByTestId('session-inspector');
+    await expect(page.getByPlaceholder('Type a message ...')).toBeVisible({ timeout: 60_000 });
+    await expect(inspector).toBeVisible({ timeout: 60_000 });
+    await page.waitForTimeout(300);
+
+    for (const tab of ['activity', 'session', 'files', 'diff']) {
+        await expect(page.getByTestId(`inspector-tab-${tab}`)).toBeVisible();
+    }
+    const inspectorBox = await inspector.boundingBox();
+    const contentBox = await page.getByTestId('desktop-content-card').boundingBox();
+    expect(inspectorBox).not.toBeNull();
+    expect(contentBox).not.toBeNull();
+    // The pane ends at the content card's inner right edge.
+    expect(Math.round(inspectorBox!.x + inspectorBox!.width)).toBe(Math.round(contentBox!.x + contentBox!.width));
+
+    await page.getByTestId('inspector-tab-session').click();
+    const sessionPanel = page.getByTestId('inspector-session');
+    await expect(sessionPanel).toBeVisible();
+    // macOS resolves /tmp to /private/tmp; the fixture may carry either spelling.
+    await expect(
+        sessionPanel.getByText(/^\/(private\/)?tmp\/happy-dev-session$/),
+    ).toBeVisible();
+
+    await page.getByTestId('inspector-tab-files').click();
+    await expect(page.getByTestId('inspector-files')).toBeVisible();
+
+    await page.getByTestId('inspector-tab-diff').click();
+    await expect(page.getByTestId('inspector-diff')).toBeVisible();
+    await expect(page.getByText('Select a changed file to see its diff')).toBeVisible();
+
+    await page.getByTestId('inspector-tab-activity').click();
+    await expect(page.getByTestId('session-activity-rail')).toBeVisible();
+
+    // Closing is remembered too; opening again and reloading keeps it open, so a Tauri/Metro
+    // reload no longer hides the sidebar on every refresh.
+    await page.getByTestId('session-activity-toggle').click();
+    await expect(inspector).toHaveCount(0);
+    await page.getByTestId('session-activity-toggle').click();
+    await expect(inspector).toBeVisible({ timeout: 60_000 });
+    await page.reload();
+    await expect(page.getByTestId('session-inspector')).toBeVisible({ timeout: 60_000 });
+    await expect(page.getByPlaceholder('Type a message ...')).toBeVisible({ timeout: 60_000 });
+
+    await screenshot(page, 'inspector-tabs');
+});
+
+test('the inspector Files and Diff panes render their fixture', async ({ context, page }) => {
+    await page.setViewportSize({ width: 1200, height: 900 });
+    await seedIsolatedAuth(context);
+    await page.goto('/dev/inspector-fixture');
+
+    await expect(page.getByText('Session inspector fixture')).toBeVisible({ timeout: 60_000 });
+    const inspector = page.getByTestId('session-inspector');
+    await expect(inspector).toBeVisible();
+    const inspectorBox = await inspector.boundingBox();
+    expect(inspectorBox).not.toBeNull();
+    expect(Math.round(inspectorBox!.width)).toBe(280);
+
+    const filesPanel = page.getByTestId('inspector-files');
+    await expect(filesPanel).toBeVisible();
+
+    // All files is the directory tree: root folders land open and a nested folder discloses.
+    await expect(page.getByTestId('file-folder-src')).toBeVisible();
+    await expect(page.getByTestId('file-folder-src/nested')).toBeVisible();
+    await expect(page.getByTestId('file-entry-README.md')).toBeVisible();
+    await page.getByTestId('file-folder-src/nested').click();
+    await expect(page.getByTestId('file-entry-src/nested/deep.ts')).toBeVisible();
+
+    // Search is part of the same browser and answers from the whole tree, flat.
+    await page.getByTestId('file-browser-search').fill('deep');
+    await expect(page.getByTestId('file-entry-src/nested/deep.ts')).toBeVisible();
+    await expect(page.getByTestId('file-entry-README.md')).toHaveCount(0);
+    await page.getByTestId('file-browser-search').fill('');
+
+    // Changes is the same browser's flat scope; a changed file opens its diff.
+    await page.getByTestId('file-browser-scope-changed').click();
+    const changed = page.getByTestId('file-entry-src/app.tsx');
+    await expect(changed).toBeVisible();
+    await expect(page.getByTestId('file-entry-README.md')).toBeVisible();
+
+    await changed.click();
+    await expect(page.getByTestId('inspector-diff')).toBeVisible();
+    await expect(page.getByText('+added from the inspector fixture')).toBeVisible();
+
+    // The diff's line numbers are a fixed gutter computed from the hunk, not text embedded in
+    // each row: an added row has only a new number, a removed row only an old one, and the
+    // context row has both.
+    await expect(page.getByTestId('diff-old-4')).toHaveText('');
+    await expect(page.getByTestId('diff-new-4')).toHaveText('1');
+    await expect(page.getByTestId('diff-old-5')).toHaveText('1');
+    await expect(page.getByTestId('diff-new-5')).toHaveText('2');
+    await expect(page.getByTestId('diff-old-6')).toHaveText('2');
+    await expect(page.getByTestId('diff-new-6')).toHaveText('');
+    const gutterBox = await page.getByTestId('diff-old-5').boundingBox();
+    expect(gutterBox).not.toBeNull();
+    expect(Math.round(gutterBox!.width)).toBe(30);
+    // The inspector and the tool diff use one row rhythm; the message detail must not jump.
+    const inspectorRow = await page.getByTestId('diff-row-5').boundingBox();
+    expect(inspectorRow).not.toBeNull();
+    expect(Math.round(inspectorRow!.height)).toBe(20);
+    // Hunk bands are shared too: 20pt line + 6pt padding above and below.
+    const hunkRow = await page.getByTestId('diff-row-3').boundingBox();
+    expect(hunkRow).not.toBeNull();
+    expect(Math.round(hunkRow!.height)).toBe(32);
+
+    // The frame names what the patch does, and the diff keeps a wrap switch like the full file
+    // screen.
+    await expect(page.getByTestId('inspector-diff-state')).toHaveText('M');
+    await expect(page.getByTestId('inspector-diff-stats')).toContainText('+1');
+    await expect(page.getByTestId('inspector-diff-stats')).toContainText('-1');
+    await page.getByTestId('inspector-diff-wrap').click();
+    await expect(page.getByTestId('inspector-diff')).toBeVisible();
+
+    await screenshot(page, 'inspector-files-diff');
+});
+
+test('a sub-agent opens as a read-only chat and falls back to the session channel', async ({ context, page }) => {
+    await page.setViewportSize({ width: 1400, height: 1000 });
+    await seedIsolatedAuth(context);
+    await page.goto('/');
+
+    const row = cacheSessionRow(page, 'happy-dev-subagent');
+    await expect(row).toBeVisible({ timeout: 60_000 });
+    await row.click();
+    await expect(page.getByPlaceholder('Type a message ...')).toBeVisible({ timeout: 60_000 });
+
+    // The server-only fixture has no daemon; its canonical record drives the rail, and opening it
+    // exercises the session-channel fallback for the transcript. Finished sub-agents stay
+    // collapsed under their toggle so old history does not crowd the live work.
+    const rail = page.getByTestId('session-activity-rail');
+    await expect(rail).toBeVisible({ timeout: 60_000 });
+    const finishedToggle = page.getByTestId('session-activity-finished-toggle');
+    await expect(finishedToggle).toBeVisible({ timeout: 60_000 });
+    await expect(page.getByTestId('session-activity-subagent-e13niel3tbs7hwpvlpbjojb2')).toHaveCount(0);
+    await finishedToggle.click();
+    const subagentRow = page.getByTestId('session-activity-subagent-e13niel3tbs7hwpvlpbjojb2');
+    await expect(subagentRow).toBeVisible({ timeout: 60_000 });
+    await expect(page.getByTestId('session-activity-subagent-meta-e13niel3tbs7hwpvlpbjojb2')).toContainText('Completed');
+    await expect(page.getByTestId('session-activity-subagent-meta-e13niel3tbs7hwpvlpbjojb2')).toContainText('4s');
+    await screenshot(page, 'subagent-rail');
+
+    await subagentRow.click();
+    await expect(page.getByTestId('subagent-chat')).toBeVisible({ timeout: 60_000 });
+    await expect(page.getByTestId('subagent-meta-identity')).toContainText('Explore');
+    await expect(page.getByTestId('subagent-meta-identity')).toContainText('claude-sonnet-4-5');
+    await expect(page.getByTestId('subagent-model-fallback')).toContainText('claude-opus-5-5');
+    await expect(page.getByTestId('subagent-model-fallback')).toContainText('claude-sonnet-4-5');
+    await expect(page.getByTestId('subagent-meta-status')).toContainText('Completed');
+    await expect(page.getByTestId('subagent-prompt')).toContainText('Audit the parser for edge cases');
+    await expect(page.getByText('I am checking the parser edge cases.')).toBeVisible();
+    await expect(page.getByTestId('subagent-read-only-note')).toContainText('Read-only conversation');
+    await expect(page.getByText('Audit the parser', { exact: true }).last()).toBeVisible();
+    // A child conversation is a read transcript: there is no composer, draft, send or abort.
+    // The parent session stays mounted underneath the pushed route on web, so assert no visible
+    // composer and none inside the sub-agent screen itself.
+    await expect(page.getByTestId('subagent-chat').getByTestId('composer-input')).toHaveCount(0);
+    await expect(page.locator('[data-testid="composer-input"]:visible')).toHaveCount(0);
+    await expect(page.locator('[data-testid="composer-panel"]:visible')).toHaveCount(0);
+    await screenshot(page, 'subagent-read-only-chat');
+
+    await page.getByTestId('header-back').click();
+    await expect(page.getByPlaceholder('Type a message ...')).toBeVisible({ timeout: 60_000 });
+
+    // An id with no envelopes answers "no transcript", not a blank page, and keeps the read-only
+    // frame. (Daemon absent and server channel present is the fixture's exact source decision.)
+    const sessionId = page.url().split('/session/')[1]?.split('/')[0] ?? '';
+    await page.goto(`/session/${sessionId}/agent/bqd8ej8zmbitmvmmuldhk2yu`);
+    await expect(page.getByTestId('subagent-empty')).toBeVisible({ timeout: 60_000 });
+    await expect(page.getByTestId('subagent-empty')).toContainText('No transcript yet');
+    await expect(page.getByTestId('subagent-read-only-note')).toBeVisible();
+    await expect(page.locator('[data-testid="composer-input"]:visible')).toHaveCount(0);
+    await screenshot(page, 'subagent-empty');
+});
+
+test('session status marks show the background glyph only beside idle rows and keep the unread dot', async ({ context, page }) => {
+    await page.setViewportSize({ width: 1400, height: 1000 });
+    await seedIsolatedAuth(context);
+    await page.goto('/dev/session-status');
+
+    await expect(page.getByTestId('status-fixture-background')).toBeVisible({ timeout: 60_000 });
+
+    // Background-only work carries the glyph in the blue-dot slot, at the same size as the unread
+    // dot; a session with a foreground turn keeps its marquee instead; the goal no longer draws
+    // in a session row at all.
+    const backgroundGlyph = page.getByTestId('session-background-fixture-background');
+    const unreadDot = page.getByTestId('session-unread-fixture-unread');
+    await expect(backgroundGlyph).toBeVisible();
+    await expect(unreadDot).toBeVisible();
+    const backgroundBox = await backgroundGlyph.boundingBox();
+    const unreadBox = await unreadDot.boundingBox();
+    expect(backgroundBox).not.toBeNull();
+    expect(unreadBox).not.toBeNull();
+    expect(Math.abs(backgroundBox!.width - unreadBox!.width)).toBeLessThanOrEqual(1);
+    expect(Math.abs(backgroundBox!.height - unreadBox!.height)).toBeLessThanOrEqual(1);
+    await expect(page.getByTestId('session-background-fixture-working')).toHaveCount(0);
+    // The unread dot and the background glyph are independent marks; both can show together.
+    await expect(page.getByTestId('session-background-fixture-both')).toBeVisible();
+    await expect(page.getByTestId('session-unread-fixture-both')).toBeVisible();
+    await expect(page.getByTestId('status-fixture-goal').locator('svg')).toHaveCount(0);
+    await screenshot(page, 'session-status-fixture');
+});
+
+test('the activity rail fixture keeps its sections in order', async ({ context, page }) => {
+    await page.setViewportSize({ width: 1400, height: 1000 });
+    await seedIsolatedAuth(context);
+    await page.goto('/dev/activity-rail-demo');
+
+    await expect(page.getByText('Activity rail fixture')).toBeVisible({ timeout: 60_000 });
+    const changes = page.getByTestId('session-activity-changes');
+    const goal = page.getByText('Ship a vendor-only V79 graph', { exact: false });
+    const task = page.getByText('Bake the vendor kernels', { exact: false });
+    const subagent = page.getByText('Audit the V79 profile', { exact: false });
+    await expect(changes).toBeVisible();
+    await expect(goal).toBeVisible();
+    await expect(task).toBeVisible();
+    await expect(subagent).toBeVisible();
+    // A paused child is not running: it stays out of the highlighted group and says so.
+    await expect(page.getByTestId('session-activity-subagent-demo-agent-paused')).toBeVisible();
+    await expect(page.getByTestId('session-activity-subagent-meta-demo-agent-paused')).toContainText('Paused');
+    // Finished history is tucked behind its own toggle rather than expanding the rail.
+    const finished = page.getByText('Summarize the old results', { exact: false });
+    await expect(page.getByTestId('session-activity-finished-toggle')).toBeVisible();
+    await expect(finished).toHaveCount(0);
+
+    const changesBox = await changes.boundingBox();
+    const goalBox = await goal.boundingBox();
+    const taskBox = await task.boundingBox();
+    const subagentBox = await subagent.boundingBox();
+    expect(changesBox).not.toBeNull();
+    expect(goalBox).not.toBeNull();
+    expect(taskBox).not.toBeNull();
+    expect(subagentBox).not.toBeNull();
+    // Stable sections lead, agents follow the goal, and background tasks sit below them.
+    expect(changesBox!.y).toBeLessThan(goalBox!.y);
+    expect(goalBox!.y).toBeLessThan(subagentBox!.y);
+    expect(subagentBox!.y).toBeLessThan(taskBox!.y);
+    // Finished agents stay with the agent group, not below unrelated background work.
+    const finishedToggleBox = await page.getByTestId('session-activity-finished-toggle').boundingBox();
+    expect(finishedToggleBox).not.toBeNull();
+    expect(finishedToggleBox!.y).toBeLessThan(taskBox!.y);
+
+    await page.getByTestId('session-activity-finished-toggle').click();
+    await expect(finished).toBeVisible();
+
+    // The rail is a sidebar: fixed width, pinned to the right edge, independent of the centred
+    // conversation column. This is the layout contract the fixture exists to protect.
+    const rail = page.getByTestId('session-activity-rail');
+    const railBox = await rail.boundingBox();
+    const contentBox = await page.getByTestId('desktop-content-card').boundingBox();
+    expect(railBox).not.toBeNull();
+    expect(contentBox).not.toBeNull();
+    expect(Math.round(railBox!.width)).toBe(288);
+    expect(Math.round(railBox!.x + railBox!.width)).toBe(Math.round(contentBox!.x + contentBox!.width));
+
+    await screenshot(page, 'activity-rail-fixture');
+});
+
+test('a reader away from latest can jump back with the round button', async ({ context, page }) => {
+    await seedIsolatedAuth(context);
+    await page.goto('/');
+    await openCacheSession(page, 'happy-dev-cache-claude');
+    await expect(page.getByText('happy-dev-cache-claude message 0259', { exact: true })).toBeVisible({ timeout: 60_000 });
+
+    await scrollChatToOlder(page, 1);
+    const jump = page.getByTestId('jump-latest');
+    await expect(jump).toBeVisible();
+    const box = await jump.boundingBox();
+    expect(box).not.toBeNull();
+    expect(Math.round(box!.width)).toBe(32);
+    expect(Math.round(box!.height)).toBe(32);
+    await jump.click();
+    await expect(jump).toHaveCount(0);
+    await expect.poll(async () => page.getByTestId('chat-list').evaluate((element) => element.scrollTop), { timeout: 5_000 })
+        .toBeLessThan(24);
+    await expect(jump).toHaveCount(0);
+    await screenshot(page, 'chat-jump-latest');
+});
+
+test('the Codex cache is written and survives a reload', async ({ context, page }) => {
+    await seedIsolatedAuth(context);
+    await page.goto('/');
+
+    const sessionId = await openCacheSession(page, 'happy-dev-cache-codex');
+    await expect(page.getByText('happy-dev-cache-codex message 0159', { exact: true })).toBeVisible({ timeout: 60_000 });
+    // The fetch writes the cache after the page settles; the debounce is 1.5s.
+    await page.waitForTimeout(3_000);
+    await expect.poll(async () => (await cachedState(page, sessionId)).count, { timeout: 15_000 })
+        .toBeGreaterThan(0);
+
+    await page.reload();
+    await openCacheSession(page, 'happy-dev-cache-codex');
+    // Reopening must paint from the rows on disk; the network may answer too, but the message
+    // has to be there either way.
+    await expect(page.getByText('happy-dev-cache-codex message 0159', { exact: true })).toBeVisible({ timeout: 60_000 });
+    await screenshot(page, 'cache-codex-reload');
+});
+
+test('the Claude cache hydrates with the message channel unavailable', async ({ context, page }) => {
+    await seedIsolatedAuth(context);
+    await page.goto('/');
+
+    const sessionId = await openCacheSession(page, 'happy-dev-cache-claude');
+    await expect(page.getByText('happy-dev-cache-claude message 0259', { exact: true })).toBeVisible({ timeout: 60_000 });
+    // Wait for the save to finish, not merely for the fetch to paint: cache-first needs both the
+    // rows and the coverage edge the same save writes after them.
+    await expect.poll(async () => (await cachedState(page, sessionId)).coverage, { timeout: 15_000 })
+        .toBeGreaterThan(0);
+
+    // From here the App may only read what it wrote. Assets still load from the dev server; the
+    // session's message reads are refused, which is the offline/cold-start shape the cache exists
+    // for.
+    await context.route('**/v3/sessions/*/messages*', (route) => route.abort());
+    await page.reload();
+    await openCacheSession(page, 'happy-dev-cache-claude');
+
+    await expect(page.getByText('happy-dev-cache-claude message 0259', { exact: true })).toBeVisible({ timeout: 30_000 });
+    await screenshot(page, 'cache-claude-offline');
+});
+
+test('the Claude cache serves scrollback without the message channel', async ({ context, page }) => {
+    await seedIsolatedAuth(context);
+    await page.goto('/');
+
+    await openCacheSession(page, 'happy-dev-cache-claude');
+    await expect(page.getByText('happy-dev-cache-claude message 0259', { exact: true })).toBeVisible({ timeout: 60_000 });
+    await page.waitForTimeout(3_000);
+
+    // The first read saved the newest hundred messages. Block the channel and reopen: the
+    // newest sixty hydrate, and the rows behind them are only reachable through cache-first
+    // paging. Message 0180 is outside the hydrated window but inside the saved coverage.
+    await context.route('**/v3/sessions/*/messages*', (route) => route.abort());
+    await page.reload();
+    await openCacheSession(page, 'happy-dev-cache-claude');
+    await expect(page.getByText('happy-dev-cache-claude message 0259', { exact: true })).toBeVisible({ timeout: 30_000 });
+    // Let hydration finish laying out the virtualized list before driving its scroll position;
+    // an early scroll can be absorbed by the first render.
+    await page.waitForTimeout(2_000);
+
+    await scrollUntilMounted(page, 'happy-dev-cache-claude message 0180');
+    await expect(page.getByText('happy-dev-cache-claude message 0180', { exact: true })).toHaveCount(1);
+    await screenshot(page, 'cache-claude-offline-scrollback');
+});
+
+test('a 2,000-message session opens and scrolls without losing the window', async ({ context, page }) => {
+    test.skip(process.env.HAPPY_DEV_LOOP_LARGE !== '1', 'run with HAPPY_DEV_LOOP_LARGE=1 to seed and measure');
+    await seedIsolatedAuth(context);
+    await page.goto('/');
+    const openedAt = Date.now();
+    const sessionId = await openCacheSession(page, 'happy-dev-large');
+    const openedMs = Date.now() - openedAt;
+    await expect(page.getByPlaceholder('Type a message ...')).toBeVisible();
+    const list = page.getByTestId('chat-list');
+    const scrolls: number[] = [];
+    let deepest = 2000;
+    const messageIndices = async (): Promise<number[]> => (await page
+        .locator('text=/happy-dev-large message [0-9]{4}/')
+        .allTextContents())
+        .map((text) => Number((text.match(/([0-9]{4})/) ?? [])[1]))
+        .filter((value) => !Number.isNaN(value));
+    for (let round = 0; round < 60; round += 1) {
+        const started = Date.now();
+        // Two scrolls with a layout turn between: the first reaches the current end and
+        // starts the page; the second reaches the end the newly prepended page created.
+        await list.evaluate((element) => { element.scrollTop = element.scrollHeight; });
+        await page.waitForTimeout(200);
+        await list.evaluate((element) => { element.scrollTop = element.scrollHeight; });
+        await page.waitForTimeout(300);
+        scrolls.push(Date.now() - started);
+        const visible = await messageIndices();
+        if (visible.length > 0) {
+            deepest = Math.min(deepest, ...visible);
+        }
+    }
+    console.log(`LARGE SESSION ${sessionId}: open=${openedMs}ms deepest=${deepest} scrolls=${scrolls.join(',')}ms`);
+    // More than one older page must have loaded. Before the seq fix, the window stalled at
+    // 1800 after the first older page because the boundary had no server cursor.
+    expect(deepest).toBeLessThanOrEqual(1700);
+});
+
+test('the new-session target keeps one stable summary and its block reason', async ({ context, page }) => {
+    await seedIsolatedAuth(context);
+    await page.goto('/dev/new-session-target?state=offline');
+
+    const target = page.getByTestId('new-session-target');
+    await expect(target).toBeVisible();
+    await expect(page.getByTestId('new-session-target-path')).toHaveText('~/Projects/happy');
+    await expect(page.getByTestId('new-session-blocked')).toHaveCount(1);
+    // The summary is a full-width row, not a chip that moves with the composer.
+    const box = await target.boundingBox();
+    expect(box).not.toBeNull();
+    expect(box!.width).toBeGreaterThan(300);
+});
+
+test('the new-session places follow the new iOS row layout', async ({ context, page }) => {
+    await seedIsolatedAuth(context);
+    await page.goto('/dev/new-session-config?state=offline');
+
+    await expect(page.getByTestId('new-session-config')).toBeVisible();
+    await expect(page.getByTestId('new-session-row-machine')).toBeVisible();
+    await expect(page.getByTestId('new-session-row-path')).toBeVisible();
+    await expect(page.getByTestId('new-session-row-worktree')).toBeVisible();
+    await expect(page.getByTestId('new-session-row-agent')).toBeVisible();
+    const machine = await page.getByTestId('new-session-row-machine').boundingBox();
+    expect(machine).not.toBeNull();
+    // App Store `NewWorkMenuRow`: a 44pt capsule, 256 wide.
+    expect(machine!.height).toBeCloseTo(44, 0);
+    expect(machine!.width).toBeCloseTo(256, 0);
+});
+
+test('the new-session composer is the App Store compose screen, not a page shell', async ({ context, page }) => {
+    await seedIsolatedAuth(context);
+    // Web always renders the desktop split: the modal covers the list's panel.
+    await page.setViewportSize({ width: 700, height: 900 });
+    await page.goto('/new');
+
+    const dialog = page.getByTestId('new-session-dialog');
+    await expect(dialog).toBeVisible({ timeout: 60_000 });
+    await expect(page.getByTestId('new-session-back')).toBeVisible();
+    await expect(page.getByTestId('new-session-composer')).toBeVisible();
+    await expect(page.getByText('A session is an agent working in one folder on your computer, as if you had started it in a terminal.')).toBeVisible();
+
+    const sidebar = await page.getByTestId('sidebar').boundingBox();
+    expect(sidebar).not.toBeNull();
+    const panelLeft = sidebar!.x + sidebar!.width;
+    const panelWidth = 700 - panelLeft;
+
+    // The target block is 256 wide, centred; its rows are 44pt capsules.
+    const block = await page.getByTestId('new-session-block').boundingBox();
+    expect(block).not.toBeNull();
+    expect(block!.width).toBeCloseTo(256, 0);
+    expect(block!.x + block!.width / 2).toBeCloseTo(panelLeft + panelWidth / 2, 0);
+
+    const machine = await page.getByTestId('new-session-row-machine').boundingBox();
+    expect(machine).not.toBeNull();
+    expect(machine!.width).toBeCloseTo(256, 0);
+    expect(machine!.height).toBeCloseTo(44, 0);
+    await expect(page.getByTestId('new-session-row-machine-status')).toBeVisible();
+
+    // Sandbox is one of the target rows, not a floating shield over the composer.
+    const sandbox = page.getByTestId('new-session-row-sandbox');
+    await expect(sandbox).toBeVisible();
+    await expect(sandbox).toContainText('Off');
+    await sandbox.click();
+    const sandboxMenu = page.getByTestId('new-session-target-menu');
+    await expect(sandboxMenu).toBeVisible();
+    await sandboxMenu.getByText('Workspace', { exact: true }).click();
+    await expect(sandbox).toContainText('Workspace');
+
+    // The chat composer sits 12 in from the panel's edges, above the safe area.
+    // Its card ends above the foot, which carries the permission chip.
+    const composer = await page.getByTestId('composer-panel').boundingBox();
+    expect(composer).not.toBeNull();
+    expect(composer!.x).toBeCloseTo(panelLeft + 12, 0);
+    expect(composer!.width).toBeCloseTo(panelWidth - 24, 0);
+    expect(composer!.y + composer!.height).toBeGreaterThan(850);
+
+    // New-session and chat share one composer foot: permission is a chip under
+    // the card, not a gear inside it.
+    await expect(page.getByTestId('composer-settings')).toHaveCount(0);
+    const permission = await page.getByTestId('composer-permission').boundingBox();
+    expect(permission).not.toBeNull();
+    expect(permission!.y).toBeGreaterThan(composer!.y + composer!.height - 1);
+    expect(permission!.y + permission!.height).toBeGreaterThan(880);
+
+    await screenshot(page, 'new-session-dialog');
+
+    // The back chevron leaves the compose screen.
+    await page.getByTestId('new-session-back').click();
+    await expect(dialog).toHaveCount(0);
+});
+
+test('Antigravity is an experimental harness with its own model fallback', async ({ context, page }) => {
+    await page.setViewportSize({ width: 700, height: 900 });
+    await seedIsolatedAuth(context);
+    await page.goto('/settings/features');
+    await expect(page.getByText(/Experimental features enabled|Using stable features only/)).toBeVisible();
+    // The setting is account-wide and another lane may have left it on; only flip it when off
+    // and put it back before the test ends so the rest of the suite sees the original state.
+    const wasDisabled = await page.getByText('Using stable features only').count() > 0;
+    if (wasDisabled) {
+        await page.getByTestId('settings-features-experiments').click();
+    }
+    await expect(page.getByText('Experimental features enabled')).toBeVisible();
+
+    await page.goto('/new');
+    await expect(page.getByTestId('new-session-dialog')).toBeVisible({ timeout: 60_000 });
+    const agentRow = page.getByTestId('new-session-row-agent');
+    await agentRow.click();
+    await expect(page.getByText('Antigravity', { exact: true })).toBeVisible();
+    await page.getByText('Antigravity', { exact: true }).click();
+
+    await expect(agentRow).toContainText('Antigravity');
+    // The pre-session catalog is Antigravity's, not the retired Gemini 2.5 fallback.
+    await expect(page.getByTestId('composer-model-selector')).toContainText('Gemini 4 Neon');
+    await screenshot(page, 'new-session-antigravity');
+
+    if (wasDisabled) {
+        await page.goto('/settings/features');
+        await page.getByTestId('settings-features-experiments').click();
+        await expect(page.getByText('Using stable features only')).toBeVisible();
+    }
+});
+
+test('a profile can be changed to the Antigravity type', async ({ context, page }) => {
+    await seedIsolatedAuth(context);
+    const profile = {
+        id: '11111111-1111-4111-8111-111111111111',
+        name: 'LLMCenter',
+        environmentVariables: [],
+        compatibility: { claude: false, codex: false, cursor: false, gemini: true },
+        isBuiltIn: false,
+        createdAt: 0,
+        updatedAt: 0,
+        version: '1.0.0',
+    };
+    await page.goto(`/new/pick/profile-edit?profileData=${encodeURIComponent(JSON.stringify(profile))}`);
+
+    const picker = page.getByTestId('profile-agent-picker');
+    await expect(picker).toBeVisible({ timeout: 60_000 });
+    await expect(picker).toContainText('Gemini');
+    await picker.click();
+    await expect(page.getByTestId('profile-agent-agy')).toBeVisible();
+    await page.getByTestId('profile-agent-agy').click();
+    await expect(picker).toContainText('Antigravity');
+    await screenshot(page, 'profile-antigravity-type');
+});
+
+test('an Antigravity session uses its own model and effort scale', async ({ context, page }) => {
+    await page.setViewportSize({ width: 1400, height: 900 });
+    await seedIsolatedAuth(context);
+    await page.goto('/');
+    const row = page
+        .getByTestId('sessions-list')
+        .locator('[data-testid^="session-row-"]')
+        .filter({ hasText: 'happy-dev-agy' })
+        .first();
+    await expect(row).toBeVisible({ timeout: 60_000 });
+    await row.click();
+    await expect(page.getByPlaceholder('Type a message ...')).toBeVisible({ timeout: 60_000 });
+
+    // The header reads the selected model through metadata.models/currentModelCode even when
+    // the session was created before the CLI published metadata.sessionModel.
+    const headerModel = page.getByTestId('chat-model');
+    await expect(headerModel).toContainText('Gemini 4 Neon');
+    const headerTitle = await page.getByTestId('chat-title-glass').boundingBox();
+    const headerModelBox = await headerModel.boundingBox();
+    expect(headerTitle).not.toBeNull();
+    expect(headerModelBox).not.toBeNull();
+    expect(headerModelBox!.x).toBeGreaterThan(headerTitle!.x + headerTitle!.width);
+
+    const selector = page.getByTestId('composer-model-selector');
+    await expect(selector).toContainText('Gemini 4 Neon · High');
+
+    // The menu advertises only the levels Antigravity published (low/high), not the shared scale.
+    await selector.click();
+    await expect(page.getByTestId('model-menu-effort')).toBeVisible();
+    await page.getByTestId('model-menu-effort').click();
+    await expect(page.getByTestId('effort-option-low')).toBeVisible();
+    await expect(page.getByTestId('effort-option-high')).toBeVisible();
+    await expect(page.getByTestId('effort-option-medium')).toHaveCount(0);
+    await expect(page.getByTestId('effort-option-xhigh')).toHaveCount(0);
+    await page.getByTestId('effort-option-low').click();
+    await expect(selector).toContainText('Gemini 4 Neon · Low');
+
+    // Antigravity has no ACP-level yolo; these are Happy-level modes the CLI enforces.
+    await page.getByTestId('composer-permission').click();
+    await expect(page.getByText('Safe YOLO', { exact: true })).toBeVisible();
+    await expect(page.getByText('YOLO', { exact: true })).toBeVisible();
+    await page.getByText('YOLO', { exact: true }).click();
+    await expect(page.getByTestId('composer-permission')).toContainText('YOLO');
+    await screenshot(page, 'session-antigravity-effort');
+
+    const sessionId = page.url().split('/session/')[1]?.split(/[/?#]/)[0];
+    expect(sessionId).toBeTruthy();
+    await page.goto(`/session/${sessionId}/info`);
+    await expect(page.getByTestId('session-info-tile-model')).toContainText('Gemini 4 Neon');
+    await screenshot(page, 'session-info-antigravity-model');
+});
+
+test('the file viewer keeps a line gutter and a wrap switch', async ({ context, page }) => {
+    await seedIsolatedAuth(context);
+    await page.goto('/dev/file-viewer');
+
+    await expect(page.getByTestId('file-viewer-demo')).toBeVisible({ timeout: 60_000 });
+    const gutter = page.getByTestId('file-line-gutter');
+    await expect(gutter).toBeVisible();
+    const lines = (await gutter.innerText()).split('\n');
+    expect(lines.length).toBe(2000);
+    expect(lines[0]).toBe('1');
+    expect(lines[1999]).toBe('2000');
+
+    await page.getByTestId('file-viewer-demo-wrap').click();
+    await expect(page.getByText('Wrap: on')).toBeVisible();
+    await expect(gutter).toHaveCount(0);
+
+    await page.getByTestId('file-viewer-demo-wrap').click();
+    await expect(gutter).toBeVisible();
+    await screenshot(page, 'file-viewer-fixture');
+});
+
+test('the diff view keeps fixed old and new number columns', async ({ context, page }) => {
+    await seedIsolatedAuth(context);
+    await page.goto('/dev/diff-view');
+
+    await expect(page.getByTestId('diff-view-demo')).toBeVisible({ timeout: 60_000 });
+    const oldNumbers = page.locator('[data-testid^="diffview-old-"]');
+    const newNumbers = page.locator('[data-testid^="diffview-new-"]');
+    expect((await oldNumbers.allTextContents()).filter(Boolean)).toEqual(['1', '2', '3']);
+    expect((await newNumbers.allTextContents()).filter(Boolean)).toEqual(['1', '2', '3', '4']);
+
+    // The columns are a gutter, not padded text: a fixed width on every row.
+    const firstOld = await oldNumbers.first().boundingBox();
+    expect(firstOld).not.toBeNull();
+    // The same column width and row height the file/inspector diff gutter uses.
+    expect(Math.round(firstOld!.width)).toBe(30);
+    const toolRow = await page.getByTestId('diffview-row-0-0').boundingBox();
+    expect(toolRow).not.toBeNull();
+    expect(Math.round(toolRow!.height)).toBe(20);
+
+    await page.getByTestId('diff-view-demo-wrap').click();
+    await expect(page.getByText('Wrap: on')).toBeVisible();
+    await expect(page.getByTestId('diff-view-demo')).toBeVisible();
+    await screenshot(page, 'diff-view-fixture');
+
+    // The same gutter and row metrics in the dark theme, from the same tokens.
+    await page.emulateMedia({ colorScheme: 'dark' });
+    await page.reload();
+    await expect(page.getByTestId('diff-view-demo')).toBeVisible({ timeout: 60_000 });
+    const darkOld = page.locator('[data-testid^="diffview-old-"]').first();
+    await expect(darkOld).toBeVisible();
+    expect(Math.round((await darkOld.boundingBox())!.width)).toBe(30);
+    const darkRow = await page.getByTestId('diffview-row-0-0').boundingBox();
+    expect(darkRow).not.toBeNull();
+    expect(Math.round(darkRow!.height)).toBe(20);
+    await screenshot(page, 'diff-view-fixture-dark');
+});
+
+test('a tool row opens its diff detail', async ({ context, page }) => {
+    await page.setViewportSize({ width: 1400, height: 900 });
+    await seedIsolatedAuth(context);
+    await page.goto('/');
+    await devSessionRow(page).click();
+    await expect(page.getByPlaceholder('Type a message ...')).toBeVisible({ timeout: 60_000 });
+
+    // The settled turn folds its traces; the fixture's Edit call is the row behind that toggle.
+    const traces = page.getByTestId('agent-turn-traces');
+    await expect(traces).toBeVisible({ timeout: 30_000 });
+    await traces.click();
+    const toolRow = page.getByTestId('tool-call-dev-loop-edit-1');
+    await expect(toolRow).toBeVisible({ timeout: 30_000 });
+    await toolRow.click();
+
+    // The row opens the message detail, whose Edit view is the full diff frame.
+    const detail = page.getByTestId('diff-detail');
+    await expect(detail).toBeVisible({ timeout: 30_000 });
+    const oldNumbers = page.locator('[data-testid^="diffview-old-"]');
+    const newNumbers = page.locator('[data-testid^="diffview-new-"]');
+    await expect(oldNumbers.first()).toBeVisible();
+    expect(await oldNumbers.count()).toBeGreaterThan(0);
+    expect(await newNumbers.count()).toBeGreaterThan(0);
+    // Same fixed number column and row height as the inspector and file diff frames.
+    expect(Math.round((await oldNumbers.first().boundingBox())!.width)).toBe(30);
+    const rowBox = await page.locator('[data-testid^="diffview-row-"]').first().boundingBox();
+    expect(rowBox).not.toBeNull();
+    expect(Math.round(rowBox!.height)).toBe(20);
+    await screenshot(page, 'diff-tool-detail');
+});
+
+test('the in-app test page keeps its layout', async ({ context, page }) => {
+    await seedIsolatedAuth(context);
+    await page.goto('/dev/tests');
+
+    await expect(page.getByTestId('dev-tests-screen')).toBeVisible({ timeout: 60_000 });
+    await expect(page.getByText('Run All Tests')).toBeVisible();
+    await expect(page.getByText('Test Suites', { exact: true })).toBeVisible();
+
+    await screenshot(page, 'dev-tests');
+});

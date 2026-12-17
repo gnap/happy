@@ -20,17 +20,37 @@ function profile(overrides: Partial<AIBackendProfile> = {}): AIBackendProfile {
 
 describe('compatibilityForAgent', () => {
     it('names exactly one agent, whichever it is', () => {
-        for (const agent of ['claude', 'codex', 'cursor', 'gemini'] as const) {
+        for (const agent of ['claude', 'codex', 'cursor', 'gemini', 'agy'] as const) {
             const compatibility = compatibilityForAgent(agent);
             expect(Object.values(compatibility).filter(Boolean)).toHaveLength(1);
             expect(validateProfileForAgent(profile({ compatibility }), agent)).toBe(true);
         }
     });
 
+    it('accepts every profile for the in-CLI happy-agent harness', () => {
+        const claudeOnly = profile({ compatibility: compatibilityForAgent('claude') });
+        expect(validateProfileForAgent(claudeOnly, 'happy-agent')).toBe(true);
+        const codexOnly = profile({ compatibility: compatibilityForAgent('codex') });
+        expect(validateProfileForAgent(codexOnly, 'happy-agent')).toBe(true);
+    });
+
     it('covers cursor-acp with the cursor choice', () => {
         const compatibility = compatibilityForAgent('cursor');
         expect(validateProfileForAgent(profile({ compatibility }), 'cursor-acp')).toBe(true);
         expect(validateProfileForAgent(profile({ compatibility }), 'claude')).toBe(false);
+    });
+
+    it('covers Antigravity with the Gemini choice', () => {
+        const compatibility = compatibilityForAgent('gemini');
+        expect(validateProfileForAgent(profile({ compatibility }), 'agy')).toBe(true);
+        expect(validateProfileForAgent(profile({ compatibility }), 'claude')).toBe(false);
+    });
+
+    it('keeps an explicit Antigravity profile distinct from Gemini', () => {
+        const compatibility = compatibilityForAgent('agy');
+        expect(validateProfileForAgent(profile({ compatibility }), 'agy')).toBe(true);
+        expect(validateProfileForAgent(profile({ compatibility }), 'gemini')).toBe(false);
+        expect(agentChoiceOf(profile({ compatibility }))).toBe('agy');
     });
 });
 

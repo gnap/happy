@@ -2,6 +2,9 @@
   "name": "monorepo",
   "private": true,
   "scripts": {
+    "dev:loop": "node ./scripts/dev-loop.mjs",
+    "dev:ios-loop": "node ./scripts/ios-sim-loop.mjs",
+    "dev:patch-ios-pods": "node ./scripts/patch-ios-pods.mjs",
     "cli": "yarn workspace happy-coder cli",
     "release": "node ./scripts/release.cjs",
     "web": "yarn workspace happy-app web",

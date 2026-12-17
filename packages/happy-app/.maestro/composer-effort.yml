@@ -1,0 +1,43 @@
+appId: ${APP_ID}
+---
+# The composer's session selector: Claude's effort scale applies to Default too, so choosing
+# Medium makes the one control read `Default · Medium`, as the new iOS composer does.
+#
+#   maestro --device <ios-sim-udid> test -e APP_ID="$APP_ID" \
+#     test packages/happy-app/.maestro/composer-effort.yml
+- stopApp
+- launchApp:
+    stopApp: true
+- extendedWaitUntil:
+    visible:
+      id: "home-account-pill"
+    timeout: 120000
+- tapOn:
+    id: "session-row-.*"
+- extendedWaitUntil:
+    visible:
+      id: "composer-input"
+    timeout: 60000
+- waitForAnimationToEnd
+- assertVisible:
+    id: "composer-model-selector"
+- tapOn:
+    id: "composer-model-selector"
+- extendedWaitUntil:
+    visible:
+      id: "model-menu-effort"
+    timeout: 30000
+- tapOn:
+    id: "model-menu-effort"
+- extendedWaitUntil:
+    visible:
+      id: "effort-option-medium"
+    timeout: 30000
+- waitForAnimationToEnd
+- tapOn:
+    id: "effort-option-medium"
+# The selector's accessibility label carries the chevron glyph after the text.
+- extendedWaitUntil:
+    visible: ".*Default · Medium.*"
+    timeout: 15000
+- takeScreenshot: "composer-effort"

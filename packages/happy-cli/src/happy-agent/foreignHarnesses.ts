@@ -11,6 +11,11 @@ import {
 } from '@slopus/happy-providers';
 import { agentEnvironment, agentPermissionMode, type AgentModel } from '@slopus/happy-agent-base';
 
+import { resolveAntigravityPath } from '@/agent/acp/acpAgentConfig';
+import { checkAntigravityVersion } from '@/agent/acp/antigravityVersion';
+import { readProfileAgyAuth, writeProfileAgyAuth } from '@/agent/acp/profileAgyAuth';
+import { readProfileCodexConfig, writeProfileCodexHome } from '@/codex/profileCodexHome';
+
 export type ForeignPermissionAsker = (
     harnessId: string,
     question: AcpPermissionQuestion,
@@ -39,16 +44,28 @@ function hasEnvFamily(env: NodeJS.ProcessEnv, prefixes: readonly string[]): bool
  * provider is constructed lazily from whatever env is current when the child is created, so a
  * mid-session profile change reaches newly spawned sub-agents.
  */
+export type CreateForeignHarnessesOptions = {
+    /** Base directory for managed profile homes such as the Antigravity Gemini dir. */
+    happyHomeDir?: string;
+    /** Session/profile key that namespaces managed homes across sessions and profiles. */
+    sessionKey?: string;
+};
+
 export function createForeignHarnesses(
     stateRoot: string,
     initialEnv: NodeJS.ProcessEnv,
     askPermission?: ForeignPermissionAsker,
+    options?: CreateForeignHarnessesOptions,
 ): HappyForeignHarness[] {
     const harnesses: HappyForeignHarness[] = [];
     const canClaude = hasEnvFamily(initialEnv, ['ANTHROPIC_', 'CLAUDE_CODE_']);
     const canCodex = hasEnvFamily(initialEnv, ['OPENAI_', 'CODEX_', 'AZURE_OPENAI_']);
+    const canAntigravity = hasEnvFamily(initialEnv, ['GEMINI_', 'GOOGLE_GEMINI_', 'AGY_']);
+    const canOpencode = hasEnvFamily(initialEnv, ['OPENCODE_'])
+        || ['ANTHROPIC_API_KEY', 'OPENAI_API_KEY', 'GEMINI_API_KEY', 'XAI_API_KEY', 'GROK_API_KEY', 'TOGETHER_API_KEY', 'AZURE_OPENAI_API_KEY']
+            .some((key) => typeof initialEnv[key] === 'string' && initialEnv[key]!.trim().length > 0);
 
-    const add = (type: Extract<ForeignAgentType, 'claude-code' | 'codex-cli'>) => {
+    const add = (type: Extract<ForeignAgentType, 'claude-code' | 'codex-cli' | 'antigravity' | 'opencode'>) => {
         const agent = foreignAgent(type, type);
         const stateDirectory = join(stateRoot, type);
         mkdirSync(stateDirectory, { recursive: true, mode: 0o700 });
@@ -66,24 +83,77 @@ export function createForeignHarnesses(
             description: `${agent.label} sub-agent (own loop and tools)`,
             models,
             defaultModel: models[0]?.id ?? '',
-            createProvider: (env) => new AcpProvider({
-                connect: agent.connect({ env }),
-                stateDirectory,
-                environment: (ctx) => ({
-                    cwd: agentEnvironment(ctx)?.workingDirectory ?? process.cwd(),
-                    permissionMode: agentPermissionMode(ctx),
-                    ...(askPermission === undefined
-                        ? {}
-                        : {
-                            askPermission: (question, signal) => askPermission(type, question, signal),
+            createProvider: (env) => {
+                if (type === 'antigravity') {
+                    // Antigravity's Google login is a unified token file oriented around a Gemini
+                    // dir. A profile can carry it instead of relying on the host's keyring, so
+                    // seed a managed dir per session/profile and point `agy acp` at it.
+                    const command = resolveAntigravityPath();
+                    const version = checkAntigravityVersion(command);
+                    if (!version.ok) {
+                        throw new Error(version.error ?? `Antigravity CLI is unavailable at ${command}.`);
+                    }
+                    const agyAuth = readProfileAgyAuth(env);
+                    let connectEnv: NodeJS.ProcessEnv = env;
+                    let args = ['acp'];
+                    if (agyAuth) {
+                        const home = options?.happyHomeDir ?? stateRoot;
+                        const key = `${options?.sessionKey ?? 'session'}-${type}`;
+                        const geminiDir = writeProfileAgyAuth(home, key, agyAuth);
+                        connectEnv = { ...env, AGY_CLI_FORCE_FILE_TOKEN_STORAGE: '1' };
+                        delete connectEnv.GEMINI_API_KEY;
+                        delete connectEnv.GOOGLE_GEMINI_BASE_URL;
+                        delete connectEnv.AGY_ADC_AUTH;
+                        args = [...args, `--gemini_dir=${geminiDir}`];
+                    }
+                    return new AcpProvider({
+                        connect: agent.connect({ command, args, env: connectEnv }),
+                        stateDirectory,
+                        environment: (ctx) => ({
+                            cwd: agentEnvironment(ctx)?.workingDirectory ?? process.cwd(),
+                            permissionMode: agentPermissionMode(ctx),
+                            ...(askPermission === undefined
+                                ? {}
+                                : { askPermission: (question, signal) => askPermission(type, question, signal) }),
                         }),
-                }),
-                profile: agent.profile,
-            }),
+                        profile: agent.profile,
+                    });
+                }
+                // Codex reads its provider and login from CODEX_HOME, not env vars alone. A
+                // profile's login/endpoint therefore needs a managed home per session/profile/harness.
+                let connectEnv: NodeJS.ProcessEnv = env;
+                if (type === 'codex-cli' && options?.happyHomeDir && options?.sessionKey) {
+                    const codexConfig = readProfileCodexConfig(env);
+                    if (codexConfig) {
+                        const home = writeProfileCodexHome(
+                            options.happyHomeDir,
+                            `${options.sessionKey}-${type}`,
+                            codexConfig,
+                        );
+                        connectEnv = { ...env, CODEX_HOME: home };
+                    }
+                }
+                return new AcpProvider({
+                    connect: agent.connect({ env: connectEnv }),
+                    stateDirectory,
+                    environment: (ctx) => ({
+                        cwd: agentEnvironment(ctx)?.workingDirectory ?? process.cwd(),
+                        permissionMode: agentPermissionMode(ctx),
+                        ...(askPermission === undefined
+                            ? {}
+                            : {
+                                askPermission: (question, signal) => askPermission(type, question, signal),
+                            }),
+                    }),
+                    profile: agent.profile,
+                });
+            },
         });
     };
 
     if (canClaude) add('claude-code');
     if (canCodex) add('codex-cli');
+    if (canAntigravity) add('antigravity');
+    if (canOpencode) add('opencode');
     return harnesses;
 }

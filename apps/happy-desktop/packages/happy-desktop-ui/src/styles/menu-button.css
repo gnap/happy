@@ -1,0 +1,48 @@
+.happy-menu-button {
+    position: relative;
+    display: flex;
+    flex: none;
+}
+
+.happy-menu-button__backdrop {
+    position: fixed;
+    inset: 0;
+    z-index: calc(var(--happy-z-overlay) - 1);
+    margin: 0;
+    padding: 0;
+    border: 0;
+    background: transparent;
+    cursor: default;
+}
+
+.happy-menu-button__popover {
+    position: absolute;
+    top: 100%;
+    left: 0;
+    z-index: var(--happy-z-overlay);
+    padding-top: 4px;
+}
+
+.happy-menu-button[data-align="end"] .happy-menu-button__popover {
+    right: 0;
+    left: auto;
+}
+
+.happy-menu-button__popover[data-placement="above"] {
+    top: auto;
+    bottom: 100%;
+    padding-top: 0;
+    padding-bottom: 4px;
+}
+
+/* Drawn in the window's overlay lane rather than in the trigger's box: fixed,
+   and placed beside the trigger by the component once the card has a size to
+   measure. The inline offsets it writes are the whole position, so nothing
+   here anchors it to a parent. */
+.happy-menu-button__popover[data-overlay] {
+    position: fixed;
+    top: auto;
+    right: auto;
+    bottom: auto;
+    left: auto;
+}

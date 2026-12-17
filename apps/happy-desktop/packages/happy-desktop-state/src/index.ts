@@ -1,0 +1,348 @@
+export * from "./types.js";
+export * from "./transport.js";
+export { HappyAgentApiError, HappyAgentClient } from "@slopus/happy-agent-client";
+export type {
+    ApiErrorBody,
+    DaemonDrain,
+    HappyAgentClientOptions,
+} from "@slopus/happy-agent-client";
+export * as happyAgentProtocol from "@slopus/happy-agent-client";
+export * from "./happyAgentConnection/index.js";
+export { type DeepReadonly } from "./deepReadonly.js";
+export * from "./conversation/conversationAuthor.js";
+export * from "./conversation/conversationEntries.js";
+export * from "./conversation/conversationEntry.js";
+export * from "./conversation/conversationFileChanges.js";
+export * from "./conversation/conversationSummary.js";
+export * from "./conversation/inlineImageSize.js";
+export * from "./conversation/loadable.js";
+export * from "./appearance/appearanceStore.js";
+export * from "./appearance/customTheme.js";
+export * from "./keepAwake/keepAwakeStore.js";
+export * from "./commandPalette/commandPaletteStore.js";
+export * from "./commandPalette/searchStore.js";
+export * from "./commandPalette/searchTypes.js";
+export * from "./experiments/experimentsStore.js";
+export * from "./mobilePairingMethod/mobilePairingMethodStore.js";
+export * from "./projectsVisibility/projectsVisibilityStore.js";
+export * from "./statusBar/statusBarStore.js";
+export * from "./usageAnalytics/usageAnalyticsStore.js";
+export * from "./happyLinks/happyInstanceLink.js";
+export * from "./happyLinks/happyCloudInviteLink.js";
+export * from "./happyCloudInvite/happyCloudInviteStore.js";
+export * from "./happyLinks/happyShareLink.js";
+export * from "./happyLinks/happyLinkInboxStore.js";
+export * from "./servers/serverSource.js";
+export * from "./servers/serverSourceHost.js";
+export * from "./servers/serverSessionsStore.js";
+export * from "./gptLive/gptLiveStore.js";
+export * from "./gptLive/gptLiveRuntime.js";
+export * from "./gptLive/gptLiveRuntimeCreate.js";
+export * from "./gptLive/gptLiveDesktopSource.js";
+export * from "./gptLive/gptLiveAppState.js";
+export * from "./titleShimmer/titleShimmerStore.js";
+export * from "./modules/composer/composerState.js";
+export * from "./modules/terminal/terminalState.js";
+export * from "./onboarding/welcomeStore.js";
+export * from "./onboarding/happyMobileOnboardingStore.js";
+export * from "./happyAgent/happyAgentChatStore.js";
+export * from "./happyAgent/happyAgentClient.js";
+export * from "./happyAgent/happyAgentConversationRetention.js";
+export * from "./happyAgent/happyAgentClock.js";
+export * from "./happyAgent/happyAgentConnection.js";
+export * from "./happyAgent/happyAgentConnectionsStore.js";
+export * from "./happyAgent/happyAgentNodeStore.js";
+export * from "./happyAgent/happyAgentOnboardingStore.js";
+export * from "./happyAgent/happyAgentOnboardingGates.js";
+export * from "./happyAgent/happyAgentOnboardingComputer.js";
+export * from "./happyAgent/happyAgentDebugLogStore.js";
+export * from "./happyAgent/happyAgentDeviceBridgeHost.js";
+export * from "./happyAgent/happyAgentDeviceBridgesStore.js";
+export * from "./happyAgent/happyAgentDeviceBridgeSupportStore.js";
+export * from "./happyAgent/happyAgentConversationAuthors.js";
+export * from "./happyAgent/happyAgentConversationProject.js";
+export * from "./happyAgent/happyAgentStreamingMarkdown.js";
+export * from "./happyAgent/happyAgentGroupAccess.js";
+export * from "./happyAgent/happyAgentHost.js";
+export * from "./happyAgent/happyAgentIntegrationStore.js";
+export * from "./happyAgent/happyAgentMobileConnectorStore.js";
+export * from "./happyAgent/happyAgentCloudStore.js";
+export * from "./happyAgent/happyAgentTeamsStore.js";
+export * from "./happyAgent/happyAgentInboxStore.js";
+export * from "./artifacts/artifactTypes.js";
+export { happyAgentArtifactBackground } from "./artifacts/artifactProject.js";
+export {
+    happyAgentArtifactFilterMatches,
+    happyAgentArtifactSourceId,
+} from "./artifacts/artifactCatalog.js";
+export * from "./artifacts/artifactLabels.js";
+export * from "./artifacts/artifactReference.js";
+export * from "./artifacts/artifactMarkdownDiff.js";
+export type { HappyAgentArtifactPageMode } from "./artifacts/artifactPageMode.js";
+export {
+    happyAgentArtifactCatalogStoreNoop,
+    type HappyAgentArtifactCatalogSnapshot,
+    type HappyAgentArtifactCatalogStore,
+    type HappyAgentArtifactChatContext,
+    type HappyAgentArtifactNarrowing,
+    type HappyAgentArtifactScope,
+} from "./artifacts/artifactCatalogStore.js";
+export * from "./artifacts/artifactChatContext.js";
+export type {
+    HappyAgentArtifactContent,
+    HappyAgentArtifactPage,
+    HappyAgentArtifactStaticReason,
+    HappyAgentArtifactDeletion,
+    HappyAgentArtifactImageChange,
+    HappyAgentArtifactRename,
+    HappyAgentArtifactFileLink,
+    HappyAgentArtifactMarkdownBefore,
+    HappyAgentArtifactViewerArtifact,
+    HappyAgentArtifactViewerSnapshot,
+    HappyAgentArtifactViewerStore,
+} from "./artifacts/artifactViewerStore.js";
+export type {
+    HappyAgentArtifactPeopleStore,
+    HappyAgentPerson,
+} from "./artifacts/artifactPeopleStore.js";
+export type {
+    HappyAgentToolMediaDocumentContent,
+    HappyAgentToolMediaDocumentRef,
+    HappyAgentToolMediaDocumentSnapshot,
+    HappyAgentToolMediaDocumentStore,
+    HappyAgentToolMediaDocumentView,
+} from "./happyAgent/happyAgentToolMediaDocumentStore.js";
+export type { HappyAgentArtifactLiveTarget, HappyAgentArtifacts } from "./artifacts/artifacts.js";
+export type {
+    HappyAgentArtifactCreationSnapshot,
+    HappyAgentArtifactCreationStore,
+} from "./artifacts/artifactCreationStore.js";
+export * from "./feed/feed.js";
+export type {
+    HappyAgentInlineArtifact,
+    HappyAgentInlineArtifactContent,
+    HappyAgentInlineArtifactSite,
+    HappyAgentInlineArtifactsSnapshot,
+    HappyAgentInlineArtifactsStore,
+} from "./artifacts/artifactInlineStore.js";
+export * from "./surfaces/surfaceTypes.js";
+export {
+    happyAgentSurfaceCatalogStoreNoop,
+    type HappyAgentSurfaceCatalogSnapshot,
+    type HappyAgentSurfaceCatalogStore,
+    type HappyAgentSurfaceChatActivity,
+    type HappyAgentSurfaceChatOpening,
+    type HappyAgentSurfaceCreateInput,
+    type HappyAgentSurfaceCreateKind,
+    type HappyAgentSurfaceCreateRefusal,
+    type HappyAgentSurfaceCreateState,
+    type HappyAgentSurfaceMembershipAction,
+    type HappyAgentSurfaceWidth,
+} from "./surfaces/surfaceCatalogStore.js";
+export {
+    HAPPY_AGENT_TODO_TEXT_LIMIT,
+    type HappyAgentTodoEditing,
+    type HappyAgentTodoListSnapshot,
+    type HappyAgentTodoListStore,
+} from "./surfaces/surfaceTodoListStore.js";
+export type {
+    HappyAgentSurfaceDocumentPresence,
+    HappyAgentSurfaceDocumentPresencePayload,
+    HappyAgentSurfaceDocumentSnapshot,
+    HappyAgentSurfaceDocumentStore,
+    HappyAgentSurfaceDocumentSync,
+} from "./surfaces/surfaceDocumentStore.js";
+export {
+    HAPPY_AGENT_SURFACE_MESSAGE_TEXT_LIMIT,
+    type HappyAgentSurfaceMessageEditing,
+    type HappyAgentSurfaceMessagesOlder,
+    type HappyAgentSurfaceMessagesSnapshot,
+    type HappyAgentSurfaceMessagesStore,
+    type HappyAgentSurfaceOutgoingMessage,
+} from "./surfaces/surfaceMessagesStore.js";
+export {
+    happyAgentSurfaceSupportStoreNone,
+    type HappyAgentSurfaceSupport,
+    type HappyAgentSurfaceSupportSnapshot,
+    type HappyAgentSurfaceSupportStore,
+} from "./surfaces/surfaceSupportStore.js";
+export {
+    happyAgentCalendarRangeOf,
+    HAPPY_AGENT_CALENDAR_COUNT_LIMIT,
+    HAPPY_AGENT_CALENDAR_INTERVAL_LIMIT,
+    HAPPY_AGENT_CALENDAR_LOCATION_LIMIT,
+    HAPPY_AGENT_CALENDAR_NOTES_LIMIT,
+    HAPPY_AGENT_CALENDAR_TITLE_LIMIT,
+    type HappyAgentCalendarDraft,
+    type HappyAgentCalendarEditor,
+    type HappyAgentCalendarEditorTarget,
+    type HappyAgentCalendarRange,
+    type HappyAgentCalendarSnapshot,
+    type HappyAgentCalendarStore,
+    type HappyAgentCalendarView,
+} from "./surfaces/surfaceCalendarStore.js";
+export * from "./surfaces/calendarTime.js";
+export type { HappyAgentSystemMonitorStore } from "./surfaces/surfaceSystemMonitorStore.js";
+export {
+    HAPPY_AGENT_SYSTEM_MONITOR_PROCESS_SORT,
+    happyAgentSystemMonitorProcessesFilter,
+    happyAgentSystemMonitorProcessesSort,
+} from "./surfaces/surfaceSystemMonitorProcesses.js";
+export type {
+    HappyAgentSystemMonitorProcess,
+    HappyAgentSystemMonitorProcessState,
+    HappyAgentSystemMonitorProcessColumn,
+    HappyAgentSystemMonitorProcessRow,
+    HappyAgentSystemMonitorProcessSort,
+} from "./surfaces/surfaceSystemMonitorTypes.js";
+export type {
+    HappyAgentSystemMonitorSample,
+    HappyAgentSystemMonitorSnapshot,
+} from "./surfaces/surfaceSystemMonitorTypes.js";
+export * from "./surfaces/surfaceVaultTypes.js";
+export * from "./surfaces/surfaceVaultRetention.js";
+export type { HappyAgentVaultStore } from "./surfaces/surfaceVaultStore.js";
+export {
+    happyAgentVaultArtifactNamed,
+    happyAgentVaultNameProblem,
+    happyAgentVaultNameShown,
+    happyAgentVaultNameStored,
+    happyAgentVaultPathShown,
+    happyAgentVaultRows,
+} from "./surfaces/surfaceVaultTree.js";
+export type { HappyAgentSurfaces } from "./surfaces/surfaces.js";
+export * from "./viewers/viewersList.js";
+export * from "./viewers/viewersStore.js";
+export type {
+    HappyAgentArtifactTitle,
+    HappyAgentArtifactTitlesSnapshot,
+    HappyAgentArtifactTitlesStore,
+} from "./artifacts/artifactTitlesStore.js";
+// The Happy link grammar is the daemon client's; the app reads it from here.
+export {
+    HAPPY_REFERENCE_KINDS,
+    HAPPY_SETTINGS_PAGES,
+    formatHappyFileUrl,
+    formatHappySettingsUrl,
+    formatHappyReferenceUrl,
+    happyReferencePlaceholder,
+    isHappyUrl,
+    isKnownHappyReferenceKind,
+    parseHappyLinks,
+    parseHappyUrl,
+    replaceHappyLinks,
+    type HappyLink,
+    type HappyLinkMatch,
+    type HappyReference,
+    type HappyReferenceKind,
+    type HappySettingsPage,
+} from "@slopus/happy-agent-client";
+export {
+    HAPPY_AGENT_FILE_LINK_READ_ONLY_REFUSAL,
+    happyAgentFileLinkParse,
+    type HappyAgentFileLink,
+    type HappyAgentFileLinkTarget,
+} from "./happyAgent/happyAgentFileLink.js";
+export * from "./happyAgent/happyAgentInstructionsStore.js";
+export * from "./happyAgent/happyAgentMenusStore.js";
+export * from "./happyAgent/happyAgentModelStore.js";
+export * from "./happyAgent/happyAgentNavigationOrderStore.js";
+export * from "./happyAgent/happyAgentChangeTiers.js";
+export * from "./happyAgent/happyAgentChangeTiersStore.js";
+export * from "./happyAgent/happyAgentPanelChat.js";
+export * from "./happyAgent/happyAgentPanelStore.js";
+export * from "./happyAgent/happyAgentProjectGroupProject.js";
+export * from "./happyAgent/happyAgentProjectRegistration.js";
+export * from "./happyAgent/happyAgentPicturePickStore.js";
+export * from "./happyAgent/happyAgentProfileContract.js";
+export * from "./happyAgent/happyAgentProfilePhoto.js";
+export * from "./happyAgent/happyAgentProfileStore.js";
+export * from "./happyAgent/happyAgentProviderUsageStore.js";
+export * from "./happyAgent/happyAgentProviderCredentials.js";
+export * from "./happyAgent/happyAgentProvidersStore.js";
+export * from "./happyAgent/happyAgentProviderSignIn.js";
+export * from "./happyAgent/happyAgentProviderSignInStore.js";
+export * from "./happyAgent/happyAgentCredentialImportStore.js";
+export * from "./happyAgent/happyAgentCloudProviders.js";
+export * from "./happyAgent/happyAgentCloudProvidersStore.js";
+export * from "./happyAgent/happyAgentCloudUsage.js";
+export * from "./happyAgent/happyAgentCloudUsageStore.js";
+export * from "./happyAgent/happyAgentProviderAddLink.js";
+export * from "./happyAgent/happyAgentComputerMonitorLink.js";
+export * from "./happyAgent/happyAgentRepositoriesStore.js";
+export * from "./happyAgent/happyAgentOnboardingSettingsStore.js";
+export * from "./happyAgent/happyAgentPaymentsStore.js";
+export * from "./happyAgent/happyAgentCheckoutsStore.js";
+export * from "./happyAgent/happyAgentTaskCheckoutsStore.js";
+export * from "./happyAgent/happyAgentTaskRepositoriesStore.js";
+export * from "./happyAgent/happyAgentPluginsStore.js";
+export * from "./happyAgent/happyAgentPluginJobs.js";
+export * from "./happyAgent/happyAgentDaemonPluginsStore.js";
+export * from "./happyAgent/happyAgentGenUiActions.js";
+export * from "./happyAgent/happyAgentGenUiActionResultsStore.js";
+export * from "./happyAgent/happyAgentGenUiActionResult.js";
+export * from "./happyAgent/happyAgentComputeStore.js";
+export * from "./features/featureAvailabilityStore.js";
+export * from "./happyAgent/happyAgentZonesStore.js";
+export * from "./happyAgent/happyAgentZoneReach.js";
+export * from "./pipelines/pipelineTypes.js";
+export * from "./pipelines/pipelinesStore.js";
+export * from "./handbook/handbookTypes.js";
+export { happyAgentHandbookStoreCreate } from "./handbook/handbookStore.js";
+export * from "./handbook/handbookLink.js";
+export * from "./pipelines/pipelineStore.js";
+export * from "./pipelines/pipelineRunStore.js";
+export * from "./pipelines/pipelineNodeLogStore.js";
+export * from "./happyAgent/happyAgentPreviewsStore.js";
+export * from "./happyAgent/happyAgentDailyUsageStore.js";
+export * from "./happyAgent/happyAgentMembersStore.js";
+export * from "./happyAgent/happyCloudTeamsStore.js";
+export * from "./happyAgent/happyAgentUserProfileStore.js";
+export * from "./happyAgent/happyAgentVoiceSettingsStore.js";
+export * from "./happyAgent/happyAgentSecurityPolicyStore.js";
+export * from "./happyAgent/happyAgentSecretsStore.js";
+export * from "./happyAgent/happyAgentClusterSecretsStore.js";
+export * from "./happyAgent/happyAgentMemoryRead.js";
+export * from "./happyAgent/happyAgentMemoryStore.js";
+export * from "./happyAgent/happyAgentGlobalSkillsStore.js";
+export * from "./happyAgent/happyAgentSessionListStore.js";
+export * from "./happyAgent/happyAgentSettingsStore.js";
+export * from "./happyAgent/happyAgentModelPreferences.js";
+export type {
+    HappyAgentUserSettingsDocument,
+    HappyAgentUserSettingsPersistence,
+    HappyAgentUserSettingsSource,
+} from "./happyAgent/happyAgentUserSettings.js";
+export * from "./happyAgent/happyAgentSidebarCollapseStore.js";
+export * from "./happyAgent/happyAgentAttentionStore.js";
+export * from "./happyAgent/happyAgentTaskSettingsStore.js";
+export type { HappyAgentAutoJoinSettingsStore } from "./happyAgent/happyAgentAutoJoinSettings.js";
+export * from "./happyAgent/happyAgentSurfaceSettingsStore.js";
+export * from "./happyAgent/happyAgentSidebarTree.js";
+export * from "./happyAgent/happyAgentSidebarVisibilityStore.js";
+export * from "./happyAgent/happyAgentChiefOfStaffRequest.js";
+export * from "./happyAgent/happyAgentSupport.js";
+export * from "./happyAgent/happyAgentActivity.js";
+export * from "./happyAgent/happyAgentTerminalStore.js";
+export * from "./happyAgent/happyAgentHostServices.js";
+export * from "./happyAgent/happyAgentTypes.js";
+export {
+    happyAgentBotSubtasks,
+    happyAgentSubtaskTree,
+    happyAgentTaskDepths,
+} from "./happyAgent/happyAgentBotSubtasks.js";
+export type {
+    HappyAgentSubtaskRoot,
+    HappyAgentSubtaskTree,
+} from "./happyAgent/happyAgentBotSubtasks.js";
+export {
+    HAPPY_AGENT_TASKS_VERSION,
+    HAPPY_AGENT_TASK_CREATE_VERSION,
+    happyAgentTasksBrowsable,
+    happyAgentTasksJoined,
+} from "./happyAgent/happyAgentTasks.js";
+export * from "./happyAgent/happyAgentWindowStore.js";
+export * from "./happyAgent/happyAgentWorkspaceMemory.js";
+export * from "./happyAgent/happyAgentWorkspaceStore.js";
+export * from "./happyAgent/happyAgentViewPreferences.js";
+export * from "./happyAgent/happyAgentScrollMemory.js";

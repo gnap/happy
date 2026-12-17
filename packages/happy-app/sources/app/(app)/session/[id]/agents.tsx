@@ -1,58 +1,34 @@
 import * as React from 'react';
-import { ActivityIndicator, View } from 'react-native';
+import { ActivityIndicator, Pressable, StyleSheet as RNStyleSheet, View } from 'react-native';
 import { Stack, useLocalSearchParams, useRouter } from 'expo-router';
 import { useUnistyles } from 'react-native-unistyles';
 import { Ionicons } from '@expo/vector-icons';
 import { Item } from '@/components/Item';
 import { ItemList } from '@/components/ItemList';
+import { Text } from '@/components/StyledText';
+import { Typography } from '@/constants/Typography';
 import { sync } from '@/sync/sync';
-import { useSession, useSessionMessages } from '@/sync/storage';
+import { useSession } from '@/sync/storage';
 import type { LanSubagentSummary } from '@/sync/lan/types';
+import { groupSubagentsByActivity, mergeSubagents, resolveSubagentModel, subagentStatusKey, type SubagentInfo } from '@/utils/subagents';
 import { t } from '@/text';
 
 /**
- * The sub-agents this session's machine has a stream for.
+ * The sub-agents this session knows about.
  *
- * A listing, read once when the screen opens: the streams themselves are read only when one is
- * opened, because a sub-agent's timeliness does not justify carrying it live alongside the main
- * conversation. The list is the machine's own log, so an older machine with no split shows the
- * empty state rather than an error.
+ * The list joins the canonical records in `agentState.subagents` with the daemon's independent
+ * stream listing by the same id. A record with no daemon stream is still a real sub-agent, and
+ * still opens: the chat page falls back to the session channel's envelopes and says when there is
+ * no transcript rather than leaving the row dead.
  */
 export default React.memo(() => {
     const { id: sessionId } = useLocalSearchParams<{ id: string }>();
     const session = useSession(sessionId!);
     const router = useRouter();
     const { theme } = useUnistyles();
-    const { messages } = useSessionMessages(sessionId!);
-    const [subagents, setSubagents] = React.useState<LanSubagentSummary[] | null>(null);
+    const [streams, setStreams] = React.useState<LanSubagentSummary[] | null>(null);
     const [loaded, setLoaded] = React.useState(false);
-    /**
-     * What the main stream already knows about each task call behind a stream.
-     *
-     * The daemon's listing carries the worker id and the tool call only; the description and
-     * whether it is still running are in the Task card the person has already seen. Joining the
-     * two here keeps the list readable without teaching the log about presentation.
-     */
-    const taskCalls = React.useMemo(() => {
-        const byCall = new Map<string, { title?: string; state: 'running' | 'completed' | 'error' }>();
-        for (const message of messages) {
-            if (message.kind !== 'tool-call' || !message.tool.callId) {
-                continue;
-            }
-            if (message.tool.name !== 'Task' && message.tool.name !== 'Agent') {
-                continue;
-            }
-            const input = (message.tool.input ?? {}) as Record<string, unknown>;
-            const description = typeof input.description === 'string' && input.description.trim().length > 0
-                ? input.description.trim()
-                : message.tool.description ?? undefined;
-            byCall.set(message.tool.callId, {
-                ...(description !== undefined ? { title: description } : {}),
-                state: message.tool.state,
-            });
-        }
-        return byCall;
-    }, [messages]);
+    const [showFinished, setShowFinished] = React.useState(false);
 
     React.useEffect(() => {
         let cancelled = false;
@@ -62,7 +38,7 @@ export default React.memo(() => {
             if (cancelled) {
                 return;
             }
-            setSubagents(answer ?? []);
+            setStreams(answer ?? []);
             setLoaded(true);
         })();
         return () => {
@@ -70,35 +46,93 @@ export default React.memo(() => {
         };
     }, [sessionId]);
 
+    const rows = React.useMemo(() => mergeSubagents(
+        session?.agentState?.subagents,
+        streams,
+    ), [session?.agentState?.subagents, streams]);
+    const groups = React.useMemo(() => groupSubagentsByActivity(rows), [rows]);
+
+    const renderRow = (row: SubagentInfo, active = false) => {
+        const running = active || row.status === 'running';
+        const statusKey = subagentStatusKey(row.status);
+        const model = resolveSubagentModel(row);
+        const identity = [
+            row.agentType,
+            model.label,
+            model.fallback ? t('session.subagentModelFallbackShort') : undefined,
+        ].filter(Boolean).join(' · ');
+        const subtitle = identity || row.taskCall || undefined;
+        const detail = row.entries !== undefined && row.entries > 0
+            ? String(row.entries)
+            : statusKey ? t(statusKey) : undefined;
+        return (
+            <Item
+                key={row.id}
+                testID={`agent-row-${row.id}`}
+                title={row.description ?? t('session.subagentStream')}
+                subtitle={subtitle}
+                detail={detail}
+                titleStyle={active ? styles.activeTitle : undefined}
+                icon={(
+                    <Ionicons
+                        name="git-branch-outline"
+                        size={29}
+                        color={running ? '#FF9500' : theme.colors.textSecondary}
+                    />
+                )}
+                onPress={() => router.push(`/session/${sessionId}/agent/${row.id}`)}
+            />
+        );
+    };
+
     return (
         <>
             <Stack.Screen options={{ title: t('session.subagents') }} />
-            <ItemList style={{ flex: 1 }}>
+            <ItemList testID="agents-list" style={{ flex: 1 }}>
                 {!loaded ? (
                     <View style={{ paddingTop: 40, alignItems: 'center' }}>
                         <ActivityIndicator size="small" color={theme.colors.textSecondary} />
                     </View>
-                ) : subagents !== null && subagents.length > 0 ? (
-                    subagents.map((item) => {
-                        const task = item.taskCall ? taskCalls.get(item.taskCall) : undefined;
-                        const running = task?.state === 'running';
-                        return (
-                            <Item
-                                key={item.subagent}
-                                title={task?.title ?? item.taskCall ?? item.subagent}
-                                subtitle={item.taskCall ?? undefined}
-                                detail={String(item.entries)}
-                                icon={(
+                ) : rows.length > 0 ? (
+                    <>
+                        {groups.active.length > 0 ? (
+                            <>
+                                <Text style={[styles.sectionLabel, { color: theme.colors.textSecondary }]}>
+                                    {t('session.subagentStatusRunning')} · {groups.active.length}
+                                </Text>
+                                {groups.active.map((row) => renderRow(row, true))}
+                            </>
+                        ) : null}
+                        {groups.waiting.length > 0 ? (
+                            <>
+                                <Text style={[styles.sectionLabel, { color: theme.colors.textSecondary }]}>
+                                    {t('session.subagentsWaiting')} · {groups.waiting.length}
+                                </Text>
+                                {groups.waiting.map((row) => renderRow(row))}
+                            </>
+                        ) : null}
+                        {groups.finished.length > 0 ? (
+                            <>
+                                <Pressable
+                                    testID="agents-finished-toggle"
+                                    accessibilityRole="button"
+                                    accessibilityState={{ expanded: showFinished }}
+                                    onPress={() => setShowFinished((shown) => !shown)}
+                                    style={({ pressed }) => [styles.finishedToggle, { opacity: pressed ? 0.6 : 1 }]}
+                                >
                                     <Ionicons
-                                        name="git-branch-outline"
-                                        size={29}
-                                        color={running ? '#FF9500' : theme.colors.textSecondary}
+                                        name={showFinished ? 'chevron-down' : 'chevron-forward'}
+                                        size={16}
+                                        color={theme.colors.textSecondary}
                                     />
-                                )}
-                                onPress={() => router.push(`/session/${sessionId}/agent/${item.subagent}`)}
-                            />
-                        );
-                    })
+                                    <Text style={[styles.sectionLabel, { color: theme.colors.textSecondary }]}>
+                                        {t('session.subagentsFinished')} · {groups.finished.length}
+                                    </Text>
+                                </Pressable>
+                                {showFinished ? groups.finished.map((row) => renderRow(row)) : null}
+                            </>
+                        ) : null}
+                    </>
                 ) : (
                     <Item
                         title={t('session.noSubagents')}
@@ -110,4 +144,27 @@ export default React.memo(() => {
             </ItemList>
         </>
     );
+});
+
+const styles = RNStyleSheet.create({
+    sectionLabel: {
+        paddingHorizontal: 16,
+        paddingTop: 16,
+        paddingBottom: 6,
+        fontSize: 12,
+        letterSpacing: 0.4,
+        textTransform: 'uppercase',
+        ...Typography.default('semiBold'),
+    },
+    activeTitle: {
+        ...Typography.default('semiBold'),
+        fontWeight: '600',
+    },
+    finishedToggle: {
+        flexDirection: 'row',
+        alignItems: 'center',
+        gap: 6,
+        paddingHorizontal: 16,
+        paddingVertical: 14,
+    },
 });

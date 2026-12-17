@@ -4,6 +4,7 @@ import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 
 import { ApiClient } from '@/api/api';
+import { reconcileSubagentRecords } from '@/api/subagents';
 import { logger } from '@/ui/logger';
 import { loop } from '@/claude/loop';
 import { AgentState, Metadata, getUserMessageText, getUserMessageFiles } from '@/api/types';
@@ -183,6 +184,8 @@ export async function runClaude(credentials: Credentials, options: StartOptions 
         // Initialize lifecycle state
         lifecycleState: 'running',
         lifecycleStateSince: Date.now(),
+        expectedStatus: 'online',
+        expectedStatusSince: Date.now(),
         flavor: 'claude',
         sandbox: sandboxConfig?.enabled ? sandboxConfig : null,
         dangerouslySkipPermissions,
@@ -364,7 +367,10 @@ export async function runClaude(credentials: Credentials, options: StartOptions 
         sessionTag,
         ...(response.sessionUid !== undefined ? { sessionUid: response.sessionUid } : {}),
         ...(response.serverSessionId !== undefined ? { serverSessionId: response.serverSessionId } : {}),
-        ...(response.localFirst ? { localFirst: true } : {}),
+        // Explicit even when false: the daemon must be able to tell a server-first process from
+        // an older report that omitted the field, and inferring ownership from the existence of a
+        // uid made every session daemon-owned.
+        localFirst: response.localFirst === true,
     };
 
     // Report to daemon on startup and every 60s so daemon re-discovers sessions after restart
@@ -385,7 +391,7 @@ export async function runClaude(credentials: Credentials, options: StartOptions 
         metadata,
         ...(response.sessionUid !== undefined ? { sessionUid: response.sessionUid } : {}),
         ...(response.serverSessionId !== undefined ? { serverSessionId: response.serverSessionId } : {}),
-        ...(response.localFirst ? { localFirst: true } : {}),
+        localFirst: response.localFirst === true,
     }, reportToDaemon, (payload) => {
         // A message the App sent over the LAN, routed exactly as a server-delivered one so the
         // session is unaware of the channel. Nothing here relays it to the server: the CLI's own
@@ -601,7 +607,13 @@ export async function runClaude(credentials: Credentials, options: StartOptions 
         .catch((error) => logger.debug('[START] Failed to update session version', error));
     // A new process does not own the old process's background work. Leaving those entries in
     // agentState made clients draw a finished command (a push, for example) as running forever.
-    session.updateAgentState((state) => ({ ...state, backgroundTasks: [], subagents: [] }));
+    // Background commands from the previous process are gone, but sub-agent records are history
+    // the App keeps; only the ones that were still running become interrupted.
+    session.updateAgentState((state) => ({
+        ...state,
+        backgroundTasks: [],
+        subagents: reconcileSubagentRecords(state.subagents),
+    }));
 
     // Forward messages to the queue
     // Permission modes: Use the unified 7-mode type, mapping happens at SDK boundary in claudeRemote.ts
@@ -1083,17 +1095,19 @@ export async function runClaude(credentials: Credentials, options: StartOptions 
         removeSessionPidFile();
 
         try {
-            // Update lifecycle state to archived before closing
+            // The owner states it expects this session offline before the process closes.
             if (session) {
-                if (archive) {
-                    await session.updateMetadata((currentMetadata) => ({
-                        ...currentMetadata,
+                await session.updateMetadata((currentMetadata) => ({
+                    ...currentMetadata,
+                    expectedStatus: 'offline',
+                    expectedStatusSince: Date.now(),
+                    ...(archive ? {
                         lifecycleState: 'archived',
                         lifecycleStateSince: Date.now(),
                         archivedBy: 'cli',
                         archiveReason: 'User terminated'
-                    }));
-                }
+                    } : {}),
+                }));
 
                 // Cleanup session resources (intervals, callbacks)
                 currentSession?.cleanup();
@@ -1291,6 +1305,13 @@ export async function runClaude(credentials: Credentials, options: StartOptions 
     (currentSession as Session | null)?.cleanup();
 
     removeSessionPidFile();
+
+    // A loop that ended normally still leaves the session offline, not merely silent.
+    await session.updateMetadata((currentMetadata) => ({
+        ...currentMetadata,
+        expectedStatus: 'offline',
+        expectedStatusSince: Date.now(),
+    }));
 
     // Send session death message
     session.sendSessionDeath();

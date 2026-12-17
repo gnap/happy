@@ -1,0 +1,28 @@
+appId: ${APP_ID}
+---
+# The seeded happy-dev-archived session: the home keeps it visible in the labelled Archived section
+# at the end of the chats list, after the live and offline rows.
+#
+#   ARCHIVED_SESSION_ID=$(cat .dev-loop/happy-dev-archived-id)
+#   maestro --device <ios-sim-udid> test -e APP_ID="$APP_ID" \
+#     -e ARCHIVED_SESSION_ID="$ARCHIVED_SESSION_ID" test packages/happy-app/.maestro/archive-toggle.yml
+- stopApp
+- launchApp:
+    stopApp: true
+- extendedWaitUntil:
+    visible:
+      id: "home-account-pill"
+    timeout: 120000
+- scrollUntilVisible:
+    element:
+      id: "archive-header"
+    direction: DOWN
+    timeout: 30000
+- scrollUntilVisible:
+    element:
+      id: "session-row-${ARCHIVED_SESSION_ID}"
+    direction: DOWN
+    timeout: 30000
+- assertVisible:
+    id: "session-row-${ARCHIVED_SESSION_ID}"
+- takeScreenshot: "home-archive"

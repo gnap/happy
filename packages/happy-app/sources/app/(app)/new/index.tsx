@@ -1,8 +1,8 @@
 import React from 'react';
-import { View, Text, Platform, Pressable, useWindowDimensions, ScrollView, TextInput, Switch} from 'react-native';
+import { View, Text, Platform, Pressable, useWindowDimensions, ScrollView, TextInput } from 'react-native';
 import Constants from 'expo-constants';
 import { Typography } from '@/constants/Typography';
-import { useAllMachines, storage, getSessions, useMachinePresenceMap, useSetting, useSettingMutable, useSessions, useLocalSetting } from '@/sync/storage';
+import { useAllMachines, useMachinesMap, storage, getSessions, useMachinePresenceMap, useSetting, useSettingMutable, useSessions, useLocalSetting } from '@/sync/storage';
 import { Ionicons, Octicons } from '@expo/vector-icons';
 import { ItemGroup } from '@/components/ItemGroup';
 import { Item } from '@/components/Item';
@@ -10,10 +10,12 @@ import { useRouter, useLocalSearchParams } from 'expo-router';
 import { useUnistyles } from 'react-native-unistyles';
 import { layout } from '@/components/layout';
 import { t } from '@/text';
-import { KeyboardAvoidingView } from 'react-native-keyboard-controller';
+import { KeyboardAvoidingView, useKeyboardState } from 'react-native-keyboard-controller';
 import { useHeaderHeight } from '@/utils/responsive';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Modal } from '@/modal';
+import { isRunningInTauri } from '@/utils/platform';
+import { showNativeMenu, type NativeMenuItem } from '@/utils/nativeMenu';
 import { sync } from '@/sync/sync';
 import { SessionTypeSelector } from '@/components/SessionTypeSelector';
 import { createWorktree } from '@/utils/createWorktree';
@@ -32,6 +34,10 @@ import { AgentInput } from '@/components/AgentInput';
 import { StyleSheet } from 'react-native-unistyles';
 import { randomUUID } from 'expo-crypto';
 import { useCLIDetection } from '@/hooks/useCLIDetection';
+import { NewSessionTarget } from '@/components/NewSessionTarget';
+import { NewSessionConfigRows } from '@/components/NewSessionConfigRows';
+import { NewSessionTargetMenu, type TargetMenuAnchor, type TargetMenuItem } from '@/components/NewSessionTargetMenu';
+import { newSessionLaunchState } from '@/utils/newSessionLaunch';
 import { useEnvironmentVariables, resolveEnvVarSubstitution, extractEnvVarReferences } from '@/hooks/useEnvironmentVariables';
 import { formatPathRelativeToHome } from '@/utils/sessionUtils';
 import { resolveAbsolutePath } from '@/utils/pathUtils';
@@ -39,7 +45,8 @@ import { MultiTextInput } from '@/components/MultiTextInput';
 import { machineIsReachable } from '@/utils/machineUtils';
 import { StatusDot } from '@/components/StatusDot';
 import { SearchableListSelector, SelectorConfig } from '@/components/SearchableListSelector';
-import { clearNewSessionDraft, loadNewSessionDraft, saveNewSessionDraft } from '@/sync/persistence';
+import { clearNewSessionDraft, loadNewSessionDraft, saveNewSessionDraft, type NewSessionAgentType } from '@/sync/persistence';
+import { canonicalMachineId, collectMachineChoices, machineChoiceFor, type MachineChoice } from '@/sync/machineChoices';
 
 // Simple temporary state for passing selections back from picker screens
 export let onMachineSelected: (machineId: string) => void = () => { };
@@ -65,26 +72,33 @@ const useProfileMap = (profiles: AIBackendProfile[]) => {
 
 // Environment variable transformation helper
 // Returns ALL profile environment variables - daemon will use them as-is
-const transformProfileToEnvironmentVars = (profile: AIBackendProfile, agentType: 'claude' | 'codex' | 'cursor' | 'cursor-acp' | 'gemini' = 'claude') => {
+const transformProfileToEnvironmentVars = (profile: AIBackendProfile, agentType: NewSessionAgentType = 'claude') => {
     // getProfileEnvironmentVariables already returns ALL env vars from profile
     // including custom environmentVariables array and provider-specific configs
     return getProfileEnvironmentVariables(profile);
 };
 
 // Helper function to get the most recent path for a machine
-// Returns the path from the most recently CREATED session for this machine
-const getRecentPathForMachine = (machineId: string | null, recentPaths: Array<{ machineId: string; path: string }>): string => {
+// Returns the path from the most recently CREATED session for this machine. `machineIds` carries
+// every registration of the same computer (Happy CLI + Happy Agent), whose sessions share a target.
+const getRecentPathForMachine = (
+    machineId: string | null,
+    recentPaths: Array<{ machineId: string; path: string }>,
+    machineIds?: string[],
+): string => {
     if (!machineId) return '';
 
     const machine = storage.getState().machines[machineId];
     const defaultPath = machine?.metadata?.homeDir || '';
+    const ids = new Set(machineIds && machineIds.length > 0 ? machineIds : [machineId]);
 
     // Get all sessions for this machine, sorted by creation time (most recent first)
     const sessions = Object.values(getSessions());
     const pathsWithTimestamps: Array<{ path: string; timestamp: number }> = [];
 
     sessions.forEach(session => {
-        if (session.metadata?.machineId === machineId && session.metadata?.path) {
+        const sessionMachineId = session.metadata?.machineId;
+        if (sessionMachineId && ids.has(sessionMachineId) && session.metadata?.path) {
             pathsWithTimestamps.push({
                 path: session.metadata.path,
                 timestamp: session.createdAt // Use createdAt, not updatedAt
@@ -108,6 +122,89 @@ const styles = StyleSheet.create((theme, rt) => ({
         flex: 1,
         justifyContent: Platform.OS === 'web' ? 'center' : 'flex-end',
         paddingTop: Platform.OS === 'web' ? 0 : 40,
+    },
+    /**
+     * The App Store client's new-session screen: a white surface with a
+     * back chevron, the target block centred between it and the composer,
+     * and the chat composer riding the keyboard at the foot. This is the
+     * empty-conversation compose (`NewWorkPanel`), not the home dock.
+     */
+    screen: {
+        flex: 1,
+        backgroundColor: theme.colors.surface,
+    },
+    backButton: {
+        position: 'absolute',
+        left: 16,
+        width: 40,
+        height: 40,
+        borderRadius: 20,
+        alignItems: 'center',
+        justifyContent: 'center',
+        backgroundColor: theme.colors.surface,
+        borderWidth: StyleSheet.hairlineWidth,
+        borderColor: theme.colors.divider,
+        zIndex: 10,
+        shadowColor: theme.colors.shadow.color,
+        shadowOffset: { width: 0, height: 2 },
+        shadowOpacity: 0.12,
+        shadowRadius: 8,
+        elevation: 4,
+    },
+    screenBody: {
+        flex: 1,
+    },
+    blockScroll: {
+        flex: 1,
+    },
+    /** Native `NewWorkLayout`: block at most 256 wide, centred between bar and composer. */
+    blockArea: {
+        flexGrow: 1,
+        justifyContent: 'center',
+        paddingHorizontal: 24,
+        paddingVertical: 12,
+    },
+    block: {
+        width: '100%',
+        maxWidth: 256,
+        alignSelf: 'center',
+    },
+    sessionNote: {
+        fontSize: 13,
+        lineHeight: 18,
+        color: theme.colors.textSecondary,
+        textAlign: 'center',
+        marginBottom: 16,
+        ...Typography.ui('regular'),
+    },
+    composerWrap: {},
+    /** Native `START_PROGRESS_ROW_HEIGHT`; the block leaves this room open. */
+    progressRow: {
+        height: 22,
+        flexDirection: 'row',
+        alignItems: 'center',
+        gap: 6,
+        paddingHorizontal: 16,
+    },
+    progressDot: {
+        width: 6,
+        height: 6,
+        borderRadius: 3,
+        backgroundColor: theme.colors.status.connecting,
+    },
+    progressText: {
+        fontSize: 11,
+        color: theme.colors.textSecondary,
+        ...Typography.ui('regular'),
+    },
+    blockReason: {
+        fontSize: 12,
+        lineHeight: 16,
+        color: theme.colors.textDestructive,
+        textAlign: 'center',
+        paddingHorizontal: 16,
+        marginBottom: 6,
+        ...Typography.ui('regular'),
     },
     scrollContainer: {
         flex: 1,
@@ -262,6 +359,7 @@ const styles = StyleSheet.create((theme, rt) => ({
 
 function NewSessionWizard() {
     const { theme, rt } = useUnistyles();
+    const keyboardState = useKeyboardState();
     const router = useRouter();
     const safeArea = useSafeAreaInsets();
     const { prompt, dataId, machineId: machineIdParam, path: pathParam } = useLocalSearchParams<{
@@ -316,30 +414,72 @@ function NewSessionWizard() {
 
     const profileMap = useProfileMap(allProfiles);
     const machines = useAllMachines();
+    const machinesById = useMachinesMap();
     const sessions = useSessions();
+    /** One entry per machine; the machine list is live, so inactive entries are dropped. */
+    const machineChoices = React.useMemo(() => {
+        const activeIds = new Set(machines.map((machine) => machine.id));
+        return collectMachineChoices(Object.values(machinesById))
+            .filter((choice) => choice.machineIds.some((id) => activeIds.has(id)));
+    }, [machinesById, machines]);
 
+    // The selected computer.
+    const [selectedMachineId, setSelectedMachineId] = React.useState<string | null>(() => {
+        if (typeof machineIdParam === 'string') {
+            const canonical = canonicalMachineId(machineIdParam, machineChoices);
+            if (canonical && machines.some(m => m.id === canonical)) {
+                return canonical;
+            }
+        }
+        if (machines.length > 0) {
+            if (recentMachinePaths.length > 0) {
+                for (const recent of recentMachinePaths) {
+                    const canonical = canonicalMachineId(recent.machineId, machineChoices);
+                    if (canonical && machines.find(m => m.id === canonical)) {
+                        return canonical;
+                    }
+                }
+            }
+            return canonicalMachineId(machines[0].id, machineChoices) ?? machines[0].id;
+        }
+        return null;
+    });
+    const selectedMachineChoice = React.useMemo(
+        () => machineChoiceFor(selectedMachineId, machineChoices),
+        [selectedMachineId, machineChoices],
+    );
     // Wizard state
     const [selectedProfileId, setSelectedProfileId] = React.useState<string | null>(() => {
+        if (tempSessionData?.profileId !== undefined) {
+            const wanted = tempSessionData.profileId;
+            if (wanted === null) return null;
+            if (profileMap.has(wanted) || getBuiltInProfile(wanted)) {
+                return wanted;
+            }
+        }
         if (lastUsedProfile === null) return null; // User chose "No Profile" last time
         if (lastUsedProfile && profileMap.has(lastUsedProfile)) {
             return lastUsedProfile;
         }
         return 'anthropic'; // Default to Anthropic
     });
-    const [agentType, setAgentType] = React.useState<'claude' | 'codex' | 'cursor' | 'cursor-acp' | 'gemini'>(() => {
+    const [agentType, setAgentType] = React.useState<NewSessionAgentType>(() => {
         // Check if agent type was provided in temp data
         if (tempSessionData?.agentType) {
             // Only allow gemini if experiments are enabled
-            if (tempSessionData.agentType === 'gemini' && !experimentsEnabled) {
+            if ((tempSessionData.agentType === 'gemini' || tempSessionData.agentType === 'agy') && !experimentsEnabled) {
                 return 'claude';
             }
-            return tempSessionData.agentType as 'claude' | 'codex' | 'cursor' | 'cursor-acp' | 'gemini';
+            if (tempSessionData.agentType === 'happy-agent') {
+                return 'happy-agent';
+            }
+            return tempSessionData.agentType as 'claude' | 'codex' | 'cursor' | 'cursor-acp' | 'gemini' | 'agy';
         }
-        if (lastUsedAgent === 'claude' || lastUsedAgent === 'codex' || lastUsedAgent === 'cursor' || lastUsedAgent === 'cursor-acp') {
+        if (lastUsedAgent === 'claude' || lastUsedAgent === 'codex' || lastUsedAgent === 'cursor' || lastUsedAgent === 'cursor-acp' || lastUsedAgent === 'happy-agent') {
             return lastUsedAgent;
         }
         // Only allow gemini if experiments are enabled
-        if (lastUsedAgent === 'gemini' && experimentsEnabled) {
+        if ((lastUsedAgent === 'gemini' || lastUsedAgent === 'agy') && experimentsEnabled) {
             return lastUsedAgent;
         }
         return 'claude';
@@ -349,14 +489,84 @@ function NewSessionWizard() {
     // Note: Does NOT persist immediately - persistence is handled by useEffect below
     const handleAgentClick = React.useCallback(() => {
         setAgentType(prev => {
-            // Cycle: claude -> codex -> cursor -> cursor-acp -> gemini (if experiments) -> claude
-            if (prev === 'claude') return 'codex';
-            if (prev === 'codex') return 'cursor';
-            if (prev === 'cursor') return 'cursor-acp';
-            if (prev === 'cursor-acp') return experimentsEnabled ? 'gemini' : 'claude';
-            return 'claude';
+            const order: NewSessionAgentType[] = [
+                'claude',
+                'codex',
+                'cursor',
+                'cursor-acp',
+                ...(experimentsEnabled ? ['gemini' as const, 'agy' as const] : []),
+                'happy-agent' as const,
+            ];
+            const index = order.indexOf(prev);
+            return order[(index + 1) % order.length] ?? 'claude';
         });
     }, [experimentsEnabled]);
+
+    /** The harness picker's choices, in the client's own names. */
+    const agentOptions = React.useMemo(() => {
+        const options: Array<{
+            value: NewSessionAgentType;
+            label: string;
+        }> = [
+            { value: 'claude', label: t('agentInput.agent.claude') },
+            { value: 'codex', label: t('agentInput.agent.codex') },
+            { value: 'cursor', label: t('agentInput.agent.cursor') },
+            { value: 'cursor-acp', label: t('agentInput.agent.cursorAcp') },
+        ];
+        if (experimentsEnabled) {
+            options.push({ value: 'gemini', label: t('agentInput.agent.gemini') });
+            options.push({ value: 'agy', label: t('agentInput.agent.agy') });
+        }
+        options.push({ value: 'happy-agent', label: t('agentInput.agent.happyAgent') });
+        return options;
+    }, [experimentsEnabled]);
+
+    /** The sandbox row's choices, in the same order as Session info. */
+    const sandboxOptions = React.useMemo(() => ([
+        { key: 'off' as const, label: t('sandbox.isolation.off') },
+        { key: 'strict' as const, label: t('sandbox.isolation.strict') },
+        { key: 'workspace' as const, label: t('sandbox.isolation.workspace') },
+        { key: 'custom' as const, label: t('sandbox.isolation.custom') },
+    ]), []);
+
+    /**
+     * The harness row's picker.
+     *
+     * The row replaces the composer's cycling agent chip: the native client keeps the harness
+     * beside the machine and directory, not inside the input. Cycling on every tap hid the other
+     * choices; the alert names all of them.
+     */
+    const handleAgentRowPress = React.useCallback((anchor?: TargetMenuAnchor) => {
+        if (isRunningInTauri()) {
+            const items: NativeMenuItem[] = agentOptions.map((option) => ({
+                id: `agent-${option.value}`,
+                label: option.label,
+                checked: option.value === agentType,
+                onSelect: () => setAgentType(option.value),
+            }));
+            void showNativeMenu(
+                items,
+                anchor ? { x: anchor.x, y: anchor.y + anchor.height + 4 } : undefined,
+            );
+            return;
+        }
+        Modal.alert(t('profiles.profileAgent'), undefined, [
+            ...agentOptions.map((option) => ({
+                text: option.label,
+                onPress: () => setAgentType(option.value),
+            })),
+            { text: t('common.cancel'), style: 'cancel' as const },
+        ]);
+    }, [agentOptions, agentType]);
+
+    /** Leave the dialog; a deep link with no history still lands on home. */
+    const closeNewSession = React.useCallback(() => {
+        if (router.canGoBack()) {
+            router.back();
+        } else {
+            router.replace('/');
+        }
+    }, [router]);
 
     // Persist agent selection changes (separate from setState to avoid race condition)
     // This runs after agentType state is updated, ensuring the value is stable
@@ -364,54 +574,70 @@ function NewSessionWizard() {
         sync.applySettings({ lastUsedAgent: agentType });
     }, [agentType]);
 
-    const [sessionType, setSessionType] = React.useState<'simple' | 'worktree'>('simple');
+    const [sessionType, setSessionType] = React.useState<'simple' | 'worktree'>(() => (
+        tempSessionData?.sessionType === 'worktree' ? 'worktree' : 'simple'
+    ));
     const availableModes = React.useMemo(() => (
         getAvailablePermissionModes(agentType, null, t)
     ), [agentType]);
     const availableModels = React.useMemo(() => (
         getAvailableModels(agentType, null, t)
     ), [agentType]);
+    const defaultPermissionModeKey = getDefaultPermissionModeKey(agentType);
+    const defaultModelModeKey = getDefaultModelKey(agentType);
 
     const [permissionMode, setPermissionMode] = React.useState<PermissionMode>(() => {
-        const modes = getAvailablePermissionModes(agentType, null, t);
-        return resolveCurrentOption(modes, [
+        return resolveCurrentOption(availableModes, [
+            tempSessionData?.permissionMode,
             lastUsedPermissionMode,
-            getDefaultPermissionModeKey(agentType),
-        ]) ?? modes[0];
+            defaultPermissionModeKey,
+        ]) ?? availableModes[0];
     });
 
     const [modelMode, setModelMode] = React.useState<ModelMode | null>(() => {
-        const models = getAvailableModels(agentType, null, t);
-        return resolveCurrentOption(models, [
+        return resolveCurrentOption(availableModels, [
+            tempSessionData?.modelMode,
             lastUsedModelMode,
-            getDefaultModelKey(agentType),
+            defaultModelModeKey,
         ]);
     });
-    const [maxMode, setMaxMode] = React.useState(() => lastUsedMaxMode);
+    const [maxMode, setMaxMode] = React.useState(() => tempSessionData?.maxMode ?? lastUsedMaxMode);
+
+    // A prefilled model/permission from a sibling chat can arrive before the catalog exists.
+    // Apply it once the matching option is available.
+    const prefillConfigApplied = React.useRef(false);
+    React.useEffect(() => {
+        if (prefillConfigApplied.current) return;
+        if (availableModes.length === 0 || availableModels.length === 0) return;
+        prefillConfigApplied.current = true;
+        const wantedPermission = tempSessionData?.permissionMode;
+        if (wantedPermission) {
+            const option = resolveCurrentOption(availableModes, [wantedPermission]);
+            if (option && option.key !== permissionMode.key) {
+                setPermissionMode(option);
+            }
+        }
+        const wantedModel = tempSessionData?.modelMode;
+        if (wantedModel) {
+            const option = resolveCurrentOption(availableModels, [wantedModel]);
+            if (option && option.key !== modelMode?.key) {
+                setModelMode(option);
+            }
+        }
+    }, [availableModes, availableModels, permissionMode.key, modelMode?.key]);
 
     // Sandbox isolation level — session-level, defaults to off
-    const [sandboxIsolation, setSandboxIsolation] = React.useState<'off' | 'strict' | 'workspace' | 'custom'>('off');
+    const [sandboxIsolation, setSandboxIsolation] = React.useState<'off' | 'strict' | 'workspace' | 'custom'>(() => {
+        const wanted = tempSessionData?.sandboxIsolation;
+        return wanted === 'strict' || wanted === 'workspace' || wanted === 'custom' ? wanted : 'off';
+    });
     /** Start this session through Happy Sidecar, inside the user's desktop session. */
     const [requiresDesktop, setRequiresDesktop] = React.useState(false);
 
     // Session details state
-    const [selectedMachineId, setSelectedMachineId] = React.useState<string | null>(() => {
-        if (machines.length > 0) {
-            if (recentMachinePaths.length > 0) {
-                for (const recent of recentMachinePaths) {
-                    if (machines.find(m => m.id === recent.machineId)) {
-                        return recent.machineId;
-                    }
-                }
-            }
-            return machines[0].id;
-        }
-        return null;
-    });
 
     const handlePermissionModeChange = React.useCallback((mode: PermissionMode) => {
         setPermissionMode(mode);
-        // Save the new selection immediately
         sync.applySettings({ lastUsedPermissionMode: mode.key });
     }, []);
 
@@ -430,8 +656,20 @@ function NewSessionWizard() {
     //
 
     const [selectedPath, setSelectedPath] = React.useState<string>(() => {
-        return getRecentPathForMachine(selectedMachineId, recentMachinePaths);
+        if (typeof pathParam === 'string' && pathParam.trim()) {
+            return pathParam.trim();
+        }
+        if (tempSessionData?.path?.trim()) {
+            return tempSessionData.path.trim();
+        }
+        return getRecentPathForMachine(
+            selectedMachineId,
+            recentMachinePaths,
+            machineChoiceFor(selectedMachineId, machineChoices)?.machineIds,
+        );
     });
+    /** The machine/folder/sandbox row whose in-place target menu is open. */
+    const [targetMenu, setTargetMenu] = React.useState<{ kind: 'machine' | 'path' | 'sandbox'; anchor: TargetMenuAnchor } | null>(null);
     const [sessionPrompt, setSessionPrompt] = React.useState(() => {
         return tempSessionData?.prompt || prompt || persistedDraft?.input || '';
     });
@@ -443,15 +681,20 @@ function NewSessionWizard() {
         if (typeof machineIdParam !== 'string' || machines.length === 0) {
             return;
         }
-        if (!machines.some(m => m.id === machineIdParam)) {
+        const canonical = canonicalMachineId(machineIdParam, machineChoices);
+        if (!canonical || !machines.some(m => m.id === canonical)) {
             return;
         }
-        if (machineIdParam !== selectedMachineId) {
-            setSelectedMachineId(machineIdParam);
-            const bestPath = getRecentPathForMachine(machineIdParam, recentMachinePaths);
+        if (canonical !== selectedMachineId) {
+            setSelectedMachineId(canonical);
+            const bestPath = getRecentPathForMachine(
+                canonical,
+                recentMachinePaths,
+                machineChoiceFor(canonical, machineChoices)?.machineIds,
+            );
             setSelectedPath(bestPath);
         }
-    }, [machineIdParam, machines, recentMachinePaths, selectedMachineId]);
+    }, [machineIdParam, machines, machineChoices, recentMachinePaths, selectedMachineId]);
 
     // Handle path route param from picker screens (main's navigation pattern)
     React.useEffect(() => {
@@ -480,6 +723,11 @@ function NewSessionWizard() {
     // So: when Claude is available we don't keep forcing Claude; user can switch to Cursor and stay there.
     const lastCorrectedTimestampRef = React.useRef(0);
     React.useEffect(() => {
+        // The in-CLI happy-agent harness is not detected as a CLI.
+        if (agentType === 'happy-agent') {
+            lastCorrectedTimestampRef.current = 0;
+            return;
+        }
         if (cliAvailability.timestamp === 0) {
             lastCorrectedTimestampRef.current = 0;
             return;
@@ -492,16 +740,17 @@ function NewSessionWizard() {
         const agentAvailabilityKey = agentType === 'cursor-acp' ? 'cursor' : agentType;
         const agentAvailable = cliAvailability[agentAvailabilityKey as keyof typeof cliAvailability];
         if (agentAvailable === false) {
-            const availableAgent: 'claude' | 'codex' | 'cursor' | 'cursor-acp' | 'gemini' =
+            const availableAgent: 'claude' | 'codex' | 'cursor' | 'cursor-acp' | 'gemini' | 'agy' =
                 cliAvailability.claude === true ? 'claude' :
                 cliAvailability.codex === true ? 'codex' :
                 cliAvailability.cursor === true ? 'cursor' :
                 (cliAvailability.gemini === true && experimentsEnabled) ? 'gemini' :
+                (cliAvailability.agy === true && experimentsEnabled) ? 'agy' :
                 'claude';
             console.warn(`[AgentSelection] ${agentType} not available, switching to ${availableAgent}`);
             setAgentType(availableAgent);
         }
-    }, [cliAvailability.timestamp, cliAvailability.claude, cliAvailability.codex, cliAvailability.cursor, cliAvailability.gemini, agentType, experimentsEnabled]);
+    }, [cliAvailability.timestamp, cliAvailability.claude, cliAvailability.codex, cliAvailability.cursor, cliAvailability.gemini, cliAvailability.agy, agentType, experimentsEnabled]);
 
     // Extract all ${VAR} references from profiles to query daemon environment
     const envVarRefs = React.useMemo(() => {
@@ -561,8 +810,12 @@ function NewSessionWizard() {
 
     // Helper to check if profile is available (compatible + CLI detected)
     const isProfileAvailable = React.useCallback((profile: AIBackendProfile): { available: boolean; reason?: string } => {
+        const profileAgent = agentType;
+        if (agentType === 'happy-agent') {
+            return { available: true };
+        }
         // Check profile compatibility with selected agent type
-        if (!validateProfileForAgent(profile, agentType)) {
+        if (!validateProfileForAgent(profile, profileAgent)) {
             // Build list of agents this profile supports (excluding current)
             // Uses Object.entries to iterate over compatibility flags - scales automatically with new agents
             const supportedAgents = (Object.entries(profile.compatibility) as [string, boolean][])
@@ -582,8 +835,9 @@ function NewSessionWizard() {
             .filter(([, supported]) => supported)
             .map(([agent]) => agent);
         const requiredCLI = supportedCLIs.length === 1 ? supportedCLIs[0] as 'claude' | 'codex' | 'cursor' | 'gemini' : null;
-        // cursor-acp shares cursor-agent binary
-        const requiredCLIKey = (requiredCLI === 'cursor-acp' as any) ? 'cursor' : requiredCLI;
+        // cursor-acp shares cursor-agent; an Antigravity session needs `agy`, not the retired
+        // `gemini` CLI its profile compatibility points at.
+        const requiredCLIKey = agentType === 'agy' ? 'agy' : (requiredCLI === 'cursor-acp' as any) ? 'cursor' : requiredCLI;
 
         if (requiredCLIKey && cliAvailability[requiredCLIKey as keyof typeof cliAvailability] === false) {
             return {
@@ -597,9 +851,9 @@ function NewSessionWizard() {
     }, [agentType, cliAvailability]);
 
     // Computed values
-    const compatibleProfiles = React.useMemo(() => {
-        return allProfiles.filter(profile => validateProfileForAgent(profile, agentType));
-    }, [allProfiles, agentType]);
+    const compatibleProfiles = React.useMemo(() => (
+        allProfiles.filter(profile => validateProfileForAgent(profile, agentType))
+    ), [allProfiles, agentType]);
 
     const selectedProfile = React.useMemo(() => {
         if (!selectedProfileId) {
@@ -621,46 +875,53 @@ function NewSessionWizard() {
         }
     }, [agentType, selectedProfile]);
 
+    /** Every registration of the selected computer; recent paths belong to the computer, not one daemon. */
+    const selectedMachineIds = React.useMemo(
+        () => selectedMachineChoice?.machineIds ?? (selectedMachineId ? [selectedMachineId] : []),
+        [selectedMachineChoice, selectedMachineId],
+    );
     const selectedMachine = React.useMemo(() => {
         if (!selectedMachineId) return null;
-        return machines.find(m => m.id === selectedMachineId);
-    }, [selectedMachineId, machines]);
+        return machines.find(m => m.id === selectedMachineId)
+            ?? selectedMachineChoice?.machines[0]
+            ?? null;
+    }, [selectedMachineId, selectedMachineChoice, machines]);
 
     // Get recent paths for the selected machine
     // Recent machines computed from sessions (for inline machine selection)
     const recentMachines = React.useMemo(() => {
-        const machineIds = new Set<string>();
-        const machinesWithTimestamp: Array<{ machine: typeof machines[0]; timestamp: number }> = [];
+        const seen = new Set<string>();
+        const choicesWithTimestamp: Array<{ machine: MachineChoice; timestamp: number }> = [];
 
         sessions?.forEach(item => {
             if (typeof item === 'string') return; // Skip section headers
             const session = item as any;
-            if (session.metadata?.machineId && !machineIds.has(session.metadata.machineId)) {
-                const machine = machines.find(m => m.id === session.metadata.machineId);
-                if (machine) {
-                    machineIds.add(machine.id);
-                    machinesWithTimestamp.push({
-                        machine,
-                        timestamp: session.updatedAt || session.createdAt
-                    });
-                }
+            if (!session.metadata?.machineId) return;
+            const choice = machineChoiceFor(session.metadata.machineId, machineChoices);
+            if (choice && !seen.has(choice.id)) {
+                seen.add(choice.id);
+                choicesWithTimestamp.push({
+                    machine: choice,
+                    timestamp: session.updatedAt || session.createdAt
+                });
             }
         });
 
-        return machinesWithTimestamp
+        return choicesWithTimestamp
             .sort((a, b) => b.timestamp - a.timestamp)
             .map(item => item.machine);
-    }, [sessions, machines]);
+    }, [sessions, machineChoices]);
 
     const recentPaths = React.useMemo(() => {
         if (!selectedMachineId) return [];
+        const selectedIds = new Set(selectedMachineIds);
 
         const paths: string[] = [];
         const pathSet = new Set<string>();
 
         // First, add paths from recentMachinePaths (these are the most recent)
         recentMachinePaths.forEach(entry => {
-            if (entry.machineId === selectedMachineId && !pathSet.has(entry.path)) {
+            if (selectedIds.has(entry.machineId) && !pathSet.has(entry.path)) {
                 paths.push(entry.path);
                 pathSet.add(entry.path);
             }
@@ -674,7 +935,7 @@ function NewSessionWizard() {
                 if (typeof item === 'string') return; // Skip section headers
 
                 const session = item as any;
-                if (session.metadata?.machineId === selectedMachineId && session.metadata?.path) {
+                if (session.metadata?.machineId && selectedIds.has(session.metadata.machineId) && session.metadata?.path) {
                     const path = session.metadata.path;
                     if (!pathSet.has(path)) {
                         pathSet.add(path);
@@ -693,15 +954,7 @@ function NewSessionWizard() {
         }
 
         return paths;
-    }, [sessions, selectedMachineId, recentMachinePaths]);
-
-    // Validation
-    const canCreate = React.useMemo(() => {
-        return (
-            selectedMachineId !== null &&
-            selectedPath.trim() !== ''
-        );
-    }, [selectedMachineId, selectedPath]);
+    }, [sessions, selectedMachineId, selectedMachineIds, recentMachinePaths]);
 
     const selectProfile = React.useCallback((profileId: string | null) => {
         setSelectedProfileId(profileId);
@@ -711,23 +964,23 @@ function NewSessionWizard() {
     React.useEffect(() => {
         const resolvedPermissionMode = resolveCurrentOption(availableModes, [
             permissionMode?.key,
-            getDefaultPermissionModeKey(agentType),
+            defaultPermissionModeKey,
         ]);
         if (resolvedPermissionMode && resolvedPermissionMode.key !== permissionMode?.key) {
             setPermissionMode(resolvedPermissionMode);
         }
-    }, [agentType, permissionMode?.key, availableModes]);
+    }, [permissionMode?.key, availableModes, defaultPermissionModeKey]);
 
     // Ensure model mode is valid for current agent, falling back when needed.
     React.useEffect(() => {
         const resolvedModelMode = resolveCurrentOption(availableModels, [
             modelMode?.key,
-            getDefaultModelKey(agentType),
+            defaultModelModeKey,
         ]);
         if (resolvedModelMode?.key !== modelMode?.key) {
             setModelMode(resolvedModelMode);
         }
-    }, [agentType, modelMode?.key, availableModels]);
+    }, [modelMode?.key, availableModels, defaultModelModeKey]);
 
     // Scroll to section helpers - for AgentInput button clicks
     const scrollToSection = React.useCallback((ref: React.RefObject<View | Text | null>) => {
@@ -777,7 +1030,7 @@ function NewSessionWizard() {
             name: '',
             anthropicConfig: {},
             environmentVariables: [],
-            compatibility: compatibilityForAgent(agentType === 'cursor-acp' ? 'cursor' : agentType),
+            compatibility: compatibilityForAgent(agentType === 'cursor-acp' ? 'cursor' : agentType === 'happy-agent' ? 'claude' : agentType),
             isBuiltIn: false,
             createdAt: Date.now(),
             updatedAt: Date.now(),
@@ -832,7 +1085,7 @@ function NewSessionWizard() {
                 parts.push(`⚠️ This profile uses ${required} CLI only`);
             } else if (availability.reason.startsWith('cli-not-detected:')) {
                 const cli = availability.reason.split(':')[1];
-                const cliName = cli === 'claude' ? 'Claude' : cli === 'codex' ? 'Codex' : cli === 'cursor' ? 'Cursor' : cli === 'gemini' ? 'Gemini' : cli;
+                const cliName = cli === 'claude' ? 'Claude' : cli === 'codex' ? 'Codex' : cli === 'cursor' ? 'Cursor' : cli === 'gemini' ? 'Gemini' : cli === 'agy' ? 'Antigravity' : cli;
                 parts.push(`⚠️ ${cliName} CLI not detected (this profile needs it)`);
             }
         }
@@ -912,10 +1165,12 @@ function NewSessionWizard() {
     // Handle machine and path selection callbacks
     React.useEffect(() => {
         let handler = (machineId: string) => {
-            let machine = storage.getState().machines[machineId];
+            const choice = machineChoiceFor(machineId, machineChoices);
+            const canonical = choice?.id ?? machineId;
+            let machine = storage.getState().machines[canonical];
             if (machine) {
-                setSelectedMachineId(machineId);
-                const bestPath = getRecentPathForMachine(machineId, recentMachinePaths);
+                setSelectedMachineId(canonical);
+                const bestPath = getRecentPathForMachine(canonical, recentMachinePaths, choice?.machineIds);
                 setSelectedPath(bestPath);
             }
         };
@@ -923,7 +1178,7 @@ function NewSessionWizard() {
         return () => {
             onMachineSelected = () => { };
         };
-    }, [recentMachinePaths]);
+    }, [recentMachinePaths, machineChoices]);
 
     React.useEffect(() => {
         let handler = (path: string) => {
@@ -973,21 +1228,76 @@ function NewSessionWizard() {
         };
     }, [profiles, setProfiles]);
 
-    const handleMachineClick = React.useCallback(() => {
-        router.push('/new/pick/machine');
-    }, [router]);
+    const handleMachineClick = React.useCallback((anchor: TargetMenuAnchor) => {
+        setTargetMenu({ kind: 'machine', anchor });
+    }, []);
 
-    const handlePathClick = React.useCallback(() => {
+    const handlePathClick = React.useCallback((anchor: TargetMenuAnchor) => {
         if (selectedMachineId) {
-            router.push({
-                pathname: '/new/pick/path',
-                params: {
-                    machineId: selectedMachineId,
-                    selectedPath,
-                },
-            });
+            setTargetMenu({ kind: 'path', anchor });
         }
-    }, [selectedMachineId, selectedPath, router]);
+    }, [selectedMachineId]);
+
+    const handleSandboxRowPress = React.useCallback((anchor: TargetMenuAnchor) => {
+        setTargetMenu({ kind: 'sandbox', anchor });
+    }, []);
+
+    const handleWorktreeClick = React.useCallback((anchor?: TargetMenuAnchor) => {
+        if (isRunningInTauri()) {
+            const items: NativeMenuItem[] = [
+                {
+                    id: 'worktree-none',
+                    label: t('newSession.noWorktree'),
+                    checked: sessionType === 'simple',
+                    onSelect: () => setSessionType('simple'),
+                },
+                {
+                    id: 'worktree-create',
+                    label: t('newSession.sessionType.worktree'),
+                    checked: sessionType === 'worktree',
+                    onSelect: () => setSessionType('worktree'),
+                },
+            ];
+            void showNativeMenu(
+                items,
+                anchor ? { x: anchor.x, y: anchor.y + anchor.height + 4 } : undefined,
+            );
+            return;
+        }
+        Modal.alert(t('newSession.sessionType.title'), undefined, [
+            { text: t('newSession.noWorktree'), onPress: () => setSessionType('simple') },
+            { text: t('newSession.sessionType.worktree'), onPress: () => setSessionType('worktree') },
+            { text: t('common.cancel'), style: 'cancel' },
+        ]);
+    }, [sessionType]);
+    const CUSTOM_PATH_KEY = '__custom_path__';
+    const handleTargetMenuSelect = React.useCallback((key: string) => {
+        if (!targetMenu) return;
+        if (targetMenu.kind === 'machine') {
+            setSelectedMachineId(key);
+            setSelectedPath(getRecentPathForMachine(
+                key,
+                recentMachinePaths,
+                machineChoiceFor(key, machineChoices)?.machineIds,
+            ));
+            return;
+        }
+        if (targetMenu.kind === 'sandbox') {
+            setSandboxIsolation(key as 'off' | 'strict' | 'workspace' | 'custom');
+            return;
+        }
+        if (key === CUSTOM_PATH_KEY) {
+            void Modal.prompt(
+                t('machineLauncher.enterCustomPath'),
+                undefined,
+                { placeholder: '~/project', confirmText: t('common.ok') },
+            ).then((value) => {
+                if (value?.trim()) setSelectedPath(value.trim());
+            });
+            return;
+        }
+        setSelectedPath(key);
+    }, [targetMenu, recentMachinePaths, machineChoices]);
 
     // Session creation
     const handleCreateSession = React.useCallback(async () => {
@@ -1006,7 +1316,7 @@ function NewSessionWizard() {
             let actualPath = selectedPath;
 
             // Handle worktree creation
-            if (sessionType === 'worktree' && experimentsEnabled) {
+            if (sessionType === 'worktree') {
                 const worktreeResult = await createWorktree(selectedMachineId, selectedPath);
 
                 if (!worktreeResult.success) {
@@ -1022,12 +1332,12 @@ function NewSessionWizard() {
                 actualPath = worktreeResult.worktreePath;
             }
 
-            // Save settings
+            // Save settings.
             const updatedPaths = [{ machineId: selectedMachineId, path: selectedPath }, ...recentMachinePaths.filter(rp => rp.machineId !== selectedMachineId)].slice(0, 10);
             sync.applySettings({
                 recentMachinePaths: updatedPaths,
-                lastUsedAgent: agentType,
                 lastUsedProfile: selectedProfileId,
+                lastUsedAgent: agentType,
                 lastUsedPermissionMode: permissionMode.key,
             });
             storage.getState().applyLocalSettings({
@@ -1065,14 +1375,13 @@ function NewSessionWizard() {
                 };
             }
 
-            // Build sandbox config from isolation level
+            // Build sandbox config from isolation level.
             const sandboxConfig = sandboxIsolation !== 'off' ? {
                 enabled: true,
                 sessionIsolation: sandboxIsolation as 'strict' | 'workspace' | 'custom',
             } : undefined;
 
-            // Fire spawn in background; navigate back to list immediately so user is not blocked
-            const spawnPromise = sync.spawnSessionOnMachine({
+            const spawnOptions = {
                 machineId: selectedMachineId,
                 directory: actualPath,
                 approvedNewDirectoryCreation: true,
@@ -1081,13 +1390,33 @@ function NewSessionWizard() {
                 proxyViaRelay,
                 sandboxConfig,
                 requiresDesktop,
-            });
+            };
+
+            // Fire spawn in background; navigate back to list immediately so user is not blocked
+            const spawnPromise = (async () => {
+                let result = await sync.spawnSessionOnMachine(spawnOptions);
+                for (let attempt = 0; result.type === 'pending' && attempt < 6; attempt += 1) {
+                    const retryAfterMs = result.retryAfterMs;
+                    await new Promise((resolve) => setTimeout(
+                        resolve,
+                        Math.min(10_000, Math.max(250, retryAfterMs)),
+                    ));
+                    result = await sync.spawnSessionOnMachine(spawnOptions);
+                }
+                return result;
+            })();
 
             setIsCreating(false);
             router.back();
 
             spawnPromise
                 .then(async (result) => {
+                    // Happy Agent answered that it is still opening the session. The row arrives
+                    // through the roster; the retry above already used the same request id.
+                    if (result.type === 'pending') {
+                        Modal.alert(t('common.success'), t('newSession.sessionCreatedPending'));
+                        return;
+                    }
                     // An `accepted` answer is the machine saying it has a process before the
                     // server has named it. Its stable address is the uid; the tag is the fallback
                     // for a machine that predates publishing one. Either is enough to open the
@@ -1121,9 +1450,13 @@ function NewSessionWizard() {
                         await sync.refreshSessions();
                         await sync.fetchSessionFromDaemon(sessionId).catch(() => {});
                     }
-                    storage.getState().updateSessionPermissionMode(sessionId, permissionMode.key);
-                    if (modelMode) {
-                        storage.getState().updateSessionModelMode(sessionId, modelMode.key);
+                    storage.getState().updateSessionPermissionMode(
+                        sessionId,
+                        permissionMode.key,
+                    );
+                    const nextModelKey = modelMode?.key;
+                    if (nextModelKey) {
+                        storage.getState().updateSessionModelMode(sessionId, nextModelKey);
                     }
                     if (agentType === 'cursor' || agentType === 'cursor-acp') {
                         storage.getState().updateSessionMaxMode(sessionId, maxMode);
@@ -1176,11 +1509,13 @@ function NewSessionWizard() {
     // Machine online status for AgentInput (DRY - reused in info box too)
     const machinePresence = useMachinePresenceMap();
     const connectionStatus = React.useMemo(() => {
-        if (!selectedMachine) return undefined;
-        const isOnline = machineIsReachable(machinePresence[selectedMachine.id] ?? 'offline');
+        const presenceMachine = selectedMachine;
+        if (!presenceMachine) return undefined;
+        const isOnline = machineIsReachable(machinePresence[presenceMachine.id] ?? 'offline');
 
-        // Include CLI status only when in wizard AND detection completed
-        const includeCLI = selectedMachineId && cliAvailability.timestamp > 0;
+        // Include CLI status only when in wizard AND detection completed. Happy Agent is not one
+        // of those CLIs.
+        const includeCLI = agentType !== 'happy-agent' && selectedMachineId && cliAvailability.timestamp > 0;
 
         return {
             text: isOnline ? 'online' : 'offline',
@@ -1194,7 +1529,88 @@ function NewSessionWizard() {
                 ...(experimentsEnabled && { gemini: cliAvailability.gemini }),
             } : undefined,
         };
-    }, [selectedMachine, selectedMachineId, cliAvailability, experimentsEnabled, theme, machinePresence]);
+    }, [selectedMachine, selectedMachineId, agentType, cliAvailability, experimentsEnabled, theme, machinePresence]);
+
+    const machineOnline = selectedMachineChoice
+        ? selectedMachineChoice.machineIds.some((id) => machineIsReachable(machinePresence[id] ?? 'offline'))
+        : selectedMachine
+            ? machineIsReachable(machinePresence[selectedMachine.id] ?? 'offline')
+            : false;
+    const agentAvailabilityKey = agentType === 'cursor-acp' ? 'cursor' : agentType;
+    const agentAvailable = agentType === 'happy-agent'
+        ? true
+        : cliAvailability.timestamp === 0
+            ? true
+            : cliAvailability[agentAvailabilityKey as keyof typeof cliAvailability] !== false;
+    const launchState = newSessionLaunchState({
+        hasMachine: selectedMachineId !== null,
+        hasPath: selectedPath.trim() !== '',
+        machineOnline,
+        detectionComplete: agentType === 'happy-agent' ? true : cliAvailability.timestamp > 0,
+        agentAvailable,
+        creating: isCreating,
+    });
+    const launchBlockReason = launchState.block === null
+        ? undefined
+        : launchState.block === 'no-machine'
+            ? t('newSession.noMachineSelected')
+            : launchState.block === 'no-path'
+                ? t('newSession.noPathSelected')
+                : t('newSession.failedToStart');
+    /** AgentInput only knows the CLI harnesses; happy-agent draws its own control row above it. */
+    const cliAgentType = agentType === 'happy-agent' ? undefined : agentType;
+    const agentLabel = agentOptions.find((option) => option.value === agentType)?.label ?? agentType;
+    /** The harness the composer asks, in the native client's own words ("Ask Claude Code"). */
+    const harnessPlaceholderName = agentType === 'happy-agent'
+        ? 'Happy'
+        : agentType === 'claude'
+            ? 'Claude Code'
+            : agentType === 'codex'
+                ? 'Codex'
+                : agentType === 'gemini'
+                    ? 'Gemini'
+                    : agentType === 'agy'
+                        ? 'Antigravity'
+                        : 'Cursor';
+    const composerPlaceholder = t('newSession.askAgent', { name: harnessPlaceholderName });
+    const targetPathLabel = selectedPath.trim() !== ''
+        ? formatPathRelativeToHome(selectedPath, selectedMachine?.metadata?.homeDir)
+        : t('newSession.noPathSelected');
+    /** The row is a value, not an error: the long "select a directory" sentence is the block reason. */
+    const configPathLabel = selectedPath.trim() !== ''
+        ? targetPathLabel
+        : t('newSession.selectDirectory');
+    const targetSummary = (
+        <NewSessionTarget
+            machineName={selectedMachineChoice?.name || selectedMachine?.metadata?.displayName || selectedMachine?.metadata?.host}
+            machineOnline={machineOnline}
+            pathLabel={targetPathLabel}
+            agentLabel={agentLabel}
+            {...(sessionType === 'worktree'
+                ? { sessionTypeLabel: t('newSession.sessionType.worktree') }
+                : {})}
+            {...(launchBlockReason ? { blockReason: launchBlockReason } : {})}
+        />
+    );
+
+    const configRows = (
+        <NewSessionConfigRows
+            machineName={selectedMachineChoice?.name || selectedMachine?.metadata?.displayName || selectedMachine?.metadata?.host || t('newSession.selectMachine')}
+            machineOnline={machineOnline}
+            onMachinePress={handleMachineClick}
+            pathLabel={configPathLabel}
+            onPathPress={handlePathClick}
+            agentLabel={agentLabel}
+            onAgentPress={handleAgentRowPress}
+            worktreeLabel={sessionType === 'worktree'
+                ? t('newSession.sessionType.worktree')
+                : t('newSession.noWorktree')}
+            onWorktreePress={handleWorktreeClick}
+            sandboxLabel={sandboxOptions.find((option) => option.key === sandboxIsolation)?.label}
+            onSandboxPress={handleSandboxRowPress}
+            {...(!machineOnline ? { offlineBody: t('newSession.failedToStart') } : {})}
+        />
+    );
 
     // Persist the current wizard state so it survives remounts and screen navigation
     // Uses debouncing to avoid excessive writes
@@ -1221,72 +1637,137 @@ function NewSessionWizard() {
         };
     }, [sessionPrompt, selectedMachineId, selectedPath, agentType, permissionMode.key, sessionType]);
 
+    const targetMenuItems: TargetMenuItem[] = targetMenu?.kind === 'machine'
+        ? machineChoices.map((choice) => {
+            const online = choice.machineIds.some((id) => machineIsReachable(machinePresence[id] ?? 'offline'));
+            return {
+                key: choice.id,
+                title: choice.name,
+                subtitle: online ? t('status.online') : t('status.offline'),
+                icon: (
+                    <View style={{
+                        width: 8,
+                        height: 8,
+                        borderRadius: 4,
+                        backgroundColor: online ? theme.colors.success : theme.colors.textSecondary,
+                    }} />
+                ),
+                checked: choice.id === selectedMachineId,
+            };
+        })
+        : targetMenu?.kind === 'path'
+            ? [
+                ...(selectedMachine?.metadata?.homeDir && !recentPaths.includes(selectedMachine.metadata.homeDir)
+                    ? [selectedMachine.metadata.homeDir, ...recentPaths]
+                    : recentPaths
+                ).map((path) => ({
+                    key: path,
+                    title: formatPathRelativeToHome(path, selectedMachine?.metadata?.homeDir),
+                    checked: path === selectedPath,
+                })),
+                {
+                    key: CUSTOM_PATH_KEY,
+                    title: t('machineLauncher.enterCustomPath'),
+                    icon: <Ionicons name="pencil-outline" size={18} color={theme.colors.text} />,
+                },
+            ]
+            : targetMenu?.kind === 'sandbox'
+                ? sandboxOptions.map((option) => ({
+                    key: option.key,
+                    title: option.label,
+                    checked: option.key === sandboxIsolation,
+                }))
+                : [];
+
     // ========================================================================
     // CONTROL A: Simpler AgentInput-driven layout (flag OFF)
     // Shows machine/path selection via chips that navigate to picker screens
     // ========================================================================
     if (!useEnhancedSessionWizard) {
         return (
-            <KeyboardAvoidingView
-                behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
-                keyboardVerticalOffset={Platform.OS === 'ios' ? Constants.statusBarHeight + useHeaderHeight() : 0}
-                style={styles.container}
-            >
-                <View style={{ flex: 1, justifyContent: 'flex-end' }}>
-                    {/* Session type selector only if experiments enabled */}
-                    {experimentsEnabled && (
-                        <View style={{ paddingHorizontal: screenWidth > 700 ? 16 : 8, marginBottom: 16 }}>
-                            <View style={{ maxWidth: layout.maxWidth, width: '100%', alignSelf: 'center' }}>
-                                <SessionTypeSelector
-                                    value={sessionType}
-                                    onChange={setSessionType}
-                                />
-                            </View>
-                        </View>
-                    )}
+            <View style={styles.screen} testID="new-session-dialog">
+                <Pressable
+                    testID="new-session-back"
+                    onPress={closeNewSession}
+                    hitSlop={8}
+                    style={[styles.backButton, { top: safeArea.top + 8 }]}
+                    accessibilityRole="button"
+                    accessibilityLabel={t('common.back')}
+                >
+                    <Ionicons name="chevron-back" size={22} color={theme.colors.text} />
+                </Pressable>
 
-                    {/* AgentInput with inline chips - sticky at bottom */}
-                    <View style={{ paddingHorizontal: screenWidth > 700 ? 16 : 8, paddingBottom: Math.max(16, safeArea.bottom) }}>
-                        <View style={{ maxWidth: layout.maxWidth, width: '100%', alignSelf: 'center' }}>
-                            <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', paddingHorizontal: 8, paddingBottom: 6 }}>
-                                <Text style={{ color: '#8E8E93', fontSize: 12, flex: 1, marginRight: 8 }} numberOfLines={2}>
-                                    {t('sessionInfo.needsDesktop')}
-                                </Text>
-                                <Switch value={requiresDesktop} onValueChange={setRequiresDesktop} />
-                            </View>
-                            <AgentInput
-                                value={sessionPrompt}
-                                onChangeText={setSessionPrompt}
-                                onSend={handleCreateSession}
-                                isSendDisabled={!canCreate}
-                                isSending={isCreating}
-                                placeholder="What would you like to work on?"
-                                autocompletePrefixes={[]}
-                                autocompleteSuggestions={async () => []}
-                                agentType={agentType}
-                                onAgentClick={handleAgentClick}
-                                permissionMode={permissionMode}
-                                availableModes={availableModes}
-                                onPermissionModeChange={handlePermissionModeChange}
-                                modelMode={modelMode}
-                                availableModels={availableModels}
-                                onModelModeChange={handleModelModeChange}
-                                maxMode={maxMode}
-                                onMaxModeChange={handleMaxModeChange}
-                                connectionStatus={connectionStatus}
-                                machineName={selectedMachine?.metadata?.displayName || selectedMachine?.metadata?.host}
-                                onMachineClick={handleMachineClick}
-                                currentPath={selectedPath}
-                                onPathClick={handlePathClick}
-                                profileId={selectedProfileId}
-                                onProfileChange={selectProfile}
-                                sandboxIsolation={sandboxIsolation}
-                                onSandboxIsolationChange={setSandboxIsolation}
-                            />
+                <KeyboardAvoidingView
+                    behavior={Platform.OS === 'ios' ? 'padding' : undefined}
+                    style={styles.screenBody}
+                >
+                    <ScrollView
+                        style={styles.blockScroll}
+                        contentContainerStyle={styles.blockArea}
+                        keyboardShouldPersistTaps="handled"
+                        showsVerticalScrollIndicator={false}
+                    >
+                        <View style={styles.block} testID="new-session-block">
+                            <Text style={styles.sessionNote}>{t('newSession.sessionNote')}</Text>
+                            {configRows}
                         </View>
+                    </ScrollView>
+
+                    <View
+                        style={[styles.composerWrap, {
+                            paddingHorizontal: screenWidth > 700 ? 0 : 4,
+                            paddingBottom: keyboardState.isVisible ? 4 : Math.max(4, safeArea.bottom - 4),
+                        }]}
+                        testID="new-session-composer"
+                    >
+                        {isCreating ? (
+                            <View style={styles.progressRow} testID="new-session-progress">
+                                <View style={styles.progressDot} />
+                                <Text style={styles.progressText} numberOfLines={1}>
+                                    {t('newSession.startingSession')}
+                                </Text>
+                            </View>
+                        ) : launchBlockReason ? (
+                            <Text style={styles.blockReason} testID="new-session-blocked">
+                                {launchBlockReason}
+                            </Text>
+                        ) : null}
+                        <AgentInput
+                            value={sessionPrompt}
+                            onChangeText={setSessionPrompt}
+                            onSend={handleCreateSession}
+                            isSendDisabled={!launchState.canCreate}
+                            isSending={isCreating}
+                            placeholder={composerPlaceholder}
+                            autocompletePrefixes={[]}
+                            autocompleteSuggestions={async () => []}
+                            agentType={cliAgentType}
+                            permissionMode={permissionMode}
+                            availableModes={availableModes}
+                            onPermissionModeChange={handlePermissionModeChange}
+                            modelMode={modelMode}
+                            availableModels={availableModels}
+                            onModelModeChange={handleModelModeChange}
+                            maxMode={maxMode}
+                            onMaxModeChange={handleMaxModeChange}
+                            profileId={selectedProfileId}
+                            onProfileChange={selectProfile}
+                        />
                     </View>
-                </View>
-            </KeyboardAvoidingView>
+                </KeyboardAvoidingView>
+                <NewSessionTargetMenu
+                    visible={targetMenu !== null}
+                    anchor={targetMenu?.anchor ?? null}
+                    title={targetMenu?.kind === 'machine'
+                        ? t('newSession.selectMachine')
+                        : targetMenu?.kind === 'sandbox'
+                            ? t('sandbox.isolationTitle')
+                            : t('newSession.selectDirectory')}
+                    items={targetMenuItems}
+                    onSelect={handleTargetMenuSelect}
+                    onClose={() => setTargetMenu(null)}
+                />
+            </View>
         );
     }
 
@@ -1313,6 +1794,7 @@ function NewSessionWizard() {
                     <View style={[
                         { maxWidth: layout.maxWidth, flex: 1, width: '100%', alignSelf: 'center' }
                     ]}>
+                        {targetSummary}
                         <View ref={profileSectionRef} style={styles.wizardContainer}>
                             {/* CLI Detection Status Banner - shows after detection completes */}
                             {selectedMachineId && cliAvailability.timestamp > 0 && selectedMachine && connectionStatus && (
@@ -1845,45 +2327,48 @@ function NewSessionWizard() {
                             </View>
 
                             <View style={{ marginBottom: 24 }}>
-                                <SearchableListSelector<typeof machines[0]>
+                                <SearchableListSelector<MachineChoice>
                                     config={{
-                                    getItemId: (machine) => machine.id,
-                                    getItemTitle: (machine) => machine.metadata?.displayName || machine.metadata?.host || machine.id,
+                                    getItemId: (choice) => choice.id,
+                                    getItemTitle: (choice) => choice.name,
                                     getItemSubtitle: undefined,
-                                    getItemIcon: (machine) => (
+                                    getItemIcon: () => (
                                         <Ionicons
                                             name="desktop-outline"
                                             size={24}
                                             color={theme.colors.textSecondary}
                                         />
                                     ),
-                                    getRecentItemIcon: (machine) => (
+                                    getRecentItemIcon: () => (
                                         <Ionicons
                                             name="time-outline"
                                             size={24}
                                             color={theme.colors.textSecondary}
                                         />
                                     ),
-                                    getItemStatus: (machine) => {
-                                        const offline = !machineIsReachable(machinePresence[machine.id] ?? 'offline');
+                                    getItemStatus: (choice) => {
+                                        const online = choice.machineIds.some((id) =>
+                                            machineIsReachable(machinePresence[id] ?? 'offline')
+                                        );
                                         return {
-                                            text: offline ? 'offline' : 'online',
-                                            color: offline ? theme.colors.status.disconnected : theme.colors.status.connected,
-                                            dotColor: offline ? theme.colors.status.disconnected : theme.colors.status.connected,
-                                            isPulsing: !offline,
+                                            text: online ? 'online' : 'offline',
+                                            color: online ? theme.colors.status.connected : theme.colors.status.disconnected,
+                                            dotColor: online ? theme.colors.status.connected : theme.colors.status.disconnected,
+                                            isPulsing: online,
                                         };
                                     },
-                                    formatForDisplay: (machine) => machine.metadata?.displayName || machine.metadata?.host || machine.id,
+                                    formatForDisplay: (choice) => choice.name,
                                     parseFromDisplay: (text) => {
-                                        return machines.find(m =>
-                                            m.metadata?.displayName === text || m.metadata?.host === text || m.id === text
+                                        return machineChoices.find(choice =>
+                                            choice.name === text || choice.id === text || choice.machineIds.includes(text)
                                         ) || null;
                                     },
-                                    filterItem: (machine, searchText) => {
-                                        const displayName = (machine.metadata?.displayName || '').toLowerCase();
-                                        const host = (machine.metadata?.host || '').toLowerCase();
+                                    filterItem: (choice, searchText) => {
                                         const search = searchText.toLowerCase();
-                                        return displayName.includes(search) || host.includes(search);
+                                        return choice.name.toLowerCase().includes(search)
+                                            || choice.machines.some(machine =>
+                                                (machine.metadata?.host || '').toLowerCase().includes(search)
+                                            );
                                     },
                                     searchPlaceholder: "Type to filter machines...",
                                     recentSectionTitle: "Recent Machines",
@@ -1895,21 +2380,23 @@ function NewSessionWizard() {
                                     allowCustomInput: false,
                                     compactItems: true,
                                 }}
-                                items={machines}
+                                items={machineChoices}
                                 recentItems={recentMachines}
-                                favoriteItems={machines.filter(m => favoriteMachines.includes(m.id))}
-                                selectedItem={selectedMachine || null}
-                                onSelect={(machine) => {
-                                    setSelectedMachineId(machine.id);
-                                    const bestPath = getRecentPathForMachine(machine.id, recentMachinePaths);
+                                favoriteItems={machineChoices.filter(choice =>
+                                    choice.machineIds.some(id => favoriteMachines.includes(id))
+                                )}
+                                selectedItem={selectedMachineChoice || null}
+                                onSelect={(choice) => {
+                                    setSelectedMachineId(choice.id);
+                                    const bestPath = getRecentPathForMachine(choice.id, recentMachinePaths, choice.machineIds);
                                     setSelectedPath(bestPath);
                                 }}
-                                onToggleFavorite={(machine) => {
-                                    const isInFavorites = favoriteMachines.includes(machine.id);
+                                onToggleFavorite={(choice) => {
+                                    const isInFavorites = choice.machineIds.some(id => favoriteMachines.includes(id));
                                     if (isInFavorites) {
-                                        setFavoriteMachines(favoriteMachines.filter(id => id !== machine.id));
+                                        setFavoriteMachines(favoriteMachines.filter(id => !choice.machineIds.includes(id)));
                                     } else {
-                                        setFavoriteMachines([...favoriteMachines, machine.id]);
+                                        setFavoriteMachines([...favoriteMachines, choice.id]);
                                     }
                                 }}
                                 />
@@ -2100,12 +2587,12 @@ function NewSessionWizard() {
                             value={sessionPrompt}
                             onChangeText={setSessionPrompt}
                             onSend={handleCreateSession}
-                            isSendDisabled={!canCreate}
+                            isSendDisabled={!launchState.canCreate}
                             isSending={isCreating}
                             placeholder="What would you like to work on?"
                             autocompletePrefixes={[]}
                             autocompleteSuggestions={async () => []}
-                            agentType={agentType}
+                            agentType={cliAgentType}
                             onAgentClick={handleAgentClick}
                             permissionMode={permissionMode}
                             availableModes={availableModes}
@@ -2115,15 +2602,8 @@ function NewSessionWizard() {
                             onModelModeChange={handleModelModeChange}
                             maxMode={maxMode}
                             onMaxModeChange={handleMaxModeChange}
-                            connectionStatus={connectionStatus}
-                            machineName={selectedMachine?.metadata?.displayName || selectedMachine?.metadata?.host}
-                            onMachineClick={handleAgentInputMachineClick}
-                            currentPath={selectedPath}
-                            onPathClick={handleAgentInputPathClick}
                             profileId={selectedProfileId}
                             onProfileChange={selectProfile}
-                            sandboxIsolation={sandboxIsolation}
-                            onSandboxIsolationChange={setSandboxIsolation}
                         />
                     </View>
                 </View>

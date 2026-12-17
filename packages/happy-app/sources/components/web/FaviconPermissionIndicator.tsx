@@ -25,8 +25,9 @@ export const FaviconPermissionIndicator = React.memo(() => {
         return sessions.some(session => {
             const isOnline = resolveSessionReach(session.id, session.metadata?.machineId, drivers).online;
 
-            const hasPermissions = session.agentState?.requests &&
-                Object.keys(session.agentState.requests).length > 0;
+            const hasPermissions = session.agentState?.requests
+                ? Object.keys(session.agentState.requests).length > 0
+                : false;
 
             return isOnline && hasPermissions;
         });

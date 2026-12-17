@@ -1,0 +1,1639 @@
+import "./styles.css";
+export { DitherChart, type DitherChartProps } from "./dither/DitherChart";
+export { DitherSparkline } from "./dither/DitherSparkline";
+export type { DitherSeries, DitherPoint, DitherColor } from "./dither/ditherTypes";
+export {
+    HappyAgentSystemMonitorProcessesPanel,
+    type HappyAgentSystemMonitorProcessesPanelProps,
+} from "./pages/surfaces/HappyAgentSystemMonitorProcessesPanel";
+
+export { happyLogoBlackUrl, happyLogoWhiteUrl } from "./assets";
+export { themeFontsLoad } from "./themeFonts";
+export {
+    ChangedFileDiff,
+    changedFileDiffModeResolve,
+    changedFileDiffModesOffered,
+    type ChangedFileDiffMode,
+    type ChangedFileDiffComment,
+    type ChangedFileDiffCommentDraft,
+    type ChangedFileDiffCommentSide,
+    type ChangedFileDiffProps,
+} from "./ChangedFileDiff";
+export {
+    ReviewComment,
+    reviewCommentPlace,
+    type ReviewCommentProps,
+    type ReviewCommentSide,
+} from "./ReviewComment";
+export {
+    ReviewStream,
+    type ReviewStreamComment,
+    type ReviewStreamCommentDraft,
+    type ReviewStreamFile,
+    type ReviewStreamProps,
+    type ReviewStreamSingleFile,
+} from "./ReviewStream";
+export { GptLiveSettings, type GptLiveSettingsProps } from "./GptLiveSettings";
+export {
+    GptLiveVoiceSettings,
+    type GptLiveVoiceSettingsProps,
+    type GptLiveVoiceSpeed,
+} from "./GptLiveVoiceSettings";
+export { GptLivePhone, type GptLivePhoneProps, type GptLivePhoneStatus } from "./GptLivePhone";
+export { GptLiveCallBar, type GptLiveCallBarProps, type GptLiveCallLevels } from "./GptLiveCallBar";
+export { CompactActivityRow, type CompactActivityRowProps } from "./CompactActivityRow";
+export { compactCount } from "./countText";
+export { CodeBlock, codeBlockLanguage, type CodeBlockProps } from "./CodeBlock";
+export { CodeEditor, type CodeEditorProps, type CodeEditorReveal } from "./CodeEditor";
+export {
+    ScrollArea,
+    type ScrollAreaProps,
+    type ScrollbarAxes,
+    type ScrollbarAxis,
+} from "./Scrollbar";
+export { CodeHighlightWorkers } from "./CodeHighlightWorkers";
+export { SplashScreen, type SplashScreenProps } from "./SplashScreen";
+export { SplashCover, type SplashCoverProps } from "./SplashCover";
+export {
+    NightSkyShader,
+    type NightSkyShaderMotion,
+    type NightSkyShaderProps,
+} from "./NightSkyShader";
+export {
+    AGENT_WORKING_STATUS_ROW_HEIGHT,
+    AgentWorkingStatus,
+    type AgentWaitStatus,
+    type AgentWorkingPhase,
+    type AgentWorkingStatusProps,
+} from "./AgentWorkingStatus";
+export { TurnSummary, type TurnSummaryProps } from "./TurnSummary";
+export { Tooltip, type TooltipAlign, type TooltipPlacement, type TooltipProps } from "./Tooltip";
+export { CopyButton, type CopyButtonProps } from "./CopyButton";
+export { ScrollingText, type ScrollingTextProps } from "./ScrollingText";
+export { TypedText, type TypedTextProps } from "./TypedText";
+export { ArrivingText, type ArrivingTextProps } from "./ArrivingText";
+export {
+    ConversationComputeEvent,
+    type ConversationComputeEventProps,
+} from "./ConversationComputeEvent";
+export { ConversationErrorCard, type ConversationErrorCardProps } from "./ConversationErrorCard";
+export { AgentDesk, type AgentDeskProps, type DeskListItem, type DeskRun } from "./AgentDesk";
+export {
+    AgentTracePanel,
+    type AgentTracePanelEntry,
+    type AgentTracePanelProps,
+    type AgentTracePanelStatus,
+} from "./AgentTracePanel";
+export {
+    AgentTraceRow,
+    type AgentTraceRowKind,
+    type AgentTraceRowProps,
+    type AgentTraceRowStatus,
+} from "./AgentTraceRow";
+export {
+    AgentRunCard,
+    type AgentRun,
+    type AgentRunAction,
+    type AgentRunCardProps,
+    type AgentRunStatus,
+    type AgentRunStep,
+} from "./AgentRunCard";
+export {
+    ApprovalCard,
+    type ApprovalCardProps,
+    type ApprovalRequest,
+    type ApprovalResolution,
+} from "./ApprovalCard";
+export {
+    AppShell,
+    APP_SHELL_PANEL_DEFAULT_WIDTH,
+    APP_SHELL_SIDEBAR_SHORTCUT,
+    type AppShellFocusedPane,
+    type AppShellProps,
+} from "./AppShell";
+export {
+    Avatar,
+    type AvatarProps,
+    type AvatarSize,
+    type AvatarTint,
+    type AvatarType,
+    type ToneName,
+} from "./Avatar";
+export {
+    ViewerStack,
+    type ViewerStackPerson,
+    type ViewerStackProps,
+    type ViewerStackTier,
+} from "./ViewerStack";
+export {
+    RepositoryStack,
+    type RepositoryStackCheckout,
+    type RepositoryStackEntry,
+    type RepositoryStackProps,
+} from "./RepositoryStack";
+export {
+    AVATAR_PLACEHOLDER_COUNT,
+    AvatarPlaceholder,
+    avatarPlaceholderIndex,
+    avatarPlaceholderStillUrl,
+    AvatarsAnimatedContext,
+    type AvatarPlaceholderProps,
+} from "./AvatarPlaceholder";
+export {
+    avatarShaderRendererStats,
+    type AvatarShaderRendererStats,
+} from "./avatarShader/avatarShaderRenderer";
+export { type ImageMark } from "./imageMark";
+export { AutomatedTag, type AutomatedTagProps } from "./AutomatedTag";
+export {
+    Badge,
+    type BadgeProps,
+    type BadgeVariant,
+    CountBadge,
+    type CountBadgeProps,
+    KeyCap,
+    type KeyCapProps,
+    ReactionChip,
+    type ReactionChipProps,
+} from "./Badge";
+export { Box, type BoxProps } from "./Box";
+export { IconTile, type IconTileProps, type IconTileSize, type IconTileTone } from "./IconTile";
+export { DevBuildMenu, type DevBuildMenuProps } from "./DevBuildMenu";
+export {
+    LivePerformanceIndicator,
+    type LivePerformanceSnapshot,
+    type LivePerformanceStore,
+} from "./LivePerformanceIndicator";
+export { Button, type ButtonProps, type ButtonSize, type ButtonVariant } from "./Button";
+export { QRCode, type QRCodeMark, type QRCodeProps } from "./QRCode";
+export { PanelHeader, type PanelHeaderProps } from "./PanelHeader";
+export { AudienceToggle, type AudienceToggleProps, type AudienceValue } from "./AudienceToggle";
+export {
+    Composer,
+    type ComposerAttachmentsOrigin,
+    composerTypingFocusAtEnd,
+    type ComposerProps,
+    ContextChips,
+    type ContextChipsProps,
+    type ContextItem,
+    type ContextKind,
+    type Mentionable,
+    MentionPicker,
+    type MentionPickerProps,
+} from "./Composer";
+export {
+    type ComposerAttachmentPreview,
+    type ComposerAttachmentPreviewKind,
+    ComposerAttachmentPreviews,
+    type ComposerAttachmentPreviewsProps,
+} from "./ComposerAttachmentPreviews";
+export {
+    ComposerModelControl,
+    type ComposerModelAccount,
+    type ComposerModelAccountUsage,
+    type ComposerModelPoolMember,
+    type ComposerModelChoice,
+    type ComposerModelControlPreview,
+    type ComposerModelControlProps,
+    type ComposerModelEffort,
+    type ComposerModelSelection,
+    type ComposerModelService,
+    type ComposerModelServicePool,
+    type ComposerModelUsage,
+    type ComposerModelUsageWatch,
+    type ComposerModelUsageWindow,
+} from "./ComposerModelControl";
+export {
+    happyAgentComposerModelControlProps,
+    happyAgentComposerModelPoolsProject,
+    happyAgentComposerModelUsageProject,
+    happyAgentComposerModelUsageWatch,
+} from "./happyAgentComposerModelControl";
+export type {
+    ConversationSwitchSource,
+    ConversationSwitchTarget,
+} from "./conversationSwitchTargets";
+export {
+    DiffSnippet,
+    type DiffLine,
+    type DiffLineKind,
+    type DiffSnippetProps,
+} from "./DiffSnippet";
+export { ToolCallPreview, type ToolCallPreviewProps } from "./ToolCallPreview";
+export type { Dimension } from "./dimensions";
+export {
+    FileTree,
+    FileTreeFamilyIcon,
+    fileTreeFamily,
+    type FileTreeCheckout,
+    type FileTreeFamily,
+    type FileTreeGitStatus,
+    type FileTreeNode,
+    type FileTreeProps,
+    type FileTreeSelectModifiers,
+} from "./FileTree";
+export {
+    FileBrowser,
+    type FileBrowserLayout,
+    type FileBrowserProps,
+    type FileBrowserScope,
+} from "./FileBrowser";
+export { FilePathLabel, type FilePathLabelProps } from "./FilePathLabel";
+export {
+    FilePreview,
+    filePreviewKind,
+    type FilePreviewContent,
+    type FilePreviewKind,
+    type FilePreviewProps,
+} from "./FilePreview";
+export {
+    ImageViewer,
+    type ImageViewerContent,
+    type ImageViewerLoadedImage,
+    type ImageViewerProps,
+} from "./ImageViewer";
+export { VideoViewer, type VideoViewerContent, type VideoViewerProps } from "./VideoViewer";
+export { FileEditor, type FileEditorProps } from "./FileEditor";
+export {
+    CLOSE_SHORTCUT,
+    commandShortcut,
+    commandShortcutMatches,
+    windowShortcutBlocked,
+    type CommandShortcut,
+    type KeyboardShortcut,
+} from "./keyboardShortcut";
+export { WindowShortcuts, type WindowShortcutAction } from "./WindowShortcuts";
+export type { HtmlPreviewFailure, HtmlPreviewProps, HtmlPreviewRenderer } from "./htmlPreview";
+export {
+    INLINE_PAGE_CONTENT_GAP,
+    INLINE_PAGE_MAX_HEIGHT,
+    INLINE_PAGE_TITLE_HEIGHT,
+    inlinePageHeight,
+    type InlinePageFit,
+    type InlinePageGeometry,
+    type InlinePagePlacement,
+    type InlinePageRender,
+} from "./inlinePageFit";
+export {
+    artifactPageAppCloseWaitScript,
+    artifactPageAppModeScript,
+    artifactPageHostObserve,
+    artifactPageHostStyle,
+    artifactPagePictureRead,
+    artifactPagePictureStyle,
+    artifactPagePictureWaitScript,
+    artifactPageScheme,
+    type ArtifactPagePicture,
+    type ArtifactPagePlacement,
+} from "./artifactPageHost";
+export { InlinePage, type InlinePageProps } from "./InlinePage";
+export type { ConversationInlinePages } from "./conversationInlinePages";
+export type { MediaWindowOpener, MediaWindowRequest } from "./mediaWindow";
+export { HtmlPreviewFrame, type HtmlPreviewFrameProps } from "./HtmlPreviewFrame";
+export { HtmlPreviewError, type HtmlPreviewErrorProps } from "./HtmlPreviewError";
+export {
+    MarkdownDocument,
+    markdownDocumentLinkPath,
+    markdownDocumentLinkTarget,
+    type MarkdownDocumentProps,
+    type MarkdownDocumentReferences,
+} from "./MarkdownDocument";
+export { MarkdownDiff, type MarkdownDiffProps } from "./MarkdownDiff";
+export {
+    markdownDiffCompute,
+    type MarkdownDiffModel,
+    type MarkdownDiffBlock,
+    type MarkdownDiffBlockquote,
+    type MarkdownDiffChange,
+    type MarkdownDiffCode,
+    type MarkdownDiffCodeLine,
+    type MarkdownDiffHeading,
+    type MarkdownDiffInlineRun,
+    type MarkdownDiffList,
+    type MarkdownDiffListItem,
+    type MarkdownDiffOpaque,
+    type MarkdownDiffParagraph,
+    type MarkdownDiffStatus,
+    type MarkdownDiffTable,
+    type MarkdownDiffTableCell,
+    type MarkdownDiffTableRow,
+} from "./markdownDiffModel";
+export {
+    fileReferenceFragment,
+    fileReferenceSplit,
+    type FileLinkOpenHandler,
+    type FileOpenHandler,
+    type FileReference,
+} from "./fileReference";
+export { MathFormula, type MathFormulaProps } from "./MathFormula";
+export { MermaidDiagram, type MermaidDiagramProps } from "./MermaidDiagram";
+export { Icon, type IconName, iconNames, type IconProps } from "./Icon";
+export {
+    Ionicon,
+    type IoniconName,
+    type IoniconProps,
+    ioniconNames,
+    Octicon,
+    type OcticonName,
+    type OcticonProps,
+    octiconNames,
+} from "./vectorIcons/VectorIcon";
+export {
+    DayDivider,
+    Message,
+    MessageList,
+    type MessageDeliveryState,
+    type MessageImage,
+    type MessageListProps,
+    type MessageListLegacyScrollPosition,
+    type MessageListScrollPosition,
+    type MessageProps,
+    type MessageReaction,
+    type MessageSegment,
+    SystemNotice,
+    type SystemNoticeSegment,
+} from "./Message";
+export {
+    messageListRowHeightCheckInstall,
+    type MessageListRowHeightMismatch,
+} from "./messageListRowHeightCheck";
+export {
+    MessageSettingsLinksContext,
+    type LinkOpenHandler,
+    type LinkOpenPlacement,
+    type MessageGenerationStatus,
+    type MessageSettingsLinks,
+} from "./MessageMarkdown";
+export {
+    type MessageHandbookPages,
+    type MessageHandbookPageView,
+    type MessageReferences,
+    type MessageReferenceView,
+} from "./messageReferences";
+export { Lightbox, type LightboxProps } from "./Lightbox";
+export {
+    ThemeScope,
+    type ScrollbarVisibility,
+    type ThemeMode,
+    type ThemeScopeProps,
+} from "./ThemeScope";
+export { haptic, type HapticSignal } from "./haptics";
+export {
+    Sidebar,
+    sidebarReorderMove,
+    type SidebarHeaderAction,
+    type SidebarItem,
+    type SidebarItemAction,
+    type SidebarNumberShortcutTarget,
+    type SidebarProps,
+    type SidebarReorder,
+    type SidebarRowsVisible,
+    type SidebarSection,
+} from "./Sidebar";
+export {
+    SidebarSectionContext,
+    SidebarSectionTail,
+    type SidebarSectionContextProps,
+    type SidebarSectionTailProps,
+} from "./SidebarSectionDetails";
+export {
+    WorkCoordinationSummary,
+    type WorkCoordinationSummaryProps,
+} from "./WorkCoordinationSummary";
+export { SidebarBugReport, type SidebarBugReportProps } from "./SidebarBugReport";
+export { SidebarFooter, type SidebarFooterProps } from "./SidebarFooter";
+export { SidebarSetupAction, type SidebarSetupActionProps } from "./SidebarSetupAction";
+export {
+    SidebarConnectionAction,
+    type SidebarConnectionActionProps,
+} from "./SidebarConnectionAction";
+export { SidebarErrorNotice, type SidebarErrorNoticeProps } from "./SidebarErrorNotice";
+export {
+    SidebarConsoleAction,
+    consoleWatchStoreNoop,
+    type ConsoleWatchEntry,
+    type ConsoleWatchSnapshot,
+    type ConsoleWatchSource,
+    type ConsoleWatchStore,
+    type SidebarConsoleActionProps,
+} from "./SidebarConsoleAction";
+export {
+    SidebarKeepAwakeMenu,
+    type SidebarKeepAwakeMenuProps,
+    type SidebarKeepAwakeMode,
+} from "./SidebarKeepAwakeMenu";
+export {
+    SidebarUpdateAction,
+    type SidebarUpdateActionProps,
+    type SidebarUpdateContributor,
+    type SidebarUpdateContributors,
+    type SidebarUpdateNotes,
+    type SidebarUpdateNotesList,
+} from "./SidebarUpdateAction";
+export {
+    DesktopStartupScreen,
+    type DesktopStartupPhase,
+    type DesktopStartupScreenProps,
+    type DesktopStartupUpdate,
+    type DesktopStartupValues,
+} from "./DesktopStartupScreen";
+export {
+    AgentActivityRow,
+    type ActivityMotion,
+    type ActivityTreatment,
+    type AgentActivityRowProps,
+} from "./AgentActivityRow";
+export {
+    AgentToolSection,
+    ToolCallsGroupedContext,
+    type AgentToolSectionProps,
+} from "./AgentToolSection";
+export {
+    conversationToolSections,
+    type ConversationToolSection,
+    type ConversationToolSectionMemory,
+    type ConversationToolSections,
+} from "./conversationToolSections";
+export { ConversationEntryView, type ConversationEntryViewProps } from "./ConversationEntryView";
+export { DelegatedAgentActivity, type DelegatedAgentActivityProps } from "./DelegatedAgentActivity";
+export { ContextMenu, type ContextMenuProps } from "./ContextMenu";
+export {
+    FileRevealContext,
+    LinkContextMenu,
+    LinkCopyContext,
+    type FileReveal,
+    type LinkContextMenuProps,
+} from "./LinkContextMenu";
+export { ContextMeter, type ContextMeterProps } from "./ContextMeter";
+export {
+    fileTreeBuild,
+    fileTreeExpanded,
+    fileTreeFlatten,
+    fileTreeRanked,
+    fileTreeVisibleFiles,
+    type FileTreeBuildEntry,
+    type FileTreeExpansion,
+} from "./fileTreeBuild";
+export { filePathMatches } from "./fileTreeSearch";
+export { fileEntriesSort, fileNameCompare, filePathCompare } from "./fileTreeSort";
+export {
+    ConversationView,
+    type ConversationViewProps,
+    type ConversationLeadingHeader,
+} from "./ConversationView";
+export {
+    ComposerFooterBar,
+    ConversationDock,
+    type ComposerFooterBarProps,
+    type ConversationDockProps,
+} from "./ConversationDock";
+export {
+    HappyAgentUserInputPrompt,
+    type HappyAgentUserInputAnswerMap,
+    type HappyAgentUserInputPromptProps,
+    type HappyAgentUserInputPromptVariant,
+} from "./HappyAgentUserInputPrompt";
+export {
+    HappyAgentControlMenu,
+    type HappyAgentControlMenuProps,
+    HappyAgentSessionControls,
+    type HappyAgentSessionControlsProps,
+} from "./HappyAgentSessionControls";
+export {
+    CommandPicker,
+    commandPickerItems,
+    type CommandPickerItem,
+    type CommandPickerProps,
+} from "./CommandPicker";
+export { HappyAgentUsagePanel, type HappyAgentUsagePanelProps } from "./HappyAgentUsagePanel";
+export { HappyAgentDevicesPanel, type HappyAgentDevicesPanelProps } from "./HappyAgentDevicesPanel";
+export {
+    HappyAgentProjectSettingsDialog,
+    type HappyAgentProjectComputeChoice,
+    type HappyAgentProjectComputeMode,
+    type HappyAgentProjectComputeSection,
+    type HappyAgentProjectSettingsDialogProps,
+    type HappyAgentProjectSetupSection,
+} from "./HappyAgentProjectSettingsDialog";
+export {
+    HappyAgentBotSettingsDialog,
+    type HappyAgentBotSettingsDialogProps,
+} from "./HappyAgentBotSettingsDialog";
+export {
+    HappyAgentCreateBotPage,
+    type HappyAgentCreateBotPageProps,
+} from "./HappyAgentCreateBotPage";
+export {
+    HappyAgentCreateTaskPage,
+    type HappyAgentCreateTaskPageProps,
+} from "./HappyAgentCreateTaskPage";
+export {
+    HappyAgentProjectCloneDialog,
+    type HappyAgentProjectCloneDialogProps,
+} from "./HappyAgentProjectCloneDialog";
+export {
+    HappyAgentTaskBrowseDialog,
+    type HappyAgentTaskBrowseDialogProps,
+    type HappyAgentTaskBrowseEntry,
+} from "./HappyAgentTaskBrowseDialog";
+export {
+    HappyAgentActivityPanel,
+    type HappyAgentActivityCompute,
+    type HappyAgentActivityPanelProps,
+    type HappyAgentActivityRepository,
+} from "./HappyAgentActivityPanel";
+export {
+    SearchField,
+    type SearchFieldEditableProps,
+    type SearchFieldOpenerProps,
+    type SearchFieldProps,
+    WindowDragRegion,
+    type WindowDragRegionProps,
+} from "./TitleBar";
+export {
+    TextField,
+    type TextFieldProps,
+    type TextFieldSize,
+    type TextFieldType,
+} from "./TextField";
+export { Select, type SelectOption, type SelectProps, type SelectSize } from "./Select";
+export {
+    SPINNER_FRAMES,
+    SPINNER_VARIANTS,
+    Spinner,
+    type SpinnerProps,
+    type SpinnerTone,
+    type SpinnerVariant,
+} from "./Spinner";
+export {
+    ShimmerText,
+    type ShimmerTextProps,
+    type ShimmerTextSweep,
+    type ShimmerTextTone,
+} from "./ShimmerText";
+export { UsageRing, type UsageRingProps, type UsageRingTone, usageRingTone } from "./UsageRing";
+export { PoolDial, type PoolDialProps, type PoolDialSize, type PoolDialStatus } from "./PoolDial";
+export { CloudPoolSummary, type CloudPoolSummaryProps } from "./CloudPoolSummary";
+export {
+    UsageHistoryChart,
+    UsageHistoryLegend,
+    type UsageHistoryChartProps,
+    type UsageHistoryLegendProps,
+    type UsageHistoryFrame,
+    type UsageHistoryPoint,
+    type UsageHistoryTone,
+} from "./UsageHistoryChart";
+export { WaitRing, type WaitRingProps, waitFinishDateLabel, waitRemainingLabel } from "./WaitRing";
+export { WorkspaceLifecycleLane, type WorkspaceLifecycleLaneProps } from "./WorkspaceLifecycleLane";
+export {
+    WorkspaceLifecycleNotice,
+    workspaceLifecycleNoticeLines,
+    type WorkspaceLifecycleNoticeProps,
+    type WorkspaceLifecycleNoticeSize,
+    type WorkspaceLifecyclePhase,
+} from "./WorkspaceLifecycleNotice";
+export { Switch, type SwitchProps, type SwitchSize } from "./Switch";
+export { Checkbox, type CheckboxProps } from "./Checkbox";
+export {
+    SegmentedControl,
+    type SegmentedControlProps,
+    type SegmentedControlSegment,
+    type SegmentedControlTag,
+    type SegmentedControlSize,
+} from "./SegmentedControl";
+export {
+    SegmentedProgress,
+    type SegmentedProgressProps,
+    type SegmentedProgressSegment,
+    type SegmentedProgressState,
+} from "./SegmentedProgress";
+export {
+    OnboardingSteps,
+    type OnboardingStepsProps,
+    type OnboardingStage,
+    type MobileOnboardingStage,
+} from "./OnboardingSteps";
+export { Banner, type BannerAction, type BannerProps, type BannerTone } from "./Banner";
+export {
+    EmptyState,
+    type EmptyStateAction,
+    type EmptyStateProps,
+    type EmptyStateSize,
+} from "./EmptyState";
+export { RenderErrorBoundary, type RenderErrorBoundaryProps } from "./RenderErrorBoundary";
+export { ViewErrorFallback, type ViewErrorFallbackProps } from "./ViewErrorFallback";
+export { SetupDrift, type SetupDriftProps } from "./SetupDrift";
+export {
+    LottieScene,
+    type LottieSceneName,
+    type LottieScenePlay,
+    type LottieSceneProps,
+} from "./LottieScene";
+export { type TabItem, Tabs, type TabsProps, type TabsSize } from "./Tabs";
+export { TabbedPane, type TabbedPaneProps } from "./TabbedPane";
+export {
+    DeferredPane,
+    type DeferredPaneCurrent,
+    type DeferredPanePending,
+    type DeferredPaneProps,
+} from "./DeferredPane";
+export { RetainedViews, type RetainedView, type RetainedViewsProps } from "./RetainedViews";
+export { BrowserGuestFrame, BrowserGuestSlot } from "./BrowserGuestFrame";
+export { TransferZone, type TransferZoneProps } from "./TransferZone";
+export {
+    TRANSFER_ZONE_ATTRIBUTE,
+    type TabTransferTarget,
+    type TransferZoneState,
+} from "./tabTransfer";
+export { Toolbar, type ToolbarProps, type ToolbarSearch } from "./Toolbar";
+export {
+    ConfirmPopover,
+    type ConfirmPopoverProps,
+    type ConfirmPopoverTone,
+} from "./ConfirmPopover";
+export { Menu, type MenuItem, type MenuProps } from "./Menu";
+export { MenuButton, type MenuButtonProps } from "./MenuButton";
+export { Modal, type ModalFrame, type ModalProps, type ModalSize, type ModalTone } from "./Modal";
+export {
+    type WindowsSandboxSetupProps,
+    type WindowsSandboxSetupState,
+} from "./WindowsSandboxSetup";
+export {
+    ModalOverlay,
+    ModalOverlayPresence,
+    useModalOverlayPresence,
+    type ModalOverlayPresenceProps,
+    type ModalOverlayPresenceState,
+    type ModalOverlayProps,
+} from "./ModalOverlay";
+export {
+    CloudSignInNoticeDialog,
+    type CloudSignInNoticeAccount,
+    type CloudSignInNoticeChiefOfStaff,
+    type CloudSignInNoticeDialogProps,
+    type CloudSignInNoticeFailure,
+    type CloudSignInNoticeTeam,
+    type CloudSignInNoticeView,
+} from "./CloudSignInNoticeDialog";
+export {
+    CloudOnboardingGitHubDialog,
+    CloudOnboardingToolDialog,
+    CloudOnboardingToolsBody,
+    type CloudOnboardingGitHubDialogProps,
+    type CloudOnboardingTool,
+    type CloudOnboardingToolDialogProps,
+    type CloudOnboardingToolForm,
+    type CloudOnboardingToolsBodyProps,
+    type CloudOnboardingToolsGitHub,
+    type CloudOnboardingToolsJob,
+} from "./CloudOnboardingTools";
+export {
+    CloudOnboardingComputerAddDialog,
+    CloudOnboardingComputerExplainerDialog,
+    type CloudOnboardingComputerCommand,
+    type CloudOnboardingComputerConnect,
+    type CloudOnboardingComputerOs,
+    type CloudOnboardingComputerReader,
+    type CloudOnboardingComputerRow,
+    type CloudOnboardingComputerRowState,
+} from "./CloudOnboardingComputer";
+export {
+    CloudOnboardingScreen,
+    type CloudOnboardingAmount,
+    type CloudOnboardingInvite,
+    type CloudOnboardingScreenProps,
+    type CloudOnboardingStep,
+    type CloudOnboardingView,
+} from "./CloudOnboardingScreen";
+export {
+    CloudOnboardingProviderMark,
+    CloudOnboardingProviderRows,
+    cloudOnboardingProviderName,
+    type CloudOnboardingProvider,
+    type CloudOnboardingProviderRow,
+} from "./CloudOnboardingProviderRows";
+export {
+    CloudOnboardingProviderDialog,
+    type CloudOnboardingProviderDialogProps,
+    type CloudOnboardingProviderDialogProvider,
+    type CloudOnboardingProviderWay,
+} from "./CloudOnboardingProviderDialog";
+export {
+    CloudConnectScreen,
+    type CloudConnectAvailability,
+    type CloudConnectJoin,
+    type CloudConnectRemembered,
+    type CloudConnectScreenProps,
+    type CloudConnectSignInMethod,
+    type CloudConnectServer,
+    type CloudConnectView,
+} from "./CloudConnectScreen";
+export { CloudInviteScreen, type CloudInviteScreenProps } from "./CloudInviteScreen";
+export {
+    HappyLinkNoticeDialog,
+    type HappyLinkNoticeDialogProps,
+    type HappyLinkNoticeView,
+} from "./HappyLinkNoticeDialog";
+export {
+    IMAGE_CROP_MAX_ZOOM,
+    imageCropClamp,
+    imageCropEdge,
+    imageCropInitial,
+    imageCropOpen,
+    imageCropPan,
+    imageCropRegion,
+    imageCropZoom,
+    type ImageCropRegion,
+    type ImageCropSize,
+    type ImageCropSource,
+    type ImageCropView,
+} from "./imageCrop";
+export {
+    PROFILE_PHOTO_CROP_FRAME,
+    PROFILE_PHOTO_CROP_STAGE,
+    ProfilePhotoCropDialog,
+    type ProfilePhotoCropDialogProps,
+    type ProfilePhotoCropSource,
+} from "./ProfilePhotoCropDialog";
+export {
+    DefaultAgentForm,
+    type DefaultAgentFormProps,
+    DEFAULT_AGENT_LUCKY_LABEL,
+} from "./DefaultAgentForm";
+export { CommandPalette, type CommandPaletteProps } from "./CommandPalette";
+export {
+    CommandPaletteResults,
+    commandPaletteResultsRows,
+    type CommandPaletteCommandRow,
+    type CommandPaletteControlRow,
+    type CommandPaletteResultsAvatar,
+    type CommandPaletteResultsProps,
+    type CommandPaletteResultsRow,
+    type CommandPaletteResultsSection,
+    type CommandPaletteRowEmphasis,
+} from "./CommandPaletteResults";
+export {
+    FormRow,
+    type FormRowAlign,
+    type FormRowDensity,
+    type FormRowLayout,
+    type FormRowProps,
+} from "./FormRow";
+export {
+    DocumentEditor,
+    documentFragmentName,
+    type DocumentEditorPresence,
+    type DocumentEditorPresencePayload,
+    type DocumentEditorProps,
+    type DocumentEditorUser,
+} from "./DocumentEditor";
+export {
+    type StatDelta,
+    StatTile,
+    type StatTileProps,
+    type StatTone,
+    type StatTrend,
+} from "./StatTile";
+export {
+    LocalOnboardingScreen,
+    localOnboardingInstallCommand,
+    localOnboardingStage,
+    type LocalOnboardingAccountAdd,
+    type LocalOnboardingAccountType,
+    type LocalOnboardingAgentSetupPhase,
+    type LocalOnboardingAssistant,
+    type LocalOnboardingAssistantConnect,
+    type LocalOnboardingAssistantOperation,
+    type LocalOnboardingBedrock,
+    type LocalOnboardingClaudeToken,
+    type LocalOnboardingAssistantId,
+    type LocalOnboardingCommandCopy,
+    type LocalOnboardingInstallShell,
+    type LocalOnboardingCustom,
+    type LocalOnboardingCustomProvider,
+    type LocalOnboardingDownload,
+    type LocalOnboardingScreenProps,
+    type LocalOnboardingView,
+} from "./LocalOnboardingScreen";
+export { OnboardingNode, type OnboardingNodeIdentity } from "./OnboardingNode";
+export {
+    ClaudeSetupTokenDialog,
+    ClaudeSetupTokenSteps,
+    claudeSetupTokenNormalize,
+    type ClaudeSetupTokenDialogProps,
+    type ClaudeSetupTokenStepsProps,
+} from "./ClaudeSetupTokenDialog";
+export {
+    PicturePicker,
+    PICTURE_PICKER_ACCEPT,
+    type PictureChoice,
+    type PicturePickerProps,
+} from "./PicturePicker";
+export {
+    ProfileSetupForm,
+    ProfileSetupScreen,
+    type ProfileSetupFormProps,
+    type ProfileSetupScreenProps,
+} from "./ProfileSetupScreen";
+export {
+    desktopMobilePairingOptionsCopy,
+    type DesktopMobilePairingOptions,
+    type DesktopMobileSetupProps,
+    type DesktopMobileSetupStep,
+} from "./DesktopMobileSetup";
+export {
+    AgentUpdateCard,
+    type AgentUpdateCardAgent,
+    type AgentUpdateCardProps,
+    type AgentUpdateCardReason,
+    type AgentUpdateCardView,
+    type AgentUpdateStep,
+} from "./AgentUpdateCard";
+export { SidebarAgentUpdate, type SidebarAgentUpdateProps } from "./SidebarAgentUpdate";
+export {
+    WelcomeAppearanceButton,
+    WelcomeScreen,
+    type WelcomeScreenBackdrop,
+    type WelcomeScreenProps,
+} from "./WelcomeScreen";
+export {
+    WelcomeChoice,
+    type WelcomeChoicePoint,
+    type WelcomeChoiceProps,
+    type WelcomeChoiceWay,
+} from "./WelcomeChoice";
+export { LiquidMetalMark, type LiquidMetalMarkProps } from "./LiquidMetalMark";
+export {
+    WelcomeDeck,
+    type WelcomeDeckProps,
+    type WelcomeDeckTint,
+    type WelcomeSlide,
+    type WelcomeSlideArt,
+} from "./WelcomeDeck";
+export {
+    SetupAssistants,
+    type SetupAgentPrompt,
+    type SetupAssistantAction,
+    type SetupAssistantEntry,
+    type SetupAssistantsProps,
+    type SetupAssistantsProvider,
+} from "./SetupAssistants";
+export { SetupCommand, type SetupCommandProps } from "./SetupCommand";
+export { SetupPrompt, type SetupPromptProps } from "./SetupPrompt";
+export { AssistantMark, type AssistantMarkName, type AssistantMarkProps } from "./AssistantMark";
+export {
+    SetupHandoff,
+    SetupPage,
+    SetupProgress,
+    type SetupPageAction,
+    type SetupPageCornerAction,
+    type SetupPageProgress,
+    type SetupPageProps,
+    type SetupProgressProps,
+} from "./SetupPage";
+export {
+    type SearchResultAvatar,
+    type SearchResultGroup,
+    type SearchResultItem,
+    SearchResults,
+    type SearchResultsProps,
+    type SearchResultsVariant,
+    type SearchResultType,
+} from "./SearchResults";
+export {
+    FileAttachment,
+    type FileAttachmentKind,
+    type FileAttachmentProps,
+    type FileAttachmentVariant,
+} from "./FileAttachment";
+export { ResultCard, type ResultCardProps } from "./ResultCard";
+export {
+    ConversationMedia,
+    MediaImageTile,
+    type ConversationMediaProps,
+    type MediaImageTileProps,
+} from "./ConversationMedia";
+export { MediaVideoTile, type MediaVideoTileProps } from "./MediaVideoTile";
+export { type EmojiItem, EmojiPicker, type EmojiPickerProps } from "./EmojiPicker";
+export { TerminalPanel, type TerminalPanelProps } from "./TerminalPanel";
+export {
+    BrowserPanel,
+    type BrowserClosure,
+    type BrowserContentProps,
+    type BrowserContentRenderer,
+    type BrowserContentTarget,
+    type BrowserController,
+    type BrowserFailure,
+    type BrowserPanelProps,
+    type BrowserRefusal,
+    type BrowserGuestOwner,
+    type BrowserStartPage,
+    type BrowserStartTool,
+} from "./BrowserPanel";
+export { WindowCover } from "./WindowOverlay";
+export { SetupCover } from "./SetupCover";
+export { ZoomIndicator } from "./ZoomIndicator";
+export { WindowZoomProvider, useWindowZoom } from "./WindowZoom";
+export {
+    HappyAgentInboxPage,
+    type HappyAgentInboxAnswerMap,
+    type HappyAgentInboxPageProps,
+} from "./pages/inbox/HappyAgentInboxPage";
+export {
+    HappyAgentUserProfilePage,
+    type HappyAgentUserProfilePageProps,
+    type HappyAgentUserProfileTaskRow,
+    type HappyAgentUserProfileView,
+} from "./pages/people/HappyAgentUserProfilePage";
+export {
+    type HappyAgentArtifactLabels,
+    type HappyAgentArtifactSourceChoice,
+} from "./pages/artifacts/artifactPresentation";
+export {
+    HappyAgentArtifactsPage,
+    type HappyAgentArtifactsPageProps,
+} from "./pages/artifacts/HappyAgentArtifactsPage";
+export {
+    HappyAgentPluginsPage,
+    type HappyAgentPluginsPageProps,
+} from "./pages/plugins/HappyAgentPluginsPage";
+export {
+    HappyAgentPluginPage,
+    HappyAgentPluginSetup,
+    type HappyAgentPluginPageProps,
+    type HappyAgentPluginSetupRefusal,
+} from "./pages/plugins/HappyAgentPluginPage";
+export {
+    HappyAgentPipelinesPage,
+    type HappyAgentPipelinesPageProps,
+} from "./pages/pipelines/HappyAgentPipelinesPage";
+export {
+    HappyAgentHandbookPage,
+    type HappyAgentHandbookPageProps,
+} from "./pages/handbook/HappyAgentHandbookPage";
+export {
+    HANDBOOK_FOLDER_ICONS,
+    handbookPath,
+    handbookTreeOf,
+    type HandbookTree,
+    type HappyAgentHandbookFolderView,
+    type HappyAgentHandbookListRow,
+} from "./pages/handbook/handbookTree";
+export {
+    HappyAgentHandbookHome,
+    type HappyAgentHandbookHomeProps,
+} from "./pages/handbook/HappyAgentHandbookHome";
+export {
+    HappyAgentHandbookFolderDialog,
+    type HappyAgentHandbookFolderDialogProps,
+} from "./pages/handbook/HappyAgentHandbookFolderDialog";
+export {
+    HappyAgentHandbookMovePicker,
+    type HappyAgentHandbookMovePickerProps,
+} from "./pages/handbook/HappyAgentHandbookMovePicker";
+export {
+    HappyAgentHandbookEditor,
+    type HappyAgentHandbookDraftSync,
+    type HappyAgentHandbookEditorContent,
+    type HappyAgentHandbookEditorProps,
+    type HappyAgentHandbookSecurityControl,
+} from "./pages/handbook/HappyAgentHandbookEditor";
+export {
+    HappyAgentHandbookReviewSheet,
+    type HappyAgentHandbookMetadataChangeView,
+    type HappyAgentHandbookReviewEntry,
+    type HappyAgentHandbookReviewSheetProps,
+} from "./pages/handbook/HappyAgentHandbookReviewSheet";
+export {
+    HappyAgentHandbookHistoryPanel,
+    type HappyAgentHandbookHistoryPanelProps,
+    type HappyAgentHandbookHistoryRow,
+} from "./pages/handbook/HappyAgentHandbookHistoryPanel";
+export {
+    HandbookFaces,
+    handbookActorName,
+    handbookNames,
+    type HappyAgentHandbookComparisonView,
+    type HappyAgentHandbookPerson,
+} from "./pages/handbook/handbookPresentation";
+export {
+    HappyAgentPipelinePage,
+    type HappyAgentPipelinePageProps,
+} from "./pages/pipelines/HappyAgentPipelinePage";
+export {
+    HappyAgentPipelineRunPage,
+    type HappyAgentPipelineRunPageProps,
+} from "./pages/pipelines/HappyAgentPipelineRunPage";
+export {
+    PipelineGraph,
+    PipelineGraphLegend,
+    PIPELINE_GRAPH_METRICS,
+    type PipelineGraphEdge,
+    type PipelineGraphNode,
+    type PipelineGraphProps,
+} from "./pages/pipelines/PipelineGraph";
+export {
+    pipelineGraphLayout,
+    type PipelineGraphLayout,
+} from "./pages/pipelines/pipelineGraphLayout";
+export { type PipelineLabels } from "./pages/pipelines/pipelinePresentation";
+export {
+    HappyAgentArtifactsPanel,
+    type HappyAgentArtifactsPanelProps,
+} from "./pages/artifacts/HappyAgentArtifactsPanel";
+export {
+    HappyAgentArtifactViewer,
+    type HappyAgentArtifactViewerProps,
+} from "./pages/artifacts/HappyAgentArtifactViewer";
+export {
+    ArtifactLivePage,
+    type ArtifactLivePageContentProps,
+    type ArtifactLivePageProps,
+    type ArtifactLiveRenderer,
+} from "./pages/artifacts/ArtifactLivePage";
+export { artifactHtmlDocument } from "./pages/artifacts/artifactHtmlDocument";
+export {
+    feedActivityText,
+    feedActorsText,
+    feedSubjectLabel,
+    type HappyAgentFeedActor,
+    type HappyAgentFeedCluster,
+    type HappyAgentFeedClusterKind,
+    type HappyAgentFeedClusterState,
+    type HappyAgentFeedCover,
+    type HappyAgentFeedEntry,
+    type HappyAgentFeedFace,
+    type HappyAgentFeedListState,
+    type HappyAgentFeedSubjectKind,
+} from "./pages/feed/feedPresentation";
+export {
+    HappyAgentFeedPage,
+    type HappyAgentFeedFilter,
+    type HappyAgentFeedPageProps,
+    type HappyAgentFeedView,
+} from "./pages/feed/HappyAgentFeedPage";
+export type { FeedScrollPosition } from "./pages/feed/FeedVirtualList";
+export { REORDERING_LIST_STATIC, ReorderingList, type ReorderingListProps } from "./ReorderingList";
+export {
+    SurfaceAvatar,
+    SurfaceMemberStack,
+    surfaceMembersText,
+    surfaceTypeIcon,
+    surfaceTypeLabel,
+    type HappyAgentSurfaceMemberView,
+    type HappyAgentSurfacePicture,
+    type HappyAgentSurfaceView,
+    type SurfaceAvatarProps,
+} from "./pages/surfaces/surfacePresentation";
+export {
+    HappyAgentSurfaceHeader,
+    type HappyAgentSurfaceHeaderProps,
+} from "./pages/surfaces/HappyAgentSurfaceHeader";
+export { HappyAgentTodoRow, type HappyAgentTodoRowProps } from "./pages/surfaces/HappyAgentTodoRow";
+export {
+    HappyAgentTodoSurfacePage,
+    type HappyAgentTodoSurfacePageProps,
+} from "./pages/surfaces/HappyAgentTodoSurfacePage";
+export {
+    HappyAgentMessagesSurfacePage,
+    type HappyAgentMessagesSurfacePageProps,
+} from "./pages/surfaces/HappyAgentMessagesSurfacePage";
+export {
+    HappyAgentDocumentSurfacePage,
+    type HappyAgentDocumentSurfaceContent,
+    type HappyAgentDocumentSurfacePageProps,
+    type HappyAgentDocumentSync,
+} from "./pages/surfaces/HappyAgentDocumentSurfacePage";
+export {
+    HappyAgentSurfaceNotMadePage,
+    type HappyAgentSurfaceNotMadePageProps,
+} from "./pages/surfaces/HappyAgentSurfaceNotMadePage";
+export {
+    HappyAgentSurfaceReferencePage,
+    type HappyAgentSurfaceReferencePageProps,
+    type HappyAgentSurfaceReferenceView,
+} from "./pages/surfaces/HappyAgentSurfaceReferencePage";
+export {
+    HappyAgentSurfaceChatPanel,
+    type HappyAgentSurfaceChatPanelProps,
+    type HappyAgentSurfaceChatPanelState,
+} from "./pages/surfaces/HappyAgentSurfaceChatPanel";
+export type {
+    HappyAgentSurfaceChatToggle,
+    HappyAgentSurfaceWidthToggle,
+} from "./pages/surfaces/HappyAgentSurfaceHeader";
+export {
+    HappyAgentCalendarSurfacePage,
+    type HappyAgentCalendarSurfacePageProps,
+} from "./pages/surfaces/HappyAgentCalendarSurfacePage";
+export {
+    HappyAgentCalendarEventPopover,
+    type HappyAgentCalendarEditorHandlers,
+    type HappyAgentCalendarEventPopoverProps,
+} from "./pages/surfaces/HappyAgentCalendarEventPopover";
+export {
+    HappyAgentCalendarMonthView,
+    type HappyAgentCalendarMonthViewProps,
+} from "./pages/surfaces/HappyAgentCalendarMonthView";
+export { CalendarSeriesNote } from "./pages/surfaces/CalendarSeriesNote";
+export {
+    HappyAgentVaultSurfacePage,
+    type HappyAgentVaultSurfacePageProps,
+} from "./pages/surfaces/vault/HappyAgentVaultSurfacePage";
+export {
+    HappyAgentCalendarWeekView,
+    type HappyAgentCalendarWeekViewProps,
+} from "./pages/surfaces/HappyAgentCalendarWeekView";
+export {
+    HappyAgentSurfaceUnsupportedPage,
+    type HappyAgentSurfaceUnsupportedPageProps,
+} from "./pages/surfaces/HappyAgentSurfaceUnsupportedPage";
+export {
+    HappyAgentSurfaceCreateDialog,
+    type HappyAgentSurfaceCreateDialogProps,
+    type HappyAgentSurfaceCreateInput,
+} from "./pages/surfaces/HappyAgentSurfaceCreateDialog";
+export { happyAgentSurfaceBackdropsPreload } from "./pages/surfaces/surfaceBackdropsPreload";
+export {
+    HappyAgentSettingsGroup,
+    HappyAgentSettingsSection,
+    HappyAgentSettingsShell,
+    type HappyAgentSettingsCategory,
+    type HappyAgentSettingsGroupProps,
+    type HappyAgentSettingsSectionProps,
+    type HappyAgentSettingsShellProps,
+} from "./pages/settings/HappyAgentSettingsShell";
+export {
+    HappyAgentTaskSettings,
+    type HappyAgentTaskSettingsProps,
+} from "./pages/settings/HappyAgentTaskSettings";
+export { HappyAgentAutoJoinSettings } from "./pages/settings/HappyAgentAutoJoinSettings";
+export {
+    HappyAgentConnectionSettingsSection,
+    type HappyAgentConnectionSettingsSectionProps,
+} from "./pages/settings/HappyAgentConnectionSettingsSection";
+export {
+    HappyAgentSurfaceSettings,
+    type HappyAgentSurfaceSettingsProps,
+} from "./pages/settings/HappyAgentSurfaceSettings";
+export {
+    HappyAgentGeneralSettings,
+    type HappyAgentAppearanceChoice,
+    type HappyAgentGeneralSettingsProps,
+    type HappyAgentLinkOpenPlacementChoice,
+    type HappyAgentScrollbarVisibilityChoice,
+} from "./pages/settings/HappyAgentGeneralSettings";
+export {
+    HappyAgentExperimentalSettings,
+    type HappyAgentExperimentalSettingsProps,
+} from "./pages/settings/HappyAgentExperimentalSettings";
+export {
+    HappyAgentProductAnalyticsSettings,
+    type HappyAgentProductAnalyticsSettingsProps,
+} from "./pages/settings/HappyAgentProductAnalyticsSettings";
+export {
+    HappyAgentAccountSettings,
+    type HappyAgentAccountSettingsProps,
+} from "./pages/settings/HappyAgentAccountSettings";
+export {
+    HappyAgentMobileSettings,
+    type HappyAgentMobileSettingsProps,
+    type HappyAgentMobileStatus,
+} from "./pages/settings/HappyAgentMobileSettings";
+export {
+    HappyAgentMobileLinkSettings,
+    happyAgentMobileLinkHeading,
+    type HappyAgentMobileLinkSettingsProps,
+} from "./pages/settings/HappyAgentMobileLinkSettings";
+export {
+    MobileDirectConnectionSection,
+    MobileDirectEmoji,
+    MobileDirectPairingPanel,
+    MobileDirectRemoveConfirmation,
+    mobileDirectPairingEngaged,
+    type MobileDirectConnectionSectionProps,
+    type MobileDirectConnector,
+    type MobileDirectConnectorState,
+    type MobileDirectDeviceClaim,
+    type MobileDirectEmojiProps,
+    type MobileDirectPairedDevice,
+    type MobileDirectPairing,
+    type MobileDirectPairingPanelProps,
+    type MobileDirectPairingStatus,
+    type MobileDirectPlatform,
+    type MobileDirectRemoval,
+    type MobileDirectRemoveConfirmationProps,
+    type MobileDirectSocketStatus,
+} from "./MobileDirectConnection";
+export {
+    MobilePairingOptions,
+    type MobilePairingOptionsLayout,
+    type MobilePairingOptionsProps,
+} from "./MobilePairingOptions";
+export {
+    MobileAccessConfirmation,
+    type MobileAccessConfirmationProps,
+    type MobileAccessConfirmationState,
+} from "./MobileAccessConfirmation";
+export {
+    HappyAgentDebugSettings,
+    type HappyAgentDebugSettingsProps,
+    type HappyAgentDebugTarget,
+} from "./pages/settings/HappyAgentDebugSettings";
+export {
+    HappyAgentConsoleWatchSettings,
+    type HappyAgentConsoleWatchSettingsProps,
+} from "./pages/settings/HappyAgentConsoleWatchSettings";
+export {
+    HappyAgentDebugLogPanel,
+    type HappyAgentDebugLogPanelEntry,
+    type HappyAgentDebugLogPanelProps,
+} from "./pages/settings/HappyAgentDebugLogPanel";
+export {
+    HappyAgentProfilerSettings,
+    type HappyAgentProfilerCapabilities,
+    type HappyAgentProfilerSettingsProps,
+    type HappyAgentProfilerStatus,
+} from "./pages/settings/HappyAgentProfilerSettings";
+export {
+    HappyAgentInstructionsSettings,
+    type HappyAgentInstructionDocument,
+    type HappyAgentInstructionLink,
+    type HappyAgentInstructionsSettingsProps,
+} from "./pages/settings/HappyAgentInstructionsSettings";
+export {
+    HappyAgentProviderSettings,
+    type HappyAgentProviderModelRow,
+    type HappyAgentProviderRow,
+    type HappyAgentProviderKeyInput,
+    type HappyAgentProviderKeyRow,
+    type HappyAgentProviderKeyState,
+    type HappyAgentProviderKeys,
+    type HappyAgentProviderSettingsProps,
+    type HappyAgentProviderStatus,
+    type HappyAgentProviderTokenEditorProps,
+} from "./pages/settings/HappyAgentProviderSettings";
+export {
+    HappyAgentProviderLogin,
+    happyAgentProviderSignInStep,
+    type HappyAgentProviderSignInDialogProps,
+    type HappyAgentProviderCredentialSourceId,
+    type HappyAgentProviderSignInCliId,
+    type HappyAgentProviderSignInFailure,
+    type HappyAgentProviderSignInFlow,
+    type HappyAgentProviderSignInMethodId,
+    type HappyAgentProviderLoginProps,
+    type HappyAgentProviderSignInRow,
+} from "./pages/settings/HappyAgentProviderSignIn";
+export {
+    happyAgentProviderAccountLine,
+    type HappyAgentProviderAccountActivity,
+    type HappyAgentProviderAccountLine,
+    type HappyAgentProviderAccountTone,
+} from "./pages/settings/happyAgentProviderAccountStatus";
+export {
+    HappyAgentCustomProviderDialog,
+    type HappyAgentCustomProviderDialogProps,
+    type HappyAgentCustomProviderModelValues,
+    type HappyAgentCustomProviderProtocolId,
+    type HappyAgentCustomProviderValues,
+} from "./pages/settings/HappyAgentCustomProviderDialog";
+export {
+    HappyAgentDangerSettings,
+    type HappyAgentDangerSettingsProps,
+} from "./pages/settings/HappyAgentDangerSettings";
+export {
+    HappyAgentInvitesDialog,
+    HappyAgentMemberDialog,
+    HappyAgentMembersSettings,
+    type HappyAgentInviteGrantView,
+    type HappyAgentInvitesDialogProps,
+    type HappyAgentInvitesStep,
+    type HappyAgentMemberDialogProps,
+    type HappyAgentInviteNoticeView,
+    type HappyAgentInviteRow,
+    type HappyAgentInviteStatus,
+    type HappyAgentMemberRow,
+    type HappyAgentMembersSettingsProps,
+} from "./pages/settings/HappyAgentMembersSettings";
+export {
+    HAPPY_AGENT_TEAM_DESCRIPTION_LIMIT,
+    HappyAgentTeamDeleteDialog,
+    HappyAgentTeamDetailsDialog,
+    HappyAgentTeamPage,
+    HappyAgentTeamPickDialog,
+    HappyAgentTeamsChoiceFields,
+    HappyAgentTeamsSettings,
+    type HappyAgentTeamCandidateRow,
+    type HappyAgentTeamChoiceRow,
+    type HappyAgentTeamDeleteDialogProps,
+    type HappyAgentTeamDetailsDialogProps,
+    type HappyAgentTeamDraftView,
+    type HappyAgentTeamKindView,
+    type HappyAgentTeamNestedRow,
+    type HappyAgentTeamPageProps,
+    type HappyAgentTeamPermissionRow,
+    type HappyAgentTeamPersonRow,
+    type HappyAgentTeamPickDialogProps,
+    type HappyAgentTeamRow,
+    type HappyAgentTeamsChoiceFieldsProps,
+    type HappyAgentTeamsSettingsProps,
+} from "./pages/settings/HappyAgentTeamsSettings";
+export {
+    HAPPY_AGENT_REPOSITORY_CREDENTIAL_NONE,
+    HappyAgentRepositoriesSettings,
+    HappyAgentRepositoryAddDialog,
+    HappyAgentRepositoryDeleteDialog,
+    HappyAgentRepositoryDialog,
+    type HappyAgentRepositoriesSettingsProps,
+    type HappyAgentRepositoryAddDialogProps,
+    type HappyAgentRepositoryCheck,
+    type HappyAgentRepositoryCredentialOption,
+    type HappyAgentRepositoryDeleteDialogProps,
+    type HappyAgentRepositoryDialogProps,
+    type HappyAgentRepositoryPlugin,
+    type HappyAgentRepositoryRow,
+} from "./pages/settings/HappyAgentRepositoriesSettings";
+export {
+    HappyAgentOnboardingSettings,
+    type HappyAgentOnboardingRequirementChoice,
+    type HappyAgentOnboardingSettingsProps,
+    type HappyAgentOnboardingStepRow,
+} from "./pages/settings/HappyAgentOnboardingSettings";
+export {
+    HappyAgentPaymentsSettings,
+    type HappyAgentPaymentsLedgerRow,
+    type HappyAgentPaymentsSettingsProps,
+} from "./pages/settings/HappyAgentPaymentsSettings";
+export {
+    HappyAgentComputeMachineAddDialog,
+    HappyAgentComputeMachineDeleteDialog,
+    HappyAgentComputeMachineDialog,
+    HappyAgentComputeSettings,
+    type HappyAgentComputeAccessName,
+    type HappyAgentComputeAddAccess,
+    type HappyAgentComputeInstallView,
+    type HappyAgentComputeJoinRequestRow,
+    type HappyAgentComputeMachineAddDialogProps,
+    type HappyAgentComputeMachineAddDraft,
+    type HappyAgentComputeMachineAddStage,
+    type HappyAgentComputeMachineAgentRow,
+    type HappyAgentComputeMachineDeleteDialogProps,
+    type HappyAgentComputeMachineDialogProps,
+    type HappyAgentComputeMachineEditDraft,
+    type HappyAgentComputeMachineRow,
+    type HappyAgentComputeMachineRowStatus,
+    type HappyAgentComputeSettingsProps,
+    type HappyAgentComputeSystemName,
+} from "./pages/settings/HappyAgentComputeSettings";
+export {
+    HAPPY_AGENT_ZONE_COLOR_LABEL,
+    HAPPY_AGENT_ZONE_DESCRIPTION_LIMIT,
+    HAPPY_AGENT_ZONE_PALETTE,
+    HappyAgentPermissionsSettings,
+    HappyAgentTeamMark,
+    HappyAgentZoneDeleteDialog,
+    HappyAgentZoneDetailsDialog,
+    HappyAgentZonePage,
+    HappyAgentZonePickDialog,
+    HappyAgentZoneMark,
+    type HappyAgentPermissionsSettingsProps,
+    type HappyAgentZoneCandidateRow,
+    type HappyAgentZoneColorName,
+    type HappyAgentZoneComputeView,
+    type HappyAgentZoneDeleteDialogProps,
+    type HappyAgentZoneDetailsDialogProps,
+    type HappyAgentZoneBotRow,
+    type HappyAgentZoneEntryRef,
+    type HappyAgentZoneInternetView,
+    type HappyAgentZoneMemberRow,
+    type HappyAgentZonePageProps,
+    type HappyAgentZonePickDialogProps,
+    type HappyAgentZoneDraftView,
+    type HappyAgentZonePersonRow,
+    type HappyAgentZoneRow,
+    type HappyAgentZoneTeamRow,
+} from "./pages/settings/HappyAgentPermissionsSettings";
+export {
+    HappyAgentZonePluginsSection,
+    HappyAgentZonePoliciesSection,
+    HappyAgentZonePolicyPage,
+    type HappyAgentZonePluginRow,
+    type HappyAgentZonePluginsSectionProps,
+    type HappyAgentZonePoliciesSectionProps,
+    type HappyAgentZonePolicyPageProps,
+    type HappyAgentZonePolicyRow,
+    type HappyAgentZonePolicyTestView,
+    type HappyAgentZoneToolRow,
+} from "./pages/settings/HappyAgentZoneAccess";
+export {
+    HappyAgentCredentialImport,
+    type HappyAgentCredentialImportProps,
+    type HappyAgentCredentialImportRow,
+    type HappyAgentCredentialImportScope,
+} from "./pages/settings/HappyAgentCredentialImport";
+export {
+    HappyAgentAiProviders,
+    type HappyAgentAiProviderBlock,
+    type HappyAgentAiProviderPool,
+    type HappyAgentAiProvidersProps,
+    type HappyAgentAiProvidersScope,
+} from "./pages/settings/HappyAgentAiProviders";
+export {
+    HappyAgentCloudAccounts,
+    HAPPY_AGENT_CLOUD_BURN_LABEL,
+    happyAgentCloudPoolDetail,
+    happyAgentCloudPoolNow,
+    happyAgentCloudPoolSentence,
+    HAPPY_AGENT_CLOUD_BURN_MEANING,
+    happyAgentCloudUsageFrame,
+    type HappyAgentCloudAccount,
+    type HappyAgentCloudAccountSeries,
+    type HappyAgentCloudAccountsProps,
+    type HappyAgentCloudAccountWindow,
+    type HappyAgentCloudForecast,
+    type HappyAgentCloudHistory,
+    type HappyAgentCloudObserved,
+    type HappyAgentCloudPool,
+    type HappyAgentCloudReset,
+    type HappyAgentCloudSeries,
+    type HappyAgentCloudStatus,
+    type HappyAgentCloudWindowId,
+} from "./pages/settings/HappyAgentCloudAccounts";
+export {
+    HappyAgentAiProviderDialogs,
+    type HappyAgentAiProviderAction,
+    type HappyAgentAiProviderCredentialRow,
+    type HappyAgentAiProviderDialogsProps,
+} from "./pages/settings/HappyAgentAiProviderDialogs";
+export {
+    HAPPY_AGENT_PROVIDER_ENDPOINT_VENDORS,
+    HappyAgentProviderAddDialog,
+    HappyAgentProviderTokenDialog,
+    type HappyAgentProviderAddDestination,
+    type HappyAgentProviderAddDestinationOption,
+    type HappyAgentProviderAddDialogProps,
+    type HappyAgentProviderAddFlow,
+    type HappyAgentProviderAddFormProps,
+    type HappyAgentProviderTokenDialogProps,
+    type HappyAgentProviderKeyVendor,
+} from "./pages/settings/HappyAgentProviderAddDialog";
+export {
+    HappyAgentProviderConnectDialog,
+    type HappyAgentProviderConnectDialogProps,
+} from "./pages/settings/HappyAgentProviderConnectDialog";
+export {
+    HappyAgentProviderAuthSelect,
+    HappyAgentProviderConnectionDialog,
+    HappyAgentProviderHeadersEditor,
+    type HappyAgentProviderAuth,
+    type HappyAgentProviderConnection,
+    type HappyAgentProviderConnectionChange,
+    type HappyAgentProviderEndpointVendor,
+    type HappyAgentProviderHeader,
+    type HappyAgentProviderHeaderRow,
+} from "./pages/settings/HappyAgentProviderConnectionFields";
+export {
+    HappyAgentFileTierSettings,
+    type HappyAgentFileTierMoveDirection,
+    type HappyAgentFileTierRow,
+    type HappyAgentFileTierSettingsProps,
+} from "./pages/settings/HappyAgentFileTierSettings";
+export {
+    HappyAgentSecretSettings,
+    type HappyAgentSecretCreateInput,
+    type HappyAgentSecretRow,
+    type HappyAgentSecretSettingsProps,
+} from "./pages/settings/HappyAgentSecretSettings";
+export { SecretValueField, type SecretValueFieldProps } from "./SecretValueField";
+export {
+    HappyAgentClusterSecretSettings,
+    type HappyAgentClusterSecretAgent,
+    type HappyAgentClusterSecretDialog,
+    type HappyAgentClusterSecretRow,
+    type HappyAgentClusterSecretSettingsProps,
+} from "./pages/settings/HappyAgentClusterSecretSettings";
+export {
+    HappyAgentClusterSecretCreateDialog,
+    HappyAgentClusterSecretDeleteDialog,
+    HappyAgentClusterSecretEditDialog,
+    type HappyAgentClusterSecretCreateDialogProps,
+    type HappyAgentClusterSecretDeleteDialogProps,
+    type HappyAgentClusterSecretEditDialogProps,
+} from "./pages/settings/HappyAgentClusterSecretDialogs";
+export {
+    happyAgentClusterSecretDraftCreate,
+    type HappyAgentClusterSecretScope,
+    type HappyAgentClusterSecretCreateDraft,
+    type HappyAgentClusterSecretCreateInput,
+    type HappyAgentClusterSecretDetails,
+    type HappyAgentClusterSecretOwner,
+    type HappyAgentClusterSecretType,
+    type HappyAgentClusterSecretUpdateInput,
+    type HappyAgentClusterSecretValueDraft,
+} from "./pages/settings/happyAgentClusterSecretDraft";
+export {
+    happyAgentClusterSecretClockAt,
+    type HappyAgentClusterSecretClock,
+} from "./pages/settings/happyAgentClusterSecretExpiry";
+export {
+    HappyCloudWebSettings,
+    type HappyCloudWebSettingsProps,
+} from "./pages/settings/HappyCloudWebSettings";
+export {
+    HappyAgentSecretCreateDialog,
+    type HappyAgentSecretCreateDialogProps,
+    type HappyAgentSecretCreateDraft,
+    type HappyAgentSecretVariableDraft,
+} from "./pages/settings/HappyAgentSecretCreateDialog";
+export {
+    HappyAgentProfileSettings,
+    type HappyAgentProfileSettingsPhoto,
+    type HappyAgentProfileSettingsProps,
+} from "./pages/settings/HappyAgentProfileSettings";
+export {
+    HappyAgentStateSettings,
+    type HappyAgentStateDocument,
+    type HappyAgentStateSettingsProps,
+} from "./pages/settings/HappyAgentStateSettings";
+export {
+    HappyAgentUsageSettings,
+    type HappyAgentUsageSettingsProps,
+    type HappyAgentUsageProviderRow,
+} from "./pages/settings/HappyAgentUsageSettings";
+export {
+    UsageActivityGrid,
+    type UsageActivityDay,
+    type UsageActivityGridProps,
+} from "./UsageActivityGrid";
+export { providerAccountName } from "./pages/settings/providerAccountName";
+export { ConnectionShell, type ConnectionShellItem } from "./ConnectionShell";
+export { ConnectionSurface } from "./ConnectionSurface";
+export {
+    WorkFloaty,
+    type WorkFloatyMark,
+    type WorkFloatyProps,
+    type WorkFloatyRow,
+    type WorkFloatyTrailing,
+} from "./WorkFloaty";
+export { ChangeStats, type ChangeStatsProps } from "./ChangeStats";
+export { FileChangeDiff, type FileChangeDiffProps } from "./FileChangeDiff";
+export { ConversationSummaryRow, type ConversationSummaryRowProps } from "./ConversationSummaryRow";
+export { InvalidMessageLine, type InvalidMessageLineProps } from "./InvalidMessageLine";
+export {
+    DataDisclosure,
+    type DataDisclosureGroup,
+    type DataDisclosureProps,
+} from "./DataDisclosure";
+export {
+    HappyAgentSystemMonitorSurfacePage,
+    type HappyAgentSystemMonitorSurfacePageProps,
+} from "./pages/surfaces/HappyAgentSystemMonitorSurfacePage";
+export {
+    localAgoTime,
+    localAgoTimeChangedAt,
+    localClockTime,
+    localDayTime,
+    localListTime,
+} from "./localTime";
+
+export { CloudWebSignInScreen, type CloudWebSignInScreenProps } from "./CloudWebSignInScreen";
+export {
+    GenUiArtifact,
+    type GenUiClusterSecretForm,
+    type GenUiClusterSecretHost,
+    type GenUiHandbookHost,
+    type GenUiPluginHost,
+    type GenUiSecretForm,
+    type GenUiSecretHost,
+} from "./genUi/GenUiArtifact";
+export type { GenUiInlineHost } from "./pages/artifacts/ArtifactInlineContent";
+export { messageSettingsPageFromHref } from "./messageReferences";
+export { GenUiMessage, type GenUiMessageHost } from "./genUi/GenUiMessage";
+export {
+    HappyAgentMemorySettings,
+    type HappyAgentMemorySettingsProps,
+    type HappyAgentMemorySettingsSelection,
+} from "./pages/settings/HappyAgentMemorySettings";
+export {
+    MemoryGraphCanvas,
+    type MemoryGraphCanvasProps,
+    type MemoryGraphEdge,
+    type MemoryGraphNode,
+} from "./memoryGraph/MemoryGraphCanvas";
+export { memoryGraphLayoutCreate, type MemoryGraphLayout } from "./memoryGraph/memoryGraphLayout";
+export {
+    GenUiRenderView,
+    type GenUiActionHandler,
+    type GenUiRenderViewProps,
+} from "./genUi/GenUiRenderView";
+export {
+    genUiActionsServed,
+    genUiRenderParse,
+    genUiRenderParseText,
+    type GenUiAction,
+    type GenUiActionType,
+    type GenUiClusterSecretPrefill,
+    type GenUiRenderDocument,
+    type GenUiSecretPrefill,
+} from "./genUi/genUiRender";

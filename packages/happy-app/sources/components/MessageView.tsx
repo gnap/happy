@@ -1,20 +1,53 @@
 import * as React from "react";
-import { View, Text, ActivityIndicator, Pressable } from "react-native";
-import { StyleSheet } from 'react-native-unistyles';
+import { View, Text, ActivityIndicator, Pressable, Platform } from "react-native";
+import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { Image } from 'expo-image';
 import { MarkdownView } from "./markdown/MarkdownView";
 import { t } from '@/text';
+import { Typography } from '@/constants/Typography';
 import { Message, UserTextMessage, AgentTextMessage, ToolCallMessage, MessageFile } from "@/sync/typesMessage";
 import { Metadata } from "@/sync/storageTypes";
 import { layout } from "./layout";
 import { ToolView } from "./tools/ToolView";
 import { AgentEvent } from "@/sync/typesRaw";
 import { sync } from '@/sync/sync';
+import * as Clipboard from 'expo-clipboard';
 import { Option } from './markdown/MarkdownView';
-import { useSetting, useOutboxEntry, storage } from "@/sync/storage";
+import { useOutboxEntry, storage } from "@/sync/storage";
 import { Ionicons } from '@expo/vector-icons';
 import { useRouter } from 'expo-router';
 import { encodeFilePathParam } from '@/utils/filePathParam';
+import { formatMessageTime } from '@/sync/messageDividers';
+import { MessageHoldOverlay, HoldAnchor } from './MessageHoldOverlay';
+import { captureRef } from 'react-native-view-shot';
+import { codeBlockTouchedRecently } from './markdown/codeSelection';
+import { hapticsLight } from './haptics';
+
+const IMAGE_ATTACHMENT_MIME_TYPES = new Set([
+  'image/png',
+  'image/jpeg',
+  'image/gif',
+  'image/webp',
+]);
+
+function isImageAttachment(file: MessageFile): boolean {
+  return IMAGE_ATTACHMENT_MIME_TYPES.has((file.mimeType ?? '').toLowerCase());
+}
+
+function formatAttachmentSize(size: number): string {
+  if (!Number.isFinite(size) || size <= 0) return '';
+  if (size >= 1024 * 1024) return `${(size / (1024 * 1024)).toFixed(1)} MB`;
+  if (size >= 1024) return `${Math.round(size / 1024)} KB`;
+  return `${size} B`;
+}
+
+function attachmentIcon(file: MessageFile): keyof typeof Ionicons.glyphMap {
+  const mime = (file.mimeType ?? '').toLowerCase();
+  if (mime === 'application/pdf') return 'document-text-outline';
+  if (mime.includes('zip') || mime.includes('compressed') || mime.includes('tar')) return 'archive-outline';
+  if (mime.startsWith('text/') || mime.includes('json') || mime.includes('xml')) return 'document-outline';
+  return 'document-attach-outline';
+}
 
 /**
  * What pressing a file path in a message does: open the file viewer for this session.
@@ -40,7 +73,53 @@ export const MessageView = React.memo(function MessageView(props: {
   metadata: Metadata | null;
   sessionId: string;
   getMessageById?: (id: string) => Message | null;
+  /** The harness has accepted this prompt but its turn has not started yet. */
+  queued?: boolean;
 }) {
+  const [hovered, setHovered] = React.useState(false);
+  const [hold, setHold] = React.useState<{ text: string; anchor: HoldAnchor; snapshot?: { uri: string; width: number; height: number } } | null>(null);
+  const showTime = Platform.OS !== 'web' || hovered;
+  const hoverProps = Platform.OS === 'web'
+    ? ({
+        onPointerEnter: () => setHovered(true),
+        onPointerLeave: () => setHovered(false),
+      } as any)
+    : undefined;
+  const containerRef = React.useRef<View>(null);
+  const onLongPressCopy = React.useCallback(async (text: string, eventOrAnchor: any) => {
+    if (!text) return;
+    // A code block's long press belongs to native text selection, not the message hold.
+    if (codeBlockTouchedRecently()) return;
+    hapticsLight();
+    const given = eventOrAnchor && typeof eventOrAnchor.x === 'number' && typeof eventOrAnchor.y === 'number'
+      ? eventOrAnchor as HoldAnchor
+      : null;
+    let anchor: HoldAnchor = given ?? {
+      x: eventOrAnchor?.nativeEvent?.pageX ?? 0,
+      y: eventOrAnchor?.nativeEvent?.pageY ?? 0,
+      width: 0,
+      height: 0,
+    };
+    const node = containerRef.current;
+    if (!given && node) {
+      anchor = await new Promise<HoldAnchor>((resolve) => {
+        node.measureInWindow((x, y, width, height) => resolve({ x, y, width, height }));
+      });
+    }
+    // The official client lifts a snapshot of the message block, so the lifted card keeps the
+    // exact markdown/tool layout instead of re-rendering a plain text approximation. Capture
+    // before the row is hidden; the transform fallback in the overlay covers web and failures.
+    let snapshot: { uri: string; width: number; height: number } | undefined;
+    if (Platform.OS !== 'web' && node && anchor.width > 0 && anchor.height > 0) {
+      try {
+        const uri = await captureRef(node, { format: 'png', quality: 1, result: 'tmpfile' });
+        snapshot = { uri, width: anchor.width, height: anchor.height };
+      } catch {
+        // Keep the text card; a failed capture must not make the message un-liftable.
+      }
+    }
+    setHold({ text, anchor, snapshot });
+  }, []);
   if (props.message.kind === 'tool-call') {
     const name = (props.message as any).tool?.name;
     if (name === 'TaskCreate' || name === 'TaskUpdate' || name === 'TaskGet' || name === 'TaskList') {
@@ -48,15 +127,26 @@ export const MessageView = React.memo(function MessageView(props: {
     }
   }
   return (
-    <View style={styles.messageContainer} renderToHardwareTextureAndroid={true}>
+    <View ref={containerRef} style={[styles.messageContainer, hold !== null && { opacity: 0 }]} renderToHardwareTextureAndroid={true} {...hoverProps}>
       <View style={styles.messageContent}>
         <RenderBlock
           message={props.message}
           metadata={props.metadata}
           sessionId={props.sessionId}
           getMessageById={props.getMessageById}
+          showTime={showTime}
+          onLongPressCopy={onLongPressCopy}
+          queued={props.queued}
         />
       </View>
+      <MessageHoldOverlay
+        visible={hold !== null}
+        text={hold?.text ?? ''}
+        anchor={hold?.anchor ?? { x: 0, y: 0, width: 0, height: 0 }}
+        snapshot={hold?.snapshot}
+        align={props.message.kind === 'user-text' ? 'right' : 'left'}
+        onClose={() => setHold(null)}
+      />
     </View>
   );
 });
@@ -67,13 +157,27 @@ function RenderBlock(props: {
   metadata: Metadata | null;
   sessionId: string;
   getMessageById?: (id: string) => Message | null;
+  showTime: boolean;
+  onLongPressCopy: (text: string, event: any) => void;
+  queued?: boolean;
 }): React.ReactElement {
   switch (props.message.kind) {
     case 'user-text':
-      return <UserTextBlock message={props.message} sessionId={props.sessionId} />;
+      return <UserTextBlock message={props.message} sessionId={props.sessionId} onLongPressCopy={props.onLongPressCopy} queued={props.queued} />;
 
     case 'agent-text':
-      return <AgentTextBlock message={props.message} sessionId={props.sessionId} />;
+      // Desktop's settled turn owns the copy action on its Completed line; drawing the inline
+      // meta row too put two copy buttons under the same answer. New iOS keeps its inline row.
+      return <AgentTextBlock
+        message={props.message}
+        sessionId={props.sessionId}
+        showTime={props.showTime}
+        onLongPressCopy={props.onLongPressCopy}
+        hideCopy={Platform.OS === 'web'
+          || Platform.OS === 'macos'
+          || props.metadata?.flavor === 'happy-agent'
+          || props.metadata?.flavor === 'happy'}
+      />;
 
     case 'tool-call':
       return <ToolCallBlock
@@ -97,9 +201,24 @@ function RenderBlock(props: {
 function UserTextBlock(props: {
   message: UserTextMessage;
   sessionId: string;
+  onLongPressCopy: (text: string, event: any) => void;
+  queued?: boolean;
 }) {
+  const { theme } = useUnistyles();
   const outbox = useOutboxEntry(props.message.localId);
   const onFilePress = useFilePress(props.sessionId);
+  const copyText = props.message.displayText || props.message.text || '';
+  const bubbleRef = React.useRef<View>(null);
+  const handleLongPress = React.useCallback((event: any) => {
+    const node = bubbleRef.current;
+    if (!node) {
+      props.onLongPressCopy(copyText, event);
+      return;
+    }
+    node.measureInWindow((x, y, width, height) => {
+      props.onLongPressCopy(copyText, { x, y, width, height });
+    });
+  }, [copyText, props.onLongPressCopy]);
   const isSending = outbox?.status === 'sending';
   const isAcked = outbox?.status === 'acked';
   const isDelivered = outbox?.status === 'delivered';
@@ -125,46 +244,105 @@ function UserTextBlock(props: {
     }
   }, [props.message.localId]);
 
+  const isQueued = props.queued === true;
   return (
-    <View style={styles.userMessageContainer}>
+    <View style={[styles.userMessageContainer, isQueued && styles.userMessageContainerQueued]}>
       <View style={styles.userMessageRow}>
-        {/* Status indicator to the left of the bubble */}
-        {isSending && (
-          <ActivityIndicator size="small" color="#8E8E93" style={styles.sendingSpinner} />
-        )}
-        {isAcked && (
-          <Ionicons name="time-outline" size={14} color="#FF9500" style={styles.ackedIcon} />
-        )}
-        {isDelivered && (
-          <Ionicons name="checkmark-circle" size={14} color="#34C759" style={styles.ackedIcon} />
-        )}
-        {isFailed && (
-          <Pressable onPress={handleRetry} style={styles.retryButton} hitSlop={8}>
-            <Ionicons name="alert-circle" size={18} color="#FF3B30" />
-          </Pressable>
-        )}
-        <View style={[styles.userMessageBubble, isSending && styles.userMessageBubbleSending, (isAcked || isDelivered) && styles.userMessageBubbleAcked]}>
+        <Pressable
+          ref={bubbleRef}
+          testID={`user-message-bubble-${props.message.id}`}
+          accessibilityState={{ busy: isQueued || undefined }}
+          onLongPress={handleLongPress}
+          delayLongPress={400}
+          style={[styles.userMessageBubble, isSending && styles.userMessageBubbleSending, isQueued && styles.userMessageBubbleQueued]}
+        >
           {props.message.meta?.origin === 'peer' && (
             <Text style={styles.peerMessageLabel}>{t('session.peerMessage')}</Text>
           )}
           {props.message.files && props.message.files.length > 0 && (
             <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 4, marginBottom: 4 }}>
               {props.message.files.map((file, i) => (
-                <Image
-                  key={i}
-                  source={{ uri: `data:${file.mimeType};base64,${file.data}` }}
-                  style={{ width: 120, height: 120, borderRadius: 8 }}
-                  contentFit="cover"
-                />
+                isImageAttachment(file) ? (
+                  <Image
+                    key={i}
+                    testID={`user-attachment-image-${i}`}
+                    source={{ uri: `data:${file.mimeType};base64,${file.data}` }}
+                    style={{ width: 120, height: 120, borderRadius: 8 }}
+                    contentFit="cover"
+                  />
+                ) : (
+                  <View
+                    key={i}
+                    testID={`user-attachment-file-${i}`}
+                    accessibilityLabel={file.name || 'Attachment'}
+                    style={{
+                      width: 240,
+                      maxWidth: '100%',
+                      flexDirection: 'row',
+                      alignItems: 'center',
+                      gap: 10,
+                      paddingHorizontal: 10,
+                      paddingVertical: 8,
+                      borderRadius: 10,
+                      backgroundColor: theme.colors.surface,
+                    }}
+                  >
+                    <View style={{
+                      width: 34,
+                      height: 34,
+                      borderRadius: 8,
+                      alignItems: 'center',
+                      justifyContent: 'center',
+                      backgroundColor: theme.colors.surfacePressed,
+                    }}>
+                      <Ionicons name={attachmentIcon(file)} size={19} color={theme.colors.textSecondary} />
+                    </View>
+                    <View style={{ flex: 1, minWidth: 0 }}>
+                      <Text numberOfLines={1} ellipsizeMode="middle" style={{ fontSize: 14, color: theme.colors.text, ...Typography.ui('medium') }}>
+                        {file.name}
+                      </Text>
+                      <Text numberOfLines={1} style={{ marginTop: 1, fontSize: 11, color: theme.colors.textSecondary, ...Typography.ui('regular') }}>
+                        {formatAttachmentSize(file.size)}
+                      </Text>
+                    </View>
+                  </View>
+                )
               ))}
             </View>
           )}
           <MarkdownView
-            markdown={props.message.displayText || props.message.text || ''}
+            markdown={copyText}
             onOptionPress={handleOptionPress}
             onFilePress={onFilePress}
+            selectable={false}
           />
-        </View>
+          {/* Telegram's own-bubble foot: the clock, time and delivery mark
+              stay inside the bubble, after the words. */}
+          <View style={styles.userFoot}>
+            <Text style={styles.userFootTime}>{formatMessageTime(props.message.createdAt, undefined, t('time.yesterday'))}</Text>
+            {isFailed ? (
+              <Pressable onPress={handleRetry} hitSlop={8} style={styles.userDeliveryMark}>
+                <Ionicons name="alert-circle" size={13} color={theme.colors.textDestructive} />
+              </Pressable>
+            ) : isQueued ? (
+              <View style={styles.userDeliveryMark}>
+                <Ionicons name="time-outline" size={12} color={theme.colors.textSecondary} />
+              </View>
+            ) : isSending ? (
+              <View style={styles.userDeliveryMark}>
+                <Ionicons name="time-outline" size={12} color={theme.colors.textSecondary} />
+              </View>
+            ) : isAcked ? (
+              <View style={styles.userDeliveryMark}>
+                <Ionicons name="checkmark" size={13} color={theme.colors.textSecondary} />
+              </View>
+            ) : (
+              <View style={styles.userDeliveryMark}>
+                <Ionicons name="checkmark-done" size={15} color={theme.colors.textSecondary} />
+              </View>
+            )}
+          </View>
+        </Pressable>
       </View>
     </View>
   );
@@ -194,15 +372,21 @@ function isHiddenSystemToolResultText(text: string): boolean {
 function AgentTextBlock(props: {
   message: AgentTextMessage;
   sessionId: string;
+  showTime: boolean;
+  onLongPressCopy: (text: string, event: any) => void;
+  /** Happy Agent's closing status row carries the copy action, as desktop and native do. */
+  hideCopy?: boolean;
 }) {
-  const experiments = useSetting('experiments');
+  const { theme } = useUnistyles();
   const onFilePress = useFilePress(props.sessionId);
   const handleOptionPress = React.useCallback((option: Option) => {
     sync.sendMessage(props.sessionId, option.title);
   }, [props.sessionId]);
 
-  // Hide thinking messages unless experiments is enabled
-  if (props.message.isThinking && !experiments) {
+  // Thinking is private model state. The desktop client does not draw it, and a mobile client
+  // must not spend a reader's screen or bandwidth on it; the transcript's status line already
+  // says the turn is thinking.
+  if (props.message.isThinking) {
     return null;
   }
   if (isHiddenSystemToolResultText(props.message.text)) {
@@ -219,10 +403,52 @@ function AgentTextBlock(props: {
     );
   }
 
+  const blockRef = React.useRef<View>(null);
+  const handleLongPress = React.useCallback((event: any) => {
+    const node = blockRef.current;
+    if (!node) {
+      props.onLongPressCopy(props.message.text, event);
+      return;
+    }
+    node.measureInWindow((x, y, width, height) => {
+      props.onLongPressCopy(props.message.text, { x, y, width, height });
+    });
+  }, [props.message.text, props.onLongPressCopy]);
   return (
-    <View style={[styles.agentMessageContainer, props.message.isThinking && { opacity: 0.3 }]}>
-      <MarkdownView markdown={props.message.text} onOptionPress={handleOptionPress} onFilePress={onFilePress} />
-    </View>
+    <Pressable
+      ref={blockRef}
+      testID={`agent-message-block-${props.message.id}`}
+      onLongPress={handleLongPress}
+      delayLongPress={400}
+      style={[styles.agentMessageContainer, props.message.isThinking && { opacity: 0.3 }]}
+    >
+      {/* The hold menu carries Copy and Select; Select opens the in-place
+          selection card, not a pushed page. */}
+      <View style={props.hideCopy ? styles.happyClosingBody : undefined}>
+        <MarkdownView
+          markdown={props.message.text}
+          onOptionPress={handleOptionPress}
+          onFilePress={onFilePress}
+          selectable={false}
+        />
+      </View>
+      {!props.hideCopy && (
+        <View style={styles.agentMetaRow}>
+          <Pressable
+            onPress={() => { void Clipboard.setStringAsync(props.message.text); }}
+            hitSlop={10}
+            style={({ pressed }) => [styles.copyButton, { opacity: pressed ? 0.5 : 0.55 }]}
+            accessibilityRole="button"
+            accessibilityLabel={t('common.copy')}
+          >
+            <Ionicons name="copy-outline" size={16} color={theme.colors.text} />
+          </Pressable>
+          {Platform.OS === 'web' && props.showTime && (
+            <Text style={styles.asideTime}>{formatMessageTime(props.message.createdAt, undefined, t('time.yesterday'))}</Text>
+          )}
+        </View>
+      )}
+    </Pressable>
   );
 }
 
@@ -230,8 +456,8 @@ function AgentEventBlock(props: {
   event: AgentEvent;
   metadata: Metadata | null;
 }) {
-  // Session protocol turn-end maps to ready; reducer filters it but guard here so nothing is rendered if it ever appears
-  if (props.event.type === 'ready') {
+  // Turn boundaries are grouping data, not rows of their own.
+  if (props.event.type === 'ready' || props.event.type === 'turn-start' || props.event.type === 'queue' || props.event.type === 'prompt-state') {
     return null;
   }
   if (props.event.type === 'switch') {
@@ -245,6 +471,28 @@ function AgentEventBlock(props: {
     return (
       <View style={styles.agentEventContainer}>
         <Text style={styles.agentEventText}>{props.event.message}</Text>
+      </View>
+    );
+  }
+  if (props.event.type === 'safeguard') {
+    const ev = props.event;
+    const unknownModel = t('message.safeguardUnknownModel');
+    const headline = ev.kind === 'fallback'
+      ? t('message.safeguardFallback', {
+          original: ev.originalModel ?? unknownModel,
+          fallback: ev.fallbackModel ?? unknownModel,
+        })
+      : ev.originalModel
+        ? t('message.safeguardStopped', { model: ev.originalModel })
+        : ev.detail ?? t('message.safeguardStoppedUnknown');
+    return (
+      <View style={styles.agentEventContainer}>
+        <Text style={styles.agentEventText}>{headline}</Text>
+        {ev.explanation ? (
+          <Text style={styles.agentEventDetail}>
+            {t('message.safeguardReason', { reason: ev.explanation })}
+          </Text>
+        ) : null}
       </View>
     );
   }
@@ -283,7 +531,7 @@ function ToolCallBlock(props: {
     return null;
   }
   return (
-    <View style={styles.toolContainer}>
+    <View testID={`tool-message-${props.message.id}`} style={styles.toolContainer}>
       <ToolView
         tool={props.message.tool}
         metadata={props.metadata}
@@ -296,6 +544,17 @@ function ToolCallBlock(props: {
 }
 
 const styles = StyleSheet.create((theme) => ({
+  /** The native Copy card lifts the message it belongs to; the row stays in
+      place for layout, but reads as raised while the card is open. */
+  messageLifted: {
+    transform: [{ scale: 1.02 }],
+    zIndex: 10,
+    shadowColor: '#000',
+    shadowOffset: { width: 0, height: 8 },
+    shadowOpacity: 0.12,
+    shadowRadius: 16,
+    elevation: 8,
+  },
   messageContainer: {
     flexDirection: 'row',
     justifyContent: 'center',
@@ -304,22 +563,30 @@ const styles = StyleSheet.create((theme) => ({
     flexDirection: 'column',
     flexGrow: 1,
     flexBasis: 0,
-    maxWidth: layout.maxWidth,
   },
   userMessageContainer: {
     maxWidth: '100%',
     alignItems: 'flex-end',
-    paddingHorizontal: 16,
-    marginBottom: 12,
+    paddingLeft: 16,
+    // New iOS keeps the native compact gutter; only the desktop shell carries desktop's
+    // wider user/assistant asymmetry.
+    paddingRight: (Platform.OS === 'web' || Platform.OS === 'macos') ? 14 : 16,
+    marginBottom: 14,
   },
   userMessageRow: {
     flexDirection: 'row',
     alignItems: 'center',
     maxWidth: '100%',
     gap: 6,
+    // Desktop's own bubble lives in the right-aligned 76% of the content column; its left
+    // edge stays clear of the assistant prose's 30px start instead of running up against it.
+    ...((Platform.OS === 'web' || Platform.OS === 'macos')
+      ? { width: '100%', justifyContent: 'flex-end' }
+      : {}),
   },
   userMessageBubble: {
     backgroundColor: theme.colors.userMessageBackground,
+    maxWidth: (Platform.OS === 'web' || Platform.OS === 'macos') ? '76%' : '100%',
     paddingHorizontal: 12,
     paddingVertical: 4,
     borderRadius: 12,
@@ -335,22 +602,39 @@ const styles = StyleSheet.create((theme) => ({
   userMessageBubbleSending: {
     opacity: 0.55,
   },
-  userMessageBubbleAcked: {
-    backgroundColor: 'rgba(52, 199, 89, 0.10)',
-    borderLeftWidth: 3,
-    borderLeftColor: '#34C759',
+  userMessageContainerQueued: {
+    opacity: 0.62,
   },
-  ackedIcon: {
-    marginRight: 4,
+  userMessageBubbleQueued: {
+    borderWidth: 1,
+    borderColor: theme.colors.box.warning.border,
+    backgroundColor: theme.colors.box.warning.background,
   },
-  sendingSpinner: {},
-  retryButton: {
+  userFoot: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    alignSelf: 'flex-end',
+    gap: 5,
+    height: 14,
+    marginTop: 1,
+  },
+  userFootTime: {
+    fontSize: 11,
+    lineHeight: 14,
+    color: theme.colors.textSecondary,
+    ...Typography.mono('regular'),
+  },
+  userDeliveryMark: {
+    width: 14,
+    height: 14,
     alignItems: 'center',
     justifyContent: 'center',
   },
   agentMessageContainer: {
-    marginHorizontal: 16,
-    marginBottom: 12,
+    marginLeft: 16,
+    // Desktop closes an assistant message 64px from the column edge; the user bubble only 28px.
+    marginRight: (Platform.OS === 'web' || Platform.OS === 'macos') ? 50 : 16,
+    marginBottom: 10,
     borderRadius: 16,
     // The full width of the feed, not the width of the widest thing inside.
     //
@@ -361,6 +645,30 @@ const styles = StyleSheet.create((theme) => ({
     // text beside it, and why its cells wrapped in a sliver.
     alignSelf: 'stretch',
   },
+  agentMetaRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    marginTop: 4,
+  },
+  /** Desktop's closing message has no gap between its author line and prose; the
+      markdown block's own 8px top margin is what the identity row already accounts for.
+      New iOS draws no identity row above normal turns, so it keeps its own spacing. */
+  happyClosingBody: {
+    marginTop: (Platform.OS === 'web' || Platform.OS === 'macos') ? -8 : 0,
+  },
+  copyButton: {
+    width: 20,
+    height: 20,
+    alignItems: 'flex-start',
+    justifyContent: 'center',
+  },
+  asideTime: {
+    fontSize: 11,
+    lineHeight: 22,
+    color: theme.colors.textSecondary,
+    ...Typography.mono('regular'),
+  },
   agentEventContainer: {
     marginHorizontal: 8,
     alignItems: 'center',
@@ -369,9 +677,19 @@ const styles = StyleSheet.create((theme) => ({
   agentEventText: {
     color: theme.colors.agentEventText,
     fontSize: 14,
+    textAlign: 'center',
+  },
+  agentEventDetail: {
+    color: theme.colors.agentEventText,
+    fontSize: 12,
+    marginTop: 4,
+    textAlign: 'center',
+    opacity: 0.75,
   },
   toolContainer: {
-    marginHorizontal: 8,
+    marginLeft: 8,
+    // Cards attend the assistant lane: 12px past the prose edge, like desktop code blocks.
+    marginRight: (Platform.OS === 'web' || Platform.OS === 'macos') ? 38 : 8,
   },
   debugText: {
     color: theme.colors.agentEventText,

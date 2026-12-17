@@ -139,6 +139,9 @@ export function buildSandboxRuntimeConfig(
     return {
         allowPty: true,
         enableWeakerNetworkIsolation,
+        // macOS uses Seatbelt profiles that handle globs directly and never invokes ripgrep,
+        // but the runtime still checks for a configured rg binary before initializing.
+        ...(platform() === 'darwin' ? { ripgrep: { command: 'true' } } : {}),
         network,
         filesystem: {
             denyRead: resolvePaths(sandboxConfig.denyReadPaths, sessionPath),

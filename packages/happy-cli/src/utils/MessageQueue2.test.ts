@@ -46,6 +46,21 @@ describe('MessageQueue2', () => {
         expect(queue.size()).toBe(0);
     });
 
+    it('keeps each App prompt separate so its metadata survives the queue', async () => {
+        const queue = new MessageQueue2<string>(mode => mode);
+        queue.push('prompt a', 'local', { meta: { appMessageId: 'app-a' }, files: [] });
+        queue.push('prompt b', 'local', { meta: { appMessageId: 'app-b' }, files: [] });
+
+        const first = await queue.waitForMessagesAndGetAsString();
+        expect(first?.message).toBe('prompt a');
+        expect((first?.meta as { meta?: { appMessageId?: string } })?.meta?.appMessageId).toBe('app-a');
+        expect(queue.size()).toBe(1);
+
+        const second = await queue.waitForMessagesAndGetAsString();
+        expect(second?.message).toBe('prompt b');
+        expect((second?.meta as { meta?: { appMessageId?: string } })?.meta?.appMessageId).toBe('app-b');
+    });
+
     it('should handle complex mode objects', async () => {
         interface Mode {
             type: string;
@@ -538,6 +553,22 @@ describe('MessageQueue2', () => {
         const batch = await queue.waitForMessagesAndGetAsString();
         expect(batch?.message).toBe('bridge');
         expect(batch?.meta).toEqual({ bridgeTurn: { msgId: 'bridge-1' } });
+    });
+
+    it('reports the reduced depth when claiming an inbox turn', () => {
+        // The App renders its queued badge from these frames. A dequeue that did not notify left
+        // the last reported depth in place, so a session with nothing pending kept drawing a
+        // backlog after `tryConsumeIsolated` had already taken the only item.
+        const queue = new MessageQueue2<{ type: string }>((mode) => mode.type);
+        const sizes: number[] = [];
+        queue.setOnSizeChange((size) => sizes.push(size));
+
+        queue.pushIsolated('', { type: 'A' }, { a2aInboxTurn: true });
+        queue.pushIsolated('', { type: 'A' }, { a2aInboxTurn: true });
+        expect(sizes).toEqual([1, 2]);
+
+        expect(queue.tryConsumeIsolated()).not.toBeNull();
+        expect(sizes).toEqual([1, 2, 0]);
     });
 
     it('should claim only A2A inbox turns and leave the rest queued', async () => {

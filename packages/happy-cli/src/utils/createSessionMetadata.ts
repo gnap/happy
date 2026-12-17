@@ -144,6 +144,8 @@ export function createSessionMetadata(opts: CreateSessionMetadataOptions): Sessi
         ...(opts.sessionTag ? { sessionUid: resolveSessionUid(opts.sessionTag) } : {}),
         lifecycleState: 'running',
         lifecycleStateSince: Date.now(),
+        expectedStatus: 'online',
+        expectedStatusSince: Date.now(),
         flavor: opts.flavor,
         sandbox: opts.sandbox?.enabled ? opts.sandbox : null,
         dangerouslySkipPermissions: opts.dangerouslySkipPermissions ?? null,

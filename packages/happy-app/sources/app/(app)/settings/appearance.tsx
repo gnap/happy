@@ -31,6 +31,7 @@ export default function AppearanceSettingsScreen() {
     const [avatarStyle, setAvatarStyle] = useSettingMutable('avatarStyle');
     const [showFlavorIcons, setShowFlavorIcons] = useSettingMutable('showFlavorIcons');
     const [compactSessionView, setCompactSessionView] = useSettingMutable('compactSessionView');
+    const [sessionListGrouping, setSessionListGrouping] = useSettingMutable('sessionListGrouping');
     const [themePreference, setThemePreference] = useLocalSettingMutable('themePreference');
     const [preferredLanguage] = useSettingMutable('preferredLanguage');
     
@@ -121,6 +122,13 @@ export default function AppearanceSettingsScreen() {
 
             {/* Display Settings */}
             <ItemGroup title={t('settingsAppearance.display')} footer={t('settingsAppearance.displayDescription')}>
+                <Item
+                    testID="settings-appearance-grouping"
+                    title={t('session.groupingTitle')}
+                    icon={<Ionicons name="filter-outline" size={29} color="#5856D6" />}
+                    detail={sessionListGrouping === 'project' ? t('session.groupByProject') : t('session.flatList')}
+                    onPress={() => setSessionListGrouping(sessionListGrouping === 'project' ? 'flat' : 'project')}
+                />
                 <Item
                     title={t('settingsAppearance.compactSessionView')}
                     subtitle={t('settingsAppearance.compactSessionViewDescription')}

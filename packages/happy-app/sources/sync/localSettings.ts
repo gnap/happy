@@ -19,6 +19,10 @@ export const LocalSettingsSchema = z.object({
     lastUsedModelMode: z.string().nullable().describe('Last selected model mode for new sessions (device-local, not synced)'),
     lastUsedMaxMode: z.boolean().describe('Last Cursor max mode toggle for new sessions (device-local, not synced)'),
     channelPriority: z.array(z.enum(['lan', 'relay', 'server'])).describe('Enabled session channels in preference order (device-local debug setting)'),
+    /** Dev-only: log frame intervals while a conversation is open (the native perf lane reads them). */
+    perfFrameProbe: z.boolean().describe('Log JS frame pacing while a chat is open (device-local debug setting)'),
+    // Null means the layout's own default (open on touch, closed on the desktop shell until toggled).
+    activityRailOpen: z.boolean().nullable().describe('Whether the right activity sidebar is open'),
 });
 
 //
@@ -45,6 +49,8 @@ export const localSettingsDefaults: LocalSettings = {
     lastUsedModelMode: null,
     lastUsedMaxMode: false,
     channelPriority: ['lan', 'relay', 'server'],
+    perfFrameProbe: false,
+    activityRailOpen: null,
 };
 Object.freeze(localSettingsDefaults);
 

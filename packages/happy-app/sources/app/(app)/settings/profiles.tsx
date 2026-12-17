@@ -1,19 +1,21 @@
 import React from 'react';
-import { View, Text, Pressable, ScrollView, KeyboardAvoidingView, Platform } from 'react-native';
+import { View, KeyboardAvoidingView, Platform } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import { useSettingMutable } from '@/sync/storage';
 import { StyleSheet } from 'react-native-unistyles';
 import { useUnistyles } from 'react-native-unistyles';
-import { Typography } from '@/constants/Typography';
 import { t } from '@/text';
 import { Modal } from '@/modal';
 import { layout } from '@/components/layout';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import { useWindowDimensions } from 'react-native';
 import { AIBackendProfile } from '@/sync/settings';
 import { compatibilityForAgent, getBuiltInProfile, DEFAULT_PROFILES } from '@/sync/profileUtils';
 import { ProfileEditForm } from '@/components/ProfileEditForm';
+import { Item } from '@/components/Item';
+import { ItemGroup } from '@/components/ItemGroup';
+import { ItemList } from '@/components/ItemList';
 import { randomUUID } from 'expo-crypto';
+import { nativeMenuAnchor, showNativeMenuOrFallback, type NativeMenuItem } from '@/utils/nativeMenu';
 
 interface ProfileDisplay {
     id: string;
@@ -35,7 +37,6 @@ function ProfileManager({ onProfileSelect, selectedProfileId }: ProfileManagerPr
     const [editingProfile, setEditingProfile] = React.useState<AIBackendProfile | null>(null);
     const [showAddForm, setShowAddForm] = React.useState(false);
     const safeArea = useSafeAreaInsets();
-    const screenWidth = useWindowDimensions().width;
 
     // Seed built-in profiles on first load
     const seedProfiles = React.useRef(false);
@@ -108,20 +109,32 @@ function ProfileManager({ onProfileSelect, selectedProfileId }: ProfileManagerPr
         setProfiles([...profiles, clone]);
     };
 
-    const handleLongPressProfile = (profile: AIBackendProfile) => {
-        Modal.alert(
-            profile.name,
-            undefined,
-            [
-                { text: t('profiles.copyProfile'), onPress: () => handleCloneProfile(profile) },
-                { text: t('profiles.editProfile'), onPress: () => handleEditProfile(profile) },
-                {
-                    text: t('profiles.deleteProfile'), style: 'destructive',
-                    onPress: () => handleDeleteProfile(profile),
-                },
-                { text: t('common.cancel'), style: 'cancel' },
-            ]
-        );
+    const handleLongPressProfile = (profile: AIBackendProfile, event?: unknown) => {
+        const items: NativeMenuItem[] = [
+            { id: 'copy', label: t('profiles.copyProfile'), onSelect: () => handleCloneProfile(profile) },
+            { id: 'edit', label: t('profiles.editProfile'), onSelect: () => handleEditProfile(profile) },
+            { separator: true },
+            {
+                id: 'delete',
+                label: t('profiles.deleteProfile'),
+                onSelect: () => { void handleDeleteProfile(profile); },
+            },
+        ];
+        showNativeMenuOrFallback(items, nativeMenuAnchor(event), () => {
+            Modal.alert(
+                profile.name,
+                undefined,
+                [
+                    { text: t('profiles.copyProfile'), onPress: () => handleCloneProfile(profile) },
+                    { text: t('profiles.editProfile'), onPress: () => handleEditProfile(profile) },
+                    {
+                        text: t('profiles.deleteProfile'), style: 'destructive',
+                        onPress: () => handleDeleteProfile(profile),
+                    },
+                    { text: t('common.cancel'), style: 'cancel' },
+                ]
+            );
+        });
     };
 
     const handleSelectProfile = (profileId: string | null) => {
@@ -169,159 +182,56 @@ function ProfileManager({ onProfileSelect, selectedProfileId }: ProfileManagerPr
     };
 
     return (
-        <View style={{ flex: 1, backgroundColor: theme.colors.surface }}>
-            <ScrollView
-                style={{ flex: 1 }}
-                contentContainerStyle={{
-                    paddingHorizontal: screenWidth > 700 ? 16 : 8,
-                    paddingBottom: safeArea.bottom + 100,
-                }}
-            >
-                <View style={[{ maxWidth: layout.maxWidth, alignSelf: 'center', width: '100%' }]}>
-                    <Text style={{
-                        fontSize: 24,
-                        fontWeight: 'bold',
-                        color: theme.colors.text,
-                        marginVertical: 16,
-                        ...Typography.default('semiBold')
-                    }}>
-                        {t('profiles.title')}
-                    </Text>
-
-                    {/* None option - no profile */}
-                    <Pressable
-                        style={{
-                            backgroundColor: theme.colors.input.background,
-                            borderRadius: 12,
-                            padding: 16,
-                            marginBottom: 12,
-                            flexDirection: 'row',
-                            alignItems: 'center',
-                            borderWidth: selectedProfileId === null ? 2 : 0,
-                            borderColor: theme.colors.text,
-                        }}
+        <View style={{ flex: 1, backgroundColor: theme.colors.groupped.background }}>
+            <ItemList style={{ flex: 1 }}>
+                <ItemGroup title={t('profiles.title')} footer={t('profiles.subtitle')}>
+                    <Item
+                        title={t('profiles.noProfile')}
+                        subtitle={t('profiles.noProfileDescription')}
+                        icon={<Ionicons name="remove" size={20} color={theme.colors.button.secondary.tint} />}
                         onPress={() => handleSelectProfile(null)}
-                    >
-                        <View style={{
-                            width: 24,
-                            height: 24,
-                            borderRadius: 12,
-                            backgroundColor: theme.colors.button.secondary.tint,
-                            justifyContent: 'center',
-                            alignItems: 'center',
-                            marginRight: 12,
-                        }}>
-                            <Ionicons name="remove" size={16} color="white" />
-                        </View>
-                        <View style={{ flex: 1 }}>
-                            <Text style={{
-                                fontSize: 16,
-                                fontWeight: '600',
-                                color: theme.colors.text,
-                                ...Typography.default('semiBold')
-                            }}>
-                                {t('profiles.noProfile')}
-                            </Text>
-                            <Text style={{
-                                fontSize: 14,
-                                color: theme.colors.textSecondary,
-                                marginTop: 2,
-                                ...Typography.default()
-                            }}>
-                                {t('profiles.noProfileDescription')}
-                            </Text>
-                        </View>
-                        {selectedProfileId === null && (
-                            <Ionicons name="checkmark-circle" size={20} color={theme.colors.text} />
-                        )}
-                    </Pressable>
-
-                    {/* All profiles (seeded built-ins + user-created) */}
+                        showChevron={false}
+                        rightElement={selectedProfileId === null
+                            ? <Ionicons name="checkmark" size={20} color={theme.colors.header.tint} />
+                            : undefined}
+                    />
                     {profiles.map((profile) => (
-                        <Pressable
+                        <Item
                             key={profile.id}
-                            style={{
-                                backgroundColor: theme.colors.input.background,
-                                borderRadius: 12,
-                                padding: 16,
-                                marginBottom: 12,
-                                flexDirection: 'row',
-                                alignItems: 'center',
-                                borderWidth: selectedProfileId === profile.id ? 2 : 0,
-                                borderColor: theme.colors.text,
-                            }}
-                            onPress={() => handleSelectProfile(profile.id)}
-                            onLongPress={() => handleLongPressProfile(profile)}
-                        >
-                            <View style={{
-                                width: 24,
-                                height: 24,
-                                borderRadius: 12,
-                                backgroundColor: profile.isBuiltIn
+                            title={profile.name}
+                            subtitle={profile.anthropicConfig?.baseUrl
+                                || profile.openaiConfig?.baseUrl
+                                || profile.azureOpenAIConfig?.endpoint
+                                || profile.environmentVariables?.find(v => v.name.includes('URL') || v.name.includes('ENDPOINT'))?.value
+                                || t('profiles.defaultModel')}
+                            icon={<Ionicons
+                                name={profile.isBuiltIn ? 'star' : 'person'}
+                                size={20}
+                                color={profile.isBuiltIn
                                     ? theme.colors.button.primary.background
-                                    : theme.colors.button.secondary.tint,
-                                justifyContent: 'center',
-                                alignItems: 'center',
-                                marginRight: 12,
-                            }}>
-                                <Ionicons
-                                    name={profile.isBuiltIn ? 'star' : 'person'}
-                                    size={16} color="white" />
-                            </View>
-                            <View style={{ flex: 1 }}>
-                                <Text style={{
-                                    fontSize: 16,
-                                    fontWeight: '600',
-                                    color: theme.colors.text,
-                                    ...Typography.default('semiBold')
-                                }}>
-                                    {profile.name}
-                                </Text>
-                                <Text style={{
-                                    fontSize: 14,
-                                    color: theme.colors.textSecondary,
-                                    marginTop: 2,
-                                    ...Typography.default()
-                                }}>
-                                    {profile.anthropicConfig?.baseUrl
-                                        || profile.openaiConfig?.baseUrl
-                                        || profile.azureOpenAIConfig?.endpoint
-                                        || profile.environmentVariables?.find(v => v.name.includes('URL') || v.name.includes('ENDPOINT'))?.value
-                                        || t('profiles.defaultModel')}
-                                </Text>
-                            </View>
-                            {selectedProfileId === profile.id && (
-                                <Ionicons name="checkmark-circle" size={20} color={theme.colors.text} />
-                            )}
-                        </Pressable>
+                                    : theme.colors.button.secondary.tint}
+                            />}
+                            onPress={() => handleSelectProfile(profile.id)}
+                            onLongPress={(event) => handleLongPressProfile(profile, event)}
+                            showChevron={false}
+                            rightElement={selectedProfileId === profile.id
+                                ? <Ionicons name="checkmark" size={20} color={theme.colors.header.tint} />
+                                : undefined}
+                        />
                     ))}
+                </ItemGroup>
 
-                    {/* Add profile button */}
-                    <Pressable
-                        style={{
-                            backgroundColor: theme.colors.surface,
-                            borderRadius: 12,
-                            padding: 16,
-                            marginBottom: 12,
-                            flexDirection: 'row',
-                            alignItems: 'center',
-                            justifyContent: 'center',
-                        }}
+                <ItemGroup>
+                    <Item
+                        testID="profiles-add"
+                        title={t('profiles.addProfile')}
+                        icon={<Ionicons name="add" size={20} color={theme.colors.header.tint} />}
+                        titleStyle={{ color: theme.colors.header.tint }}
                         onPress={handleAddProfile}
-                    >
-                        <Ionicons name="add-circle-outline" size={20} color={theme.colors.button.secondary.tint} />
-                        <Text style={{
-                            fontSize: 16,
-                            fontWeight: '600',
-                            color: theme.colors.button.secondary.tint,
-                            marginLeft: 8,
-                            ...Typography.default('semiBold')
-                        }}>
-                            {t('profiles.addProfile')}
-                        </Text>
-                    </Pressable>
-                </View>
-            </ScrollView>
+                        showChevron={false}
+                    />
+                </ItemGroup>
+            </ItemList>
 
             {/* Profile Add/Edit Modal */}
             {showAddForm && editingProfile && (

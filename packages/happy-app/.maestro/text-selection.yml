@@ -1,0 +1,32 @@
+appId: ${APP_ID}
+---
+# The legacy Select Text route, reached from the developer tools entry.
+- stopApp
+- launchApp:
+    stopApp: true
+- setOrientation: PORTRAIT
+- extendedWaitUntil:
+    visible:
+      id: "home-settings"
+    timeout: 120000
+- tapOn:
+    id: "home-settings"
+- scrollUntilVisible:
+    element:
+      id: "settings-developer-tools"
+    direction: DOWN
+    timeout: 60000
+- tapOn:
+    id: "settings-developer-tools"
+- scrollUntilVisible:
+    element:
+      id: "dev-text-selection"
+    direction: DOWN
+    timeout: 60000
+- tapOn:
+    id: "dev-text-selection"
+- extendedWaitUntil:
+    visible:
+      id: "text-selection-card"
+    timeout: 30000
+- takeScreenshot: "text-selection"

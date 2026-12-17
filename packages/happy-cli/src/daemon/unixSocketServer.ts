@@ -6,7 +6,7 @@ import { homedir } from 'node:os';
 import { logger } from '@/ui/logger';
 
 export interface DaemonSocketMessage {
-    type: 'hello' | 'heartbeat' | 'goodbye' | 'session-event' | 'lan-delivered';
+    type: 'hello' | 'heartbeat' | 'goodbye' | 'session-event' | 'lan-delivered' | 'profile-request' | 'profile-response';
     sessionId?: string;
     pid?: number;
     sessionTag?: string;
@@ -28,6 +28,14 @@ export interface DaemonSocketMessage {
     /** For `lan-delivered`: which message, and whether the session routed it. */
     localId?: string;
     delivered?: boolean;
+    /** For `profile-request` / `profile-response`: one request/answer pair over the session socket. */
+    requestId?: string;
+    method?: string;
+    profileId?: string;
+    ok?: boolean;
+    profiles?: unknown;
+    profile?: unknown;
+    error?: string;
 }
 
 interface SessionSocketState {
@@ -79,6 +87,11 @@ export function startUnixSocketServer(callbacks: {
     onSessionDisconnect: SessionDisconnectHandler;
     onSessionEvent: SessionEventHandler;
     onLanDelivery: LanDeliveryHandler;
+    /** Resolve a profile-vault request for a registered session; answer travels back on the socket. */
+    onProfileRequest?: (
+        address: { sessionId: string | null; sessionTag: string | null },
+        request: DaemonSocketMessage,
+    ) => Promise<Record<string, unknown>> | Record<string, unknown>;
 }): {
     stop: () => Promise<void>;
     socketPath: string;
@@ -181,6 +194,22 @@ export function startUnixSocketServer(callbacks: {
                                 callbacks.onLanDelivery(state.sessionId, msg.localId, msg.delivered === true);
                             }
                             break;
+                        case 'profile-request': {
+                            if (!state.sessionId || typeof msg.requestId !== 'string') break;
+                            const reply = (body: Record<string, unknown>) => {
+                                if (!socket.destroyed && socket.writable) {
+                                    socket.write(`${JSON.stringify({ type: 'profile-response', requestId: msg.requestId, ...body })}\n`);
+                                }
+                            };
+                            if (!callbacks.onProfileRequest) {
+                                reply({ ok: false, error: 'profile vault is not available' });
+                                break;
+                            }
+                            void Promise.resolve(callbacks.onProfileRequest({ sessionId: state.sessionId, sessionTag: state.sessionTag }, msg))
+                                .then((body) => reply(body && typeof body === 'object' ? body : { ok: false, error: 'invalid profile response' }))
+                                .catch((error) => reply({ ok: false, error: error instanceof Error ? error.message : String(error) }));
+                            break;
+                        }
                         case 'goodbye':
                             logger.debug(`[UNIX SOCKET] Session ${state.sessionId} sent goodbye`);
                             if (heartbeatTimer) clearTimeout(heartbeatTimer);

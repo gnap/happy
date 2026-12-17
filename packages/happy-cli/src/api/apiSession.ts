@@ -20,11 +20,13 @@ import { registerCommonHandlers } from '../modules/common/registerCommonHandlers
 import { calculateCost } from '@/utils/pricing';
 import { forwardSessionEventToDaemon } from '@/daemon/unixSocketClient';
 import { WorktreeStatusWatcher, changesWorktree, readWorktreeStatus, type WorktreeStatus } from '@/utils/worktreeStatus';
-import { type SessionEnvelope, type SessionTurnEndStatus } from '@slopus/happy-wire';
+import { createEnvelope, type SessionEnvelope, type SessionTurnEndStatus } from '@slopus/happy-wire';
 import {
     closeClaudeTurnWithStatus,
+    hydrateClaudeSubagentState,
     mapClaudeLogMessageToSessionEnvelopes,
     suppressNextUserText,
+    takeClaudeSubagentMetadata,
     type ClaudeSessionProtocolState,
 } from '@/claude/utils/sessionProtocolMapper';
 import { InvalidateSync } from '@/utils/sync';
@@ -33,7 +35,7 @@ import { resolveSessionLastSeq } from './sessionLastSeq';
 import { sessionEnvelopeForWire } from './sessionWireCompat';
 import { loadOutbox, outboxPath, pruneOutboxes, saveOutbox } from './outboxPersistence';
 import { appendSessionLog, pruneSessionLogs, sessionLogDir, sessionLogIdentity, type SessionLogEntry } from './sessionLog';
-import { SubagentRegistry, type SubagentPatch } from './subagents';
+import { SubagentRegistry, isTerminalSubagentStatus, type SubagentPatch } from './subagents';
 import { rememberSessionMetadata } from './sessionBinding';
 import {
     buildAgentMessagePayload,
@@ -714,6 +716,8 @@ export class ApiSessionClient extends EventEmitter {
         this.metadataVersion = session.metadataVersion;
         this.agentState = session.agentState;
         this.agentStateVersion = session.agentStateVersion;
+        this.subagents.hydrate(session.agentState?.subagents);
+        hydrateClaudeSubagentState(this.claudeSessionProtocolState, session.agentState?.subagents);
         const legacyFromServer = extractLegacyInboxFromAgentState(session.agentState);
         const localInbox = loadLocalA2AInbox(session.id);
         if (localInbox.messages.length === 0 && legacyFromServer && legacyFromServer.messages.length > 0) {
@@ -1035,6 +1039,7 @@ export class ApiSessionClient extends EventEmitter {
                     if (data.body.agentState && data.body.agentState.version > this.agentStateVersion) {
                         this.agentState = data.body.agentState.value ? decrypt(this.encryptionKey, this.encryptionVariant, decodeBase64(data.body.agentState.value)) : null;
                         this.agentStateVersion = data.body.agentState.version;
+                        hydrateClaudeSubagentState(this.claudeSessionProtocolState, this.agentState?.subagents);
                         this.reconcileLocalA2AInboxWithServerAgentState();
                         this.stripServerInboxFromAgentState();
                     }
@@ -2072,6 +2077,15 @@ export class ApiSessionClient extends EventEmitter {
     sendClaudeSessionMessage(body: RawJSONLines): void | Promise<void> {
         const mapped = mapClaudeLogMessageToSessionEnvelopes(body, this.claudeSessionProtocolState);
         this.claudeSessionProtocolState.currentTurnId = mapped.currentTurnId;
+        // Prompt/model facts come from parent Task/Agent blocks and child assistant records;
+        // merge them before publishing so the mirror on the first envelope already has them.
+        for (const metadata of takeClaudeSubagentMetadata(this.claudeSessionProtocolState)) {
+            this.updateSubagentById(metadata.id, {
+                ...(metadata.prompt !== undefined ? { prompt: metadata.prompt } : {}),
+                ...(metadata.startModel !== undefined ? { startModel: metadata.startModel } : {}),
+                ...(metadata.model !== undefined ? { model: metadata.model } : {}),
+            });
+        }
         for (const envelope of mapped.envelopes) {
             this.sendSessionProtocolMessage(envelope);
             // Mirror the latest /goal status into agentState so a client can query
@@ -2461,6 +2475,19 @@ export class ApiSessionClient extends EventEmitter {
      */
     updateMetadata(handler: (metadata: Metadata) => Metadata): Promise<void> {
         this.pendingMetadataWrites.push(handler);
+        const view = this.localMetadataView();
+        if (view?.expectedStatus !== undefined && this.requestedMetadata !== null) {
+            // The process's initial metadata is replayed on reconnects; keep its expectation in
+            // step with a later transition (offline at pause/archive/exit) so a reconnect does
+            // not restore the startup expectation over the newer one.
+            this.requestedMetadata = {
+                ...this.requestedMetadata,
+                expectedStatus: view.expectedStatus,
+                ...(view.expectedStatusSince !== undefined
+                    ? { expectedStatusSince: view.expectedStatusSince }
+                    : {}),
+            };
+        }
         this.publishLocalMetadata();
         this.syncMetadataInBackground();
         return Promise.resolve();
@@ -2648,10 +2675,35 @@ export class ApiSessionClient extends EventEmitter {
         this.subagents.upsert(record);
     }
 
-    /** Join provider task metadata to a sub-agent stream by the tool call that spawned it. */
-    updateSubagentByTaskCall(taskCall: string | undefined, patch: SubagentPatch): void {
+    /** Merge mapper-derived launch/actual model metadata into one sub-agent by stream id. */
+    updateSubagentById(id: string, patch: SubagentPatch): void {
         this.ensureSubagentTracking();
-        this.subagents.updateByTaskCall(taskCall, patch);
+        this.subagents.updateById(id, patch);
+    }
+
+    /** Join provider task metadata to a sub-agent stream by the tool call that spawned it. */
+    updateSubagentByTaskCall(taskCall: string | undefined, patch: SubagentPatch, options?: { onlyIfActive?: boolean }): void {
+        this.ensureSubagentTracking();
+        const before = new Map(
+            this.subagents.listByTaskCall(taskCall).map((record) => [record.id, record.status] as const),
+        );
+        this.subagents.updateByTaskCall(taskCall, patch, options);
+        if (!isTerminalSubagentStatus(patch.status)) return;
+        // The canonical status moved, but the mirrored log entries still carry the last status
+        // written while the child was running. A completed background sub-agent has no tool
+        // result to emit its stop envelope, so the daemon's stream listing would keep reading
+        // `running` after the process is gone. Emit the stop marker now: it is not rendered as
+        // chat content, and it writes the terminal metadata beside the ciphertext.
+        for (const record of this.subagents.listByTaskCall(taskCall)) {
+            const prior = before.get(record.id);
+            if (prior === undefined || isTerminalSubagentStatus(prior) || !isTerminalSubagentStatus(record.status)) {
+                continue;
+            }
+            this.sendSessionProtocolMessage(createEnvelope('agent', { t: 'stop' }, {
+                subagent: record.id,
+                ...(record.taskCall !== undefined ? { taskCall: record.taskCall } : {}),
+            }));
+        }
     }
 
     /** Drop every record; a new conversation or a new process has no sub-agents yet. */
@@ -2663,6 +2715,11 @@ export class ApiSessionClient extends EventEmitter {
     private ensureSubagentTracking(): void {
         if (this.subagentTracking) return;
         this.subagentTracking = true;
+        // A restarted process inherits the previous process's settled sub-agents in agentState.
+        // Seed the registry before attaching its listener so the first publish keeps that history
+        // instead of replacing it with an empty list.
+        this.subagents.hydrate(this.agentState?.subagents);
+        hydrateClaudeSubagentState(this.claudeSessionProtocolState, this.agentState?.subagents);
         this.subagents.setListener((subagents) => {
             this.updateAgentState((state) => ({ ...state, subagents }));
         });
@@ -2685,6 +2742,7 @@ export class ApiSessionClient extends EventEmitter {
                 if (answer.result === 'success') {
                     this.agentState = answer.agentState ? decrypt(this.encryptionKey, this.encryptionVariant, decodeBase64(answer.agentState)) : null;
                     this.agentStateVersion = answer.version;
+                    hydrateClaudeSubagentState(this.claudeSessionProtocolState, this.agentState?.subagents);
                     this.stripServerInboxFromAgentState();
                     this.mirrorStateToDaemon({ agentState: { version: answer.version, value: answer.agentState } });
                     logger.debug('Agent state updated', this.agentState);
@@ -2692,6 +2750,7 @@ export class ApiSessionClient extends EventEmitter {
                     if (answer.version > this.agentStateVersion) {
                         this.agentStateVersion = answer.version;
                         this.agentState = answer.agentState ? decrypt(this.encryptionKey, this.encryptionVariant, decodeBase64(answer.agentState)) : null;
+                        hydrateClaudeSubagentState(this.claudeSessionProtocolState, this.agentState?.subagents);
                         this.stripServerInboxFromAgentState();
                     }
                     throw new Error('Agent state version mismatch');

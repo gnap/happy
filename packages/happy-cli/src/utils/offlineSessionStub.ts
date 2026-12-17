@@ -33,7 +33,7 @@ import { decodeBase64, decrypt, encodeBase64, encrypt } from '@/api/encryption';
 import { loadOutbox, saveOutbox, type OutboxEntry } from '@/api/outboxPersistence';
 import { appendSessionLog, sessionLogIdentity, type SessionLogEntry } from '@/api/sessionLog';
 import { sessionEnvelopeForWire } from '@/api/sessionWireCompat';
-import { SubagentRegistry, type SubagentPatch } from '@/api/subagents';
+import { SubagentRegistry, isTerminalSubagentStatus, type SubagentPatch } from '@/api/subagents';
 import {
     buildAgentMessagePayload,
     buildCodexPayload,
@@ -58,10 +58,10 @@ import {
     type UserMessage,
 } from '@/api/types';
 import { RpcHandlerManager } from '@/api/rpc/RpcHandlerManager';
-import { mapClaudeLogMessageToSessionEnvelopes, type ClaudeSessionProtocolState } from '@/claude/utils/sessionProtocolMapper';
+import { hydrateClaudeSubagentState, mapClaudeLogMessageToSessionEnvelopes, takeClaudeSubagentMetadata, type ClaudeSessionProtocolState } from '@/claude/utils/sessionProtocolMapper';
 import { forwardSessionEventToDaemon } from '@/daemon/unixSocketClient';
 import { logger } from '@/ui/logger';
-import type { SessionEnvelope } from '@slopus/happy-wire';
+import { createEnvelope, type SessionEnvelope } from '@slopus/happy-wire';
 import type { RawJSONLines } from '@/claude/types';
 
 export type OfflineSessionStubOptions = {
@@ -121,6 +121,8 @@ class OfflineSessionStub extends EventEmitter {
         this.encryptionVariant = opts.encryptionVariant;
         this.metadata = opts.metadata ?? ({} as Metadata);
         this.agentState = opts.agentState ?? null;
+        this.subagents.hydrate(this.agentState?.subagents);
+        hydrateClaudeSubagentState(this.claudeSessionProtocolState, this.agentState?.subagents);
         this.presence = { thinking: false, thinkingAt: 0, startedAt: Date.now() };
         this.rpcHandlerManager = new RpcHandlerManager({
             scopePrefix: this.sessionId,
@@ -220,6 +222,13 @@ class OfflineSessionStub extends EventEmitter {
         // shape a reconnected client would have written.
         const mapped = mapClaudeLogMessageToSessionEnvelopes(body, this.claudeSessionProtocolState);
         this.claudeSessionProtocolState.currentTurnId = mapped.currentTurnId;
+        for (const metadata of takeClaudeSubagentMetadata(this.claudeSessionProtocolState)) {
+            this.updateSubagentById(metadata.id, {
+                ...(metadata.prompt !== undefined ? { prompt: metadata.prompt } : {}),
+                ...(metadata.startModel !== undefined ? { startModel: metadata.startModel } : {}),
+                ...(metadata.model !== undefined ? { model: metadata.model } : {}),
+            });
+        }
         for (const envelope of mapped.envelopes) {
             this.sendSessionProtocolMessage(envelope);
         }
@@ -247,10 +256,30 @@ class OfflineSessionStub extends EventEmitter {
         this.subagents.upsert(record);
     }
 
-    /** Join provider task metadata to a sub-agent stream by the tool call that spawned it. */
-    updateSubagentByTaskCall(taskCall: string | undefined, patch: SubagentPatch): void {
+    /** Merge mapper-derived launch/actual model metadata into one sub-agent by stream id. */
+    updateSubagentById(id: string, patch: SubagentPatch): void {
         this.ensureSubagentTracking();
-        this.subagents.updateByTaskCall(taskCall, patch);
+        this.subagents.updateById(id, patch);
+    }
+
+    /** Join provider task metadata to a sub-agent stream by the tool call that spawned it. */
+    updateSubagentByTaskCall(taskCall: string | undefined, patch: SubagentPatch, options?: { onlyIfActive?: boolean }): void {
+        this.ensureSubagentTracking();
+        const before = new Map(
+            this.subagents.listByTaskCall(taskCall).map((record) => [record.id, record.status] as const),
+        );
+        this.subagents.updateByTaskCall(taskCall, patch, options);
+        if (!isTerminalSubagentStatus(patch.status)) return;
+        for (const record of this.subagents.listByTaskCall(taskCall)) {
+            const prior = before.get(record.id);
+            if (prior === undefined || isTerminalSubagentStatus(prior) || !isTerminalSubagentStatus(record.status)) {
+                continue;
+            }
+            this.sendSessionProtocolMessage(createEnvelope('agent', { t: 'stop' }, {
+                subagent: record.id,
+                ...(record.taskCall !== undefined ? { taskCall: record.taskCall } : {}),
+            }));
+        }
     }
 
     /** Drop every record; a new conversation has no sub-agents yet. */
@@ -262,6 +291,8 @@ class OfflineSessionStub extends EventEmitter {
     private ensureSubagentTracking(): void {
         if (this.subagentTracking) return;
         this.subagentTracking = true;
+        this.subagents.hydrate(this.agentState?.subagents);
+        hydrateClaudeSubagentState(this.claudeSessionProtocolState, this.agentState?.subagents);
         this.subagents.setListener((subagents) => {
             this.updateAgentState((state) => ({ ...state, subagents }));
         });
