@@ -4,6 +4,7 @@ import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 
 import { ApiClient } from '@/api/api';
+import { reconcileSubagentRecords } from '@/api/subagents';
 import { logger } from '@/ui/logger';
 import { loop } from '@/claude/loop';
 import { AgentState, Metadata, getUserMessageText, getUserMessageFiles } from '@/api/types';
@@ -606,7 +607,13 @@ export async function runClaude(credentials: Credentials, options: StartOptions 
         .catch((error) => logger.debug('[START] Failed to update session version', error));
     // A new process does not own the old process's background work. Leaving those entries in
     // agentState made clients draw a finished command (a push, for example) as running forever.
-    session.updateAgentState((state) => ({ ...state, backgroundTasks: [], subagents: [] }));
+    // Background commands from the previous process are gone, but sub-agent records are history
+    // the App keeps; only the ones that were still running become interrupted.
+    session.updateAgentState((state) => ({
+        ...state,
+        backgroundTasks: [],
+        subagents: reconcileSubagentRecords(state.subagents),
+    }));
 
     // Forward messages to the queue
     // Permission modes: Use the unified 7-mode type, mapping happens at SDK boundary in claudeRemote.ts

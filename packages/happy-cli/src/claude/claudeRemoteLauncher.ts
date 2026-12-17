@@ -1,6 +1,6 @@
 import { render } from "ink";
 import { Session } from "./session";
-import { normalizeSubagentStatus } from '@/api/subagents';
+import { normalizeSubagentStatus, reconcileSubagentRecords } from '@/api/subagents';
 import { MessageBuffer } from "@/ui/ink/messageBuffer";
 import { readBridgeTurnMeta } from "@/bridge/protocol";
 
@@ -139,10 +139,13 @@ export async function claudeRemoteLauncher(session: Session): Promise<'switch' |
         // at the first turn end — observed on a daemon restart: the session came back showing
         // six crons of a process that had been SIGTERMed, keyed by tool-call ids no live list
         // would ever contain again.
-        session.client.updateAgentState((s) => ({ ...s, crons: {} }));
-        // Sub-agents, like crons, belong to the process that ran them. A restarted process has
-        // none running, even if the server still holds the previous list.
-        session.client.clearSubagents();
+        // Sub-agents are also reconciled rather than dropped: settled history stays visible,
+        // while anything the previous process left running becomes interrupted.
+        session.client.updateAgentState((s) => ({
+            ...s,
+            crons: {},
+            subagents: reconcileSubagentRecords(s.subagents),
+        }));
     }
 
     // Check if we have a TTY for UI rendering

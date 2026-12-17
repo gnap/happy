@@ -1,6 +1,7 @@
 import { render } from "ink";
 import React from "react";
 import { ApiClient } from '@/api/api';
+import { reconcileSubagentRecords } from '@/api/subagents';
 import { CodexAppServerClient } from './codexAppServerClient';
 import {
     adoptCodexHomeContents,
@@ -415,7 +416,13 @@ export async function runCodex(opts: {
     session.sendSessionEvent({ type: 'queue', size: 0 });
     // A new process does not own the old process's background work. Leaving those entries in
     // agentState made clients draw a finished command (a push, for example) as running forever.
-    session.updateAgentState((state) => ({ ...state, backgroundTasks: [], subagents: [] }));
+    // Background commands from the previous process are gone, but sub-agent records are history
+    // the App keeps; only the ones that were still running become interrupted.
+    session.updateAgentState((state) => ({
+        ...state,
+        backgroundTasks: [],
+        subagents: reconcileSubagentRecords(state.subagents),
+    }));
 
     // Track current overrides to apply per message
     // Use shared PermissionMode type from api/types for cross-agent compatibility
@@ -868,18 +875,29 @@ export async function runCodex(opts: {
         track.status = 'running';
         announceSubagent(track);
     };
-    const clearBackgroundActivity = (): void => {
+    const clearBackgroundActivity = (clearSubagentHistory = false): void => {
         backgroundTerminals.clear();
         codexSubagents.clear();
         codexSubagentIds.clear();
         codexProviderSubagentToSessionSubagent.clear();
         emitBackgroundTasks();
-        // The records are process-lived; history stays in the daemon's log listing.
-        session.clearSubagents();
+        if (clearSubagentHistory) {
+            // A new conversation has no sub-agent history either.
+            session.clearSubagents();
+        } else {
+            // Exiting or resuming: settled history stays, old running records become interrupted.
+            session.updateAgentState((state) => ({
+                ...state,
+                subagents: reconcileSubagentRecords(state.subagents),
+            }));
+        }
     };
     // Whatever a previous process left behind is not running in this one.
     emitBackgroundTasks();
-    session.clearSubagents();
+    session.updateAgentState((state) => ({
+        ...state,
+        subagents: reconcileSubagentRecords(state.subagents),
+    }));
     let codexStartedSubagents = new Set<string>();
     let codexActiveSubagents = new Set<string>();
 
@@ -1144,7 +1162,7 @@ export async function runCodex(opts: {
         // A fresh thread has no goal and no background work; the old badges would otherwise
         // outlive the conversation.
         mirrorGoal(null);
-        clearBackgroundActivity();
+        clearBackgroundActivity(true);
         messageBuffer.addMessage('Conversation cleared', 'status');
         session.sendSessionEvent({ type: 'message', message: 'Conversation cleared' });
     };

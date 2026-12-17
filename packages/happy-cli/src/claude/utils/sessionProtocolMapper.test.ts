@@ -4,6 +4,7 @@ import { describe, expect, it } from 'vitest';
 import { createId, isCuid } from '@paralleldrive/cuid2';
 import {
     closeClaudeTurnWithStatus,
+    hydrateClaudeSubagentState,
     mapClaudeLogMessageToSessionEnvelopes,
     takeClaudeSubagentMetadata,
     type ClaudeSessionProtocolState,
@@ -830,6 +831,31 @@ describe('mapClaudeLogMessageToSessionEnvelopes', () => {
             }),
         ]);
         expect(later.envelopes[0].turn).toBeUndefined();
+    });
+
+    it('resumes a persisted background sub-agent under its existing stream id after restart', () => {
+        const state: ClaudeSessionProtocolState = { currentTurnId: null };
+        const existingId = createId();
+        hydrateClaudeSubagentState(state, [{
+            id: existingId,
+            taskCall: 'call-old',
+            description: 'Background work',
+            status: 'interrupted',
+            startedAt: 1,
+            updatedAt: 2,
+        }]);
+
+        const resumed = mapClaudeLogMessageToSessionEnvelopes({
+            type: 'assistant',
+            uuid: 'a-child-after-restart',
+            parent_tool_use_id: 'call-old',
+            message: { role: 'assistant', content: [{ type: 'text', text: 'continuing' }] },
+        } as any, state);
+
+        expect(resumed.envelopes).toEqual(expect.arrayContaining([
+            expect.objectContaining({ subagent: existingId, taskCall: 'call-old', ev: { t: 'start' } }),
+            expect.objectContaining({ subagent: existingId, taskCall: 'call-old', ev: { t: 'text', text: 'continuing' } }),
+        ]));
     });
 
     it('drops the result fields the App never draws for an edit', () => {

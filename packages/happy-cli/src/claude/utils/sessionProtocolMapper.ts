@@ -1,5 +1,6 @@
 import { createId } from '@paralleldrive/cuid2';
 import type { RawJSONLines } from '@/claude/types';
+import type { SubagentState } from '@/api/types';
 import { logger } from '@/lib';
 import {
     createEnvelope,
@@ -202,6 +203,30 @@ function ensureSessionSubagentIdForProviderSubagent(
     const created = createId();
     getProviderSubagentToSessionSubagent(state).set(providerSubagent, created);
     return created;
+}
+
+/**
+ * Restore the provider-call → sub-agent identity from records a previous process persisted.
+ *
+ * A resumed background sub-agent keeps the Task/Agent `parent_tool_use_id` of the call that
+ * originally launched it, while this process's mapper starts with empty maps. Without restoring
+ * that link, its first messages after a restart are treated as an unknown child, buffered forever,
+ * and the App shows no running sub-agent and no transcript.
+ */
+export function hydrateClaudeSubagentState(
+    state: ClaudeSessionProtocolState,
+    records: readonly SubagentState[] | undefined,
+): void {
+    if (!records || records.length === 0) return;
+    for (const record of records) {
+        if (!record.taskCall) continue;
+        if (!getProviderSubagentToSessionSubagent(state).has(record.taskCall)) {
+            getProviderSubagentToSessionSubagent(state).set(record.taskCall, record.id);
+        }
+        if (!getTaskCallBySubagent(state).has(record.id)) {
+            getTaskCallBySubagent(state).set(record.id, record.taskCall);
+        }
+    }
 }
 
 function getSubagentTitles(state: ClaudeSessionProtocolState): Map<string, string> {
