@@ -26,13 +26,14 @@ describe('unix socket server: two processes claiming one session id', () => {
     delete process.env.HAPPY_HOME_DIR;
   });
 
-  async function start() {
+  async function start(onProfileRequest?: (address: { sessionId: string | null; sessionTag: string | null }, request: any) => any) {
     const { startUnixSocketServer } = await import('./unixSocketServer');
     const server = startUnixSocketServer({
       onSessionHello: () => {},
       onSessionDisconnect: () => {},
       onSessionEvent: () => {},
       onLanDelivery: () => {},
+      ...(onProfileRequest ? { onProfileRequest } : {}),
     });
     stop = server.stop;
     await wait(50);
@@ -62,6 +63,22 @@ describe('unix socket server: two processes claiming one session id', () => {
     expect(server.sendToSession('sess-1', { type: 'deliver' })).toBe(true);
     await wait(30);
     expect(received.join('')).toContain('"deliver"');
+  });
+
+  it('answers a registered session profile request on the same socket', async () => {
+    const seen: unknown[] = [];
+    const server = await start(async (address, request) => {
+      seen.push({ address, method: request.method, profileId: request.profileId });
+      return { ok: true, profile: { id: request.profileId, name: 'P', environmentVariables: { A: 'b' } } };
+    });
+    const client = await connectSession(server.socketPath, 'sess-profile', 100);
+    const received: string[] = [];
+    client.on('data', (chunk) => received.push(chunk.toString()));
+    client.write(`${JSON.stringify({ type: 'profile-request', requestId: 'req-1', method: 'resolve', profileId: 'p1' })}\n`);
+    await wait(50);
+    const reply = JSON.parse(received.join('').trim().split('\n').pop() ?? '{}');
+    expect(seen).toEqual([{ address: { sessionId: 'sess-profile', sessionTag: 't' }, method: 'resolve', profileId: 'p1' }]);
+    expect(reply).toMatchObject({ type: 'profile-response', requestId: 'req-1', ok: true, profile: { id: 'p1' } });
   });
 
   it('reports the session gone once every claimant has disconnected', async () => {

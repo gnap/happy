@@ -22,6 +22,7 @@ const { state } = vi.hoisted(() => ({
         mainProvider: null as any,
         foreignProvider: null as any,
         foreignHarnesses: [] as any[],
+        foreignEnvCalls: [] as NodeJS.ProcessEnv[],
         resolveRuntime: null as ((env: NodeJS.ProcessEnv) => any) | null,
         mainRequests: [] as SessionRunRequest[],
         childRequests: [] as SessionRunRequest[],
@@ -67,6 +68,8 @@ vi.mock('@/daemon/unixSocketClient', () => ({
     reportLanDelivery: vi.fn(),
     startUnixSocketClient: vi.fn(() => ({ stop: vi.fn() })),
     forwardSessionEventToDaemon: vi.fn(() => false),
+    listDaemonProfiles: vi.fn(async () => []),
+    resolveDaemonProfile: vi.fn(async () => null),
 }));
 
 vi.mock('@/claude/registerKillSessionHandler', () => ({
@@ -137,10 +140,14 @@ vi.mock('./harnessEnv', async (importOriginal) => {
 });
 
 vi.mock('./foreignHarnesses', () => ({
-    createForeignHarnesses: vi.fn(() => state.foreignHarnesses),
+    createForeignHarnesses: vi.fn((_root: string, env: NodeJS.ProcessEnv) => {
+        state.foreignEnvCalls.push({ ...env });
+        return state.foreignHarnesses;
+    }),
 }));
 
 import { runHappyAgent } from './runHappyAgent';
+import { resolveDaemonProfile } from '@/daemon/unixSocketClient';
 
 const PNG_DATA = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=';
 
@@ -313,6 +320,22 @@ function mainResponder(request: SessionRunRequest): SessionEvent[] {
     if (toolMessage) {
         return textEvents(`PARENT:${messageText(toolMessage)}:${request.model}`);
     }
+    if (text.includes('spawn profile claude child')) {
+        return toolCallEvents('call-profile-claude-child-1', 'create_agent', {
+            prompt: 'profile claude child thing',
+            harness: 'claude-code',
+            profile: 'vault-profile',
+            description: 'Profile Claude Child',
+        });
+    }
+    if (text.includes('spawn profile child')) {
+        return toolCallEvents('call-profile-child-1', 'create_agent', {
+            prompt: 'profile child thing',
+            harness: 'happy',
+            profile: 'vault-profile',
+            description: 'Profile Child',
+        });
+    }
     if (text.includes('spawn child')) {
         return toolCallEvents('call-child-1', 'create_agent', {
             prompt: 'do child thing',
@@ -346,6 +369,9 @@ describe('runHappyAgent integration', () => {
         state.happyHome = tempDir;
         state.mainRequests = [];
         state.childRequests = [];
+        state.foreignEnvCalls = [];
+        vi.mocked(resolveDaemonProfile).mockReset();
+        vi.mocked(resolveDaemonProfile).mockResolvedValue(null);
         state.foreignHarnesses = [];
         session = new FakeSession();
         state.session = session;
@@ -468,6 +494,33 @@ describe('runHappyAgent integration', () => {
             expect.objectContaining({ type: 'image', mimeType: 'image/png', data: PNG_DATA }),
             expect.objectContaining({ type: 'text', text: 'look at this' }),
         ]));
+    });
+
+    it('runs create_agent with a daemon vault profile without changing the main provider env', async () => {
+        vi.mocked(resolveDaemonProfile).mockResolvedValue({
+            id: 'vault-profile',
+            name: 'Vault Profile',
+            environmentVariables: {
+                ANTHROPIC_MODEL: 'model-p',
+                ANTHROPIC_AUTH_TOKEN: 'token-p',
+                ANTHROPIC_BASE_URL: 'https://profile.example.test',
+            },
+        });
+        await waitForReady();
+        session.sendUserMessage({ type: 'text', text: 'spawn profile child' }, { permissionMode: 'bypassPermissions' });
+        await waitForText(session, 'profile child thing:model-p:model-a');
+
+        expect(vi.mocked(resolveDaemonProfile)).toHaveBeenCalledWith('vault-profile');
+        expect(state.mainRequests.some((request) => request.model === 'model-p')).toBe(true);
+        expect(process.env.ANTHROPIC_MODEL).toBe('model-a');
+        expect(process.env.ANTHROPIC_AUTH_TOKEN).toBe('token-a');
+        const record = session.subagents.find((item) => item.description === 'Profile Child');
+        expect(record).toMatchObject({ status: 'completed', model: 'model-p' });
+
+        session.sendUserMessage({ type: 'text', text: 'spawn profile claude child' }, { permissionMode: 'bypassPermissions' });
+        await waitForText(session, 'CHILD:profile claude child thing:claude-code/sonnet');
+        expect(state.foreignEnvCalls.some((env) => env.ANTHROPIC_MODEL === 'model-p' && env.ANTHROPIC_AUTH_TOKEN === 'token-p')).toBe(true);
+        expect(process.env.ANTHROPIC_MODEL).toBe('model-a');
     });
 
     it('runs an external-harness child through create_agent and emits its subagent stream and metadata', async () => {

@@ -432,4 +432,87 @@ test.describe('Happy Agent live', () => {
             .toContain('recovered profileId=live-profile-b');
         await screenshot(page, 'happy-agent-live-daemon-restart');
     });
+
+    test('runs create_agent with a vault profile and uses its model', async ({ context, page }) => {
+        const profileName = process.env.HAPPY_DEV_LOOP_HAPPY_AGENT_VAULT_PROFILE;
+        const relayUrl = process.env.HAPPY_DEV_LOOP_HAPPY_AGENT_VAULT_RELAY_URL ?? 'http://127.0.0.1:18443';
+        const machineId = process.env.HAPPY_DEV_LOOP_HAPPY_AGENT_VAULT_MACHINE_ID;
+        const relayTag = process.env.HAPPY_DEV_LOOP_HAPPY_AGENT_VAULT_RELAY_TAG;
+        const vaultId = process.env.HAPPY_DEV_LOOP_HAPPY_AGENT_VAULT_ID;
+        const daemonLog = process.env.HAPPY_DEV_LOOP_HAPPY_AGENT_DAEMON_LOG;
+        test.skip(!profileName || !vaultId || !machineId || !relayTag || !daemonLog, 'vault live lane is not configured');
+        test.setTimeout(600_000);
+
+        page.on('console', (message) => {
+            const text = message.text();
+            if (text.includes('vault') || text.includes('relay') || message.type() === 'error') {
+                console.log(`[vault-live browser ${message.type()}] ${text.slice(0, 500)}`);
+            }
+        });
+        page.on('pageerror', (error) => console.log(`[vault-live pageerror] ${error.message}`));
+        page.on('request', (request) => {
+            if (request.url().includes('/vault/')) {
+                console.log(`[vault-live request] ${request.method()} ${request.url()}`);
+            }
+        });
+        await page.setViewportSize({ width: 700, height: 900 });
+        await seedIsolatedAuth(context, {
+            channelPriority: ['relay', 'server'],
+            relayEndpoints: {
+                [machineId!]: {
+                    machineId: machineId!,
+                    baseUrl: `${relayUrl.replace(/\/+$/, '')}/r/${relayTag!}`,
+                    source: 'published',
+                    at: Date.now(),
+                },
+            },
+        });
+        await page.goto('/');
+        const row = page.getByTestId(`session-row-${SESSION_ID}`);
+        await expect(row).toBeVisible({ timeout: 60_000 });
+        await row.click();
+        await expect(page.getByPlaceholder('Type a message ...')).toBeVisible({ timeout: 60_000 });
+
+        // The isolated App publishes its settings profiles to the local relay, and the daemon
+        // pulls that snapshot before the child runs.
+        await expect.poll(async () => {
+            try {
+                const response = await fetch(`${relayUrl.replace(/\/+$/, '')}/vault/${vaultId}`);
+                return response.status;
+            } catch {
+                return 0;
+            }
+        }, { timeout: 60_000 }).toBe(200);
+        await expect.poll(() => {
+            try {
+                return fs.readFileSync(daemonLog!, 'utf8');
+            } catch {
+                return '';
+            }
+        }, { timeout: 90_000 }).toMatch(/\[profile-vault\] loaded version=\d+ profiles=2/);
+
+        await page.getByTestId('composer-permission').click();
+        await page.getByTestId('composer-permission-menu').getByText('Full Access', { exact: true }).click();
+        await expect(page.getByTestId('composer-permission')).toContainText('Full Access');
+
+        await send(
+            page,
+            `Use the create_agent tool with harness "happy", profile "${profileName}", description "Vault profile probe", and prompt "Reply with exactly VAULT-PROFILE-OK". After the sub-agent finishes, reply exactly VAULT-PARENT-DONE.`,
+        );
+        await expect(agentBlocks(page, 'VAULT-PARENT-DONE').first()).toBeVisible({ timeout: 180_000 });
+        await expect(page.getByTestId('composer-stop-glyph')).toHaveCount(0, { timeout: 60_000 });
+
+        const toolCard = page.locator('[data-testid^="tool-call-"]')
+            .filter({ hasText: 'Vault profile probe' })
+            .first();
+        await expect(toolCard).toBeVisible({ timeout: 60_000 });
+        await toolCard.click();
+        await expect(page.getByTestId('subagent-chat')).toBeVisible({ timeout: 60_000 });
+        await expect(page.getByTestId('subagent-meta-identity')).toContainText('deepseek-v4-pro');
+        await expect(page.getByTestId('subagent-chat')
+            .locator('[data-testid^="agent-message-block-"]')
+            .filter({ hasText: 'VAULT-PROFILE-OK' })
+            .first()).toBeVisible({ timeout: 60_000 });
+        await screenshot(page, 'happy-agent-live-vault-profile');
+    });
 });

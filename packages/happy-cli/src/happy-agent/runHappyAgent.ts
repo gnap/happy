@@ -1,4 +1,4 @@
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 
@@ -26,7 +26,7 @@ import type { Metadata, UserMessage } from '@/api/types';
 import { configuration } from '@/configuration';
 import { getDaemonA2aMessageUri, notifyDaemonSessionStarted } from '@/daemon/controlClient';
 import { initialMachineMetadata } from '@/daemon/run';
-import { reportLanDelivery, startUnixSocketClient } from '@/daemon/unixSocketClient';
+import { listDaemonProfiles, reportLanDelivery, resolveDaemonProfile, startUnixSocketClient } from '@/daemon/unixSocketClient';
 import { registerKillSessionHandler } from '@/claude/registerKillSessionHandler';
 import { startHappyServer } from '@/claude/utils/startHappyServer';
 import { BridgeSessionAdapter } from '@/bridge/adapter';
@@ -37,7 +37,7 @@ import { Credentials, readSettings, removeSessionPidFile, writeSessionPidFile, t
 import { initializeSandbox } from '@/sandbox/manager';
 import { logger } from '@/ui/logger';
 import { createSessionMetadata } from '@/utils/createSessionMetadata';
-import { applyProfileEnvToProcess } from '@/utils/profileEnv';
+import { applyProfileEnvToProcess, stripProfileManagedEnv } from '@/utils/profileEnv';
 import { setupOfflineReconnection } from '@/utils/setupOfflineReconnection';
 
 import {
@@ -254,6 +254,7 @@ export async function runHappyAgent(opts: RunHappyAgentOptions): Promise<void> {
         resolveExit = resolve;
     });
     let userMessageHandler: ((message: UserMessage) => void) | null = null;
+    let vaultProfileSummaries: { id: string; name: string }[] = [];
     const lanSocketRef: { stop: (() => void) | null } = { stop: null };
 
     const sendEnvelopes = (envelopes: SessionEnvelope[]) => {
@@ -274,6 +275,14 @@ export async function runHappyAgent(opts: RunHappyAgentOptions): Promise<void> {
         }
     };
 
+    const refreshVaultProfiles = () => {
+        void listDaemonProfiles().then((profiles) => {
+            if (profiles) {
+                vaultProfileSummaries = profiles.map((profile) => ({ id: profile.id, name: profile.name }));
+            }
+        }).catch((error) => logger.debug('[happy-agent] could not list vault profiles:', error));
+    };
+
     const startLanSocket = () => {
         lanSocketRef.stop?.();
         session.updateAgentState((current) => ({ ...current, lanSocket: true }));
@@ -291,7 +300,7 @@ export async function runHappyAgent(opts: RunHappyAgentOptions): Promise<void> {
                 method: `${session.sessionId}:${rpc.method}`,
                 params: rpc.params ?? '',
             });
-        }, () => session.getPresence());
+        }, () => session.getPresence(), refreshVaultProfiles);
     };
 
     function handleAbort(): Promise<void> {
@@ -399,12 +408,18 @@ export async function runHappyAgent(opts: RunHappyAgentOptions): Promise<void> {
         }
     };
     const harnessStateRoot = join(sessionStateDir, 'harnesses');
-    let foreignHarnesses = createForeignHarnesses(harnessStateRoot, process.env, askForeignPermission);
+    let foreignHarnesses = createForeignHarnesses(harnessStateRoot, process.env, askForeignPermission, {
+        happyHomeDir: configuration.happyHomeDir,
+        sessionKey: sessionTag,
+    });
 
     const providers = new AgentProviders();
     registerHappyProvider(providers, runtime);
     const registeredHarnessIds = new Set<string>();
     registerForeignHarnessProviders(providers, registeredHarnessIds, foreignHarnesses, () => process.env);
+    // Child agents can run a vault profile instead of the session's current provider. These
+    // registrations are scoped to the child provider id, so they never disturb the main loop.
+    const profileProviderIds = new Map<string, { signature: string; providerId: string }>();
     const allModels = [...runtime.models, ...foreignHarnesses.flatMap((harness) => harness.models)];
     let toolSandbox: HappyToolSandbox | undefined;
     if (sandboxConfig?.enabled) {
@@ -445,7 +460,9 @@ export async function runHappyAgent(opts: RunHappyAgentOptions): Promise<void> {
         name: 'happy-harness',
         beforeStart: () => ({
             instructions: () => SYSTEM_PROMPT,
-            tools: () => happyTools,
+            tools: () => happyTools.map((tool) => tool.name === 'create_agent'
+                ? { ...tool, description: createAgentDescription() }
+                : tool),
             beforeToolCall: async (_hookCtx, scope, call) => {
                 if (routeForAgent(scope.agent.id) === undefined) return undefined;
                 callPermissionModes.set(call.callId, scope.agent.permissionMode);
@@ -484,6 +501,7 @@ export async function runHappyAgent(opts: RunHappyAgentOptions): Promise<void> {
                 const route = routeForAgent(scope.agent.id);
                 if (route) {
                     sendEnvelopes(route.target.startTurn());
+                    if (route.main) refreshVaultProfiles();
                 }
                 return undefined;
             },
@@ -555,19 +573,30 @@ export async function runHappyAgent(opts: RunHappyAgentOptions): Promise<void> {
         await writeFile(mainAgentIdFile, id, { mode: 0o600 });
     }
 
+    const createAgentDescription = (): string => {
+        const available = [...new Set(['happy', ...foreignHarnesses.map((harness) => harness.id)])];
+        const profiles = vaultProfileSummaries.length > 0
+            ? ` Available profiles: ${vaultProfileSummaries.map((profile) => `${profile.id}${profile.name && profile.name !== profile.id ? ` (${profile.name})` : ''}`).join(', ')}.`
+            : '';
+        return [
+            'Create a sub-agent for one task on the Happy harness or an external harness (claude-code, codex-cli, antigravity, opencode) available in this session.',
+            'The tool waits for the sub-agent to finish and returns its final output.',
+            `Available harnesses: ${available.join(', ')}.`,
+            'Pass profile to run the sub-agent under another account profile from the daemon vault without changing this session.',
+            profiles,
+        ].join(' ');
+    };
+
     const createAgentTool = defineAgentTool({
         name: 'create_agent',
-        description: [
-            'Create a sub-agent for one task on the Happy harness or an external harness available in this session.',
-            'The tool waits for the sub-agent to finish and returns its final output.',
-            `Available harnesses: happy${foreignHarnesses.length > 0 ? `, ${foreignHarnesses.map((harness) => harness.id).join(', ')}` : ''}.`,
-        ].join(' '),
+        description: createAgentDescription(),
         parameters: Type.Object({
             prompt: Type.String({ description: 'The task for the sub-agent.' }),
             description: Type.Optional(Type.String({ description: 'Short label shown in the sub-agent list.' })),
             harness: Type.Optional(Type.String({ description: 'Harness id; defaults to happy.' })),
             model: Type.Optional(Type.String({ description: 'Model id for the chosen harness; defaults to that harness default.' })),
             effort: Type.Optional(Type.String({ description: 'Reasoning effort for the sub-agent.' })),
+            profile: Type.Optional(Type.String({ description: 'Optional account profile id from the daemon vault; overrides this session\'s provider for the sub-agent.' })),
             background: Type.Optional(Type.Boolean({ description: 'Start the sub-agent in the background and return immediately; use agent_status to collect its result later.' })),
         }),
         returnType: Type.Object({
@@ -582,22 +611,77 @@ export async function runHappyAgent(opts: RunHappyAgentOptions): Promise<void> {
                 throw new Error('Agent system is not ready.');
             }
             const requestedHarness = (args.harness?.trim() || 'happy').toLowerCase();
+            const requestedProfileId = args.profile?.trim();
+            let profileEnv: NodeJS.ProcessEnv | undefined;
+            let profileRuntime: HappyHarnessRuntimeConfig | undefined;
+            let profileHash = '';
+            if (requestedProfileId) {
+                const resolved = await resolveDaemonProfile(requestedProfileId);
+                if (!resolved) {
+                    throw new Error(`Profile "${requestedProfileId}" is not available from the daemon vault.`);
+                }
+                const baseEnv: NodeJS.ProcessEnv = stripProfileManagedEnv(process.env);
+                delete baseEnv.HAPPY_PROXY_ROUTE;
+                profileEnv = { ...baseEnv, ...resolved.environmentVariables };
+                profileHash = createHash('sha256').update(requestedProfileId).digest('hex').slice(0, 12);
+                profileRuntime = await resolveHappyHarnessRuntime(profileEnv, {
+                    happyHomeDir: configuration.happyHomeDir,
+                    sessionKey: `${sessionTag}-profile-${profileHash}`,
+                });
+            }
             let providerId: string;
             let model: string;
             let harnessLabel: string;
+            let defaultEffort = profileRuntime?.defaultEffort ?? runtime.defaultEffort;
             if (requestedHarness === 'happy' || requestedHarness === 'happy-agent') {
-                providerId = HAPPY_AGENT_PROVIDER_ID;
-                model = args.model?.trim() || runtime.model;
+                if (profileRuntime && profileEnv && requestedProfileId) {
+                    const signature = happyProfileSignature(profileEnv);
+                    const providerIdForProfile = `happy-profile-${profileHash}`;
+                    const previous = profileProviderIds.get(requestedProfileId);
+                    if (!previous || previous.signature !== signature) {
+                        providers.remove(providerIdForProfile);
+                        providers.add(providerIdForProfile, profileRuntime.provider, profileRuntime.kind);
+                        profileProviderIds.set(requestedProfileId, { signature, providerId: providerIdForProfile });
+                    }
+                    providerId = providerIdForProfile;
+                    model = args.model?.trim() || profileRuntime.model;
+                } else {
+                    providerId = HAPPY_AGENT_PROVIDER_ID;
+                    model = args.model?.trim() || runtime.model;
+                }
                 harnessLabel = 'Happy Agent';
             } else {
-                const foreign = foreignHarnesses.find(
+                const harnessCatalog = profileEnv
+                    ? createForeignHarnesses(
+                        join(harnessStateRoot, `profile-${profileHash}`),
+                        profileEnv,
+                        askForeignPermission,
+                        {
+                            happyHomeDir: configuration.happyHomeDir,
+                            sessionKey: `${sessionTag}-profile-${profileHash}`,
+                        },
+                    )
+                    : foreignHarnesses;
+                const foreign = harnessCatalog.find(
                     (candidate) => candidate.id === requestedHarness || candidate.type === requestedHarness,
                 );
                 if (!foreign) {
-                    const available = ['happy', ...foreignHarnesses.map((harness) => harness.id)].join(', ');
+                    const available = ['happy', ...harnessCatalog.map((harness) => harness.id)].join(', ');
                     throw new Error(`Unknown harness "${args.harness}". Available harnesses: ${available}.`);
                 }
-                providerId = foreign.id;
+                if (profileEnv && requestedProfileId) {
+                    const signature = happyProfileSignature(profileEnv);
+                    const providerIdForProfile = `${foreign.id}-profile-${profileHash}`;
+                    const previous = profileProviderIds.get(`${requestedProfileId}:${foreign.id}`);
+                    if (!previous || previous.signature !== signature) {
+                        providers.remove(providerIdForProfile);
+                        providers.add(providerIdForProfile, () => foreign.createProvider(profileEnv), 'foreign');
+                        profileProviderIds.set(`${requestedProfileId}:${foreign.id}`, { signature, providerId: providerIdForProfile });
+                    }
+                    providerId = providerIdForProfile;
+                } else {
+                    providerId = foreign.id;
+                }
                 const requestedModel = args.model?.trim();
                 if (requestedModel) {
                     const match = foreign.models.find(
@@ -608,9 +692,10 @@ export async function runHappyAgent(opts: RunHappyAgentOptions): Promise<void> {
                     model = foreign.defaultModel;
                 }
                 if (!model) {
-                    throw new Error(`Harness "${foreign.id}" has no available models.`);
+                    throw new Error(`Harness "${foreign.id}" needs an explicit model; pass model to create_agent.`);
                 }
                 harnessLabel = foreign.label;
+                defaultEffort = profileRuntime?.defaultEffort ?? runtime.defaultEffort;
             }
 
             const childId = createId();
@@ -716,7 +801,7 @@ export async function runHappyAgent(opts: RunHappyAgentOptions): Promise<void> {
                     id: childId,
                     ...(mainAgentId !== undefined ? { parent: mainAgentId } : {}),
                 });
-                const effort = normalizeHappyAgentEffort(args.effort) ?? runtime.defaultEffort;
+                const effort = normalizeHappyAgentEffort(args.effort) ?? defaultEffort;
                 const permissionMode = callPermissionModes.get(call.id) ?? agentPermissionMode(toolCtx);
                 await child.send(agentSystemCtx, {
                     role: 'user',

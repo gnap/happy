@@ -22,6 +22,8 @@ export default defineConfig({
     outputDir: '../../.dev-loop/playwright-results',
     use: {
         baseURL: process.env.HAPPY_DEV_LOOP_BASE_URL ?? 'http://127.0.0.1:8082',
+        // The isolated vault lane runs a local self-signed relay; this only relaxes the test browser.
+        ignoreHTTPSErrors: true,
         trace: 'retain-on-failure',
         screenshot: 'only-on-failure',
     },

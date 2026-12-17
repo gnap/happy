@@ -113,6 +113,10 @@ export async function switchHappyHarnessProfile(
             context.harnessStateRoot,
             env,
             context.askPermission,
+            {
+                ...(context.happyHomeDir !== undefined ? { happyHomeDir: context.happyHomeDir } : {}),
+                ...(context.sessionKey !== undefined ? { sessionKey: context.sessionKey } : {}),
+            },
         );
         registerForeignHarnessProviders(
             context.providers,

@@ -64,6 +64,7 @@ import { decodeBase64, encodeBase64, libsodiumEncryptForPublicKey } from '@/api/
 import { startLanDiscovery, type LanDiscoveryHandle } from './lanDiscovery';
 import { ENDPOINT_PROTOCOL_VERSION, startEndpointPublisher, type EndpointPublisherHandle, type LanEndpoint } from './lanEndpoints';
 import { startRelayClient, type RelayClientHandle } from './relay/relayClient';
+import { createProfileVaultClient, vaultIdOf, type ProfileVaultClient } from './profileVault';
 import { startLocalProxy, type LocalProxyHandle } from './proxy/httpProxy';
 import { loadLocalRoutes } from './proxy/routes';
 import type { ProxyRoute } from './proxy/transport';
@@ -3040,6 +3041,9 @@ export async function startDaemon(): Promise<void> {
     let federationService: FederationService | null = null;
     let sidecarHub: SidecarHub | null = null;
     let relayClient: RelayClientHandle | null = null;
+    let profileVaultClient: ProfileVaultClient | null = null;
+    let profileVaultTimer: ReturnType<typeof setInterval> | null = null;
+    let refreshProfileVault: (() => void) | null = null;
     /** Only has to make the envelope's `id` unique; the App does not key on it. */
     let lanEventCounter = 0;
 
@@ -3676,6 +3680,46 @@ export async function startDaemon(): Promise<void> {
     // Sessions connect on startup and register via { type: 'hello' }.
     // Replaces the periodic HTTP webhook for registration and heartbeat.
     const { stop: stopSocketServer, socketPath, isSessionConnected, sendToSession } = startUnixSocketServer({
+      onProfileRequest: async (_address, request) => {
+        if (!profileVaultClient) return { ok: false, error: 'profile vault is not available' };
+        if (!profileVaultClient.snapshot()) {
+          await profileVaultClient.refresh().catch((error) => {
+            logger.debug('[profile-vault] refresh on request failed:', error);
+          });
+        }
+        const profiles = profileVaultClient.profiles();
+        if (request.method === 'list') {
+          return {
+            ok: true,
+            profiles: profiles.map((profile) => ({
+              id: profile.id,
+              name: profile.name,
+              ...(profile.compatibility ? { compatibility: profile.compatibility } : {}),
+            })),
+          };
+        }
+        if (request.method === 'resolve' && typeof request.profileId === 'string') {
+          let profile = profiles.find((candidate) => candidate.id === request.profileId);
+          if (!profile) {
+            const byName = profiles.filter((candidate) => candidate.name === request.profileId);
+            if (byName.length === 1) profile = byName[0];
+            else if (byName.length > 1) return { ok: false, error: 'profile name is ambiguous; use its id' };
+          }
+          if (!profile) return { ok: false, error: 'profile not found' };
+          return {
+            ok: true,
+            profile: {
+              id: profile.id,
+              name: profile.name,
+              ...(profile.compatibility ? { compatibility: profile.compatibility } : {}),
+              environmentVariables: expandEnvironmentVariables(profile.environmentVariables ?? {}, process.env),
+              ...(profile.proxyRoute ? { proxyRoute: profile.proxyRoute } : {}),
+              ...(profile.proxyViaRelay !== undefined ? { proxyViaRelay: profile.proxyViaRelay } : {}),
+            },
+          };
+        }
+        return { ok: false, error: 'invalid profile request' };
+      },
       onSessionEvent(sessionId, event) {
         // The fan-out point for the LAN socket: a session forwarding one of its own server-shaped
         // updates so a LAN reader can see it live. The daemon has no other view of session traffic
@@ -4710,6 +4754,35 @@ export async function startDaemon(): Promise<void> {
           lanServer = started;
           if (configuration.relayUrl) {
             const relayUrl = new URL(configuration.relayUrl);
+            if (credentials.encryption.type === 'dataKey' && credentials.encryption.signPublicKey) {
+              try {
+                const accountPublicKey = credentials.encryption.signPublicKey;
+                profileVaultClient = createProfileVaultClient({
+                  relayUrl: configuration.relayUrl,
+                  vaultId: vaultIdOf(accountPublicKey),
+                  accountPublicKey,
+                  machineKey: credentials.encryption.machineKey,
+                  happyHomeDir: configuration.happyHomeDir,
+                });
+                refreshProfileVault = () => {
+                  const client = profileVaultClient;
+                  if (!client) return;
+                  void client.refresh()
+                    .then((vault) => {
+                      if (vault) {
+                        logger.debug(`[profile-vault] loaded version=${vault.version} profiles=${vault.profiles.length}`);
+                      }
+                    })
+                    .catch((error) => logger.debug('[profile-vault] refresh failed:', error));
+                };
+                refreshProfileVault();
+                profileVaultTimer = setInterval(() => refreshProfileVault?.(), 30_000);
+                (profileVaultTimer as unknown as { unref?: () => void }).unref?.();
+              } catch (error) {
+                logger.warn('[DAEMON RUN] profile vault unavailable:', error);
+                profileVaultClient = null;
+              }
+            }
             relayClient = startRelayClient({
               relayUrl: configuration.relayUrl,
               machineKey: credentials.encryption.machineKey,
@@ -4724,8 +4797,16 @@ export async function startDaemon(): Promise<void> {
                 const entry = lifecycleLog.latestReachable();
                 return entry ? { endpoints: entry.endpoints, at: entry.at, rev: entry.rev } : null;
               },
+              // Vault public key + machine-key proof for Apps that wrap profile keys per daemon.
+              getVaultKey: () => {
+                const registration = profileVaultClient?.registration();
+                return registration ? { publicKey: registration.publicKey, proof: registration.proof } : null;
+              },
               // Republish as soon as the relay is (un)available rather than at the next slow tick.
-              onStatus: () => { void endpointPublisher?.tick(); },
+              onStatus: (connected) => {
+                void endpointPublisher?.tick();
+                if (connected) refreshProfileVault?.();
+              },
             });
             relayEndpoint = {
               t: 'relay',
@@ -4767,6 +4848,12 @@ export async function startDaemon(): Promise<void> {
           logger.warn('[DAEMON RUN] LAN API not started', { error: String(error) });
           relayClient?.stop();
           relayClient = null;
+          if (profileVaultTimer) {
+            clearInterval(profileVaultTimer);
+            profileVaultTimer = null;
+          }
+          profileVaultClient = null;
+          refreshProfileVault = null;
           relayEndpoint = null;
           await federationService?.stop().catch(() => undefined);
           federationService = null;

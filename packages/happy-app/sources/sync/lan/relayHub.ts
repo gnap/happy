@@ -39,6 +39,8 @@ export type HubMachine = {
      * the server's copy goes through.
      */
     reachable?: unknown;
+    /** Daemon vault public key + machine-key HMAC proof, when the daemon published one. */
+    vaultKey?: { publicKey: string; proof: string };
 };
 
 /** The bit of a WebSocket a relay stream has to look like, so `openLanSocket` can use either. */

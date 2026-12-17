@@ -1,0 +1,216 @@
+import { afterEach, describe, expect, it } from 'bun:test';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import nacl from 'tweetnacl';
+import { REGISTER_CONTEXT, startRelay, type RelayHandle } from './relay';
+import { vaultIdOf, vaultSigningMessage, type VaultEnvelope } from './vault';
+
+const handles: RelayHandle[] = [];
+const dirs: string[] = [];
+
+afterEach(() => {
+    for (const handle of handles.splice(0)) handle.stop();
+    for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true });
+});
+
+function relay(vaultDir?: string): RelayHandle {
+    const handle = startRelay({ port: 0, vaultDir });
+    handles.push(handle);
+    return handle;
+}
+
+function envelope(vaultId: string, version: number, ciphertext = `cipher-${version}`): VaultEnvelope {
+    return {
+        vaultId,
+        version,
+        keyEpoch: `epoch-${version}`,
+        nonce: `nonce-${version}`,
+        ciphertext,
+        wraps: [
+            { recipient: 'machine-b', kind: 'daemon', box: `box-b-${version}` },
+            { recipient: 'machine-a', kind: 'daemon', box: `box-a-${version}` },
+        ],
+        updatedAt: 1_700_000_000_000 + version,
+    };
+}
+
+function signedBody(
+    account: nacl.SignKeyPair,
+    vaultId: string,
+    expectedVersion: number,
+    env = envelope(vaultId, expectedVersion + 1),
+) {
+    const proof = nacl.sign.detached(
+        new TextEncoder().encode(vaultSigningMessage(vaultId, env.version, env)),
+        account.secretKey,
+    );
+    return {
+        expectedVersion,
+        accountPublicKey: Buffer.from(account.publicKey).toString('base64'),
+        envelope: env,
+        proof: Buffer.from(proof).toString('base64'),
+    };
+}
+
+describe('relay profile vault', () => {
+    it('publishes, versions, and serves ciphertext with weak etag revalidation', async () => {
+        const port = relay().port;
+        const account = nacl.sign.keyPair();
+        const vaultId = vaultIdOf(account.publicKey);
+        const first = envelope(vaultId, 1);
+
+        const put = await fetch(`http://127.0.0.1:${port}/vault/${vaultId}`, {
+            method: 'PUT',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify(signedBody(account, vaultId, 0, first)),
+        });
+        expect(put.status).toBe(200);
+        expect(await put.json()).toEqual({ version: 1 });
+
+        const get = await fetch(`http://127.0.0.1:${port}/vault/${vaultId}`);
+        expect(get.status).toBe(200);
+        expect(await get.json()).toEqual({ version: 1, envelope: first, proof: signedBody(account, vaultId, 0, first).proof });
+        const etag = get.headers.get('etag');
+        expect(etag).toBe('"v1"');
+
+        const unchanged = await fetch(`http://127.0.0.1:${port}/vault/${vaultId}`, {
+            headers: { 'if-none-match': etag! },
+        });
+        expect(unchanged.status).toBe(304);
+    });
+
+    it('rejects stale writers with the current version and accepts after a rebase', async () => {
+        const port = relay().port;
+        const account = nacl.sign.keyPair();
+        const vaultId = vaultIdOf(account.publicKey);
+        const first = await fetch(`http://127.0.0.1:${port}/vault/${vaultId}`, {
+            method: 'PUT',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify(signedBody(account, vaultId, 0)),
+        });
+        expect(first.status).toBe(200);
+
+        const stale = await fetch(`http://127.0.0.1:${port}/vault/${vaultId}`, {
+            method: 'PUT',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify(signedBody(account, vaultId, 0, envelope(vaultId, 1, 'stale'))),
+        });
+        expect(stale.status).toBe(409);
+        expect(await stale.json()).toEqual({
+            error: 'version-mismatch',
+            version: 1,
+            envelope: envelope(vaultId, 1),
+            proof: signedBody(account, vaultId, 0).proof,
+        });
+
+        const next = await fetch(`http://127.0.0.1:${port}/vault/${vaultId}`, {
+            method: 'PUT',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify(signedBody(account, vaultId, 1)),
+        });
+        expect(next.status).toBe(200);
+        expect(await next.json()).toEqual({ version: 2 });
+    });
+
+    it('rejects forged signatures and mismatched account ids', async () => {
+        const port = relay().port;
+        const account = nacl.sign.keyPair();
+        const other = nacl.sign.keyPair();
+        const vaultId = vaultIdOf(account.publicKey);
+
+        const forged = await fetch(`http://127.0.0.1:${port}/vault/${vaultId}`, {
+            method: 'PUT',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify(signedBody(other, vaultId, 0)),
+        });
+        expect(forged.status).toBe(403);
+
+        const wrongId = vaultIdOf(other.publicKey);
+        const wrong = await fetch(`http://127.0.0.1:${port}/vault/${vaultId}`, {
+            method: 'PUT',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify(signedBody(account, wrongId, 0, envelope(wrongId, 1))),
+        });
+        expect(wrong.status).toBe(400);
+    });
+
+    it('publishes a registered daemon vault key in the relay directory', async () => {
+        const port = relay().port;
+        const account = nacl.sign.keyPair();
+        const ws = new WebSocket(`ws://127.0.0.1:${port}/daemon`);
+        try {
+            const opened = new Promise<void>((resolve, reject) => {
+                ws.onopen = () => resolve();
+                ws.onerror = () => reject(new Error('daemon socket failed'));
+            });
+            ws.onmessage = (event) => {
+                const msg = JSON.parse(String(event.data));
+                if (msg.t === 'challenge') {
+                    const sig = nacl.sign.detached(
+                        Buffer.from(REGISTER_CONTEXT + msg.nonce),
+                        account.secretKey,
+                    );
+                    ws.send(JSON.stringify({
+                        t: 'register',
+                        pub: Buffer.from(account.publicKey).toString('base64'),
+                        sig: Buffer.from(sig).toString('base64'),
+                        vaultKey: Buffer.from('vault-public-key').toString('base64'),
+                        vaultKeyProof: 'machine-proof',
+                    }));
+                }
+            };
+            await opened;
+            let machines: any[] = [];
+            for (let index = 0; index < 100; index += 1) {
+                const response = await fetch(`http://127.0.0.1:${port}/machines`);
+                machines = (await response.json()).machines as any[];
+                if (machines.some((machine) => machine.vaultKey)) break;
+                await Bun.sleep(20);
+            }
+            const entry = machines.find((machine) => machine.vaultKey);
+            expect(entry?.vaultKey).toEqual({
+                publicKey: Buffer.from('vault-public-key').toString('base64'),
+                proof: 'machine-proof',
+            });
+        } finally {
+            ws.close();
+        }
+    });
+
+    it('persists the version across relay restarts', async () => {
+        const dir = mkdtempSync(join(tmpdir(), 'happy-relay-vault-'));
+        dirs.push(dir);
+        const account = nacl.sign.keyPair();
+        const vaultId = vaultIdOf(account.publicKey);
+
+        const first = relay(dir);
+        const put = await fetch(`http://127.0.0.1:${first.port}/vault/${vaultId}`, {
+            method: 'PUT',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify(signedBody(account, vaultId, 0)),
+        });
+        expect(put.status).toBe(200);
+        first.stop();
+        handles.splice(handles.indexOf(first), 1);
+
+        const second = relay(dir);
+        const read = await fetch(`http://127.0.0.1:${second.port}/vault/${vaultId}`);
+        expect(read.status).toBe(200);
+        expect(await read.json()).toEqual({ version: 1, envelope: envelope(vaultId, 1), proof: signedBody(account, vaultId, 0).proof });
+
+        // The durable version still refuses a stale initial publish after restart.
+        const stale = await fetch(`http://127.0.0.1:${second.port}/vault/${vaultId}`, {
+            method: 'PUT',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify(signedBody(account, vaultId, 0, envelope(vaultId, 1, 'old'))),
+        });
+        expect(stale.status).toBe(409);
+        const next = await fetch(`http://127.0.0.1:${second.port}/vault/${vaultId}`, {
+            method: 'PUT',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify(signedBody(account, vaultId, 1)),
+        });
+        expect(next.status).toBe(200);
+    });
+});

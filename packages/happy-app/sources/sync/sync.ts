@@ -84,6 +84,14 @@ import { fetchFeed } from './apiFeed';
 import { FeedItem } from './feedTypes';
 import { UserProfile } from './friendTypes';
 import { resolveMessageModeMeta, resolveMessageProfileEnv, resolveMessageProxyViaRelay } from './messageMeta';
+import {
+    buildVaultSnapshot,
+    decryptVaultSnapshotWithOpenBox,
+    fetchVaultSnapshot,
+    profileSnapshot,
+    publishVaultSnapshot,
+    vaultIdForPublicKey,
+} from './profileVault';
 import { loadMessageCache, loadOlderCachedMessages, saveMessageCache, clearMessageCache, clearAllMessageCaches, preloadSessionCacheDB, getCachedLastSeq, compactCacheMessages } from './cache/messageCache';
 import { hydrateWindowRelation, mergePageIntoWindow } from './messageIdentity';
 import { findMessageGaps, type SessionMessageGap } from './messageGaps';
@@ -205,6 +213,14 @@ function federationFailure(outcome: CarryOutcome<unknown>): string {
         return 'No reachable channel answered the machine.';
     }
     return 'The machine did not confirm the link.';
+}
+
+function sameBytes(a: Uint8Array, b: Uint8Array): boolean {
+    if (a.length !== b.length) return false;
+    for (let index = 0; index < a.length; index += 1) {
+        if (a[index] !== b[index]) return false;
+    }
+    return true;
 }
 
 class Sync {
@@ -1235,6 +1251,12 @@ class Sync {
                 ) {
                     this.reconcileDaemonSockets();
                 }
+                if (state.relayEndpoints !== previous.relayEndpoints) {
+                    // A machine publishing the relay it dialled is how the App learns an isolated
+                    // relay's origin; the hub must follow it rather than stay on the built-in
+                    // default it connected to while no machine had said anything.
+                    this.ensureRelayHub();
+                }
                 if (state.localSettings.channelPriority !== previous.localSettings.channelPriority) {
                     // The relay being switched on or off is the hub's lifetime, not just a filter.
                     this.ensureRelayHub();
@@ -2082,6 +2104,7 @@ class Sync {
 
         // Invalidate settings sync
         this.settingsSync.invalidate();
+        this.scheduleProfileVaultPublish();
     }
 
     refreshPurchases = () => {
@@ -3000,6 +3023,7 @@ class Sync {
         // First, collect and decrypt encryption keys for all machines
         const machineKeysMap = new Map<string, Uint8Array | null>();
         const wrappedKeys: Record<string, string> = {};
+        let learnedMachineKey = false;
         for (const machine of machines) {
             if (machine.dataEncryptionKey) {
                 const decryptedKey = await this.encryption.decryptEncryptionKey(machine.dataEncryptionKey);
@@ -3007,6 +3031,8 @@ class Sync {
                     console.error(`Failed to decrypt data encryption key for machine ${machine.id}`);
                     continue;
                 }
+                const previous = this.machineDataKeys.get(machine.id);
+                if (!previous || !sameBytes(previous, decryptedKey)) learnedMachineKey = true;
                 machineKeysMap.set(machine.id, decryptedKey);
                 this.machineDataKeys.set(machine.id, decryptedKey);
                 wrappedKeys[machine.id] = machine.dataEncryptionKey;
@@ -3018,6 +3044,9 @@ class Sync {
         saveWrappedMachineKeys({ ...loadWrappedMachineKeys(), ...wrappedKeys });
         // A key that arrives after the sighting is what makes the machine usable; nothing else re-checks.
         this.reconcileDaemonSockets();
+        if (learnedMachineKey) {
+            void this.deriveRelayRoutes();
+        }
 
         // Initialize machine encryptions
         await this.encryption.initializeMachines(machineKeysMap);
@@ -3235,6 +3264,7 @@ class Sync {
 
                     // Update local storage with merged result at server's version
                     storage.getState().applySettings(mergedSettings, data.currentVersion);
+                    this.scheduleProfileVaultPublish();
 
                     // Sync tracking state with merged settings
                     if (tracking) {
@@ -3292,6 +3322,7 @@ class Sync {
 
         // Apply settings to storage
         storage.getState().applySettings(parsedSettings, data.settingsVersion);
+        this.scheduleProfileVaultPublish();
 
         // Sync PostHog opt-out state with settings
         if (tracking) {
@@ -5548,6 +5579,7 @@ class Sync {
                     }
 
                     storage.getState().applySettings(parsedSettings, accountUpdate.settings.version);
+                    this.scheduleProfileVaultPublish();
                     log.log(`📋 Settings synced from server (schema v${settingsSchemaVersion}, version ${accountUpdate.settings.version})`);
                 } catch (error) {
                     console.error('❌ Failed to process settings update:', error);
@@ -5571,7 +5603,10 @@ class Sync {
                 this.machinesSync.invalidate();
                 return;
             }
+            let learnedMachineKey = false;
             if (dataKey) {
+                const previous = this.machineDataKeys.get(machineId);
+                learnedMachineKey = !previous || !sameBytes(previous, dataKey);
                 this.machineDataKeys.set(machineId, dataKey);
                 saveWrappedMachineKeys({
                     ...loadWrappedMachineKeys(),
@@ -5579,6 +5614,9 @@ class Sync {
                 });
             }
             await this.encryption.initializeMachines(new Map([[machineId, dataKey]]));
+            if (learnedMachineKey) {
+                void this.deriveRelayRoutes();
+            }
 
             const machineEncryption = this.encryption.getMachineEncryption(machineId);
             if (!machineEncryption) {
@@ -8511,6 +8549,11 @@ class Sync {
     private relayHubEndpoint: string | null = null;
     /** Each machine's relay tag — the relay's name for it — derived from its key. */
     private machineTags = new Map<string, string>();
+    /** Profile-vault publication: debounced so settings/machine bursts produce one snapshot. */
+    private profileVaultPublishTimer: ReturnType<typeof setTimeout> | null = null;
+    private profileVaultPublishInFlight = false;
+    private profileVaultPublishAgain = false;
+    private profileVaultSignature: string | null = null;
     /**
      * Machines whose daemon does not answer heartbeats, so a live socket to them is not proof that
      * anything is arriving.
@@ -8545,6 +8588,9 @@ class Sync {
                     tag: machine.tag,
                     sessions: Array.isArray(machine.sessions) ? (machine.sessions as RelayDirectoryEntry['sessions']) : [],
                     ...(machine.reachable ? { reachable: machine.reachable } : {}),
+                    ...(machine.vaultKey && typeof machine.vaultKey.publicKey === 'string' && typeof machine.vaultKey.proof === 'string'
+                        ? { vaultKey: machine.vaultKey }
+                        : {}),
                     at,
                 });
             } else {
@@ -8570,6 +8616,7 @@ class Sync {
         log.log(`📡 relay directory: ${this.relayDirectoryRaw.length} machine(s) held by the relay, ${entries.length} named, ${unknownTags.length} unnamed${named ? ` — ${named}` : ''}`);
         storage.getState().applyRelayDirectory(entries, unknownTags);
         this.reconcileDaemonSockets();
+        this.scheduleProfileVaultPublish();
     }
 
     /** Which machine a relay tag belongs to, or null when this device holds no key for it. */
@@ -8590,6 +8637,112 @@ class Sync {
      * held since pairing, and the relay's own address is a setting. What the server publishes still
      * wins where it exists, so this only fills a gap.
      */
+    /**
+     * Debounce a vault publication after settings, machines, or relay keys move.
+     *
+     * The existing per-message profile env send is untouched; this is only the daemon-side vault
+     * that lets sub-agents choose another profile.
+     */
+    private scheduleProfileVaultPublish(delay = 750): void {
+        if (this.profileVaultPublishTimer) return;
+        this.profileVaultPublishTimer = setTimeout(() => {
+            this.profileVaultPublishTimer = null;
+            void this.publishProfileVault();
+        }, delay);
+        (this.profileVaultPublishTimer as unknown as { unref?: () => void }).unref?.();
+    }
+
+    private async publishProfileVault(): Promise<void> {
+        if (!this.credentials?.secret || !this.encryption) return;
+        if (this.profileVaultPublishInFlight) {
+            this.profileVaultPublishAgain = true;
+            return;
+        }
+        this.profileVaultPublishInFlight = true;
+        try {
+            const state = storage.getState();
+            const profiles = state.settings.profiles ?? [];
+            const accountSigningSecret = decodeBase64(this.credentials.secret, 'base64url');
+            const accountSign = sodium.crypto_sign_seed_keypair(accountSigningSecret);
+            const vaultId = await vaultIdForPublicKey(accountSign.publicKey);
+            const relayUrl = relayOriginFrom(state.relayEndpoints);
+            const machines = Object.values(state.relayDirectory)
+                .filter((entry) => entry.vaultKey?.publicKey && entry.vaultKey.proof)
+                .map((entry) => ({
+                    tag: entry.tag,
+                    machineKey: this.getMachineKey(entry.machineId),
+                    vaultPublicKey: entry.vaultKey!.publicKey,
+                    proof: entry.vaultKey!.proof,
+                }))
+                .filter((entry): entry is { tag: string; machineKey: Uint8Array; vaultPublicKey: string; proof: string } => entry.machineKey !== null)
+                .sort((a, b) => a.tag.localeCompare(b.tag));
+            const signature = JSON.stringify({
+                settingsVersion: state.settingsVersion,
+                profiles: profileSnapshot(profiles),
+                machines: machines.map((machine) => [machine.tag, machine.vaultPublicKey]),
+            });
+            if (this.profileVaultSignature === signature) return;
+            const settingsVersion = state.settingsVersion ?? 0;
+            for (let attempt = 0; attempt < 3; attempt += 1) {
+                const current = await fetchVaultSnapshot({ relayUrl, vaultId });
+                if (current) {
+                    try {
+                        const decrypted = await decryptVaultSnapshotWithOpenBox(
+                            current,
+                            (bundle) => this.encryption.decryptAccountBox(bundle),
+                        );
+                        if (decrypted.payload.sourceSettingsVersion > settingsVersion) {
+                            log.log(`🔐 profile vault: relay has newer settings ${decrypted.payload.sourceSettingsVersion} > ${settingsVersion}; waiting for settings sync`);
+                            return;
+                        }
+                        if (decrypted.payload.sourceSettingsVersion === settingsVersion) {
+                            const canonical = (list: typeof profiles | typeof decrypted.payload.profiles) => JSON.stringify(
+                                [...list].sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0)),
+                            );
+                            if (canonical(decrypted.payload.profiles) !== canonical(profileSnapshot(profiles))) {
+                                log.log('🔐 profile vault: relay has a different profile snapshot at the same settings version; waiting for settings sync');
+                                return;
+                            }
+                        }
+                    } catch (error) {
+                        log.log(`🔐 profile vault: current snapshot could not be opened (${String(error)}); republishing`);
+                    }
+                }
+                const expectedVersion = current?.version ?? 0;
+                const built = await buildVaultSnapshot({
+                    profiles,
+                    settingsVersion,
+                    accountSigningSecret,
+                    accountBoxPublicKey: this.encryption.accountBoxPublicKey,
+                    machines,
+                    expectedVersion,
+                });
+                const result = await publishVaultSnapshot({
+                    relayUrl,
+                    accountPublicKey: accountSign.publicKey,
+                    expectedVersion,
+                    snapshot: built.snapshot,
+                });
+                if (result.kind === 'published') {
+                    this.profileVaultSignature = signature;
+                    log.log(`🔐 profile vault published v${result.version} profiles=${profiles.length} machines=${machines.length}`);
+                    return;
+                }
+                if (result.kind === 'conflict') continue;
+                log.log(`🔐 profile vault publish failed status=${result.status}${result.error ? ` error=${result.error}` : ''}`);
+                return;
+            }
+        } catch (error) {
+            log.log(`🔐 profile vault publish failed: ${String(error)}`);
+        } finally {
+            this.profileVaultPublishInFlight = false;
+            if (this.profileVaultPublishAgain) {
+                this.profileVaultPublishAgain = false;
+                this.scheduleProfileVaultPublish(250);
+            }
+        }
+    }
+
     async deriveRelayRoutes(): Promise<void> {
         // Derived regardless of whether the channel is switched on: the routes are what the daemons
         // published, and switching a channel on later must not need a new read to build them.
@@ -8613,10 +8766,13 @@ class Sync {
                 // need one; the hub does not, since it addresses machines by tag. Marked `derived`
                 // because that is all it is: a route we computed, not one the machine published —
                 // it is worth trying, and it is not evidence the machine runs a relay client.
-                if (storage.getState().relayEndpoints[machineId]?.source !== 'published') {
+                const derivedBaseUrl = relayBaseUrlFor(relayUrl, tag);
+                const existingEndpoint = storage.getState().relayEndpoints[machineId];
+                if (existingEndpoint?.source !== 'published'
+                    && (existingEndpoint?.source !== 'derived' || existingEndpoint.baseUrl !== derivedBaseUrl)) {
                     storage.getState().applyRelayEndpoint(machineId, {
                         machineId,
-                        baseUrl: relayBaseUrlFor(relayUrl, tag),
+                        baseUrl: derivedBaseUrl,
                         source: 'derived',
                         at: Date.now(),
                     });
@@ -8627,6 +8783,12 @@ class Sync {
             }
         }
         this.ensureRelayHub();
+        // A directory that arrived before these machine keys were named had to leave every tag
+        // unknown; now that the tags exist it is the same directory, named again.
+        if (this.relayDirectoryRaw.length > 0) {
+            this.mapRelayDirectory();
+        }
+        this.scheduleProfileVaultPublish();
     }
 
     /**
