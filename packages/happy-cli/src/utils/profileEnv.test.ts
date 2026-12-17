@@ -2,12 +2,16 @@ import { describe, expect, it } from 'vitest';
 import { applyProfileEnvToProcess, mergeProfileIntoEnv, stripProfileManagedEnv } from './profileEnv';
 
 describe('profileEnv', () => {
-    it('stripProfileManagedEnv removes ANTHROPIC_* and CLAUDE_CODE_* only', () => {
+    it('stripProfileManagedEnv removes all provider-family profile keys', () => {
         const result = stripProfileManagedEnv({
             PATH: '/bin',
             ANTHROPIC_MODEL: 'deepseek',
             ANTHROPIC_BASE_URL: 'https://deepseek.example',
             CLAUDE_CODE_OAUTH_TOKEN: 'oauth',
+            OPENAI_API_KEY: 'sk-openai',
+            OPENAI_BASE_URL: 'https://openai.example/v1',
+            CODEX_MODEL: 'gpt-6.2-sol',
+            AZURE_OPENAI_API_KEY: 'azure',
             HAPPY_HOME_DIR: '/home/user/.happy',
         });
         expect(result).toEqual({
@@ -37,13 +41,14 @@ describe('profileEnv', () => {
         expect(result.PATH).toBe('/bin');
     });
 
-    it('applyProfileEnvToProcess clears stale managed keys', () => {
-        const prevModel = process.env.ANTHROPIC_MODEL;
-        const prevBaseUrl = process.env.ANTHROPIC_BASE_URL;
-        const prevToken = process.env.ANTHROPIC_AUTH_TOKEN;
+    it('applyProfileEnvToProcess clears stale managed keys across provider families', () => {
+        const keys = ['ANTHROPIC_MODEL', 'ANTHROPIC_BASE_URL', 'ANTHROPIC_AUTH_TOKEN', 'OPENAI_API_KEY', 'CODEX_MODEL'];
+        const previous = Object.fromEntries(keys.map((key) => [key, process.env[key]]));
         try {
             process.env.ANTHROPIC_MODEL = 'deepseek-v4-pro';
             process.env.ANTHROPIC_BASE_URL = 'https://deepseek.example';
+            process.env.OPENAI_API_KEY = 'sk-old-openai';
+            process.env.CODEX_MODEL = 'old-codex';
             applyProfileEnvToProcess({
                 ANTHROPIC_BASE_URL: 'https://llm-center.example/llm',
                 ANTHROPIC_AUTH_TOKEN: 'sk-profile',
@@ -51,13 +56,25 @@ describe('profileEnv', () => {
             expect(process.env.ANTHROPIC_MODEL).toBeUndefined();
             expect(process.env.ANTHROPIC_BASE_URL).toBe('https://llm-center.example/llm');
             expect(process.env.ANTHROPIC_AUTH_TOKEN).toBe('sk-profile');
+            expect(process.env.OPENAI_API_KEY).toBeUndefined();
+            expect(process.env.CODEX_MODEL).toBeUndefined();
+
+            // Switching from Claude to Codex must not leave the old Claude profile behind.
+            applyProfileEnvToProcess({
+                OPENAI_API_KEY: 'sk-codex',
+                OPENAI_MODEL: 'gpt-6.2-sol',
+            });
+            expect(process.env.ANTHROPIC_BASE_URL).toBeUndefined();
+            expect(process.env.ANTHROPIC_AUTH_TOKEN).toBeUndefined();
+            expect(process.env.OPENAI_API_KEY).toBe('sk-codex');
+            expect(process.env.OPENAI_MODEL).toBe('gpt-6.2-sol');
         } finally {
-            if (prevModel === undefined) delete process.env.ANTHROPIC_MODEL;
-            else process.env.ANTHROPIC_MODEL = prevModel;
-            if (prevBaseUrl === undefined) delete process.env.ANTHROPIC_BASE_URL;
-            else process.env.ANTHROPIC_BASE_URL = prevBaseUrl;
-            if (prevToken === undefined) delete process.env.ANTHROPIC_AUTH_TOKEN;
-            else process.env.ANTHROPIC_AUTH_TOKEN = prevToken;
+            for (const key of keys) {
+                const value = previous[key];
+                if (value === undefined) delete process.env[key];
+                else process.env[key] = value;
+            }
+            delete process.env.OPENAI_MODEL;
         }
     });
 });

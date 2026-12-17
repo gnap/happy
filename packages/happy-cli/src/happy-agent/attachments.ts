@@ -1,4 +1,5 @@
 import type { SessionInputBlock } from '@slopus/happy-providers';
+import { getUserMessageFiles, getUserMessageText, type UserMessage } from '@/api/types';
 import { claudeAttachmentBlocks, type MessageFile } from '@/claude/utils/attachments';
 
 /**
@@ -16,5 +17,20 @@ export function happyAttachmentBlocks(files: readonly MessageFile[] | undefined)
             blocks.push({ type: 'text', text: block.text });
         }
     }
+    return blocks;
+}
+
+/**
+ * The provider input blocks for one App user message: optional prompt text followed by all
+ * attached files (images as image blocks, everything else as a path-bearing text block). An
+ * empty result means the message carried nothing to hand the model.
+ */
+export function happyUserInputBlocks(message: UserMessage): SessionInputBlock[] {
+    const blocks: SessionInputBlock[] = [];
+    const text = getUserMessageText(message);
+    if (text) {
+        blocks.push({ type: 'text', text });
+    }
+    blocks.push(...happyAttachmentBlocks(getUserMessageFiles(message)));
     return blocks;
 }

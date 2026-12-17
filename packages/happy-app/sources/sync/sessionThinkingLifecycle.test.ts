@@ -112,7 +112,7 @@ describe('getSessionThinkingPatchFromMessageContent', () => {
         expect(patch).toEqual({ thinking: true });
     });
 
-    it('stops thinking on a tool call: the model produced its output', () => {
+    it('keeps the foreground turn open when a tool call starts', () => {
         const patch = getSessionThinkingPatchFromMessageContent({
             role: 'session',
             content: {
@@ -124,7 +124,7 @@ describe('getSessionThinkingPatchFromMessageContent', () => {
                 },
             },
         });
-        expect(patch).toEqual({ thinking: false });
+        expect(patch).toBeNull();
     });
 
     it('starts thinking again when the tool result comes back', () => {
@@ -142,17 +142,17 @@ describe('getSessionThinkingPatchFromMessageContent', () => {
         expect(patch).toEqual({ thinking: true });
     });
 
-    it('stops thinking on agent text but not on the reader is own text', () => {
+    it('keeps the turn open on streamed agent text and ignores reader text', () => {
         const agent = getSessionThinkingPatchFromMessageContent({
             role: 'session',
             content: {
                 id: 'env-text',
                 role: 'agent',
                 turn: 'turn-1',
-                ev: { t: 'text', text: 'Done.' },
+                ev: { t: 'text', text: 'Working.' },
             },
         });
-        expect(agent).toEqual({ thinking: false });
+        expect(agent).toBeNull();
         expect(getSessionThinkingPatchFromMessageContent({
             role: 'user',
             content: { type: 'text', text: 'hi' },

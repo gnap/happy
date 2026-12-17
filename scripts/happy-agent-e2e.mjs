@@ -4,7 +4,8 @@
  *
  * Starts an isolated happy daemon from this checkout's bundle, spawns a real `happy-agent`
  * session against the isolated dev-loop server, then runs the Playwright spec that drives the
- * web App: plain reply, tool permission + session allowlist, and stop.
+ * web App: plain reply, tool permission + session allowlist, Full Access mode, non-image
+ * attachment delivery, AskUserQuestion, and stop.
  *
  * Requirements (the dev-loop provides the first two):
  *   - `node scripts/dev-loop.mjs --keep` left the isolated server and web App running;

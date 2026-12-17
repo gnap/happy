@@ -25,9 +25,16 @@ export async function seedIsolatedAuth(context: BrowserContext): Promise<void> {
     const account = devLoopAccount();
     await context.addInitScript(({ token, secret }) => {
         localStorage.setItem('auth_credentials', JSON.stringify({ token, secret }));
+        // Keep the device's other local settings (sidebar state, theme) across reloads; only
+        // the channel priority is forced for isolation.
+        let localSettings: Record<string, unknown> = {};
+        try {
+            const raw = localStorage.getItem('mmkv.default\\local-settings');
+            if (raw) localSettings = JSON.parse(raw) as Record<string, unknown>;
+        } catch { /* start from defaults */ }
         localStorage.setItem(
             'mmkv.default\\local-settings',
-            JSON.stringify({ channelPriority: ['server'] }),
+            JSON.stringify({ ...localSettings, channelPriority: ['server'] }),
         );
     }, account);
 }

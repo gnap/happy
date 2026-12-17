@@ -380,6 +380,13 @@ export default function DevScreen() {
                     onPress={() => router.push('/dev/tools2')}
                 />
                 <Item
+                    title="Session Status Fixture"
+                    subtitle="Live title sheen, background glyph and goal-free rows"
+                    icon={<Ionicons name="pulse-outline" size={28} color="#007AFF" />}
+                    onPress={() => router.push('/dev/session-status')}
+                    testID="dev-session-status-fixture"
+                />
+                <Item
                     title="Shimmer View"
                     subtitle="Shimmer loading effects with masks"
                     icon={<Ionicons name="sparkles-outline" size={28} color="#007AFF" />}

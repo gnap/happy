@@ -215,29 +215,28 @@ const OlderMessagesLoader = React.memo(() => {
     );
 });
 
-/** Marks a prompt the agent has accepted but not yet turned into its own turn. */
-const QueuedPromptLabel = React.memo((props: { count?: number }) => {
-    const suffix = props.count !== undefined && props.count > 1 ? ` · ${props.count}` : '';
+/**
+ * Prompts the harness has accepted but not yet turned into their own turn, in the order it
+ * will take them. They stay ordinary message bubbles, styled as queued (no separate label or
+ * count): the harness's own prompt-state is what decides when a send joins the queue and when
+ * it starts, so the reader sees their words waiting rather than a detached summary.
+ */
+const QueuedPrompts = React.memo((props: {
+    messages: Message[];
+    metadata: Metadata | null;
+    sessionId: string;
+}) => {
+    if (props.messages.length === 0) return null;
     return (
-        <View style={styles.queuedPrompt}>
-            <Text style={styles.queuedPromptText}>{t('session.queuedPrompt')}{suffix}</Text>
-        </View>
-    );
-});
-
-/** The prompts waiting behind the running turn, in the order they will be taken. */
-const QueuedPrompts = React.memo((props: { messages: Message[]; count: number }) => {
-    if (props.count === 0 && props.messages.length === 0) return null;
-    const count = Math.max(props.count, props.messages.length);
-    return (
-        <View style={styles.queuedPrompts}>
-            <QueuedPromptLabel count={count} />
+        <View style={styles.queuedPrompts} testID="queued-prompts">
             {props.messages.map((message) => message.kind === 'user-text' ? (
-                <View key={message.id} style={styles.queuedPromptItem}>
-                    <Text style={styles.queuedPromptBody}>
-                        {message.displayText ?? message.text}
-                    </Text>
-                </View>
+                <MessageView
+                    key={message.id}
+                    message={message}
+                    metadata={props.metadata}
+                    sessionId={props.sessionId}
+                    queued
+                />
             ) : null)}
         </View>
     );
@@ -371,7 +370,6 @@ const ChatListInternal = React.memo((props: {
         liveTurn: { startedAt: number; label: string } | null;
         queuedPromptIds: Set<string>;
         queuedPrompts: Message[];
-        queuedCount: number;
     }>(() => {
         const clustered = computeMessageClusters(props.messages, clusterOptions);
 
@@ -878,14 +876,9 @@ const ChatListInternal = React.memo((props: {
 
         const visibleRows = out.filter((row) =>
             !(row.node.kind === 'user-text' && pendingIds.has(row.node.id)));
-        // The producer's queue count is authoritative and immediate; the local pending
-        // messages cover the gap between sending and the producer accepting them.
-        // A queue event is runtime state. If the session is not working and no prompt-state
-        // names a queued prompt, a cached depth from a previous run is stale.
-        const queuedCount = (props.thinking || pendingIds.size > 0)
-            ? Math.max(turnState.reportedQueueSize ?? 0, pendingIds.size)
-            : 0;
-        return { rows: visibleRows, liveTurn, queuedPromptIds: pendingIds, queuedPrompts, queuedCount };
+        // The prompt-state events name which sends are still waiting; a bare queue depth with
+        // no matching message is not enough to draw a queued bubble of its own.
+        return { rows: visibleRows, liveTurn, queuedPromptIds: pendingIds, queuedPrompts };
     }, [props.messages, clusterOptions, props.thinking, shownTurns, settleTick]);
     const rows = view.rows;
     const liveTurn = view.liveTurn;
@@ -1002,13 +995,17 @@ const ChatListInternal = React.memo((props: {
             {liveTurn && (
                 <LiveTurnSummary startedAt={liveTurn.startedAt} label={liveTurn.label} />
             )}
-            <QueuedPrompts messages={view.queuedPrompts} count={view.queuedCount} />
+            <QueuedPrompts
+                messages={view.queuedPrompts}
+                metadata={props.metadata}
+                sessionId={props.sessionId}
+            />
             <ListFooter controlledByUser={props.controlledByUser} />
             {/* The input floats over the end of the transcript; reserve its
                 height so the newest row can rest above it. */}
             <View style={{ height: composerInset }} />
         </>
-    ), [props.isFetching, props.controlledByUser, liveTurn, view.queuedPrompts, view.queuedCount, composerInset]);
+    ), [props.isFetching, props.controlledByUser, liveTurn, view.queuedPrompts, props.metadata, props.sessionId, composerInset]);
 
     const listFooter = useMemo(() => (
         props.isLoadingOlder
@@ -1130,38 +1127,9 @@ const styles = StyleSheet.create((theme) => ({
         color: theme.colors.textLink,
         ...Typography.ui('medium'),
     },
-    queuedPrompt: {
-        alignItems: 'center',
-        paddingTop: 4,
-        paddingBottom: 2,
-    },
-    queuedPromptText: {
-        fontSize: 11,
-        lineHeight: 16,
-        color: theme.colors.textSecondary,
-        ...Typography.ui('medium'),
-        textTransform: 'uppercase',
-        letterSpacing: 0.4,
-    },
     queuedPrompts: {
-        marginLeft: 16,
-        marginRight: (Platform.OS === 'web' || Platform.OS === 'macos') ? 14 : 16,
         marginTop: 8,
-        marginBottom: 12,
-        gap: 8,
-    },
-    queuedPromptItem: {
-        alignItems: 'flex-end',
-    },
-    queuedPromptBody: {
-        maxWidth: '85%',
-        borderRadius: 16,
-        paddingHorizontal: 14,
-        paddingVertical: 8,
-        backgroundColor: theme.colors.surfaceHigh,
-        color: theme.colors.agentEventText,
-        fontSize: 15,
-        lineHeight: 21,
+        marginBottom: 4,
     },
     workGroup: {
         flexDirection: 'row',

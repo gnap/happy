@@ -565,9 +565,9 @@ export async function runCodex(opts: {
         };
         const isA2A = (message.meta as { origin?: string } | undefined)?.origin === 'a2a';
         if (isA2A) {
-            messageQueue.pushIsolated(getUserMessageText(message), enhancedMode);
+            messageQueue.pushIsolated(getUserMessageText(message), enhancedMode, message.meta);
         } else {
-            messageQueue.push(getUserMessageText(message), enhancedMode);
+            messageQueue.push(getUserMessageText(message), enhancedMode, message.meta);
         }
         const promptId = (message.meta as { appMessageId?: unknown } | undefined)?.appMessageId;
         if (typeof promptId === 'string' && promptId.length > 0 && session.getPresence().thinking) {

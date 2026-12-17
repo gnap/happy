@@ -948,7 +948,7 @@ export async function claudeRemoteLauncher(session: Session): Promise<'switch' |
                         logger.debug('[remote]: Session reset');
                         session.clearSessionId();
                     },
-                    onEnvChanged: (msg: { message: string; mode: EnhancedMode }) => {
+                    onEnvChanged: (msg: { message: string; mode: EnhancedMode; meta?: unknown; hash?: string | null; files?: unknown[] }) => {
                         logger.debug('[remote]: Env changed, re-queuing message as pending');
                         pending = msg;
                     },

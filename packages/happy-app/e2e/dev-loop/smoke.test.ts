@@ -453,8 +453,7 @@ test('the desktop sidebars are resizable', async ({ context, page }) => {
     await devSessionRow(page).click();
     await expect(page.getByPlaceholder('Type a message ...')).toBeVisible({ timeout: 60_000 });
 
-    // The desktop shell's side pane is optional and starts closed.
-    await page.getByTestId('session-activity-toggle').click();
+    // The right sidebar is shown by default on the desktop shell.
     await page.waitForTimeout(300);
     const rail = page.getByTestId('session-activity-rail');
     await expect(rail).toBeVisible();
@@ -955,14 +954,26 @@ test('a queued prompt does not open its own turn while the agent is working', as
     await seedIsolatedAuth(context);
     await page.goto('/dev/chat-turns?queued=1');
 
-    // The prompt is waiting behind the running turn: it is marked Queued and the
-    // transcript still has one live turn, not a second turn opened prematurely.
-    // The producer's queue count is authoritative: two pending items, while only one
-    // prompt is in this device's loaded window.
-    await expect(page.getByText('Queued · 2', { exact: true })).toBeVisible({ timeout: 60_000 });
+    // The prompt is waiting behind the running turn: it stays its own dimmed bubble below the
+    // live status, without a separate label or count, and the transcript still has one live
+    // turn rather than a second turn opened prematurely.
+    const queuedBubble = page.getByTestId('user-message-bubble-queued-prompt');
+    await expect(queuedBubble).toBeVisible({ timeout: 60_000 });
+    const queuedStyle = await queuedBubble.evaluate((element) => {
+        const bubble = getComputedStyle(element);
+        const row = element.parentElement?.parentElement;
+        return {
+            borderWidth: bubble.borderTopWidth,
+            opacity: row ? getComputedStyle(row).opacity : null,
+        };
+    });
+    expect(queuedStyle.borderWidth).toBe('1px');
+    expect(Number(queuedStyle.opacity)).toBeLessThan(1);
+    await expect(page.getByTestId('queued-prompts')).toBeVisible();
+    await expect(page.getByText('Queued · 2', { exact: true })).toHaveCount(0);
+    await expect(page.getByText('Queued', { exact: true })).toHaveCount(0);
     await expect(page.getByTestId('live-turn-summary')).toHaveCount(1);
     await expect(page.getByTestId('turn-summary')).toHaveCount(0);
-    await expect(page.getByText('Also check the tests.', { exact: true })).toBeVisible();
     await screenshot(page, 'chat-queued');
 });
 
@@ -970,11 +981,13 @@ test('a queued prompt becomes the next turn when turn-start names it', async ({ 
     await seedIsolatedAuth(context);
     await page.goto('/dev/chat-turns?queued-promoted=1');
 
-    // The same message is now the opener its turn-start named, so the Queued
-    // marker is gone and both turns have settled summaries.
+    // The same message is now the opener its turn-start named, so the queued state is gone
+    // and both turns have settled summaries.
     await expect(page.getByTestId('turn-summary')).toHaveCount(2, { timeout: 60_000 });
-    await expect(page.getByText('Queued', { exact: true })).toHaveCount(0);
-    await expect(page.getByText('Also check the tests.', { exact: true })).toBeVisible();
+    const bubble = page.getByTestId('user-message-bubble-queued-prompt');
+    await expect(bubble).toBeVisible();
+    expect(await bubble.evaluate((element) => getComputedStyle(element).borderTopWidth)).toBe('0px');
+    await expect(page.getByTestId('queued-prompts')).toHaveCount(0);
 });
 
 test('a non-image attachment renders as a file card', async ({ context, page }) => {
@@ -1044,10 +1057,8 @@ test('the right sidebar hosts the session, files and diff panes as tabs', async 
     await page.goto('/');
 
     await devSessionRow(page).click();
-    // The desktop shell's inspector is an optional side pane, closed at first.
     const inspector = page.getByTestId('session-inspector');
     await expect(page.getByPlaceholder('Type a message ...')).toBeVisible({ timeout: 60_000 });
-    await page.getByTestId('session-activity-toggle').click();
     await expect(inspector).toBeVisible({ timeout: 60_000 });
     await page.waitForTimeout(300);
 
@@ -1078,6 +1089,16 @@ test('the right sidebar hosts the session, files and diff panes as tabs', async 
 
     await page.getByTestId('inspector-tab-activity').click();
     await expect(page.getByTestId('session-activity-rail')).toBeVisible();
+
+    // Closing is remembered too; opening again and reloading keeps it open, so a Tauri/Metro
+    // reload no longer hides the sidebar on every refresh.
+    await page.getByTestId('session-activity-toggle').click();
+    await expect(inspector).toHaveCount(0);
+    await page.getByTestId('session-activity-toggle').click();
+    await expect(inspector).toBeVisible({ timeout: 60_000 });
+    await page.reload();
+    await expect(page.getByTestId('session-inspector')).toBeVisible({ timeout: 60_000 });
+    await expect(page.getByPlaceholder('Type a message ...')).toBeVisible({ timeout: 60_000 });
 
     await screenshot(page, 'inspector-tabs');
 });
@@ -1165,7 +1186,6 @@ test('a sub-agent opens as a read-only chat and falls back to the session channe
     // The server-only fixture has no daemon; its canonical record drives the rail, and opening it
     // exercises the session-channel fallback for the transcript. Finished sub-agents stay
     // collapsed under their toggle so old history does not crowd the live work.
-    await page.getByTestId('session-activity-toggle').click();
     const rail = page.getByTestId('session-activity-rail');
     await expect(rail).toBeVisible({ timeout: 60_000 });
     const finishedToggle = page.getByTestId('session-activity-finished-toggle');
@@ -1208,6 +1228,31 @@ test('a sub-agent opens as a read-only chat and falls back to the session channe
     await screenshot(page, 'subagent-empty');
 });
 
+test('session status marks keep the live sheen and show only a background glyph when idle', async ({ context, page }) => {
+    await page.setViewportSize({ width: 1400, height: 1000 });
+    await seedIsolatedAuth(context);
+    await page.goto('/dev/session-status');
+
+    const workingTitle = page.getByTestId('chat-title').filter({ hasText: 'Working chat' });
+    const restingTitle = page.getByTestId('chat-title').filter({ hasText: 'Resting chat' });
+    await expect(workingTitle).toBeVisible({ timeout: 60_000 });
+    await expect(restingTitle).toBeVisible();
+    const hasShimmer = (locator: typeof workingTitle) => locator.evaluate((element) =>
+        Array.from(element.querySelectorAll('*')).some((node) =>
+            getComputedStyle(node).backgroundImage.includes('linear-gradient'),
+        ),
+    );
+    expect(await hasShimmer(workingTitle)).toBe(true);
+    expect(await hasShimmer(restingTitle)).toBe(false);
+
+    // Background-only work carries the glyph; a session with a foreground turn keeps its marquee
+    // instead; the goal no longer draws in a session row at all.
+    await expect(page.getByTestId('session-background-fixture-background')).toBeVisible();
+    await expect(page.getByTestId('session-background-fixture-working')).toHaveCount(0);
+    await expect(page.getByTestId('status-fixture-goal').locator('svg')).toHaveCount(0);
+    await screenshot(page, 'session-status-fixture');
+});
+
 test('the activity rail fixture keeps its sections in order', async ({ context, page }) => {
     await page.setViewportSize({ width: 1400, height: 1000 });
     await seedIsolatedAuth(context);
@@ -1238,10 +1283,14 @@ test('the activity rail fixture keeps its sections in order', async ({ context, 
     expect(goalBox).not.toBeNull();
     expect(taskBox).not.toBeNull();
     expect(subagentBox).not.toBeNull();
-    // Live sub-agents lead the rail, ahead of the stable goal/task sections.
-    expect(changesBox!.y).toBeLessThan(subagentBox!.y);
-    expect(subagentBox!.y).toBeLessThan(goalBox!.y);
-    expect(goalBox!.y).toBeLessThan(taskBox!.y);
+    // Stable sections lead, agents follow the goal, and background tasks sit below them.
+    expect(changesBox!.y).toBeLessThan(goalBox!.y);
+    expect(goalBox!.y).toBeLessThan(subagentBox!.y);
+    expect(subagentBox!.y).toBeLessThan(taskBox!.y);
+    // Finished agents stay with the agent group, not below unrelated background work.
+    const finishedToggleBox = await page.getByTestId('session-activity-finished-toggle').boundingBox();
+    expect(finishedToggleBox).not.toBeNull();
+    expect(finishedToggleBox!.y).toBeLessThan(taskBox!.y);
 
     await page.getByTestId('session-activity-finished-toggle').click();
     await expect(finished).toBeVisible();

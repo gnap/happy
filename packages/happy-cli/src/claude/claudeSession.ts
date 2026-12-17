@@ -399,7 +399,7 @@ export type ClaudeSessionOpts = {
     onCompletionEvent?: (message: string) => void,
     onSessionReset?: () => void,
     /** Called when env changed mid-turn — launcher should set this message as pending for re-spawn. */
-    onEnvChanged?: (msg: { message: string; mode: EnhancedMode }) => void;
+    onEnvChanged?: (msg: { message: string; mode: EnhancedMode; meta?: unknown; files?: unknown[] }) => void;
     /** Called when the SDK emits the system init message with model/capability info. */
     onModelInit?: (info: { model: string; version: string; sessionId: string }) => void;
     /** Called when the provider reports that safeguards switched the answering model. */
@@ -1087,7 +1087,12 @@ export class ClaudeSession {
             const latestGeneration = opts.getClaudeEnvVarsGeneration();
             if (latestGeneration !== currentGeneration) {
                 logger.debug(`[claudeRemote] Profile env changed (gen ${currentGeneration} → ${latestGeneration}), returning to re-spawn`);
-                opts.onEnvChanged?.({ message: next.message, mode: next.mode });
+                opts.onEnvChanged?.({
+                    message: next.message,
+                    mode: next.mode,
+                    meta: next.meta,
+                    ...((next as { files?: unknown[] }).files !== undefined ? { files: (next as { files?: unknown[] }).files } : {}),
+                });
                 // A process built with the other env is the only thing that can serve this message,
                 // so this session is done, not interrupted. Ending it is also what lets the launcher
                 // reach that replacement — a session that went away with a turn still open would
@@ -1191,24 +1196,18 @@ export class ClaudeSession {
                         }
                         const names = ac.map((b: any) => `${b.type}:${b.name ?? '?'}`).join(', ');
                         logger.debug(`[claudeRemote] ASSISTANT blocks: ${names}`);
-                        // The model has produced something: text or a tool call. Thinking is a
-                        // frame, not a flag that stays on until the whole turn ends — from here
-                        // the tools (or the reader) own the turn. A thinking-only block keeps it.
-                        if (ac.some((block: any) => block?.type === 'text' || block?.type === 'tool_use')) {
-                            updateThinking(false);
-                        }
+                        // Presence stays true for the whole foreground turn, through tool output
+                        // and further tool rounds; the SDK result is the turn boundary.
                     }
                 }
                 logger.debugLargeJson(`[claudeRemote] Message ${message.type}`, message);
                 if (message.type === 'user') {
                     const content = (message as any).message?.content;
-                    let sawToolResult = false;
                     if (Array.isArray(content)) {
                         for (const block of content) {
                             if (block?.type !== 'tool_result' || typeof block.tool_use_id !== 'string') {
                                 continue;
                             }
-                            sawToolResult = true;
                             const provisional = displayCrons.get(block.tool_use_id);
                             if (!provisional) {
                                 continue;
@@ -1223,11 +1222,6 @@ export class ClaudeSession {
                             }
                             emitDisplayCrons();
                         }
-                    }
-                    // The result is in the model's hands; it is generating the next step. This is
-                    // the matching start frame for the tool call that stopped thinking above.
-                    if (sawToolResult) {
-                        updateThinking(true);
                     }
                     logger.debug(`[claudeRemote] USER echo origin=${JSON.stringify((message as any).origin)} cronId=${(message as any).cronId} content=${JSON.stringify((message as any).message?.content)?.slice(0, 120)}`);
                 }

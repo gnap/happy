@@ -904,7 +904,7 @@ const SessionItem = React.memo(({ session, selected, carded, sidebar }: {
                             {sessionName}
                         </Text>
                     )}
-                    <SessionRowStatusIndicators session={session} needsRestart={needsRestart} />
+                    <SessionRowStatusIndicators session={session} needsRestart={needsRestart} state={sessionStatus.state} />
                     {unread && <View testID={`session-unread-${session.id}`} style={styles.unreadDot} />}
                     {isFetching && (
                         <ActivityIndicator size="small" style={styles.fetchingIndicator} />
@@ -929,6 +929,7 @@ const SessionItem = React.memo(({ session, selected, carded, sidebar }: {
                     title; the status line is only for a state worth naming. */}
                 {!sidebar && sessionStatus.shouldShowStatus
                     && !thinking
+                    && sessionStatus.state !== 'background'
                     && !(carded && sessionStatus.state === 'disconnected') && (
                     <View style={styles.statusRow}>
                         <View style={styles.statusDotContainer}>
