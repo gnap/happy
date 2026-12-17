@@ -29,6 +29,12 @@ interface SessionSocketState {
     onRpc: ((rpc: { method: string; params?: string }) => void) | null;
     /** The current session state, read at every hello so a daemon restart gets a snapshot. */
     getPresence: (() => { thinking: boolean; thinkingAt: number; startedAt: number } | null) | null;
+    /** In-flight profile-vault requests to the daemon, keyed by client request id. */
+    profileRequests: Map<string, {
+        resolve: (value: Record<string, unknown>) => void;
+        timer: ReturnType<typeof setTimeout>;
+    }>;
+    onConnect: (() => void) | null;
     stop: () => void;
 }
 
@@ -110,6 +116,7 @@ function connect(client: SessionSocketState, helloPayload: Record<string, unknow
             send(socket, { type: 'session-event', event: { t: 'update-session', ...mirroredState } });
         }
         startHeartbeat(client, socket);
+        client.onConnect?.();
     });
 
     // Decodes across chunk boundaries, and buffers partial lines. `toString('utf8')` tears a
@@ -146,6 +153,14 @@ function connect(client: SessionSocketState, helloPayload: Record<string, unknow
                     const deliver = msg.deliver as { sessionId: string; localId: string; content: string };
                     setTimeout(() => client.onDeliver?.(deliver), 0);
                 }
+                if (msg.type === 'profile-response' && typeof msg.requestId === 'string') {
+                    const pending = client.profileRequests.get(msg.requestId);
+                    if (pending) {
+                        client.profileRequests.delete(msg.requestId);
+                        clearTimeout(pending.timer);
+                        pending.resolve(msg as Record<string, unknown>);
+                    }
+                }
             } catch { /* ignore */ }
         }
     });
@@ -164,6 +179,11 @@ function connect(client: SessionSocketState, helloPayload: Record<string, unknow
             client.socket = null;
         }
         if (client.heartbeatTimer) { clearInterval(client.heartbeatTimer); client.heartbeatTimer = null; }
+        for (const pending of client.profileRequests.values()) {
+            clearTimeout(pending.timer);
+            pending.resolve({ ok: false, error: 'daemon socket disconnected' });
+        }
+        client.profileRequests.clear();
         // Reconnect after delay. Checked against this client, not a process-wide flag: a replaced
         // client is stopped for good.
         if (!client.stopped) {
@@ -191,6 +211,7 @@ export function startUnixSocketClient(
     /** Forwarded control calls: the same handlers the server's rpc-call reaches. */
     onRpc?: (rpc: { method: string; params?: string }) => void,
     getPresence?: () => { thinking: boolean; thinkingAt: number; startedAt: number } | null,
+    onConnect?: () => void,
 ): () => void {
     // Stop a previous client if one is still active: two clients in one process would otherwise
     // fight over the daemon's heartbeat timeout.
@@ -205,6 +226,8 @@ export function startUnixSocketClient(
         onDeliver: onDeliver ?? null,
         onRpc: onRpc ?? null,
         getPresence: getPresence ?? null,
+        profileRequests: new Map(),
+        onConnect: onConnect ?? null,
         stop: () => {
             if (client.stopped) {
                 return;
@@ -217,6 +240,11 @@ export function startUnixSocketClient(
             }
             if (client.heartbeatTimer) { clearInterval(client.heartbeatTimer); client.heartbeatTimer = null; }
             if (client.reconnectTimer) { clearTimeout(client.reconnectTimer); client.reconnectTimer = null; }
+            for (const pending of client.profileRequests.values()) {
+                clearTimeout(pending.timer);
+                pending.resolve({ ok: false, error: 'daemon socket stopped' });
+            }
+            client.profileRequests.clear();
             if (activeClient === client) {
                 activeClient = null;
             }
@@ -274,6 +302,91 @@ export function reportLanDelivery(localId: string, delivered: boolean): void {
         return;
     }
     send(socket, { type: 'lan-delivered', localId, delivered });
+}
+
+export type DaemonProfileSummary = {
+    id: string;
+    name: string;
+    compatibility?: Record<string, boolean>;
+};
+
+export type DaemonResolvedProfile = DaemonProfileSummary & {
+    environmentVariables: Record<string, string>;
+    proxyRoute?: string;
+    proxyViaRelay?: boolean;
+};
+
+function requestProfileFromDaemon(
+    method: 'list' | 'resolve',
+    profileId?: string,
+): Promise<Record<string, unknown> | null> {
+    const client = activeClient;
+    const socket = client?.socket ?? null;
+    if (!client || client.stopped || !socket || socket.readyState !== 'open') {
+        return Promise.resolve(null);
+    }
+    const requestId = `${process.pid}-${Date.now()}-${Math.random().toString(36).slice(2)}`;
+    return new Promise((resolve) => {
+        const timer = setTimeout(() => {
+            client.profileRequests.delete(requestId);
+            resolve(null);
+        }, 5_000);
+        client.profileRequests.set(requestId, { resolve: (value) => resolve(value), timer });
+        try {
+            send(socket, {
+                type: 'profile-request',
+                requestId,
+                method,
+                ...(profileId !== undefined ? { profileId } : {}),
+            });
+        } catch {
+            clearTimeout(timer);
+            client.profileRequests.delete(requestId);
+            resolve(null);
+        }
+    });
+}
+
+export async function listDaemonProfiles(): Promise<DaemonProfileSummary[] | null> {
+    const reply = await requestProfileFromDaemon('list');
+    if (!reply?.ok || !Array.isArray(reply.profiles)) return null;
+    const profiles: DaemonProfileSummary[] = [];
+    for (const item of reply.profiles) {
+        if (!item || typeof item !== 'object') continue;
+        const p = item as Record<string, unknown>;
+        if (typeof p.id !== 'string' || typeof p.name !== 'string') continue;
+        profiles.push({
+            id: p.id,
+            name: p.name,
+            ...(p.compatibility && typeof p.compatibility === 'object' && !Array.isArray(p.compatibility)
+                ? { compatibility: p.compatibility as Record<string, boolean> }
+                : {}),
+        });
+    }
+    return profiles;
+}
+
+export async function resolveDaemonProfile(profileId: string): Promise<DaemonResolvedProfile | null> {
+    const reply = await requestProfileFromDaemon('resolve', profileId);
+    if (!reply?.ok || !reply.profile || typeof reply.profile !== 'object') return null;
+    const p = reply.profile as Record<string, unknown>;
+    if (typeof p.id !== 'string' || typeof p.name !== 'string' || !p.environmentVariables || typeof p.environmentVariables !== 'object') {
+        return null;
+    }
+    const environmentVariables: Record<string, string> = {};
+    for (const [key, value] of Object.entries(p.environmentVariables as Record<string, unknown>)) {
+        if (typeof value === 'string') environmentVariables[key] = value;
+    }
+    return {
+        id: p.id,
+        name: p.name,
+        ...(p.compatibility && typeof p.compatibility === 'object' && !Array.isArray(p.compatibility)
+            ? { compatibility: p.compatibility as Record<string, boolean> }
+            : {}),
+        environmentVariables,
+        ...(typeof p.proxyRoute === 'string' ? { proxyRoute: p.proxyRoute } : {}),
+        ...(typeof p.proxyViaRelay === 'boolean' ? { proxyViaRelay: p.proxyViaRelay } : {}),
+    };
 }
 
 /**

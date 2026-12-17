@@ -169,6 +169,44 @@ describe('SubagentRegistry', () => {
         registry.clear();
         expect(published[published.length - 1]).toEqual([]);
     });
+
+    it('keeps persisted history when a fresh registry hydrates before its first envelope', () => {
+        const registry = new SubagentRegistry();
+        const persisted: SubagentState = {
+            id: 'old-sub',
+            taskCall: 'call-old',
+            description: 'Finished earlier',
+            status: 'completed',
+            startedAt: 100,
+            updatedAt: 200,
+        };
+        registry.hydrate([persisted]);
+        const published: SubagentState[][] = [];
+        registry.setListener((subagents) => published.push(subagents));
+        expect(published[0]).toEqual([persisted]);
+        expect(registry.listByTaskCall('call-old').map((record) => record.id)).toEqual(['old-sub']);
+    });
+
+    it('marks a hydrated completed sub-agent running again when it resumes', () => {
+        const registry = new SubagentRegistry();
+        const id = createId();
+        registry.hydrate([{
+            id,
+            taskCall: 'call-old',
+            description: 'Background work',
+            status: 'completed',
+            startedAt: 100,
+            updatedAt: 200,
+        }]);
+        registry.setListener(() => undefined);
+        registry.observeEnvelope(createEnvelope('agent', { t: 'start' }, { subagent: id, taskCall: 'call-old', time: 300 }));
+        expect(registry.list()[0]).toMatchObject({
+            id,
+            taskCall: 'call-old',
+            description: 'Background work',
+            status: 'running',
+        });
+    });
 });
 
 describe('normalizeSubagentStatus', () => {

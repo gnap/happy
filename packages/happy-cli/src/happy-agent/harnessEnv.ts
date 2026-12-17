@@ -1,21 +1,29 @@
 import {
     ClaudeApiKeyCredential,
     ClaudeAuthTokenCredential,
+    ClaudeCodeCredential,
     ClaudeOAuthCredential,
     AnthropicProvider,
     CodexApiKeyCredential,
     CodexProvider,
+    GrokApiKeyCredential,
+    GrokProvider,
+    OpenAICompatibleProvider,
+    loadCodexCredential,
     type BaseProvider,
     type ClaudeCredential,
     type CodexCredential,
+    type ProviderModality,
     type SessionReasoningEffort,
 } from '@slopus/happy-providers';
 import type { AgentModel } from '@slopus/happy-agent-base';
 
+import { readProfileCodexConfig, writeProfileCodexHome } from '@/codex/profileCodexHome';
+
 /** The registry id the one Happy harness provider is registered under. */
 export const HAPPY_AGENT_PROVIDER_ID = 'happy';
 
-export type HappyHarnessKind = 'claude' | 'codex';
+export type HappyHarnessKind = 'claude' | 'codex' | 'grok' | 'openai_compatible';
 
 export const HAPPY_AGENT_EFFORT_LEVELS: readonly SessionReasoningEffort[] = [
     'off',
@@ -30,6 +38,9 @@ export const HAPPY_AGENT_EFFORT_LEVELS: readonly SessionReasoningEffort[] = [
 const DEFAULT_EFFORT: SessionReasoningEffort = 'medium';
 const DEFAULT_CLAUDE_MODEL = 'anthropic/sonnet-5';
 const DEFAULT_CODEX_MODEL = 'openai/gpt-6.2-sol';
+const DEFAULT_GROK_MODEL = 'grok-4.5';
+const GROK_MODELS = ['grok-4.7', 'grok-4.6', 'grok-build', 'grok-4.5', 'grok-composer-2.5-fast'] as const;
+const TOGETHER_DEFAULT_ENDPOINT = 'https://api.together.xyz/v1';
 
 export interface HappyHarnessRuntimeConfig {
     readonly kind: HappyHarnessKind;
@@ -39,6 +50,12 @@ export interface HappyHarnessRuntimeConfig {
     readonly models: AgentModel[];
     readonly env: NodeJS.ProcessEnv;
     readonly defaultEffort: SessionReasoningEffort;
+}
+
+/** Filesystem context needed for profile credentials that must be materialised (Codex login). */
+export interface HappyHarnessRuntimeOptions {
+    readonly happyHomeDir?: string;
+    readonly sessionKey?: string;
 }
 
 function nonEmpty(value: string | undefined): string | undefined {
@@ -74,10 +91,24 @@ async function loadClaudeCredential(env: NodeJS.ProcessEnv): Promise<ClaudeCrede
         const credential = await ClaudeOAuthCredential.tryLoad({ oauthToken });
         if (credential) return credential;
     }
+    // A profile can use the machine's native Claude Code login instead of carrying a token.
+    const codeCredential = await ClaudeCodeCredential.tryLoad({ env });
+    if (codeCredential) return codeCredential;
     return null;
 }
 
-async function loadCodexKeyCredential(env: NodeJS.ProcessEnv): Promise<CodexCredential | null> {
+async function loadCodexProfileCredential(
+    env: NodeJS.ProcessEnv,
+    options: HappyHarnessRuntimeOptions | undefined,
+): Promise<CodexCredential | null> {
+    const config = readProfileCodexConfig(env);
+    if (config?.auth) {
+        if (!options?.happyHomeDir || !options.sessionKey) {
+            return null;
+        }
+        const home = writeProfileCodexHome(options.happyHomeDir, options.sessionKey, config);
+        return await loadCodexCredential({ env: { ...env, CODEX_HOME: home } });
+    }
     const apiKey = nonEmpty(env.CODEX_API_KEY) ?? nonEmpty(env.OPENAI_API_KEY);
     if (apiKey) {
         const credential = await CodexApiKeyCredential.tryLoad({ apiKey });
@@ -86,33 +117,97 @@ async function loadCodexKeyCredential(env: NodeJS.ProcessEnv): Promise<CodexCred
     return null;
 }
 
-function makeModel(model: string): AgentModel {
+async function loadGrokCredential(env: NodeJS.ProcessEnv): Promise<GrokApiKeyCredential | null> {
+    const apiKey = nonEmpty(env.XAI_API_KEY) ?? nonEmpty(env.GROK_API_KEY);
+    if (!apiKey) return null;
+    return await GrokApiKeyCredential.tryLoad({ apiKey });
+}
+
+function makeModel(
+    model: string,
+    effortLevels: readonly SessionReasoningEffort[] = HAPPY_AGENT_EFFORT_LEVELS,
+    defaultEffort: SessionReasoningEffort = DEFAULT_EFFORT,
+): AgentModel {
     return {
         providerId: HAPPY_AGENT_PROVIDER_ID,
         id: model,
         name: displayModelName(model),
-        effortLevels: HAPPY_AGENT_EFFORT_LEVELS,
-        defaultEffort: DEFAULT_EFFORT,
+        effortLevels,
+        defaultEffort,
     };
+}
+
+function makeCatalog(models: readonly string[]): AgentModel[] {
+    const unique = [...new Set(models.filter((model) => model.trim().length > 0))];
+    return unique.map((model) => makeModel(model));
+}
+
+function parseInputTypes(value: string | undefined): readonly ProviderModality[] {
+    const parsed = value
+        ?.split(',')
+        .map((part) => part.trim().toLowerCase())
+        .filter((part): part is ProviderModality => part === 'text' || part === 'image');
+    return parsed && parsed.length > 0 ? [...new Set(parsed)] : ['text'];
 }
 
 /**
  * Resolve the one provider a happy-cli happy-agent session runs on from the environment the App
  * supplied to this session.
  *
- * This first slice recognizes the two env families the App already sends: Anthropic/Claude
- * profile env and OpenAI/Codex profile env. Later stages add the remaining vendors and live
- * provider/harness switching when a message changes the profile; the selection here is the one
- * source of provider credentials for both the main loop and child harnesses.
+ * A profile is an environment-var contract shared with the other runners, so this supports every
+ * provider family the provider library can run from those variables:
+ * - Anthropic/Claude (including Anthropic-compatible endpoints such as DeepSeek and Z.AI)
+ * - OpenAI/Codex (API key or profile ChatGPT login)
+ * - Grok (XAI_API_KEY)
+ * - Together AI (TOGETHER_API_KEY + TOGETHER_MODEL)
+ * - generic OpenAI-compatible Chat Completions endpoints (OPENAI_COMPATIBLE_*)
+ *
+ * The selected provider is the one source of credentials for both the main loop and child
+ * harnesses; a profile switch rebuilds it through `profileRuntime`.
  */
 export async function resolveHappyHarnessRuntime(
     sourceEnv: NodeJS.ProcessEnv = process.env,
+    options?: HappyHarnessRuntimeOptions,
 ): Promise<HappyHarnessRuntimeConfig> {
     const env: NodeJS.ProcessEnv = { ...sourceEnv };
+    const wantsOpenAICompatible = hasEnvFamily(env, ['OPENAI_COMPATIBLE_']);
     const wantsClaude = hasEnvFamily(env, ['ANTHROPIC_', 'CLAUDE_CODE_']);
     const wantsCodex = hasEnvFamily(env, ['OPENAI_', 'CODEX_', 'AZURE_OPENAI_']);
+    const wantsTogether = hasEnvFamily(env, ['TOGETHER_']);
+    const wantsGrok = hasEnvFamily(env, ['XAI_', 'GROK_']);
 
-    if (wantsClaude || !wantsCodex) {
+    // A generic Chat Completions endpoint has its own explicit variable family; check it before
+    // the Codex branch because `OPENAI_COMPATIBLE_` also starts with `OPENAI_`.
+    if (wantsOpenAICompatible) {
+        const endpoint = nonEmpty(env.OPENAI_COMPATIBLE_BASE_URL);
+        const apiKey = nonEmpty(env.OPENAI_COMPATIBLE_API_KEY);
+        const model = nonEmpty(env.OPENAI_COMPATIBLE_MODEL);
+        const vendor = nonEmpty(env.OPENAI_COMPATIBLE_VENDOR) ?? 'OpenAI-compatible';
+        if (!endpoint || !apiKey || !model) {
+            throw new Error(
+                'The OpenAI-compatible profile needs OPENAI_COMPATIBLE_BASE_URL, OPENAI_COMPATIBLE_API_KEY and OPENAI_COMPATIBLE_MODEL.',
+            );
+        }
+        const inputTypes = parseInputTypes(env.OPENAI_COMPATIBLE_INPUT_TYPES);
+        const provider = new OpenAICompatibleProvider({
+            apiKey,
+            endpoint,
+            vendor,
+            models: [{ id: model, inputTypes }],
+            model,
+        });
+        return {
+            kind: 'openai_compatible',
+            provider,
+            model,
+            modelName: displayModelName(model),
+            models: [makeModel(model)],
+            env,
+            defaultEffort: DEFAULT_EFFORT,
+        };
+    }
+
+    if (wantsClaude) {
         const credential = await loadClaudeCredential(env);
         if (credential) {
             const model = nonEmpty(env.ANTHROPIC_MODEL)
@@ -136,15 +231,17 @@ export async function resolveHappyHarnessRuntime(
         }
     }
 
-    if (wantsCodex || wantsClaude) {
-        const credential = await loadCodexKeyCredential(env);
+    if (wantsCodex) {
+        const credential = await loadCodexProfileCredential(env, options);
         if (credential) {
             const model = nonEmpty(env.OPENAI_MODEL)
                 ?? nonEmpty(env.CODEX_MODEL)
                 ?? DEFAULT_CODEX_MODEL;
-            const endpoint = nonEmpty(env.OPENAI_BASE_URL)
-                ?? nonEmpty(env.CODEX_BASE_URL)
-                ?? nonEmpty(env.OPENAI_API_BASE);
+            const endpoint = credential.name === 'codex-session'
+                ? undefined
+                : nonEmpty(env.OPENAI_BASE_URL)
+                    ?? nonEmpty(env.CODEX_BASE_URL)
+                    ?? nonEmpty(env.OPENAI_API_BASE);
             const provider = new CodexProvider({
                 credential,
                 model,
@@ -162,8 +259,60 @@ export async function resolveHappyHarnessRuntime(
         }
     }
 
+    if (wantsTogether) {
+        const apiKey = nonEmpty(env.TOGETHER_API_KEY);
+        const model = nonEmpty(env.TOGETHER_MODEL);
+        if (apiKey && model) {
+            const endpoint = nonEmpty(env.TOGETHER_BASE_URL) ?? TOGETHER_DEFAULT_ENDPOINT;
+            const provider = new OpenAICompatibleProvider({
+                apiKey,
+                endpoint,
+                vendor: 'Together AI',
+                models: [{ id: model, inputTypes: ['text'] }],
+                model,
+            });
+            return {
+                kind: 'openai_compatible',
+                provider,
+                model,
+                modelName: displayModelName(model),
+                models: [makeModel(model)],
+                env,
+                defaultEffort: DEFAULT_EFFORT,
+            };
+        }
+    }
+
+    if (wantsGrok) {
+        const credential = await loadGrokCredential(env);
+        if (credential) {
+            const model = nonEmpty(env.GROK_MODEL)
+                ?? nonEmpty(env.XAI_MODEL)
+                ?? DEFAULT_GROK_MODEL;
+            const endpoint = nonEmpty(env.GROK_BASE_URL) ?? nonEmpty(env.XAI_BASE_URL);
+            const provider = new GrokProvider({
+                credential,
+                model,
+                ...(endpoint ? { endpoint } : {}),
+            });
+            return {
+                kind: 'grok',
+                provider,
+                model,
+                modelName: displayModelName(model),
+                models: makeCatalog([model, ...GROK_MODELS]),
+                env,
+                defaultEffort: DEFAULT_EFFORT,
+            };
+        }
+    }
+
     throw new Error(
-        'Happy Agent needs an App profile with provider credentials: set ANTHROPIC_AUTH_TOKEN / ANTHROPIC_API_KEY / CLAUDE_CODE_OAUTH_TOKEN, or OPENAI_API_KEY / CODEX_API_KEY.',
+        'Happy Agent needs an App profile with provider credentials it can run: '
+        + 'Claude (ANTHROPIC_AUTH_TOKEN / ANTHROPIC_API_KEY / CLAUDE_CODE_OAUTH_TOKEN / local login), '
+        + 'Codex (OPENAI_API_KEY / CODEX_API_KEY / CODEX_AUTH_JSON), '
+        + 'Grok (XAI_API_KEY), Together (TOGETHER_API_KEY + TOGETHER_MODEL), '
+        + 'or an OpenAI-compatible endpoint (OPENAI_COMPATIBLE_BASE_URL / OPENAI_COMPATIBLE_API_KEY / OPENAI_COMPATIBLE_MODEL).',
     );
 }
 

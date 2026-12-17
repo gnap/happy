@@ -64,12 +64,12 @@ describe('Happy profile runtime', () => {
         expect(switched.signature).toBe(happyProfileSignature(codexEnv));
         expect(switched.runtime.kind).toBe('codex');
         expect(switched.runtime.model).toBe('gpt-6.2-sol');
-        expect(switched.foreignHarnesses.map((harness) => harness.id)).toEqual(['codex-cli']);
+        expect(switched.foreignHarnesses.map((harness) => harness.id)).toEqual(['codex-cli', 'opencode']);
         expect(providers.typeOf(HAPPY_AGENT_PROVIDER_ID)).toBe('codex');
         expect(await providers.resolve(HAPPY_AGENT_PROVIDER_ID, switched.runtime.model)).toBeInstanceOf(CodexProvider);
         // The previously registered harness stays registered; the new one is added once.
-        expect([...providers.ids].sort()).toEqual([HAPPY_AGENT_PROVIDER_ID, 'claude-code', 'codex-cli'].sort());
-        expect([...registeredHarnessIds]).toEqual(['claude-code', 'codex-cli']);
+        expect([...providers.ids].sort()).toEqual([HAPPY_AGENT_PROVIDER_ID, 'claude-code', 'codex-cli', 'opencode'].sort());
+        expect([...registeredHarnessIds]).toEqual(['claude-code', 'codex-cli', 'opencode']);
 
         // Re-applying the same env is a no-op (and does not throw on duplicate registration).
         const repeat = await switchHappyHarnessProfile({
@@ -79,7 +79,7 @@ describe('Happy profile runtime', () => {
             currentForeignHarnesses: switched.foreignHarnesses,
         }, codexEnv, switched.signature);
         expect(repeat.changed).toBe(false);
-        expect(repeat.foreignHarnesses.map((harness) => harness.id)).toEqual(['codex-cli']);
+        expect(repeat.foreignHarnesses.map((harness) => harness.id)).toEqual(['codex-cli', 'opencode']);
     });
 
     it('keeps the previous provider when the new profile env is unusable', async () => {
@@ -112,6 +112,12 @@ describe('Happy profile runtime', () => {
         expect(happyProfileSignature({ ...base, ANTHROPIC_AUTH_TOKEN: 'other' }))
             .not.toBe(happyProfileSignature(base));
         expect(happyProfileSignature({ ...base, OPENAI_API_KEY: 'key' }))
+            .not.toBe(happyProfileSignature(base));
+        expect(happyProfileSignature({ ...base, XAI_API_KEY: 'xai' }))
+            .not.toBe(happyProfileSignature(base));
+        expect(happyProfileSignature({ ...base, TOGETHER_API_KEY: 't', TOGETHER_MODEL: 'm' }))
+            .not.toBe(happyProfileSignature(base));
+        expect(happyProfileSignature({ ...base, GEMINI_API_KEY: 'g' }))
             .not.toBe(happyProfileSignature(base));
     });
 });

@@ -32,7 +32,7 @@ function resolveCursorAgentPath(): string {
  * Locate the Antigravity CLI. The official installer writes `~/.local/bin/agy`, which a daemon
  * started by launchd may not have on PATH, so check the known install locations before `which`.
  */
-function resolveAntigravityPath(): string {
+export function resolveAntigravityPath(): string {
   const envPath = process.env.ANTIGRAVITY_CLI_PATH;
   if (envPath) return envPath;
   const preferred = [

@@ -35,6 +35,8 @@ export type RelayClientOptions = {
    * stores the blob without reading it, so nothing here needs the relay to know the shape.
    */
   getReachable?: () => { endpoints: unknown[]; at: number; rev: number } | null;
+  /** Vault public key + machine-key proof published in the control registration. */
+  getVaultKey?: () => { publicKey: string; proof: string } | null;
   minBackoffMs?: number;
   maxBackoffMs?: number;
 };
@@ -393,7 +395,14 @@ export function startRelayClient(options: RelayClientOptions): RelayClientHandle
       try { msg = JSON.parse(String(event.data)); } catch { return; }
 
       if (msg.t === 'challenge') {
-        send({ t: 'register', pub: Buffer.from(identity.publicKey).toString('base64'), sig: signRegistration(identity, msg.nonce) });
+        let vaultKey: { publicKey: string; proof: string } | null = null;
+        try { vaultKey = options.getVaultKey?.() ?? null; } catch { /* key publication is best-effort */ }
+        send({
+          t: 'register',
+          pub: Buffer.from(identity.publicKey).toString('base64'),
+          sig: signRegistration(identity, msg.nonce),
+          ...(vaultKey ? { vaultKey: vaultKey.publicKey, vaultKeyProof: vaultKey.proof } : {}),
+        });
       } else if (msg.t === 'ok') {
         opened = true;
         backoff = minBackoff;

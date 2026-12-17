@@ -12,6 +12,13 @@ describe('profileEnv', () => {
             OPENAI_BASE_URL: 'https://openai.example/v1',
             CODEX_MODEL: 'gpt-6.2-sol',
             AZURE_OPENAI_API_KEY: 'azure',
+            GEMINI_API_KEY: 'gemini',
+            GOOGLE_GEMINI_BASE_URL: 'https://gemini.example',
+            AGY_AUTH_JSON: 'auth',
+            TOGETHER_API_KEY: 'together',
+            TOGETHER_MODEL: 'model',
+            XAI_API_KEY: 'xai',
+            GROK_MODEL: 'grok-4.5',
             HAPPY_HOME_DIR: '/home/user/.happy',
         });
         expect(result).toEqual({

@@ -23,6 +23,7 @@ import { WorktreeStatusWatcher, changesWorktree, readWorktreeStatus, type Worktr
 import { createEnvelope, type SessionEnvelope, type SessionTurnEndStatus } from '@slopus/happy-wire';
 import {
     closeClaudeTurnWithStatus,
+    hydrateClaudeSubagentState,
     mapClaudeLogMessageToSessionEnvelopes,
     suppressNextUserText,
     takeClaudeSubagentMetadata,
@@ -715,6 +716,8 @@ export class ApiSessionClient extends EventEmitter {
         this.metadataVersion = session.metadataVersion;
         this.agentState = session.agentState;
         this.agentStateVersion = session.agentStateVersion;
+        this.subagents.hydrate(session.agentState?.subagents);
+        hydrateClaudeSubagentState(this.claudeSessionProtocolState, session.agentState?.subagents);
         const legacyFromServer = extractLegacyInboxFromAgentState(session.agentState);
         const localInbox = loadLocalA2AInbox(session.id);
         if (localInbox.messages.length === 0 && legacyFromServer && legacyFromServer.messages.length > 0) {
@@ -1036,6 +1039,7 @@ export class ApiSessionClient extends EventEmitter {
                     if (data.body.agentState && data.body.agentState.version > this.agentStateVersion) {
                         this.agentState = data.body.agentState.value ? decrypt(this.encryptionKey, this.encryptionVariant, decodeBase64(data.body.agentState.value)) : null;
                         this.agentStateVersion = data.body.agentState.version;
+                        hydrateClaudeSubagentState(this.claudeSessionProtocolState, this.agentState?.subagents);
                         this.reconcileLocalA2AInboxWithServerAgentState();
                         this.stripServerInboxFromAgentState();
                     }
@@ -2711,6 +2715,11 @@ export class ApiSessionClient extends EventEmitter {
     private ensureSubagentTracking(): void {
         if (this.subagentTracking) return;
         this.subagentTracking = true;
+        // A restarted process inherits the previous process's settled sub-agents in agentState.
+        // Seed the registry before attaching its listener so the first publish keeps that history
+        // instead of replacing it with an empty list.
+        this.subagents.hydrate(this.agentState?.subagents);
+        hydrateClaudeSubagentState(this.claudeSessionProtocolState, this.agentState?.subagents);
         this.subagents.setListener((subagents) => {
             this.updateAgentState((state) => ({ ...state, subagents }));
         });
@@ -2733,6 +2742,7 @@ export class ApiSessionClient extends EventEmitter {
                 if (answer.result === 'success') {
                     this.agentState = answer.agentState ? decrypt(this.encryptionKey, this.encryptionVariant, decodeBase64(answer.agentState)) : null;
                     this.agentStateVersion = answer.version;
+                    hydrateClaudeSubagentState(this.claudeSessionProtocolState, this.agentState?.subagents);
                     this.stripServerInboxFromAgentState();
                     this.mirrorStateToDaemon({ agentState: { version: answer.version, value: answer.agentState } });
                     logger.debug('Agent state updated', this.agentState);
@@ -2740,6 +2750,7 @@ export class ApiSessionClient extends EventEmitter {
                     if (answer.version > this.agentStateVersion) {
                         this.agentStateVersion = answer.version;
                         this.agentState = answer.agentState ? decrypt(this.encryptionKey, this.encryptionVariant, decodeBase64(answer.agentState)) : null;
+                        hydrateClaudeSubagentState(this.claudeSessionProtocolState, this.agentState?.subagents);
                         this.stripServerInboxFromAgentState();
                     }
                     throw new Error('Agent state version mismatch');

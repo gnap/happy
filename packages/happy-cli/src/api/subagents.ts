@@ -59,6 +59,22 @@ export function isTerminalSubagentStatus(status: SubagentStatus | undefined): bo
     return status === 'completed' || status === 'failed' || status === 'interrupted';
 }
 
+/**
+ * Reconcile sub-agent records loaded from a previous process. A sub-agent that was still marked
+ * running cannot still be running in a fresh session process, so it becomes interrupted; settled
+ * records are kept as history.
+ */
+export function reconcileSubagentRecords(
+    records: readonly SubagentState[] | undefined,
+    now: number = Date.now(),
+): SubagentState[] {
+    return (records ?? []).map((record) => (
+        record.status === 'running'
+            ? { ...record, status: 'interrupted', updatedAt: now }
+            : record
+    ));
+}
+
 function same(a: SubagentState | undefined, b: SubagentState): boolean {
     return a !== undefined
         && a.taskCall === b.taskCall
@@ -89,6 +105,21 @@ export class SubagentRegistry {
     setListener(listener: (subagents: SubagentState[]) => void): void {
         this.listener = listener;
         this.publish(true);
+    }
+
+    /**
+     * Bring persisted records into a fresh registry before it starts publishing.
+     *
+     * A restarted process keeps the previous process's sub-agent history in agentState. The
+     * registry starts empty, so without this the first new envelope's listener attach would
+     * publish `[]` and erase that history from the session.
+     */
+    hydrate(records: readonly SubagentState[] | undefined): void {
+        for (const record of records ?? []) {
+            if (!this.records.has(record.id)) {
+                this.records.set(record.id, { ...record });
+            }
+        }
     }
 
     /** Observe an outgoing session-protocol envelope; sub-agent streams are what carry an id. */

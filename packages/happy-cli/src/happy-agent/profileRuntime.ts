@@ -11,6 +11,8 @@ import { createHash } from 'node:crypto';
 
 import type { AgentProviders } from '@slopus/happy-agent-base';
 
+import { isProfileManagedEnvKey } from '@/utils/profileEnv';
+
 import {
     createForeignHarnesses,
     type ForeignPermissionAsker,
@@ -25,13 +27,7 @@ import {
 /** Opaque, secret-free identity of the provider environment a message runs under. */
 export function happyProfileSignature(env: NodeJS.ProcessEnv): string {
     const entries = Object.entries(env)
-        .filter(([key, value]) => typeof value === 'string' && (
-            key.startsWith('ANTHROPIC_')
-            || key.startsWith('CLAUDE_CODE_')
-            || key.startsWith('OPENAI_')
-            || key.startsWith('CODEX_')
-            || key.startsWith('AZURE_OPENAI_')
-        ))
+        .filter(([key, value]) => typeof value === 'string' && isProfileManagedEnvKey(key))
         .sort(([a], [b]) => a.localeCompare(b));
     return `happy-${createHash('sha256').update(JSON.stringify(entries)).digest('hex').slice(0, 24)}`;
 }
@@ -68,6 +64,9 @@ export interface HappyProfileSwitchContext {
     registeredHarnessIds: Set<string>;
     currentForeignHarnesses: readonly HappyForeignHarness[];
     askPermission?: ForeignPermissionAsker;
+    /** Filesystem context for profile credentials that need a managed home (Codex login). */
+    happyHomeDir?: string;
+    sessionKey?: string;
 }
 
 export type HappyProfileSwitchResult =
@@ -105,12 +104,19 @@ export async function switchHappyHarnessProfile(
         };
     }
     try {
-        const runtime = await resolveHappyHarnessRuntime(env);
+        const runtime = await resolveHappyHarnessRuntime(env, {
+            ...(context.happyHomeDir !== undefined ? { happyHomeDir: context.happyHomeDir } : {}),
+            ...(context.sessionKey !== undefined ? { sessionKey: context.sessionKey } : {}),
+        });
         registerHappyProvider(context.providers, runtime, true);
         const refreshedHarnesses = createForeignHarnesses(
             context.harnessStateRoot,
             env,
             context.askPermission,
+            {
+                ...(context.happyHomeDir !== undefined ? { happyHomeDir: context.happyHomeDir } : {}),
+                ...(context.sessionKey !== undefined ? { sessionKey: context.sessionKey } : {}),
+            },
         );
         registerForeignHarnessProviders(
             context.providers,

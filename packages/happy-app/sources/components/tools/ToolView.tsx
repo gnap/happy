@@ -18,6 +18,7 @@ import { formatMCPTitle } from './views/MCPToolView';
 import { askUserQuestionAnswers } from './askUserQuestionResult';
 import { toolErrorMessage } from './toolErrorText';
 import { sync } from '@/sync/sync';
+import { useSession } from '@/sync/storage';
 import { t } from '@/text';
 import { Typography } from '@/constants/Typography';
 
@@ -35,6 +36,7 @@ export const ToolView = ((props: ToolViewProps) => {
     const { tool, onPress, sessionId, messageId, compact } = props;
     const router = useRouter();
     const { theme } = useUnistyles();
+    const session = useSession(sessionId ?? '');
 
     // Create default onPress handler for navigation
     const handlePress = React.useCallback(() => {
@@ -43,11 +45,17 @@ export const ToolView = ((props: ToolViewProps) => {
             return;
         }
         // A sub-agent's card opens its own stream, not the inline transcript inside the message
-        // detail: the stream is read from the machine's log and paged on its own. The card knows
-        // the tool call, not the worker id, so the listing is what maps one to the other; when
-        // nothing maps (an older machine, or a call that never started a stream) the detail page
-        // is where this card always went.
+        // detail: the stream is read from the machine's log and paged on its own. The canonical
+        // agentState record already carries both ids and works on every channel; the machine's
+        // listing only fills in a stream the record does not know, and when nothing maps (an older
+        // machine, or a call that never started a stream) the detail page is where this card
+        // always went.
         if ((tool.name === 'Task' || tool.name === 'Agent' || tool.name === 'create_agent') && sessionId && tool.callId) {
+            const canonical = session?.agentState?.subagents?.find((item) => item.taskCall === tool.callId);
+            if (canonical) {
+                router.push(`/session/${sessionId}/agent/${canonical.id}`);
+                return;
+            }
             void (async () => {
                 try {
                     const subagents = await sync.listSessionSubagents(sessionId);
@@ -68,7 +76,7 @@ export const ToolView = ((props: ToolViewProps) => {
         if (sessionId && messageId) {
             router.push(`/session/${sessionId}/message/${messageId}`);
         }
-    }, [onPress, sessionId, messageId, router, tool.name, tool.callId]);
+    }, [onPress, session, sessionId, messageId, router, tool.name, tool.callId]);
 
     // Enable pressable if either onPress is provided or we have navigation params
     const isPressable = !!(onPress || (sessionId && messageId));

@@ -58,7 +58,7 @@ import {
     type UserMessage,
 } from '@/api/types';
 import { RpcHandlerManager } from '@/api/rpc/RpcHandlerManager';
-import { mapClaudeLogMessageToSessionEnvelopes, takeClaudeSubagentMetadata, type ClaudeSessionProtocolState } from '@/claude/utils/sessionProtocolMapper';
+import { hydrateClaudeSubagentState, mapClaudeLogMessageToSessionEnvelopes, takeClaudeSubagentMetadata, type ClaudeSessionProtocolState } from '@/claude/utils/sessionProtocolMapper';
 import { forwardSessionEventToDaemon } from '@/daemon/unixSocketClient';
 import { logger } from '@/ui/logger';
 import { createEnvelope, type SessionEnvelope } from '@slopus/happy-wire';
@@ -121,6 +121,8 @@ class OfflineSessionStub extends EventEmitter {
         this.encryptionVariant = opts.encryptionVariant;
         this.metadata = opts.metadata ?? ({} as Metadata);
         this.agentState = opts.agentState ?? null;
+        this.subagents.hydrate(this.agentState?.subagents);
+        hydrateClaudeSubagentState(this.claudeSessionProtocolState, this.agentState?.subagents);
         this.presence = { thinking: false, thinkingAt: 0, startedAt: Date.now() };
         this.rpcHandlerManager = new RpcHandlerManager({
             scopePrefix: this.sessionId,
@@ -289,6 +291,8 @@ class OfflineSessionStub extends EventEmitter {
     private ensureSubagentTracking(): void {
         if (this.subagentTracking) return;
         this.subagentTracking = true;
+        this.subagents.hydrate(this.agentState?.subagents);
+        hydrateClaudeSubagentState(this.claudeSessionProtocolState, this.agentState?.subagents);
         this.subagents.setListener((subagents) => {
             this.updateAgentState((state) => ({ ...state, subagents }));
         });

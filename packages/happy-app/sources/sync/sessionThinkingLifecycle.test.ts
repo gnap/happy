@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
     getSessionThinkingPatchFromMessageContent,
+    isLaggingIdlePresence,
     isSessionTurnStartMessageContent,
     isStalePresenceIdle,
     isStalePresenceThinking,
@@ -195,6 +196,24 @@ describe('getSessionThinkingPatchFromMessageContent', () => {
         })).toBeNull();
     });
 
+    it('reads a turn boundary from a normalized daemon message', () => {
+        expect(thinkingBoundaryFromMessage({
+            role: 'event',
+            content: { type: 'turn-start' },
+            createdAt: 1_700,
+        })).toEqual({ thinking: true, at: 1_700 });
+        expect(thinkingBoundaryFromMessage({
+            role: 'event',
+            content: { type: 'ready' },
+            createdAt: 1_800,
+        })).toEqual({ thinking: false, at: 1_800 });
+        expect(thinkingBoundaryFromMessage({
+            role: 'agent',
+            content: { type: 'turn-end' },
+            createdAt: 1_900,
+        } satisfies Parameters<typeof thinkingBoundaryFromMessage>[0])).toBeNull();
+    });
+
     it('does not let a late turn-start reopen a turn that already ended', () => {
         const idle = { thinking: false, thinkingAt: 0 };
         const running = nextThinkingBoundaryState(idle, { thinking: true }, 1_000);
@@ -225,6 +244,16 @@ describe('getSessionThinkingPatchFromMessageContent', () => {
         expect(isStalePresenceIdle(2_500, 2_000)).toBe(false);
         expect(isStalePresenceIdle(2_000, 2_000)).toBe(false);
         expect(isStalePresenceIdle(undefined, 2_000)).toBe(false);
+    });
+
+    it('ignores idle presence only when its own time predates the live turn', () => {
+        // A delayed pre-turn frame within the grace window is lagging.
+        expect(isLaggingIdlePresence(900, 1_000, 1_500, 8_000)).toBe(true);
+        // An abort emitted after turn start is a current transition, not stale.
+        expect(isLaggingIdlePresence(1_500, 1_000, 1_500, 8_000)).toBe(false);
+        // Past the grace window nothing is held back.
+        expect(isLaggingIdlePresence(900, 1_000, 10_000, 8_000)).toBe(false);
+        expect(isLaggingIdlePresence(900, undefined, 1_500, 8_000)).toBe(false);
     });
 
     it('detects turn-start for ephemeral grace window', () => {

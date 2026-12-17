@@ -21,9 +21,16 @@ export function devLoopAccount(): { token: string; secret: string } {
  * key switches the channel priority to server-only so the App cannot reach the production relay
  * or scan the user's LAN daemons during a test.
  */
-export async function seedIsolatedAuth(context: BrowserContext): Promise<void> {
+export type SeedIsolatedAuthOptions = {
+    /** Channel priority to seed; defaults to server-only so a test cannot touch the relay/LAN. */
+    channelPriority?: string[];
+    /** Relay routes to preload, keyed by machine id, for tests that deliberately exercise the relay. */
+    relayEndpoints?: Record<string, { machineId: string; baseUrl: string; source: 'published' | 'derived'; at: number }>;
+};
+
+export async function seedIsolatedAuth(context: BrowserContext, options?: SeedIsolatedAuthOptions): Promise<void> {
     const account = devLoopAccount();
-    await context.addInitScript(({ token, secret }) => {
+    await context.addInitScript(({ token, secret, channelPriority, relayEndpoints }) => {
         localStorage.setItem('auth_credentials', JSON.stringify({ token, secret }));
         // Keep the device's other local settings (sidebar state, theme) across reloads; only
         // the channel priority is forced for isolation.
@@ -34,7 +41,10 @@ export async function seedIsolatedAuth(context: BrowserContext): Promise<void> {
         } catch { /* start from defaults */ }
         localStorage.setItem(
             'mmkv.default\\local-settings',
-            JSON.stringify({ ...localSettings, channelPriority: ['server'] }),
+            JSON.stringify({ ...localSettings, channelPriority }),
         );
-    }, account);
+        if (relayEndpoints) {
+            localStorage.setItem('mmkv.default\\relay-endpoints', JSON.stringify(relayEndpoints));
+        }
+    }, { ...account, channelPriority: options?.channelPriority ?? ['server'], relayEndpoints: options?.relayEndpoints });
 }

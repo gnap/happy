@@ -358,6 +358,7 @@ export const PermissionFooter: React.FC<PermissionFooterProps> = ({ permission, 
         <View style={styles.container}>
             <View style={styles.buttonContainer}>
                 <TouchableOpacity
+                    testID={`permission-approve-${permission.id}`}
                     style={[
                         styles.button,
                         isPending && styles.buttonAllow,
@@ -419,6 +420,7 @@ export const PermissionFooter: React.FC<PermissionFooterProps> = ({ permission, 
                 {/* Allow for session button - only show for non-edit, non-exit-plan tools */}
                 {toolName && toolName !== 'Edit' && toolName !== 'MultiEdit' && toolName !== 'Write' && toolName !== 'NotebookEdit' && toolName !== 'exit_plan_mode' && toolName !== 'ExitPlanMode' && (
                     <TouchableOpacity
+                        testID={`permission-approve-session-${permission.id}`}
                         style={[
                             styles.button,
                             isPending && styles.buttonForSession,
