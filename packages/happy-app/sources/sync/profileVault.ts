@@ -13,6 +13,7 @@ import { decodeBase64, encodeBase64 } from '@/encryption/base64';
 import { encodeHex } from '@/encryption/hex';
 
 export const VAULT_SIGNING_PREFIX = 'happy-vault-v1.put';
+export const VAULT_READ_PREFIX = 'happy-vault-v1.get';
 export const VAULT_KEY_PROOF_PREFIX = 'happy-vault-key-v1';
 
 export type VaultProfile = {
@@ -30,6 +31,8 @@ export type VaultPayload = {
     version: number;
     sourceSettingsVersion: number;
     profiles: VaultProfile[];
+    /** Daemon tag -> vault public key the wraps were built for; lets republish be idempotent. */
+    machineKeys?: Record<string, string>;
     publishedAt: number;
 };
 
@@ -61,6 +64,7 @@ export type VaultCrypto = {
     hmacSha256(key: Uint8Array, data: Uint8Array): Promise<Uint8Array>;
     signKeyPairFromSeed(seed: Uint8Array): { publicKey: Uint8Array; secretKey: Uint8Array };
     signDetached(message: Uint8Array, secretKey: Uint8Array): Uint8Array;
+    signVerify(message: Uint8Array, signature: Uint8Array, publicKey: Uint8Array): boolean;
     boxEncrypt(data: Uint8Array, recipientPublicKey: Uint8Array): Uint8Array;
     boxDecrypt(bundle: Uint8Array, recipientSecretKey: Uint8Array): Uint8Array | null;
     secretboxEncrypt(data: Uint8Array, secret: Uint8Array, nonce: Uint8Array): Uint8Array;
@@ -85,6 +89,27 @@ export async function vaultIdForPublicKey(
     return encodeHex(await crypto.sha256(accountPublicKey)).toLowerCase();
 }
 
+/** Verify that the snapshot's envelope was signed by this account. */
+export async function verifyVaultSnapshotProof(
+    snapshot: VaultSnapshot,
+    accountPublicKey: Uint8Array,
+    crypto: VaultCrypto = appVaultCrypto(),
+): Promise<boolean> {
+    if (!snapshot || !snapshot.envelope || typeof snapshot.proof !== 'string') return false;
+    if (snapshot.envelope.version !== snapshot.version) return false;
+    const signature = decodeBase64(snapshot.proof);
+    if (signature.length !== 64) return false;
+    return crypto.signVerify(
+        new TextEncoder().encode(vaultSigningMessage(
+            snapshot.envelope.vaultId,
+            snapshot.version,
+            snapshot.envelope,
+        )),
+        signature,
+        accountPublicKey,
+    );
+}
+
 export function vaultSigningMessage(vaultId: string, version: number, envelope: VaultEnvelope): string {
     const wraps = [...envelope.wraps]
         .sort((a, b) => (a.recipient < b.recipient ? -1 : a.recipient > b.recipient ? 1 : 0) || (a.kind < b.kind ? -1 : a.kind > b.kind ? 1 : 0))
@@ -104,6 +129,28 @@ export function vaultSigningMessage(vaultId: string, version: number, envelope: 
 export function vaultKeyProof(machineKey: Uint8Array, vaultPublicKey: string): Promise<string> {
     const message = new TextEncoder().encode(`${VAULT_KEY_PROOF_PREFIX}\n${vaultPublicKey}`);
     return appVaultCrypto().hmacSha256(machineKey, message).then((mac) => encodeBase64(mac));
+}
+
+export function vaultReadMessage(vaultId: string, at: number): string {
+    return [VAULT_READ_PREFIX, vaultId, String(at)].join('\n');
+}
+
+export async function vaultReadHeaders(
+    vaultId: string,
+    accountSigningSecret: Uint8Array,
+    crypto: VaultCrypto = appVaultCrypto(),
+): Promise<Record<string, string>> {
+    const sign = crypto.signKeyPairFromSeed(accountSigningSecret);
+    const at = Date.now();
+    const signature = crypto.signDetached(
+        new TextEncoder().encode(vaultReadMessage(vaultId, at)),
+        sign.secretKey,
+    );
+    return {
+        'x-happy-account-pub': encodeBase64(sign.publicKey),
+        'x-happy-account-at': String(at),
+        'x-happy-account-sig': encodeBase64(signature),
+    };
 }
 
 export function profileSnapshot(profiles: readonly AIBackendProfile[]): VaultProfile[] {
@@ -145,12 +192,24 @@ export async function buildVaultSnapshot(
     const now = options.now ?? Date.now();
 
     const profiles = profileSnapshot(options.profiles);
+    const verifiedMachines: VaultMachineRecipient[] = [];
+    for (const machine of options.machines) {
+        if (!machine.tag || !machine.vaultPublicKey || !machine.proof) continue;
+        const expected = encodeBase64(await crypto.hmacSha256(
+            machine.machineKey,
+            new TextEncoder().encode(`${VAULT_KEY_PROOF_PREFIX}\n${machine.vaultPublicKey}`),
+        ));
+        if (expected !== machine.proof) continue; // never wrap to an unverified daemon key
+        verifiedMachines.push(machine);
+    }
+    const machineKeys = Object.fromEntries(verifiedMachines.map((machine) => [machine.tag, machine.vaultPublicKey]));
     const payload: VaultPayload = {
         schema: 1,
         vaultId,
         version,
         sourceSettingsVersion: options.settingsVersion,
         profiles,
+        machineKeys,
         publishedAt: now,
     };
     const dek = crypto.randomBytes(32);
@@ -162,13 +221,7 @@ export async function buildVaultSnapshot(
     );
 
     const wraps: VaultWrap[] = [];
-    for (const machine of options.machines) {
-        if (!machine.tag || !machine.vaultPublicKey || !machine.proof) continue;
-        const expected = encodeBase64(await crypto.hmacSha256(
-            machine.machineKey,
-            new TextEncoder().encode(`${VAULT_KEY_PROOF_PREFIX}\n${machine.vaultPublicKey}`),
-        ));
-        if (expected !== machine.proof) continue; // never wrap to an unverified daemon key
+    for (const machine of verifiedMachines) {
         const box = crypto.boxEncrypt(dek, decodeBase64(machine.vaultPublicKey));
         wraps.push({ recipient: machine.tag, kind: 'daemon', box: encodeBase64(box) });
     }
@@ -197,6 +250,97 @@ export async function buildVaultSnapshot(
         snapshot: { version, envelope, proof },
         payload,
     };
+}
+
+function canonicalVaultProfiles(profiles: readonly VaultProfile[]): string {
+    return JSON.stringify([...profiles].sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0)));
+}
+
+export function vaultProfilesEqual(a: readonly VaultProfile[], b: readonly VaultProfile[]): boolean {
+    return canonicalVaultProfiles(a) === canonicalVaultProfiles(b);
+}
+
+/**
+ * What to do after reading the current relay snapshot before publishing.
+ *
+ * A newer remote settings version means this device is behind and should wait for settings sync.
+ * At the same version, matching profiles need a republish only to add/remove daemon wraps. When
+ * profiles differ, the newer local edit is the one with unsynced pending profile changes; without
+ * that, this device is looking at an equal-version divergence it should not overwrite.
+ */
+export function decideVaultConflict(input: {
+    remoteSettingsVersion: number;
+    localSettingsVersion: number;
+    remoteProfiles: readonly VaultProfile[];
+    localProfiles: readonly VaultProfile[];
+    hasPendingProfileEdit: boolean;
+}): 'publish' | 'wait' {
+    if (input.remoteSettingsVersion > input.localSettingsVersion) return 'wait';
+    if (input.remoteSettingsVersion < input.localSettingsVersion) return 'publish';
+    if (vaultProfilesEqual(input.remoteProfiles, input.localProfiles)) {
+        return 'publish';
+    }
+    return input.hasPendingProfileEdit ? 'publish' : 'wait';
+}
+
+/**
+ * Whether the relay already holds exactly what this device would publish.
+ *
+ * Profiles are compared canonically; daemon keys are compared by tag → vault public key so a
+ * re-created daemon keypair still republishes even though its tag stayed the same. The account
+ * wrap must be present, because conflict resolution on another App depends on being able to open
+ * the snapshot without a daemon key.
+ */
+export function vaultSnapshotMatchesLocal(input: {
+    payload: Pick<VaultPayload, 'profiles' | 'machineKeys'>;
+    envelope: Pick<VaultEnvelope, 'wraps'>;
+    profiles: readonly VaultProfile[];
+    machineKeys: Record<string, string>;
+}): boolean {
+    if (!vaultProfilesEqual(input.payload.profiles, input.profiles)) return false;
+    const remoteKeys = input.payload.machineKeys ?? {};
+    if (Object.keys(remoteKeys).length !== Object.keys(input.machineKeys).length) return false;
+    if (!Object.entries(input.machineKeys).every(([tag, key]) => remoteKeys[tag] === key)) return false;
+    const remoteDaemonTags = input.envelope.wraps
+        .filter((wrap) => wrap.kind === 'daemon')
+        .map((wrap) => wrap.recipient)
+        .sort()
+        .join(',');
+    const localDaemonTags = Object.keys(input.machineKeys).sort().join(',');
+    return remoteDaemonTags === localDaemonTags
+        && input.envelope.wraps.some((wrap) => wrap.kind === 'account');
+}
+
+export type ProfileVaultConflict = {
+    reason: 'remote-newer' | 'profiles-differ';
+    remoteSettingsVersion: number;
+    localSettingsVersion: number;
+    at: number;
+};
+
+let profileVaultConflict: ProfileVaultConflict | null = null;
+const conflictListeners = new Set<() => void>();
+
+export function getProfileVaultConflict(): ProfileVaultConflict | null {
+    return profileVaultConflict;
+}
+
+export function setProfileVaultConflict(next: ProfileVaultConflict | null): void {
+    const current = profileVaultConflict;
+    if (current === next) return;
+    if (current && next
+        && current.reason === next.reason
+        && current.remoteSettingsVersion === next.remoteSettingsVersion
+        && current.localSettingsVersion === next.localSettingsVersion) {
+        return;
+    }
+    profileVaultConflict = next;
+    for (const listener of conflictListeners) listener();
+}
+
+export function subscribeProfileVaultConflict(listener: () => void): () => void {
+    conflictListeners.add(listener);
+    return () => { conflictListeners.delete(listener); };
 }
 
 export type PublishVaultResult =
@@ -253,12 +397,25 @@ export async function publishVaultSnapshot(options: {
 export async function fetchVaultSnapshot(options: {
     relayUrl: string;
     vaultId: string;
+    accountSigningSecret?: Uint8Array;
+    crypto?: VaultCrypto;
     fetch?: typeof fetch;
 }): Promise<VaultSnapshot | null> {
     const fetcher = options.fetch ?? fetch;
-    const response = await fetcher(
-        `${options.relayUrl.replace(/\/+$/, '')}/vault/${options.vaultId}`,
-    );
+    const url = `${options.relayUrl.replace(/\/+$/, '')}/vault/${options.vaultId}`;
+    const headers = options.accountSigningSecret
+        ? await vaultReadHeaders(options.vaultId, options.accountSigningSecret, options.crypto)
+        : undefined;
+    let response: Response;
+    try {
+        response = await fetcher(url, headers ? { headers } : undefined);
+    } catch (error) {
+        // Browsers reject a cross-origin request whose preflight does not name the new auth
+        // headers. An older relay (public reads, old CORS allow-list) still serves the unsigned
+        // read; retry without the proof so a new App can publish before the relay upgrade.
+        if (!headers) throw error;
+        response = await fetcher(url);
+    }
     if (response.status === 404) return null;
     if (!response.ok) throw new Error(`vault fetch answered ${response.status}`);
     return await response.json() as VaultSnapshot;
@@ -326,6 +483,13 @@ export function appVaultCrypto(): VaultCrypto {
             return { publicKey: pair.publicKey, secretKey: pair.privateKey };
         },
         signDetached: (message, secretKey) => sodium.crypto_sign_detached(message, secretKey),
+        signVerify: (message, signature, publicKey) => {
+            try {
+                return sodium.crypto_sign_verify_detached(signature, message, publicKey);
+            } catch {
+                return false;
+            }
+        },
         boxEncrypt: (data, publicKey) => encryptBox(data, publicKey),
         boxDecrypt: (bundle, secretKey) => decryptBox(bundle, secretKey),
         secretboxEncrypt: (data, secret, nonce) => sodium.crypto_secretbox_easy(data, nonce, secret),

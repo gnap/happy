@@ -1183,6 +1183,12 @@ export const zhHant: TranslationStructure = {
         // Profile management feature
         title: '設定檔',
         subtitle: '管理工作階段的環境變數設定檔',
+        vaultConflict: {
+            title: '設定檔衝突',
+            remoteNewer: '另一台裝置有較新的設定檔設定。正在同步後再發布你的變更。',
+            profilesDiffer: '另一台裝置在相同設定版本下修改了設定檔。請先同步最新設定檔再重試。',
+            retry: '同步並重試',
+        },
         noProfile: '無設定檔',
         noProfileDescription: '使用預設環境設定',
         defaultModel: '預設模型',

@@ -86,11 +86,15 @@ import { UserProfile } from './friendTypes';
 import { resolveMessageModeMeta, resolveMessageProfileEnv, resolveMessageProxyViaRelay } from './messageMeta';
 import {
     buildVaultSnapshot,
+    decideVaultConflict,
     decryptVaultSnapshotWithOpenBox,
     fetchVaultSnapshot,
     profileSnapshot,
     publishVaultSnapshot,
+    setProfileVaultConflict,
     vaultIdForPublicKey,
+    vaultSnapshotMatchesLocal,
+    verifyVaultSnapshotProof,
 } from './profileVault';
 import { loadMessageCache, loadOlderCachedMessages, saveMessageCache, clearMessageCache, clearAllMessageCaches, preloadSessionCacheDB, getCachedLastSeq, compactCacheMessages } from './cache/messageCache';
 import { hydrateWindowRelation, mergePageIntoWindow } from './messageIdentity';
@@ -8676,35 +8680,74 @@ class Sync {
                 }))
                 .filter((entry): entry is { tag: string; machineKey: Uint8Array; vaultPublicKey: string; proof: string } => entry.machineKey !== null)
                 .sort((a, b) => a.tag.localeCompare(b.tag));
+            const localProfiles = profileSnapshot(profiles);
             const signature = JSON.stringify({
-                settingsVersion: state.settingsVersion,
-                profiles: profileSnapshot(profiles),
+                relayUrl,
+                vaultId,
+                profiles: localProfiles,
                 machines: machines.map((machine) => [machine.tag, machine.vaultPublicKey]),
             });
-            if (this.profileVaultSignature === signature) return;
+            if (this.profileVaultSignature === signature) {
+                setProfileVaultConflict(null);
+                return;
+            }
             const settingsVersion = state.settingsVersion ?? 0;
             for (let attempt = 0; attempt < 3; attempt += 1) {
-                const current = await fetchVaultSnapshot({ relayUrl, vaultId });
+                const current = await fetchVaultSnapshot({ relayUrl, vaultId, accountSigningSecret });
+                if (!current) {
+                    setProfileVaultConflict(null);
+                }
                 if (current) {
                     try {
+                        if (!(await verifyVaultSnapshotProof(current, accountSign.publicKey))) {
+                            throw new Error('vault snapshot proof is not signed by this account');
+                        }
                         const decrypted = await decryptVaultSnapshotWithOpenBox(
                             current,
                             (bundle) => this.encryption.decryptAccountBox(bundle),
                         );
-                        if (decrypted.payload.sourceSettingsVersion > settingsVersion) {
-                            log.log(`🔐 profile vault: relay has newer settings ${decrypted.payload.sourceSettingsVersion} > ${settingsVersion}; waiting for settings sync`);
+                        const localMachineKeys = Object.fromEntries(
+                            machines.map((machine) => [machine.tag, machine.vaultPublicKey]),
+                        );
+                        if (vaultSnapshotMatchesLocal({
+                            payload: decrypted.payload,
+                            envelope: current.envelope,
+                            profiles: localProfiles,
+                            machineKeys: localMachineKeys,
+                        })) {
+                            log.log(`🔐 profile vault: relay already matches local snapshot v${current.version}; skipping publish`);
+                            this.profileVaultSignature = signature;
+                            setProfileVaultConflict(null);
                             return;
                         }
-                        if (decrypted.payload.sourceSettingsVersion === settingsVersion) {
-                            const canonical = (list: typeof profiles | typeof decrypted.payload.profiles) => JSON.stringify(
-                                [...list].sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0)),
+                        const decision = decideVaultConflict({
+                            remoteSettingsVersion: decrypted.payload.sourceSettingsVersion,
+                            localSettingsVersion: settingsVersion,
+                            remoteProfiles: decrypted.payload.profiles,
+                            localProfiles,
+                            hasPendingProfileEdit: this.pendingSettings.profiles !== undefined,
+                        });
+                        if (decision === 'wait') {
+                            log.log(
+                                `🔐 profile vault: relay settings ${decrypted.payload.sourceSettingsVersion} / local ${settingsVersion}`
+                                + ' need settings sync before publishing; waiting',
                             );
-                            if (canonical(decrypted.payload.profiles) !== canonical(profileSnapshot(profiles))) {
-                                log.log('🔐 profile vault: relay has a different profile snapshot at the same settings version; waiting for settings sync');
-                                return;
-                            }
+                            setProfileVaultConflict({
+                                reason: decrypted.payload.sourceSettingsVersion > settingsVersion
+                                    ? 'remote-newer'
+                                    : 'profiles-differ',
+                                remoteSettingsVersion: decrypted.payload.sourceSettingsVersion,
+                                localSettingsVersion: settingsVersion,
+                                at: Date.now(),
+                            });
+                            // Do not sit on a conflict forever: ask settings to sync now; the
+                            // resulting applySettings will schedule another vault publish.
+                            this.settingsSync.invalidate();
+                            return;
                         }
+                        setProfileVaultConflict(null);
                     } catch (error) {
+                        setProfileVaultConflict(null);
                         log.log(`🔐 profile vault: current snapshot could not be opened (${String(error)}); republishing`);
                     }
                 }
@@ -8725,6 +8768,7 @@ class Sync {
                 });
                 if (result.kind === 'published') {
                     this.profileVaultSignature = signature;
+                    setProfileVaultConflict(null);
                     log.log(`🔐 profile vault published v${result.version} profiles=${profiles.length} machines=${machines.length}`);
                     return;
                 }
@@ -8742,6 +8786,15 @@ class Sync {
             }
         }
     }
+
+    retryProfileVaultPublish = (): void => {
+        this.settingsSync.invalidate();
+        if (this.profileVaultPublishTimer) {
+            clearTimeout(this.profileVaultPublishTimer);
+            this.profileVaultPublishTimer = null;
+        }
+        this.scheduleProfileVaultPublish(0);
+    };
 
     async deriveRelayRoutes(): Promise<void> {
         // Derived regardless of whether the channel is switched on: the routes are what the daemons

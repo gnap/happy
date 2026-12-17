@@ -33,7 +33,7 @@ import { projectPath } from '@/projectPath';
 import { getTmuxUtilities, isTmuxAvailable, parseTmuxSessionIdentifier, formatTmuxSessionIdentifier } from '@/utils/tmux';
 import { expandEnvironmentVariables } from '@/utils/expandEnvVars';
 import { stripProfileManagedEnv } from '@/utils/profileEnv';
-import { fetchSessionProfileMeta, PROFILE_META_DEADLINE_MS } from './fetchSessionProfileMeta';
+import { fetchSessionProfileMeta, PROFILE_META_DEADLINE_MS, type SessionProfileMeta } from './fetchSessionProfileMeta';
 import { delay } from '@/utils/time';
 import { startLanServer, accountFingerprintOf, type LanServerHandle, type LanSessionSummary } from './lanServer';
 import { createFederationService, type FederationService } from '@/federation/service';
@@ -64,7 +64,7 @@ import { decodeBase64, encodeBase64, libsodiumEncryptForPublicKey } from '@/api/
 import { startLanDiscovery, type LanDiscoveryHandle } from './lanDiscovery';
 import { ENDPOINT_PROTOCOL_VERSION, startEndpointPublisher, type EndpointPublisherHandle, type LanEndpoint } from './lanEndpoints';
 import { startRelayClient, type RelayClientHandle } from './relay/relayClient';
-import { createProfileVaultClient, vaultIdOf, type ProfileVaultClient } from './profileVault';
+import { createProfileVaultClient, vaultIdOf, type ProfileVaultClient, type VaultProfile } from './profileVault';
 import { startLocalProxy, type LocalProxyHandle } from './proxy/httpProxy';
 import { loadLocalRoutes } from './proxy/routes';
 import type { ProxyRoute } from './proxy/transport';
@@ -1625,6 +1625,25 @@ export async function startDaemon(): Promise<void> {
           }
         }
 
+        // For happy-agent, the daemon vault is the authoritative profile source when it already
+        // has this spawn's profile. Keep App-provided values as the fallback for old profiles or
+        // before the first vault refresh lands.
+        if (options.agent === 'happy-agent') {
+          const initialProfileId = (profileEnv.HAPPY_INITIAL_PROFILE_ID ?? '').trim();
+          const vault = happyAgentVaultProfile(initialProfileId || null);
+          if (vault) {
+            profileEnv = {
+              ...stripProfileManagedEnv(profileEnv),
+              ...vault.environmentVariables,
+              ...(initialProfileId ? { HAPPY_INITIAL_PROFILE_ID: initialProfileId } : {}),
+            };
+            if (vault.proxyViaRelay !== undefined) localProfileViaRelay = vault.proxyViaRelay;
+            logger.debug(`[DAEMON RUN] Using daemon vault profile ${vault.id} for happy-agent spawn`);
+          } else if (initialProfileId) {
+            logger.debug(`[DAEMON RUN] Vault profile ${initialProfileId} unavailable; using App-provided profile env`);
+          }
+        }
+
         // Final merge: Profile vars first, then auth (auth takes precedence to protect authentication)
         let extraEnv = { ...profileEnv, ...authEnv };
         // Capability advertisement: this daemon can accept a session that exists before the
@@ -2869,12 +2888,15 @@ export async function startDaemon(): Promise<void> {
         }
         await waitForPidsToExit(live.map(([pid]) => pid), 5_000, new Map(live));
       }
-      const recoveredProfile = sessionId === undefined
-        ? null
-        : await Promise.race([
-            fetchSessionProfileMeta(sessionId, machineId, spec.tag),
-            delay(PROFILE_META_DEADLINE_MS).then(() => null),
-          ]);
+      const recoveredProfile = recoverProfileWithVault(
+        sessionId === undefined
+          ? null
+          : await Promise.race([
+              fetchSessionProfileMeta(sessionId, machineId, spec.tag),
+              delay(PROFILE_META_DEADLINE_MS).then(() => null),
+            ]),
+        target.agent,
+      );
       logger.debug(`[DAEMON RUN] Reconcile: resuming ${key} at generation ${spec.generation}`);
       const result = await spawnSession({
         directory: target.directory,
@@ -3044,6 +3066,36 @@ export async function startDaemon(): Promise<void> {
     let profileVaultClient: ProfileVaultClient | null = null;
     let profileVaultTimer: ReturnType<typeof setInterval> | null = null;
     let refreshProfileVault: (() => void) | null = null;
+    let lastProfileVaultVersion = 0;
+    const happyAgentVaultProfile = (profileId: string | null | undefined): VaultProfile | null => {
+      if (!profileId || !profileVaultClient) return null;
+      return profileVaultClient.profile(profileId);
+    };
+    const recoverProfileWithVault = (
+      profile: SessionProfileMeta | { environmentVariables?: Record<string, string>; proxyViaRelay?: boolean } | null,
+      agent: string | undefined,
+    ): SessionProfileMeta | null => {
+      if (!profile) return null;
+      const profileId = 'profileId' in profile ? profile.profileId ?? null : null;
+      const vault = agent === 'happy-agent' && profileId ? happyAgentVaultProfile(profileId) : null;
+      if (!vault) {
+        return {
+          profileId,
+          environmentVariables: profile.environmentVariables ?? null,
+          proxyViaRelay: profile.proxyViaRelay ?? null,
+        };
+      }
+      return {
+        profileId,
+        // Vault env is raw template form; spawnSession expands it from the daemon environment.
+        environmentVariables: {
+          ...stripProfileManagedEnv(profile.environmentVariables ?? {}),
+          ...vault.environmentVariables,
+          HAPPY_INITIAL_PROFILE_ID: profileId!,
+        },
+        proxyViaRelay: vault.proxyViaRelay ?? profile.proxyViaRelay ?? null,
+      };
+    };
     /** Only has to make the envelope's `id` unique; the App does not key on it. */
     let lanEventCounter = 0;
 
@@ -3486,12 +3538,15 @@ export async function startDaemon(): Promise<void> {
       // The caller's own copy wins. A restart is asked for after an edit and before any message
       // exists to carry the new environment; the last message would hand the child the old route
       // and the old credentials, which is exactly the injection gap this closes.
-      const recoveredProfile = profile && (profile.environmentVariables !== undefined || profile.proxyViaRelay !== undefined)
-        ? profile
-        : await Promise.race([
-            fetchSessionProfileMeta(sessionId, machineId, sessionTag),
-            delay(PROFILE_META_DEADLINE_MS).then(() => null),
-          ]);
+      const recoveredProfile = recoverProfileWithVault(
+        profile && (profile.environmentVariables !== undefined || profile.proxyViaRelay !== undefined)
+          ? profile
+          : await Promise.race([
+              fetchSessionProfileMeta(sessionId, machineId, sessionTag),
+              delay(PROFILE_META_DEADLINE_MS).then(() => null),
+            ]),
+        agent,
+      );
       // RPC-provided sandboxConfig takes priority; falls back to session metadata
       const perSessionSandbox = sandboxConfig ?? found.happySessionMetadataFromLocalWebhook?.sandbox ?? undefined;
       const result = await spawnSession({
@@ -3699,12 +3754,7 @@ export async function startDaemon(): Promise<void> {
           };
         }
         if (request.method === 'resolve' && typeof request.profileId === 'string') {
-          let profile = profiles.find((candidate) => candidate.id === request.profileId);
-          if (!profile) {
-            const byName = profiles.filter((candidate) => candidate.name === request.profileId);
-            if (byName.length === 1) profile = byName[0];
-            else if (byName.length > 1) return { ok: false, error: 'profile name is ambiguous; use its id' };
-          }
+          const profile = profileVaultClient.profile(request.profileId);
           if (!profile) return { ok: false, error: 'profile not found' };
           return {
             ok: true,
@@ -4769,7 +4819,8 @@ export async function startDaemon(): Promise<void> {
                   if (!client) return;
                   void client.refresh()
                     .then((vault) => {
-                      if (vault) {
+                      if (vault && vault.version !== lastProfileVaultVersion) {
+                        lastProfileVaultVersion = vault.version;
                         logger.debug(`[profile-vault] loaded version=${vault.version} profiles=${vault.profiles.length}`);
                       }
                     })
@@ -4802,6 +4853,9 @@ export async function startDaemon(): Promise<void> {
                 const registration = profileVaultClient?.registration();
                 return registration ? { publicKey: registration.publicKey, proof: registration.proof } : null;
               },
+              // The relay tells connected daemons when a snapshot lands; refresh immediately
+              // rather than waiting for the 30s poll.
+              onVaultUpdated: () => refreshProfileVault?.(),
               // Republish as soon as the relay is (un)available rather than at the next slow tick.
               onStatus: (connected) => {
                 void endpointPublisher?.tick();
@@ -5328,16 +5382,22 @@ export async function startDaemon(): Promise<void> {
           // like. Bounded, because a stalled server must not hold up the poll: no profile simply
           // means the child learns it from the next user message, as before.
           void (async () => {
-            const recoveredProfile = await Promise.race([
-              fetchSessionProfileMeta(id, machineId, tag),
-              delay(PROFILE_META_DEADLINE_MS).then(() => null),
-            ]);
+            const recoveredProfile = recoverProfileWithVault(
+              await Promise.race([
+                fetchSessionProfileMeta(id, machineId, tag),
+                delay(PROFILE_META_DEADLINE_MS).then(() => null),
+              ]),
+              agent,
+            );
             await spawnSession({
               directory,
               agent,
               resumeSessionTag: tag,
               resumeAfterSeq,
               environmentVariables: recoveredProfile?.environmentVariables ?? undefined,
+              ...(typeof recoveredProfile?.proxyViaRelay === 'boolean'
+                ? { proxyViaRelay: recoveredProfile.proxyViaRelay }
+                : {}),
               sandboxConfig: autoSandbox,
             });
           })().catch((err: unknown) => {

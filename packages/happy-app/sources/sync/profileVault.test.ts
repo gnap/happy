@@ -6,10 +6,19 @@ import { encodeHex } from '@/encryption/hex';
 import type { AIBackendProfile } from './settings';
 import {
     buildVaultSnapshot,
+    decideVaultConflict,
     decryptVaultSnapshotForAccount,
     fetchVaultSnapshot,
+    getProfileVaultConflict,
+    profileSnapshot,
     publishVaultSnapshot,
+    setProfileVaultConflict,
+    subscribeProfileVaultConflict,
     vaultIdForPublicKey,
+    vaultReadHeaders,
+    vaultReadMessage,
+    verifyVaultSnapshotProof,
+    vaultSnapshotMatchesLocal,
     vaultSigningMessage,
     type VaultCrypto,
     type VaultMachineRecipient,
@@ -26,6 +35,7 @@ function testCrypto(): VaultCrypto {
             return { publicKey: pair.publicKey, secretKey: pair.secretKey };
         },
         signDetached: (message, secretKey) => nacl.sign.detached(message, secretKey),
+        signVerify: (message, signature, publicKey) => nacl.sign.detached.verify(message, signature, publicKey),
         boxEncrypt: (data, recipientPublicKey) => {
             const ephemeral = nacl.box.keyPair();
             const nonce = nacl.randomBytes(nacl.box.nonceLength);
@@ -103,6 +113,9 @@ describe('App profile vault publishing', () => {
             },
             proxyViaRelay: true,
         }]);
+        expect(built.payload.machineKeys).toEqual({
+            'tag-a': machineA.recipient.vaultPublicKey,
+        });
         expect(built.snapshot.envelope.wraps.map((wrap) => `${wrap.kind}:${wrap.recipient}`).sort()).toEqual([
             'account:account',
             'daemon:tag-a',
@@ -136,6 +149,37 @@ describe('App profile vault publishing', () => {
         expect(built.snapshot.envelope.version).toBe(3);
     });
 
+    it('verifies the account signature before trusting a snapshot', async () => {
+        const crypto = testCrypto();
+        const accountSignSeed = nacl.randomBytes(32);
+        const accountSign = nacl.sign.keyPair.fromSeed(accountSignSeed);
+        const accountBox = nacl.box.keyPair();
+        const built = await buildVaultSnapshot({
+            profiles: [profile],
+            settingsVersion: 2,
+            accountSigningSecret: accountSignSeed,
+            accountBoxPublicKey: accountBox.publicKey,
+            machines: [],
+            expectedVersion: 0,
+        }, crypto);
+        expect(await verifyVaultSnapshotProof(built.snapshot, accountSign.publicKey, crypto)).toBe(true);
+        expect(await verifyVaultSnapshotProof(
+            { ...built.snapshot, proof: encodeBase64(nacl.randomBytes(64)) },
+            accountSign.publicKey,
+            crypto,
+        )).toBe(false);
+        expect(await verifyVaultSnapshotProof(
+            built.snapshot,
+            nacl.sign.keyPair().publicKey,
+            crypto,
+        )).toBe(false);
+        expect(await verifyVaultSnapshotProof(
+            { ...built.snapshot, version: 99 },
+            accountSign.publicKey,
+            crypto,
+        )).toBe(false);
+    });
+
     it('refuses a tampered payload or a snapshot bound to another vault', async () => {
         const crypto = testCrypto();
         const accountSignSeed = nacl.randomBytes(32);
@@ -164,6 +208,66 @@ describe('App profile vault publishing', () => {
         };
         await expect(decryptVaultSnapshotForAccount(wrongVault, { accountBoxSecretKey: accountBox.secretKey }, crypto))
             .rejects.toThrow(/malformed|bound/);
+    });
+
+    it('decides when an equal-version conflicting vault may be republished', () => {
+        const a = { ...profileSnapshot([profile])[0] };
+        const b = { ...a, environmentVariables: { ...a.environmentVariables, ANTHROPIC_MODEL: 'other' } };
+        expect(decideVaultConflict({
+            remoteSettingsVersion: 5, localSettingsVersion: 4,
+            remoteProfiles: [a], localProfiles: [b], hasPendingProfileEdit: true,
+        })).toBe('wait');
+        expect(decideVaultConflict({
+            remoteSettingsVersion: 4, localSettingsVersion: 5,
+            remoteProfiles: [a], localProfiles: [b], hasPendingProfileEdit: false,
+        })).toBe('publish');
+        expect(decideVaultConflict({
+            remoteSettingsVersion: 5, localSettingsVersion: 5,
+            remoteProfiles: [a], localProfiles: [a], hasPendingProfileEdit: false,
+        })).toBe('publish');
+        expect(decideVaultConflict({
+            remoteSettingsVersion: 5, localSettingsVersion: 5,
+            remoteProfiles: [a], localProfiles: [b], hasPendingProfileEdit: false,
+        })).toBe('wait');
+        expect(decideVaultConflict({
+            remoteSettingsVersion: 5, localSettingsVersion: 5,
+            remoteProfiles: [a], localProfiles: [b], hasPendingProfileEdit: true,
+        })).toBe('publish');
+    });
+
+    it('recognises a relay snapshot that already matches local profiles and daemon keys', async () => {
+        const crypto = testCrypto();
+        const accountSignSeed = nacl.randomBytes(32);
+        const accountSign = nacl.sign.keyPair.fromSeed(accountSignSeed);
+        const accountBox = nacl.box.keyPair();
+        const machine = machineRecipient('tag-a', crypto);
+        const built = await buildVaultSnapshot({
+            profiles: [profile],
+            settingsVersion: 3,
+            accountSigningSecret: accountSignSeed,
+            accountBoxPublicKey: accountBox.publicKey,
+            machines: [machine.recipient],
+            expectedVersion: 0,
+        }, crypto);
+        const local = {
+            payload: built.payload,
+            envelope: built.snapshot.envelope,
+            profiles: built.payload.profiles,
+            machineKeys: built.payload.machineKeys!,
+        };
+        expect(vaultSnapshotMatchesLocal(local)).toBe(true);
+        expect(vaultSnapshotMatchesLocal({
+            ...local,
+            profiles: [{ ...built.payload.profiles[0], environmentVariables: { ANTHROPIC_MODEL: 'changed' } }],
+        })).toBe(false);
+        expect(vaultSnapshotMatchesLocal({
+            ...local,
+            machineKeys: { 'tag-a': encodeBase64(nacl.box.keyPair().publicKey) },
+        })).toBe(false);
+        expect(vaultSnapshotMatchesLocal({
+            ...local,
+            envelope: { wraps: built.snapshot.envelope.wraps.filter((wrap) => wrap.kind !== 'account') },
+        })).toBe(false);
     });
 
     it('publishes with CAS and surfaces a conflict snapshot', async () => {
@@ -214,6 +318,70 @@ describe('App profile vault publishing', () => {
 
         const missingFetcher = (async () => new Response('', { status: 404 })) as unknown as typeof fetch;
         expect(await fetchVaultSnapshot({ relayUrl: 'https://relay.example', vaultId: built.vaultId, fetch: missingFetcher })).toBeNull();
+
+        // A signed read against an older relay can fail at CORS before a response exists; the
+        // unsigned fallback keeps vault publishing working during an App-first rollout.
+        let attempts = 0;
+        const fallbackFetcher = (async (_url: string, init?: RequestInit) => {
+            attempts += 1;
+            if (attempts === 1) {
+                expect(init?.headers).toBeDefined();
+                throw new TypeError('Failed to fetch');
+            }
+            expect(init).toBeUndefined();
+            return new Response(JSON.stringify(built.snapshot), { status: 200 });
+        }) as unknown as typeof fetch;
+        expect((await fetchVaultSnapshot({
+            relayUrl: 'https://relay.example',
+            vaultId: built.vaultId,
+            accountSigningSecret: accountSignSeed,
+            crypto,
+            fetch: fallbackFetcher,
+        }))?.version).toBe(2);
+        expect(attempts).toBe(2);
+    });
+
+    it('signs authenticated vault reads with the account key', async () => {
+        const crypto = testCrypto();
+        const seed = nacl.randomBytes(32);
+        const pair = nacl.sign.keyPair.fromSeed(seed);
+        const headers = await vaultReadHeaders('a'.repeat(64), seed, crypto);
+        const at = Number(headers['x-happy-account-at']);
+        expect(headers['x-happy-account-pub']).toBe(encodeBase64(pair.publicKey));
+        expect(nacl.sign.detached.verify(
+            new TextEncoder().encode(vaultReadMessage('a'.repeat(64), at)),
+            decodeBase64(headers['x-happy-account-sig']),
+            pair.publicKey,
+        )).toBe(true);
+    });
+
+    it('notifies only when the vault conflict state actually changes', () => {
+        let notifications = 0;
+        const unsubscribe = subscribeProfileVaultConflict(() => { notifications += 1; });
+        try {
+            const conflict = {
+                reason: 'remote-newer' as const,
+                remoteSettingsVersion: 7,
+                localSettingsVersion: 5,
+                at: 1,
+            };
+            setProfileVaultConflict(conflict);
+            expect(getProfileVaultConflict()).toEqual(conflict);
+            setProfileVaultConflict({ ...conflict, at: 2 });
+            expect(notifications).toBe(1);
+            setProfileVaultConflict({
+                ...conflict,
+                reason: 'profiles-differ',
+                remoteSettingsVersion: 5,
+            });
+            expect(notifications).toBe(2);
+            setProfileVaultConflict(null);
+            expect(getProfileVaultConflict()).toBeNull();
+            expect(notifications).toBe(3);
+        } finally {
+            setProfileVaultConflict(null);
+            unsubscribe();
+        }
     });
 
     it('hashes the account public key into the vault id deterministically', async () => {

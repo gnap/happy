@@ -1183,6 +1183,12 @@ export const es: TranslationStructure = {
         // Profile management feature
         title: 'Perfiles',
         subtitle: 'Gestionar perfiles de variables de entorno para sesiones',
+        vaultConflict: {
+            title: 'Conflicto de perfiles',
+            remoteNewer: 'Otro dispositivo tiene ajustes de perfiles más recientes. Sincronizando antes de publicar tus cambios.',
+            profilesDiffer: 'Otro dispositivo cambió los perfiles en la misma versión de ajustes. Sincroniza los perfiles más recientes e inténtalo de nuevo.',
+            retry: 'Sincronizar y reintentar',
+        },
         noProfile: 'Sin Perfil',
         noProfileDescription: 'Usar configuración de entorno predeterminada',
         defaultModel: 'Modelo Predeterminado',

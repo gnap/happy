@@ -1175,6 +1175,12 @@ export const zhHans: TranslationStructure = {
     profiles: {
         title: '配置文件',
         subtitle: '管理您的配置文件',
+        vaultConflict: {
+            title: 'Profile 配置冲突',
+            remoteNewer: '另一台设备有更新的 profile 设置。正在同步后再发布你的更改。',
+            profilesDiffer: '另一台设备在相同设置版本下修改了 profile。请先同步最新 profile 再重试。',
+            retry: '同步并重试',
+        },
         noProfile: '无配置文件',
         noProfileDescription: '创建配置文件以管理您的环境设置',
         addProfile: '添加配置文件',

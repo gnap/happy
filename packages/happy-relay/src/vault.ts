@@ -13,6 +13,8 @@ import { join } from 'node:path';
 import nacl from 'tweetnacl';
 
 export const VAULT_SIGNING_PREFIX = 'happy-vault-v1.put';
+export const VAULT_READ_PREFIX = 'happy-vault-v1.get';
+export const VAULT_READ_WINDOW_MS = 60_000;
 export const VAULT_ID_RE = /^[0-9a-f]{64}$/;
 
 export type VaultWrap = {
@@ -62,6 +64,37 @@ export function vaultSigningMessage(vaultId: string, version: number, envelope: 
         envelope.ciphertext,
         wraps,
     ].join('\n');
+}
+
+/** Canonical bytes a daemon or the account signs to read a vault. */
+export function vaultReadMessage(vaultId: string, at: number): string {
+    return [VAULT_READ_PREFIX, vaultId, String(at)].join('\n');
+}
+
+/** Verify a read authorization from a daemon or the account against its public key. */
+export function verifyVaultReadProof(args: {
+    vaultId: string;
+    at: number;
+    publicKey: Uint8Array;
+    signature: Uint8Array;
+    now?: number;
+    windowMs?: number;
+}): boolean {
+    if (!Number.isFinite(args.at) || args.publicKey.length !== nacl.sign.publicKeyLength
+        || args.signature.length !== nacl.sign.signatureLength) {
+        return false;
+    }
+    const now = args.now ?? Date.now();
+    if (Math.abs(now - args.at) > (args.windowMs ?? VAULT_READ_WINDOW_MS)) return false;
+    try {
+        return nacl.sign.detached.verify(
+            new TextEncoder().encode(vaultReadMessage(args.vaultId, args.at)),
+            args.signature,
+            args.publicKey,
+        );
+    } catch {
+        return false;
+    }
 }
 
 export function isVaultEnvelope(value: unknown): value is VaultEnvelope {

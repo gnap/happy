@@ -1173,6 +1173,12 @@ export const ca: TranslationStructure = {
     profiles: {
         title: 'Perfils',
         subtitle: 'Gestiona els teus perfils de configuració',
+        vaultConflict: {
+            title: 'Conflicte de perfils',
+            remoteNewer: 'Un altre dispositiu té configuracions de perfils més recents. Sincronitzant abans de publicar els teus canvis.',
+            profilesDiffer: 'Un altre dispositiu ha canviat els perfils amb la mateixa versió de configuració. Sincronitza els perfils més recents i torna-ho a provar.',
+            retry: 'Sincronitza i reintenta',
+        },
         noProfile: 'Cap perfil',
         noProfileDescription: 'Crea un perfil per gestionar la teva configuració d\'entorn',
         addProfile: 'Afegeix un perfil',

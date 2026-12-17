@@ -6,10 +6,12 @@ import { afterEach, describe, expect, it } from 'vitest';
 
 import {
     decryptVaultSnapshot,
+    findVaultProfile,
     loadOrCreateVaultKeyPair,
     ProfileVaultClient,
     vaultIdOf,
     vaultKeyProof,
+    vaultReadMessage,
     vaultSigningMessage,
     type VaultEnvelope,
     type VaultPayload,
@@ -118,6 +120,18 @@ describe('profile vault decryption', () => {
         }, base)).toThrow(/not signed/);
     });
 
+    it('resolves vault profiles by id or unique name and rejects ambiguous names', () => {
+        const profiles = [
+            { id: 'p1', name: 'Shared', environmentVariables: {} },
+            { id: 'p2', name: 'Shared', environmentVariables: {} },
+            { id: 'p3', name: 'Unique', environmentVariables: {} },
+        ];
+        expect(findVaultProfile(profiles, 'p1')?.id).toBe('p1');
+        expect(findVaultProfile(profiles, 'Unique')?.id).toBe('p3');
+        expect(findVaultProfile(profiles, 'Shared')).toBeNull();
+        expect(findVaultProfile(profiles, 'missing')).toBeNull();
+    });
+
     it('persists a stable keypair and binds its public key with the machine key', () => {
         const home = mkdtempSync(join(tmpdir(), 'happy-vault-'));
         roots.push(home);
@@ -127,6 +141,39 @@ describe('profile vault decryption', () => {
         const machineKey = new Uint8Array(32).fill(3);
         const proof = vaultKeyProof(machineKey, first.publicKey);
         expect(proof).not.toBe(vaultKeyProof(new Uint8Array(32).fill(4), first.publicKey));
+    });
+
+    it('revalidates with If-None-Match and accepts a 304 as unchanged', async () => {
+        const home = mkdtempSync(join(tmpdir(), 'happy-vault-'));
+        roots.push(home);
+        const f = fixture(home);
+        const seen: Array<Record<string, string>> = [];
+        let calls = 0;
+        const client = new ProfileVaultClient({
+            relayUrl: 'https://relay.example',
+            vaultId: f.vaultId,
+            accountPublicKey: f.account.publicKey,
+            machineKey: f.machineKey,
+            happyHomeDir: home,
+            fetch: (async (_url: string, init?: RequestInit) => {
+                seen.push({ ...(init?.headers as Record<string, string>) });
+                calls += 1;
+                if (calls === 1) return new Response(JSON.stringify(f.snapshot), { status: 200 });
+                return new Response(null, { status: 304 });
+            }) as typeof fetch,
+        });
+        expect((await client.refresh())?.version).toBe(1);
+        expect(seen[0]['if-none-match']).toBeUndefined();
+        expect(seen[0]['x-happy-daemon-pub']).toBe(Buffer.from(deriveRelayIdentity(f.machineKey).publicKey).toString('base64'));
+        const readAt = Number(seen[0]['x-happy-daemon-at']);
+        expect(nacl.sign.detached.verify(
+            new TextEncoder().encode(vaultReadMessage(f.vaultId, readAt)),
+            Buffer.from(seen[0]['x-happy-daemon-sig'], 'base64'),
+            deriveRelayIdentity(f.machineKey).publicKey,
+        )).toBe(true);
+        const unchanged = await client.refresh();
+        expect(unchanged?.version).toBe(1);
+        expect(seen[1]['if-none-match']).toBe('"v1"');
     });
 
     it('refreshes from the relay, caches only ciphertext, and refuses a cheaper rollback', async () => {
