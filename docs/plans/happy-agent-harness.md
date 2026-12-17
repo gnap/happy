@@ -195,10 +195,11 @@ Happy session 进程里运行 Happy Agent loop，App 通过现有会话通道同
 `RELAY_VAULT_ALLOW_UNSIGNED_READS=1` 即可继续刷新；relay 回滚到旧版时新 App 的 fallback 与
 daemon 的轮询仍能工作（无 push 时最多等 30s，旧 relay 无 vault 路由则 vault 自动降级）。
 
-### 仍未做（剩余 scope）
+### 剩余 scope
 
-1. **可选后续**：vault 版本化 v2 已采用 daemon 独立 keypair（`~/.happy/vault-key` 0600）；后续可把
-   私钥迁移到 OS keychain。冲突提示 UI 已落地。
+代码层已没有必做项。此前列出的 **OS keychain 迁移明确不做**：部署环境不限于 macOS，Linux
+上没有对应价值；保留 daemon 本机 X25519 keypair（`~/.happy/vault-key` 0600）作为跨平台方案。
+剩余仅是上方 vault rollout 的部署顺序与旧 App 边界说明。
 
 ### 设计：relay 版本化 profile vault + 子 agent profile 选择
 
