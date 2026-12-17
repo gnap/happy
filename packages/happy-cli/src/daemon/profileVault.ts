@@ -14,6 +14,7 @@ import tweetnacl from 'tweetnacl';
 import { deriveRelayIdentity } from './relay/identity';
 
 export const VAULT_SIGNING_PREFIX = 'happy-vault-v1.put';
+export const VAULT_READ_PREFIX = 'happy-vault-v1.get';
 export const VAULT_KEY_PROOF_PREFIX = 'happy-vault-key-v1';
 
 export type VaultProfile = {
@@ -120,6 +121,10 @@ export function loadOrCreateVaultKeyPair(happyHomeDir: string): VaultKeyPair {
 }
 
 /** HMAC binding the vault pubkey to this machine; App verifies it with the machine key. */
+export function vaultReadMessage(vaultId: string, at: number): string {
+    return [VAULT_READ_PREFIX, vaultId, String(at)].join('\n');
+}
+
 export function vaultKeyProof(machineKey: Uint8Array, vaultPublicKey: Uint8Array): string {
     return createHmac('sha256', machineKey)
         .update(`${VAULT_KEY_PROOF_PREFIX}\n${Buffer.from(vaultPublicKey).toString('base64')}`)
@@ -263,12 +268,14 @@ export class ProfileVaultClient {
     public readonly keyPair: VaultKeyPair;
     public readonly machineTag: string;
     private readonly fetcher: typeof fetch;
+    private readonly relayIdentity: ReturnType<typeof deriveRelayIdentity>;
     private current: DecryptedVault | null = null;
     private cachedSnapshot: VaultSnapshot | null = null;
 
     constructor(private readonly options: ProfileVaultClientOptions) {
         this.keyPair = loadOrCreateVaultKeyPair(options.happyHomeDir);
-        this.machineTag = deriveRelayIdentity(options.machineKey).tag;
+        this.relayIdentity = deriveRelayIdentity(options.machineKey);
+        this.machineTag = this.relayIdentity.tag;
         this.fetcher = options.fetch ?? globalThis.fetch.bind(globalThis);
         this.loadDiskCache();
     }
@@ -341,6 +348,14 @@ export class ProfileVaultClient {
         if (this.cachedSnapshot) {
             headers['if-none-match'] = `"v${this.cachedSnapshot.version}"`;
         }
+        const at = Date.now();
+        const signature = tweetnacl.sign.detached(
+            new TextEncoder().encode(vaultReadMessage(this.options.vaultId, at)),
+            this.relayIdentity.secretKey,
+        );
+        headers['x-happy-daemon-pub'] = Buffer.from(this.relayIdentity.publicKey).toString('base64');
+        headers['x-happy-daemon-at'] = String(at);
+        headers['x-happy-daemon-sig'] = Buffer.from(signature).toString('base64');
         const response = await this.fetcher(url, { headers });
         if (response.status === 304) return this.current;
         if (response.status === 404) return this.current;

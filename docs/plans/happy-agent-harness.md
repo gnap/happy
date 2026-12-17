@@ -129,17 +129,20 @@ Happy session 进程里运行 Happy Agent loop，App 通过现有会话通道同
 ### 已落地（2026-12-17，relay 版本化 profile vault + happy harness vault 路径）
 
 - **relay**：`/vault/:vaultId` 持久化密文快照 + 单调 version + CAS；账户 Ed25519 proof 校验；
-  `If-None-Match`/304；成功写入后向已连接 daemon 推送 `{t:'vault-updated'}`（不带 vaultId）；
+  GET/HEAD 要求有效的账户或已注册 daemon 读取签名（60s 时间窗）；`If-None-Match`/304；
+  成功写入后向已连接 daemon 推送 `{t:'vault-updated'}`（不带 vaultId）；
   directory 携带 daemon vault 公钥及 machineKey HMAC proof。
 - **daemon**：本机独立 X25519 vault keypair（`~/.happy/vault-key`，0600）；拉取时验签、按 relay
   machine tag 解开本机 wrap、内存解密；版本回退/同版本不同内容拒绝；磁盘只缓存密文快照；
-  relay 推送或 30s 轮询时用条件 GET 刷新；通过已认证 Unix socket 提供 `list` / `resolve`
+  relay 推送或 30s 轮询时用带 relay identity 签名的条件 GET 刷新；通过已认证 Unix socket 提供 `list` / `resolve`
   （按 id 或唯一 name），只返回单个 profile 展开后的 env。happy-agent 的 spawn 与
   restart/auto-respawn 恢复也会优先使用 vault 中该 profile 的 env（含
   `HAPPY_INITIAL_PROFILE_ID`），vault 暂不可用时回退 App 提供的 env。
 - **App**：设置/机器列表/relay directory 变化时 debounce 发布快照；新机器到达时补 wrap；
-  409 冲突读取当前快照比较 `sourceSettingsVersion`/profile 快照后重试；保留原有每条消息向下
-  发 profile env 的实现以兼容旧 CLI。
+  读取当前快照使用账户签名；payload 记录 `machineKeys`，与本地 profiles/machine keys/wrap
+  完全一致时跳过重复发布；409 冲突读取当前快照比较 `sourceSettingsVersion`/profile 快照后
+  重试（本地有 pending profile 编辑时允许发布）；保留原有每条消息向下发 profile env 的实现以
+  兼容旧 CLI。
 - **create_agent**：支持 `profile`（id/name），从 daemon vault 取 env，按 profile 注册独立
   provider，不修改主进程 `process.env`；外部 harness 支持 `claude-code`、`codex-cli`、
   `antigravity`、`opencode`，Codex/Agy 使用按 session/profile 隔离的 managed home。
@@ -154,8 +157,8 @@ Happy session 进程里运行 Happy Agent loop，App 通过现有会话通道同
 
 1. **计划/文档同步**：本节为当前事实源；`happy-agent-direct.md` 已关闭；旧 rig 下的
    `happy-agent-harness.md` §5–§8 仅作历史参考。
-2. **可选后续**：vault 版本化 v2 已采用 daemon 独立 keypair；后续可把私钥迁移到 OS keychain、
-   为 relay vault 读取增加 daemon relay identity 认证，以及补齐多 App 并发编辑下的 UI 冲突提示。
+2. **可选后续**：vault 版本化 v2 已采用 daemon 独立 keypair；后续可把私钥迁移到 OS keychain，
+   以及补齐多 App 并发编辑下的 UI 冲突提示。
 
 ### 设计：relay 版本化 profile vault + 子 agent profile 选择
 

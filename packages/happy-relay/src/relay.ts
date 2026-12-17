@@ -27,7 +27,7 @@ import { createHash, randomBytes } from 'node:crypto';
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { connect as connectTcp, type Socket as TcpSocket } from 'node:net';
 import { parseSocks5Url, socks5Connect, type Socks5Endpoint } from './socks5';
-import { isVaultEnvelope, VaultStore, VAULT_ID_RE, vaultIdOf, verifyVaultProof } from './vault';
+import { isVaultEnvelope, VaultStore, VAULT_ID_RE, vaultIdOf, verifyVaultProof, verifyVaultReadProof } from './vault';
 
 export const REGISTER_CONTEXT = 'happy-relay-v1.register.';
 
@@ -450,7 +450,8 @@ export function startRelay(options: RelayOptions): RelayHandle {
     const CORS = {
         'access-control-allow-origin': '*',
         'access-control-allow-headers':
-            'authorization,content-type,x-happy-client-version,x-happy-proof-nonce,x-happy-proof-at,x-happy-proof-signature',
+            'authorization,content-type,x-happy-client-version,x-happy-proof-nonce,x-happy-proof-at,x-happy-proof-signature,'
+            + 'x-happy-account-pub,x-happy-account-at,x-happy-account-sig,x-happy-daemon-pub,x-happy-daemon-at,x-happy-daemon-sig',
         'access-control-allow-methods': 'GET,POST,PUT,OPTIONS',
         'access-control-max-age': '600',
     };
@@ -512,6 +513,44 @@ export function startRelay(options: RelayOptions): RelayHandle {
                 const vaultId = vaultMatch[1];
                 if (!VAULT_ID_RE.test(vaultId)) return json(404, { error: 'not found' });
                 if (req.method === 'GET' || req.method === 'HEAD') {
+                    const accountPub = req.headers.get('x-happy-account-pub');
+                    const accountAt = Number(req.headers.get('x-happy-account-at'));
+                    const accountSig = req.headers.get('x-happy-account-sig');
+                    let authorized = false;
+                    if (accountPub && accountSig && Number.isFinite(accountAt)) {
+                        try {
+                            const pub = Buffer.from(accountPub, 'base64');
+                            if (vaultIdOf(pub) === vaultId && verifyVaultReadProof({
+                                vaultId,
+                                at: accountAt,
+                                publicKey: pub,
+                                signature: Buffer.from(accountSig, 'base64'),
+                            })) {
+                                authorized = true;
+                            }
+                        } catch { /* malformed auth headers are just unauthorized */ }
+                    }
+                    if (!authorized) {
+                        const daemonPub = req.headers.get('x-happy-daemon-pub');
+                        const daemonAt = Number(req.headers.get('x-happy-daemon-at'));
+                        const daemonSig = req.headers.get('x-happy-daemon-sig');
+                        if (daemonPub && daemonSig && Number.isFinite(daemonAt)) {
+                            try {
+                                const pub = Buffer.from(daemonPub, 'base64');
+                                const tag = tagOfPublicKey(pub);
+                                const registered = [...daemons.values()].some((daemon) => daemon.tag === tag);
+                                if (registered && verifyVaultReadProof({
+                                    vaultId,
+                                    at: daemonAt,
+                                    publicKey: pub,
+                                    signature: Buffer.from(daemonSig, 'base64'),
+                                })) {
+                                    authorized = true;
+                                }
+                            } catch { /* malformed auth headers are just unauthorized */ }
+                        }
+                    }
+                    if (!authorized) return json(401, { error: 'unauthorized' });
                     let stored;
                     try {
                         stored = vaults.get(vaultId);
