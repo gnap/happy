@@ -10,7 +10,6 @@ import { useUnistyles } from 'react-native-unistyles';
 import { useSidebar } from './SidebarContext';
 import { GlassGroup, GlassSurface } from './GlassSurface';
 import { StatusDot } from './StatusDot';
-import { ShimmerText } from './ShimmerText';
 import { CHANNEL_ICONS } from '@/sync/machinePresence';
 import type { SessionChannel } from '@/sync/lan/types';
 import { t } from '@/text';
@@ -39,8 +38,6 @@ interface ChatHeaderViewProps {
     flavor?: string | null;
     /** How the session is being reached, shown beside the online state in the capsule. */
     channel?: { kind: SessionChannel; pinned: boolean; link?: 'connected' | 'connecting' | 'off' | null } | null;
-    /** A foreground turn is in flight, so the title carries the live sheen. */
-    working?: boolean;
 }
 
 /**
@@ -64,7 +61,6 @@ export const ChatHeaderView: React.FC<ChatHeaderViewProps> = ({
     isLive = true,
     flavor,
     channel,
-    working = false,
 }) => {
     const { theme } = useUnistyles();
     const router = useRouter();
@@ -164,18 +160,9 @@ export const ChatHeaderView: React.FC<ChatHeaderViewProps> = ({
                                 radius={18}
                                 style={styles.phoneTitleCapsule}
                             >
-                                {working ? (
-                                    <ShimmerText
-                                        numberOfLines={1}
-                                        style={[styles.phoneTitle, { color: theme.colors.text }]}
-                                    >
-                                        {title}
-                                    </ShimmerText>
-                                ) : (
-                                    <Text numberOfLines={1} ellipsizeMode="tail" style={[styles.phoneTitle, { color: theme.colors.text }]}>
-                                        {title}
-                                    </Text>
-                                )}
+                                <Text numberOfLines={1} ellipsizeMode="tail" style={[styles.phoneTitle, { color: theme.colors.text }]}>
+                                    {title}
+                                </Text>
                                 <View style={styles.phoneStatusRow}>
                                     {channel ? (
                                         <View style={styles.phoneChannelGlyph}>
@@ -293,22 +280,13 @@ export const ChatHeaderView: React.FC<ChatHeaderViewProps> = ({
                                         flavor={flavor}
                                     />
                                 ) : null}
-                                {working ? (
-                                    <ShimmerText
-                                        numberOfLines={1}
-                                        style={[styles.desktopTitle, { color: theme.colors.header.tint }]}
-                                    >
-                                        {title}
-                                    </ShimmerText>
-                                ) : (
-                                    <Text
-                                        numberOfLines={1}
-                                        ellipsizeMode="tail"
-                                        style={[styles.desktopTitle, { color: theme.colors.header.tint }]}
-                                    >
-                                        {title}
-                                    </Text>
-                                )}
+                                <Text
+                                    numberOfLines={1}
+                                    ellipsizeMode="tail"
+                                    style={[styles.desktopTitle, { color: theme.colors.header.tint }]}
+                                >
+                                    {title}
+                                </Text>
                                 <View testID="chat-status" style={styles.desktopStatus}>
                                     {channel ? (
                                         <StatusDot

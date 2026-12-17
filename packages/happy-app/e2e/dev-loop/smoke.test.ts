@@ -426,6 +426,17 @@ test('the checkout tab strip shows a pending sibling placeholder', async ({ cont
     expect(pendingBox).not.toBeNull();
     // The placeholder is appended as the newest tab, to the right of the current chat.
     expect(pendingBox!.x).toBeGreaterThan(tabBox!.x);
+
+    // A tab whose chat has a foreground turn carries the sheen; a resting tab does not.
+    const workingTitle = page.getByTestId('worktree-tab-title-demo-chat-a');
+    const restingTitle = page.getByTestId('worktree-tab-title-demo-chat-b');
+    await expect(workingTitle).toBeVisible();
+    await expect(restingTitle).toBeVisible();
+    await expect.poll(async () => workingTitle.evaluate((element) => {
+        const style = getComputedStyle(element);
+        return style.backgroundImage.includes('linear-gradient') && element.getAnimations().length > 0;
+    })).toBe(true);
+    expect(await restingTitle.evaluate((element) => getComputedStyle(element).backgroundImage)).not.toContain('linear-gradient');
     await screenshot(page, 'checkout-tabs-pending');
 });
 
@@ -1228,27 +1239,30 @@ test('a sub-agent opens as a read-only chat and falls back to the session channe
     await screenshot(page, 'subagent-empty');
 });
 
-test('session status marks keep the live sheen and show only a background glyph when idle', async ({ context, page }) => {
+test('session status marks show the background glyph only beside idle rows and keep the unread dot', async ({ context, page }) => {
     await page.setViewportSize({ width: 1400, height: 1000 });
     await seedIsolatedAuth(context);
     await page.goto('/dev/session-status');
 
-    const workingTitle = page.getByTestId('chat-title').filter({ hasText: 'Working chat' });
-    const restingTitle = page.getByTestId('chat-title').filter({ hasText: 'Resting chat' });
-    await expect(workingTitle).toBeVisible({ timeout: 60_000 });
-    await expect(restingTitle).toBeVisible();
-    const hasShimmer = (locator: typeof workingTitle) => locator.evaluate((element) =>
-        Array.from(element.querySelectorAll('*')).some((node) =>
-            getComputedStyle(node).backgroundImage.includes('linear-gradient'),
-        ),
-    );
-    expect(await hasShimmer(workingTitle)).toBe(true);
-    expect(await hasShimmer(restingTitle)).toBe(false);
+    await expect(page.getByTestId('status-fixture-background')).toBeVisible({ timeout: 60_000 });
 
-    // Background-only work carries the glyph; a session with a foreground turn keeps its marquee
-    // instead; the goal no longer draws in a session row at all.
-    await expect(page.getByTestId('session-background-fixture-background')).toBeVisible();
+    // Background-only work carries the glyph in the blue-dot slot, at the same size as the unread
+    // dot; a session with a foreground turn keeps its marquee instead; the goal no longer draws
+    // in a session row at all.
+    const backgroundGlyph = page.getByTestId('session-background-fixture-background');
+    const unreadDot = page.getByTestId('session-unread-fixture-unread');
+    await expect(backgroundGlyph).toBeVisible();
+    await expect(unreadDot).toBeVisible();
+    const backgroundBox = await backgroundGlyph.boundingBox();
+    const unreadBox = await unreadDot.boundingBox();
+    expect(backgroundBox).not.toBeNull();
+    expect(unreadBox).not.toBeNull();
+    expect(Math.abs(backgroundBox!.width - unreadBox!.width)).toBeLessThanOrEqual(1);
+    expect(Math.abs(backgroundBox!.height - unreadBox!.height)).toBeLessThanOrEqual(1);
     await expect(page.getByTestId('session-background-fixture-working')).toHaveCount(0);
+    // The unread dot and the background glyph are independent marks; both can show together.
+    await expect(page.getByTestId('session-background-fixture-both')).toBeVisible();
+    await expect(page.getByTestId('session-unread-fixture-both')).toBeVisible();
     await expect(page.getByTestId('status-fixture-goal').locator('svg')).toHaveCount(0);
     await screenshot(page, 'session-status-fixture');
 });

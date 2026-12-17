@@ -26,6 +26,7 @@ import { useHasSidebar } from '@/utils/responsive';
 import { useHappyAction } from '@/hooks/useHappyAction';
 import { HappyError } from '@/utils/errors';
 import { SessionRowStatusIndicators } from './SessionRowStatusIndicators';
+import { SessionRowDot } from './SessionRowDot';
 import { ShimmerText } from './ShimmerText';
 
 const stylesheet = StyleSheet.create((theme, runtime) => ({
@@ -209,14 +210,6 @@ const stylesheet = StyleSheet.create((theme, runtime) => ({
         fontWeight: '500',
         lineHeight: 16,
         ...Typography.default(),
-    },
-    unreadDot: {
-        width: 8,
-        height: 8,
-        borderRadius: 4,
-        marginLeft: 6,
-        backgroundColor: theme.colors.textLink,
-        flexShrink: 0,
     },
     avatarContainer: {
         position: 'relative',
@@ -475,7 +468,7 @@ const CompactSessionRow = React.memo(({ session, selected, showBorder, carded, s
     const needsRestart = useSessionNeedsRestart(session);
     const sessionStatus = useSessionStatus(session);
     const unread = useSessionUnread(session.id);
-    const thinking = sessionStatus.state === 'thinking';
+    const working = sessionStatus.state === 'working';
     const sessionName = getSessionName(session);
     const navigateToSession = useNavigateToSession();
     const hasSidebar = useHasSidebar();
@@ -538,7 +531,7 @@ const CompactSessionRow = React.memo(({ session, selected, showBorder, carded, s
             <View style={[styles.sessionContent, sidebar && styles.sessionContentSidebar]}>
                 {/* Title line */}
                 <View style={styles.sessionTitleRow}>
-                    {thinking ? (
+                    {working ? (
                         <ShimmerText
                             style={[
                                 styles.sessionTitle,
@@ -563,10 +556,14 @@ const CompactSessionRow = React.memo(({ session, selected, showBorder, carded, s
                             {sessionName}
                         </Text>
                     )}
-                    <SessionRowStatusIndicators session={session} needsRestart={needsRestart} state={sessionStatus.state} />
-                    {unread && <View testID={`session-unread-${session.id}`} style={styles.unreadDot} />}
+                    <SessionRowStatusIndicators session={session} needsRestart={needsRestart} />
+                    <SessionRowDot
+                        sessionId={session.id}
+                        background={sessionStatus.state === 'background'}
+                        unread={unread}
+                    />
                     {!sidebar
-                        && (!sessionStatus.isLive || sessionStatus.state === 'waiting')
+                        && (!sessionStatus.isLive || sessionStatus.state === 'idle')
                         && sessionLastTurnEndAt(session) !== undefined && (
                         <Text style={styles.sessionTime}>
                             {formatMessageTime(sessionLastTurnEndAt(session)!, undefined, t('time.yesterday'))}
@@ -583,7 +580,7 @@ const CompactSessionRow = React.memo(({ session, selected, showBorder, carded, s
                 {/* A healthy resting session says so through its avatar and title;
                     a state worth naming gets the line. */}
                 {!sidebar && sessionStatus.shouldShowStatus
-                    && !thinking
+                    && !working
                     && sessionStatus.state !== 'background'
                     && !(carded && sessionStatus.state === 'disconnected') && (
                     <View style={styles.statusRow}>

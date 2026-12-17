@@ -146,6 +146,26 @@ describe('live background work', () => {
             startedAt: now,
             updatedAt: now,
         }], now)).toBe(true);
+        expect(hasLiveBackgroundWork([], [{
+            id: 'stream-2',
+            description: 'Paused child',
+            status: 'paused',
+            startedAt: now,
+            updatedAt: now,
+        }], now)).toBe(true);
+    });
+
+    it('counts a scheduled wakeup as pending background work', () => {
+        const wakeup: ActivityTask = {
+            id: 'scheduled-wakeup',
+            type: 'wakeup',
+            status: 'scheduled',
+            description: 'Check later',
+            deadlineAt: now + 60_000,
+        };
+        expect(hasLiveBackgroundWork([wakeup], [], now)).toBe(true);
+        expect(hasLiveBackgroundWork([{ ...wakeup, deadlineAt: now - 61_000 }], [], now)).toBe(false);
+        expect(hasLiveBackgroundWork([{ ...wakeup, status: 'completed', deadlineAt: now + 60_000 }], [], now)).toBe(false);
     });
 });
 

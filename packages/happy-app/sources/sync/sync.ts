@@ -74,6 +74,7 @@ import { carryOlderThanPage, daemonWindowEdges, judgeDaemonPage, judgeStaleAncho
 import type { DaemonRoute, LanSessionLogEntry, LanSessionSummary, LanSubagentSummary, SessionChannel } from './lan/types';
 import { parseLanEndpoints, parseRelayEndpoint } from './lan/relay';
 import { fetchWithTimeout } from '@/utils/fetchWithTimeout';
+import { sessionIsWorking } from '@/utils/sessionDisplayState';
 import { systemPrompt } from './prompt/systemPrompt';
 import { fetchArtifact, fetchArtifacts, createArtifact, updateArtifact } from './apiArtifacts';
 import { DecryptedArtifact, Artifact, ArtifactCreateRequest, ArtifactUpdateRequest } from './artifactTypes';
@@ -1938,7 +1939,7 @@ class Sync {
                 // stuck outside every turn. Claude/Codex now report the real delivery
                 // (queued/steered/started) from the machine; until then the prompt is drawn as a
                 // normal opener, which is recoverable. Other harnesses keep the old mark.
-                ...(session.thinking
+                ...(sessionIsWorking(session)
                     && session.metadata?.flavor !== 'claude'
                     && session.metadata?.flavor !== 'codex'
                     ? { steering: true }

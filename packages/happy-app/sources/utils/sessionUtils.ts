@@ -3,21 +3,11 @@ import { Session } from '@/sync/storageTypes';
 import { useResolvedPermissionIds, useSessionOnline, useSessionRuntimeEntry } from '@/sync/storage';
 import { sessionRuntimeDisplay, type SessionRuntimeDisplay } from '@/utils/sessionRuntimeStatus';
 import { t } from '@/text';
-import { isThinkingFresh } from '@/utils/sessionThinking';
 import { getExpectedSessionStatus, getExpectedStatusSince } from '@/sync/sessionExpectedStatus';
 import { resolveSessionState, type SessionState } from '@/utils/sessionDisplayState';
 export type { SessionState } from '@/utils/sessionDisplayState';
 
 
-/**
- * Whether the session has a turn running. The state machine below can report
- * a permission request or an apply while that turn is still going, so the
- * transcript's live line must ask this question directly rather than infer it
- * from which status won the row.
- */
-export function sessionThinkingIsFresh(session: Session): boolean {
-    return isThinkingFresh(session.thinking === true, session.thinkingAt);
-}
 
 export interface SessionStatus {
     state: SessionState;
@@ -63,10 +53,6 @@ export function useSessionStatus(session: Session): SessionStatus {
         ? Object.keys(requests).some(id => !resolvedPermissions.has(id))
         : false;
     const state = resolveSessionState({ session, isOnline, hasPermissions, runtimeDisplay });
-
-    const vibingMessage = React.useMemo(() => {
-        return vibingMessages[Math.floor(Math.random() * vibingMessages.length)].toLowerCase() + '…';
-    }, [isOnline, hasPermissions, session.thinking]);
 
     /**
      * A restart in flight, which the machine announces as a change to this session's state and
@@ -166,12 +152,12 @@ export function useSessionStatus(session: Session): SessionStatus {
         };
     }
 
-    if (state === 'thinking') {
+    if (state === 'working') {
         return {
-            state: 'thinking',
+            state: 'working',
             isConnected: true,
             isLive: true,
-            statusText: vibingMessage,
+            statusText: t('session.working'),
             shouldShowStatus: true,
             statusColor: '#007AFF',
             statusDotColor: '#007AFF',
@@ -180,7 +166,7 @@ export function useSessionStatus(session: Session): SessionStatus {
     }
 
     return {
-        state: 'waiting',
+        state: 'idle',
         isConnected: true,
         isLive: true,
         statusText: t('status.online'),

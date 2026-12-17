@@ -2,8 +2,7 @@ import type { SessionListViewItem } from '@/sync/storage';
 import type { GitStatus, Metadata, Session } from '@/sync/storageTypes';
 import { isSessionArchived } from '@/sync/sessionArchive';
 import { sessionActivityAt } from '@/sync/sessionActivity';
-import { hasLiveBackgroundWork } from '@/utils/activityTasks';
-import { isThinkingFresh } from '@/utils/sessionThinking';
+import { sessionIsWorking } from '@/utils/sessionDisplayState';
 import { getRepoPath, getWorktreeName, isWorktreePath } from '@/utils/worktreePaths';
 
 /** One chat in a checkout: the session and whether a channel currently reaches it. */
@@ -138,8 +137,7 @@ function openOrder(chats: readonly ProjectChat[]): ProjectChat[] {
 }
 
 function sessionWorking(session: Session): boolean {
-    return isThinkingFresh(session.thinking === true, session.thinkingAt)
-        || hasLiveBackgroundWork(session.agentState?.backgroundTasks, session.agentState?.subagents);
+    return sessionIsWorking(session);
 }
 
 function sessionBlocked(session: Session): boolean {
