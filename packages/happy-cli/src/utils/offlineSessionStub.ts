@@ -248,9 +248,9 @@ class OfflineSessionStub extends EventEmitter {
     }
 
     /** Join provider task metadata to a sub-agent stream by the tool call that spawned it. */
-    updateSubagentByTaskCall(taskCall: string | undefined, patch: SubagentPatch): void {
+    updateSubagentByTaskCall(taskCall: string | undefined, patch: SubagentPatch, options?: { onlyIfActive?: boolean }): void {
         this.ensureSubagentTracking();
-        this.subagents.updateByTaskCall(taskCall, patch);
+        this.subagents.updateByTaskCall(taskCall, patch, options);
     }
 
     /** Drop every record; a new conversation has no sub-agents yet. */

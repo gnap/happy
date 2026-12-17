@@ -698,6 +698,10 @@ export class ClaudeSession {
         } : undefined,
         env: { ...process.env },
         includeHookEvents: true,
+        // Sub-agent transcripts are a first-class surface in Happy: without this the SDK forwards
+        // only the child's tool calls, so the App's agent chat shows a tool card or two and never
+        // the prose or reasoning that produced them.
+        forwardSubagentText: true,
         hooks: {
             // SessionStart hook: forwarded inline when sandbox is enabled (can't
             // use --settings + sandbox together). Mirrors session_hook_forwarder.cjs.
@@ -923,6 +927,44 @@ export class ClaudeSession {
     }
 
     /**
+     * Publish one task lifecycle update from the stream (`task_updated` / `task_notification`).
+     *
+     * Sub-agent status lives in the canonical list, fed through `onBackgroundTasks` by the
+     * launcher; keeping a summary here — even for a foreground agent, which is never shown as a
+     * background task — is what lets a paused or failed child reach the App immediately instead
+     * of waiting for a Stop-hook snapshot or being flattened to "completed" when it disappears.
+     */
+    function emitTaskStatus(taskId: string, status: string, description?: string): void {
+        const existing = backgroundTaskSummaries.get(taskId);
+        const taskCall = existing?.taskCall ?? toolUseIdByTaskId.get(taskId);
+        const toolName = taskCall ? toolNamesByCallId.get(taskCall) : undefined;
+        const type = existing?.type
+            ?? (toolName === 'Agent' || toolName === 'Task' ? 'subagent' : undefined);
+        if (type === undefined) {
+            return;
+        }
+        const next: LiveBackgroundTask = {
+            ...(existing ?? {
+                id: taskId,
+                type,
+                status: 'running',
+                description: description ?? '',
+                startedAt: Date.now(),
+            }),
+            status,
+            ...(description ? { description } : {}),
+            ...(taskCall ? { taskCall } : {}),
+        };
+        backgroundTaskSummaries.set(taskId, next);
+        if (status === 'running' || status === 'pending') {
+            if (existing) liveBackgroundTasks.add(taskId);
+        } else if (existing) {
+            liveBackgroundTasks.delete(taskId);
+        }
+        emitBackgroundTasks();
+    }
+
+    /**
      * The wakeup this session scheduled for itself, if one is pending.
      *
      * Separate from `backgroundTaskSummaries` because the Stop hook's snapshot replaces that set
@@ -972,7 +1014,12 @@ export class ClaudeSession {
         liveBackgroundTasks.clear();
         backgroundTaskSummaries.clear();
         for (const task of tasks) {
-            liveBackgroundTasks.add(task.id);
+            // Paused/pending/finished tasks are not in flight: keeping them out of the live set
+            // lets a deferred stop advance, while the summaries still carry their real status to
+            // the App's sub-agent list.
+            if (task.status === 'running' || task.status === 'pending') {
+                liveBackgroundTasks.add(task.id);
+            }
             backgroundTaskSummaries.set(task.id, mergeTask(previous.get(task.id), task));
         }
         logger.debug(`[claudeRemote] background tasks live: ${liveBackgroundTasks.size}`);
@@ -1293,19 +1340,33 @@ export class ClaudeSession {
                         deadlineAt,
                         Date.now(),
                     );
+                    if (started.task_id !== undefined && started.tool_use_id !== undefined) {
+                        toolUseIdByTaskId.set(started.task_id, started.tool_use_id);
+                    }
                     if (task) {
                         liveBackgroundTasks.add(task.id);
-                        if (started.tool_use_id !== undefined) {
-                            toolUseIdByTaskId.set(task.id, started.tool_use_id);
-                        }
                         backgroundTaskSummaries.set(task.id, task);
                         emitBackgroundTasks();
                     }
                 }
+                if (message.type === 'system' && message.subtype === 'task_updated') {
+                    const updated = message as { task_id?: string; patch?: { status?: string; description?: string } };
+                    if (updated.task_id && updated.patch?.status) {
+                        emitTaskStatus(updated.task_id, updated.patch.status, updated.patch.description);
+                        if (stopDeferred && liveBackgroundTasks.size === 0) scheduleDeferredStop();
+                    }
+                }
                 if (message.type === 'system' && message.subtype === 'task_notification') {
-                    const settled = (message as { task_id?: string }).task_id;
-                    if (settled && liveBackgroundTasks.delete(settled)) {
+                    const notified = message as { task_id?: string; status?: string; summary?: string };
+                    const settled = notified.task_id;
+                    if (settled) {
+                        if (notified.status) {
+                            // `summary` is the task's output digest, not its title; keep the
+                            // description the launch or snapshot already gave it.
+                            emitTaskStatus(settled, notified.status);
+                        }
                         backgroundTaskSummaries.delete(settled);
+                        liveBackgroundTasks.delete(settled);
                         emitBackgroundTasks();
                         if (stopDeferred && liveBackgroundTasks.size === 0) scheduleDeferredStop();
                     }

@@ -562,7 +562,7 @@ function setSubagentTitle(state: ClaudeSessionProtocolState, subagent: string, t
 
 function maybeEmitSubagentStart(
     state: ClaudeSessionProtocolState,
-    turn: string,
+    turn: string | undefined,
     subagent: string | undefined,
     envelopes: SessionEnvelope[],
 ): void {
@@ -580,14 +580,14 @@ function maybeEmitSubagentStart(
     envelopes.push(createEnvelope('agent', {
         t: 'start',
         ...(title ? { title } : {}),
-    }, { turn, subagent, ...(taskCall ? { taskCall } : {}) }));
+    }, { ...(turn !== undefined ? { turn } : {}), subagent, ...(taskCall ? { taskCall } : {}) }));
     started.add(subagent);
     getActiveSubagents(state).add(subagent);
 }
 
 function maybeEmitSubagentStop(
     state: ClaudeSessionProtocolState,
-    turn: string,
+    turn: string | undefined,
     subagent: string,
     envelopes: SessionEnvelope[],
 ): void {
@@ -597,20 +597,22 @@ function maybeEmitSubagentStop(
     }
 
     const taskCall = getTaskCallBySubagent(state).get(subagent);
-    envelopes.push(createEnvelope('agent', { t: 'stop' }, { turn, subagent, ...(taskCall ? { taskCall } : {}) }));
+    envelopes.push(createEnvelope('agent', { t: 'stop' }, { ...(turn !== undefined ? { turn } : {}), subagent, ...(taskCall ? { taskCall } : {}) }));
     active.delete(subagent);
 }
 
+/**
+ * Drops what belonged to the turn that just closed.
+ *
+ * The provider-call → sub-agent identity, its task call and its started/active markers survive:
+ * a background sub-agent keeps producing messages (and can be resumed by SendMessage) in later
+ * turns, and forgetting its identity made those messages buffer against a call that would never
+ * come back. Keeping the same id also lets the App append later turns to the same transcript.
+ */
 function clearSubagentTracking(state: ClaudeSessionProtocolState): void {
     getUuidToProviderSubagent(state).clear();
     getTaskPromptToSubagents(state).clear();
-    getProviderSubagentToSessionSubagent(state).clear();
-    getSubagentTitles(state).clear();
-    getBufferedSubagentMessages(state).clear();
     getHiddenParentToolCalls(state).clear();
-    getStartedSubagents(state).clear();
-    getActiveSubagents(state).clear();
-    getTaskCallBySubagent(state).clear();
     if (state.bgTaskIdToCallId) state.bgTaskIdToCallId.clear();
     if (state.sdkTaskIdToCallId) state.sdkTaskIdToCallId.clear();
     if (state.taskCreateCallIds) state.taskCreateCallIds.clear();
@@ -918,7 +920,9 @@ function mapClaudeLogMessageToSessionEnvelopesInternal(
     }
 
     if (message.type === 'assistant') {
-        const turnId = ensureTurn(state, envelopes);
+        const turnId: string | undefined = providerSubagent && state.currentTurnId === null
+            ? undefined
+            : ensureTurn(state, envelopes);
         const claudeUuid = pickUuid(message);
         const taskCallId = subagent ? getTaskCallBySubagent(state).get(subagent) : undefined;
         maybeEmitSubagentStart(state, turnId, subagent, envelopes);
@@ -935,7 +939,7 @@ function mapClaudeLogMessageToSessionEnvelopesInternal(
 
         for (const block of blocks) {
             if (block.type === 'text' && typeof block.text === 'string') {
-                envelopes.push(createEnvelope('agent', { t: 'text', text: block.text }, { turn: turnId, subagent, ...(taskCallId ? { taskCall: taskCallId } : {}), ...(claudeUuid ? { claudeUuid } : {}), ...takeUsage() }));
+                envelopes.push(createEnvelope('agent', { t: 'text', text: block.text }, { ...(turnId !== undefined ? { turn: turnId } : {}), subagent, ...(taskCallId ? { taskCall: taskCallId } : {}), ...(claudeUuid ? { claudeUuid } : {}), ...takeUsage() }));
                 continue;
             }
 
@@ -1022,7 +1026,7 @@ function mapClaudeLogMessageToSessionEnvelopesInternal(
                     title,
                     description: title,
                     args,
-                }, { turn: turnId, subagent, ...(taskCallId ? { taskCall: taskCallId } : {}), ...takeUsage() }));
+                }, { ...(turnId !== undefined ? { turn: turnId } : {}), subagent, ...(taskCallId ? { taskCall: taskCallId } : {}), ...takeUsage() }));
                 const buffered = consumeBufferedSubagentMessages(state, call);
                 for (const bufferedMessage of buffered) {
                     const replay = mapClaudeLogMessageToSessionEnvelopesInternal(bufferedMessage, state);
@@ -1052,10 +1056,12 @@ function mapClaudeLogMessageToSessionEnvelopesInternal(
                 // main conversation.  The prompt is internal metadata for the
                 // delegation — the user shouldn't see it as a standalone message.
                 if (!isKnownTaskPrompt(state, message.message.content)) {
-                    state.pendingTurnOrigin = 'subagent';
-                    const turnId = ensureTurn(state, envelopes);
+                    const turnId: string | undefined = providerSubagent && state.currentTurnId === null
+                        ? undefined
+                        : ensureTurn(state, envelopes);
+                    if (turnId !== undefined) state.pendingTurnOrigin = 'subagent';
                     maybeEmitSubagentStart(state, turnId, subagent, envelopes);
-                    envelopes.push(createEnvelope('agent', { t: 'text', text: message.message.content }, { turn: turnId, subagent, ...(taskCallId ? { taskCall: taskCallId } : {}), ...(claudeUuid ? { claudeUuid } : {}) }));
+                    envelopes.push(createEnvelope('agent', { t: 'text', text: message.message.content }, { ...(turnId !== undefined ? { turn: turnId } : {}), subagent, ...(taskCallId ? { taskCall: taskCallId } : {}), ...(claudeUuid ? { claudeUuid } : {}) }));
                 }
             } else if (
                 (message as any).origin?.kind === 'auto-continuation' ||
@@ -1124,8 +1130,12 @@ function mapClaudeLogMessageToSessionEnvelopesInternal(
         // but tool_result blocks must be emitted as tool-call-end so the App
         // can replay the result (e.g. display the selected answer).
         if (message.isMeta || message.isSynthetic) {
-            state.pendingTurnOrigin = syntheticOriginOf(message) ?? 'meta';
-            const turnId = ensureTurn(state, envelopes);
+            if (!providerSubagent) {
+                state.pendingTurnOrigin = syntheticOriginOf(message) ?? 'meta';
+            }
+            const turnId: string | undefined = providerSubagent && state.currentTurnId === null
+                ? undefined
+                : ensureTurn(state, envelopes);
             for (const block of blocks) {
                 if (block.type === 'tool_result' && typeof block.tool_use_id === 'string' && block.tool_use_id.length > 0) {
                     const bgTaskId = extractBackgroundTaskId(block, message);
@@ -1137,7 +1147,7 @@ function mapClaudeLogMessageToSessionEnvelopesInternal(
                         t: 'tool-call-end',
                         call: block.tool_use_id,
                         result: block.content,
-                    }, { turn: turnId, ...(sessionSubagentForToolResult ? { subagent: sessionSubagentForToolResult } : {}) }));
+                    }, { ...(turnId !== undefined ? { turn: turnId } : {}), ...(sessionSubagentForToolResult ? { subagent: sessionSubagentForToolResult } : {}) }));
                 }
             }
         }
@@ -1159,7 +1169,9 @@ function mapClaudeLogMessageToSessionEnvelopesInternal(
         if (messageOrigin) {
             state.pendingTurnOrigin = messageOrigin;
         }
-        const turnId = ensureTurn(state, envelopes);
+        const turnId: string | undefined = providerSubagent && state.currentTurnId === null
+            ? undefined
+            : ensureTurn(state, envelopes);
         const isChain = isSidechainMessage(message);
         if (isChain) {
             maybeEmitSubagentStart(state, turnId, subagent, envelopes);
@@ -1206,7 +1218,7 @@ function mapClaudeLogMessageToSessionEnvelopesInternal(
                                 t: 'tool-call-end',
                                 call: block.tool_use_id,
                                 ...(subagentResult ? { result: subagentResult } : {}),
-                            }, { turn: turnId, subagent: sessionSubagentForToolResult,
+                            }, { ...(turnId !== undefined ? { turn: turnId } : {}), subagent: sessionSubagentForToolResult,
                                 ...(taskCallId ? { taskCall: taskCallId } : {}) }));
                             maybeEmitSubagentStop(state, turnId, sessionSubagentForToolResult, envelopes);
                         }
@@ -1228,7 +1240,7 @@ function mapClaudeLogMessageToSessionEnvelopesInternal(
                     t: 'tool-call-end',
                     call: block.tool_use_id,
                     result: resultContent,
-                }, { turn: turnId, subagent, ...(taskCallId ? { taskCall: taskCallId } : {}) }));
+                }, { ...(turnId !== undefined ? { turn: turnId } : {}), subagent, ...(taskCallId ? { taskCall: taskCallId } : {}) }));
                 continue;
             }
         }
@@ -1240,7 +1252,7 @@ function mapClaudeLogMessageToSessionEnvelopesInternal(
         if (isChain) {
             // Suppress known task prompts; emit others as agent text so they link to the subagent.
             if (userText && !isKnownTaskPrompt(state, userText)) {
-                envelopes.push(createEnvelope('agent', { t: 'text', text: userText }, { turn: turnId, subagent, ...(taskCallId ? { taskCall: taskCallId } : {}) }));
+                envelopes.push(createEnvelope('agent', { t: 'text', text: userText }, { ...(turnId !== undefined ? { turn: turnId } : {}), subagent, ...(taskCallId ? { taskCall: taskCallId } : {}) }));
             }
         } else if (userText) {
             // A real user prompt closes the previous turn. A bare tool_result is not a prompt:

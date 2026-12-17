@@ -93,6 +93,22 @@ describe('SubagentRegistry', () => {
         expect(registry.list()[0].status).toBe('failed');
     });
 
+    it('keeps paused and pending states out of running, and lets a resumed start run again', () => {
+        const { registry } = registryWithSink();
+        const streamId = createId();
+        registry.observeEnvelope(createEnvelope('agent', { t: 'start' }, { subagent: streamId, taskCall: 'call-1', time: 1 }));
+        registry.updateByTaskCall('call-1', { status: 'paused' });
+        expect(registry.list()[0].status).toBe('paused');
+
+        // A Stop-hook disappearance is not proof of completion: only a running child is
+        // promoted by the fallback path.
+        registry.updateByTaskCall('call-1', { status: 'completed' }, { onlyIfActive: true });
+        expect(registry.list()[0].status).toBe('paused');
+
+        registry.observeEnvelope(createEnvelope('agent', { t: 'start' }, { subagent: streamId, taskCall: 'call-1', time: 2 }));
+        expect(registry.list()[0].status).toBe('running');
+    });
+
     it('publishes an empty list on clear so a stale badge cannot outlive the process', () => {
         const { registry, published } = registryWithSink();
         registry.observeEnvelope(createEnvelope('agent', { t: 'start' }, { subagent: createId(), time: 1 }));
@@ -107,6 +123,9 @@ describe('normalizeSubagentStatus', () => {
         expect(normalizeSubagentStatus('done')).toBe('completed');
         expect(normalizeSubagentStatus('errored')).toBe('failed');
         expect(normalizeSubagentStatus('cancelled')).toBe('interrupted');
+        expect(normalizeSubagentStatus('killed')).toBe('interrupted');
+        expect(normalizeSubagentStatus('paused')).toBe('paused');
+        expect(normalizeSubagentStatus('pending')).toBe('pending');
         expect(normalizeSubagentStatus(undefined)).toBe('running');
     });
 });
