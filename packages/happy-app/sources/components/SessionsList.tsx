@@ -36,6 +36,7 @@ import { sync } from '@/sync/sync';
 import { HappyError } from '@/utils/errors';
 import { Modal } from '@/modal';
 import { SessionRowStatusIndicators } from './SessionRowStatusIndicators';
+import { HarnessIcon } from './HarnessIcon';
 import { foldSidebarSessions } from '@/utils/projectHomeList';
 
 const stylesheet = StyleSheet.create((theme) => ({
@@ -80,8 +81,8 @@ const stylesheet = StyleSheet.create((theme) => ({
         letterSpacing: 0.1,
         ...Typography.default('semiBold'),
     },
-    /** "Show archived" / "Hide archived", between two hairlines at the end of the live list. */
-    archiveToggle: {
+    /** The archived section label, between two hairlines at the end of the list. */
+    archiveHeader: {
         flexDirection: 'row',
         alignItems: 'center',
         gap: 12,
@@ -90,10 +91,10 @@ const stylesheet = StyleSheet.create((theme) => ({
         paddingBottom: 30,
         backgroundColor: theme.colors.groupped.background,
     },
-    archiveToggleCarded: {
+    archiveHeaderCarded: {
         paddingHorizontal: 16,
     },
-    archiveToggleSidebar: {
+    archiveHeaderSidebar: {
         paddingHorizontal: 16,
         paddingTop: 12,
         paddingBottom: 12,
@@ -268,6 +269,27 @@ const stylesheet = StyleSheet.create((theme) => ({
         alignItems: 'center',
         marginBottom: 2,
     },
+    sessionHarnessIcon: {
+        marginRight: 6,
+        flexShrink: 0,
+    },
+    archivedBadge: {
+        flexDirection: 'row',
+        alignItems: 'center',
+        gap: 3,
+        marginRight: 6,
+        paddingHorizontal: 5,
+        paddingVertical: 2,
+        borderRadius: 4,
+        backgroundColor: theme.colors.surfaceHighest,
+        flexShrink: 0,
+    },
+    archivedBadgeText: {
+        fontSize: 10,
+        lineHeight: 13,
+        color: theme.colors.textSecondary,
+        ...Typography.default('semiBold'),
+    },
     /** The row's last activity, at the title line's trailing edge, as the new home draws it. */
     sessionTime: {
         marginLeft: 8,
@@ -404,8 +426,6 @@ export function SessionsList() {
     const [collapsedProjects, setCollapsedProjects] = React.useState<Set<string>>(new Set());
     // Track which host groups have offline sessions hidden (key: "projectPath|host")
     const [hiddenOfflineHosts, setHiddenOfflineHosts] = React.useState<Set<string>>(new Set());
-    // The archive is collapsed by default; the divider at the end of the live list reveals it.
-    const [showArchived, setShowArchived] = React.useState(false);
     const [isRefreshing, setIsRefreshing] = React.useState(false);
 
     const handleRefresh = React.useCallback(async () => {
@@ -446,17 +466,6 @@ export function SessionsList() {
         return result;
     }, [dataWithSelected, collapsedProjects, hiddenOfflineHosts]);
 
-    /**
-     * The live list plus the archive divider; the archived rows after it are carried in the data
-     * but stay out of the list until the divider names them. Slicing here keeps the reveal a
-     * render concern: the store still builds one stable list whether or not it is shown.
-     */
-    const shownData = React.useMemo(() => {
-        if (!visibleData || showArchived) return visibleData;
-        const archiveIndex = visibleData.findIndex((item) => item.type === 'archive-toggle');
-        return archiveIndex === -1 ? visibleData : visibleData.slice(0, archiveIndex + 1);
-    }, [visibleData, showArchived]);
-
     // Convert visibleData into sections for SectionList. Each worktree-group
     // becomes a section header; items before the first worktree-group go into a
     // preamble section with an invisible header.
@@ -465,10 +474,10 @@ export function SessionsList() {
         data: (SessionListViewItem & { selected?: boolean })[];
     }
     const sections: Section[] = React.useMemo(() => {
-        if (!shownData) return [];
+        if (!visibleData) return [];
         const result: Section[] = [];
         let current: Section = { header: null, data: [] };
-        for (const item of shownData) {
+        for (const item of visibleData) {
             if (item.type === 'worktree-group') {
                 if (current.header !== null || current.data.length > 0) {
                     result.push(current);
@@ -509,7 +518,7 @@ export function SessionsList() {
             flush();
             return { header: section.header, data };
         });
-    }, [shownData, grouped]);
+    }, [visibleData, grouped]);
 
 
     const renderSectionHeader = React.useCallback(({ section }: { section: { header: SessionListViewItem & { selected?: boolean } | null } }) => {
@@ -571,7 +580,7 @@ export function SessionsList() {
             case 'active-sessions': return 'active-sessions';
             case 'project-group': return `project-group-${item.machine.id}-${item.displayPath}-${index}`;
             case 'host-group': return `host-group-${item.projectPath}-${item.host}-${index}`;
-            case 'archive-toggle': return 'archive-toggle';
+            case 'archive-header': return 'archive-header';
             case 'session': return `session-${item.session.id}`;
             default: return `item-${index}`;
         }
@@ -652,33 +661,29 @@ export function SessionsList() {
                 );
             }
 
-            case 'archive-toggle':
+            case 'archive-header':
                 return (
-                    <Pressable
-                        testID="archive-toggle"
-                        onPress={() => setShowArchived((shown) => !shown)}
-                        accessibilityRole="button"
-                        accessibilityLabel={showArchived ? t('session.hideArchived') : t('session.showArchived')}
-                        style={({ pressed }) => [
-                            styles.archiveToggle,
-                            carded && styles.archiveToggleCarded,
-                            hasSidebar && styles.archiveToggleSidebar,
-                            { opacity: pressed ? 0.6 : 1 },
+                    <View
+                        testID="archive-header"
+                        style={[
+                            styles.archiveHeader,
+                            carded && styles.archiveHeaderCarded,
+                            hasSidebar && styles.archiveHeaderSidebar,
                         ]}
                     >
                         <View style={[styles.archiveRule, hasSidebar && styles.archiveRuleSidebar]} />
                         <View style={styles.archiveToggleLabelRow}>
                             <Ionicons
-                                name={showArchived ? 'chevron-up' : 'chevron-down'}
+                                name="archive-outline"
                                 size={12}
                                 color={theme.colors.textSecondary}
                             />
                             <Text style={[styles.archiveToggleLabel, hasSidebar && styles.archiveToggleLabelSidebar]}>
-                                {showArchived ? t('session.hideArchived') : t('session.showArchived')}
+                                {t('session.archived')}
                             </Text>
                         </View>
                         <View style={[styles.archiveRule, hasSidebar && styles.archiveRuleSidebar]} />
-                    </Pressable>
+                    </View>
                 );
 
             case 'session':
@@ -694,7 +699,7 @@ export function SessionsList() {
             default:
                 return null;
         }
-    }, [pathname, shownData, compactSessionView, grouped, collapsedProjects, hiddenOfflineHosts, hasSidebar, carded, showArchived, theme.colors.textSecondary]);
+    }, [pathname, compactSessionView, grouped, collapsedProjects, hiddenOfflineHosts, hasSidebar, carded, theme.colors.textSecondary]);
 
 
     // Remove this section as we'll use FlatList for all items now
@@ -761,6 +766,7 @@ const SessionItem = React.memo(({ session, selected, carded, sidebar }: {
     sidebar?: boolean;
 }) => {
     const styles = stylesheet;
+    const { theme } = useUnistyles();
     // The mark is asked here, from the machine, so a machine status update does not rebuild the list.
     const needsRestart = useSessionNeedsRestart(session);
     const sessionStatus = useSessionStatus(session);
@@ -864,6 +870,20 @@ const SessionItem = React.memo(({ session, selected, carded, sidebar }: {
             <View style={[styles.sessionContent, sidebar && styles.sessionContentSidebar, archived && styles.archivedContent]}>
                 {/* Title line */}
                 <View style={styles.sessionTitleRow}>
+                    <View style={styles.sessionHarnessIcon}>
+                        <HarnessIcon
+                            flavor={session.metadata?.flavor}
+                            size={sidebar ? 12 : 14}
+                            muted={archived}
+                            testID={`session-harness-${session.id}`}
+                        />
+                    </View>
+                    {archived && (
+                        <View testID={`session-archived-${session.id}`} style={styles.archivedBadge}>
+                            <Ionicons name="archive-outline" size={10} color={theme.colors.textSecondary} />
+                            <Text style={styles.archivedBadgeText}>{t('session.archived')}</Text>
+                        </View>
+                    )}
                     <Text style={[
                         styles.sessionTitle,
                         carded && styles.sessionTitleCarded,

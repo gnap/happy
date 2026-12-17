@@ -6,6 +6,7 @@ import { AvatarGradient } from "./AvatarGradient";
 import { AvatarBrutalist } from "./AvatarBrutalist";
 import { useSetting } from '@/sync/storage';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
+import { harnessMark } from '@/utils/harnessIcon';
 
 interface AvatarProps {
     id: string;
@@ -16,31 +17,6 @@ interface AvatarProps {
     flavor?: string | null;
     imageUrl?: string | null;
     thumbhash?: string | null;
-}
-
-const flavorIcons: Record<string, number> = {
-    claude: require('@/assets/images/icon-claude.png'),
-    codex: require('@/assets/images/icon-gpt.png'),
-    cursor: require('@/assets/images/icon-cursor.png'),
-    'acp-cursor': require('@/assets/images/icon-cursor.png'),
-    gemini: require('@/assets/images/icon-gemini.png'),
-    // Antigravity is the Gemini-family harness.
-    agy: require('@/assets/images/icon-gemini.png'),
-    // The in-CLI Happy Agent harness wears Happy's own mark.
-    'happy-agent': require('@/assets/images/logo-black.png'),
-    happy: require('@/assets/images/logo-black.png'),
-};
-
-/** Flavours whose mark is a single-colour glyph and must take the theme's ink. */
-const tintedFlavorIcons = new Set(['codex', 'happy-agent', 'happy']);
-
-/** A harness mark for a flavour: missing means the session's own flavor (Claude),
- *  an unknown flavour gets no mark rather than borrowing another harness's logo. */
-function flavorMark(flavor: string | null | undefined): { icon: number; effectiveFlavor: string; tinted: boolean } | null {
-    const effectiveFlavor = flavor || 'claude';
-    const icon = flavorIcons[effectiveFlavor];
-    if (icon === undefined) return null;
-    return { icon, effectiveFlavor, tinted: tintedFlavorIcons.has(effectiveFlavor) };
 }
 
 const styles = StyleSheet.create((theme) => ({
@@ -85,7 +61,7 @@ export const Avatar = React.memo((props: AvatarProps) => {
 
         // Add flavor icon overlay if enabled
         if (showFlavorIcons && flavor) {
-            const mark = flavorMark(flavor);
+            const mark = harnessMark(flavor);
             if (!mark) return imageElement;
             const { effectiveFlavor, icon: flavorIcon, tinted } = mark;
             const circleSize = Math.round(size * 0.35);
@@ -132,7 +108,7 @@ export const Avatar = React.memo((props: AvatarProps) => {
     }
 
     // Determine flavor icon for generated avatars
-    const mark = flavorMark(flavor);
+    const mark = harnessMark(flavor);
     if (showFlavorIcons && mark) {
         const { effectiveFlavor, icon: flavorIcon, tinted } = mark;
         const circleSize = Math.round(size * 0.35);

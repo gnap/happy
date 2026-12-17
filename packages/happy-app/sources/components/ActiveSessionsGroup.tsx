@@ -26,6 +26,7 @@ import { useHasSidebar } from '@/utils/responsive';
 import { useHappyAction } from '@/hooks/useHappyAction';
 import { HappyError } from '@/utils/errors';
 import { SessionRowStatusIndicators } from './SessionRowStatusIndicators';
+import { HarnessIcon } from './HarnessIcon';
 
 const stylesheet = StyleSheet.create((theme, runtime) => ({
     container: {
@@ -149,6 +150,10 @@ const stylesheet = StyleSheet.create((theme, runtime) => ({
         flexDirection: 'row',
         alignItems: 'center',
         marginBottom: 2,
+    },
+    sessionHarnessIcon: {
+        marginRight: 6,
+        flexShrink: 0,
     },
     sessionTime: {
         marginLeft: 8,
@@ -527,6 +532,13 @@ const CompactSessionRow = React.memo(({ session, selected, showBorder, carded, s
             <View style={[styles.sessionContent, sidebar && styles.sessionContentSidebar]}>
                 {/* Title line */}
                 <View style={styles.sessionTitleRow}>
+                    <View style={styles.sessionHarnessIcon}>
+                        <HarnessIcon
+                            flavor={session.metadata?.flavor}
+                            size={sidebar ? 12 : 14}
+                            testID={`session-harness-${session.id}`}
+                        />
+                    </View>
                     <Text
                         style={[
                             styles.sessionTitle,

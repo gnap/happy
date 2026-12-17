@@ -23,14 +23,6 @@ appId: ${APP_ID}
 - tapOn: "取消|Cancel"
 - scrollUntilVisible:
     element:
-      id: "archive-toggle"
-    direction: DOWN
-    timeout: 60000
-- tapOn:
-    id: "archive-toggle"
-- waitForAnimationToEnd
-- scrollUntilVisible:
-    element:
       text: "happy-dev-archived.*"
     direction: DOWN
     timeout: 60000

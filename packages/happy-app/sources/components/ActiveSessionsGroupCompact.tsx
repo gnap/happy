@@ -23,6 +23,7 @@ import { useHasSidebar } from '@/utils/responsive';
 import { ProjectGitStatus } from './ProjectGitStatus';
 import { useHappyAction } from '@/hooks/useHappyAction';
 import { HappyError } from '@/utils/errors';
+import { HarnessIcon } from './HarnessIcon';
 
 const stylesheet = StyleSheet.create((theme, runtime) => ({
     container: {
@@ -97,6 +98,10 @@ const stylesheet = StyleSheet.create((theme, runtime) => ({
     sessionTitleRow: {
         flexDirection: 'row',
         alignItems: 'center',
+    },
+    sessionHarnessIcon: {
+        marginRight: 6,
+        flexShrink: 0,
     },
     sessionTime: {
         marginLeft: 8,
@@ -360,6 +365,13 @@ const CompactSessionRow = React.memo(({ session, selected, showBorder, carded }:
             <View style={styles.sessionContent}>
                 {/* Title line with status */}
                 <View style={styles.sessionTitleRow}>
+                    <View style={styles.sessionHarnessIcon}>
+                        <HarnessIcon
+                            flavor={session.metadata?.flavor}
+                            size={14}
+                            testID={`session-harness-${session.id}`}
+                        />
+                    </View>
                     {/* Status dot or draft icon on the left */}
                     {(() => {
                         // Show draft icon when online with draft

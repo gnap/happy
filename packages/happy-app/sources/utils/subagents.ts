@@ -87,6 +87,42 @@ export function mergeSubagents(
     return rows.sort((a, b) => (a.startedAt ?? 0) - (b.startedAt ?? 0) || a.id.localeCompare(b.id));
 }
 
+/**
+ * Whether a sub-agent is still live work — the group the activity rail features. Statuses outside
+ * the lifecycle vocabulary are not assumed active; stream-only rows without a status are history.
+ */
+export function isActiveSubagentStatus(status: string | undefined): boolean {
+    switch ((status ?? '').toLowerCase()) {
+        case 'running':
+        case 'queued':
+        case 'pending':
+        case 'starting':
+        case 'idle':
+        case 'suspended':
+        case 'in_progress':
+            return true;
+        default:
+            return false;
+    }
+}
+
+/** Live sub-agents first (oldest first), then finished history newest first, like the desktop panel. */
+export function groupSubagentsByActivity(rows: readonly SubagentInfo[]): {
+    active: SubagentInfo[];
+    finished: SubagentInfo[];
+} {
+    const active = rows
+        .filter((row) => isActiveSubagentStatus(row.status))
+        .sort((a, b) => (a.startedAt ?? 0) - (b.startedAt ?? 0) || a.id.localeCompare(b.id));
+    const finished = rows
+        .filter((row) => !isActiveSubagentStatus(row.status))
+        .sort((a, b) => (
+            (b.updatedAt ?? b.startedAt ?? 0) - (a.updatedAt ?? a.startedAt ?? 0)
+            || a.id.localeCompare(b.id)
+        ));
+    return { active, finished };
+}
+
 export type SubagentStatusKey =
     | 'session.subagentStatusRunning'
     | 'session.subagentStatusCompleted'

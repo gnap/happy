@@ -416,10 +416,12 @@ const ChatListInternal = React.memo((props: {
                 turnOpen = true;
             }
         } else {
+            // Without a durable ready boundary there is no proof any turn has closed, so a
+            // steered prompt is trusted as an injection into the open transcript.
             for (const index of rawUserIndices) {
                 const node = clustered[index];
                 if (node.kind !== 'user-text') continue;
-                const role = classifyUser(node, false);
+                const role = classifyUser(node, true);
                 if (role === 'steer') steeringIds.add(node.id);
                 if (role === 'pending') pendingIds.add(node.id);
             }

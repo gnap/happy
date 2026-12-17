@@ -16,6 +16,7 @@ import {
 } from '@/utils/activityTasks';
 import {
     formatSubagentDuration,
+    groupSubagentsByActivity,
     mergeSubagents,
     subagentElapsedMs,
     subagentStatusKey,
@@ -75,6 +76,10 @@ export const SessionActivityRail = React.memo(function SessionActivityRail({
 }) {
     const styles = stylesheet;
     const { theme } = useUnistyles();
+    const [showFinishedAgents, setShowFinishedAgents] = React.useState(false);
+    React.useEffect(() => {
+        setShowFinishedAgents(false);
+    }, [sessionId]);
     const now = Date.now();
     const liveTasks = (tasks ?? []).filter((task) => isLiveActivityTask(task, now));
     const groups = groupActivityTasks(liveTasks);
@@ -82,6 +87,10 @@ export const SessionActivityRail = React.memo(function SessionActivityRail({
     const subagentRows = React.useMemo(
         () => mergeSubagents(subagents, subagentStreams),
         [subagents, subagentStreams],
+    );
+    const subagentGroups = React.useMemo(
+        () => groupSubagentsByActivity(subagentRows),
+        [subagentRows],
     );
     const cronList = Object.values(crons ?? {});
     const changedFiles = changes
@@ -115,8 +124,23 @@ export const SessionActivityRail = React.memo(function SessionActivityRail({
                 </Section>
             ) : null}
 
-            {/* Stable sections first: a goal outlives the work around it, so putting it at the top
-                keeps it from being pushed down (and back up) every time a task starts or ends. */}
+            {/* Live sub-agents lead the rail, like the desktop Activity panel's Running group:
+                the work happening now is what someone opens the pane to watch. */}
+            {subagentGroups.active.length > 0 ? (
+                <Section label={t('session.activityAgents')}>
+                    {subagentGroups.active.map((info) => (
+                        <SubagentInfoRow
+                            key={info.id}
+                            info={info}
+                            active
+                            onPress={onOpenSubagent ? () => onOpenSubagent(info.id) : undefined}
+                        />
+                    ))}
+                </Section>
+            ) : null}
+
+            {/* Stable sections first: a goal outlives the work around it, so putting it above
+                background work keeps it from being pushed down every time a task starts or ends. */}
             {goal ? (
                 <Section label={t('session.activityGoals')}>
                     <GoalRow goal={goal} />
@@ -144,16 +168,34 @@ export const SessionActivityRail = React.memo(function SessionActivityRail({
                 </Section>
             ) : null}
 
-            {subagentRows.length > 0 ? (
-                <Section label={t('session.subagents')}>
-                    {subagentRows.map((info) => (
-                        <SubagentInfoRow
-                            key={info.id}
-                            info={info}
-                            onPress={onOpenSubagent ? () => onOpenSubagent(info.id) : undefined}
+            {subagentGroups.finished.length > 0 ? (
+                <View style={styles.section}>
+                    <Pressable
+                        testID="session-activity-finished-toggle"
+                        accessibilityRole="button"
+                        accessibilityState={{ expanded: showFinishedAgents }}
+                        onPress={() => setShowFinishedAgents((shown) => !shown)}
+                        style={({ pressed }) => [styles.finishedToggle, { opacity: pressed ? 0.6 : 1 }]}
+                    >
+                        <Ionicons
+                            name={showFinishedAgents ? 'chevron-down' : 'chevron-forward'}
+                            size={12}
+                            color={theme.colors.textSecondary}
                         />
-                    ))}
-                </Section>
+                        <Ionicons name="git-branch-outline" size={13} color={theme.colors.textSecondary} />
+                        <Text style={styles.sectionLabel}>{t('session.subagentsFinished')}</Text>
+                        <Text style={styles.sectionCount}>{subagentGroups.finished.length}</Text>
+                    </Pressable>
+                    {showFinishedAgents
+                        ? subagentGroups.finished.map((info) => (
+                            <SubagentInfoRow
+                                key={info.id}
+                                info={info}
+                                onPress={onOpenSubagent ? () => onOpenSubagent(info.id) : undefined}
+                            />
+                        ))
+                        : null}
+                </View>
             ) : null}
 
             {empty ? (
@@ -228,7 +270,7 @@ function ChangesRow({ changes, onPress }: { changes: GitStatus; onPress?: () => 
  * daemon log or the session-channel fallback, so a canonical row without a local stream is still
  * a real conversation.
  */
-function SubagentInfoRow({ info, onPress }: { info: SubagentInfo; onPress?: () => void }) {
+function SubagentInfoRow({ info, onPress, active = false }: { info: SubagentInfo; onPress?: () => void; active?: boolean }) {
     const { theme } = useUnistyles();
     const runningStartedAt = info.status === 'running' ? info.startedAt ?? null : null;
     const runningSeconds = useElapsedTime(runningStartedAt);
@@ -244,17 +286,17 @@ function SubagentInfoRow({ info, onPress }: { info: SubagentInfo; onPress?: () =
             ? t('session.subagentEntryCount', { count: info.entries })
             : undefined,
     ].filter(Boolean).join(' · ');
-    const running = info.status === 'running';
+    const running = active || info.status === 'running';
     const body = (
         <>
             <Ionicons
                 name="git-branch-outline"
-                size={15}
-                color={running ? '#FF9500' : theme.colors.textSecondary}
+                size={active ? 16 : 15}
+                color={running ? theme.colors.box.warning.border : theme.colors.textSecondary}
                 style={stylesheet.subagentGlyph}
             />
             <View style={stylesheet.rowBody}>
-                <Text style={stylesheet.rowTitle} numberOfLines={2}>
+                <Text style={[stylesheet.rowTitle, active && stylesheet.rowTitleActive]} numberOfLines={2}>
                     {info.description ?? t('session.subagentStream')}
                 </Text>
                 {identity ? <Text style={stylesheet.rowDetail} numberOfLines={1}>{identity}</Text> : null}
@@ -263,14 +305,19 @@ function SubagentInfoRow({ info, onPress }: { info: SubagentInfo; onPress?: () =
             {onPress ? <Ionicons name="chevron-forward" size={13} color={theme.colors.textSecondary} /> : null}
         </>
     );
+    const rowStyle = active ? [stylesheet.row, stylesheet.rowActive] : stylesheet.row;
     if (!onPress) {
-        return <View testID={`session-activity-subagent-${info.id}`} style={stylesheet.row}>{body}</View>;
+        return (
+            <View testID={`session-activity-subagent-${info.id}`} style={rowStyle}>
+                {body}
+            </View>
+        );
     }
     return (
         <Pressable
             testID={`session-activity-subagent-${info.id}`}
             onPress={onPress}
-            style={stylesheet.row}
+            style={rowStyle}
             hitSlop={4}
         >
             {body}
@@ -377,6 +424,31 @@ const stylesheet = StyleSheet.create((theme) => ({
         textTransform: 'uppercase',
         letterSpacing: 0.4,
         ...Typography.default('semiBold'),
+    },
+    sectionCount: {
+        fontSize: 11,
+        color: theme.colors.textSecondary,
+        fontVariant: ['tabular-nums'],
+        ...Typography.default('semiBold'),
+    },
+    finishedToggle: {
+        flexDirection: 'row',
+        alignItems: 'center',
+        gap: 6,
+        paddingVertical: 4,
+    },
+    rowActive: {
+        backgroundColor: theme.colors.box.warning.background,
+        borderRadius: 8,
+        borderLeftWidth: 2,
+        borderLeftColor: theme.colors.box.warning.border,
+        paddingHorizontal: 8,
+        paddingVertical: 6,
+        marginHorizontal: -4,
+    },
+    rowTitleActive: {
+        ...Typography.default('semiBold'),
+        fontWeight: '600',
     },
     group: {
         gap: 6,

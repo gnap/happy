@@ -2,6 +2,8 @@ import { describe, expect, it } from 'vitest';
 import type { LanSubagentSummary } from '@/sync/lan/types';
 import {
     formatSubagentDuration,
+    groupSubagentsByActivity,
+    isActiveSubagentStatus,
     mergeSubagents,
     subagentElapsedMs,
     subagentStatusKey,
@@ -64,6 +66,27 @@ describe('mergeSubagents', () => {
         const earlier = { ...record, id: 'sub-a', startedAt: 500 };
         expect(mergeSubagents([later, earlier], null).map((row) => row.id)).toEqual(['sub-a', 'sub-b']);
         expect(mergeSubagents(null, null)).toEqual([]);
+    });
+});
+
+describe('groupSubagentsByActivity', () => {
+    it('puts live agents first and orders finished history newest first', () => {
+        const rows = mergeSubagents([
+            { ...record, id: 'done-old', status: 'completed', updatedAt: 1000 },
+            { ...record, id: 'live', status: 'running', startedAt: 3000 },
+            { ...record, id: 'done-new', status: 'failed', updatedAt: 4000 },
+        ], [{
+            subagent: 'queued',
+            status: 'queued',
+            entries: 1,
+            firstAt: 2000,
+            lastAt: 2000,
+        }]);
+        expect(groupSubagentsByActivity(rows).active.map((row) => row.id)).toEqual(['queued', 'live']);
+        expect(groupSubagentsByActivity(rows).finished.map((row) => row.id)).toEqual(['done-new', 'done-old']);
+        expect(isActiveSubagentStatus('running')).toBe(true);
+        expect(isActiveSubagentStatus('completed')).toBe(false);
+        expect(isActiveSubagentStatus(undefined)).toBe(false);
     });
 });
 

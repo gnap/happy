@@ -92,11 +92,15 @@ export function deriveTurnState(messages: readonly Message[]): ConversationTurnS
         const state = promptIds(prompt)
             .map((id) => promptStates.get(id))
             .find((value): value is PromptState => value !== undefined);
-        if (state === 'steered') return 'steer';
+        // A steer can only land inside a turn that is still open. When a durable turn-end already
+        // closed the previous turn, a late `steered` echo is stale: treating it as a steer hid the
+        // prompt from the turn anchors, so the earlier turn's closing line was drawn after this
+        // new bubble — between it and the new turn's identity row.
+        if (state === 'steered') return turnOpen ? 'steer' : 'turn';
         if (state === 'queued') return prompted(prompt) ? 'turn' : 'pending';
         if (state === 'started') return 'turn';
 
-        if (prompt.meta?.delivery === 'steer') return 'steer';
+        if (prompt.meta?.delivery === 'steer') return turnOpen ? 'steer' : 'turn';
         if (prompt.meta?.delivery === 'pending' || prompt.meta?.delivery === 'queue') {
             // A pending mark without a producer event is only the optimistic send; if the
             // machine never names it, treating it as queued forever is what made a prompt

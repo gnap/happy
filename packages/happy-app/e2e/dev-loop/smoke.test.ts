@@ -199,16 +199,18 @@ test('the sidebar session row keeps the desktop rhythm', async ({ context, page 
     await expect(title).toBeVisible();
     const titleBox = await title.boundingBox();
     expect(titleBox).not.toBeNull();
-    // 10px row padding + 22px avatar + 8px gap, inside the 8px row inset.
-    expect(Math.round(titleBox!.x - rowBox!.x)).toBe(40);
+    // 10px row padding + 22px avatar + 8px gap + 12px harness icon + 6px gap, inside the 8px row inset.
+    expect(Math.round(titleBox!.x - rowBox!.x)).toBe(58);
     expect(
         await title.evaluate((element) => getComputedStyle(element).fontSize),
     ).toBe('13px');
+    // Every chat title carries its harness mark regardless of the avatar setting.
+    await expect(row.locator('[data-testid^="session-harness-"]')).toHaveCount(1);
 
     await screenshot(page, 'home-flat');
 });
 
-test('archived sessions wait behind the archive divider', async ({ context, page }) => {
+test('archived sessions stay visible in a labelled section at the end', async ({ context, page }) => {
     await seedIsolatedAuth(context);
     await page.goto('/');
 
@@ -217,27 +219,29 @@ test('archived sessions wait behind the archive divider', async ({ context, page
     const archivedRow = list
         .locator('[data-testid^="session-row-"]')
         .filter({ hasText: 'happy-dev-archived' });
-    // The archived fixture is in the account, but the live list must not show it.
-    await expect(archivedRow).toHaveCount(0);
-
-    const toggle = page.getByTestId('archive-toggle');
-    for (let i = 0; i < 6 && await toggle.count() === 0; i += 1) {
+    const header = page.getByTestId('archive-header');
+    for (let i = 0; i < 8 && await header.count() === 0; i += 1) {
         await list.evaluate((element) => {
             element.scrollTop = element.scrollHeight;
         });
-        await page.waitForTimeout(400);
+        await page.waitForTimeout(300);
     }
-    await expect(toggle).toBeVisible();
-    await expect(toggle).toContainText('Show archived');
-    await toggle.click();
+    await expect(header).toBeVisible({ timeout: 30_000 });
+    await expect(header).toContainText('Archived');
     await expect(archivedRow).toBeVisible();
-    await expect(toggle).toContainText('Hide archived');
+    await expect(archivedRow).toContainText('Archived');
+    await expect(archivedRow.locator('[data-testid^="session-harness-"]')).toHaveCount(1);
+    // The archived section comes after the live rows in the same list.
+    const archivedAfterLive = await list.evaluate((element) => {
+        const archived = [...element.querySelectorAll('[data-testid^="session-row-"]')]
+            .find((row) => (row.textContent ?? '').includes('happy-dev-archived'));
+        const live = [...element.querySelectorAll('[data-testid^="session-row-"]')]
+            .find((row) => (row.textContent ?? '').includes('happy-dev-session'));
+        if (!archived || !live) return false;
+        return Boolean(live.compareDocumentPosition(archived) & Node.DOCUMENT_POSITION_FOLLOWING);
+    });
+    expect(archivedAfterLive).toBe(true);
     await screenshot(page, 'home-archive');
-
-    // Pressing it again returns the live list to its own length.
-    await toggle.click();
-    await expect(archivedRow).toHaveCount(0);
-    await expect(toggle).toContainText('Show archived');
 });
 
 test('the home list can group by project or stay flat', async ({ context, page }) => {
@@ -769,6 +773,52 @@ test('a stale steering flag does not turn a successful turn into Steered', async
     await expect(page.getByText('Completed in 0s', { exact: true })).toHaveCount(2);
 });
 
+test('a late steered echo after a turn-end opens its own turn', async ({ context, page }) => {
+    await page.setViewportSize({ width: 1400, height: 900 });
+    await seedIsolatedAuth(context);
+    await page.goto('/dev/chat-turns?late-steer=1');
+
+    // The prompt was echoed as steered after the first turn had already ended, then opened
+    // the second turn. Its bubble sits after the first turn's closing line, not between that
+    // line and the second turn's identity row.
+    const summary = page.getByTestId('turn-summary');
+    await expect(summary).toHaveCount(1, { timeout: 60_000 });
+    await expect(page.getByTestId('agent-turn-row')).toHaveCount(2);
+    await expect(page.getByText('Steered', { exact: false })).toHaveCount(0);
+
+    const center = async (locator: ReturnType<Page['getByTestId']>): Promise<number> => {
+        const box = await locator.boundingBox();
+        expect(box).not.toBeNull();
+        return box!.y + box!.height / 2;
+    };
+    const a1 = await center(page.getByTestId('agent-message-block-late-steer-a1'));
+    const s1 = await center(summary);
+    const u2 = await center(page.getByTestId('user-message-bubble-late-steer-prompt-2'));
+    const rows = await page.getByTestId('agent-turn-row').all();
+    const turnCenters: number[] = [];
+    for (const row of rows) {
+        const box = await row.boundingBox();
+        expect(box).not.toBeNull();
+        turnCenters.push(box!.y + box!.height / 2);
+    }
+    turnCenters.sort((a, b) => a - b);
+    const a2 = await center(page.getByTestId('agent-message-block-late-steer-a2'));
+    expect(a1).toBeLessThan(s1);
+    expect(s1).toBeLessThan(u2);
+    expect(u2).toBeLessThan(turnCenters[1]!);
+    expect(turnCenters[1]!).toBeLessThan(a2);
+
+    // Desktop's user lane is right-aligned inside 76% of the column, so even a long bubble
+    // keeps its left edge well to the right of the assistant prose start.
+    const bubble = await page.getByTestId('user-message-bubble-late-steer-prompt-1').boundingBox();
+    const assistant = await page.getByTestId('agent-message-block-late-steer-a1').boundingBox();
+    expect(bubble).not.toBeNull();
+    expect(assistant).not.toBeNull();
+    expect(bubble!.x - assistant!.x).toBeGreaterThan(80);
+
+    await screenshot(page, 'chat-turns-late-steer');
+});
+
 test('a finished turn closes while a background task is still running', async ({ context, page }) => {
     await seedIsolatedAuth(context);
     await page.goto('/dev/chat-turns?background=1');
@@ -1035,10 +1085,15 @@ test('a sub-agent opens as a read-only chat and falls back to the session channe
     await expect(page.getByPlaceholder('Type a message ...')).toBeVisible({ timeout: 60_000 });
 
     // The server-only fixture has no daemon; its canonical record drives the rail, and opening it
-    // exercises the session-channel fallback for the transcript.
+    // exercises the session-channel fallback for the transcript. Finished sub-agents stay
+    // collapsed under their toggle so old history does not crowd the live work.
     await page.getByTestId('session-activity-toggle').click();
     const rail = page.getByTestId('session-activity-rail');
     await expect(rail).toBeVisible({ timeout: 60_000 });
+    const finishedToggle = page.getByTestId('session-activity-finished-toggle');
+    await expect(finishedToggle).toBeVisible({ timeout: 60_000 });
+    await expect(page.getByTestId('session-activity-subagent-e13niel3tbs7hwpvlpbjojb2')).toHaveCount(0);
+    await finishedToggle.click();
     const subagentRow = page.getByTestId('session-activity-subagent-e13niel3tbs7hwpvlpbjojb2');
     await expect(subagentRow).toBeVisible({ timeout: 60_000 });
     await expect(page.getByTestId('session-activity-subagent-meta-e13niel3tbs7hwpvlpbjojb2')).toContainText('Completed');
@@ -1089,6 +1144,10 @@ test('the activity rail fixture keeps its sections in order', async ({ context, 
     await expect(goal).toBeVisible();
     await expect(task).toBeVisible();
     await expect(subagent).toBeVisible();
+    // Finished history is tucked behind its own toggle rather than expanding the rail.
+    const finished = page.getByText('Summarize the old results', { exact: false });
+    await expect(page.getByTestId('session-activity-finished-toggle')).toBeVisible();
+    await expect(finished).toHaveCount(0);
 
     const changesBox = await changes.boundingBox();
     const goalBox = await goal.boundingBox();
@@ -1098,9 +1157,13 @@ test('the activity rail fixture keeps its sections in order', async ({ context, 
     expect(goalBox).not.toBeNull();
     expect(taskBox).not.toBeNull();
     expect(subagentBox).not.toBeNull();
-    expect(changesBox!.y).toBeLessThan(goalBox!.y);
+    // Live sub-agents lead the rail, ahead of the stable goal/task sections.
+    expect(changesBox!.y).toBeLessThan(subagentBox!.y);
+    expect(subagentBox!.y).toBeLessThan(goalBox!.y);
     expect(goalBox!.y).toBeLessThan(taskBox!.y);
-    expect(taskBox!.y).toBeLessThan(subagentBox!.y);
+
+    await page.getByTestId('session-activity-finished-toggle').click();
+    await expect(finished).toBeVisible();
 
     // The rail is a sidebar: fixed width, pinned to the right edge, independent of the centred
     // conversation column. This is the layout contract the fixture exists to protect.

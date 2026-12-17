@@ -29,7 +29,7 @@ describe('deriveTurnState', () => {
         ]);
 
         expect(state.reportedQueueSize).toBe(2);
-        expect(state.dispositionFor(user('p1', 2), false)).toBe('steer');
+        expect(state.dispositionFor(user('p1', 2), true)).toBe('steer');
     });
 
     it('keeps a queued prompt out of the turn until its turn-start names it', () => {
@@ -46,6 +46,20 @@ describe('deriveTurnState', () => {
             ...messages,
         ]);
         expect(promoted.dispositionFor(user('p1', 2), true)).toBe('turn');
+    });
+
+    it('treats a late steered echo after a durable turn-end as a new turn', () => {
+        // The harness echoed a prompt as steered after the previous turn had already closed.
+        // That prompt opened its own turn; keeping it out of the anchors put the earlier
+        // turn's Completed line between the new user bubble and the new turn's identity row.
+        const messages = [
+            event('ready', 4, { type: 'ready' }),
+            event('steered', 3, { type: 'prompt-state', prompt: 'p1', state: 'steered' }),
+            user('p1', 2, { delivery: 'steer' }),
+        ];
+        const state = deriveTurnState(messages);
+        expect(state.dispositionFor(user('p1', 2, { delivery: 'steer' }), false)).toBe('turn');
+        expect(state.dispositionFor(user('p1', 2, { delivery: 'steer' }), true)).toBe('steer');
     });
 
     it('only trusts the legacy steering mark while a turn is open', () => {

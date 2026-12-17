@@ -153,10 +153,11 @@ export type SessionListViewItem =
     | { type: 'worktree-group'; projectPath: string; homeDir?: string; branch?: string }
     | { type: 'host-group'; projectPath: string; host: string; machineId?: string; onlineCount: number; totalCount: number }
     /**
-     * The archive divider at the end of the live list. The archived rows follow it; the list
-     * hides them until the divider is pressed, so they are never mixed into the date groups.
+     * The archived section at the end of the list. Archived rows always stay visible below it,
+     * muted and labelled, so they never mix into live or offline date groups and never vanish on
+     * one client while another still shows them.
      */
-    | { type: 'archive-toggle' }
+    | { type: 'archive-header' }
     | {
         type: 'session';
         session: Session;
@@ -701,7 +702,10 @@ function buildSessionListViewData(
     const archivedSessions: Session[] = [];
 
     Object.values(sessions).forEach(original => {
-        const archived = isSessionArchived(original, runtime[original.id]);
+        const runtimeEntry = runtime[original.id]
+            ?? (original.sessionUid ? runtime[original.sessionUid] : undefined)
+            ?? (original.serverSessionId ? runtime[original.serverSessionId] : undefined);
+        const archived = isSessionArchived(original, runtimeEntry);
         // The row and everything downstream (menus, row styling, project grouping) read
         // `metadata.lifecycleState`; give them the archived fact the machine stated when the
         // session's own metadata predates the archive.
@@ -933,19 +937,13 @@ function buildSessionListViewData(
         emitSessionGroup(currentDateGroup);
     }
 
-    // The archive divider and its rows, oldest groups last. The component keeps them collapsed
-    // until the divider is pressed; the data still carries them so the toggle can reveal them
-    // without a second fetch.
+    // The archived section sits below every live and offline group, newest activity first, so it
+    // has one consistent place on every client. The rows stay in the data whether or not the App
+    // that archived the session is the one looking at it.
     if (archivedSessions.length > 0) {
-        listData.push(groupItem('archive-toggle', { type: 'archive-toggle' }));
+        listData.push(groupItem('archive-header', { type: 'archive-header' }));
         archivedSessions.sort((a, b) => sessionActivityAt(b) - sessionActivityAt(a));
-        let currentArchiveHeader: string | null = null;
         for (const session of archivedSessions) {
-            const headerTitle = dateHeaderTitle(new Date(sessionActivityAt(session)));
-            if (headerTitle !== currentArchiveHeader) {
-                currentArchiveHeader = headerTitle;
-                listData.push(groupItem(`archive-header:${headerTitle}`, { type: 'header', title: headerTitle }));
-            }
             listData.push(sessionRow(session));
         }
     }
