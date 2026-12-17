@@ -430,6 +430,8 @@ export const ja: TranslationStructure = {
 
         subagentStatusPaused: '一時停止',
         subagentReadOnly: "読み取り専用の会話",
+        subagentModelFallback: ({ from, to }: { from: string; to: string }) => `フォールバック: ${from} → ${to}`,
+        subagentModelFallbackShort: 'フォールバック',
         subagentEmptyTitle: "トランスクリプトはまだありません",
         subagentEmptyDescription: "このサブエージェントには記録されたメッセージがありません。",
         subagentUnavailableTitle: "トランスクリプトを取得できません",

@@ -7,6 +7,7 @@ import { ToolCall } from '@/sync/typesMessage';
 import { useUnistyles } from 'react-native-unistyles';
 import { t } from '@/text';
 import { MarkdownView } from '@/components/markdown/MarkdownView';
+import { ToolSectionView } from '../ToolSectionView';
 
 interface FilteredTool {
     tool: ToolCall;
@@ -84,8 +85,9 @@ export const TaskView = React.memo<ToolViewProps>(({ tool, metadata, messages, c
     const resultSummary = !compact && tool.state === 'completed'
         ? (extractTaskResult(tool.result) ?? lastAgentText)
         : null;
+    const prompt = tool.input?.prompt && typeof tool.input.prompt === 'string' ? tool.input.prompt : null;
 
-    if (filtered.length === 0 && !resultSummary) {
+    if (filtered.length === 0 && !resultSummary && !prompt) {
         return null;
     }
 
@@ -148,6 +150,11 @@ export const TaskView = React.memo<ToolViewProps>(({ tool, metadata, messages, c
 
     return (
         <View style={styles.container}>
+            {prompt !== null && (
+                <ToolSectionView title={t('tools.agentView.prompt')}>
+                    <MarkdownView markdown={prompt} />
+                </ToolSectionView>
+            )}
             {visibleTools.map((item, index) => {
                 const knownTool = knownTools[item.tool.name as keyof typeof knownTools] as any;
                 const icon = knownTool?.icon ? knownTool.icon(iconSize, theme.colors.textSecondary) : null;

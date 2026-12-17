@@ -109,6 +109,43 @@ describe('SubagentRegistry', () => {
         expect(registry.list()[0].status).toBe('running');
     });
 
+    it('keeps prompt and launch/actual model metadata by stream id before and after the first envelope', () => {
+        const { registry } = registryWithSink();
+        const streamId = createId();
+        registry.updateById(streamId, {
+            prompt: 'Audit the parser',
+            startModel: 'claude-opus-5-5',
+        });
+        registry.observeEnvelope(createEnvelope('agent', { t: 'start' }, { subagent: streamId, taskCall: 'call-1', time: 1000 }));
+
+        expect(registry.list()[0]).toMatchObject({
+            id: streamId,
+            prompt: 'Audit the parser',
+            startModel: 'claude-opus-5-5',
+        });
+
+        registry.updateById(streamId, { model: 'claude-sonnet-4-5' });
+        expect(registry.list()[0]).toMatchObject({
+            prompt: 'Audit the parser',
+            startModel: 'claude-opus-5-5',
+            model: 'claude-sonnet-4-5',
+        });
+        // A later update never rewrites the prompt or startup baseline.
+        registry.updateById(streamId, { prompt: 'follow-up', startModel: 'sonnet', model: 'claude-haiku-4-5' });
+        expect(registry.list()[0]).toMatchObject({
+            prompt: 'Audit the parser',
+            startModel: 'claude-opus-5-5',
+            model: 'claude-haiku-4-5',
+        });
+        // The log mirror carries models but never the prompt plaintext.
+        expect(registry.logMetadata(streamId)).toEqual({
+            description: 'call-1',
+            status: 'running',
+            startModel: 'claude-opus-5-5',
+            model: 'claude-haiku-4-5',
+        });
+    });
+
     it('finds records by task call and knows which statuses are terminal', () => {
         const { registry } = registryWithSink();
         const first = createId();

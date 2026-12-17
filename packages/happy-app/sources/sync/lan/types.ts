@@ -210,6 +210,7 @@ export type LanSubagentSummary = {
     description?: string;
     agentType?: string;
     status?: string;
+    startModel?: string;
     model?: string;
 };
 

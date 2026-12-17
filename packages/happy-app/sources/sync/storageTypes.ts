@@ -215,6 +215,8 @@ export const AgentStateSchema = z.object({
         status: z.enum(['pending', 'running', 'paused', 'completed', 'failed', 'interrupted']),
         startedAt: z.number(),
         updatedAt: z.number(),
+        prompt: z.string().optional(),
+        startModel: z.string().optional(),
         model: z.string().optional(),
     })).optional(),
     /**

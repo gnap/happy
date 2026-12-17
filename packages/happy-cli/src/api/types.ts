@@ -612,6 +612,11 @@ export type SubagentState = {
   status: SubagentStatus
   startedAt: number
   updatedAt: number
+  /** The task prompt that started it. Lives only in encrypted agentState. */
+  prompt?: string
+  /** The model it started on: requested by the caller or inherited from the parent. */
+  startModel?: string
+  /** The latest model the provider reported running it; differs from startModel after a fallback. */
   model?: string
 }
 

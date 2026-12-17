@@ -1,10 +1,13 @@
 import { describe, expect, it } from 'vitest';
 import type { LanSubagentSummary } from '@/sync/lan/types';
 import {
+    findSubagentPrompt,
     formatSubagentDuration,
     groupSubagentsByActivity,
     isActiveSubagentStatus,
     mergeSubagents,
+    resolveSubagentModel,
+    sameSubagentModel,
     subagentElapsedMs,
     subagentStatusKey,
 } from './subagents';
@@ -111,6 +114,59 @@ describe('groupSubagentsByActivity', () => {
         expect(isActiveSubagentStatus('pending')).toBe(false);
         expect(isActiveSubagentStatus('completed')).toBe(false);
         expect(isActiveSubagentStatus(undefined)).toBe(false);
+    });
+});
+
+describe('findSubagentPrompt', () => {
+    it('finds the prompt on the matching parent tool call, including nested children', () => {
+        const messages = [
+            { kind: 'agent-text', text: 'hello' },
+            {
+                kind: 'tool-call',
+                tool: { callId: 'call-1', input: { description: 'Audit' } },
+                children: [{
+                    kind: 'tool-call',
+                    tool: { callId: 'call-2', input: { prompt: 'Audit the parser' } },
+                    children: [],
+                }],
+            },
+        ];
+        expect(findSubagentPrompt(messages, 'call-2')).toBe('Audit the parser');
+        expect(findSubagentPrompt(messages, 'missing')).toBeUndefined();
+        expect(findSubagentPrompt(messages, undefined)).toBeUndefined();
+    });
+});
+
+describe('subagent model identity', () => {
+    it('merges prompt and startup/actual model metadata from the record', () => {
+        const [row] = mergeSubagents([{
+            ...record,
+            prompt: 'Audit the parser',
+            startModel: 'claude-opus-5-5',
+            model: 'claude-sonnet-4-5',
+        }], null);
+        expect(row.prompt).toBe('Audit the parser');
+        expect(row.startModel).toBe('claude-opus-5-5');
+        expect(row.model).toBe('claude-sonnet-4-5');
+    });
+
+    it('treats aliases, provider prefixes, dates and [1m] as the same model', () => {
+        expect(sameSubagentModel('sonnet', 'claude-sonnet-4-5')).toBe(true);
+        expect(sameSubagentModel('anthropic/claude-sonnet-4-5', 'claude-sonnet-4-5-20250929')).toBe(true);
+        expect(sameSubagentModel('claude-opus-5-5', 'claude-opus-5-5[1m]')).toBe(true);
+        expect(sameSubagentModel('claude-opus-5-5', 'claude-sonnet-4-5')).toBe(false);
+    });
+
+    it('prefers the actual model and reports a fallback only on a real mismatch', () => {
+        expect(resolveSubagentModel({ startModel: 'sonnet', model: 'claude-sonnet-4-5' })).toEqual({
+            label: 'claude-sonnet-4-5',
+        });
+        expect(resolveSubagentModel({ startModel: 'claude-opus-5-5', model: 'claude-sonnet-4-5' })).toEqual({
+            label: 'claude-sonnet-4-5',
+            fallback: { from: 'claude-opus-5-5', to: 'claude-sonnet-4-5' },
+        });
+        expect(resolveSubagentModel({ startModel: 'claude-opus-5-5' })).toEqual({ label: 'claude-opus-5-5' });
+        expect(resolveSubagentModel({})).toEqual({});
     });
 });
 

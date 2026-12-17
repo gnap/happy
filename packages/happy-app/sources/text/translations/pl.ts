@@ -368,6 +368,8 @@ export const pl: TranslationStructure = {
 
         subagentStatusPaused: 'Wstrzymano',
         subagentReadOnly: "Rozmowa tylko do odczytu",
+        subagentModelFallback: ({ from, to }: { from: string; to: string }) => `Model zapasowy: ${from} → ${to}`,
+        subagentModelFallbackShort: 'Model zapasowy',
         subagentEmptyTitle: "Brak transkrypcji",
         subagentEmptyDescription: "Ten subagent nie ma zapisanych wiadomości.",
         subagentUnavailableTitle: "Transkrypcja niedostępna",

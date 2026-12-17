@@ -16,7 +16,7 @@
 import type { SessionEnvelope } from '@slopus/happy-wire';
 import type { SubagentState, SubagentStatus } from './types';
 
-export type SubagentPatch = Partial<Pick<SubagentState, 'taskCall' | 'agentType' | 'description' | 'status' | 'model'>>;
+export type SubagentPatch = Partial<Pick<SubagentState, 'taskCall' | 'agentType' | 'description' | 'status' | 'prompt' | 'startModel' | 'model'>>;
 
 /** Map a provider's own vocabulary onto the list's stable statuses. */
 export function normalizeSubagentStatus(status: string | undefined): SubagentStatus {
@@ -66,6 +66,8 @@ function same(a: SubagentState | undefined, b: SubagentState): boolean {
         && a.description === b.description
         && a.status === b.status
         && a.startedAt === b.startedAt
+        && a.prompt === b.prompt
+        && a.startModel === b.startModel
         && a.model === b.model;
 }
 
@@ -79,6 +81,8 @@ export class SubagentRegistry {
      * task summary and the session-protocol envelope share, so it is what the two are joined on.
      */
     private pendingByTaskCall = new Map<string, SubagentPatch>();
+    /** Metadata keyed by stream id that arrived before the first envelope for that stream. */
+    private pendingById = new Map<string, SubagentPatch>();
     private listener: ((subagents: SubagentState[]) => void) | null = null;
     private published = '';
 
@@ -97,6 +101,13 @@ export class SubagentRegistry {
         if (pending !== undefined && taskCall !== undefined) {
             this.pendingByTaskCall.delete(taskCall);
         }
+        const pendingId = this.pendingById.get(id);
+        if (pendingId !== undefined) {
+            this.pendingById.delete(id);
+        }
+        // Both parks may hold different fields: the provider's task summary is keyed by task call,
+        // while a Claude transcript's prompt/model arrive by stream id before the first envelope.
+        const parked: SubagentPatch = { ...(pendingId ?? {}), ...(pending ?? {}) };
 
         const stopped = envelope.ev.t === 'stop';
         const starting = envelope.ev.t === 'start';
@@ -106,22 +117,23 @@ export class SubagentRegistry {
                 : 'completed')
             : starting
                 ? 'running'
-                : (pending?.status ?? existing?.status ?? 'running');
-        const description = pending?.description
+                : (parked.status ?? existing?.status ?? 'running');
+        const description = parked.description
             ?? (existing?.description !== undefined && existing.description.length > 0
                 ? existing.description
                 : (taskCall ?? id));
+        const taskCallValue = parked.taskCall ?? existing?.taskCall ?? taskCall;
+        const agentType = parked.agentType ?? existing?.agentType;
+        const prompt = parked.prompt ?? existing?.prompt;
+        const startModel = parked.startModel ?? existing?.startModel;
+        const model = parked.model ?? existing?.model;
         const next: SubagentState = {
             id,
-            ...((pending?.taskCall ?? existing?.taskCall ?? taskCall) !== undefined
-                ? { taskCall: (pending?.taskCall ?? existing?.taskCall ?? taskCall) as string }
-                : {}),
-            ...((pending?.agentType ?? existing?.agentType) !== undefined
-                ? { agentType: (pending?.agentType ?? existing?.agentType) as string }
-                : {}),
-            ...((pending?.model ?? existing?.model) !== undefined
-                ? { model: (pending?.model ?? existing?.model) as string }
-                : {}),
+            ...(taskCallValue !== undefined ? { taskCall: taskCallValue } : {}),
+            ...(agentType !== undefined ? { agentType } : {}),
+            ...(prompt !== undefined ? { prompt } : {}),
+            ...(startModel !== undefined ? { startModel } : {}),
+            ...(model !== undefined ? { model } : {}),
             description,
             status,
             startedAt: existing?.startedAt ?? envelope.time ?? Date.now(),
@@ -130,6 +142,39 @@ export class SubagentRegistry {
         if (same(existing, next)) return;
         this.records.set(id, { ...next, updatedAt: Date.now() });
         this.publish();
+    }
+
+    /**
+     * Enrich a record by its stream id.
+     *
+     * The session-protocol mapper knows the id before the child's first envelope is published
+     * (the parent Task/Agent tool call names it), so metadata can arrive first and is parked
+     * until `observeEnvelope` creates the record.
+     */
+    updateById(id: string, patch: SubagentPatch): void {
+        if (!id) return;
+        const existing = this.records.get(id);
+        if (existing === undefined) {
+            this.pendingById.set(id, { ...(this.pendingById.get(id) ?? {}), ...patch });
+            return;
+        }
+        // Prompt and startModel describe how the child was launched and never change; model is
+        // the provider's latest report and may move after a fallback.
+        const prompt = existing.prompt ?? patch.prompt;
+        const startModel = existing.startModel ?? patch.startModel;
+        const model = patch.model ?? existing.model;
+        const next: SubagentState = {
+            ...existing,
+            ...patch,
+            ...(prompt !== undefined ? { prompt } : {}),
+            ...(startModel !== undefined ? { startModel } : {}),
+            ...(model !== undefined ? { model } : {}),
+            updatedAt: Date.now(),
+        };
+        if (!same(existing, next)) {
+            this.records.set(id, next);
+            this.publish();
+        }
     }
 
     /**
@@ -194,20 +239,22 @@ export class SubagentRegistry {
     }
 
     /** The plaintext metadata written beside a log entry, when it belongs to a sub-agent. */
-    logMetadata(subagent: string | undefined): Pick<SubagentState, 'description' | 'agentType' | 'status' | 'model'> | undefined {
+    logMetadata(subagent: string | undefined): Pick<SubagentState, 'description' | 'agentType' | 'status' | 'model' | 'startModel'> | undefined {
         const record = subagent === undefined ? undefined : this.records.get(subagent);
         if (!record) return undefined;
         return {
             description: record.description,
             ...(record.agentType !== undefined ? { agentType: record.agentType } : {}),
             status: record.status,
+            ...(record.startModel !== undefined ? { startModel: record.startModel } : {}),
             ...(record.model !== undefined ? { model: record.model } : {}),
         };
     }
 
     clear(): void {
-        const hadRecords = this.records.size > 0 || this.pendingByTaskCall.size > 0;
+        const hadRecords = this.records.size > 0 || this.pendingByTaskCall.size > 0 || this.pendingById.size > 0;
         this.pendingByTaskCall.clear();
+        this.pendingById.clear();
         this.records.clear();
         // An empty list is still worth publishing when the server may hold a previous process's
         // records; a second clear after that is not.

@@ -358,6 +358,8 @@ export const zhHant: TranslationStructure = {
 
         subagentStatusPaused: '已暫停',
         subagentReadOnly: "唯讀對話",
+        subagentModelFallback: ({ from, to }: { from: string; to: string }) => `降級：${from} → ${to}`,
+        subagentModelFallbackShort: '降級',
         subagentEmptyTitle: "尚無對話記錄",
         subagentEmptyDescription: "此子代理還沒有記錄訊息。",
         subagentUnavailableTitle: "無法取得對話記錄",

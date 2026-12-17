@@ -592,6 +592,9 @@ async function seedSubagentSession(account) {
             status: 'completed',
             startedAt: now - 57_000,
             updatedAt: now - 53_000,
+            // No prompt field: like records written by older CLIs, the App must recover it from
+            // the parent Task tool call in the main transcript.
+            startModel: 'claude-opus-5-5',
             model: 'claude-sonnet-4-5',
         }],
     };
