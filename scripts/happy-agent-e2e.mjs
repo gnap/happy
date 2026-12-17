@@ -4,8 +4,10 @@
  *
  * Starts an isolated happy daemon from this checkout's bundle, spawns a real `happy-agent`
  * session against the isolated dev-loop server, then runs the Playwright spec that drives the
- * web App: plain reply, tool permission + session allowlist, Full Access mode, non-image
- * attachment delivery, AskUserQuestion, and stop.
+ * web App: plain reply, tool permission + session allowlist, external Claude Code subagent
+ * (prompt/model/transcript + foreign permission card + reload), Full Access mode, non-image and
+ * image attachment delivery, AskUserQuestion, stop, mid-session profile env switch, and daemon /
+ * session restart recovery.
  *
  * Requirements (the dev-loop provides the first two):
  *   - `node scripts/dev-loop.mjs --keep` left the isolated server and web App running;
@@ -53,7 +55,10 @@ const PROVIDER_ENV_KEYS = [
     'CLAUDE_CODE_OAUTH_TOKEN',
     'ANTHROPIC_BASE_URL',
     'ANTHROPIC_MODEL',
+    'ANTHROPIC_DEFAULT_OPUS_MODEL',
     'ANTHROPIC_DEFAULT_SONNET_MODEL',
+    'ANTHROPIC_DEFAULT_HAIKU_MODEL',
+    'ANTHROPIC_SMALL_FAST_MODEL',
     'OPENAI_API_KEY',
     'CODEX_API_KEY',
     'OPENAI_BASE_URL',
@@ -170,6 +175,7 @@ async function main() {
     const stateFile = path.join(cliHome, 'daemon.state.json');
     let sessionId = null;
     let sessionTag = null;
+    let sessionPid = null;
     const deadline = Date.now() + 60_000;
     while (Date.now() < deadline) {
         const state = JSON.parse(await fsp.readFile(stateFile, 'utf8'));
@@ -179,17 +185,32 @@ async function main() {
         if (row?.serverSessionId) {
             sessionId = row.serverSessionId;
             sessionTag = row.sessionTag;
+            sessionPid = row.pid ?? null;
             break;
         }
         await new Promise((resolve) => setTimeout(resolve, 500));
     }
     if (!sessionId) fail('the happy-agent session did not register on the server');
+    let sessionLog = '';
+    if (sessionPid) {
+        try {
+            const logName = (await fsp.readdir(path.join(cliHome, 'logs')))
+                .find((name) => name.endsWith(`-pid-${sessionPid}.log`));
+            if (logName) sessionLog = path.join(cliHome, 'logs', logName);
+        } catch { /* log optional */ }
+    }
 
     const env = {
         ...process.env,
         HAPPY_DEV_LOOP_HAPPY_AGENT_LIVE: '1',
         HAPPY_DEV_LOOP_HAPPY_AGENT_SESSION: path.basename(directory),
         HAPPY_DEV_LOOP_HAPPY_AGENT_SESSION_ID: sessionId,
+        HAPPY_DEV_LOOP_HAPPY_AGENT_LOG: sessionLog,
+        HAPPY_DEV_LOOP_HAPPY_AGENT_BUNDLE: bundle,
+        HAPPY_DEV_LOOP_HAPPY_AGENT_CLI_HOME: cliHome,
+        HAPPY_DEV_LOOP_HAPPY_AGENT_SERVER_URL: serverUrl,
+        HAPPY_DEV_LOOP_HAPPY_AGENT_DAEMON_HTTP_PORT: String(httpPort),
+        HAPPY_DEV_LOOP_HAPPY_AGENT_DAEMON_LAN_PORT: String(lanPort),
         HAPPY_DEV_LOOP_ACCOUNT: accountFile,
         HAPPY_DEV_LOOP_ARTIFACTS: path.join(repoRoot, '.dev-loop/artifacts'),
     };

@@ -531,7 +531,7 @@ function ToolCallBlock(props: {
     return null;
   }
   return (
-    <View style={styles.toolContainer}>
+    <View testID={`tool-message-${props.message.id}`} style={styles.toolContainer}>
       <ToolView
         tool={props.message.tool}
         metadata={props.metadata}

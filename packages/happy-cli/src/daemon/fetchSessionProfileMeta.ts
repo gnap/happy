@@ -95,7 +95,12 @@ export async function fetchSessionProfileMeta(
                 maxBytes: 1024 * 1024,
                 maxEntries: 2000,
             });
-            for (const entry of result.entries) {
+            // `readSessionLogPage` returns each page oldest-first. Recovery needs the newest
+            // profile the session actually ran with — after a mid-session profile switch the
+            // newest message names the current provider env, and picking an older one would
+            // rebuild the wrong provider and make Agent Base reset the conversation on resume.
+            for (let index = result.entries.length - 1; index >= 0; index -= 1) {
+                const entry = result.entries[index]!;
                 if (entry.dir !== 'in') continue;
                 let body: unknown;
                 try {

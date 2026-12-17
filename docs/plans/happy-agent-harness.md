@@ -79,6 +79,30 @@ Happy session 进程里运行 Happy Agent loop，App 通过现有会话通道同
   免审批、非图片附件交付、AskUserQuestion 作答，并在真实 running turn 断言 chat header 标题
   shimmer；截图 `.dev-loop/artifacts/happy-agent-live-*.png`。
 
+### 已落地（2026-12-17，live E2E 扩展与恢复修复）
+
+- **Live E2E 扩到 9/9 passing**（`scripts/happy-agent-e2e.mjs` +
+  `packages/happy-app/e2e/dev-loop/happy-agent-live.test.ts`）：
+  - 外部 harness 子 agent（Claude Code）：`create_agent` 审批 → 子 agent Bash 外部权限卡片 →
+    完成 → 打开子 agent chat 验证 prompt / 实际模型 / transcript → 浏览器刷新直达路由仍可读；
+  - 图片附件交付（valid 1×1 PNG）与非图片附件；
+  - profile env 中途切换：App 从 Session Info 切换 profile，CLI 同一进程内 provider 重建
+    （`profile env changed`）且后续消息继续成功；
+  - daemon 重启（现有会话进程存活并重连注册）→ `daemon restart-session`（新进程从本地 log
+    恢复 profile env，同一 server session/tag 继续，主 agent SQLite 上下文记得重启前的 code word）。
+- **恢复路径修复**：`fetchSessionProfileMeta` 读本地 session log 时改为最新消息优先
+  （`readSessionLogPage` 返回 oldest-first，原来会恢复较早 profile；profile 变化会触发 Agent Base
+  历史重置，表现为重启后上下文丢失）；新增 `fetchSessionProfileMeta.test.ts`。
+- **App 修复**：`ToolView` 点击 Task/Agent/create_agent 卡优先用 `agentState.subagents` 的 canonical
+  记录直达子 agent chat（不再依赖 LAN listing，server channel 也生效）；ToolView / MessageView /
+  PermissionFooter 增加稳定 testID 供 E2E 定位。
+- **无凭据 runner 集成测试**：新增 `packages/happy-cli/src/happy-agent/runHappyAgent.integration.test.ts`，
+  运行真实 runner + SQLite + Agent Base + mapper + tools，只替换 provider/session/daemon 边界；
+  覆盖 profile env 中途切换（provider/model/metadata 重建）、图片输入块交付、外部 harness
+  `create_agent` 子 agent 的 prompt/startModel/model 与子 agent envelope 流。
+- 说明：`runHappyAgent` 的完整编排（profile 切换、外部 harness、附件、daemon/会话恢复）现同时由
+  live E2E 与无凭据集成测试覆盖。
+
 ### 仍未做（剩余 scope）
 
 1. **Provider/profile 一致性（用户明确延后）**：`resolveHappyHarnessRuntime` 目前只识别
@@ -86,11 +110,7 @@ Happy session 进程里运行 Happy Agent loop，App 通过现有会话通道同
    `happy-agent` 放行所有 profile；只有 Gemini/Antigravity 等 env 的 profile 会在启动时报错。
    模型目录也只有 env 中当前模型；需要支持其余 provider，或在 App 侧过滤/提示，并补
    per-provider 模型与 effort 目录。
-2. **验证**：live spec 已覆盖回复、bash 权限 + session allowlist、Full Access 模式、非图片附件、
-   AskUserQuestion、stop（5/5 passing）；仍缺 profile env 中途切换、外部 harness 子 agent、daemon
-   重启恢复的 App E2E；`runHappyAgent` 主循环已拆出状态机单测，但尚无完整 runner 集成测试
-   （profile 切换、外部 harness、附件交付的端到端编排）。
-3. **计划/文档同步**：本节为当前事实源；`happy-agent-direct.md` 已关闭；旧 rig 下的
+2. **计划/文档同步**：本节为当前事实源；`happy-agent-direct.md` 已关闭；旧 rig 下的
    `happy-agent-harness.md` §5–§8 仅作历史参考。
 
 ### 验证计划（当前路线）
