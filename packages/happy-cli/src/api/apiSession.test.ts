@@ -1669,6 +1669,57 @@ describe('metadata without the server channel', () => {
         expect(mirrored.currentModelCode).toBe('claude-sonnet-5-5');
     });
 
+    it('keeps the process expected status when unrelated metadata changes before the first server push', async () => {
+        const serverRecord = {
+            ...session.metadata,
+            expectedStatus: 'offline' as const,
+            expectedStatusSince: 100,
+        };
+        const client = new ApiSessionClient('fake-token', {
+            ...session,
+            metadata: serverRecord,
+            requestedMetadata: {
+                ...session.metadata,
+                expectedStatus: 'online' as const,
+                expectedStatusSince: 200,
+            },
+        });
+
+        await client.updateMetadata((metadata) => ({ ...metadata, version: '0.14.0-test' }));
+
+        expect((client as any).requestedMetadata).toMatchObject({
+            expectedStatus: 'online',
+            expectedStatusSince: 200,
+        });
+    });
+
+    it('updates the requested expected status when a process transition changes it', async () => {
+        const client = new ApiSessionClient('fake-token', {
+            ...session,
+            metadata: {
+                ...session.metadata,
+                expectedStatus: 'online' as const,
+                expectedStatusSince: 200,
+            },
+            requestedMetadata: {
+                ...session.metadata,
+                expectedStatus: 'online' as const,
+                expectedStatusSince: 200,
+            },
+        });
+
+        await client.updateMetadata((metadata) => ({
+            ...metadata,
+            expectedStatus: 'offline' as const,
+            expectedStatusSince: 300,
+        }));
+
+        expect((client as any).requestedMetadata).toMatchObject({
+            expectedStatus: 'offline',
+            expectedStatusSince: 300,
+        });
+    });
+
     it('mirrors the acknowledged version once the background write lands', async () => {
         mockSocket.connected = true;
         const acknowledged = { ...session.metadata, currentModelCode: 'acknowledged' };
