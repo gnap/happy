@@ -73,6 +73,8 @@ export const MessageView = React.memo(function MessageView(props: {
   metadata: Metadata | null;
   sessionId: string;
   getMessageById?: (id: string) => Message | null;
+  /** The harness has accepted this prompt but its turn has not started yet. */
+  queued?: boolean;
 }) {
   const [hovered, setHovered] = React.useState(false);
   const [hold, setHold] = React.useState<{ text: string; anchor: HoldAnchor; snapshot?: { uri: string; width: number; height: number } } | null>(null);
@@ -134,6 +136,7 @@ export const MessageView = React.memo(function MessageView(props: {
           getMessageById={props.getMessageById}
           showTime={showTime}
           onLongPressCopy={onLongPressCopy}
+          queued={props.queued}
         />
       </View>
       <MessageHoldOverlay
@@ -156,10 +159,11 @@ function RenderBlock(props: {
   getMessageById?: (id: string) => Message | null;
   showTime: boolean;
   onLongPressCopy: (text: string, event: any) => void;
+  queued?: boolean;
 }): React.ReactElement {
   switch (props.message.kind) {
     case 'user-text':
-      return <UserTextBlock message={props.message} sessionId={props.sessionId} onLongPressCopy={props.onLongPressCopy} />;
+      return <UserTextBlock message={props.message} sessionId={props.sessionId} onLongPressCopy={props.onLongPressCopy} queued={props.queued} />;
 
     case 'agent-text':
       // Desktop's settled turn owns the copy action on its Completed line; drawing the inline
@@ -198,6 +202,7 @@ function UserTextBlock(props: {
   message: UserTextMessage;
   sessionId: string;
   onLongPressCopy: (text: string, event: any) => void;
+  queued?: boolean;
 }) {
   const { theme } = useUnistyles();
   const outbox = useOutboxEntry(props.message.localId);
@@ -239,15 +244,17 @@ function UserTextBlock(props: {
     }
   }, [props.message.localId]);
 
+  const isQueued = props.queued === true;
   return (
-    <View style={styles.userMessageContainer}>
+    <View style={[styles.userMessageContainer, isQueued && styles.userMessageContainerQueued]}>
       <View style={styles.userMessageRow}>
         <Pressable
           ref={bubbleRef}
           testID={`user-message-bubble-${props.message.id}`}
+          accessibilityState={{ busy: isQueued || undefined }}
           onLongPress={handleLongPress}
           delayLongPress={400}
-          style={[styles.userMessageBubble, isSending && styles.userMessageBubbleSending]}
+          style={[styles.userMessageBubble, isSending && styles.userMessageBubbleSending, isQueued && styles.userMessageBubbleQueued]}
         >
           {props.message.meta?.origin === 'peer' && (
             <Text style={styles.peerMessageLabel}>{t('session.peerMessage')}</Text>
@@ -317,6 +324,10 @@ function UserTextBlock(props: {
               <Pressable onPress={handleRetry} hitSlop={8} style={styles.userDeliveryMark}>
                 <Ionicons name="alert-circle" size={13} color={theme.colors.textDestructive} />
               </Pressable>
+            ) : isQueued ? (
+              <View style={styles.userDeliveryMark}>
+                <Ionicons name="time-outline" size={12} color={theme.colors.textSecondary} />
+              </View>
             ) : isSending ? (
               <View style={styles.userDeliveryMark}>
                 <Ionicons name="time-outline" size={12} color={theme.colors.textSecondary} />
@@ -590,6 +601,14 @@ const styles = StyleSheet.create((theme) => ({
   },
   userMessageBubbleSending: {
     opacity: 0.55,
+  },
+  userMessageContainerQueued: {
+    opacity: 0.62,
+  },
+  userMessageBubbleQueued: {
+    borderWidth: 1,
+    borderColor: theme.colors.box.warning.border,
+    backgroundColor: theme.colors.box.warning.background,
   },
   userFoot: {
     flexDirection: 'row',

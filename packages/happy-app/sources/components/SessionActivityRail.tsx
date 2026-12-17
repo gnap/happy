@@ -124,8 +124,25 @@ export const SessionActivityRail = React.memo(function SessionActivityRail({
                 </Section>
             ) : null}
 
-            {/* Live sub-agents lead the rail, like the desktop Activity panel's Running group:
-                the work happening now is what someone opens the pane to watch. */}
+            {/* Stable sections first: the goal and scheduled work outlive the turns around
+                them, so active agents never push them off the top of the rail. */}
+            {goal ? (
+                <Section label={t('session.activityGoals')}>
+                    <GoalRow goal={goal} />
+                </Section>
+            ) : null}
+
+            {cronList.length > 0 ? (
+                <Section label={t('session.activityScheduled')}>
+                    {cronList.map((cron, index) => (
+                        <CronRow key={`${cron.schedule}:${index}`} cron={cron} />
+                    ))}
+                </Section>
+            ) : null}
+
+            {/* Agents are one group: running, waiting, then the collapsed finished history.
+                Keeping finished here keeps it next to the agents it belongs to instead of
+                burying it below unrelated background work. */}
             {subagentGroups.active.length > 0 ? (
                 <Section label={t('session.activityAgents')}>
                     {subagentGroups.active.map((info) => (
@@ -149,35 +166,6 @@ export const SessionActivityRail = React.memo(function SessionActivityRail({
                             info={info}
                             onPress={onOpenSubagent ? () => onOpenSubagent(info.id) : undefined}
                         />
-                    ))}
-                </Section>
-            ) : null}
-
-            {/* Stable sections first: a goal outlives the work around it, so putting it above
-                background work keeps it from being pushed down every time a task starts or ends. */}
-            {goal ? (
-                <Section label={t('session.activityGoals')}>
-                    <GoalRow goal={goal} />
-                </Section>
-            ) : null}
-
-            {cronList.length > 0 ? (
-                <Section label={t('session.activityScheduled')}>
-                    {cronList.map((cron, index) => (
-                        <CronRow key={`${cron.schedule}:${index}`} cron={cron} />
-                    ))}
-                </Section>
-            ) : null}
-
-            {groups.length > 0 ? (
-                <Section label={t('session.backgroundTasks')}>
-                    {groups.map((group) => (
-                        <View key={group.type} style={styles.group}>
-                            <Text style={styles.groupLabel}>{groupLabel(group.type)}</Text>
-                            {group.tasks.map((task) => (
-                                <TaskRow key={task.id} task={task} />
-                            ))}
-                        </View>
                     ))}
                 </Section>
             ) : null}
@@ -210,6 +198,19 @@ export const SessionActivityRail = React.memo(function SessionActivityRail({
                         ))
                         : null}
                 </View>
+            ) : null}
+
+            {groups.length > 0 ? (
+                <Section label={t('session.backgroundTasks')}>
+                    {groups.map((group) => (
+                        <View key={group.type} style={styles.group}>
+                            <Text style={styles.groupLabel}>{groupLabel(group.type)}</Text>
+                            {group.tasks.map((task) => (
+                                <TaskRow key={task.id} task={task} />
+                            ))}
+                        </View>
+                    ))}
+                </Section>
             ) : null}
 
             {empty ? (

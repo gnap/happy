@@ -25,7 +25,7 @@ import { useArchiveCheckoutTab } from '@/hooks/useArchiveCheckoutTab';
 import { Modal } from '@/modal';
 import { gitStatusSync } from '@/sync/gitStatusSync';
 import { sessionAbort } from '@/sync/ops';
-import { storage, useIsDataReady, useLocalSetting, useRealtimeStatus, useSessionDesktop, useSessionGitStatus, useSessionListViewData, useSessionMessages, useSessionOnline, useSessionProjectGitStatus, useSessionRuntimeEntry, useSessionUsage, useSetting } from '@/sync/storage';
+import { storage, useIsDataReady, useLocalSetting, useLocalSettingMutable, useRealtimeStatus, useSessionDesktop, useSessionGitStatus, useSessionListViewData, useSessionMessages, useSessionOnline, useSessionProjectGitStatus, useSessionRuntimeEntry, useSessionUsage, useSetting } from '@/sync/storage';
 import { useSession } from '@/sync/storage';
 import { Session } from '@/sync/storageTypes';
 import { sync } from '@/sync/sync';
@@ -36,7 +36,7 @@ import { tracking, trackMessageSent } from '@/track';
 import { isRunningOnMac } from '@/utils/platform';
 import { useDeviceType, useHasSidebar, useHeaderHeight, useIsLandscape, useIsTablet } from '@/utils/responsive';
 import { useSessionChannel } from '@/hooks/useSessionChannel';
-import { formatPathRelativeToHome, getSessionAvatarId, getSessionName, useSessionStatus } from '@/utils/sessionUtils';
+import { formatPathRelativeToHome, getSessionAvatarId, getSessionName, sessionThinkingIsFresh, useSessionStatus } from '@/utils/sessionUtils';
 import { resolveSessionModelIdentity } from '@/utils/sessionModelLabel';
 import { getActiveGoal } from '@/utils/goalUtils';
 import { checkoutHeaderTitle, findProjectCheckout, worktreePlaceId } from '@/utils/projectHomeList';
@@ -51,6 +51,7 @@ import { Gesture, GestureDetector } from 'react-native-gesture-handler';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useUnistyles } from 'react-native-unistyles';
 import { sessionIsRestarting } from '@/utils/sessionRestart';
+import { sessionRuntimeDisplay } from '@/utils/sessionRuntimeStatus';
 import { log } from '@/log';
 import type { ModelMode, PermissionMode } from '@/components/PermissionModeSelector';
 
@@ -161,7 +162,13 @@ export const SessionView = React.memo((props: { id: string }) => {
      * toggle opens the 340pt pane and the chat takes the full card otherwise.
      */
     const desktopShell = (Platform.OS === 'web' || isRunningOnMac()) && windowWidth >= 1000;
-    const [activityRailOpen, setActivityRailOpen] = React.useState(!desktopShell);
+    const [storedActivityRailOpen, setStoredActivityRailOpen] = useLocalSettingMutable('activityRailOpen');
+    // Visible by default; a reader who closes it keeps it closed across reloads (and opens it
+    // again with the header control).
+    const activityRailOpen = storedActivityRailOpen ?? true;
+    const setActivityRailOpen = React.useCallback((next: boolean | ((open: boolean) => boolean)) => {
+        setStoredActivityRailOpen(typeof next === 'function' ? next(activityRailOpen) : next);
+    }, [activityRailOpen, setStoredActivityRailOpen]);
     const activityRailShown = showActivityRail && activityRailOpen;
     const [railWidth, setRailWidth] = React.useState(desktopShell ? 302 : layout.activityRailWidth);
     const railWidthRef = React.useRef(railWidth);
@@ -304,6 +311,7 @@ export const SessionView = React.memo((props: { id: string }) => {
         const runtimeInFlight = sessionRuntime?.phase === 'Scheduling'
             || sessionRuntime?.phase === 'Starting'
             || sessionRuntime?.phase === 'Restarting';
+        const runtimeDisplay = sessionRuntimeDisplay(sessionRuntime);
         const isLive = isSessionOnline
             || runtimeInFlight
             || (sessionRuntime?.phase === undefined && sessionIsRestarting(session));
@@ -334,10 +342,14 @@ export const SessionView = React.memo((props: { id: string }) => {
             modelLabel: modelIdentity.label ?? selectedModelName,
             modelMismatch: modelIdentity.mismatch,
             isLive,
+            working: sessionThinkingIsFresh(session)
+                && isLive
+                && !sessionIsRestarting(session)
+                && runtimeDisplay === undefined,
             flavor: session.metadata?.flavor || null,
             tintColor: isLive ? '#000' : '#8E8E93'
         };
-    }, [session, sessionUsage?.model, sessionUsage?.modelKey, sessionUsage?.contextModel, waitingForFirstData, sessionId, router, isSessionOnline, sessionRuntime?.phase, sessionChannel, checkoutLocation, checkoutGitStatus]);
+    }, [session, sessionUsage?.model, sessionUsage?.modelKey, sessionUsage?.contextModel, waitingForFirstData, sessionId, router, isSessionOnline, sessionRuntime, sessionChannel, checkoutLocation, checkoutGitStatus]);
 
     const conversationColumn = (
         <View style={{ flex: 1, minWidth: 0 }}>

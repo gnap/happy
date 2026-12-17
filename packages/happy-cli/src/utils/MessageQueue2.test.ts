@@ -46,6 +46,21 @@ describe('MessageQueue2', () => {
         expect(queue.size()).toBe(0);
     });
 
+    it('keeps each App prompt separate so its metadata survives the queue', async () => {
+        const queue = new MessageQueue2<string>(mode => mode);
+        queue.push('prompt a', 'local', { meta: { appMessageId: 'app-a' }, files: [] });
+        queue.push('prompt b', 'local', { meta: { appMessageId: 'app-b' }, files: [] });
+
+        const first = await queue.waitForMessagesAndGetAsString();
+        expect(first?.message).toBe('prompt a');
+        expect((first?.meta as { meta?: { appMessageId?: string } })?.meta?.appMessageId).toBe('app-a');
+        expect(queue.size()).toBe(1);
+
+        const second = await queue.waitForMessagesAndGetAsString();
+        expect(second?.message).toBe('prompt b');
+        expect((second?.meta as { meta?: { appMessageId?: string } })?.meta?.appMessageId).toBe('app-b');
+    });
+
     it('should handle complex mode objects', async () => {
         interface Mode {
             type: string;

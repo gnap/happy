@@ -1,4 +1,4 @@
-import { createHash, randomUUID } from 'node:crypto';
+import { randomUUID } from 'node:crypto';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 
@@ -22,7 +22,7 @@ import { agentPermissionMode, defineAgentTool } from '@slopus/happy-agent-base';
 
 import { ApiClient } from '@/api/api';
 import type { ApiSessionClient } from '@/api/apiSession';
-import { getUserMessageFiles, getUserMessageText, type Metadata, type UserMessage } from '@/api/types';
+import type { Metadata, UserMessage } from '@/api/types';
 import { configuration } from '@/configuration';
 import { getDaemonA2aMessageUri, notifyDaemonSessionStarted } from '@/daemon/controlClient';
 import { initialMachineMetadata } from '@/daemon/run';
@@ -56,7 +56,7 @@ import { HappyHarnessSessionMapper } from './sessionProtocolMapper';
 import { HappyAgentPermissionHandler } from './permissionHandler';
 import { authorizeHappyToolCall, HappyToolSessionAllowlist } from './toolPolicy';
 import { createHappyHarnessTools } from './tools';
-import { happyAttachmentBlocks } from './attachments';
+import { happyUserInputBlocks } from './attachments';
 import { createHappyPlatformTools } from './platformTools';
 import { reconcileSubagentRecords } from './subagentReconcile';
 import { createHappyToolSandbox, type HappyToolSandbox } from './toolSandbox';
@@ -64,6 +64,12 @@ import { createForeignHarnesses, type ForeignPermissionAsker } from './foreignHa
 import { InboxTurnScheduler } from './inboxTurnScheduler';
 import { BridgeTurnTracker } from './bridgeTurnTracker';
 import { BackgroundSubagents, type BackgroundSubagentRecord } from './backgroundSubagents';
+import {
+    happyProfileSignature,
+    registerForeignHarnessProviders,
+    registerHappyProvider,
+    switchHappyHarnessProfile,
+} from './profileRuntime';
 import type { PermissionResult } from '@/utils/BasePermissionHandler';
 
 const SYSTEM_PROMPT = [
@@ -107,20 +113,6 @@ function modelLabel(model: string): string {
 
 function truncateToolText(text: string, max = 30_000): string {
     return text.length <= max ? text : `${text.slice(0, max)}\n…[truncated ${text.length - max} chars]`;
-}
-
-/** Opaque, secret-free identity of the provider environment a message runs under. */
-function providerEnvSignature(env: NodeJS.ProcessEnv): string {
-    const entries = Object.entries(env)
-        .filter(([key, value]) => typeof value === 'string' && (
-            key.startsWith('ANTHROPIC_')
-            || key.startsWith('CLAUDE_CODE_')
-            || key.startsWith('OPENAI_')
-            || key.startsWith('CODEX_')
-            || key.startsWith('AZURE_OPENAI_')
-        ))
-        .sort(([a], [b]) => a.localeCompare(b));
-    return `happy-${createHash('sha256').update(JSON.stringify(entries)).digest('hex').slice(0, 24)}`;
 }
 
 function effortLabel(effort: string): string {
@@ -266,6 +258,12 @@ export async function runHappyAgent(opts: RunHappyAgentOptions): Promise<void> {
             if (verbose) {
                 logger.debug(`[happy-agent] envelope ${envelope.ev.t}${envelope.turn ? ` turn=${envelope.turn}` : ''}`);
             }
+            // Presence covers the foreground turn, not just model output: clients that are not
+            // holding the message log still draw this session as working until turn-end.
+            if (envelope.subagent === undefined) {
+                if (envelope.ev.t === 'turn-start') session.setThinking(true);
+                else if (envelope.ev.t === 'turn-end') session.setThinking(false);
+            }
             session.sendSessionProtocolMessage(envelope);
         }
         if (envelopes.length > 0) {
@@ -401,12 +399,9 @@ export async function runHappyAgent(opts: RunHappyAgentOptions): Promise<void> {
     let foreignHarnesses = createForeignHarnesses(harnessStateRoot, process.env, askForeignPermission);
 
     const providers = new AgentProviders();
-    providers.add(HAPPY_AGENT_PROVIDER_ID, runtime.provider, runtime.kind);
+    registerHappyProvider(providers, runtime);
     const registeredHarnessIds = new Set<string>();
-    for (const harness of foreignHarnesses) {
-        providers.add(harness.id, () => harness.createProvider(process.env), 'foreign');
-        registeredHarnessIds.add(harness.id);
-    }
+    registerForeignHarnessProviders(providers, registeredHarnessIds, foreignHarnesses, () => process.env);
     const allModels = [...runtime.models, ...foreignHarnesses.flatMap((harness) => harness.models)];
     let toolSandbox: HappyToolSandbox | undefined;
     if (sandboxConfig?.enabled) {
@@ -844,7 +839,7 @@ export async function runHappyAgent(opts: RunHappyAgentOptions): Promise<void> {
     }));
 
     let currentModel = runtime.model;
-    let currentProfileSignature = providerEnvSignature(process.env);
+    let currentProfileSignature = happyProfileSignature(process.env);
     let currentEffort = runtime.defaultEffort;
     let currentPermissionMode: AgentPermissionMode | undefined;
     let messageDeliveryChain = Promise.resolve();
@@ -907,39 +902,28 @@ export async function runHappyAgent(opts: RunHappyAgentOptions): Promise<void> {
             inboxScheduler?.peekInbox();
             return;
         }
-        const blocks: SessionInputBlock[] = [];
-        const text = getUserMessageText(message);
-        if (text) {
-            blocks.push({ type: 'text', text });
-        }
-        blocks.push(...happyAttachmentBlocks(getUserMessageFiles(message)));
+        const blocks: SessionInputBlock[] = happyUserInputBlocks(message);
         if (blocks.length === 0) return;
 
         let profileChanged = false;
         if (message.meta?.environmentVariables) {
             applyProfileEnvToProcess(message.meta.environmentVariables);
-            const nextSignature = providerEnvSignature(process.env);
-            if (nextSignature !== currentProfileSignature) {
-                try {
-                    const nextRuntime = await resolveHappyHarnessRuntime(process.env);
-                    providers.remove(HAPPY_AGENT_PROVIDER_ID);
-                    providers.add(HAPPY_AGENT_PROVIDER_ID, nextRuntime.provider, nextRuntime.kind);
-                    runtime = nextRuntime;
-                    currentProfileSignature = nextSignature;
-                    profileChanged = true;
-                    currentModel = nextRuntime.model;
-                    logger.debug(`[happy-agent] profile env changed: provider=${nextRuntime.kind} model=${nextRuntime.model}`);
-                    const refreshedHarnesses = createForeignHarnesses(harnessStateRoot, process.env, askForeignPermission);
-                    for (const harness of refreshedHarnesses) {
-                        if (!registeredHarnessIds.has(harness.id)) {
-                            providers.add(harness.id, () => harness.createProvider(process.env), 'foreign');
-                            registeredHarnessIds.add(harness.id);
-                        }
-                    }
-                    foreignHarnesses = refreshedHarnesses;
-                } catch (error) {
-                    logger.warn(`[happy-agent] could not switch provider from profile env: ${errorMessage(error)}`);
-                }
+            const switched = await switchHappyHarnessProfile({
+                providers,
+                harnessStateRoot,
+                registeredHarnessIds,
+                currentForeignHarnesses: foreignHarnesses,
+                askPermission: askForeignPermission,
+            }, process.env, currentProfileSignature);
+            if (switched.changed) {
+                runtime = switched.runtime;
+                currentProfileSignature = switched.signature;
+                profileChanged = true;
+                currentModel = switched.runtime.model;
+                foreignHarnesses = switched.foreignHarnesses;
+                logger.debug(`[happy-agent] profile env changed: provider=${switched.runtime.kind} model=${switched.runtime.model}`);
+            } else if (switched.error) {
+                logger.warn(`[happy-agent] could not switch provider from profile env: ${switched.error}`);
             }
         }
 

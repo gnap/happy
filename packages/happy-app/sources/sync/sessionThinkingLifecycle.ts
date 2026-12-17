@@ -215,36 +215,16 @@ export function isSessionTurnStartMessageContent(rawContent: unknown): boolean {
 }
 
 /**
- * The envelope's own author. A text event says whether the model produced it or the person did.
+ * The foreground-turn frames a durable message carries.
  *
- * A session-protocol record wraps the envelope either flat (`content.role`) or one level deeper
- * (`content.data.role` for lifecycle frames); both are the same author.
- */
-function sessionEnvelopeRole(rawContent: unknown): string | undefined {
-    if (!rawContent || typeof rawContent !== 'object') {
-        return undefined;
-    }
-    const outer = (rawContent as { role?: unknown; content?: unknown }).content;
-    if (!outer || typeof outer !== 'object') {
-        return typeof (rawContent as { role?: unknown }).role === 'string'
-            ? (rawContent as { role: string }).role
-            : undefined;
-    }
-    const content = outer as { role?: unknown; data?: { role?: unknown } };
-    if (typeof content.role === 'string') return content.role;
-    if (typeof content.data?.role === 'string') return content.data.role;
-    const topRole = (rawContent as { role?: unknown }).role;
-    return typeof topRole === 'string' ? topRole : undefined;
-}
-
-/**
- * The thinking frames a durable message carries.
+ * `thinking` here is the App's one signal that a foreground turn is in flight, so it runs from
+ * turn-start to turn-end and does not flip at intermediate model output. A tool call or streamed
+ * text is part of the same turn; the session list must keep its live marquee and the reader must
+ * keep Stop while the agent is still working. Background-only work is a different state, decided
+ * once no turn is open.
  *
- * Thinking is not a state that is true until something flips it: the model starts generating
- * (turn-start, a tool result) and stops the moment it produces text or a tool call. Every
- * boundary below is one of those events, so a lost presence frame cannot leave the flag stuck —
- * the next durable event moves it. A tool call is the model's **output**, so it ends thinking;
- * the result coming back is what starts the next generation.
+ * Every boundary below is durable, so a lost presence frame cannot leave the flag stuck — the
+ * next event moves it.
  */
 export function getSessionThinkingPatchFromMessageContent(
     rawContent: unknown,
@@ -253,16 +233,11 @@ export function getSessionThinkingPatchFromMessageContent(
     if (!contentType && !dataType && !sessionEventType) {
         return null;
     }
-    const role = sessionEnvelopeRole(rawContent);
 
     const isTaskComplete =
         ((contentType === 'acp' || contentType === 'codex' || contentType === 'cursor') &&
             (dataType === 'task_complete' || dataType === 'turn_aborted')) ||
         sessionEventType === 'turn-end' ||
-        // The model produced something; from here the tools (or the reader) own the turn until
-        // the result comes back.
-        sessionEventType === 'tool-call-start' ||
-        (sessionEventType === 'text' && role === 'agent') ||
         // A legacy `ready` event (what Claude, Codex and Cursor emit when the process can accept
         // work) is the same durable boundary as a turn-end for thinking purposes.
         (contentType === 'event' && dataType === 'ready');
@@ -271,7 +246,8 @@ export function getSessionThinkingPatchFromMessageContent(
         ((contentType === 'acp' || contentType === 'codex' || contentType === 'cursor') &&
             dataType === 'task_started') ||
         sessionEventType === 'turn-start' ||
-        // The result is back in the model's hands; it is generating the next step.
+        // A tool result is a fresh durable boundary inside the turn; refreshing the timestamp
+        // keeps a long turn from aging out while it is still running.
         sessionEventType === 'tool-call-end' ||
         isSummarizingServiceEvent(lifecycleEv);
 

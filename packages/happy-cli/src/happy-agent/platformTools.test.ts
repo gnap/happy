@@ -132,6 +132,39 @@ describe('Happy platform tools', () => {
         expect(calls[0]).toMatchObject({ callId: 'call-1', toolName: 'AskUserQuestion' });
     });
 
+    it('reports denied and cancelled questions without a structured answer', async () => {
+        const workspace = await makeWorkspace();
+        let mode: 'denied' | 'cancelled' | 'unstructured' = 'denied';
+        const tools = createHappyPlatformTools({
+            getSession: () => ({ sessionId: 'session-1' } as never),
+            peerId: 'peer-1',
+            getBridgeToken: () => null,
+            getA2aMessageUri: async () => '',
+            getWorkspacePath: () => workspace,
+            isInboxTurnActive: () => false,
+            requestPermission: async () => {
+                if (mode === 'cancelled') throw new Error('user closed the card');
+                if (mode === 'unstructured') return { decision: 'approved' };
+                return { decision: 'denied' };
+            },
+        });
+        const question = [{
+            question: 'Proceed?',
+            header: 'Action',
+            options: [{ label: 'Yes' }, { label: 'No' }],
+            multiSelect: false,
+        }];
+        const tool = toolNamed(tools, 'AskUserQuestion');
+        expect(await run(tool, { questions: question })).toMatchObject({
+            isError: true,
+            text: 'The person did not answer the question.',
+        });
+        mode = 'cancelled';
+        expect((await run(tool, { questions: question })).text).toContain('user closed the card');
+        mode = 'unstructured';
+        expect((await run(tool, { questions: question })).text).toContain('without a structured response');
+    });
+
     it('fails bridge tools closed until the session has registered', async () => {
         const workspace = await makeWorkspace();
         const session = { sessionId: 'session-1' } as never;

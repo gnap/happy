@@ -68,6 +68,17 @@ Happy session 进程里运行 Happy Agent loop，App 通过现有会话通道同
   `patches/pglite-prisma-adapter+0.7.2.patch` 已应用到 `node_modules`，否则 fresh PGlite
   写入 Bytes 后 `POST /v1/sessions` 会 P2023 失败。
 
+### 已落地（2026-12-17，验证补齐）
+
+- **profile env 切换**：`profileEnv.ts` 清理 `OPENAI_`/`CODEX_`/`AZURE_OPENAI_` 前缀，Claude↔Codex
+  切换不会残留旧 env；`profileRuntime.ts` 抽出 provider 注册/替换、external harness 注册与
+  profile 切换，新增 6 条单测。
+- **单测补齐**：权限模式映射（App↔Agent Base 四模式/旧别名）、附件输入块（text + 图片/非图片）、
+  AskUserQuestion 拒绝/取消/无结构化回答、profile env 切换失败保持旧 provider；CLI 相关 46 条通过。
+- **Live E2E 扩展**：`happy-agent-live.test.ts` 5/5 passed（32.6s），新增 Full Access 模式工具
+  免审批、非图片附件交付、AskUserQuestion 作答，并在真实 running turn 断言 chat header 标题
+  shimmer；截图 `.dev-loop/artifacts/happy-agent-live-*.png`。
+
 ### 仍未做（剩余 scope）
 
 1. **Provider/profile 一致性（用户明确延后）**：`resolveHappyHarnessRuntime` 目前只识别
@@ -75,10 +86,10 @@ Happy session 进程里运行 Happy Agent loop，App 通过现有会话通道同
    `happy-agent` 放行所有 profile；只有 Gemini/Antigravity 等 env 的 profile 会在启动时报错。
    模型目录也只有 env 中当前模型；需要支持其余 provider，或在 App 侧过滤/提示，并补
    per-provider 模型与 effort 目录。
-2. **验证**：live spec 已实跑并通过基础链路（回复、bash 权限 + session allowlist、stop）；
-   仍缺权限模式切换、profile env 中途切换、外部 harness 子 agent、非图片附件、AskUserQuestion、
-   daemon 重启恢复的 App E2E；`runHappyAgent` 主循环已拆出状态机单测，但尚无完整 runner
-   集成测试（profile 切换、外部 harness、附件交付的端到端编排）。
+2. **验证**：live spec 已覆盖回复、bash 权限 + session allowlist、Full Access 模式、非图片附件、
+   AskUserQuestion、stop（5/5 passing）；仍缺 profile env 中途切换、外部 harness 子 agent、daemon
+   重启恢复的 App E2E；`runHappyAgent` 主循环已拆出状态机单测，但尚无完整 runner 集成测试
+   （profile 切换、外部 harness、附件交付的端到端编排）。
 3. **计划/文档同步**：本节为当前事实源；`happy-agent-direct.md` 已关闭；旧 rig 下的
    `happy-agent-harness.md` §5–§8 仅作历史参考。
 

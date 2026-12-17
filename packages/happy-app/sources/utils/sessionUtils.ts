@@ -1,14 +1,13 @@
 import * as React from 'react';
 import { Session } from '@/sync/storageTypes';
 import { useResolvedPermissionIds, useSessionOnline, useSessionRuntimeEntry } from '@/sync/storage';
-import { sessionIsRestarting } from '@/utils/sessionRestart';
 import { sessionRuntimeDisplay, type SessionRuntimeDisplay } from '@/utils/sessionRuntimeStatus';
-import { hasLiveBackgroundWork } from '@/utils/activityTasks';
 import { t } from '@/text';
 import { isThinkingFresh } from '@/utils/sessionThinking';
 import { getExpectedSessionStatus, getExpectedStatusSince } from '@/sync/sessionExpectedStatus';
+import { resolveSessionState, type SessionState } from '@/utils/sessionDisplayState';
+export type { SessionState } from '@/utils/sessionDisplayState';
 
-export type SessionState = 'disconnected' | 'restarting' | 'applying' | 'blocked' | 'thinking' | 'background' | 'waiting' | 'permission_required';
 
 /**
  * Whether the session has a turn running. The state machine below can report
@@ -63,6 +62,7 @@ export function useSessionStatus(session: Session): SessionStatus {
     const hasPermissions = requests
         ? Object.keys(requests).some(id => !resolvedPermissions.has(id))
         : false;
+    const state = resolveSessionState({ session, isOnline, hasPermissions, runtimeDisplay });
 
     const vibingMessage = React.useMemo(() => {
         return vibingMessages[Math.floor(Math.random() * vibingMessages.length)].toLowerCase() + '…';
@@ -82,7 +82,7 @@ export function useSessionStatus(session: Session): SessionStatus {
     // replacement, no process is left to report. Once the session is answering again, its own
     // report is the newer fact — keeping the 90-second grace would label a live conversation
     // "Restarting" long after the new process has registered.
-    if (sessionIsRestarting(session) && !isOnline) {
+    if (state === 'restarting') {
         return {
             state: 'restarting',
             isConnected: isOnline,
@@ -106,7 +106,7 @@ export function useSessionStatus(session: Session): SessionStatus {
      * when nothing is reaching the session, but not as alive: the machine is not working on it
      * any more, and dimming it is what says so.
      */
-    if (runtimeDisplay !== undefined) {
+    if (runtimeDisplay !== undefined && (state === 'applying' || state === 'blocked')) {
         const blocked = runtimeDisplay.kind === 'blocked';
         return {
             state: blocked ? 'blocked' : 'applying',
@@ -120,7 +120,7 @@ export function useSessionStatus(session: Session): SessionStatus {
         };
     }
 
-    if (!isOnline) {
+    if (state === 'disconnected') {
         return {
             state: 'disconnected',
             isConnected: false,
@@ -140,7 +140,7 @@ export function useSessionStatus(session: Session): SessionStatus {
     }
 
     // Check if permission is required
-    if (hasPermissions) {
+    if (state === 'permission_required') {
         return {
             state: 'permission_required',
             isConnected: true,
@@ -153,11 +153,7 @@ export function useSessionStatus(session: Session): SessionStatus {
         };
     }
 
-    const hasBackgroundWork = hasLiveBackgroundWork(
-        session.agentState?.backgroundTasks,
-        session.agentState?.subagents,
-    );
-    if (!sessionThinkingIsFresh(session) && hasBackgroundWork) {
+    if (state === 'background') {
         return {
             state: 'background',
             isConnected: true,
@@ -170,7 +166,7 @@ export function useSessionStatus(session: Session): SessionStatus {
         };
     }
 
-    if (sessionThinkingIsFresh(session)) {
+    if (state === 'thinking') {
         return {
             state: 'thinking',
             isConnected: true,

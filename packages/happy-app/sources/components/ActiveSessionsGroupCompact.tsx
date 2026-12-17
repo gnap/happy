@@ -432,6 +432,14 @@ const CompactSessionRow = React.memo(({ session, selected, showBorder, carded }:
                             {sessionName}
                         </Text>
                     )}
+                    {sessionStatus.state === 'background' ? (
+                        <Ionicons
+                            testID={`session-background-${session.id}`}
+                            name="sync-outline"
+                            size={12}
+                            color="#007AFF"
+                        />
+                    ) : null}
                     {unread && <View testID={`session-unread-${session.id}`} style={styles.unreadDot} />}
                     {(!sessionStatus.isLive || sessionStatus.state === 'waiting')
                         && sessionLastTurnEndAt(session) !== undefined && (

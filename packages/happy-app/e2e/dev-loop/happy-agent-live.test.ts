@@ -84,6 +84,56 @@ test.describe('Happy Agent live', () => {
         await screenshot(page, 'happy-agent-live-allowlist');
     });
 
+    test('runs tools without asking in Full Access mode', async ({ context, page }) => {
+        test.setTimeout(600_000);
+        await openLiveSession(page);
+
+        await page.getByTestId('composer-permission').click();
+        await page.getByTestId('composer-permission-menu').getByText('Full Access', { exact: true }).click();
+        await expect(page.getByTestId('composer-permission')).toContainText('Full Access');
+
+        await send(page, 'Use the bash tool to run exactly `echo HAPPY-AGENT-YOLO-OK` and then reply YOLO-DONE.');
+        await expect(page.getByText("Yes, don't ask again for this tool", { exact: true })).toHaveCount(0);
+        await expect(agentBlocks(page, 'YOLO-DONE').first()).toBeVisible({ timeout: 120_000 });
+        await expect(page.getByTestId('composer-stop-glyph')).toHaveCount(0, { timeout: 60_000 });
+        await screenshot(page, 'happy-agent-live-yolo');
+    });
+
+    test('delivers a non-image attachment to the model', async ({ context, page }) => {
+        test.setTimeout(600_000);
+        await openLiveSession(page);
+
+        const attachmentPath = '/tmp/happy-agent-live-attachment.txt';
+        fs.writeFileSync(attachmentPath, 'HAPPY-ATTACHMENT-CONTENT-42');
+        const chooserPromise = page.waitForEvent('filechooser');
+        await page.getByTestId('composer-attach').click();
+        await page.getByTestId('attach-files').click();
+        const chooser = await chooserPromise;
+        await chooser.setFiles(attachmentPath);
+        await expect(page.getByText('happy-agent-live-attachment.txt')).toBeVisible({ timeout: 30_000 });
+
+        await send(page, 'Read the attached file with the read_file tool and reply with the exact token it contains.');
+        await expect(agentBlocks(page, 'HAPPY-ATTACHMENT-CONTENT-42').first()).toBeVisible({ timeout: 120_000 });
+        await expect(page.getByTestId('composer-stop-glyph')).toHaveCount(0, { timeout: 60_000 });
+        await screenshot(page, 'happy-agent-live-attachment');
+    });
+
+    test('asks a question through AskUserQuestion and returns the answer', async ({ context, page }) => {
+        test.setTimeout(600_000);
+        await openLiveSession(page);
+
+        await send(
+            page,
+            'Use the AskUserQuestion tool to ask exactly "Which option should I pick?" with two options: "Alpha" and "Beta". After I answer, reply exactly PICKED=<the selected label>.',
+        );
+        await expect(page.getByText('Which option should I pick?').first()).toBeVisible({ timeout: 120_000 });
+        await page.getByText('Alpha', { exact: true }).click();
+        await page.getByText('Submit Answer', { exact: true }).click();
+        await expect(agentBlocks(page, 'PICKED=Alpha').first()).toBeVisible({ timeout: 120_000 });
+        await expect(page.getByTestId('composer-stop-glyph')).toHaveCount(0, { timeout: 60_000 });
+        await screenshot(page, 'happy-agent-live-question');
+    });
+
     test('stops a running turn', async ({ context, page }) => {
         test.setTimeout(600_000);
         await openLiveSession(page);
@@ -91,6 +141,13 @@ test.describe('Happy Agent live', () => {
         await send(page, 'Write out the numbers from 1 to 5000, one per line. Then reply STOP-MARKER.');
         const action = page.getByTestId('composer-primary-action');
         await expect(page.getByTestId('composer-stop-glyph')).toBeVisible({ timeout: 60_000 });
+        // The chat header title carries the live sheen for the whole foreground turn, not only
+        // while the model is generating its first token.
+        await expect.poll(async () => page.getByTestId('chat-title').evaluate((element) =>
+            Array.from(element.querySelectorAll('*')).some((node) =>
+                getComputedStyle(node).backgroundImage.includes('linear-gradient'),
+            ),
+        ), { timeout: 10_000 }).toBe(true);
         const box = await action.boundingBox();
         expect(box).not.toBeNull();
         await page.mouse.move(box!.x + box!.width / 2, box!.y + box!.height / 2);

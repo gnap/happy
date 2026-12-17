@@ -342,6 +342,13 @@ export default function RootLayout() {
                 }}
             />
             <Stack.Screen
+                name="dev/session-status"
+                options={{
+                    headerTitle: 'Session Status Fixture',
+                    headerShown: false,
+                }}
+            />
+            <Stack.Screen
                 name="dev/shimmer-demo"
                 options={{
                     headerTitle: 'Shimmer View Demo',

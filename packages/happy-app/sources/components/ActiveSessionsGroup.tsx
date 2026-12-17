@@ -563,7 +563,7 @@ const CompactSessionRow = React.memo(({ session, selected, showBorder, carded, s
                             {sessionName}
                         </Text>
                     )}
-                    <SessionRowStatusIndicators session={session} needsRestart={needsRestart} />
+                    <SessionRowStatusIndicators session={session} needsRestart={needsRestart} state={sessionStatus.state} />
                     {unread && <View testID={`session-unread-${session.id}`} style={styles.unreadDot} />}
                     {!sidebar
                         && (!sessionStatus.isLive || sessionStatus.state === 'waiting')
@@ -584,6 +584,7 @@ const CompactSessionRow = React.memo(({ session, selected, showBorder, carded, s
                     a state worth naming gets the line. */}
                 {!sidebar && sessionStatus.shouldShowStatus
                     && !thinking
+                    && sessionStatus.state !== 'background'
                     && !(carded && sessionStatus.state === 'disconnected') && (
                     <View style={styles.statusRow}>
                         <View style={styles.statusDotContainer}>

@@ -121,7 +121,7 @@ export default function ActivityRailDemo() {
                     Populated working tree, goal, scheduled work, background tasks and sub-agents.
                 </Text>
                 <Text style={{ color: theme.colors.textSecondary, marginTop: 24, fontSize: 13 }}>
-                    Changes first, then the goal, scheduled work and volatile sections. Long-press
+                    Changes first, then the goal, scheduled work, agents and background tasks. Long-press
                     the composer badges on a phone to open the same rail as a drawer.
                 </Text>
             </View>
