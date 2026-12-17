@@ -627,6 +627,7 @@ export async function runHappyAgent(opts: RunHappyAgentOptions): Promise<void> {
                 text: '',
                 error: undefined,
             };
+            const modelId = modelLabel(model);
             childAgents.set(childId, childEntry);
             session.updateSubagent({
                 id: childId,
@@ -636,7 +637,9 @@ export async function runHappyAgent(opts: RunHappyAgentOptions): Promise<void> {
                 status: 'running',
                 startedAt: childEntry.startedAt,
                 updatedAt: childEntry.startedAt,
-                model: modelLabel(model),
+                prompt: args.prompt,
+                startModel: modelId,
+                model: modelId,
             });
             sendEnvelopes(childMapper.startSession());
 
@@ -661,7 +664,9 @@ export async function runHappyAgent(opts: RunHappyAgentOptions): Promise<void> {
                     status: 'completed',
                     startedAt: childEntry.startedAt,
                     updatedAt: Date.now(),
-                    model: modelLabel(model),
+                    prompt: args.prompt,
+                    startModel: modelId,
+                    model: modelId,
                 });
                 sendEnvelopes([createEnvelope('agent', { t: 'stop' }, { subagent: childId, taskCall })]);
                 return output;
@@ -676,7 +681,9 @@ export async function runHappyAgent(opts: RunHappyAgentOptions): Promise<void> {
                     status: aborted ? 'interrupted' : 'failed',
                     startedAt: childEntry.startedAt,
                     updatedAt: Date.now(),
-                    model: modelLabel(model),
+                    prompt: args.prompt,
+                    startModel: modelId,
+                    model: modelId,
                 });
                 if (childMapper.hasOpenTurn()) {
                     sendEnvelopes(childMapper.endTurn(aborted ? 'cancelled' : 'failed', {

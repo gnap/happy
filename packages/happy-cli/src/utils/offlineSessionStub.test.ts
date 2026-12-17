@@ -189,6 +189,48 @@ describe('offline session stub', () => {
         });
     });
 
+    it('publishes Claude sub-agent prompt and launch/actual model metadata without putting the prompt in the log', () => {
+        const stub = createOfflineSessionStub({ tag: TAG, sessionUid: UID, site: 'machine-1', encryptionKey: KEY, encryptionVariant: 'legacy' });
+        stub.sendClaudeSessionMessage({
+            type: 'assistant',
+            uuid: 'a-task-parent',
+            message: {
+                role: 'assistant',
+                model: 'claude-opus-5-5',
+                content: [{
+                    type: 'tool_use',
+                    id: 'task-call-1',
+                    name: 'Task',
+                    input: { description: 'Audit', prompt: 'Audit the parser for edge cases' },
+                }],
+            },
+        } as never);
+        stub.sendClaudeSessionMessage({
+            type: 'assistant',
+            uuid: 'a-task-child',
+            parent_tool_use_id: 'task-call-1',
+            message: {
+                role: 'assistant',
+                model: 'claude-sonnet-4-5',
+                content: [{ type: 'text', text: 'checking' }],
+            },
+        } as never);
+
+        const record = stub.getAgentState()?.subagents?.[0];
+        expect(record).toMatchObject({
+            prompt: 'Audit the parser for edge cases',
+            startModel: 'claude-opus-5-5',
+            model: 'claude-sonnet-4-5',
+        });
+        const streams = listSessionSubagents({ tag: TAG, site: 'machine-1' });
+        expect(streams).toHaveLength(1);
+        expect(streams[0]).toMatchObject({
+            startModel: 'claude-opus-5-5',
+            model: 'claude-sonnet-4-5',
+        });
+        expect(JSON.stringify(streams)).not.toContain('Audit the parser for edge cases');
+    });
+
     it('hands queued messages to the reconnected client as identical ciphertext', async () => {
         const stub = createOfflineSessionStub({ tag: TAG, sessionUid: UID, site: 'machine-1', encryptionKey: KEY, encryptionVariant: 'legacy' });
         stub.sendSessionProtocolMessage(envelope('env-1', 'one') as never);

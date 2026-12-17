@@ -5,6 +5,7 @@ import { createId, isCuid } from '@paralleldrive/cuid2';
 import {
     closeClaudeTurnWithStatus,
     mapClaudeLogMessageToSessionEnvelopes,
+    takeClaudeSubagentMetadata,
     type ClaudeSessionProtocolState,
 } from './sessionProtocolMapper';
 
@@ -482,6 +483,74 @@ describe('mapClaudeLogMessageToSessionEnvelopes', () => {
         const sessionSubagent = state.providerSubagentToSessionSubagent?.get('agent-call-1');
         expect(sessionSubagent).toBeDefined();
         expect(state.taskCallBySubagent?.get(sessionSubagent!)).toBe('task-create-call-1');
+    });
+
+    it('collects hidden Task launch prompt, inherited startup model and the child actual model', () => {
+        const state: ClaudeSessionProtocolState = { currentTurnId: 'turn-1' };
+        mapClaudeLogMessageToSessionEnvelopes({
+            type: 'assistant',
+            uuid: 'a-task-1',
+            message: {
+                role: 'assistant',
+                model: 'claude-opus-5-5',
+                content: [{
+                    type: 'tool_use',
+                    id: 'task-1',
+                    name: 'Task',
+                    input: { description: 'Audit', prompt: 'Audit the parser for edge cases' },
+                }],
+            },
+        } as any, state);
+
+        const streamId = state.providerSubagentToSessionSubagent?.get('task-1');
+        expect(streamId).toBeDefined();
+        expect(takeClaudeSubagentMetadata(state)).toEqual([{
+            id: streamId,
+            prompt: 'Audit the parser for edge cases',
+            startModel: 'claude-opus-5-5',
+        }]);
+
+        mapClaudeLogMessageToSessionEnvelopes({
+            type: 'assistant',
+            uuid: 'a-task-child',
+            parent_tool_use_id: 'task-1',
+            message: {
+                role: 'assistant',
+                model: 'claude-sonnet-4-5',
+                content: [{ type: 'text', text: 'checking' }],
+            },
+        } as any, state);
+
+        expect(takeClaudeSubagentMetadata(state)).toEqual([{
+            id: streamId,
+            prompt: 'Audit the parser for edge cases',
+            startModel: 'claude-opus-5-5',
+            model: 'claude-sonnet-4-5',
+        }]);
+    });
+
+    it('lets an explicit Agent model override the inherited main model', () => {
+        const state: ClaudeSessionProtocolState = { currentTurnId: 'turn-1' };
+        mapClaudeLogMessageToSessionEnvelopes({
+            type: 'assistant',
+            uuid: 'a-agent-model',
+            message: {
+                role: 'assistant',
+                model: 'claude-opus-5-5',
+                content: [{
+                    type: 'tool_use',
+                    id: 'agent-1',
+                    name: 'Agent',
+                    input: { description: 'Audit', prompt: 'Audit it', model: 'sonnet' },
+                }],
+            },
+        } as any, state);
+        const streamId = state.providerSubagentToSessionSubagent?.get('agent-1');
+        expect(takeClaudeSubagentMetadata(state)).toEqual([{
+            id: streamId,
+            prompt: 'Audit it',
+            startModel: 'sonnet',
+        }]);
     });
 
     it('marks a turn opened by a synthetic tool round', () => {

@@ -1213,7 +1213,10 @@ test('a sub-agent opens as a read-only chat and falls back to the session channe
     await expect(page.getByTestId('subagent-chat')).toBeVisible({ timeout: 60_000 });
     await expect(page.getByTestId('subagent-meta-identity')).toContainText('Explore');
     await expect(page.getByTestId('subagent-meta-identity')).toContainText('claude-sonnet-4-5');
+    await expect(page.getByTestId('subagent-model-fallback')).toContainText('claude-opus-5-5');
+    await expect(page.getByTestId('subagent-model-fallback')).toContainText('claude-sonnet-4-5');
     await expect(page.getByTestId('subagent-meta-status')).toContainText('Completed');
+    await expect(page.getByTestId('subagent-prompt')).toContainText('Audit the parser for edge cases');
     await expect(page.getByText('I am checking the parser edge cases.')).toBeVisible();
     await expect(page.getByTestId('subagent-read-only-note')).toContainText('Read-only conversation');
     await expect(page.getByText('Audit the parser', { exact: true }).last()).toBeVisible();

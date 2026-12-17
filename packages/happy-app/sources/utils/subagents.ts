@@ -15,6 +15,11 @@ export type SubagentInfo = {
     id: string;
     description?: string;
     agentType?: string;
+    /** The task prompt that started it, when the CLI published one in agentState. */
+    prompt?: string;
+    /** The model it started on (requested or inherited from the parent). */
+    startModel?: string;
+    /** The latest actual model the provider reported running it. */
     model?: string;
     status?: string;
     taskCall?: string;
@@ -56,6 +61,8 @@ export function mergeSubagents(
             id: record.id,
             description: text(record.description, stream?.description),
             agentType: text(record.agentType, stream?.agentType),
+            prompt: text(record.prompt),
+            startModel: text(record.startModel, stream?.startModel),
             model: text(record.model, stream?.model),
             status: text(record.status, stream?.status),
             taskCall: text(record.taskCall, stream?.taskCall),
@@ -81,6 +88,7 @@ export function mergeSubagents(
             id: stream.subagent,
             description: text(stream.description),
             agentType: text(stream.agentType),
+            startModel: text(stream.startModel),
             model: text(stream.model),
             status: terminal ? streamStatus : undefined,
             taskCall: text(stream.taskCall),
@@ -135,6 +143,93 @@ export function groupSubagentsByActivity(rows: readonly SubagentInfo[]): {
             || a.id.localeCompare(b.id)
         ));
     return { active, waiting, finished };
+}
+
+/**
+ * The prompt of the tool call that spawned a sub-agent, for records written before the CLI
+ * published `prompt` beside the sub-agent (or by a provider whose card already carries it).
+ *
+ * Searches the reduced transcript tree because a card may be nested under a parent tool row.
+ */
+export function findSubagentPrompt(
+    messages: readonly {
+        kind: string;
+        tool?: { callId?: string; input?: unknown };
+        children?: readonly unknown[];
+    }[],
+    taskCall: string | undefined,
+): string | undefined {
+    if (!taskCall) return undefined;
+    for (const message of messages) {
+        if (message.kind === 'tool-call' && message.tool) {
+            if (message.tool.callId === taskCall) {
+                const input = message.tool.input;
+                if (input && typeof input === 'object' && !Array.isArray(input)) {
+                    const prompt = (input as { prompt?: unknown }).prompt;
+                    if (typeof prompt === 'string' && prompt.trim().length > 0) {
+                        return prompt;
+                    }
+                }
+            }
+            if (Array.isArray(message.children) && message.children.length > 0) {
+                const nested = findSubagentPrompt(message.children as typeof messages, taskCall);
+                if (nested !== undefined) return nested;
+            }
+        }
+    }
+    return undefined;
+}
+
+/**
+ * Whether two model names describe the same model.
+ *
+ * A launch request may be an alias (`sonnet`), include a provider prefix, carry a dated suffix,
+ * or differ only in the optional `[1m]` tag from the provider's reported name. Anything else is a
+ * real change — the model that answered is not the one the child started on.
+ */
+export function sameSubagentModel(a: string, b: string): boolean {
+    const left = modelBaseName(a);
+    const right = modelBaseName(b);
+    if (left.length === 0 || right.length === 0) {
+        return true;
+    }
+    if (left === right) {
+        return true;
+    }
+    for (const family of ['sonnet', 'opus', 'haiku', 'fable']) {
+        if ((left === family && right.includes(family)) || (right === family && left.includes(family))) {
+            return true;
+        }
+    }
+    return false;
+}
+
+function modelBaseName(name: string): string {
+    let normalized = name.trim().toLowerCase().replace(/\[[^\]]*\]$/, '');
+    const slash = normalized.lastIndexOf('/');
+    if (slash >= 0) {
+        normalized = normalized.slice(slash + 1);
+    }
+    return normalized.replace(/-\d{8}$/, '');
+}
+
+/**
+ * What the UI draws for a sub-agent's model, and whether it moved since launch.
+ *
+ * The label is the actual provider-reported model when known, otherwise the startup model.
+ * `fallback` is present only when both are known and disagree (aliases aside).
+ */
+export function resolveSubagentModel(info: Pick<SubagentInfo, 'model' | 'startModel'>): {
+    label?: string;
+    fallback?: { from: string; to: string };
+} {
+    const model = text(info.model);
+    const startModel = text(info.startModel);
+    const label = model ?? startModel;
+    if (model !== undefined && startModel !== undefined && !sameSubagentModel(startModel, model)) {
+        return { label, fallback: { from: startModel, to: model } };
+    }
+    return { label };
 }
 
 export type SubagentStatusKey =

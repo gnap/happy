@@ -49,6 +49,20 @@ export type ClaudeSessionProtocolState = {
      * is what keeps the App from reprocessing them block by block.
      */
     lastUsageMessageId?: string;
+    /** Latest model reported on a main-thread assistant record; the default model a Task inherits. */
+    lastMainModel?: string;
+    /** Prompt and startup/current model per sub-agent id, collected for the sub-agent registry. */
+    subagentMetadata?: Map<string, ClaudeSubagentMetadata>;
+    /** Sub-agent metadata ids that changed since the last drain. */
+    dirtySubagentMetadata?: Set<string>;
+};
+
+/** Sub-agent launch metadata the mapper reads from records the App never sees (hidden Task cards). */
+export type ClaudeSubagentMetadata = {
+    id: string;
+    prompt?: string;
+    startModel?: string;
+    model?: string;
 };
 
 type ClaudeMapperResult = {
@@ -530,6 +544,79 @@ function pickTaskPrompt(input: unknown): string | undefined {
     return normalized.length > 0 ? normalized : undefined;
 }
 
+function pickTaskModel(input: unknown): string | undefined {
+    if (!input || typeof input !== 'object' || Array.isArray(input)) {
+        return undefined;
+    }
+    const model = (input as { model?: unknown }).model;
+    if (typeof model !== 'string') {
+        return undefined;
+    }
+    const trimmed = model.trim();
+    return trimmed.length > 0 ? trimmed : undefined;
+}
+
+function getSubagentMetadata(state: ClaudeSessionProtocolState): Map<string, ClaudeSubagentMetadata> {
+    if (!state.subagentMetadata) {
+        state.subagentMetadata = new Map<string, ClaudeSubagentMetadata>();
+    }
+    return state.subagentMetadata;
+}
+
+function getDirtySubagentMetadata(state: ClaudeSessionProtocolState): Set<string> {
+    if (!state.dirtySubagentMetadata) {
+        state.dirtySubagentMetadata = new Set<string>();
+    }
+    return state.dirtySubagentMetadata;
+}
+
+/**
+ * Record prompt/model facts the App otherwise never sees. Prompt and startup model are fixed at
+ * launch; `model` is the provider's latest report and can move when a child falls back.
+ */
+function noteSubagentMetadata(
+    state: ClaudeSessionProtocolState,
+    subagent: string | undefined,
+    patch: { prompt?: string; startModel?: string; model?: string },
+): void {
+    if (!subagent) return;
+    const metadata = getSubagentMetadata(state);
+    const previous = metadata.get(subagent) ?? { id: subagent };
+    const prompt = previous.prompt ?? patch.prompt;
+    const startModel = previous.startModel ?? patch.startModel;
+    const model = patch.model ?? previous.model;
+    const next: ClaudeSubagentMetadata = {
+        id: subagent,
+        ...(prompt !== undefined ? { prompt } : {}),
+        ...(startModel !== undefined ? { startModel } : {}),
+        ...(model !== undefined ? { model } : {}),
+    };
+    if (previous.prompt === next.prompt
+        && previous.startModel === next.startModel
+        && previous.model === next.model) {
+        return;
+    }
+    metadata.set(subagent, next);
+    getDirtySubagentMetadata(state).add(subagent);
+}
+
+/**
+ * Drain sub-agent metadata changed while mapping the last record. The API client merges these
+ * into its SubagentRegistry before publishing envelopes, so the log carries the same model.
+ */
+export function takeClaudeSubagentMetadata(state: ClaudeSessionProtocolState): ClaudeSubagentMetadata[] {
+    const dirty = state.dirtySubagentMetadata;
+    if (!dirty || dirty.size === 0) return [];
+    const metadata = getSubagentMetadata(state);
+    const updates: ClaudeSubagentMetadata[] = [];
+    for (const id of dirty) {
+        const update = metadata.get(id);
+        if (update) updates.push(update);
+    }
+    dirty.clear();
+    return updates;
+}
+
 function pickTaskTitle(input: unknown): string | undefined {
     if (!input || typeof input !== 'object' || Array.isArray(input)) {
         return undefined;
@@ -926,6 +1013,15 @@ function mapClaudeLogMessageToSessionEnvelopesInternal(
         const claudeUuid = pickUuid(message);
         const taskCallId = subagent ? getTaskCallBySubagent(state).get(subagent) : undefined;
         maybeEmitSubagentStart(state, turnId, subagent, envelopes);
+        const rawModel = typeof message.message?.model === 'string' ? message.message.model.trim() : '';
+        const assistantModel = rawModel.length > 0 && rawModel !== '<synthetic>' ? rawModel : undefined;
+        if (providerSubagent) {
+            if (subagent && assistantModel) {
+                noteSubagentMetadata(state, subagent, { model: assistantModel });
+            }
+        } else if (assistantModel) {
+            state.lastMainModel = assistantModel;
+        }
         const blocks = Array.isArray(message.message?.content) ? message.message.content : [];
         // Usage rides on the first envelope this record produces (see pendingInferenceUsage).
         const pendingUsage = pendingInferenceUsage(state, message, providerSubagent);
@@ -959,7 +1055,13 @@ function mapClaudeLogMessageToSessionEnvelopesInternal(
                 const args = toToolArgs(block.input);
                 const title = toolTitle(name, block.input);
                 const sessionSubagentForCall = ensureSessionSubagentIdForProviderSubagent(state, call);
+                const launchPrompt = pickTaskPrompt(block.input);
+                const launchModel = pickTaskModel(block.input) ?? assistantModel ?? state.lastMainModel;
                 if (name === 'Task') {
+                    noteSubagentMetadata(state, sessionSubagentForCall, {
+                        ...(launchPrompt !== undefined ? { prompt: launchPrompt } : {}),
+                        ...(launchModel !== undefined ? { startModel: launchModel } : {}),
+                    });
                     getHiddenParentToolCalls(state).add(call);
                     continue;
                 }
@@ -999,10 +1101,14 @@ function mapClaudeLogMessageToSessionEnvelopesInternal(
                 // Agent: setup subagent tracking so child messages link via taskCall.
                 // Hide the card only when a TaskCreate exists to remap children to.
                 if (name === 'Agent') {
-                    const prompt = pickTaskPrompt(block.input);
+                    const prompt = launchPrompt;
                     if (prompt) {
                         queueTaskPromptSubagent(state, prompt, call);
                     }
+                    noteSubagentMetadata(state, sessionSubagentForCall, {
+                        ...(prompt !== undefined ? { prompt } : {}),
+                        ...(launchModel !== undefined ? { startModel: launchModel } : {}),
+                    });
                     setSubagentTitle(state, sessionSubagentForCall, pickTaskTitle(block.input) ?? prompt);
                     const mappedTaskCall = state.lastTaskCreateCallId ?? call;
                     getTaskCallBySubagent(state).set(sessionSubagentForCall, mappedTaskCall);
@@ -1055,6 +1161,14 @@ function mapClaudeLogMessageToSessionEnvelopesInternal(
                 // Don't emit the sub-agent prompt as a visible text bubble in the
                 // main conversation.  The prompt is internal metadata for the
                 // delegation — the user shouldn't see it as a standalone message.
+                // Keep it beside the sub-agent record when the Task card was hidden and its input
+                // was never mapped to the App.
+                if (subagent) {
+                    const prompt = normalizePrompt(message.message.content);
+                    if (prompt.length > 0) {
+                        noteSubagentMetadata(state, subagent, { prompt });
+                    }
+                }
                 if (!isKnownTaskPrompt(state, message.message.content)) {
                     const turnId: string | undefined = providerSubagent && state.currentTurnId === null
                         ? undefined

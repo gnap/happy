@@ -18,6 +18,7 @@ import {
     formatSubagentDuration,
     groupSubagentsByActivity,
     mergeSubagents,
+    resolveSubagentModel,
     subagentElapsedMs,
     subagentStatusKey,
     type SubagentInfo,
@@ -293,7 +294,12 @@ function SubagentInfoRow({ info, onPress, active = false }: { info: SubagentInfo
         ? (runningStartedAt !== null ? runningSeconds * 1000 : undefined)
         : subagentElapsedMs(info, Date.now());
     const statusKey = subagentStatusKey(info.status);
-    const identity = [info.agentType, info.model].filter(Boolean).join(' · ');
+    const model = resolveSubagentModel(info);
+    const identity = [
+        info.agentType,
+        model.label,
+        model.fallback ? t('session.subagentModelFallbackShort') : undefined,
+    ].filter(Boolean).join(' · ');
     const meta = [
         statusKey ? t(statusKey) : undefined,
         elapsedMs !== undefined ? formatSubagentDuration(elapsedMs) : undefined,

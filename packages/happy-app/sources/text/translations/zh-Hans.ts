@@ -359,6 +359,8 @@ export const zhHans: TranslationStructure = {
 
         subagentStatusPaused: '已暂停',
         subagentReadOnly: "只读对话",
+        subagentModelFallback: ({ from, to }: { from: string; to: string }) => `降级：${from} → ${to}`,
+        subagentModelFallbackShort: '降级',
         subagentEmptyTitle: "暂无对话记录",
         subagentEmptyDescription: "该子代理还没有记录消息。",
         subagentUnavailableTitle: "无法获取对话记录",

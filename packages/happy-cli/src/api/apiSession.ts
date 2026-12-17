@@ -25,6 +25,7 @@ import {
     closeClaudeTurnWithStatus,
     mapClaudeLogMessageToSessionEnvelopes,
     suppressNextUserText,
+    takeClaudeSubagentMetadata,
     type ClaudeSessionProtocolState,
 } from '@/claude/utils/sessionProtocolMapper';
 import { InvalidateSync } from '@/utils/sync';
@@ -2072,6 +2073,15 @@ export class ApiSessionClient extends EventEmitter {
     sendClaudeSessionMessage(body: RawJSONLines): void | Promise<void> {
         const mapped = mapClaudeLogMessageToSessionEnvelopes(body, this.claudeSessionProtocolState);
         this.claudeSessionProtocolState.currentTurnId = mapped.currentTurnId;
+        // Prompt/model facts come from parent Task/Agent blocks and child assistant records;
+        // merge them before publishing so the mirror on the first envelope already has them.
+        for (const metadata of takeClaudeSubagentMetadata(this.claudeSessionProtocolState)) {
+            this.updateSubagentById(metadata.id, {
+                ...(metadata.prompt !== undefined ? { prompt: metadata.prompt } : {}),
+                ...(metadata.startModel !== undefined ? { startModel: metadata.startModel } : {}),
+                ...(metadata.model !== undefined ? { model: metadata.model } : {}),
+            });
+        }
         for (const envelope of mapped.envelopes) {
             this.sendSessionProtocolMessage(envelope);
             // Mirror the latest /goal status into agentState so a client can query
@@ -2659,6 +2669,12 @@ export class ApiSessionClient extends EventEmitter {
     updateSubagent(record: import('./types').SubagentState): void {
         this.ensureSubagentTracking();
         this.subagents.upsert(record);
+    }
+
+    /** Merge mapper-derived launch/actual model metadata into one sub-agent by stream id. */
+    updateSubagentById(id: string, patch: SubagentPatch): void {
+        this.ensureSubagentTracking();
+        this.subagents.updateById(id, patch);
     }
 
     /** Join provider task metadata to a sub-agent stream by the tool call that spawned it. */

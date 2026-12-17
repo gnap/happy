@@ -635,6 +635,12 @@ export async function runCodex(opts: {
         taskCall?: string;
         description: string;
         agentType?: string;
+        /** The prompt that spawned the collaborator; follow-up messages do not replace it. */
+        prompt?: string;
+        /** The first reported model; compared with `model` to notice a fallback. */
+        startModel?: string;
+        /** The collaborator's latest provider-reported model. */
+        model?: string;
         status: 'running' | 'completed' | 'failed' | 'interrupted';
         startedAt: number;
         started: boolean;
@@ -653,6 +659,9 @@ export async function runCodex(opts: {
             id: track.id,
             ...(track.taskCall !== undefined ? { taskCall: track.taskCall } : {}),
             ...(track.agentType !== undefined ? { agentType: track.agentType } : {}),
+            ...(track.prompt !== undefined ? { prompt: track.prompt } : {}),
+            ...(track.startModel !== undefined ? { startModel: track.startModel } : {}),
+            ...(track.model !== undefined ? { model: track.model } : {}),
             description: track.description,
             status: track.status,
             startedAt: track.startedAt,
@@ -762,13 +771,17 @@ export async function runCodex(opts: {
                 continue;
             }
             const existing = codexSubagents.get(agentId);
-            const agentType = existing?.agentType ?? model;
+            // The model gets its own field now; keeping it as agentType too drew it twice in the
+            // App's identity line ("gpt-… · gpt-…").
+            const agentType = existing?.agentType;
             const track = existing ?? {
                 id: agentId,
                 providerKey: taskCall ?? id,
                 ...(taskCall !== undefined ? { taskCall } : {}),
                 description: agentDescription(prompt, `${tool} · ${agentId.slice(0, 8)}`),
                 ...(agentType !== undefined ? { agentType } : {}),
+                ...(prompt !== undefined ? { prompt } : {}),
+                ...(model !== undefined ? { startModel: model, model } : {}),
                 status: 'running' as const,
                 startedAt: Date.now(),
                 started: false,
@@ -782,6 +795,13 @@ export async function runCodex(opts: {
                 }
                 if (existing.taskCall === undefined && taskCall !== undefined) {
                     existing.taskCall = taskCall;
+                }
+                if (prompt !== undefined && existing.prompt === undefined) {
+                    existing.prompt = prompt;
+                }
+                if (model !== undefined) {
+                    existing.startModel ??= model;
+                    existing.model = model;
                 }
             }
             // A resumed agent is live again; its stream needs a new start after the stop that
@@ -809,8 +829,9 @@ export async function runCodex(opts: {
             }
             return;
         }
-        const agentType = existing?.agentType
-            ?? (typeof msg.model === 'string' ? msg.model : undefined);
+        const model = typeof msg.model === 'string' ? msg.model : undefined;
+        const prompt = typeof msg.prompt === 'string' ? msg.prompt : undefined;
+        const agentType = existing?.agentType;
         const agentPath = typeof msg.agent_path === 'string'
             ? msg.agent_path
             : typeof msg.agentPath === 'string' ? msg.agentPath : undefined;
@@ -819,6 +840,8 @@ export async function runCodex(opts: {
             providerKey: agentThreadId,
             description: agentDescription(agentPath, `Sub-agent ${id.slice(0, 8)}`),
             ...(agentType !== undefined ? { agentType } : {}),
+            ...(prompt !== undefined ? { prompt } : {}),
+            ...(model !== undefined ? { startModel: model, model } : {}),
             status: 'running' as const,
             startedAt: Date.now(),
             started: false,
@@ -826,8 +849,17 @@ export async function runCodex(opts: {
         };
         if (existing === undefined) {
             codexSubagents.set(id, track);
-        } else if (existing.providerKey === undefined) {
-            existing.providerKey = agentThreadId;
+        } else {
+            if (existing.providerKey === undefined) {
+                existing.providerKey = agentThreadId;
+            }
+            if (prompt !== undefined && existing.prompt === undefined) {
+                existing.prompt = prompt;
+            }
+            if (model !== undefined) {
+                existing.startModel ??= model;
+                existing.model = model;
+            }
         }
         if (track.stopped) {
             track.stopped = false;

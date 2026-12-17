@@ -357,6 +357,8 @@ export const ca: TranslationStructure = {
 
         subagentStatusPaused: 'En pausa',
         subagentReadOnly: "Conversa només de lectura",
+        subagentModelFallback: ({ from, to }: { from: string; to: string }) => `Reserva: ${from} → ${to}`,
+        subagentModelFallbackShort: 'Reserva',
         subagentEmptyTitle: "Encara no hi ha transcripció",
         subagentEmptyDescription: "Aquest subagent no té missatges registrats.",
         subagentUnavailableTitle: "Transcripció no disponible",

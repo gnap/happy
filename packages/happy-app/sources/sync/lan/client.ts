@@ -570,6 +570,7 @@ export async function fetchSessionSubagents(
             ...(typeof item.description === 'string' && item.description ? { description: item.description } : {}),
             ...(typeof item.agentType === 'string' && item.agentType ? { agentType: item.agentType } : {}),
             ...(typeof item.status === 'string' && item.status ? { status: item.status } : {}),
+            ...(typeof item.startModel === 'string' && item.startModel ? { startModel: item.startModel } : {}),
             ...(typeof item.model === 'string' && item.model ? { model: item.model } : {}),
         }));
 }

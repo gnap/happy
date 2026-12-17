@@ -58,7 +58,7 @@ import {
     type UserMessage,
 } from '@/api/types';
 import { RpcHandlerManager } from '@/api/rpc/RpcHandlerManager';
-import { mapClaudeLogMessageToSessionEnvelopes, type ClaudeSessionProtocolState } from '@/claude/utils/sessionProtocolMapper';
+import { mapClaudeLogMessageToSessionEnvelopes, takeClaudeSubagentMetadata, type ClaudeSessionProtocolState } from '@/claude/utils/sessionProtocolMapper';
 import { forwardSessionEventToDaemon } from '@/daemon/unixSocketClient';
 import { logger } from '@/ui/logger';
 import { createEnvelope, type SessionEnvelope } from '@slopus/happy-wire';
@@ -220,6 +220,13 @@ class OfflineSessionStub extends EventEmitter {
         // shape a reconnected client would have written.
         const mapped = mapClaudeLogMessageToSessionEnvelopes(body, this.claudeSessionProtocolState);
         this.claudeSessionProtocolState.currentTurnId = mapped.currentTurnId;
+        for (const metadata of takeClaudeSubagentMetadata(this.claudeSessionProtocolState)) {
+            this.updateSubagentById(metadata.id, {
+                ...(metadata.prompt !== undefined ? { prompt: metadata.prompt } : {}),
+                ...(metadata.startModel !== undefined ? { startModel: metadata.startModel } : {}),
+                ...(metadata.model !== undefined ? { model: metadata.model } : {}),
+            });
+        }
         for (const envelope of mapped.envelopes) {
             this.sendSessionProtocolMessage(envelope);
         }
@@ -245,6 +252,12 @@ class OfflineSessionStub extends EventEmitter {
     updateSubagent(record: SubagentState): void {
         this.ensureSubagentTracking();
         this.subagents.upsert(record);
+    }
+
+    /** Merge mapper-derived launch/actual model metadata into one sub-agent by stream id. */
+    updateSubagentById(id: string, patch: SubagentPatch): void {
+        this.ensureSubagentTracking();
+        this.subagents.updateById(id, patch);
     }
 
     /** Join provider task metadata to a sub-agent stream by the tool call that spawned it. */

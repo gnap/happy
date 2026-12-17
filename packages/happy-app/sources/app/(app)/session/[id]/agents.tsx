@@ -10,7 +10,7 @@ import { Typography } from '@/constants/Typography';
 import { sync } from '@/sync/sync';
 import { useSession } from '@/sync/storage';
 import type { LanSubagentSummary } from '@/sync/lan/types';
-import { groupSubagentsByActivity, mergeSubagents, subagentStatusKey, type SubagentInfo } from '@/utils/subagents';
+import { groupSubagentsByActivity, mergeSubagents, resolveSubagentModel, subagentStatusKey, type SubagentInfo } from '@/utils/subagents';
 import { t } from '@/text';
 
 /**
@@ -55,7 +55,12 @@ export default React.memo(() => {
     const renderRow = (row: SubagentInfo, active = false) => {
         const running = active || row.status === 'running';
         const statusKey = subagentStatusKey(row.status);
-        const identity = [row.agentType, row.model].filter(Boolean).join(' · ');
+        const model = resolveSubagentModel(row);
+        const identity = [
+            row.agentType,
+            model.label,
+            model.fallback ? t('session.subagentModelFallbackShort') : undefined,
+        ].filter(Boolean).join(' · ');
         const subtitle = identity || row.taskCall || undefined;
         const detail = row.entries !== undefined && row.entries > 0
             ? String(row.entries)

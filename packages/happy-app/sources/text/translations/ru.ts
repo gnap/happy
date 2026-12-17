@@ -495,6 +495,8 @@ export const ru: TranslationStructure = {
 
         subagentStatusPaused: 'Приостановлено',
         subagentReadOnly: "Только чтение",
+        subagentModelFallback: ({ from, to }: { from: string; to: string }) => `Резервная модель: ${from} → ${to}`,
+        subagentModelFallbackShort: 'Резервная модель',
         subagentEmptyTitle: "Журнала пока нет",
         subagentEmptyDescription: "У этого субагента нет записанных сообщений.",
         subagentUnavailableTitle: "Журнал недоступен",

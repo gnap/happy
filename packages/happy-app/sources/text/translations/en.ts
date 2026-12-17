@@ -372,6 +372,8 @@ export const en: TranslationStructure = {
 
         subagentStatusPaused: 'Paused',
         subagentReadOnly: "Read-only conversation",
+        subagentModelFallback: ({ from, to }: { from: string; to: string }) => `Fallback: ${from} → ${to}`,
+        subagentModelFallbackShort: 'Fallback',
         subagentEmptyTitle: "No transcript yet",
         subagentEmptyDescription: "This sub-agent has no recorded messages.",
         subagentUnavailableTitle: "Transcript unavailable",
