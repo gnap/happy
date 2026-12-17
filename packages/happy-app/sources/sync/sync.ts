@@ -93,6 +93,7 @@ import {
     publishVaultSnapshot,
     vaultIdForPublicKey,
     vaultSnapshotMatchesLocal,
+    verifyVaultSnapshotProof,
 } from './profileVault';
 import { loadMessageCache, loadOlderCachedMessages, saveMessageCache, clearMessageCache, clearAllMessageCaches, preloadSessionCacheDB, getCachedLastSeq, compactCacheMessages } from './cache/messageCache';
 import { hydrateWindowRelation, mergePageIntoWindow } from './messageIdentity';
@@ -8680,6 +8681,8 @@ class Sync {
                 .sort((a, b) => a.tag.localeCompare(b.tag));
             const localProfiles = profileSnapshot(profiles);
             const signature = JSON.stringify({
+                relayUrl,
+                vaultId,
                 profiles: localProfiles,
                 machines: machines.map((machine) => [machine.tag, machine.vaultPublicKey]),
             });
@@ -8689,6 +8692,9 @@ class Sync {
                 const current = await fetchVaultSnapshot({ relayUrl, vaultId, accountSigningSecret });
                 if (current) {
                     try {
+                        if (!(await verifyVaultSnapshotProof(current, accountSign.publicKey))) {
+                            throw new Error('vault snapshot proof is not signed by this account');
+                        }
                         const decrypted = await decryptVaultSnapshotWithOpenBox(
                             current,
                             (bundle) => this.encryption.decryptAccountBox(bundle),
@@ -8718,6 +8724,9 @@ class Sync {
                                 `🔐 profile vault: relay settings ${decrypted.payload.sourceSettingsVersion} / local ${settingsVersion}`
                                 + ' need settings sync before publishing; waiting',
                             );
+                            // Do not sit on a conflict forever: ask settings to sync now; the
+                            // resulting applySettings will schedule another vault publish.
+                            this.settingsSync.invalidate();
                             return;
                         }
                     } catch (error) {
