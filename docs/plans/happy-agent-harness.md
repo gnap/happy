@@ -51,6 +51,23 @@ Happy session 进程里运行 Happy Agent loop，App 通过现有会话通道同
   `packages/happy-app/e2e/dev-loop/happy-agent-live.test.ts`（默认 skip，需 provider
   credentials），覆盖真实回复、bash 权限审批 + session allowlist 复用、长回复 stop。
 
+### 已落地（2026-12-17，主循环单测 + live E2E 重跑）
+
+- **主循环状态机拆分与单测**：从 `runHappyAgent.ts` 拆出并由主循环直接使用：
+  - `inboxTurnScheduler.ts`：A2A inbox 调度、受理/结算、指数退避与 4 次后标记已读；
+  - `bridgeTurnTracker.ts`：bridge turn 去重、受控开启、主 agent 结算时 completed/failed；
+  - `backgroundSubagents.ts`：后台子 agent 记录/上限、abort 回调、清理后通知顺序。
+  新增 3 个测试文件 9 条单测；`src/happy-agent` 全量 48 passed（1 条 gated integration skip），
+  CLI `yarn typecheck` 通过。
+- **Live E2E 实跑**：隔离 dev-loop server/web + 隔离 CLI home（配对当前 isolated account）
+  + `happy-agent` daemon，用 Anthropic profile env（DeepSeek endpoint）实跑当前工作区 bundle：
+  `happy-agent-live.test.ts` 2/2 passed（14.6s），覆盖回复、bash 权限审批 + session allowlist
+  复用、长回复 stop；截图更新为
+  `.dev-loop/artifacts/happy-agent-live-{reply,permission,allowlist,stop}.png`。
+- 发现并补记一个 dev-loop 环境前提：写 `dataEncryptionKey` 的 dataKey 会话需要
+  `patches/pglite-prisma-adapter+0.7.2.patch` 已应用到 `node_modules`，否则 fresh PGlite
+  写入 Bytes 后 `POST /v1/sessions` 会 P2023 失败。
+
 ### 仍未做（剩余 scope）
 
 1. **Provider/profile 一致性（用户明确延后）**：`resolveHappyHarnessRuntime` 目前只识别
@@ -58,9 +75,10 @@ Happy session 进程里运行 Happy Agent loop，App 通过现有会话通道同
    `happy-agent` 放行所有 profile；只有 Gemini/Antigravity 等 env 的 profile 会在启动时报错。
    模型目录也只有 env 中当前模型；需要支持其余 provider，或在 App 侧过滤/提示，并补
    per-provider 模型与 effort 目录。
-2. **验证**：`happy-agent` live spec 需要在有 provider credentials 的隔离 daemon 上实跑并截图；
-   仍缺 `runHappyAgent.ts` 主循环的自动化单测（A2A 调度、后台子 agent、bridge turn 结算），
-   profile env 中途切换、外部 harness 子 agent、非图片附件和 AskUserQuestion 的真机/App E2E。
+2. **验证**：live spec 已实跑并通过基础链路（回复、bash 权限 + session allowlist、stop）；
+   仍缺权限模式切换、profile env 中途切换、外部 harness 子 agent、非图片附件、AskUserQuestion、
+   daemon 重启恢复的 App E2E；`runHappyAgent` 主循环已拆出状态机单测，但尚无完整 runner
+   集成测试（profile 切换、外部 harness、附件交付的端到端编排）。
 3. **计划/文档同步**：本节为当前事实源；`happy-agent-direct.md` 已关闭；旧 rig 下的
    `happy-agent-harness.md` §5–§8 仅作历史参考。
 
@@ -82,7 +100,7 @@ Happy session 进程里运行 Happy Agent loop，App 通过现有会话通道同
   批准后运行并回复 `HAPPY-AGENT-TOOL-DONE` → 长按 stop 结束长回复且不泄露完成标记。
 - 截图：`.dev-loop/artifacts/happy-agent-live-{open,reply,permission,tool,stop}.png`。
 - 仍未覆盖（需后续补自动化）：权限模式切换、session 级允许、profile env 中途切换、外部
-  harness 子 agent、图片附件、daemon 重启恢复。
+  harness 子 agent、图片附件、daemon 重启恢复。session 级允许已在 2026-12-17 live E2E 中覆盖。
 
 ---
 

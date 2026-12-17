@@ -32,16 +32,6 @@ import { startHappyServer } from '@/claude/utils/startHappyServer';
 import { BridgeSessionAdapter } from '@/bridge/adapter';
 import { formatBridgeTurnText } from '@/bridge/protocol';
 import type { BridgeInboundTurn } from '@/bridge/types';
-import {
-    buildA2AInboxNotificationWithPreview,
-    buildA2ATurnPromptForHappy,
-    getA2AUnreadCount,
-    hasUnreadA2AInboxMessages,
-    isA2AInboxTurnConsumed,
-    listA2AInboxMessages,
-    writeA2AInboxSnapshot,
-} from '@/a2a/inbox';
-import { a2aInboxBackoffDelayMs, isA2AInboxBackoffActive, resolveA2AInboxBackoffSettings } from '@/a2a/inboxBackoff';
 import { isA2ATriggerMessage, pruneA2AInboxOnSessionStart } from '@/a2a/inboxTurnController';
 import { Credentials, readSettings, removeSessionPidFile, writeSessionPidFile, type SandboxConfig } from '@/persistence';
 import { initializeSandbox } from '@/sandbox/manager';
@@ -71,6 +61,9 @@ import { createHappyPlatformTools } from './platformTools';
 import { reconcileSubagentRecords } from './subagentReconcile';
 import { createHappyToolSandbox, type HappyToolSandbox } from './toolSandbox';
 import { createForeignHarnesses, type ForeignPermissionAsker } from './foreignHarnesses';
+import { InboxTurnScheduler } from './inboxTurnScheduler';
+import { BridgeTurnTracker } from './bridgeTurnTracker';
+import { BackgroundSubagents, type BackgroundSubagentRecord } from './backgroundSubagents';
 import type { PermissionResult } from '@/utils/BasePermissionHandler';
 
 const SYSTEM_PROMPT = [
@@ -255,27 +248,9 @@ export async function runHappyAgent(opts: RunHappyAgentOptions): Promise<void> {
     let sandboxCleanup: (() => Promise<void>) | null = null;
     let bridgeAdapter: BridgeSessionAdapter | null = null;
     let happyServer: Awaited<ReturnType<typeof startHappyServer>> | null = null;
-    const bridgeTurnIds = new Set<string>();
-    const activeBridgeTurns: string[] = [];
-    type BackgroundSubagentRecord = {
-        id: string;
-        harness: string;
-        model: string;
-        description: string;
-        status: 'running' | 'completed' | 'failed' | 'interrupted';
-        output?: string;
-        error?: string;
-        startedAt: number;
-        updatedAt: number;
-    };
-    const backgroundSubagents = new Map<string, BackgroundSubagentRecord>();
-    const backgroundAborters = new Map<string, () => void>();
-    let inboxTurnActive = false;
-    let inboxTurnAccepted = false;
-    let inboxTurnQueued = false;
-    let inboxBackoffStreak = 0;
-    let inboxBackoffUntil = 0;
-    let inboxBackoffTimer: ReturnType<typeof setTimeout> | null = null;
+    const bridgeTurns = new BridgeTurnTracker(() => bridgeAdapter);
+    const backgroundSubagents = new BackgroundSubagents();
+    let inboxScheduler: InboxTurnScheduler | null = null;
     const agentSystemCtx = createRootContext().named('happy-agent');
     let mainAgentId: string | undefined;
     let shouldExit = false;
@@ -320,9 +295,7 @@ export async function runHappyAgent(opts: RunHappyAgentOptions): Promise<void> {
 
     function handleAbort(): Promise<void> {
         permissionHandler?.reset();
-        for (const abort of backgroundAborters.values()) {
-            abort();
-        }
+        backgroundSubagents.abortAll();
         if (!harnessAgent) {
             return Promise.resolve();
         }
@@ -503,11 +476,10 @@ export async function runHappyAgent(opts: RunHappyAgentOptions): Promise<void> {
             messageAccepted: (_hookCtx, _scope, accepted) => {
                 const msgId = accepted.metadata?.bridgeTurnMsgId;
                 if (typeof msgId === 'string' && msgId.length > 0) {
-                    activeBridgeTurns.push(msgId);
-                    bridgeAdapter?.turnStarted(msgId);
+                    bridgeTurns.accepted(msgId);
                 }
                 if (accepted.metadata?.inboxTurn === true) {
-                    inboxTurnAccepted = true;
+                    inboxScheduler?.markAccepted();
                 }
             },
             beforeTurn: (_hookCtx, scope) => {
@@ -555,15 +527,8 @@ export async function runHappyAgent(opts: RunHappyAgentOptions): Promise<void> {
                     if (settlement.error) {
                         logger.warn(`[happy-agent] run failed: ${settlement.error}`);
                     }
-                    const bridgeIds = activeBridgeTurns.splice(0);
-                    for (const msgId of bridgeIds) {
-                        if (settlement.error) {
-                            bridgeAdapter?.turnFailed(msgId, settlement.error);
-                        } else {
-                            bridgeAdapter?.turnCompleted(msgId);
-                        }
-                    }
-                    settleInboxTurn(settlement.error === undefined);
+                    bridgeTurns.settle(settlement.error);
+                    inboxScheduler?.settleInboxTurn(settlement.error === undefined);
                     session.sendSessionEvent({ type: 'ready' });
                 }
             },
@@ -692,10 +657,6 @@ export async function runHappyAgent(opts: RunHappyAgentOptions): Promise<void> {
             const lifetime = background ? undefined : toolCtx.lifetime;
             const onAbort = () => abortChild();
             lifetime?.addEventListener('abort', onAbort, { once: true });
-            if (background) {
-                backgroundAborters.set(childId, abortChild);
-            }
-
             const finishChildSuccess = (output: string) => {
                 session.updateSubagent({
                     id: childId,
@@ -733,7 +694,6 @@ export async function runHappyAgent(opts: RunHappyAgentOptions): Promise<void> {
 
             const cleanupChild = async () => {
                 lifetime?.removeEventListener('abort', onAbort);
-                backgroundAborters.delete(childId);
                 childAgents.delete(childId);
                 if (child) {
                     await child.abort(agentSystemCtx).catch(() => {});
@@ -779,46 +739,32 @@ export async function runHappyAgent(opts: RunHappyAgentOptions): Promise<void> {
                     startedAt: childEntry.startedAt,
                     updatedAt: childEntry.startedAt,
                 };
-                backgroundSubagents.set(childId, record);
-                if (backgroundSubagents.size > 100) {
-                    const oldest = backgroundSubagents.values().next().value;
-                    if (oldest) backgroundSubagents.delete(oldest.id);
-                }
-                void (async () => {
-                    let status: BackgroundSubagentRecord['status'] = 'completed';
-                    let output: string | undefined;
-                    let errorText: string | undefined;
-                    try {
-                        output = await runChild();
-                        finishChildSuccess(output);
-                        record.output = output;
-                    } catch (error) {
-                        const aborted = abortedByCaller || lifetime?.aborted === true;
-                        const normalized = finishChildFailure(error, aborted);
-                        status = aborted ? 'interrupted' : 'failed';
-                        errorText = normalized.message;
-                        record.error = errorText;
-                    } finally {
-                        record.status = status;
-                        record.updatedAt = Date.now();
-                        await cleanupChild();
-                        if (!shouldExit && harnessAgent) {
-                            const detail = status === 'completed'
-                                ? truncateToolText(output || '[no output]', 4000)
-                                : (errorText || status);
-                            const notice = `Background sub-agent ${childId} (${harnessLabel}) ${status}.\n${detail}\nCall agent_status(agent_id="${childId}") for details.`;
-                            void harnessAgent.send(agentSystemCtx, {
-                                role: 'user',
-                                content: [{ type: 'text', text: notice }],
-                            }, {
-                                ...currentMessageOptions(),
-                                metadata: { hideFromUser: true, backgroundAgentId: childId },
-                            }).catch((sendError) => {
-                                logger.debug('[happy-agent] background completion notice failed:', sendError);
-                            });
-                        }
-                    }
-                })();
+                backgroundSubagents.registerAborter(childId, abortChild);
+                backgroundSubagents.start({
+                    record,
+                    run: runChild,
+                    succeed: finishChildSuccess,
+                    fail: finishChildFailure,
+                    cleanup: cleanupChild,
+                    wasAbortedByCaller: () => abortedByCaller,
+                    shouldNotify: () => !shouldExit && harnessAgent !== null,
+                    notify: ({ id, harness, status, output, error }) => {
+                        if (shouldExit || !harnessAgent) return;
+                        const detail = status === 'completed'
+                            ? truncateToolText(output || '[no output]', 4000)
+                            : (error || status);
+                        const notice = `Background sub-agent ${id} (${harness}) ${status}.\n${detail}\nCall agent_status(agent_id="${id}") for details.`;
+                        void harnessAgent.send(agentSystemCtx, {
+                            role: 'user',
+                            content: [{ type: 'text', text: notice }],
+                        }, {
+                            ...currentMessageOptions(),
+                            metadata: { hideFromUser: true, backgroundAgentId: id },
+                        }).catch((sendError) => {
+                            logger.debug('[happy-agent] background completion notice failed:', sendError);
+                        });
+                    },
+                });
                 return {
                     agent_id: childId,
                     harness: harnessLabel,
@@ -866,10 +812,11 @@ export async function runHappyAgent(opts: RunHappyAgentOptions): Promise<void> {
                 }
                 return { text: JSON.stringify(record, null, 2), isError: false };
             }
-            if (backgroundSubagents.size === 0) {
+            const records = backgroundSubagents.list();
+            if (records.length === 0) {
                 return { text: 'No background sub-agents.', isError: false };
             }
-            return { text: JSON.stringify([...backgroundSubagents.values()], null, 2), isError: false };
+            return { text: JSON.stringify(records, null, 2), isError: false };
         },
         toLLM(value) {
             return [{ type: 'text', text: value.text }];
@@ -889,7 +836,7 @@ export async function runHappyAgent(opts: RunHappyAgentOptions): Promise<void> {
             return happyServer?.a2aUrl ?? '';
         },
         getWorkspacePath: () => process.cwd(),
-        isInboxTurnActive: () => inboxTurnActive,
+        isInboxTurnActive: () => inboxScheduler?.isActive() === true,
         requestPermission: async (callId, toolName, input) => {
             if (!permissionHandler) throw new Error('Permission handler is not ready');
             return await permissionHandler.requestPermission(callId, toolName, input);
@@ -901,7 +848,6 @@ export async function runHappyAgent(opts: RunHappyAgentOptions): Promise<void> {
     let currentEffort = runtime.defaultEffort;
     let currentPermissionMode: AgentPermissionMode | undefined;
     let messageDeliveryChain = Promise.resolve();
-    const inboxBackoffSettings = resolveA2AInboxBackoffSettings();
 
     function currentMessageOptions() {
         return {
@@ -913,80 +859,15 @@ export async function runHappyAgent(opts: RunHappyAgentOptions): Promise<void> {
         };
     }
 
-    function clearInboxBackoffTimer(): void {
-        if (inboxBackoffTimer !== null) {
-            clearTimeout(inboxBackoffTimer);
-            inboxBackoffTimer = null;
-        }
-    }
-
-    function scheduleInboxRetry(delayMs: number): void {
-        clearInboxBackoffTimer();
-        if (delayMs <= 0) return;
-        inboxBackoffTimer = setTimeout(() => {
-            inboxBackoffTimer = null;
-            peekInbox();
-        }, delayMs);
-        inboxBackoffTimer.unref?.();
-    }
-
-    function settleInboxTurn(succeeded: boolean): void {
-        if (!inboxTurnActive) {
-            if (succeeded) {
-                inboxBackoffStreak = 0;
-                inboxBackoffUntil = 0;
-            }
-            peekInbox();
-            return;
-        }
-        if (!inboxTurnAccepted) {
-            // The inbox turn is still queued behind this turn; it settles when it actually runs.
-            return;
-        }
-        inboxTurnActive = false;
-        inboxTurnAccepted = false;
-        if (succeeded && isA2AInboxTurnConsumed(session.getA2AInbox())) {
-            inboxBackoffStreak = 0;
-            inboxBackoffUntil = 0;
-        } else {
-            inboxBackoffStreak += 1;
-            inboxBackoffUntil = Date.now() + a2aInboxBackoffDelayMs(inboxBackoffStreak, inboxBackoffSettings);
-            logger.debug(
-                `[happy-agent] A2A inbox turn unfinished; backing off ${inboxBackoffUntil - Date.now()}ms (streak ${inboxBackoffStreak})`,
-            );
-            if (inboxBackoffStreak >= 4) {
-                const unread = listA2AInboxMessages(session.getA2AInbox(), { unreadOnly: true });
-                if (unread.length > 0) {
-                    session.markA2AMessagesRead(unread.map((message) => message.id));
-                    inboxBackoffStreak = 0;
-                    inboxBackoffUntil = 0;
-                }
-            }
-        }
-        if (isA2AInboxBackoffActive(inboxBackoffUntil)) {
-            scheduleInboxRetry(inboxBackoffUntil - Date.now());
-        }
-        peekInbox();
-    }
-
-    function peekInbox(): void {
-        if (inboxTurnQueued || inboxTurnActive) return;
-        if (isA2AInboxBackoffActive(inboxBackoffUntil)) {
-            scheduleInboxRetry(inboxBackoffUntil - Date.now());
-            return;
-        }
-        if (!session.shouldEnqueueA2AInboxTurn()) return;
-        inboxTurnQueued = true;
-        messageDeliveryChain = messageDeliveryChain.then(async () => {
-            inboxTurnQueued = false;
-            if (!harnessAgent || inboxTurnActive || !session.shouldEnqueueA2AInboxTurn()) return;
-            const inbox = session.getA2AInbox();
-            if (!hasUnreadA2AInboxMessages(inbox)) return;
-            const snapshotPath = writeA2AInboxSnapshot(process.cwd(), session.sessionId, createId(), inbox);
-            const notification = buildA2AInboxNotificationWithPreview(inbox);
-            const prompt = buildA2ATurnPromptForHappy(notification, snapshotPath, getA2AUnreadCount(inbox));
-            inboxTurnActive = true;
-            inboxTurnAccepted = false;
+    inboxScheduler = new InboxTurnScheduler({
+        workspace: process.cwd(),
+        getSessionId: () => session.sessionId,
+        isAgentReady: () => harnessAgent !== null,
+        shouldEnqueue: () => session.shouldEnqueueA2AInboxTurn(),
+        getInbox: () => session.getA2AInbox(),
+        markMessagesRead: (ids) => session.markA2AMessagesRead(ids),
+        sendInboxTurn: async (prompt) => {
+            if (!harnessAgent) return;
             await harnessAgent.send(agentSystemCtx, {
                 role: 'user',
                 content: [{ type: 'text', text: prompt }],
@@ -994,21 +875,16 @@ export async function runHappyAgent(opts: RunHappyAgentOptions): Promise<void> {
                 ...currentMessageOptions(),
                 metadata: { inboxTurn: true, hideFromUser: true },
             });
-        }).catch((error) => {
-            inboxTurnQueued = false;
-            inboxTurnActive = false;
-            inboxTurnAccepted = false;
-            logger.warn(`[happy-agent] A2A inbox turn failed: ${errorMessage(error)}`);
-        });
-    }
+        },
+        enqueueDelivery: (task, onError) => {
+            messageDeliveryChain = messageDeliveryChain.then(task).catch(onError);
+        },
+        logDebug: (message) => logger.debug(message),
+        logWarn: (message) => logger.warn(message),
+    });
 
     function enqueueBridgeTurn(turn: BridgeInboundTurn): boolean {
-        if (bridgeTurnIds.has(turn.msgId)) return false;
-        bridgeTurnIds.add(turn.msgId);
-        if (bridgeTurnIds.size > 1000) {
-            const first = bridgeTurnIds.values().next().value;
-            if (first !== undefined) bridgeTurnIds.delete(first);
-        }
+        if (!bridgeTurns.claim(turn.msgId)) return false;
         messageDeliveryChain = messageDeliveryChain.then(async () => {
             if (!harnessAgent) throw new Error('Agent is not ready for bridge turns.');
             await harnessAgent.send(agentSystemCtx, {
@@ -1028,7 +904,7 @@ export async function runHappyAgent(opts: RunHappyAgentOptions): Promise<void> {
         if (!harnessAgent) return;
         if (isA2ATriggerMessage(message.meta)) {
             logger.debug('[happy-agent] A2A trigger received; poking inbox');
-            peekInbox();
+            inboxScheduler?.peekInbox();
             return;
         }
         const blocks: SessionInputBlock[] = [];
@@ -1136,8 +1012,8 @@ export async function runHappyAgent(opts: RunHappyAgentOptions): Promise<void> {
     });
     bridgeAdapter.start();
     pruneA2AInboxOnSessionStart('happy-agent', process.cwd(), session.sessionId, opts.startedBy === 'daemon');
-    session.on('a2aMessageReceived', () => peekInbox());
-    peekInbox();
+    session.on('a2aMessageReceived', () => inboxScheduler?.peekInbox());
+    inboxScheduler.peekInbox();
     writeSessionPidFile(session.sessionId);
 
     registerSessionHandlers(session);
@@ -1172,7 +1048,7 @@ export async function runHappyAgent(opts: RunHappyAgentOptions): Promise<void> {
     } finally {
         removeSessionPidFile();
         lanSocketRef.stop?.();
-        clearInboxBackoffTimer();
+        inboxScheduler?.dispose();
         try {
             await bridgeAdapter?.stop();
         } catch (error) {
