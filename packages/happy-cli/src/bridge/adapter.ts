@@ -125,6 +125,10 @@ export class BridgeSessionAdapter {
         if (this.options.agent === 'codex' && !this.threadId) return;
         this.inFlight = true;
         const threadId = this.threadId;
+        // Consume the dirty flag for this attempt; only a thread change arriving while this
+        // request is in flight should request an immediate retry. Leaving it set on a refusal or
+        // failure made the finally-block retry tight-loop until the bridge accepted the peer.
+        this.registrationDirty = false;
         try {
             const response = await fetch(`http://127.0.0.1:${state.port}/peers/register`, {
                 method: 'POST',

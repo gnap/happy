@@ -1,4 +1,5 @@
 import { mkdtempSync } from 'node:fs';
+import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
@@ -75,6 +76,38 @@ describe('BridgeSessionAdapter', () => {
 
         expect(env.server.registry.get('codex-1')).toBeNull();
         await env.server.close();
+    });
+
+    it('does not tight-loop retry when the bridge refuses registration', async () => {
+        let requests = 0;
+        const server = createServer((_request, response) => {
+            requests += 1;
+            response.writeHead(400, { 'content-type': 'application/json' });
+            response.end('{"error":"refused"}');
+        });
+        await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', () => resolve()));
+        const address = server.address();
+        const port = typeof address === 'object' && address ? address.port : 0;
+        const adapter = new BridgeSessionAdapter({
+            peerId: 'happy-1',
+            agent: 'happy-agent',
+            inboundUrl: 'http://127.0.0.1:1',
+            readState: () => ({
+                pid: 123,
+                port,
+                socketPath: '/tmp/bridge.sock',
+                startedAt: 1,
+                version: 'test',
+            }),
+        });
+        try {
+            adapter.start();
+            await new Promise((resolve) => setTimeout(resolve, 250));
+            expect(requests).toBeLessThanOrEqual(2);
+        } finally {
+            await adapter.stop();
+            await new Promise<void>((resolve) => server.close(() => resolve()));
+        }
     });
 
     it('reports turn lifecycle for the messages addressed to this session', async () => {
