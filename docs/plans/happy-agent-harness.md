@@ -134,7 +134,9 @@ Happy session 进程里运行 Happy Agent loop，App 通过现有会话通道同
 - **daemon**：本机独立 X25519 vault keypair（`~/.happy/vault-key`，0600）；拉取时验签、按 relay
   machine tag 解开本机 wrap、内存解密；版本回退/同版本不同内容拒绝；磁盘只缓存密文快照；
   relay 推送或 30s 轮询时用条件 GET 刷新；通过已认证 Unix socket 提供 `list` / `resolve`
-  （按 id 或唯一 name），只返回单个 profile 展开后的 env。
+  （按 id 或唯一 name），只返回单个 profile 展开后的 env。happy-agent 的 spawn 与
+  restart/auto-respawn 恢复也会优先使用 vault 中该 profile 的 env（含
+  `HAPPY_INITIAL_PROFILE_ID`），vault 暂不可用时回退 App 提供的 env。
 - **App**：设置/机器列表/relay directory 变化时 debounce 发布快照；新机器到达时补 wrap；
   409 冲突读取当前快照比较 `sourceSettingsVersion`/profile 快照后重试；保留原有每条消息向下
   发 profile env 的实现以兼容旧 CLI。
