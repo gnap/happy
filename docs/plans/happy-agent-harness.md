@@ -103,15 +103,152 @@ Happy session 进程里运行 Happy Agent loop，App 通过现有会话通道同
 - 说明：`runHappyAgent` 的完整编排（profile 切换、外部 harness、附件、daemon/会话恢复）现同时由
   live E2E 与无凭据集成测试覆盖。
 
+### 已落地（2026-12-17，abort 后 thinking 修复 + provider/profile 一致性）
+
+- **abort 后 thinking 卡住**：
+  - App `thinkingBoundaryFromMessage` 之前只识别 reducer 的 `{ kind: 'agent-event', event }`，
+    但 daemon/LAN 通道的读取与 socket 交付的是 `{ role: 'event', content: { type: 'ready' | 'turn-start' } }`，
+    导致 daemon 通道的 durable turn-end 完全没有清掉 thinking；现同时支持两种形状。
+  - `flushActivityUpdates` 的 8s grace 之前会无条件压制所有 `thinking=false`，快速 abort 的
+    presence false 也被压住（之后要等 60s heartbeat 才恢复）；现只压制时间戳早于本轮
+    turn-start 的滞后帧（`isLaggingIdlePresence`），after-turn-start 的 idle/abort 立即生效。
+  - server `session-alive` 现在把客户端携带的 `thinkingAt` 透传到 activity ephemeral（旧 App
+    的 optional 字段不变），恢复服务端通道的“thinking since”与 stale 判断。
+  - 单测：`sessionThinkingLifecycle.test.ts` 新增 normalized daemon message 边界与 grace 判别。
+- **Provider/profile 一致性**：`resolveHappyHarnessRuntime` 支持 provider 层可消费的 profile
+  环境：Anthropic/Claude（含本地 Claude Code 登录、Anthropic-compatible 代理）、
+  OpenAI/Codex（API key 或 `CODEX_AUTH_JSON` ChatGPT 登录，后者落到 managed Codex home）、
+  Grok（`XAI_API_KEY`，含 curated 模型目录）、Together AI（`TOGETHER_API_KEY` + `TOGETHER_MODEL`）、
+  通用 OpenAI-compatible（`OPENAI_COMPATIBLE_BASE_URL` / `OPENAI_COMPATIBLE_API_KEY` /
+  `OPENAI_COMPATIBLE_MODEL`，可选 `VENDOR` / `INPUT_TYPES`）。
+  `profileEnv` 的 managed 前缀扩展到 `GEMINI_`/`GOOGLE_GEMINI_`/`AGY_`/`TOGETHER_`/`XAI_`/`GROK_`，
+  `happyProfileSignature` 统一复用同一判定；profile 切换会重建对应 provider。
+  Gemini/Antigravity 没有 inline provider，报错会明确列出可运行家族（其路径是外部 antigravity
+  harness，见下方 vault 设计）。
+
 ### 仍未做（剩余 scope）
 
-1. **Provider/profile 一致性（用户明确延后）**：`resolveHappyHarnessRuntime` 目前只识别
-   Anthropic/Claude 与 OpenAI/Codex env 家族，但 App 的 `validateProfileForAgent` 对
-   `happy-agent` 放行所有 profile；只有 Gemini/Antigravity 等 env 的 profile 会在启动时报错。
-   模型目录也只有 env 中当前模型；需要支持其余 provider，或在 App 侧过滤/提示，并补
-   per-provider 模型与 effort 目录。
+1. **relay 版本化 profile vault + 子 agent profile 选择**（设计见下一节，待实现）。
 2. **计划/文档同步**：本节为当前事实源；`happy-agent-direct.md` 已关闭；旧 rig 下的
    `happy-agent-harness.md` §5–§8 仅作历史参考。
+
+### 设计：relay 版本化 profile vault + 子 agent profile 选择
+
+#### 现状与约束
+
+- 主数据源是 App settings（`profiles[]`），由 App 用账户 master secret 客户端加密后存在
+  server 的 `Account.settings`；server 只有密文，dataKey 模式的 CLI/daemon 没有账户
+  master secret（只有 machineKey 与账户签名公钥），所以 daemon 不能直接读 server settings 解密。
+- 每条消息 / spawn 只携带当前选中 profile 的 env；其他 profile 的 env 从未离开 App。
+- App 有多个、daemon 有多个；如果没有一个集中的版本点，任何 App 的离线/并发更新都会出现
+  旧快照覆盖新快照，daemon 也无法判断自己拿到的快照是不是回退。
+- 现有信任材料：
+  - App 持有账户签名私钥（`accountProofHeaders` 用的同一把 Ed25519 seed），daemon 持有
+    `credentials.encryption.signPublicKey`；
+  - dataKey daemon 持有自己的 `machineKey`，App 能从 machine 记录解开每台机器的 machineKey；
+  - relay 已用 `deriveRelayIdentity(machineKey)` 验证 daemon（tag = sha256(pub) 前 32 hex），
+    且目前不持久化内容；`packages/happy-relay` 可增加持久化存储。
+
+#### 结论：relay 是版本权威（只存密文与版本）
+
+- relay 保存 **每个账户 vault 的当前密文 + 持久化单调 version**（以及 hash/时间等元数据），
+  不保存明文、不持有任何解密私钥；版本约束在 relay 的写入路径上做 CAS。
+- relay 当前“不持久化”的约束只适用于 directory；vault 必须持久化（文件原子写或 SQLite），
+  否则 relay 重启丢 version 后无法阻止旧 App/daemon 用旧版本覆盖或接受回退。
+- 只保留最新版本（或至多保留版本号/审计元数据）。旧版本密文 + 旧 wrapped key 会让已被移除的
+  machine 继续拉取旧 profile，故不默认保留历史密文；每次发布生成新 DEK 并重加密。
+
+#### 认证、版本与冲突约束
+
+- **vaultId** = 账户签名公钥的 hash/编码（self-certifying）。App 更新用账户 Ed25519 私钥签
+  canonical 消息：`happy-vault-v1.put\nvaultId\nexpectedVersion\nsha256(ciphertext)\nsha256(wrappedKeys)`；
+  同时带 nonce/at，relay 验证签名与时间窗，确保只有账户能写。
+- **写入 CAS**：`PUT /vault/:vaultId` body `{ expectedVersion, envelope, proof }`。
+  仅当 `expectedVersion === current.version`（初始 0）时接受并写 `version + 1`；否则 409 返回
+  当前 `{ version, envelope }`。
+- **App 冲突处理**：多 App 并发时，409 后读取当前版本，用自己持有的任一 machineKey 解开当前
+  vault（或重新读取 server settings）比较 `sourceSettingsVersion`/profile 快照，只在本地更新
+  时基于最新 version 重试。这样 relay 不需要理解明文，也不会丢更新。
+- **多 daemon**：App 在机器列表变化时（新机器配对）为新机器生成 wrapped key 并发布新 version；
+  daemon 找不到自己的 wrap 时报告 `vault-unavailable-for-machine` 并等待下一次推送/轮询。
+- **读取**：daemon 用已有 relay 身份（machineKey 派生的 Ed25519）认证，`GET /vault/:vaultId`
+  （`If-None-Match` / version）或经 `/daemon` 连接订阅 `vault-updated` 推送。relay 只返回密文。
+- **防回滚**：envelope 的账户签名覆盖 `vaultId + version + body digests`；daemon 本地记录
+  `lastVersion`，拒绝 `version <= lastVersion`（同 version 不同 hash 也拒绝）。AEAD AAD 里同样
+  绑定 `vaultId|version`；明文 payload 内带 `version` 与 `sourceSettingsVersion` 双重校验。
+
+#### 密文形状与 daemon 安全解码
+
+```text
+VaultEnvelope {
+  vaultId, version, updatedAt,
+  keyEpoch,                         // 每次发布新 DEK，旧 key 立即作废
+  payload: { nonce, ciphertext },   // AEAD(DEK, profiles[], AAD=vaultId|version|keyEpoch)
+  wraps: [ { machineTag, ephPub, nonce, ciphertext: AEAD(wrapKey, DEK) } ],
+  signature                         // 账户 Ed25519，覆盖以上字段
+}
+profiles[]: { id, name, compatibility, environmentVariables, proxyRoute, proxyViaRelay }
+```
+
+`environmentVariables` 存 profile 模板（保留 `${VAR}`，daemon 按自身环境展开），不传 master
+secret 或无关 settings。注意 profile 的 `codexConfig.auth` / `agyConfig.auth` 可能是完整
+auth.json/token（几 KB），body 上限需按 1MB 级别设置。
+
+**daemon 如何安全拿到 DEK**（关键点）：
+
+1. **v1 采用 per-machine seal（复用现有 machineKey，无需新密钥分发）**
+   - App 对每台有 machineKey 的机器，用 `machineTag`（relay identity tag，双方都能从
+     machineKey 派生）定位 wrap；用 `HKDF(machineKey, 'happy-profile-vault-v1')` 派生的
+     X25519 keypair 做 sealed box（或派生 AEAD key）包裹随机 DEK。
+   - daemon 只解自己 tag 的那一条 wrap：`machineKey` 只在 daemon 的 `access.key` 和 App
+     解开后的内存里，relay/relay DB 只有密文；其他 daemon 没有对应私钥，拿到 envelope 也解不开。
+   - App 不需要保存额外 vault 私钥；daemon 的内存中短暂持有 DEK/明文，进程退出即丢失；磁盘
+     只缓存加密 envelope（可选，用于 relay 暂时不可达时恢复）。
+   - 局限：machineKey 同时是 LAN 传输凭据；它被攻破时 vault 也可解（但该机器本来就在账户内）。
+2. **后续硬化（v2）**：daemon 本机生成独立 vault X25519 keypair（私钥存 OS keychain /
+   `~/.happy` 0600，注册时公钥通过 machine metadata 或 relay 登记）；App 只按公钥 wrap。
+   好处是与 LAN machineKey 解耦、可单独轮换/移除；需要新的公钥发现路径。
+3. **明确不做**：
+   - 不把 DEK 或明文发给 relay，也不让 relay 代解；
+   - 不从 account master secret 派生给 daemon（daemon 不应持有账户主密钥）；
+   - 不在 daemon 磁盘、日志、session metadata 中写明文或 env 值；日志只记录
+     `vaultId/version/profile 数量/env key 名`。
+
+**daemon 内消费**：
+
+- daemon 进程拉取/验证/解密 vault，维护内存快照（version + profiles）；子进程不要各自轮询
+  relay。happy-agent session 通过已有本地认证的 Unix socket 向 daemon 请求
+  `profile-list` / `resolve-profile(profileId)`，只拿到单个 profile 展开后的 env 快照（由
+  daemon 用自身环境展开 `${VAR}`），不把整个 vault/DEK 交给子进程，也不落盘。
+- vault 缺失/版本不可信/该机器无 wrap 时回退当前 session env 并给明确错误（不泄 env）。
+
+#### 子 agent profile 选择
+
+- `create_agent` 增加可选 `profile` 参数（id/name）；工具描述只列 daemon vault 提供的 profile
+  名。省略 = 继承当前 session profile env（现行为）。
+- 显式选择时取该 profile 的 env 快照；**不修改主进程 process.env**。按
+  `(profileId, harness)` 注册 provider（如 `happy:<profileId>`、`claude-code:<profileId>`），
+  传给 child 的 `send()`，并带 profile signature 作为 conversation 边界；profile 版本更新后
+  使对应缓存失效。模型解析优先该 profile 的模型目录。
+- 外部 harness 扩展到 provider 层内置的全部：`claude-code`、`codex-cli`、`antigravity`
+  （含 `AGY_AUTH_JSON` 的 managed `--gemini_dir`）、`opencode`；每个 harness 只在所选 profile
+  的 env 能启动它时可选。main happy provider 仍是 inline 的 Claude/Codex/Grok/Together/
+  OpenAI-compatible（Gemini/Agy 只能作为 antigravity 子 agent）。
+- Codex/Agy managed home 按 `(sessionTag, profileId, harness)` 分隔，避免主会话与不同 profile
+  子 agent 覆盖 auth/refresh 文件。
+
+#### 测试计划
+
+- relay：持久化 version 跨重启；CAS 冲突 409；过期/伪造签名拒绝；首次创建；body limit；
+  `If-None-Match`/push 不重复。
+- 加解密：per-machine wrap 只能被对应 machineKey 解开；AAD/version 篡改失败；回滚/同 version
+  不同 hash 拒绝；缺少本机 wrap 报错；legacy 凭证处理。
+- daemon：Unix socket `resolve-profile` 鉴权/错误；内存快照更新；离线缓存只存密文；日志无 env值。
+- App：settings/机器列表变化触发发布；409 冲突合并；新机器补 wrap；payload 不含 master secret。
+- runner 集成：Fake vault + 两个不同 profile 的 fake provider，`create_agent(profile=...)`
+  使用所选 env/模型且不改 `process.env`；外部 harness 用所选 profile env 构造。
+- live E2E：两个 profile（如 Anthropic 主 profile + 另一 Anthropic/Codex profile），主会话
+  `create_agent(profile=other)`，验证子 agent 走对应 provider/model；vault 不可用回退现状。
 
 ### 验证计划（当前路线）
 
