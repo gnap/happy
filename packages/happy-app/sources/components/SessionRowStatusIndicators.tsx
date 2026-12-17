@@ -58,7 +58,7 @@ export const SessionRowStatusIndicators = React.memo(({ session, needsRestart }:
                 <Ionicons name="alert-circle" size={16} color="#FF3B30" />
             ) : null}
             {needsRestart ? (
-                <Ionicons name="sync-circle-outline" size={16} color="#FF9500" />
+                <Ionicons name="sync-circle-outline" size={10} color="#FF9500" />
             ) : null}
         </View>
     );

@@ -358,10 +358,19 @@ export const en: TranslationStructure = {
         subagentStream: "Sub-agent",
         noSubagents: "No sub-agents yet",
         subagentsFinished: 'Finished',
+
+        subagentsWaiting: 'Waiting',
+
+
+        jumpToLatest: 'Jump to latest',
         subagentStatusRunning: "Running",
         subagentStatusCompleted: "Completed",
         subagentStatusFailed: "Failed",
         subagentStatusInterrupted: "Interrupted",
+
+        subagentStatusPending: 'Pending',
+
+        subagentStatusPaused: 'Paused',
         subagentReadOnly: "Read-only conversation",
         subagentEmptyTitle: "No transcript yet",
         subagentEmptyDescription: "This sub-agent has no recorded messages.",

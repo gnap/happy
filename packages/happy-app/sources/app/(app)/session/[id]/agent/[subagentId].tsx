@@ -132,6 +132,15 @@ export default React.memo(() => {
         };
     }, [sessionId, subagentId, applyDaemonRead, applyMessages, setSourceBoth, reloadNonce]);
 
+    // Envelopes reach the App live over the server socket and the daemon log socket; append the
+    // ones for this child as they arrive so an open agent chat does not wait for the slow poll.
+    React.useEffect(() => sync.subscribeSubagentMessages(sessionId, subagentId, (message) => {
+        if (sourceRef.current === 'loading' || sourceRef.current === 'empty' || sourceRef.current === 'unavailable') {
+            setSourceBoth('session');
+        }
+        applyMessages([message]);
+    }), [sessionId, subagentId, applyMessages, setSourceBoth]);
+
     const loadOlder = React.useCallback(async () => {
         if (sourceRef.current !== 'daemon' || !hasOlder || loadingOlder || olderRef.current === null) {
             return;
@@ -176,6 +185,11 @@ export default React.memo(() => {
                     if (read) {
                         applyDaemonRead(read, false);
                     }
+                    return;
+                }
+                // A session-channel transcript receives live envelopes through the subscription
+                // above; refetching its whole recent page on a timer only burned CPU and bandwidth.
+                if (current === 'session') {
                     return;
                 }
                 const result = await sync.loadSubagentStream(sessionId, subagentId);

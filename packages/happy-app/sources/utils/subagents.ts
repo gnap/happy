@@ -88,43 +88,52 @@ export function mergeSubagents(
 }
 
 /**
- * Whether a sub-agent is still live work — the group the activity rail features. Statuses outside
- * the lifecycle vocabulary are not assumed active; stream-only rows without a status are history.
+ * Whether a sub-agent is executing right now. Only the provider's live state counts: a paused,
+ * pending or finished child is not running, and showing it in the active group made the rail say
+ * "Running · N" for agents that were doing nothing. Unknown/stream-only rows are history.
  */
 export function isActiveSubagentStatus(status: string | undefined): boolean {
+    return (status ?? '').toLowerCase() === 'running';
+}
+
+/** Not executing, but not finished either: queued for its first turn or suspended between turns. */
+export function isWaitingSubagentStatus(status: string | undefined): boolean {
     switch ((status ?? '').toLowerCase()) {
-        case 'running':
-        case 'queued':
         case 'pending':
-        case 'starting':
-        case 'idle':
+        case 'queued':
+        case 'paused':
         case 'suspended':
-        case 'in_progress':
             return true;
         default:
             return false;
     }
 }
 
-/** Live sub-agents first (oldest first), then finished history newest first, like the desktop panel. */
+/** Running first, then waiting (not executing, not finished), then finished history newest first. */
 export function groupSubagentsByActivity(rows: readonly SubagentInfo[]): {
     active: SubagentInfo[];
+    waiting: SubagentInfo[];
     finished: SubagentInfo[];
 } {
     const active = rows
         .filter((row) => isActiveSubagentStatus(row.status))
         .sort((a, b) => (a.startedAt ?? 0) - (b.startedAt ?? 0) || a.id.localeCompare(b.id));
+    const waiting = rows
+        .filter((row) => !isActiveSubagentStatus(row.status) && isWaitingSubagentStatus(row.status))
+        .sort((a, b) => (a.startedAt ?? 0) - (b.startedAt ?? 0) || a.id.localeCompare(b.id));
     const finished = rows
-        .filter((row) => !isActiveSubagentStatus(row.status))
+        .filter((row) => !isActiveSubagentStatus(row.status) && !isWaitingSubagentStatus(row.status))
         .sort((a, b) => (
             (b.updatedAt ?? b.startedAt ?? 0) - (a.updatedAt ?? a.startedAt ?? 0)
             || a.id.localeCompare(b.id)
         ));
-    return { active, finished };
+    return { active, waiting, finished };
 }
 
 export type SubagentStatusKey =
+    | 'session.subagentStatusPending'
     | 'session.subagentStatusRunning'
+    | 'session.subagentStatusPaused'
     | 'session.subagentStatusCompleted'
     | 'session.subagentStatusFailed'
     | 'session.subagentStatusInterrupted';
@@ -132,10 +141,16 @@ export type SubagentStatusKey =
 /** The label key for a lifecycle status a provider reported; unknown statuses stay unlabelled. */
 export function subagentStatusKey(status: string | undefined): SubagentStatusKey | undefined {
     switch (status) {
+        case 'pending':
+        case 'queued': return 'session.subagentStatusPending';
         case 'running': return 'session.subagentStatusRunning';
+        case 'paused':
+        case 'suspended': return 'session.subagentStatusPaused';
         case 'completed': return 'session.subagentStatusCompleted';
         case 'failed': return 'session.subagentStatusFailed';
-        case 'interrupted': return 'session.subagentStatusInterrupted';
+        case 'interrupted':
+        case 'killed':
+        case 'stopped': return 'session.subagentStatusInterrupted';
         default: return undefined;
     }
 }

@@ -1364,6 +1364,8 @@ class Sync {
             return;
         }
         this.currentVisibleSessionId = sessionId;
+        storage.getState().setVisibleSession(sessionId);
+        storage.getState().markSessionRead(sessionId);
         // The scheduler owns the fallback poll and the read order from here; setting the visible
         // session also wakes it once for the first read.
         this.readScheduler.setVisible(sessionId);
@@ -1407,6 +1409,7 @@ class Sync {
         }
         if (this.currentVisibleSessionId === sessionId) {
             this.currentVisibleSessionId = null;
+            storage.getState().setVisibleSession(null);
             // The one fallback timer follows the screen. A hidden session refreshes when it is
             // opened again, not on a timer of its own.
             this.readScheduler.setVisible(null);
@@ -6052,6 +6055,50 @@ class Sync {
     /** Machines whose version has been asked for, so a burst of reads does not ask repeatedly. */
     private daemonVersionChecks = new Set<string>();
 
+    /** Live listeners for one sub-agent's envelopes, keyed by session + sub-agent id. */
+    private subagentMessageListeners = new Map<string, Set<(message: NormalizedMessage) => void>>();
+
+    /**
+     * Follow one sub-agent's conversation as envelopes arrive on whichever channel is live.
+     *
+     * The agent chat also reads a page on open; this is what turns that snapshot into a live
+     * transcript for both the server push and the daemon log-entry paths, which all funnel
+     * through applyMessages with the normalized row's subagent id.
+     */
+    subscribeSubagentMessages(
+        sessionId: string,
+        subagentId: string,
+        listener: (message: NormalizedMessage) => void,
+    ): () => void {
+        const key = `${sessionId}\u0000${subagentId}`;
+        let listeners = this.subagentMessageListeners.get(key);
+        if (!listeners) {
+            listeners = new Set();
+            this.subagentMessageListeners.set(key, listeners);
+        }
+        listeners.add(listener);
+        return () => {
+            const current = this.subagentMessageListeners.get(key);
+            if (!current) return;
+            current.delete(listener);
+            if (current.size === 0) {
+                this.subagentMessageListeners.delete(key);
+            }
+        };
+    }
+
+    private notifySubagentMessages(sessionId: string, messages: readonly NormalizedMessage[]): void {
+        if (this.subagentMessageListeners.size === 0) return;
+        for (const message of messages) {
+            if (!message.subagent) continue;
+            const listeners = this.subagentMessageListeners.get(`${sessionId}\u0000${message.subagent}`);
+            if (!listeners) continue;
+            for (const listener of [...listeners]) {
+                listener(message);
+            }
+        }
+    }
+
     /**
      * The sub-agent streams the owning machine's log holds for a session.
      *
@@ -6135,39 +6182,52 @@ class Sync {
         }
         const session = getSession(sessionId);
         const serverSeq = this.serverAxisSeq(sessionId, session?.seq ?? 0);
-        const afterSeq = serverSeq > 500 ? serverSeq - 500 : 0;
         const serverSessionId = this.serverIdForRow(sessionId);
-        const response = await apiSocket.request(
-            `/v3/sessions/${serverSessionId}/messages?after_seq=${afterSeq}&limit=500`,
-            this.serverReadOptions(),
-        );
-        if (!response.ok) {
-            log.log(`💬 subagent session fallback: ${sessionId} answered ${response.status}`);
-            return null;
-        }
-        const data = await response.json() as V3GetSessionMessagesResponse;
-        const raw = Array.isArray(data.messages) ? data.messages : [];
-        if (raw.length === 0) {
-            return { messages: [] };
-        }
-        const decryptedMessages = await encryption.decryptMessages(raw);
-        const normalized: NormalizedMessage[] = [];
+        const pageSize = 500;
+        let pageEnd = serverSeq;
         let decryptedCount = 0;
-        for (let i = 0; i < decryptedMessages.length; i++) {
-            const decrypted = decryptedMessages[i];
-            if (!decrypted) continue;
-            decryptedCount += 1;
-            if (subagentIdOfContent(decrypted.content) !== subagentId) continue;
-            const message = normalizeRawMessage(decrypted.id, decrypted.localId, decrypted.createdAt, decrypted.content);
-            if (message) {
-                normalized.push(message);
+        for (let page = 0; page < 10; page += 1) {
+            const afterSeq = pageEnd > pageSize ? pageEnd - pageSize : 0;
+            const response = await apiSocket.request(
+                `/v3/sessions/${serverSessionId}/messages?after_seq=${afterSeq}&limit=${pageSize}`,
+                this.serverReadOptions(),
+            );
+            if (!response.ok) {
+                log.log(`💬 subagent session fallback: ${sessionId} answered ${response.status}`);
+                return null;
             }
-            if ((i + 1) % 25 === 0) {
-                await yieldTask();
+            const data = await response.json() as V3GetSessionMessagesResponse;
+            const raw = Array.isArray(data.messages) ? data.messages : [];
+            if (raw.length === 0) {
+                return { messages: [] };
             }
+            const decryptedMessages = await encryption.decryptMessages(raw);
+            const normalized: NormalizedMessage[] = [];
+            for (let i = 0; i < decryptedMessages.length; i++) {
+                const decrypted = decryptedMessages[i];
+                if (!decrypted) continue;
+                decryptedCount += 1;
+                if (subagentIdOfContent(decrypted.content) !== subagentId) continue;
+                const message = normalizeRawMessage(decrypted.id, decrypted.localId, decrypted.createdAt, decrypted.content);
+                if (message) {
+                    normalized.push(message);
+                }
+                if ((i + 1) % 25 === 0) {
+                    await yieldTask();
+                }
+            }
+            log.log(`💬 subagent session fallback: ${sessionId}/${subagentId} raw=${raw.length} decrypted=${decryptedCount} matched=${normalized.length} after=${afterSeq}`);
+            if (normalized.length > 0) {
+                return { messages: asSubagentRootMessages(normalized) };
+            }
+            // A sub-agent from earlier in a long session is not in the newest page; walk back
+            // page by page until its stream appears rather than claiming it has no transcript.
+            if (afterSeq === 0) {
+                return { messages: [] };
+            }
+            pageEnd = afterSeq;
         }
-        log.log(`💬 subagent session fallback: ${sessionId}/${subagentId} raw=${raw.length} decrypted=${decryptedCount} matched=${normalized.length} after=${afterSeq}`);
-        return { messages: asSubagentRootMessages(normalized) };
+        return { messages: [] };
     }
 
     /**
@@ -9554,6 +9614,10 @@ class Sync {
 
     private applyMessages = (sessionId: string, messages: NormalizedMessage[]) => {
         const startedAt = performance.now();
+        if (this.currentVisibleSessionId === sessionId) {
+            storage.getState().markSessionRead(sessionId);
+        }
+        this.notifySubagentMessages(sessionId, messages);
         const result = storage.getState().applyMessages(sessionId, messages);
         let m: Message[] = [];
         for (let messageId of result.changed) {

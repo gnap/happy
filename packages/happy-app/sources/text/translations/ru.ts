@@ -481,10 +481,19 @@ export const ru: TranslationStructure = {
         subagentStream: "Субагент",
         noSubagents: "Субагентов пока нет",
         subagentsFinished: 'Завершённые',
+
+        subagentsWaiting: 'Ожидают',
+
+
+        jumpToLatest: 'К последнему',
         subagentStatusRunning: "Выполняется",
         subagentStatusCompleted: "Завершено",
         subagentStatusFailed: "Ошибка",
         subagentStatusInterrupted: "Прервано",
+
+        subagentStatusPending: 'Ожидает',
+
+        subagentStatusPaused: 'Приостановлено',
         subagentReadOnly: "Только чтение",
         subagentEmptyTitle: "Журнала пока нет",
         subagentEmptyDescription: "У этого субагента нет записанных сообщений.",

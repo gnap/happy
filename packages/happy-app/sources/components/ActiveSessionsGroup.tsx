@@ -9,7 +9,7 @@ import { Avatar } from './Avatar';
 import { Typography } from '@/constants/Typography';
 import { SessionStatusDot } from './SessionStatusDot';
 import { MachinePresenceBadge } from './MachinePresenceBadge';
-import { useMachinesMap, useMachineBadgeInputsFor, useSessionNeedsRestart } from '@/sync/storage';
+import { useMachinesMap, useMachineBadgeInputsFor, useSessionNeedsRestart, useSessionUnread } from '@/sync/storage';
 import { collectMachineChoices, machineChoiceFor } from '@/sync/machineChoices';
 import { MACHINE_PRESENCE_COLORS } from '@/sync/machinePresence';
 import { StyleSheet } from 'react-native-unistyles';
@@ -26,7 +26,7 @@ import { useHasSidebar } from '@/utils/responsive';
 import { useHappyAction } from '@/hooks/useHappyAction';
 import { HappyError } from '@/utils/errors';
 import { SessionRowStatusIndicators } from './SessionRowStatusIndicators';
-import { HarnessIcon } from './HarnessIcon';
+import { ShimmerText } from './ShimmerText';
 
 const stylesheet = StyleSheet.create((theme, runtime) => ({
     container: {
@@ -151,10 +151,6 @@ const stylesheet = StyleSheet.create((theme, runtime) => ({
         alignItems: 'center',
         marginBottom: 2,
     },
-    sessionHarnessIcon: {
-        marginRight: 6,
-        flexShrink: 0,
-    },
     sessionTime: {
         marginLeft: 8,
         fontSize: 13,
@@ -213,6 +209,14 @@ const stylesheet = StyleSheet.create((theme, runtime) => ({
         fontWeight: '500',
         lineHeight: 16,
         ...Typography.default(),
+    },
+    unreadDot: {
+        width: 8,
+        height: 8,
+        borderRadius: 4,
+        marginLeft: 6,
+        backgroundColor: theme.colors.textLink,
+        flexShrink: 0,
     },
     avatarContainer: {
         position: 'relative',
@@ -470,6 +474,8 @@ const CompactSessionRow = React.memo(({ session, selected, showBorder, carded, s
     // The mark is asked here, from the machine, so a machine status update does not rebuild the group.
     const needsRestart = useSessionNeedsRestart(session);
     const sessionStatus = useSessionStatus(session);
+    const unread = useSessionUnread(session.id);
+    const thinking = sessionStatus.state === 'thinking';
     const sessionName = getSessionName(session);
     const navigateToSession = useNavigateToSession();
     const hasSidebar = useHasSidebar();
@@ -532,25 +538,33 @@ const CompactSessionRow = React.memo(({ session, selected, showBorder, carded, s
             <View style={[styles.sessionContent, sidebar && styles.sessionContentSidebar]}>
                 {/* Title line */}
                 <View style={styles.sessionTitleRow}>
-                    <View style={styles.sessionHarnessIcon}>
-                        <HarnessIcon
-                            flavor={session.metadata?.flavor}
-                            size={sidebar ? 12 : 14}
-                            testID={`session-harness-${session.id}`}
-                        />
-                    </View>
-                    <Text
-                        style={[
-                            styles.sessionTitle,
-                            carded && styles.sessionTitleCarded,
-                            sessionStatus.isLive ? styles.sessionTitleConnected : styles.sessionTitleDisconnected,
-                            sidebar && styles.sessionTitleSidebar
-                        ]}
-                        numberOfLines={1}
-                    >
-                        {sessionName}
-                    </Text>
+                    {thinking ? (
+                        <ShimmerText
+                            style={[
+                                styles.sessionTitle,
+                                carded && styles.sessionTitleCarded,
+                                sessionStatus.isLive ? styles.sessionTitleConnected : styles.sessionTitleDisconnected,
+                                sidebar && styles.sessionTitleSidebar
+                            ]}
+                            numberOfLines={1}
+                        >
+                            {sessionName}
+                        </ShimmerText>
+                    ) : (
+                        <Text
+                            style={[
+                                styles.sessionTitle,
+                                carded && styles.sessionTitleCarded,
+                                sessionStatus.isLive ? styles.sessionTitleConnected : styles.sessionTitleDisconnected,
+                                sidebar && styles.sessionTitleSidebar
+                            ]}
+                            numberOfLines={1}
+                        >
+                            {sessionName}
+                        </Text>
+                    )}
                     <SessionRowStatusIndicators session={session} needsRestart={needsRestart} />
+                    {unread && <View testID={`session-unread-${session.id}`} style={styles.unreadDot} />}
                     {!sidebar
                         && (!sessionStatus.isLive || sessionStatus.state === 'waiting')
                         && sessionLastTurnEndAt(session) !== undefined && (
@@ -569,6 +583,7 @@ const CompactSessionRow = React.memo(({ session, selected, showBorder, carded, s
                 {/* A healthy resting session says so through its avatar and title;
                     a state worth naming gets the line. */}
                 {!sidebar && sessionStatus.shouldShowStatus
+                    && !thinking
                     && !(carded && sessionStatus.state === 'disconnected') && (
                     <View style={styles.statusRow}>
                         <View style={styles.statusDotContainer}>

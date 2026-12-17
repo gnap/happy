@@ -354,10 +354,19 @@ export const pl: TranslationStructure = {
         subagentStream: "Subagent",
         noSubagents: "Nie ma jeszcze subagentów",
         subagentsFinished: 'Zakończone',
+
+        subagentsWaiting: 'Oczekują',
+
+
+        jumpToLatest: 'Przejdź do najnowszego',
         subagentStatusRunning: "W toku",
         subagentStatusCompleted: "Zakończono",
         subagentStatusFailed: "Niepowodzenie",
         subagentStatusInterrupted: "Przerwano",
+
+        subagentStatusPending: 'Oczekuje',
+
+        subagentStatusPaused: 'Wstrzymano',
         subagentReadOnly: "Rozmowa tylko do odczytu",
         subagentEmptyTitle: "Brak transkrypcji",
         subagentEmptyDescription: "Ten subagent nie ma zapisanych wiadomości.",

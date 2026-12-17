@@ -307,6 +307,7 @@ const ChatListInternal = React.memo((props: {
     topExtra?: number,
 }) => {
     useChatFrameProbe(props.sessionId);
+    const { theme } = useUnistyles();
     const composerInset = React.useContext(ComposerInsetContext);
     const flatListRef = useRef<FlatList<ChatRow>>(null);
     /**
@@ -335,6 +336,7 @@ const ChatListInternal = React.memo((props: {
      * the bottom (release or momentum end within a few points of it).
      */
     const followNewestRef = useRef(true);
+    const [awayFromLatest, setAwayFromLatest] = React.useState(false);
     const prevMessagesLengthRef = useRef(props.messages.length);
     /**
      * Whether the keyboard is up. A new message triggers a scroll to the newest row; doing that
@@ -958,13 +960,21 @@ const ChatListInternal = React.memo((props: {
     }, []);
     const handleScroll = useCallback((event: NativeSyntheticEvent<NativeScrollEvent>) => {
         const offset = event.nativeEvent.contentOffset.y;
-        followNewestRef.current = offset <= BOTTOM_FOLLOW_SLOP;
+        const atBottom = offset <= BOTTOM_FOLLOW_SLOP;
+        followNewestRef.current = atBottom;
+        setAwayFromLatest((previous) => previous === !atBottom ? previous : !atBottom);
         props.onScrollOffset?.(offset);
     }, [props.onScrollOffset]);
     const resumeFollowIfAtBottom = useCallback((event: NativeSyntheticEvent<NativeScrollEvent>) => {
         if (event.nativeEvent.contentOffset.y <= BOTTOM_FOLLOW_SLOP) {
             followNewestRef.current = true;
+            setAwayFromLatest(false);
         }
+    }, []);
+    const jumpToLatest = useCallback(() => {
+        followNewestRef.current = true;
+        setAwayFromLatest(false);
+        flatListRef.current?.scrollToOffset({ offset: 0, animated: Platform.OS !== 'web' });
     }, []);
 
     // Follow new messages only while the reader has not taken the list over. Appends during a
@@ -1013,7 +1023,8 @@ const ChatListInternal = React.memo((props: {
     ), [props.hasOlderMessages, props.isLoadingOlder, props.olderError, props.olderPaused, props.topExtra, handleLoadOlder]);
 
     return (
-        <FlatList<ChatRow>
+        <View style={styles.root}>
+            <FlatList<ChatRow>
             ref={flatListRef}
             testID="chat-list"
             data={rows}
@@ -1056,11 +1067,55 @@ const ChatListInternal = React.memo((props: {
             // createTask 470→409/418ms, frame p95 unchanged at 16.8–17.0ms.
             updateCellsBatchingPeriod={100}
             windowSize={7}
-        />
+            />
+            {awayFromLatest && props.messages.length > 0 ? (
+                <View pointerEvents="box-none" style={[styles.jumpLayer, { paddingBottom: composerInset + 12 }]}>
+                    <Pressable
+                        testID="jump-latest"
+                        accessibilityRole="button"
+                        accessibilityLabel={t('session.jumpToLatest')}
+                        onPress={jumpToLatest}
+                        style={({ pressed }) => [styles.jumpButton, pressed && styles.jumpButtonPressed]}
+                    >
+                        <Ionicons name="arrow-down-outline" size={16} color={theme.colors.text} />
+                    </Pressable>
+                </View>
+            ) : null}
+        </View>
     )
 });
 
 const styles = StyleSheet.create((theme) => ({
+    root: {
+        flex: 1,
+    },
+    jumpLayer: {
+        position: 'absolute',
+        top: 0,
+        left: 0,
+        right: 0,
+        bottom: 0,
+        alignItems: 'center',
+        justifyContent: 'flex-end',
+    },
+    jumpButton: {
+        width: 32,
+        height: 32,
+        borderRadius: 16,
+        alignItems: 'center',
+        justifyContent: 'center',
+        backgroundColor: theme.colors.surfaceHigh,
+        borderWidth: StyleSheet.hairlineWidth,
+        borderColor: theme.colors.divider,
+        shadowColor: '#000',
+        shadowOffset: { width: 0, height: 2 },
+        shadowOpacity: 0.14,
+        shadowRadius: 8,
+        elevation: 4,
+    },
+    jumpButtonPressed: {
+        opacity: 0.6,
+    },
     olderPaging: {
         alignItems: 'center',
         paddingVertical: 12,

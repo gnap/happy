@@ -416,10 +416,19 @@ export const ja: TranslationStructure = {
         subagentStream: "サブエージェント",
         noSubagents: "サブエージェントはまだありません",
         subagentsFinished: '終了済み',
+
+        subagentsWaiting: '待機中',
+
+
+        jumpToLatest: '最新へ移動',
         subagentStatusRunning: "実行中",
         subagentStatusCompleted: "完了",
         subagentStatusFailed: "失敗",
         subagentStatusInterrupted: "中断",
+
+        subagentStatusPending: '待機中',
+
+        subagentStatusPaused: '一時停止',
         subagentReadOnly: "読み取り専用の会話",
         subagentEmptyTitle: "トランスクリプトはまだありません",
         subagentEmptyDescription: "このサブエージェントには記録されたメッセージがありません。",

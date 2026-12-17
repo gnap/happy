@@ -199,13 +199,11 @@ test('the sidebar session row keeps the desktop rhythm', async ({ context, page 
     await expect(title).toBeVisible();
     const titleBox = await title.boundingBox();
     expect(titleBox).not.toBeNull();
-    // 10px row padding + 22px avatar + 8px gap + 12px harness icon + 6px gap, inside the 8px row inset.
-    expect(Math.round(titleBox!.x - rowBox!.x)).toBe(58);
+    // 10px row padding + 22px avatar + 8px gap, inside the 8px row inset.
+    expect(Math.round(titleBox!.x - rowBox!.x)).toBe(40);
     expect(
         await title.evaluate((element) => getComputedStyle(element).fontSize),
     ).toBe('13px');
-    // Every chat title carries its harness mark regardless of the avatar setting.
-    await expect(row.locator('[data-testid^="session-harness-"]')).toHaveCount(1);
 
     await screenshot(page, 'home-flat');
 });
@@ -230,7 +228,6 @@ test('archived sessions stay visible in a labelled section at the end', async ({
     await expect(header).toContainText('Archived');
     await expect(archivedRow).toBeVisible();
     await expect(archivedRow).toContainText('Archived');
-    await expect(archivedRow.locator('[data-testid^="session-harness-"]')).toHaveCount(1);
     // The archived section comes after the live rows in the same list.
     const archivedAfterLive = await list.evaluate((element) => {
         const archived = [...element.querySelectorAll('[data-testid^="session-row-"]')]
@@ -242,6 +239,63 @@ test('archived sessions stay visible in a labelled section at the end', async ({
     });
     expect(archivedAfterLive).toBe(true);
     await screenshot(page, 'home-archive');
+});
+
+test('a session with unseen history wears the blue dot until opened', async ({ context, page }) => {
+    const fixtureDir = path.dirname(process.env.HAPPY_DEV_LOOP_ACCOUNT!);
+    const sessionId = fs.readFileSync(path.join(fixtureDir, 'happy-dev-session-id'), 'utf8').trim();
+    await seedIsolatedAuth(context);
+    await context.addInitScript((id) => {
+        localStorage.setItem('mmkv.default\\session-unread', JSON.stringify({ [id]: true }));
+    }, sessionId);
+    await page.goto('/');
+    const row = page.getByTestId(`session-row-${sessionId}`);
+    await expect(row).toBeVisible({ timeout: 60_000 });
+    const dot = page.getByTestId(`session-unread-${sessionId}`);
+    await expect(dot).toBeVisible();
+    const dotStyle = await dot.evaluate((element) => {
+        const style = getComputedStyle(element);
+        return { width: style.width, height: style.height, radius: style.borderRadius, background: style.backgroundColor };
+    });
+    expect(dotStyle).toEqual({ width: '8px', height: '8px', radius: '4px', background: 'rgb(43, 172, 204)' });
+    await screenshot(page, 'home-unread-dot');
+
+    await row.click();
+    await expect(page.getByTestId('chat-list')).toBeVisible({ timeout: 60_000 });
+    await page.goBack();
+    await expect(page.getByTestId(`session-row-${sessionId}`)).toBeVisible({ timeout: 60_000 });
+    await expect(page.getByTestId(`session-unread-${sessionId}`)).toHaveCount(0);
+});
+
+test('a running chat shimmers its title in the chats list', async ({ context, page }) => {
+    const fixtureDir = path.dirname(process.env.HAPPY_DEV_LOOP_ACCOUNT!);
+    const sessionId = fs.readFileSync(path.join(fixtureDir, 'happy-dev-session-id'), 'utf8').trim();
+    await seedIsolatedAuth(context);
+    await page.route('**/v2/sessions*', async (route) => {
+        const response = await route.fetch();
+        const data = await response.json() as { sessions?: Array<Record<string, unknown>> };
+        for (const session of data.sessions ?? []) {
+            if (session.id === sessionId) {
+                session.thinking = true;
+                session.thinkingAt = Date.now();
+                session.active = true;
+            }
+        }
+        const headers = { ...response.headers() };
+        delete headers['content-encoding'];
+        delete headers['content-length'];
+        await route.fulfill({ status: response.status(), headers, body: JSON.stringify(data) });
+    });
+    await page.goto('/');
+    const row = page.getByTestId(`session-row-${sessionId}`);
+    await expect(row).toBeVisible({ timeout: 60_000 });
+    const title = row.getByText('happy-dev-session', { exact: true }).first();
+    await expect(title).toBeVisible();
+    await expect.poll(async () => title.evaluate((element) => {
+        const style = getComputedStyle(element);
+        return style.backgroundImage.includes('linear-gradient') && element.getAnimations().length > 0;
+    }), { timeout: 30_000 }).toBe(true);
+    await screenshot(page, 'home-running-shimmer');
 });
 
 test('the home list can group by project or stay flat', async ({ context, page }) => {
@@ -314,6 +368,8 @@ test('a checkout folds its chats and switches them from the tab strip', async ({
     expect(tabIds).toEqual(expect.arrayContaining(checkoutIds));
     expect(tabIds).toContain(firstId);
     await expect(page.getByTestId(`worktree-tab-${firstId}`)).toHaveAttribute('aria-selected', 'true');
+    // The harness mark belongs on the floating chat tab's title, not the session row.
+    await expect(page.getByTestId(`worktree-tab-harness-${firstId}`)).toBeVisible();
 
     const secondId = checkoutIds.find((id) => id !== firstId)!;
     // Long-pressing a tab offers Archive Session without switching to it.
@@ -953,6 +1009,28 @@ test('safeguard events render the model, fallback and reason', async ({ context,
     await screenshot(page, 'message-safeguard-events');
 });
 
+test('a running chat title carries the sheen sweep instead of blue thinking copy', async ({ context, page }) => {
+    await seedIsolatedAuth(context);
+    await page.goto('/dev/shimmer-demo');
+    const shimmer = page.getByTestId('shimmer-text-demo');
+    await expect(shimmer).toBeVisible({ timeout: 60_000 });
+    await expect(shimmer).toContainText('A chat title while it runs');
+    const paint = await shimmer.evaluate((element) => {
+        const style = getComputedStyle(element);
+        return {
+            backgroundImage: style.backgroundImage,
+            backgroundClip: style.webkitBackgroundClip || style.backgroundClip,
+            textFill: style.webkitTextFillColor,
+            animations: element.getAnimations().length,
+        };
+    });
+    expect(paint.backgroundImage).toContain('linear-gradient');
+    expect(paint.backgroundClip).toBe('text');
+    expect(paint.textFill).toBe('rgba(0, 0, 0, 0)');
+    expect(paint.animations).toBeGreaterThan(0);
+    await screenshot(page, 'shimmer-text');
+});
+
 test('the isolated context can open a dev page', async ({ context, page }) => {
     await seedIsolatedAuth(context);
     await page.goto('/dev/timeline-demo');
@@ -1144,6 +1222,9 @@ test('the activity rail fixture keeps its sections in order', async ({ context, 
     await expect(goal).toBeVisible();
     await expect(task).toBeVisible();
     await expect(subagent).toBeVisible();
+    // A paused child is not running: it stays out of the highlighted group and says so.
+    await expect(page.getByTestId('session-activity-subagent-demo-agent-paused')).toBeVisible();
+    await expect(page.getByTestId('session-activity-subagent-meta-demo-agent-paused')).toContainText('Paused');
     // Finished history is tucked behind its own toggle rather than expanding the rail.
     const finished = page.getByText('Summarize the old results', { exact: false });
     await expect(page.getByTestId('session-activity-finished-toggle')).toBeVisible();
@@ -1176,6 +1257,27 @@ test('the activity rail fixture keeps its sections in order', async ({ context, 
     expect(Math.round(railBox!.x + railBox!.width)).toBe(Math.round(contentBox!.x + contentBox!.width));
 
     await screenshot(page, 'activity-rail-fixture');
+});
+
+test('a reader away from latest can jump back with the round button', async ({ context, page }) => {
+    await seedIsolatedAuth(context);
+    await page.goto('/');
+    await openCacheSession(page, 'happy-dev-cache-claude');
+    await expect(page.getByText('happy-dev-cache-claude message 0259', { exact: true })).toBeVisible({ timeout: 60_000 });
+
+    await scrollChatToOlder(page, 1);
+    const jump = page.getByTestId('jump-latest');
+    await expect(jump).toBeVisible();
+    const box = await jump.boundingBox();
+    expect(box).not.toBeNull();
+    expect(Math.round(box!.width)).toBe(32);
+    expect(Math.round(box!.height)).toBe(32);
+    await jump.click();
+    await expect(jump).toHaveCount(0);
+    await expect.poll(async () => page.getByTestId('chat-list').evaluate((element) => element.scrollTop), { timeout: 5_000 })
+        .toBeLessThan(24);
+    await expect(jump).toHaveCount(0);
+    await screenshot(page, 'chat-jump-latest');
 });
 
 test('the Codex cache is written and survives a reload', async ({ context, page }) => {

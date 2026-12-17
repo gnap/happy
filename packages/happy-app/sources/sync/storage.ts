@@ -65,7 +65,7 @@ import { LocalSettings, applyLocalSettings } from "./localSettings";
 import { Purchases, customerInfoToPurchases } from "./purchases";
 import { Profile } from "./profile";
 import { UserProfile, RelationshipUpdatedEvent } from "./friendTypes";
-import { loadSettings, loadLocalSettings, saveLocalSettings, saveSettings, loadPurchases, savePurchases, loadProfile, saveProfile, loadSessionDrafts, saveSessionDrafts, loadSessionPermissionModes, saveSessionPermissionModes, loadSessionModelModes, saveSessionModelModes, loadSessionMaxModes, saveSessionMaxModes, loadSessionServiceTiers, saveSessionServiceTiers, loadSessionProfileIds, saveSessionProfileIds, loadSessionSandboxIsolations, saveSessionSandboxIsolations, loadRelayEndpoints, saveRelayEndpoints, loadDeletedSessions, saveDeletedSessions, loadDeletedSessionUids, saveDeletedSessionUids } from "./persistence";
+import { loadSettings, loadLocalSettings, saveLocalSettings, saveSettings, loadPurchases, savePurchases, loadProfile, saveProfile, loadSessionDrafts, saveSessionDrafts, loadSessionPermissionModes, saveSessionPermissionModes, loadSessionModelModes, saveSessionModelModes, loadSessionMaxModes, saveSessionMaxModes, loadSessionServiceTiers, saveSessionServiceTiers, loadSessionProfileIds, saveSessionProfileIds, loadSessionSandboxIsolations, saveSessionSandboxIsolations, loadRelayEndpoints, saveRelayEndpoints, loadDeletedSessions, saveDeletedSessions, loadDeletedSessionUids, saveDeletedSessionUids, loadUnreadSessions, saveUnreadSessions } from "./persistence";
 import type { PermissionModeKey } from '@/components/PermissionModeSelector';
 import type { CustomerInfo } from './revenueCat/types';
 import React from "react";
@@ -351,6 +351,10 @@ interface StorageState {
     socketLastDisconnectedAt: number | null;
     isDataReady: boolean;
     nativeUpdateStatus: { available: boolean; updateUrl?: string } | null;
+    /** Session ids whose latest completed turn has not been opened yet; drives the blue history dot. */
+    unreadSessionIds: Record<string, true>;
+    /** The session currently on screen, so it is never marked unread by its own turn finishing. */
+    visibleSessionId: string | null;
     applySessions: (sessions: (Omit<Session, 'presence'> & { presence?: "online" | number })[], fullRefresh?: boolean) => void;
     applyMachines: (machines: Machine[], replace?: boolean) => void;
     /** Replace the LAN sighting set with the result of one scan. */
@@ -360,6 +364,8 @@ interface StorageState {
     /** Record the live LAN socket, or null once it is gone. */
     setDaemonSocketStatus: (id: string, status: DaemonConnectionState) => void;
     applyReady: () => void;
+    setVisibleSession: (sessionId: string | null) => void;
+    markSessionRead: (sessionId: string) => void;
     applyMessages: (sessionId: string, messages: NormalizedMessage[]) => { changed: string[], hasReadyEvent: boolean };
     applyMessagesLoaded: (sessionId: string) => void;
     setFetching: (sessionId: string, fetching: boolean) => void;
@@ -1070,6 +1076,7 @@ export const storage = create<StorageState>()((set, get) => {
     let purchases = loadPurchases();
     let profile = loadProfile();
     let sessionDrafts = loadSessionDrafts();
+    const initialUnreadSessions = loadUnreadSessions();
     let sessionPermissionModes = loadSessionPermissionModes();
     let sessionModelModes = loadSessionModelModes();
     let sessionMaxModes = loadSessionMaxModes();
@@ -1111,6 +1118,8 @@ export const storage = create<StorageState>()((set, get) => {
         socketLastConnectedAt: null,
         socketLastDisconnectedAt: null,
         isDataReady: false,
+        unreadSessionIds: initialUnreadSessions,
+        visibleSessionId: null,
         nativeUpdateStatus: null,
         isMutableToolCall: (sessionId: string, callId: string) => {
             const sessionMessages = sessionMessagesLive.get(sessionId);
@@ -1287,6 +1296,8 @@ export const storage = create<StorageState>()((set, get) => {
                 ? Object.fromEntries(Object.entries(heldSessions).filter(([, session]) => session.origin === 'daemon'))
                 : { ...heldSessions };
 
+            const nextUnread: Record<string, true> = { ...state.unreadSessionIds };
+            let unreadChanged = false;
             // Update sessions with calculated presence using centralized resolver
             sessions.forEach(session => {
                 // One changed session used to rebuild every offered session's object, because the
@@ -1296,6 +1307,21 @@ export const storage = create<StorageState>()((set, get) => {
                 const current = fullRefresh ? undefined : heldSessions[session.id];
                 if (current && sameWireSession(current, session)) {
                     return;
+                }
+
+                // New iOS's unread rule: a session that was working (or awaiting permission) and
+                // is now idle while the reader is elsewhere has history they have not seen. A dot
+                // on its row is the cue to open it. Never mark the session that is on screen.
+                const previous = heldSessions[session.id];
+                if (previous
+                    && session.id !== state.visibleSessionId
+                    && (previous.thinking || Object.keys(previous.agentState?.requests ?? {}).length > 0)
+                    && !session.thinking
+                    && session.active
+                    && Object.keys(session.agentState?.requests ?? {}).length === 0
+                    && nextUnread[session.id] === undefined) {
+                    nextUnread[session.id] = true;
+                    unreadChanged = true;
                 }
 
                 // Use centralized resolver for consistent state management
@@ -1502,9 +1528,24 @@ export const storage = create<StorageState>()((set, get) => {
             // Entries that did not move keep their identity, so this wakes only the keys that
             // changed. The list rebuild rides the flush, not this call.
             sessionLive.replaceAll(mergedSessions);
+            if (unreadChanged) {
+                saveUnreadSessions(nextUnread);
+                return { ...state, unreadSessionIds: nextUnread };
+            }
             return state;
         }),
         applyReady: () => set((state) => ({ ...state, isDataReady: true })),
+        setVisibleSession: (sessionId: string | null) => set((state) => (
+            state.visibleSessionId === sessionId ? state : { ...state, visibleSessionId: sessionId }
+        )),
+        markSessionRead: (sessionId: string) => {
+            const current = get();
+            if (current.unreadSessionIds[sessionId] === undefined) return;
+            const next = { ...current.unreadSessionIds };
+            delete next[sessionId];
+            saveUnreadSessions(next);
+            set((state) => ({ ...state, unreadSessionIds: next }));
+        },
         applyMessages: (sessionId: string, messages: NormalizedMessage[]) => {
             bump('storeWrites');
             bump('messagesApplied', messages.length);
@@ -2967,6 +3008,11 @@ export function useSessions(): Session[] {
 
 export function useSession(id: string): Session | null {
     return useKeyedValue(sessionLive, id) ?? null;
+}
+
+/** Whether a session has unseen history since its last finished turn, for the row's blue dot. */
+export function useSessionUnread(sessionId: string): boolean {
+    return storage((state) => state.unreadSessionIds[sessionId] === true);
 }
 
 /** One field of a session, re-rendering only when that field changes. */

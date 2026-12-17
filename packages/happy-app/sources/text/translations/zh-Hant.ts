@@ -344,10 +344,19 @@ export const zhHant: TranslationStructure = {
         subagentStream: "子代理",
         noSubagents: "還沒有子代理",
         subagentsFinished: '已結束',
+
+        subagentsWaiting: '等待中',
+
+
+        jumpToLatest: '跳至最新',
         subagentStatusRunning: "執行中",
         subagentStatusCompleted: "已完成",
         subagentStatusFailed: "失敗",
         subagentStatusInterrupted: "已中斷",
+
+        subagentStatusPending: '等待中',
+
+        subagentStatusPaused: '已暫停',
         subagentReadOnly: "唯讀對話",
         subagentEmptyTitle: "尚無對話記錄",
         subagentEmptyDescription: "此子代理還沒有記錄訊息。",

@@ -8,6 +8,7 @@ import { t } from '@/text';
 import { GlassSurface } from './GlassSurface';
 import { layout } from './layout';
 import { StatusDot } from './StatusDot';
+import { HarnessIcon } from './HarnessIcon';
 import type { ProjectChat } from '@/utils/projectHomeList';
 import { getSessionName } from '@/utils/sessionUtils';
 
@@ -278,6 +279,12 @@ export const WorktreeTabStrip = React.memo(({
                                             pressed && !selected && styles.tabPressed,
                                         ]}
                                     >
+                                        <HarnessIcon
+                                            flavor={chat.session.metadata?.flavor}
+                                            size={14}
+                                            muted={!selected}
+                                            testID={`worktree-tab-harness-${chat.session.id}`}
+                                        />
                                         <View style={styles.tabLabel}>
                                             <Text
                                                 numberOfLines={1}

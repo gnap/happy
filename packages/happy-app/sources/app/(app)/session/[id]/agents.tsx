@@ -98,6 +98,14 @@ export default React.memo(() => {
                                 {groups.active.map((row) => renderRow(row, true))}
                             </>
                         ) : null}
+                        {groups.waiting.length > 0 ? (
+                            <>
+                                <Text style={[styles.sectionLabel, { color: theme.colors.textSecondary }]}>
+                                    {t('session.subagentsWaiting')} · {groups.waiting.length}
+                                </Text>
+                                {groups.waiting.map((row) => renderRow(row))}
+                            </>
+                        ) : null}
                         {groups.finished.length > 0 ? (
                             <>
                                 <Pressable

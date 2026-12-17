@@ -345,10 +345,19 @@ export const zhHans: TranslationStructure = {
         subagentStream: "子代理",
         noSubagents: "还没有子代理",
         subagentsFinished: '已结束',
+
+        subagentsWaiting: '等待中',
+
+
+        jumpToLatest: '跳到最新',
         subagentStatusRunning: "运行中",
         subagentStatusCompleted: "已完成",
         subagentStatusFailed: "失败",
         subagentStatusInterrupted: "已中断",
+
+        subagentStatusPending: '等待中',
+
+        subagentStatusPaused: '已暂停',
         subagentReadOnly: "只读对话",
         subagentEmptyTitle: "暂无对话记录",
         subagentEmptyDescription: "该子代理还没有记录消息。",

@@ -82,9 +82,13 @@ describe('groupSubagentsByActivity', () => {
             firstAt: 2000,
             lastAt: 2000,
         }]);
-        expect(groupSubagentsByActivity(rows).active.map((row) => row.id)).toEqual(['queued', 'live']);
-        expect(groupSubagentsByActivity(rows).finished.map((row) => row.id)).toEqual(['done-new', 'done-old']);
+        const groups = groupSubagentsByActivity(rows);
+        expect(groups.active.map((row) => row.id)).toEqual(['live']);
+        expect(groups.waiting.map((row) => row.id)).toEqual(['queued']);
+        expect(groups.finished.map((row) => row.id)).toEqual(['done-new', 'done-old']);
         expect(isActiveSubagentStatus('running')).toBe(true);
+        expect(isActiveSubagentStatus('paused')).toBe(false);
+        expect(isActiveSubagentStatus('pending')).toBe(false);
         expect(isActiveSubagentStatus('completed')).toBe(false);
         expect(isActiveSubagentStatus(undefined)).toBe(false);
     });
@@ -96,7 +100,8 @@ describe('subagent presentation helpers', () => {
         expect(subagentStatusKey('completed')).toBe('session.subagentStatusCompleted');
         expect(subagentStatusKey('failed')).toBe('session.subagentStatusFailed');
         expect(subagentStatusKey('interrupted')).toBe('session.subagentStatusInterrupted');
-        expect(subagentStatusKey('queued')).toBeUndefined();
+        expect(subagentStatusKey('paused')).toBe('session.subagentStatusPaused');
+        expect(subagentStatusKey('pending')).toBe('session.subagentStatusPending');
     });
 
     it('measures a running child to now and a settled one to its last update', () => {

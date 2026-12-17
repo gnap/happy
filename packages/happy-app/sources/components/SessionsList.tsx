@@ -3,7 +3,7 @@ import { useCoalesced } from '@/hooks/useCoalesced';
 import { View, Pressable, SectionList, Platform, ActivityIndicator, RefreshControl } from 'react-native';
 import { Text } from '@/components/StyledText';
 import { usePathname } from 'expo-router';
-import { SessionListViewItem, useSessionIsFetching, useSessionNeedsRestart, useMachinePresenceMap } from '@/sync/storage';
+import { SessionListViewItem, useSessionIsFetching, useSessionNeedsRestart, useMachinePresenceMap, useSessionUnread } from '@/sync/storage';
 import { MACHINE_PRESENCE_COLORS } from '@/sync/machinePresence';
 import { Ionicons } from '@expo/vector-icons';
 import { getSessionName, useSessionStatus, getSessionSubtitle, getSessionAvatarId, formatPathRelativeToHome } from '@/utils/sessionUtils';
@@ -36,7 +36,7 @@ import { sync } from '@/sync/sync';
 import { HappyError } from '@/utils/errors';
 import { Modal } from '@/modal';
 import { SessionRowStatusIndicators } from './SessionRowStatusIndicators';
-import { HarnessIcon } from './HarnessIcon';
+import { ShimmerText } from './ShimmerText';
 import { foldSidebarSessions } from '@/utils/projectHomeList';
 
 const stylesheet = StyleSheet.create((theme) => ({
@@ -269,10 +269,6 @@ const stylesheet = StyleSheet.create((theme) => ({
         alignItems: 'center',
         marginBottom: 2,
     },
-    sessionHarnessIcon: {
-        marginRight: 6,
-        flexShrink: 0,
-    },
     archivedBadge: {
         flexDirection: 'row',
         alignItems: 'center',
@@ -348,6 +344,14 @@ const stylesheet = StyleSheet.create((theme) => ({
         fontWeight: '500',
         lineHeight: 16,
         ...Typography.default(),
+    },
+    unreadDot: {
+        width: 8,
+        height: 8,
+        borderRadius: 4,
+        marginLeft: 6,
+        backgroundColor: theme.colors.textLink,
+        flexShrink: 0,
     },
     avatarContainer: {
         position: 'relative',
@@ -770,6 +774,8 @@ const SessionItem = React.memo(({ session, selected, carded, sidebar }: {
     // The mark is asked here, from the machine, so a machine status update does not rebuild the list.
     const needsRestart = useSessionNeedsRestart(session);
     const sessionStatus = useSessionStatus(session);
+    const unread = useSessionUnread(session.id);
+    const thinking = sessionStatus.state === 'thinking';
     const sessionName = getSessionName(session);
     const isFetching = useSessionIsFetching(session.id);
     const sessionSubtitle = getSessionSubtitle(session);
@@ -870,29 +876,36 @@ const SessionItem = React.memo(({ session, selected, carded, sidebar }: {
             <View style={[styles.sessionContent, sidebar && styles.sessionContentSidebar, archived && styles.archivedContent]}>
                 {/* Title line */}
                 <View style={styles.sessionTitleRow}>
-                    <View style={styles.sessionHarnessIcon}>
-                        <HarnessIcon
-                            flavor={session.metadata?.flavor}
-                            size={sidebar ? 12 : 14}
-                            muted={archived}
-                            testID={`session-harness-${session.id}`}
-                        />
-                    </View>
                     {archived && (
                         <View testID={`session-archived-${session.id}`} style={styles.archivedBadge}>
                             <Ionicons name="archive-outline" size={10} color={theme.colors.textSecondary} />
                             <Text style={styles.archivedBadgeText}>{t('session.archived')}</Text>
                         </View>
                     )}
-                    <Text style={[
-                        styles.sessionTitle,
-                        carded && styles.sessionTitleCarded,
-                        sessionStatus.isLive ? styles.sessionTitleConnected : styles.sessionTitleDisconnected,
-                        sidebar && styles.sessionTitleSidebar,
-                    ]} numberOfLines={1}>
-                        {sessionName}
-                    </Text>
+                    {thinking ? (
+                        <ShimmerText
+                            style={[
+                                styles.sessionTitle,
+                                carded && styles.sessionTitleCarded,
+                                sessionStatus.isLive ? styles.sessionTitleConnected : styles.sessionTitleDisconnected,
+                                sidebar && styles.sessionTitleSidebar,
+                            ]}
+                            numberOfLines={1}
+                        >
+                            {sessionName}
+                        </ShimmerText>
+                    ) : (
+                        <Text style={[
+                            styles.sessionTitle,
+                            carded && styles.sessionTitleCarded,
+                            sessionStatus.isLive ? styles.sessionTitleConnected : styles.sessionTitleDisconnected,
+                            sidebar && styles.sessionTitleSidebar,
+                        ]} numberOfLines={1}>
+                            {sessionName}
+                        </Text>
+                    )}
                     <SessionRowStatusIndicators session={session} needsRestart={needsRestart} />
+                    {unread && <View testID={`session-unread-${session.id}`} style={styles.unreadDot} />}
                     {isFetching && (
                         <ActivityIndicator size="small" style={styles.fetchingIndicator} />
                     )}
@@ -915,6 +928,7 @@ const SessionItem = React.memo(({ session, selected, carded, sidebar }: {
                 {/* A resting, healthy session already says so through its avatar and
                     title; the status line is only for a state worth naming. */}
                 {!sidebar && sessionStatus.shouldShowStatus
+                    && !thinking
                     && !(carded && sessionStatus.state === 'disconnected') && (
                     <View style={styles.statusRow}>
                         <View style={styles.statusDotContainer}>

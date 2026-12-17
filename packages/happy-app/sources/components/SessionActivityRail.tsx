@@ -139,6 +139,20 @@ export const SessionActivityRail = React.memo(function SessionActivityRail({
                 </Section>
             ) : null}
 
+            {/* Not executing, but not finished either (queued for a first turn, or paused
+                between turns). Named separately so they never inflate the running count. */}
+            {subagentGroups.waiting.length > 0 ? (
+                <Section label={t('session.subagentsWaiting')}>
+                    {subagentGroups.waiting.map((info) => (
+                        <SubagentInfoRow
+                            key={info.id}
+                            info={info}
+                            onPress={onOpenSubagent ? () => onOpenSubagent(info.id) : undefined}
+                        />
+                    ))}
+                </Section>
+            ) : null}
+
             {/* Stable sections first: a goal outlives the work around it, so putting it above
                 background work keeps it from being pushed down every time a task starts or ends. */}
             {goal ? (
