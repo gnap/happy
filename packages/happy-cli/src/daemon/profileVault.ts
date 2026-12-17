@@ -39,6 +39,8 @@ export type VaultPayload = {
     version: number;
     sourceSettingsVersion: number;
     profiles: VaultProfile[];
+    /** Optional bindings used by the App to avoid republishing identical snapshots. */
+    machineKeys?: Record<string, string>;
     publishedAt: number;
 };
 
