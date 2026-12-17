@@ -25,28 +25,43 @@ Happy session 进程里运行 Happy Agent loop，App 通过现有会话通道同
 - **启动与恢复**：各 runner 复用 local-first session startup（`b2d25bb0f`）；daemon 重启时从本地
   log 恢复 profile env（`ad57da9b9`）；daemon 会话 socket/归档状态稳定化（`4d62373ea`）。
 
+### 已落地（2026-12-17，`083ccac56`）
+
+- **会话级权限记忆**：`HappyToolSessionAllowlist` 让 `approved_for_session` 记住普通工具名或
+  `bash(<exact command>)`，同一会话后续相同调用直接放行；App 的 `PermissionFooter` 对
+  `bash`/`Bash` 使用一致的 `bash(<command>)` key。
+- **Sandbox 生效**：`toolSandbox.ts` 接入 `@anthropic-ai/sandbox-runtime`；文件工具按
+  `denyRead/allowWrite/denyWrite` 做路径级校验，`bash` 命令经 `wrapCommand` 包裹后执行；
+  macOS 初始化时跳过实际不用的 `rg` 检查（Seatbelt 直接处理 glob）。
+- **Bridge / A2A / Happy platform parity**：`runHappyAgent` 启动 `startHappyServer` 与
+  `BridgeSessionAdapter`，bridge/federation 白名单加入 `happy-agent`；新增 `platformTools.ts`
+  提供 `change_title`、A2A inbox 读写/URI、`list_peers`、`send_to_peer`、`AskUserQuestion`；
+  A2A inbox 触发、重试/退避和消费结算接入主循环；`BasePermissionHandler` 支持返回
+  `updatedInput`（question 作答）。
+- **更深的 agent 能力**：非图片附件写入临时文件并作为输入块交付；`create_agent` 支持
+  `background` 并发子 agent 和 `agent_status`，主循环退出时中止后台任务；启动时用
+  `reconcileSubagentRecords` 把崩溃遗留的 running 子 agent 标为 interrupted 并发送 stop；
+  `AskUserQuestion` 走权限 RPC 并在回答后以 `updatedInput` 返回。
+- **归档元数据一致性**：daemon 归档会话时经 `SessionExpectedStatusReconciler` 写 archived
+  lifecycle metadata，server-only 与 LAN/runtime 客户端看到一致的归档状态。
+- **验证单测**：新增/扩展 `toolPolicy`、`tools`、`toolSandbox`（含 gated integration）、
+  `platformTools`、`attachments`、`subagentReconcile`、`BasePermissionHandler`、bridge
+  protocol/server、`sessionExpectedStatus` 测试，共 69 条通过；CLI `yarn typecheck` 通过。
+- **自动化 E2E lane**：新增 `scripts/happy-agent-e2e.mjs` 与 opt-in
+  `packages/happy-app/e2e/dev-loop/happy-agent-live.test.ts`（默认 skip，需 provider
+  credentials），覆盖真实回复、bash 权限审批 + session allowlist 复用、长回复 stop。
+
 ### 仍未做（剩余 scope）
 
-1. **Provider/profile 一致性**：`resolveHappyHarnessRuntime` 目前只识别 Anthropic/Claude 与
-   OpenAI/Codex env 家族，但 App 的 `validateProfileForAgent` 对 `happy-agent` 放行所有 profile；
-   只有 Gemini/Antigravity 等 env 的 profile 会在启动时报错。模型目录也只有 env 中当前模型；
-   需要支持其余 provider，或在 App 侧过滤/提示，并补 per-provider 模型与 effort 目录。
-2. **主 harness 的 session 权限**：`toolPolicy.ts` 对 `approved` 与 `approved_for_session` 都只把
-   当次调用提升为 `full_access`，下一次会重新询问；需要和 foreign harness / 其他 CLI 一样的
-   session allowlist 记忆（或明确产品语义）。
-3. **Sandbox 未生效**：sandbox 配置只写进 session metadata，`tools.ts` 的 `bash` 仍直接
-   `spawn('bash', ...)`；需要接 `@anthropic-ai/sandbox-runtime`，或在 App/协议层明确标为不支持。
-4. **Bridge / A2A / Happy MCP parity**：`runHappyAgent` 没有启动 `BridgeSessionAdapter`，也没有
-   `list_peers` / `send_to_peer`；`BridgeAgent`、bridge/federation schema/白名单都不包含
-   `happy-agent`。A2A inbox trigger 在共享 `ApiSessionClient` 被消费但 runner 没有 inbox 控制器，
-   `change_title` 等 Happy MCP 工具也未提供；需要决定纳入范围还是明确不做。
-5. **更深的 agent 能力**：非图片附件目前只变成文本占位；`create_agent` 同步等待、没有后台任务/
-   并发子 agent，崩溃后持久化的 running 子 agent 需要启动对账；MCP client、question 工具和更完整
-   toolset 尚未覆盖。
-6. **验证**：现有测试仅覆盖 harness helper（tools、toolPolicy、mapper、harnessEnv、foreignHarnesses），
-   仍缺 `runHappyAgent.ts` 主循环/集成单测和持久的自动化 E2E lane。2026-12-16 已在隔离 dev loop
-   跑通一次真实主链路 E2E（见下方验证记录）；主链路验证计划见下方“验证计划（当前路线）”。
-7. **计划/文档同步**：本节为当前事实源；`happy-agent-direct.md` 已关闭；旧 rig 下的
+1. **Provider/profile 一致性（用户明确延后）**：`resolveHappyHarnessRuntime` 目前只识别
+   Anthropic/Claude 与 OpenAI/Codex env 家族，但 App 的 `validateProfileForAgent` 对
+   `happy-agent` 放行所有 profile；只有 Gemini/Antigravity 等 env 的 profile 会在启动时报错。
+   模型目录也只有 env 中当前模型；需要支持其余 provider，或在 App 侧过滤/提示，并补
+   per-provider 模型与 effort 目录。
+2. **验证**：`happy-agent` live spec 需要在有 provider credentials 的隔离 daemon 上实跑并截图；
+   仍缺 `runHappyAgent.ts` 主循环的自动化单测（A2A 调度、后台子 agent、bridge turn 结算），
+   profile env 中途切换、外部 harness 子 agent、非图片附件和 AskUserQuestion 的真机/App E2E。
+3. **计划/文档同步**：本节为当前事实源；`happy-agent-direct.md` 已关闭；旧 rig 下的
    `happy-agent-harness.md` §5–§8 仅作历史参考。
 
 ### 验证计划（当前路线）
