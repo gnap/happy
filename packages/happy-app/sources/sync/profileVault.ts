@@ -30,6 +30,8 @@ export type VaultPayload = {
     version: number;
     sourceSettingsVersion: number;
     profiles: VaultProfile[];
+    /** Daemon tag -> vault public key the wraps were built for; lets republish be idempotent. */
+    machineKeys?: Record<string, string>;
     publishedAt: number;
 };
 
@@ -145,12 +147,24 @@ export async function buildVaultSnapshot(
     const now = options.now ?? Date.now();
 
     const profiles = profileSnapshot(options.profiles);
+    const verifiedMachines: VaultMachineRecipient[] = [];
+    for (const machine of options.machines) {
+        if (!machine.tag || !machine.vaultPublicKey || !machine.proof) continue;
+        const expected = encodeBase64(await crypto.hmacSha256(
+            machine.machineKey,
+            new TextEncoder().encode(`${VAULT_KEY_PROOF_PREFIX}\n${machine.vaultPublicKey}`),
+        ));
+        if (expected !== machine.proof) continue; // never wrap to an unverified daemon key
+        verifiedMachines.push(machine);
+    }
+    const machineKeys = Object.fromEntries(verifiedMachines.map((machine) => [machine.tag, machine.vaultPublicKey]));
     const payload: VaultPayload = {
         schema: 1,
         vaultId,
         version,
         sourceSettingsVersion: options.settingsVersion,
         profiles,
+        machineKeys,
         publishedAt: now,
     };
     const dek = crypto.randomBytes(32);
@@ -162,13 +176,7 @@ export async function buildVaultSnapshot(
     );
 
     const wraps: VaultWrap[] = [];
-    for (const machine of options.machines) {
-        if (!machine.tag || !machine.vaultPublicKey || !machine.proof) continue;
-        const expected = encodeBase64(await crypto.hmacSha256(
-            machine.machineKey,
-            new TextEncoder().encode(`${VAULT_KEY_PROOF_PREFIX}\n${machine.vaultPublicKey}`),
-        ));
-        if (expected !== machine.proof) continue; // never wrap to an unverified daemon key
+    for (const machine of verifiedMachines) {
         const box = crypto.boxEncrypt(dek, decodeBase64(machine.vaultPublicKey));
         wraps.push({ recipient: machine.tag, kind: 'daemon', box: encodeBase64(box) });
     }
@@ -197,6 +205,65 @@ export async function buildVaultSnapshot(
         snapshot: { version, envelope, proof },
         payload,
     };
+}
+
+function canonicalVaultProfiles(profiles: readonly VaultProfile[]): string {
+    return JSON.stringify([...profiles].sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0)));
+}
+
+export function vaultProfilesEqual(a: readonly VaultProfile[], b: readonly VaultProfile[]): boolean {
+    return canonicalVaultProfiles(a) === canonicalVaultProfiles(b);
+}
+
+/**
+ * What to do after reading the current relay snapshot before publishing.
+ *
+ * A newer remote settings version means this device is behind and should wait for settings sync.
+ * At the same version, matching profiles need a republish only to add/remove daemon wraps. When
+ * profiles differ, the newer local edit is the one with unsynced pending profile changes; without
+ * that, this device is looking at an equal-version divergence it should not overwrite.
+ */
+export function decideVaultConflict(input: {
+    remoteSettingsVersion: number;
+    localSettingsVersion: number;
+    remoteProfiles: readonly VaultProfile[];
+    localProfiles: readonly VaultProfile[];
+    hasPendingProfileEdit: boolean;
+}): 'publish' | 'wait' {
+    if (input.remoteSettingsVersion > input.localSettingsVersion) return 'wait';
+    if (input.remoteSettingsVersion < input.localSettingsVersion) return 'publish';
+    if (vaultProfilesEqual(input.remoteProfiles, input.localProfiles)) {
+        return 'publish';
+    }
+    return input.hasPendingProfileEdit ? 'publish' : 'wait';
+}
+
+/**
+ * Whether the relay already holds exactly what this device would publish.
+ *
+ * Profiles are compared canonically; daemon keys are compared by tag → vault public key so a
+ * re-created daemon keypair still republishes even though its tag stayed the same. The account
+ * wrap must be present, because conflict resolution on another App depends on being able to open
+ * the snapshot without a daemon key.
+ */
+export function vaultSnapshotMatchesLocal(input: {
+    payload: Pick<VaultPayload, 'profiles' | 'machineKeys'>;
+    envelope: Pick<VaultEnvelope, 'wraps'>;
+    profiles: readonly VaultProfile[];
+    machineKeys: Record<string, string>;
+}): boolean {
+    if (!vaultProfilesEqual(input.payload.profiles, input.profiles)) return false;
+    const remoteKeys = input.payload.machineKeys ?? {};
+    if (Object.keys(remoteKeys).length !== Object.keys(input.machineKeys).length) return false;
+    if (!Object.entries(input.machineKeys).every(([tag, key]) => remoteKeys[tag] === key)) return false;
+    const remoteDaemonTags = input.envelope.wraps
+        .filter((wrap) => wrap.kind === 'daemon')
+        .map((wrap) => wrap.recipient)
+        .sort()
+        .join(',');
+    const localDaemonTags = Object.keys(input.machineKeys).sort().join(',');
+    return remoteDaemonTags === localDaemonTags
+        && input.envelope.wraps.some((wrap) => wrap.kind === 'account');
 }
 
 export type PublishVaultResult =
