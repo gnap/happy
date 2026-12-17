@@ -77,6 +77,12 @@ export const ja: TranslationStructure = {
     profiles: {
         title: 'プロファイル',
         subtitle: 'セッション用の環境変数プロファイルを管理',
+        vaultConflict: {
+            title: 'プロファイルの競合',
+            remoteNewer: '別のデバイスに新しいプロファイル設定があります。変更を公開する前に同期しています。',
+            profilesDiffer: '同じ設定バージョンで別のデバイスがプロファイルを変更しました。最新のプロファイルを同期してから再試行してください。',
+            retry: '同期して再試行',
+        },
         noProfile: 'プロファイルなし',
         noProfileDescription: 'デフォルトの環境設定を使用',
         defaultModel: 'デフォルトモデル',

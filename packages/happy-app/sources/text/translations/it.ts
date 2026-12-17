@@ -74,6 +74,12 @@ export const it: TranslationStructure = {
     profiles: {
         title: 'Profili',
         subtitle: 'Gestisci i profili delle variabili ambiente per le sessioni',
+        vaultConflict: {
+            title: 'Conflitto profili',
+            remoteNewer: 'Un altro dispositivo ha impostazioni dei profili più recenti. Sincronizzazione prima di pubblicare le modifiche.',
+            profilesDiffer: 'Un altro dispositivo ha modificato i profili con la stessa versione delle impostazioni. Sincronizza i profili più recenti e riprova.',
+            retry: 'Sincronizza e riprova',
+        },
         noProfile: 'Nessun profilo',
         noProfileDescription: 'Usa le impostazioni ambiente predefinite',
         defaultModel: 'Modello predefinito',

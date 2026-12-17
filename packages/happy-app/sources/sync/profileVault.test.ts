@@ -9,8 +9,11 @@ import {
     decideVaultConflict,
     decryptVaultSnapshotForAccount,
     fetchVaultSnapshot,
+    getProfileVaultConflict,
     profileSnapshot,
     publishVaultSnapshot,
+    setProfileVaultConflict,
+    subscribeProfileVaultConflict,
     vaultIdForPublicKey,
     vaultReadHeaders,
     vaultReadMessage,
@@ -329,6 +332,35 @@ describe('App profile vault publishing', () => {
             decodeBase64(headers['x-happy-account-sig']),
             pair.publicKey,
         )).toBe(true);
+    });
+
+    it('notifies only when the vault conflict state actually changes', () => {
+        let notifications = 0;
+        const unsubscribe = subscribeProfileVaultConflict(() => { notifications += 1; });
+        try {
+            const conflict = {
+                reason: 'remote-newer' as const,
+                remoteSettingsVersion: 7,
+                localSettingsVersion: 5,
+                at: 1,
+            };
+            setProfileVaultConflict(conflict);
+            expect(getProfileVaultConflict()).toEqual(conflict);
+            setProfileVaultConflict({ ...conflict, at: 2 });
+            expect(notifications).toBe(1);
+            setProfileVaultConflict({
+                ...conflict,
+                reason: 'profiles-differ',
+                remoteSettingsVersion: 5,
+            });
+            expect(notifications).toBe(2);
+            setProfileVaultConflict(null);
+            expect(getProfileVaultConflict()).toBeNull();
+            expect(notifications).toBe(3);
+        } finally {
+            setProfileVaultConflict(null);
+            unsubscribe();
+        }
     });
 
     it('hashes the account public key into the vault id deterministically', async () => {

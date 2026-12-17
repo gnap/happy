@@ -9,6 +9,7 @@ import { Item } from '@/components/Item';
 import { useRouter, useLocalSearchParams } from 'expo-router';
 import { useUnistyles } from 'react-native-unistyles';
 import { layout } from '@/components/layout';
+import { ProfileVaultConflictNotice } from '@/components/ProfileVaultConflictNotice';
 import { t } from '@/text';
 import { KeyboardAvoidingView, useKeyboardState } from 'react-native-keyboard-controller';
 import { useHeaderHeight } from '@/utils/responsive';
@@ -1861,6 +1862,7 @@ function NewSessionWizard() {
                                 </View>
                             )}
 
+                            <ProfileVaultConflictNotice />
                             {/* Section 1: Profile Management */}
                             <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8, marginBottom: 8, marginTop: 12 }}>
                                 <Text style={[styles.sectionHeader, { marginBottom: 0, marginTop: 0 }]}>1.</Text>

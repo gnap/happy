@@ -1206,6 +1206,12 @@ export const pl: TranslationStructure = {
         // Profile management feature
         title: 'Profile',
         subtitle: 'Zarządzaj profilami zmiennych środowiskowych dla sesji',
+        vaultConflict: {
+            title: 'Konflikt sejfu profili',
+            remoteNewer: 'Inne urządzenie ma nowsze ustawienia profili. Synchronizacja przed opublikowaniem zmian.',
+            profilesDiffer: 'Inne urządzenie zmieniło profile przy tej samej wersji ustawień. Zsynchronizuj najnowsze profile i spróbuj ponownie.',
+            retry: 'Synchronizuj i ponów',
+        },
         noProfile: 'Brak Profilu',
         noProfileDescription: 'Użyj domyślnych ustawień środowiska',
         defaultModel: 'Domyślny Model',
