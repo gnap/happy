@@ -11,6 +11,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { AIBackendProfile } from '@/sync/settings';
 import { compatibilityForAgent, getBuiltInProfile, DEFAULT_PROFILES } from '@/sync/profileUtils';
 import { ProfileEditForm } from '@/components/ProfileEditForm';
+import { ProfileVaultConflictNotice } from '@/components/ProfileVaultConflictNotice';
 import { Item } from '@/components/Item';
 import { ItemGroup } from '@/components/ItemGroup';
 import { ItemList } from '@/components/ItemList';
@@ -184,6 +185,7 @@ function ProfileManager({ onProfileSelect, selectedProfileId }: ProfileManagerPr
     return (
         <View style={{ flex: 1, backgroundColor: theme.colors.groupped.background }}>
             <ItemList style={{ flex: 1 }}>
+                <ProfileVaultConflictNotice />
                 <ItemGroup title={t('profiles.title')} footer={t('profiles.subtitle')}>
                     <Item
                         title={t('profiles.noProfile')}

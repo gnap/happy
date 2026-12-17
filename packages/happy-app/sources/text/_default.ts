@@ -1178,6 +1178,12 @@ export const en = {
         // Profile management feature
         title: 'Profiles',
         subtitle: 'Manage environment variable profiles for sessions',
+        vaultConflict: {
+            title: 'Profile Vault Conflict',
+            remoteNewer: 'Another device has newer profile settings. Syncing before publishing your changes.',
+            profilesDiffer: 'Another device changed profiles at the same settings version. Sync the latest profiles, then try again.',
+            retry: 'Sync & Retry',
+        },
         noProfile: 'No Profile',
         noProfileDescription: 'Use default environment settings',
         defaultModel: 'Default Model',

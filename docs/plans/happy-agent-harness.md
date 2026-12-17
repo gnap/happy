@@ -139,26 +139,25 @@ Happy session 进程里运行 Happy Agent loop，App 通过现有会话通道同
   restart/auto-respawn 恢复也会优先使用 vault 中该 profile 的 env（含
   `HAPPY_INITIAL_PROFILE_ID`），vault 暂不可用时回退 App 提供的 env。
 - **App**：设置/机器列表/relay directory 变化时 debounce 发布快照；新机器到达时补 wrap；
-  读取当前快照使用账户签名；payload 记录 `machineKeys`，与本地 profiles/machine keys/wrap
-  完全一致时跳过重复发布；409 冲突读取当前快照比较 `sourceSettingsVersion`/profile 快照后
-  重试（本地有 pending profile 编辑时允许发布）；保留原有每条消息向下发 profile env 的实现以
-  兼容旧 CLI。
+  读取当前快照使用账户签名并在解密前校验快照账户签名；payload 记录 `machineKeys`，与本地
+  profiles/machine keys/wrap 完全一致时跳过重复发布；409 冲突读取当前快照比较
+  `sourceSettingsVersion`/profile 快照后重试（本地有 pending profile 编辑时允许发布），等待
+  同步时自动触发 settings sync；Profiles / Profile 编辑 / 新会话页显示冲突提示与
+  `Sync & Retry` 操作；保留原有每条消息向下发 profile env 的实现以兼容旧 CLI。
 - **create_agent**：支持 `profile`（id/name），从 daemon vault 取 env，按 profile 注册独立
   provider，不修改主进程 `process.env`；外部 harness 支持 `claude-code`、`codex-cli`、
   `antigravity`、`opencode`，Codex/Agy 使用按 session/profile 隔离的 managed home。
 - **happy harness 主会话**：消息带 `profileId` 时优先从 daemon vault 解析 env 并切换 provider
   （同 profile 的 vault 编辑会在下一条消息生效），vault 不可用时回退消息 env；同步
   `metadata.profileId`。
-- **验证**：relay 36 tests、CLI vault/unix-socket/happy-agent 定向测试、App profileVault tests、
-  CLI/App typecheck，以及隔离栈 live E2E（两个 profile，子 agent 使用 vault profile B 的模型并回复
-  `VAULT-PROFILE-OK`）通过。
+- **验证**：relay 37 tests、CLI vault/unix-socket/happy-agent 定向测试、App profileVault tests、
+  CLI/App typecheck，以及隔离栈 live E2E（签名读取鉴权下两个 profile，子 agent 使用 vault
+  profile B 的模型并回复 `VAULT-PROFILE-OK`）通过；冲突提示 UI 在隔离 web dev-loop 渲染通过。
 
 ### 仍未做（剩余 scope）
 
-1. **计划/文档同步**：本节为当前事实源；`happy-agent-direct.md` 已关闭；旧 rig 下的
-   `happy-agent-harness.md` §5–§8 仅作历史参考。
-2. **可选后续**：vault 版本化 v2 已采用 daemon 独立 keypair；后续可把私钥迁移到 OS keychain，
-   以及补齐多 App 并发编辑下的 UI 冲突提示。
+1. **可选后续**：vault 版本化 v2 已采用 daemon 独立 keypair（`~/.happy/vault-key` 0600）；后续可把
+   私钥迁移到 OS keychain。冲突提示 UI 已落地。
 
 ### 设计：relay 版本化 profile vault + 子 agent profile 选择
 

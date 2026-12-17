@@ -311,6 +311,38 @@ export function vaultSnapshotMatchesLocal(input: {
         && input.envelope.wraps.some((wrap) => wrap.kind === 'account');
 }
 
+export type ProfileVaultConflict = {
+    reason: 'remote-newer' | 'profiles-differ';
+    remoteSettingsVersion: number;
+    localSettingsVersion: number;
+    at: number;
+};
+
+let profileVaultConflict: ProfileVaultConflict | null = null;
+const conflictListeners = new Set<() => void>();
+
+export function getProfileVaultConflict(): ProfileVaultConflict | null {
+    return profileVaultConflict;
+}
+
+export function setProfileVaultConflict(next: ProfileVaultConflict | null): void {
+    const current = profileVaultConflict;
+    if (current === next) return;
+    if (current && next
+        && current.reason === next.reason
+        && current.remoteSettingsVersion === next.remoteSettingsVersion
+        && current.localSettingsVersion === next.localSettingsVersion) {
+        return;
+    }
+    profileVaultConflict = next;
+    for (const listener of conflictListeners) listener();
+}
+
+export function subscribeProfileVaultConflict(listener: () => void): () => void {
+    conflictListeners.add(listener);
+    return () => { conflictListeners.delete(listener); };
+}
+
 export type PublishVaultResult =
     | { kind: 'published'; version: number }
     | { kind: 'conflict'; version: number; snapshot: VaultSnapshot | null }

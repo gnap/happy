@@ -7,6 +7,7 @@ import { useHeaderHeight } from '@/utils/responsive';
 import Constants from 'expo-constants';
 import { t } from '@/text';
 import { ProfileEditForm } from '@/components/ProfileEditForm';
+import { ProfileVaultConflictNotice } from '@/components/ProfileVaultConflictNotice';
 import { AIBackendProfile } from '@/sync/settings';
 import { compatibilityForAgent } from '@/sync/profileUtils';
 import { layout } from '@/components/layout';
@@ -72,6 +73,7 @@ export default function ProfileEditScreen() {
                 <View style={[
                     { maxWidth: layout.maxWidth, flex: 1, width: '100%', alignSelf: 'center' }
                 ]}>
+                    <ProfileVaultConflictNotice />
                     <ProfileEditForm
                         profile={profile}
                         onSave={handleSave}

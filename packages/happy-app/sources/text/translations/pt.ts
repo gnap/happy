@@ -1173,6 +1173,12 @@ export const pt: TranslationStructure = {
     profiles: {
         title: 'Perfis',
         subtitle: 'Gerencie seus perfis de configuração',
+        vaultConflict: {
+            title: 'Conflito de perfis',
+            remoteNewer: 'Outro dispositivo tem configurações de perfis mais recentes. Sincronizando antes de publicar suas alterações.',
+            profilesDiffer: 'Outro dispositivo alterou os perfis na mesma versão de configurações. Sincronize os perfis mais recentes e tente novamente.',
+            retry: 'Sincronizar e tentar novamente',
+        },
         noProfile: 'Nenhum perfil',
         noProfileDescription: 'Crie um perfil para gerenciar sua configuração de ambiente',
         addProfile: 'Adicionar perfil',
