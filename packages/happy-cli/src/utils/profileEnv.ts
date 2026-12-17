@@ -1,7 +1,19 @@
 import { expandEnvironmentVariables } from '@/utils/expandEnvVars';
 
 /** Env prefixes owned by AI backend profiles (cleared before applying profile vars). */
-const PROFILE_MANAGED_PREFIXES = ['ANTHROPIC_', 'CLAUDE_CODE_', 'OPENAI_', 'CODEX_', 'AZURE_OPENAI_'] as const;
+const PROFILE_MANAGED_PREFIXES = [
+    'ANTHROPIC_',
+    'CLAUDE_CODE_',
+    'OPENAI_',
+    'CODEX_',
+    'AZURE_OPENAI_',
+    'GEMINI_',
+    'GOOGLE_GEMINI_',
+    'AGY_',
+    'TOGETHER_',
+    'XAI_',
+    'GROK_',
+] as const;
 
 /**
  * The profile the App selected when it spawned this session.

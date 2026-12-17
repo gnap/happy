@@ -113,5 +113,11 @@ describe('Happy profile runtime', () => {
             .not.toBe(happyProfileSignature(base));
         expect(happyProfileSignature({ ...base, OPENAI_API_KEY: 'key' }))
             .not.toBe(happyProfileSignature(base));
+        expect(happyProfileSignature({ ...base, XAI_API_KEY: 'xai' }))
+            .not.toBe(happyProfileSignature(base));
+        expect(happyProfileSignature({ ...base, TOGETHER_API_KEY: 't', TOGETHER_MODEL: 'm' }))
+            .not.toBe(happyProfileSignature(base));
+        expect(happyProfileSignature({ ...base, GEMINI_API_KEY: 'g' }))
+            .not.toBe(happyProfileSignature(base));
     });
 });

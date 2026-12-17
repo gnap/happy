@@ -142,7 +142,10 @@ export async function runHappyAgent(opts: RunHappyAgentOptions): Promise<void> {
 
     // The provider is resolved before the session so a missing App profile fails with a clear
     // message instead of leaving a session that cannot answer.
-    let runtime = await resolveHappyHarnessRuntime(process.env);
+    let runtime = await resolveHappyHarnessRuntime(process.env, {
+        happyHomeDir: configuration.happyHomeDir,
+        sessionKey: sessionTag,
+    });
     logger.debug(`[happy-agent] provider=${runtime.kind} model=${runtime.model}`);
 
     const api = await ApiClient.create(opts.credentials);
@@ -921,6 +924,8 @@ export async function runHappyAgent(opts: RunHappyAgentOptions): Promise<void> {
                 registeredHarnessIds,
                 currentForeignHarnesses: foreignHarnesses,
                 askPermission: askForeignPermission,
+                happyHomeDir: configuration.happyHomeDir,
+                sessionKey: sessionTag,
             }, process.env, currentProfileSignature);
             if (switched.changed) {
                 runtime = switched.runtime;
