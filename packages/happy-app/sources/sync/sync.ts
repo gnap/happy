@@ -7497,6 +7497,11 @@ class Sync {
                             ...(result.agent ? { agent: result.agent } : {}),
                             ...(result.machineId ? { machineId: result.machineId } : {}),
                             ...(result.createdAt !== undefined ? { createdAt: result.createdAt } : {}),
+                            ...(result.homeDir ? { homeDir: result.homeDir } : {}),
+                            ...(result.projectPath ? { projectPath: result.projectPath } : {}),
+                            ...(result.branchName ? { branchName: result.branchName } : {}),
+                            ...(result.isWorktree !== undefined ? { isWorktree: result.isWorktree } : {}),
+                            ...(result.profileId ? { profileId: result.profileId } : {}),
                             ...(result.dataEncryptionKey ? { dataEncryptionKey: result.dataEncryptionKey } : {}),
                         };
                     case 'requestToApproveDirectoryCreation':
@@ -7541,6 +7546,11 @@ class Sync {
                         ...(verdict.agent ? { agent: verdict.agent } : {}),
                         ...(verdict.machineId ? { machineId: verdict.machineId } : {}),
                         ...(verdict.createdAt !== undefined ? { createdAt: verdict.createdAt } : {}),
+                        ...(verdict.homeDir ? { homeDir: verdict.homeDir } : {}),
+                        ...(verdict.projectPath ? { projectPath: verdict.projectPath } : {}),
+                        ...(verdict.branchName ? { branchName: verdict.branchName } : {}),
+                        ...(verdict.isWorktree !== undefined ? { isWorktree: verdict.isWorktree } : {}),
+                        ...(verdict.profileId ? { profileId: verdict.profileId } : {}),
                         ...(verdict.dataEncryptionKey ? { dataEncryptionKey: verdict.dataEncryptionKey } : {}),
                     };
                     await this.seedSpawnedSessionRow(options, accepted);
@@ -7946,6 +7956,7 @@ class Sync {
         const machine = storage.getState().machines[options.machineId];
         const agent = verdict.agent ?? options.agent ?? 'claude';
         const now = verdict.createdAt ?? Date.now();
+        const seed = options.seed;
         storage.getState().applySessions([{
             id,
             ...(verdict.sessionUid ? { sessionUid: verdict.sessionUid } : {}),
@@ -7960,14 +7971,39 @@ class Sync {
                 host: machine?.metadata?.host ?? '',
                 machineId: options.machineId,
                 flavor: agent === 'acp-cursor' ? 'cursor-acp' : agent,
+                ...(verdict.sessionUid ? { sessionUid: verdict.sessionUid } : {}),
+                ...(verdict.homeDir ? { homeDir: verdict.homeDir } : {}),
+                ...(verdict.projectPath ? { projectPath: verdict.projectPath } : {}),
+                ...(verdict.branchName ? { branchName: verdict.branchName } : {}),
+                ...(verdict.isWorktree !== undefined ? { isWorktree: verdict.isWorktree } : {}),
+                ...(verdict.profileId ? { profileId: verdict.profileId } : {}),
+                ...(seed?.metadata ?? {}),
             } as unknown as Metadata,
             metadataVersion: 0,
             agentState: null,
             agentStateVersion: 0,
             thinking: false,
             thinkingAt: 0,
+            ...(seed?.permissionMode !== undefined ? { permissionMode: seed.permissionMode } : {}),
+            ...(seed?.modelMode !== undefined ? { modelMode: seed.modelMode } : {}),
+            ...(seed?.maxMode !== undefined ? { maxMode: seed.maxMode } : {}),
+            ...(seed?.thinkingLevel !== undefined ? { thinkingLevel: seed.thinkingLevel ?? undefined } : {}),
+            ...(seed?.serviceTier !== undefined ? { serviceTier: seed.serviceTier } : {}),
+            ...(seed?.profileId !== undefined ? { profileId: seed.profileId ?? undefined } : {}),
+            ...(seed?.sandboxIsolation !== undefined ? { sandboxIsolation: seed.sandboxIsolation } : {}),
             origin: 'daemon',
         }], false);
+        // Keep the uid-keyed row in the list cache across a reload; otherwise the next cold
+        // start can only learn the session from the server's list and key it by the server id,
+        // losing the alias and the local config stored under it.
+        const accumulatedKeys: Record<string, string> = {};
+        for (const [sid, key] of this.sessionEncryptionKeySources) {
+            accumulatedKeys[sid] = key;
+        }
+        void saveSessionsListCache(
+            Object.values(getSessions()).map(({ presence: _presence, ...session }) => session),
+            accumulatedKeys,
+        );
     }
 
     private wakeSpawnedSessionSources(result: SpawnSessionResult, machineId: string): SpawnSessionResult {

@@ -75,12 +75,50 @@ describe('siblingSession', () => {
             ANTHROPIC_BASE_URL: 'https://llm.example/llm',
             HAPPY_INITIAL_PROFILE_ID: 'test-profile',
         });
+        expect(options.seed).toMatchObject({
+            permissionMode: 'acceptEdits',
+            modelMode: 'claude-sonnet-5',
+            profileId: 'test-profile',
+            sandboxIsolation: 'strict',
+            metadata: { profileId: 'test-profile' },
+        });
         expect(sessionSiblingSnapshot(session)).toMatchObject({
             permissionMode: 'acceptEdits',
             model: 'claude-sonnet-5',
             modelModeKey: 'claude-sonnet-5',
             sandboxIsolation: 'strict',
             profileId: 'test-profile',
+        });
+    });
+
+    it('copies the checkout grouping facts and metadata-only mode into the sibling seed', () => {
+        const session = makeSession(
+            {
+                path: '/Users/me/Worktrees/app',
+                homeDir: '/Users/me',
+                flavor: 'claude',
+                projectPath: '/Users/me/Projects/app',
+                branchName: 'feature/x',
+                isWorktree: true,
+                currentModelCode: 'claude-opus-5',
+                currentOperatingModeCode: 'plan',
+                currentEffort: 'high',
+                models: [{ code: 'claude-opus-5', value: 'Opus' }],
+        },
+            { permissionMode: undefined, profileId: undefined },
+        );
+        const options = buildSiblingSpawnOptions(session, []);
+        expect(options.seed?.metadata).toMatchObject({
+            projectPath: '/Users/me/Projects/app',
+            branchName: 'feature/x',
+            isWorktree: true,
+            homeDir: '/Users/me',
+            models: [{ code: 'claude-opus-5', value: 'Opus' }],
+        });
+        expect(options.seed).toMatchObject({
+            permissionMode: 'plan',
+            modelMode: 'claude-opus-5',
+            thinkingLevel: 'high',
         });
     });
 

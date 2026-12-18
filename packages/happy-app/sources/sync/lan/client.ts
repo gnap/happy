@@ -746,6 +746,11 @@ export type LanSpawnVerdict =
         agent?: string;
         machineId?: string;
         createdAt?: number;
+        homeDir?: string;
+        projectPath?: string;
+        branchName?: string;
+        isWorktree?: boolean;
+        profileId?: string;
         dataEncryptionKey?: string;
     }
     | { type: 'requestToApproveDirectoryCreation'; directory: string }
