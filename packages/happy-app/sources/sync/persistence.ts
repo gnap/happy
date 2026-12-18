@@ -479,6 +479,65 @@ export function saveWrappedMachineKeys(keys: Record<string, string>) {
     mmkv.set('wrapped-machine-keys', JSON.stringify(keys));
 }
 
+/**
+ * The daemon vault public keys this App last verified by their relay directory announcements.
+ *
+ * Remembering them across launches lets the App publish a profile snapshot before the relay
+ * directory arrives, without dropping daemon wraps. The proof is re-checked against the machine
+ * key whenever a snapshot is built, so a stale or forged entry cannot receive the vault key.
+ */
+export type StoredVaultRecipient = {
+    machineId: string;
+    tag: string;
+    vaultPublicKey: string;
+    proof: string;
+};
+
+export type StoredVaultRecipients = {
+    recipients: Record<string, StoredVaultRecipient>;
+    removalPending: boolean;
+};
+
+export function loadProfileVaultRecipients(): StoredVaultRecipients {
+    const raw = mmkv.getString('profile-vault-recipients-v1');
+    if (!raw) {
+        return { recipients: {}, removalPending: false };
+    }
+    try {
+        const parsed = JSON.parse(raw) as Partial<StoredVaultRecipients> | null;
+        const recipients: Record<string, StoredVaultRecipient> = {};
+        if (parsed?.recipients && typeof parsed.recipients === 'object') {
+            for (const [key, value] of Object.entries(parsed.recipients)) {
+                if (!value || typeof value !== 'object') continue;
+                const candidate = value as Partial<StoredVaultRecipient>;
+                if (
+                    typeof candidate.machineId === 'string' && candidate.machineId
+                    && typeof candidate.tag === 'string' && candidate.tag
+                    && typeof candidate.vaultPublicKey === 'string' && candidate.vaultPublicKey
+                    && typeof candidate.proof === 'string' && candidate.proof
+                ) {
+                    recipients[key] = {
+                        machineId: candidate.machineId,
+                        tag: candidate.tag,
+                        vaultPublicKey: candidate.vaultPublicKey,
+                        proof: candidate.proof,
+                    };
+                }
+            }
+        }
+        return {
+            recipients,
+            removalPending: parsed?.removalPending === true,
+        };
+    } catch {
+        return { recipients: {}, removalPending: false };
+    }
+}
+
+export function saveProfileVaultRecipients(value: StoredVaultRecipients) {
+    mmkv.set('profile-vault-recipients-v1', JSON.stringify(value));
+}
+
 export function clearPersistence() {
     mmkv.clearAll();
 }

@@ -28,7 +28,7 @@ import { asSubagentRootMessages, subagentIdOfContent } from './subagentStream';
 import type { MessageMeta } from './typesMessageMeta';
 import { applySettings, Settings, settingsDefaults, settingsParse, SUPPORTED_SCHEMA_VERSION } from './settings';
 import { Profile, profileParse } from './profile';
-import { loadPendingSettings, savePendingSettings, loadWrappedMachineKeys, saveWrappedMachineKeys, loadLanWindows, saveLanWindows, type PersistedLanWindow } from './persistence';
+import { loadPendingSettings, savePendingSettings, loadWrappedMachineKeys, saveWrappedMachineKeys, loadProfileVaultRecipients, saveProfileVaultRecipients, loadLanWindows, saveLanWindows, type PersistedLanWindow } from './persistence';
 import { decideSessionDelete, type SessionActionOutcome } from './sessionDelete';
 import { initializeTracking, tracking } from '@/track';
 import { parseToken } from '@/utils/parseToken';
@@ -1227,7 +1227,15 @@ class Sync {
                 this.machineDataKeys.set(machineId, key);
             }
         }
+        const storedVaultRecipients = loadProfileVaultRecipients();
+        for (const [machineId, recipient] of Object.entries(storedVaultRecipients.recipients)) {
+            this.profileVaultRecipients.set(machineId, recipient);
+        }
+        this.profileVaultRemovalPending = storedVaultRecipients.removalPending;
         void this.deriveRelayRoutes();
+        if (this.profileVaultRemovalPending) {
+            this.scheduleProfileVaultPublish();
+        }
 
         // A machine on this network gets its live channel as soon as it is seen. Waiting for a
         // session to ask for the LAN was circular: the declaration that makes a session prefer it
@@ -2994,6 +3002,11 @@ class Sync {
         }
 
         const API_ENDPOINT = getServerUrl();
+        const knownMachineIdsAtStart = new Set([
+            ...this.profileVaultRecipients.keys(),
+            ...this.machineTags.keys(),
+            ...this.machineDataKeys.keys(),
+        ]);
         log.log(`🖥️ fetchMachines: GET ${API_ENDPOINT}/v1/machines`);
         const response = await fetchWithTimeout(`${API_ENDPOINT}/v1/machines`, {
             headers: {
@@ -3114,6 +3127,11 @@ class Sync {
         }
         // Replace entire machine state with fetched machines
         storage.getState().applyMachines(decryptedMachines, true);
+        const validMachineIds = new Set(machines.map((machine) => machine.id));
+        if (this.forgetMachinesMissingFrom(validMachineIds, knownMachineIdsAtStart)) {
+            log.log('🔐 profile vault: a machine left the account; republishing without its wrap');
+            this.scheduleProfileVaultPublish();
+        }
         log.log(`🖥️ fetchMachines completed - processed ${decryptedMachines.length} machines`);
     }
 
@@ -8572,6 +8590,12 @@ class Sync {
         proof: string;
     }>();
     /**
+     * A machine vanished from an authoritative machine list, so the next publish must shrink the
+     * relay snapshot instead of treating the leftover wraps as something another device knows.
+     * Persisted with the recipients so a restart between removal and publish still drops them.
+     */
+    private profileVaultRemovalPending = false;
+    /**
      * Machines whose daemon does not answer heartbeats, so a live socket to them is not proof that
      * anything is arriving.
      *
@@ -8618,7 +8642,7 @@ class Sync {
         // listing it. A transient disconnect must not cause a republish with fewer wraps.
         for (const entry of entries) {
             if (entry.vaultKey?.publicKey && entry.vaultKey.proof) {
-                this.profileVaultRecipients.set(entry.machineId, {
+                this.rememberProfileVaultRecipient({
                     machineId: entry.machineId,
                     tag: entry.tag,
                     vaultPublicKey: entry.vaultKey.publicKey,
@@ -8666,6 +8690,68 @@ class Sync {
      * held since pairing, and the relay's own address is a setting. What the server publishes still
      * wins where it exists, so this only fills a gap.
      */
+    /** Write the verified-recipient cache so a cold start can publish before the relay answers. */
+    private persistProfileVaultRecipients(): void {
+        saveProfileVaultRecipients({
+            recipients: Object.fromEntries(this.profileVaultRecipients),
+            removalPending: this.profileVaultRemovalPending,
+        });
+    }
+
+    /** Cache one daemon's advertised vault key, replacing a rotated key. */
+    private rememberProfileVaultRecipient(recipient: {
+        machineId: string;
+        tag: string;
+        vaultPublicKey: string;
+        proof: string;
+    }): boolean {
+        const previous = this.profileVaultRecipients.get(recipient.machineId);
+        if (previous
+            && previous.tag === recipient.tag
+            && previous.vaultPublicKey === recipient.vaultPublicKey
+            && previous.proof === recipient.proof) {
+            return false;
+        }
+        this.profileVaultRecipients.set(recipient.machineId, recipient);
+        this.persistProfileVaultRecipients();
+        return true;
+    }
+
+    /**
+     * Drop vault recipients and machine identities that an authoritative machine list no longer
+     * contains. Only identities known before the request are considered, so a machine learned
+     * while the request was in flight is not discarded by a stale response.
+     */
+    private forgetMachinesMissingFrom(
+        validMachineIds: ReadonlySet<string>,
+        candidateMachineIds: ReadonlySet<string>,
+    ): boolean {
+        let removedRecipient = false;
+        let removedIdentity = false;
+        for (const machineId of candidateMachineIds) {
+            if (validMachineIds.has(machineId)) continue;
+            if (this.profileVaultRecipients.delete(machineId)) removedRecipient = true;
+            if (this.machineTags.delete(machineId)) removedIdentity = true;
+            if (this.machineDataKeys.delete(machineId)) removedIdentity = true;
+        }
+        if (removedIdentity) {
+            const wrapped = loadWrappedMachineKeys();
+            let changed = false;
+            for (const machineId of candidateMachineIds) {
+                if (!validMachineIds.has(machineId) && machineId in wrapped) {
+                    delete wrapped[machineId];
+                    changed = true;
+                }
+            }
+            if (changed) saveWrappedMachineKeys(wrapped);
+        }
+        if (removedRecipient) {
+            this.profileVaultRemovalPending = true;
+            this.persistProfileVaultRecipients();
+        }
+        return removedRecipient;
+    }
+
     /**
      * Debounce a vault publication after settings, machines, or relay keys move.
      *
@@ -8697,7 +8783,7 @@ class Sync {
             const relayUrl = relayOriginFrom(state.relayEndpoints);
             for (const entry of Object.values(state.relayDirectory)) {
                 if (entry.vaultKey?.publicKey && entry.vaultKey.proof) {
-                    this.profileVaultRecipients.set(entry.machineId, {
+                    this.rememberProfileVaultRecipient({
                         machineId: entry.machineId,
                         tag: entry.tag,
                         vaultPublicKey: entry.vaultKey.publicKey,
@@ -8721,7 +8807,7 @@ class Sync {
                 profiles: localProfiles,
                 machines: machines.map((machine) => [machine.tag, machine.vaultPublicKey]),
             });
-            if (this.profileVaultSignature === signature) {
+            if (this.profileVaultSignature === signature && !this.profileVaultRemovalPending) {
                 setProfileVaultConflict(null);
                 return;
             }
@@ -8749,8 +8835,15 @@ class Sync {
                             profiles: localProfiles,
                             machineKeys: localMachineKeys,
                         };
-                        if (vaultSnapshotMatchesLocal(coversLocal)
-                            || vaultSnapshotCoversLocal(coversLocal)) {
+                        const exactMatch = vaultSnapshotMatchesLocal(coversLocal);
+                        // A pending removal must shrink the snapshot; a plain coverage match is only
+                        // safe to skip when no daemon was dropped locally.
+                        if (exactMatch
+                            || (!this.profileVaultRemovalPending && vaultSnapshotCoversLocal(coversLocal))) {
+                            if (exactMatch && this.profileVaultRemovalPending) {
+                                this.profileVaultRemovalPending = false;
+                                this.persistProfileVaultRecipients();
+                            }
                             log.log(`🔐 profile vault: relay already covers local snapshot v${current.version}; skipping publish`);
                             this.profileVaultSignature = signature;
                             setProfileVaultConflict(null);
@@ -8804,6 +8897,10 @@ class Sync {
                 });
                 if (result.kind === 'published') {
                     this.profileVaultSignature = signature;
+                    if (this.profileVaultRemovalPending) {
+                        this.profileVaultRemovalPending = false;
+                        this.persistProfileVaultRecipients();
+                    }
                     setProfileVaultConflict(null);
                     log.log(`🔐 profile vault published v${result.version} profiles=${profiles.length} machines=${machines.length}`);
                     return;

@@ -292,6 +292,16 @@ describe('App profile vault publishing', () => {
             machineKeys: { 'tag-a': machineA.recipient.vaultPublicKey },
         };
         expect(vaultSnapshotCoversLocal(local)).toBe(true);
+        // A snapshot from an older App has no machineKeys in its signed payload; it cannot prove
+        // this device's daemons still have wraps, so the newer App republishes to restore them.
+        expect(vaultSnapshotCoversLocal({
+            ...local,
+            payload: { profiles: built.payload.profiles },
+        })).toBe(false);
+        expect(vaultSnapshotMatchesLocal({
+            ...local,
+            payload: { profiles: built.payload.profiles },
+        })).toBe(false);
         expect(vaultSnapshotCoversLocal({
             ...local,
             machineKeys: {
