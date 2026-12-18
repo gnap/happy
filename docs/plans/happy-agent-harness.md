@@ -300,13 +300,22 @@ daemon 的轮询仍能工作（无 push 时最多等 30s，旧 relay 无 vault �
   - webhook 现在从持久化记录继承 `serverSessionId`（`serverSessionIdForWebhook`），LAN 发送和
     restart-session 立即按旧 server id / sessionTag 命中活跃进程；`performRestart` 增加按 tag
     兜底终止同 lineage 活跃进程；
-  - `sessionTag.test.ts` 新增继承/显式 id 单测，9 passed。
+  - `51818c428` 修复 webhook hello 未转发 `adopted`：daemon 重启后曾误判已 adoption 的
+    local-first 会话，重新启动 state-sink 并重复写 metadata/agentState；现在 `adopted` 随
+    unix socket hello 转发并立即停止 sink；
+  - `f6b0ec0fd` 修复生命周期 reconcile 只按 `sessions[spec.sessionId]` 查记录：local-first 行
+    以 uid 为 key、旧 spec 带 server id/tag，daemon 重启时会误判进程不存在并在存活进程旁再
+    spawn 一个，新进程注册 duplicate 杀掉旧进程后又因 SQLite lock 退出，导致会话死亡；现在
+    `persistedSessionForAddress` 按直接 key/tag/uid/server id 解析，存活进程不再被重复拉起；
+  - 实测：`cmxpvs...` 重启后 daemon 再重启，存活进程 `27624` 直接重新注册，无重复 spawn、无
+    误启动 state-sink；`sessionTag.test.ts` 10 + `unixSocketServer.test.ts` 5 passed。
 - **验证**：CLI `src/happy-agent` 83 passed / 1 skipped；App `yarn typecheck` 与
   `profileVault`/`persistence` 12 passed。
 - **Deploy（2026-12-18）**：`0.14.0-842d0906` 已构建并部署到本机、spark-3fbc、clawbox-05、
-  pinecone-01；随后 `0.14.0-eae9a37e`（含重启身份继承）再次部署到四台；四台 daemon 均重启到
-  最新版本、bridge 自动替换，日志确认 `profile-vault loaded version=... profiles=8`；每台主机
-  构建日志均显示 patch 增量应用 1 个 section。
+  pinecone-01；随后 `0.14.0-eae9a37e`、`0.14.0-51818c42`、`0.14.0-f6b0ec0f`（重启身份继承、
+  adopted 透传、reconcile alias 解析）依次部署到四台；四台 daemon 均重启到最新版本、bridge 自动
+  替换，日志确认 `profile-vault loaded version=... profiles=8`；每台主机构建日志均显示 patch
+  增量应用 1 个 section。
 
 ### 剩余 scope
 
