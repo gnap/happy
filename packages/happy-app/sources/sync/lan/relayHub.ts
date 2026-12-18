@@ -61,6 +61,8 @@ export type RelayHubHandle = {
     onMachines: (listener: (machines: HubMachine[]) => void) => () => void;
     /** Called when the connection comes up or goes down, so a reader can tell "no machines" from "no relay". */
     onStatus: (listener: (connected: boolean) => void) => () => void;
+    /** Called when any publisher updates a profile vault, so the App can reconcile old snapshots. */
+    onVaultUpdated: (listener: () => void) => () => void;
     /**
      * The tag of the machine whose key derives this tag, for opening a stream to it.
      *
@@ -280,6 +282,7 @@ export class RelayHub {
     private known: HubMachine[] = [];
     private listeners = new Set<(machines: HubMachine[]) => void>();
     private statusListeners = new Set<(connected: boolean) => void>();
+    private vaultListeners = new Set<() => void>();
     private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
     private backoff = RECONNECT_MIN_MS;
     private stopped = false;
@@ -323,6 +326,11 @@ export class RelayHub {
         this.statusListeners.add(listener);
         listener(this.connected);
         return () => { this.statusListeners.delete(listener); };
+    }
+
+    onVaultUpdated(listener: () => void): () => void {
+        this.vaultListeners.add(listener);
+        return () => { this.vaultListeners.delete(listener); };
     }
 
     connect(): void {
@@ -411,6 +419,12 @@ export class RelayHub {
                 // version; the directory itself is a read, so it does not queue behind streams.
                 if (typeof frame.etag === 'string' && frame.etag !== this.lastEtag) {
                     this.requestDirectory();
+                }
+                return;
+            }
+            if (frame.t === 'vault-updated') {
+                for (const listener of this.vaultListeners) {
+                    listener();
                 }
                 return;
             }
