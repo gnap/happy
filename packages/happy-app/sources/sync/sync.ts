@@ -97,6 +97,7 @@ import {
     vaultSnapshotMatchesLocal,
     verifyVaultSnapshotProof,
 } from './profileVault';
+import { notifyRelayKvNudge } from './accountDocuments';
 import {
     pruneProfileVaultRecipients,
     rememberProfileVaultRecipient,
@@ -9329,8 +9330,13 @@ class Sync {
             this.profileVaultSignature = null;
             this.scheduleProfileVaultPublish(250);
         });
+        const kvWatch = hub.onKvUpdated(() => {
+            // The relay nudge names no account or key; documents the App holds decide whether
+            // anything needs revalidating.
+            notifyRelayKvNudge();
+        });
         const machinesWatch = this.relayHubWatch;
-        this.relayHubWatch = () => { machinesWatch(); statusWatch(); vaultWatch(); };
+        this.relayHubWatch = () => { machinesWatch(); statusWatch(); vaultWatch(); kvWatch(); };
         hub.connect();
         log.log(`🔁 relay hub connecting to ${endpoint}`);
     }

@@ -63,6 +63,8 @@ export type RelayHubHandle = {
     onStatus: (listener: (connected: boolean) => void) => () => void;
     /** Called when any publisher updates a profile vault, so the App can reconcile old snapshots. */
     onVaultUpdated: (listener: () => void) => () => void;
+    /** Called when any account-scoped KV document changed; the nudge carries no identity. */
+    onKvUpdated: (listener: () => void) => () => void;
     /**
      * The tag of the machine whose key derives this tag, for opening a stream to it.
      *
@@ -283,6 +285,7 @@ export class RelayHub {
     private listeners = new Set<(machines: HubMachine[]) => void>();
     private statusListeners = new Set<(connected: boolean) => void>();
     private vaultListeners = new Set<() => void>();
+    private kvListeners = new Set<() => void>();
     private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
     private backoff = RECONNECT_MIN_MS;
     private stopped = false;
@@ -331,6 +334,11 @@ export class RelayHub {
     onVaultUpdated(listener: () => void): () => void {
         this.vaultListeners.add(listener);
         return () => { this.vaultListeners.delete(listener); };
+    }
+
+    onKvUpdated(listener: () => void): () => void {
+        this.kvListeners.add(listener);
+        return () => { this.kvListeners.delete(listener); };
     }
 
     connect(): void {
@@ -424,6 +432,12 @@ export class RelayHub {
             }
             if (frame.t === 'vault-updated') {
                 for (const listener of this.vaultListeners) {
+                    listener();
+                }
+                return;
+            }
+            if (frame.t === 'kv-updated') {
+                for (const listener of this.kvListeners) {
                     listener();
                 }
                 return;

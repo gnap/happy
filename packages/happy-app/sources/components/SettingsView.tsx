@@ -25,7 +25,7 @@ import { machineIsReachable } from '@/utils/machineUtils';
 import { useUnistyles } from 'react-native-unistyles';
 import { layout } from '@/components/layout';
 import { useHappyAction } from '@/hooks/useHappyAction';
-import { getGitHubOAuthParams, disconnectGitHub } from '@/sync/apiGithub';
+import { useGitProviderConnection } from '@/sync/gitProviders/store';
 import { disconnectService } from '@/sync/apiServices';
 import { useProfile } from '@/sync/storage';
 import { getDisplayName, getAvatarUrl, getBio } from '@/sync/profile';
@@ -83,6 +83,8 @@ export const SettingsView = React.memo(function SettingsView() {
     const relayDirectory = useRelayDirectory();
     const relayEndpoints = useRelayEndpoints();
     const profile = useProfile();
+    const githubProvider = useGitProviderConnection('github');
+    const bitbucketProvider = useGitProviderConnection('bitbucket');
     const displayName = getDisplayName(profile);
     const avatarUrl = getAvatarUrl(profile);
     const bio = getBio(profile);
@@ -130,26 +132,13 @@ export const SettingsView = React.memo(function SettingsView() {
     });
 
     // Connection status
-    const isGitHubConnected = !!profile.github;
     const isAnthropicConnected = profile.connectedServices?.includes('anthropic') || false;
-
-    // GitHub connection
-    const [connectingGitHub, connectGitHub] = useHappyAction(async () => {
-        const params = await getGitHubOAuthParams(auth.credentials!);
-        await Linking.openURL(params.url);
-    });
-
-    // GitHub disconnection
-    const [disconnectingGitHub, handleDisconnectGitHub] = useHappyAction(async () => {
-        const confirmed = await Modal.confirm(
-            t('modals.disconnectGithub'),
-            t('modals.disconnectGithubConfirm'),
-            { confirmText: t('modals.disconnect'), destructive: true }
-        );
-        if (confirmed) {
-            await disconnectGitHub(auth.credentials!);
-        }
-    });
+    const githubAccount = githubProvider.connection?.provider === 'github'
+        ? githubProvider.connection.login
+        : null;
+    const bitbucketAccount = bitbucketProvider.connection?.provider === 'bitbucket'
+        ? (bitbucketProvider.connection.displayName || bitbucketProvider.connection.email)
+        : null;
 
     // Anthropic connection
     const [connectingAnthropic, connectAnthropic] = useHappyAction(async () => {
@@ -268,22 +257,40 @@ export const SettingsView = React.memo(function SettingsView() {
                     loading={connectingAnthropic || disconnectingAnthropic}
                     showChevron={false}
                 />
+            </ItemGroup>
+
+            <ItemGroup title={t('settings.gitProviders')}>
                 <Item
-                    title={t('settings.github')}
-                    subtitle={isGitHubConnected
-                        ? t('settings.githubConnected', { login: profile.github?.login! })
-                        : t('settings.connectGithubAccount')
+                    testID="settings-git-provider-github"
+                    title={t('gitProviders.github')}
+                    subtitle={githubAccount
+                        ? t('gitProviders.connectedAs', { account: githubAccount })
+                        : t('gitProviders.notConnected')
                     }
                     icon={
                         <Ionicons
                             name="logo-github"
                             size={29}
-                            color={isGitHubConnected ? theme.colors.status.connected : theme.colors.textSecondary}
+                            color={githubAccount ? theme.colors.status.connected : theme.colors.textSecondary}
                         />
                     }
-                    onPress={isGitHubConnected ? handleDisconnectGitHub : connectGitHub}
-                    loading={connectingGitHub || disconnectingGitHub}
-                    showChevron={false}
+                    onPress={() => router.push('/settings/git-providers' as any)}
+                />
+                <Item
+                    testID="settings-git-provider-bitbucket"
+                    title={t('gitProviders.bitbucket')}
+                    subtitle={bitbucketAccount
+                        ? t('gitProviders.connectedAs', { account: bitbucketAccount })
+                        : t('gitProviders.notConnected')
+                    }
+                    icon={
+                        <Ionicons
+                            name="git-network-outline"
+                            size={29}
+                            color={bitbucketAccount ? theme.colors.status.connected : theme.colors.textSecondary}
+                        />
+                    }
+                    onPress={() => router.push('/settings/git-providers' as any)}
                 />
             </ItemGroup>
 

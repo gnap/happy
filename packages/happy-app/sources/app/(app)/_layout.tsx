@@ -143,6 +143,18 @@ export default function RootLayout() {
                 }}
             />
             <Stack.Screen
+                name="settings/git-providers"
+                options={{
+                    headerTitle: t('gitProviders.title'),
+                }}
+            />
+            <Stack.Screen
+                name="settings/git-provider-keys"
+                options={{
+                    headerTitle: t('gitProviders.sshKeysTitle'),
+                }}
+            />
+            <Stack.Screen
                 name="settings/appearance"
                 options={{
                     headerTitle: t('settings.appearance'),
