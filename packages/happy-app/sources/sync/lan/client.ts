@@ -741,6 +741,12 @@ export type LanSpawnVerdict =
         sessionUid?: string;
         generation: number;
         phase: string;
+        /** Basic row facts returned with the acceptance so no roster read is needed. */
+        directory?: string;
+        agent?: string;
+        machineId?: string;
+        createdAt?: number;
+        dataEncryptionKey?: string;
     }
     | { type: 'requestToApproveDirectoryCreation'; directory: string }
     | { type: 'pending'; clientRequestId: string; retryAfterMs: number }

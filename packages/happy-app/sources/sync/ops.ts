@@ -172,6 +172,11 @@ export type SpawnSessionResult =
         sessionUid?: string;
         generation: number;
         phase: string;
+        directory?: string;
+        agent?: string;
+        machineId?: string;
+        createdAt?: number;
+        dataEncryptionKey?: string;
     }
     | { type: 'requestToApproveDirectoryCreation'; directory: string }
     /**
@@ -252,6 +257,7 @@ export async function machineSpawnNewSession(options: SpawnSessionOptions): Prom
             requiresDesktop?: boolean;
             spawnRequestId?: string;
             clientRequestId?: string;
+            expect?: 'accepted';
         }>(
             machineId,
             'spawn-happy-session',
@@ -267,6 +273,8 @@ export async function machineSpawnNewSession(options: SpawnSessionOptions): Prom
                 ...(requiresDesktop ? { requiresDesktop } : {}),
                 ...(spawnRequestId ? { spawnRequestId } : {}),
                 ...(requestId ? { clientRequestId: requestId } : {}),
+                // The machine answers once a process exists; the row is seeded from that answer.
+                expect: 'accepted',
             }
         );
         return result;

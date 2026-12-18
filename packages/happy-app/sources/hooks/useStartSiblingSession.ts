@@ -116,14 +116,30 @@ export function useStartSiblingSession(
             // the placeholder spinning after the daemon had answered.
             const deadline = Date.now() + 20_000;
             let target: Session | undefined;
+            let firstFoundAt: number | null = null;
             while (Date.now() < deadline) {
-                target = findSpawnedSiblingSession(
+                const candidate = findSpawnedSiblingSession(
                     Object.values(getSessions()),
                     pendingWithTargets,
                     source,
                     startedAt - 5_000,
                 );
-                if (target) break;
+                // The daemon logs the accepted create before the process registers, so a
+                // Scheduling row can arrive first with only a placeholder metadata object (host
+                // empty, no flavor). Wait briefly for the registered row's metadata so the chat
+                // does not flash wrong harness/profile controls, but never hold the press on a
+                // missing mirror: the daemon row itself is the identity the user asked for.
+                if (candidate) {
+                    if (candidate.metadata?.host || candidate.metadata?.flavor) {
+                        target = candidate;
+                        break;
+                    }
+                    firstFoundAt ??= Date.now();
+                    if (Date.now() - firstFoundAt >= 1_000) {
+                        target = candidate;
+                        break;
+                    }
+                }
                 await delay(100);
             }
             if (!target) {
