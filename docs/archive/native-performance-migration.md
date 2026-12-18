@@ -1,5 +1,7 @@
 # Native performance and gradual migration
 
+> Status: **archived — consolidated (2026-12-18)** into `docs/plans/native-migration.md`; kept for the full performance assessment, spike record, and Mac debug notes.
+
 Status: assessment and proposed plan; no product code changed.
 
 Scope: **iOS and Mac only.** Android is out of scope. The target is a gradual

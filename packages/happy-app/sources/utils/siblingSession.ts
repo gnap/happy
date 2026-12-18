@@ -1,4 +1,4 @@
-import type { Session } from '@/sync/storageTypes';
+import type { Metadata, Session } from '@/sync/storageTypes';
 import type { AIBackendProfile } from '@/sync/settings';
 import type { SpawnSessionOptions } from '@/sync/ops';
 import type { NewSessionAgentType } from '@/sync/persistence';
@@ -67,17 +67,25 @@ export function sessionSiblingSnapshot(session: Session): SessionSiblingSnapshot
     const modelModeKey = session.modelMode && session.modelMode !== 'default'
         ? session.modelMode
         : mode.model ?? null;
+    const metadataPermission = metadata?.currentOperatingModeCode?.trim();
+    const permissionMode = session.permissionMode && session.permissionMode !== 'default'
+        ? session.permissionMode
+        : metadataPermission && metadataPermission !== 'default'
+            ? metadataPermission
+            : mode.permissionMode;
+    const maxMode = mode.maxMode ?? metadata?.currentMaxMode;
+    const effort = mode.effort ?? metadata?.currentEffort;
 
     return {
         machineId,
         directory,
         agentType,
-        permissionMode: mode.permissionMode,
+        permissionMode,
         model: mode.model,
         ...(mode.modelProviderId ? { modelProviderId: mode.modelProviderId } : {}),
         modelModeKey,
-        ...(mode.maxMode !== undefined ? { maxMode: mode.maxMode } : {}),
-        ...(mode.effort !== undefined ? { effort: mode.effort } : {}),
+        ...(maxMode !== undefined ? { maxMode } : {}),
+        ...(effort !== undefined ? { effort } : {}),
         sandboxIsolation: sandboxIsolationOfSession(session),
         profileId: session.profileId ?? metadata?.profileId ?? null,
     };
@@ -126,6 +134,27 @@ export function buildSiblingSpawnOptions(
         ? { enabled: true, sessionIsolation: snapshot.sandboxIsolation }
         : undefined;
 
+    const metadata = session.metadata;
+    const seedMetadata: Partial<Metadata> = {
+        ...(metadata?.projectPath ? { projectPath: metadata.projectPath } : {}),
+        ...(metadata?.branchName ? { branchName: metadata.branchName } : {}),
+        ...(metadata?.isWorktree !== undefined ? { isWorktree: metadata.isWorktree } : {}),
+        ...(metadata?.homeDir ? { homeDir: metadata.homeDir } : {}),
+        ...(metadata?.worktreeBranch ? { worktreeBranch: metadata.worktreeBranch } : {}),
+        ...(metadata?.gitBranch ? { gitBranch: metadata.gitBranch } : {}),
+        ...(metadata?.project ? { project: metadata.project } : {}),
+        ...(metadata?.workspace ? { workspace: metadata.workspace } : {}),
+        ...(metadata?.profileId !== undefined ? { profileId: metadata.profileId } : {}),
+        ...(snapshot.profileId !== null ? { profileId: snapshot.profileId } : {}),
+        ...(metadata?.models ? { models: metadata.models } : {}),
+        ...(metadata?.operatingModes ? { operatingModes: metadata.operatingModes } : {}),
+        ...(metadata?.thoughtLevels ? { thoughtLevels: metadata.thoughtLevels } : {}),
+        ...(metadata?.sandbox !== undefined ? { sandbox: metadata.sandbox } : {}),
+        ...(metadata?.dangerouslySkipPermissions !== undefined
+            ? { dangerouslySkipPermissions: metadata.dangerouslySkipPermissions }
+            : {}),
+    };
+
     return {
         machineId: snapshot.machineId,
         directory: snapshot.directory,
@@ -133,6 +162,16 @@ export function buildSiblingSpawnOptions(
         ...(environmentVariables ? { environmentVariables } : {}),
         ...(proxyViaRelay !== undefined ? { proxyViaRelay } : {}),
         ...(sandboxConfig ? { sandboxConfig } : {}),
+        seed: {
+            metadata: seedMetadata,
+            permissionMode: snapshot.permissionMode,
+            ...(snapshot.modelModeKey ? { modelMode: snapshot.modelModeKey } : {}),
+            ...(snapshot.maxMode !== undefined ? { maxMode: snapshot.maxMode } : {}),
+            ...(snapshot.effort !== undefined ? { thinkingLevel: snapshot.effort } : {}),
+            ...(session.serviceTier !== undefined ? { serviceTier: session.serviceTier } : {}),
+            ...(snapshot.profileId !== null ? { profileId: snapshot.profileId } : {}),
+            sandboxIsolation: snapshot.sandboxIsolation,
+        },
     };
 }
 

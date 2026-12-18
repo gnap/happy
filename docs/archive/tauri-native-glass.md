@@ -1,5 +1,7 @@
 # Tauri macOS native glass — NSVisualEffectView research
 
+> Status: **archived — abandoned / out of scope (2026-12-18)**. Kept for historical reference only; not a pending plan.
+
 Status: research, 2026-12-07. Decision accepted 2026-12-07: do not build a
 per-control `NSVisualEffectView` bridge; Mac glass belongs to the AppKit
 `HappyMac` migration. No implementation change.

@@ -1,5 +1,7 @@
 # Gemini harness support — isolated investigation
 
+> Status: **archived — abandoned / out of scope (2026-12-18)**. Kept for historical reference only; not a pending plan.
+
 Status: research, 2026-12-07. No product code changed. The harness runs; one
 client-side rendering gap remains before a Gemini session is usable end to end.
 

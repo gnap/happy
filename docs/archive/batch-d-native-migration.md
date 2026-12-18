@@ -1,5 +1,7 @@
 # Batch D — native client migration (go/no-go)
 
+> Status: **archived — consolidated (2026-12-18)** into `docs/plans/native-migration.md`; kept for the original go/no-go decision record.
+
 Status: reviewed and closed 2026-12-07. Decision: **no-go now**. The React
 Native/Tauri clients remain the product; the native iOS/Mac migration is not
 started. This is a deferral with named re-open triggers, not an indefinite

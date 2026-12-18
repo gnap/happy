@@ -13,7 +13,7 @@ import { getExpectedSessionStatus, getExpectedStatusSince } from './sessionExpec
 import { NormalizedMessage } from "./typesRaw";
 import { withoutSubagentSidechains } from './subagentStream';
 import type { DaemonRoute, LanSighting, RelayEndpoint, SessionChannel, SessionDivergence } from './lan/types';
-import { daemonSessionListSignature, daemonSessionRows, dropDeletedDaemonSessionRows, isStaleSessionRuntimeStatement, keepPendingDaemonSessionRows, mergeSessionRuntime, type DaemonSessionEntry, type DaemonSessionReport, type SessionRuntimeEntry, type SessionRuntimeReport } from './daemonSessionList';
+import { daemonSessionListSignature, daemonSessionRows, dropDeletedDaemonSessionRows, isStaleSessionRuntimeStatement, keepPendingDaemonSessionRows, mergeSessionRuntime, resolveSessionDesktopState, type DaemonSessionEntry, type DaemonSessionReport, type SessionDesktopState, type SessionRuntimeEntry, type SessionRuntimeReport } from './daemonSessionList';
 
 export type { DaemonSessionEntry } from './daemonSessionList';
 
@@ -3111,9 +3111,16 @@ function selectSessionMessages(entry: SessionMessages | undefined) {
     };
 }
 
-/** Whether a session needs a desktop session, and whether one is available right now. */
-export function useSessionDesktop(sessionId: string): { required: boolean; available: boolean } | null {
-    return storage(useShallow((state) => state.daemonSessionList[sessionId]?.desktop ?? null));
+/**
+ * Whether a session needs a desktop session, and whether one is available right now.
+ *
+ * Reads both the machine roster and the session's own metadata: the roster carries live
+ * availability and can be keyed by a different alias than the App row, while metadata preserves
+ * the requirement even before a roster answer arrives (or over a channel that does not carry it).
+ */
+export function useSessionDesktop(sessionId: string): SessionDesktopState | null {
+    const session = useKeyedValue(sessionLive, sessionId);
+    return storage(useShallow((state) => resolveSessionDesktopState(sessionId, session, state.daemonSessionList)));
 }
 
 export function useSessionIsFetching(sessionId: string): boolean {

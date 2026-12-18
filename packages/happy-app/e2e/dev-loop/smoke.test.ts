@@ -1,7 +1,8 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { expect, test, type Page } from '@playwright/test';
-import { seedIsolatedAuth } from './auth';
+import nacl from 'tweetnacl';
+import { devLoopAccount, seedIsolatedAuth } from './auth';
 
 test.describe.configure({ mode: 'serial' });
 
@@ -484,6 +485,43 @@ test('the desktop sidebars are resizable', async ({ context, page }) => {
     await expect.poll(async () => (await rail.boundingBox())?.width ?? 0).toBeGreaterThan(railBefore!.width + 10);
 
     await screenshot(page, 'resizable-sidebars');
+});
+
+test('a session whose metadata requires a desktop shows the GUI requirement icon', async ({ context, page }) => {
+    // No daemon is paired in this lane, so the requirement can only reach the composer from the
+    // session metadata itself — the case the old roster-only lookup lost.
+    const fixtureDir = path.dirname(process.env.HAPPY_DEV_LOOP_ACCOUNT!);
+    const sessionId = fs.readFileSync(path.join(fixtureDir, 'happy-dev-session-id'), 'utf8').trim();
+    const secret = Buffer.from(devLoopAccount().secret, 'base64url');
+
+    await seedIsolatedAuth(context);
+    await page.route('**/v2/sessions*', async (route) => {
+        const response = await route.fetch();
+        const data = await response.json() as { sessions?: Array<Record<string, unknown>> };
+        for (const session of data.sessions ?? []) {
+            if (session.id !== sessionId || typeof session.metadata !== 'string') continue;
+            const raw = Buffer.from(session.metadata, 'base64');
+            const nonceLength = nacl.secretbox.nonceLength;
+            const opened = nacl.secretbox.open(raw.subarray(nonceLength), raw.subarray(0, nonceLength), secret);
+            if (!opened) continue;
+            const metadata = JSON.parse(Buffer.from(opened).toString('utf8')) as Record<string, unknown>;
+            metadata.requiresDesktop = true;
+            const nonce = nacl.randomBytes(nonceLength);
+            const sealed = nacl.secretbox(Buffer.from(JSON.stringify(metadata)), nonce, secret);
+            session.metadata = Buffer.concat([Buffer.from(nonce), Buffer.from(sealed)]).toString('base64');
+            session.metadataVersion = (typeof session.metadataVersion === 'number' ? session.metadataVersion : 0) + 1;
+        }
+        const headers = { ...response.headers() };
+        delete headers['content-encoding'];
+        delete headers['content-length'];
+        await route.fulfill({ status: response.status(), headers, body: JSON.stringify(data) });
+    });
+
+    await page.goto('/');
+    await devSessionRow(page).click();
+    await expect(page.getByPlaceholder('Type a message ...')).toBeVisible({ timeout: 60_000 });
+    await expect(page.getByTestId('desktop-required-indicator')).toBeVisible({ timeout: 30_000 });
+    await screenshot(page, 'chat-desktop-required');
 });
 
 test('the chat surface keeps the flat transcript rhythm', async ({ context, page }) => {

@@ -1,5 +1,7 @@
 # MCP Tasks 调研：用临时目录 + cursor-agent 验证轮询支持
 
+> Status: **archived — abandoned / out of scope (2026-12-18)**. Kept for historical reference only; not a pending plan.
+
 用临时目录起一个仅带 **MCP Tasks**（task-augmented tool）的 MCP 服务，再在该目录下跑 **cursor-agent**，观察其是否带 `task` 参数调用工具、是否轮询 `tasks/get` / `tasks/result`，以判断能否更好支持我们的「子 agent 轮询」场景。
 
 ---

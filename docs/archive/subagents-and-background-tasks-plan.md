@@ -1,5 +1,7 @@
 # 子 Agent 与后台任务：可观测性调研 + 开发计划
 
+> Status: **archived — abandoned / out of scope (2026-12-18)**. Kept for historical reference only; not a pending plan.
+
 只记录调研结论与计划，**不含代码改动**（发错主机了，先落文档，改起来在能调试的机器上做）。
 
 三个问题：

@@ -1,5 +1,7 @@
 # P2P 递进增强方案
 
+> Status: **archived — abandoned / superseded (2026-12-18)**. P4 public P2P is not pursued; historical P0–P3/P5 notes are superseded by `docs/plans/session-creation-channel-independence.md` and the channel layer.
+
 目标：**局域网优先直连**（连得上就不依赖 server），同时**消息仍然分发给 server**，并保证各副本之间**可复制、相对可靠地同步**。全程**服务端零改动**。
 
 ---

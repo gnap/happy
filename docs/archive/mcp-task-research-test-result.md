@@ -1,5 +1,7 @@
 # MCP Task 调研测试结果
 
+> Status: **archived — abandoned / out of scope (2026-12-18)**. Kept for historical reference only; not a pending plan.
+
 ## 0. 确认结论（最新）
 
 - **cursor-agent 会调用我们的 MCP 工具**：在 stream-json 里能看到 `tool_call`，`providerIdentifier: "task_research"`，`toolName: "long_running"`，说明从临时目录的 `.cursor/mcp.json` 正确加载了 MCP 并发起调用。

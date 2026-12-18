@@ -35,7 +35,7 @@ function serverSessionIdFor(sessionId: string): string {
     return getSession(sessionId)?.serverSessionId ?? sessionId;
 }
 import type { LanRestartVerdict } from './lan/client';
-import type { MachineMetadata } from './storageTypes';
+import type { MachineMetadata, Metadata } from './storageTypes';
 import { channelDrivers } from './channels/measure';
 import { operationSupported } from './channels/resolve';
 import type { ChannelOperation } from './channels/types';
@@ -172,6 +172,16 @@ export type SpawnSessionResult =
         sessionUid?: string;
         generation: number;
         phase: string;
+        directory?: string;
+        agent?: string;
+        machineId?: string;
+        createdAt?: number;
+        homeDir?: string;
+        projectPath?: string;
+        branchName?: string;
+        isWorktree?: boolean;
+        profileId?: string;
+        dataEncryptionKey?: string;
     }
     | { type: 'requestToApproveDirectoryCreation'; directory: string }
     /**
@@ -222,6 +232,24 @@ export interface SpawnSessionOptions {
      * cannot. Such a session waits for a desktop login instead of failing elsewhere.
      */
     requiresDesktop?: boolean;
+    /**
+     * App-local facts for the row created from the machine's accepted answer. Never sent to
+     * the machine: a sibling start copies the checkout identity and the source chat's chosen
+     * mode/model/profile here so the new tab is grouped and configured before its process
+     * publishes metadata.
+     */
+    seed?: SpawnSeed;
+}
+
+export interface SpawnSeed {
+    metadata?: Partial<Metadata>;
+    permissionMode?: string;
+    modelMode?: string;
+    maxMode?: boolean;
+    thinkingLevel?: string | null;
+    serviceTier?: string | null;
+    profileId?: string | null;
+    sandboxIsolation?: string;
 }
 
 // Exported session operation functions
@@ -252,6 +280,7 @@ export async function machineSpawnNewSession(options: SpawnSessionOptions): Prom
             requiresDesktop?: boolean;
             spawnRequestId?: string;
             clientRequestId?: string;
+            expect?: 'accepted';
         }>(
             machineId,
             'spawn-happy-session',
@@ -267,6 +296,8 @@ export async function machineSpawnNewSession(options: SpawnSessionOptions): Prom
                 ...(requiresDesktop ? { requiresDesktop } : {}),
                 ...(spawnRequestId ? { spawnRequestId } : {}),
                 ...(requestId ? { clientRequestId: requestId } : {}),
+                // The machine answers once a process exists; the row is seeded from that answer.
+                expect: 'accepted',
             }
         );
         return result;

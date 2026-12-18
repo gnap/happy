@@ -1,8 +1,10 @@
 # 会话通道切换（App 侧设计 + CLI 侧差距）
 
-> 状态：**设计阶段**。本文只做评估与设计，不改 CLI。
-> CLI 有其专门分支并由其自行实现；我们这边只同步、只做 App 侧设计。
-> 上游背景见 `docs/p2p-roadmap.md`（P0–P5 的完整规划与各阶段自述的遗留缺口）。
+> 状态：**已关闭 / 被取代（2026-12-18）**。本文是早期设计评估；其中的 CLI 缺口修复、
+> App 通道状态机、LAN live WebSocket、缺口检测与收敛已在后续实现，当前状态与剩余工作以
+> `docs/archive/channel-layer-handoff.md` 和 `docs/plans/session-creation-channel-independence.md` 为准。
+> 本文仅保留历史评估，不再从本文派任务。
+> 上游背景见 `docs/archive/p2p-roadmap.md`（P0–P5 的完整规划与各阶段自述的遗留缺口）。
 
 ## 一、问题
 
@@ -138,10 +140,9 @@ append-only 的设计也让「回填」在构造上不成立。
 1. ~~给所有出站补 `n`~~ —— ✅ **已完成**（`e748ed43`），且比请求更彻底：五个 legacy sender 全部覆盖
 2. ~~resume 路径的 tag 必须稳定~~ —— ✅ **已完成**（同一提交）
 3. ~~出站条目 ack 后回填 server id~~ —— ❌ **已撤回**，他们的反驳成立（见 §3.3）。App 侧改为以 `localId` 去重
-4. **局域网需要真正的消息投递（live 通道）** —— **尚未做。** 这不是体验项，而是 App 侧 UI 调试的
-   前置条件：没有它，App 切到局域网后只能反复拉全量快照，「通道切换」就无法作为一个真实行为被
-   观察和调试。形态不限：SSE / long-poll / WebSocket 任一。
-5.（可选，优化项）history 支持 `after` 游标，降低轮询的全量传输开销
+4. **局域网需要真正的消息投递（live 通道）** —— **已完成（后续实现）。** daemon 已提供
+   `/lan/socket` WebSocket，relay 通过 hub socket 承载同一通道；本条仅保留为早期评估记录。
+5.（可选，优化项）history 支持 `after` 游标，降低轮询的全量传输开销（后续按需）。
 
 **顺序**：1–3 已清；**4 是 UI 调试的前提**。
 

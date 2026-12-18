@@ -1,5 +1,7 @@
 # 计费/用量信息通讯方式对比：Cursor vs Happy
 
+> Status: **archived — abandoned / out of scope (2026-12-18)**. Kept for historical reference only; not a pending plan.
+
 ## 一、Cursor 的用量获取方式（调研结论）
 
 Cursor 的用量/配额**不是**公开文档 API，而是：

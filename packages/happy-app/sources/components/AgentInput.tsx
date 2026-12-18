@@ -1398,14 +1398,17 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
                 )}
 
                 {props.desktopState?.required && (
-                    <View style={{
-                        flexDirection: 'row',
-                        alignItems: 'center',
-                        justifyContent: 'flex-end',
-                        paddingHorizontal: 16,
-                        paddingBottom: 4,
-                        minHeight: 20,
-                    }}>
+                    <View
+                        testID="desktop-required-indicator"
+                        style={{
+                            flexDirection: 'row',
+                            alignItems: 'center',
+                            justifyContent: 'flex-end',
+                            paddingHorizontal: 16,
+                            paddingBottom: 4,
+                            minHeight: 20,
+                        }}
+                    >
                         <Ionicons
                             name="desktop-outline"
                             size={13}

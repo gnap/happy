@@ -1,5 +1,8 @@
 # 破坏性改动的向后兼容方案
 
+**状态：暂缓（2026-12-18）。** 观测能力（`x-happy-client-version`、legacy 计数、`HAPPY_LEGACY_LIFECYCLE` 开关）
+已具备，但删除门依赖旧 App 覆盖率达到门槛；当前 App 兼容性先放放，三阶段清理均不启动，待观测门通过后再做。
+
 对象是计划里剩下的三项破坏性改动：
 
 1. 删除旧的生命周期别名（`killSession`、旧 `/lan/sessions/:id/archive`、`/archive-session`、`happy daemon archive-session`）

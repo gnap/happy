@@ -1,4 +1,4 @@
-import { authenticate } from './client';
+import { authenticate, LanRequestError } from './client';
 
 /**
  * The bearer token for one daemon, shared by everything in this App that talks to it.
@@ -104,6 +104,32 @@ export function getLanCredential(baseUrl: string, machineKey: Uint8Array): Promi
  */
 export function invalidateLanCredential(baseUrl: string): void {
     credentials.delete(baseUrl);
+}
+
+/**
+ * Runs one daemon call with a live credential, replacing a token the daemon no longer knows.
+ *
+ * A 401 from the token check is the signature of a daemon restarted since the token was minted:
+ * the request never reached the route, so retrying once with a fresh token is safe even for a
+ * write. A 403 is the account proof being refused, which a new token cannot fix. Anything else
+ * belongs to the caller's own action and is left alone.
+ */
+export async function withLanCredential<T>(
+    baseUrl: string,
+    machineKey: Uint8Array,
+    run: (token: string) => Promise<T>,
+): Promise<T> {
+    const first = await getLanCredential(baseUrl, machineKey);
+    try {
+        return await run(first.token);
+    } catch (error) {
+        if (!(error instanceof LanRequestError) || error.status !== 401) {
+            throw error;
+        }
+    }
+    invalidateLanCredential(baseUrl);
+    const retry = await getLanCredential(baseUrl, machineKey);
+    return await run(retry.token);
 }
 
 /** Test seam: the module is process-wide state, and one test must not inherit the last one's token. */

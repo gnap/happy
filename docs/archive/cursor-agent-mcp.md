@@ -1,5 +1,7 @@
 # Cursor Agent MCP 能力与 Happy 注册方案
 
+> Status: **archived — abandoned / out of scope (2026-12-18)**. Kept for historical reference only; not a pending plan.
+
 ## 1. Cursor agent 的 MCP 能力
 
 ### 1.1 配置来源

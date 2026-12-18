@@ -113,6 +113,8 @@ export const MetadataSchema = z.object({
     sandbox: z.any().nullish(), // Sandbox config metadata from CLI (or null when disabled)
     currentSandboxIsolation: z.string().optional(), // Current sandbox isolation level written by CLI ('off' | 'strict' | 'workspace' | 'custom')
     dangerouslySkipPermissions: z.boolean().nullish(), // Claude --dangerously-skip-permissions mode (or null when unknown)
+    /** Whether this session must run in the user's desktop session (spawned by Happy Sidecar). */
+    requiresDesktop: z.boolean().optional(),
     profileId: z.string().nullish(), // Active environment profile ID, synced from CLI
 	    /**
 	     * The session's working tree, computed by the CLI when a tool may have written to it.

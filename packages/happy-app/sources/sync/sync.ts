@@ -43,9 +43,9 @@ import { AsyncLock } from '@/utils/lock';
 import { voiceHooks } from '@/realtime/hooks/voiceHooks';
 import { Message } from './typesMessage';
 import { EncryptionCache } from './encryption/encryptionCache';
-import { fetchIdentity, LanRequestError, archiveSessionAt, deleteSessionAt, deleteSessionAtLegacy, fetchSessionSubagents, restartAskBody, restartSessionAt, sessionControlAt, sessionRpcAt, fetchFederationStatus, linkFederationAt, unlinkFederationAt, type LanFederationStatus, type LanFederationLinkBody, type LanRestartVerdict, type RestartAsk } from './lan/client';
+import { fetchIdentity, fetchSessions, LanRequestError, archiveSessionAt, deleteSessionAt, deleteSessionAtLegacy, fetchSessionSubagents, restartAskBody, restartSessionAt, sessionControlAt, sessionRpcAt, fetchFederationStatus, linkFederationAt, unlinkFederationAt, type LanFederationStatus, type LanFederationLinkBody, type LanRestartVerdict, type RestartAsk } from './lan/client';
 import { accountProofHeaders } from '@/auth/accountProof';
-import { getLanCredential } from './lan/credentials';
+import { getLanCredential, withLanCredential } from './lan/credentials';
 import { readSessionOverLan, listSessionsOverLan, toNormalizedMessages, type LanConnection, type LanSessionRead } from './lan/sessionChannel';
 import { decryptLanEntries } from './lan/history';
 import { SessionReadScheduler } from './sessionReadScheduler';
@@ -97,6 +97,7 @@ import {
     vaultSnapshotMatchesLocal,
     verifyVaultSnapshotProof,
 } from './profileVault';
+import { notifyRelayKvNudge } from './accountDocuments';
 import {
     pruneProfileVaultRecipients,
     rememberProfileVaultRecipient,
@@ -4582,8 +4583,12 @@ class Sync {
                 // way. Note this is the *pin*, not the preference: a session the preference puts
                 // on the server should still reach for the LAN when the server fails, which is
                 // how a machine that has just come onto the network gets picked up.
-                const routes = this.daemonRoutesEnabled();
-                if (this.isRetryableMessageFetchError(err) && storage.getState().channelOverride[sessionId] !== 'server' && (routes.lan || routes.relay)) {
+                const machineId = getSession(sessionId)?.metadata?.machineId;
+                const now = Date.now();
+                const daemonReadable = machineId !== undefined && this.channelDrivers().some(
+                    (driver) => driver.channel !== 'server' && driver.accepts('read', machineId, now),
+                );
+                if (this.isRetryableMessageFetchError(err) && storage.getState().channelOverride[sessionId] !== 'server' && daemonReadable) {
                     // The server is unreachable. Before handing this over to the retry backoff,
                     // try the other channel: the daemon that owns this session keeps its own log
                     // of everything the session process saw, and it may be sitting on this very
@@ -5498,9 +5503,14 @@ class Sync {
                 const agentState = updateData.body.agentState && sessionEncryption
                     ? await sessionEncryption.decryptAgentState(updateData.body.agentState.version, updateData.body.agentState.value)
                     : session.agentState;
-                const metadata = updateData.body.metadata && sessionEncryption
-                    ? await sessionEncryption.decryptMetadata(updateData.body.metadata.version, updateData.body.metadata.value)
+                const decryptedMetadata = updateData.body.metadata && sessionEncryption
+                    ? await sessionEncryption.decryptMetadata(updateData.body.metadata.version, updateData.body.metadata.value).catch(() => null)
                     : session.metadata;
+                // A metadata frame we cannot open (for example a key that does not match the
+                // sender's) must not erase what the row already knows: replacing it with null
+                // turns the chat into an anonymous "unknown" row.
+                const metadataDecoded = !updateData.body.metadata || decryptedMetadata != null;
+                const metadata = metadataDecoded ? decryptedMetadata : session.metadata;
 
                 // What the machine may say about a session, which no amount of the session's own
                 // state can express: everything else here is ciphertext from the session process,
@@ -5542,7 +5552,7 @@ class Sync {
                         ? updateData.body.agentState.version
                         : session.agentStateVersion,
                     metadata,
-                    metadataVersion: updateData.body.metadata
+                    metadataVersion: updateData.body.metadata && metadataDecoded
                         ? updateData.body.metadata.version
                         : session.metadataVersion,
                     updatedAt: updateData.createdAt
@@ -7408,9 +7418,12 @@ class Sync {
                     // The credential and the proof are inside the try for the same reason the run
                     // is: a handshake the daemon answers is an answer, and it used to escape this
                     // block as silence — recording a healthy address as failing for saying no.
-                    const { token } = await getLanCredential(endpoint.baseUrl, machineKey!);
-                    const proof = action.proof ? await accountProofHeaders(action.proof) : null;
-                    const value = await action.run(endpoint.baseUrl, token, proof ?? undefined);
+                    // A token minted before a daemon restart is replaced and tried once more;
+                    // its 401 came from the token check, before the route or the proof ran.
+                    const value = await withLanCredential(endpoint.baseUrl, machineKey!, async (token) => {
+                        const proof = action.proof ? await accountProofHeaders(action.proof) : null;
+                        return await action.run(endpoint.baseUrl, token, proof ?? undefined);
+                    });
                     return value === null ? { kind: 'absent' } : { kind: 'done', value };
                 } catch (error) {
                     if (error instanceof LanRequestError) {
@@ -7486,6 +7499,16 @@ class Sync {
                             ...(result.sessionUid ? { sessionUid: result.sessionUid } : {}),
                             generation: result.generation,
                             phase: result.phase,
+                            ...(result.directory ? { directory: result.directory } : {}),
+                            ...(result.agent ? { agent: result.agent } : {}),
+                            ...(result.machineId ? { machineId: result.machineId } : {}),
+                            ...(result.createdAt !== undefined ? { createdAt: result.createdAt } : {}),
+                            ...(result.homeDir ? { homeDir: result.homeDir } : {}),
+                            ...(result.projectPath ? { projectPath: result.projectPath } : {}),
+                            ...(result.branchName ? { branchName: result.branchName } : {}),
+                            ...(result.isWorktree !== undefined ? { isWorktree: result.isWorktree } : {}),
+                            ...(result.profileId ? { profileId: result.profileId } : {}),
+                            ...(result.dataEncryptionKey ? { dataEncryptionKey: result.dataEncryptionKey } : {}),
                         };
                     case 'requestToApproveDirectoryCreation':
                         return { type: 'requestToApproveDirectoryCreation', directory: result.directory };
@@ -7505,7 +7528,7 @@ class Sync {
             const verdict = outcome.value;
             switch (verdict.type) {
                 case 'success':
-                    return this.wakeSpawnedSessionSources({ type: 'success', sessionId: verdict.sessionId });
+                    return this.wakeSpawnedSessionSources({ type: 'success', sessionId: verdict.sessionId }, options.machineId);
                 case 'requestToApproveDirectoryCreation':
                     return { type: 'requestToApproveDirectoryCreation', directory: verdict.directory };
                 case 'pending':
@@ -7514,18 +7537,31 @@ class Sync {
                         clientRequestId: verdict.clientRequestId,
                         retryAfterMs: verdict.retryAfterMs,
                     };
-                case 'accepted':
-                    // Only produced for a caller that asks for it. The row is addressable by uid
-                    // right away; the server id arrives through the machine's sink and is merged
-                    // into the same row.
-                    return this.wakeSpawnedSessionSources({
+                case 'accepted': {
+                    // Only produced for a caller that asks for it. The acceptance carries the
+                    // row's basic facts and wrapped key, so the App creates it directly; the
+                    // server id arrives later and is merged into the same row.
+                    const accepted: SpawnSessionResult = {
                         type: 'accepted',
                         ref: verdict.ref,
                         tag: verdict.tag,
                         ...(verdict.sessionUid ? { sessionUid: verdict.sessionUid } : {}),
                         generation: verdict.generation,
                         phase: verdict.phase,
-                    });
+                        ...(verdict.directory ? { directory: verdict.directory } : {}),
+                        ...(verdict.agent ? { agent: verdict.agent } : {}),
+                        ...(verdict.machineId ? { machineId: verdict.machineId } : {}),
+                        ...(verdict.createdAt !== undefined ? { createdAt: verdict.createdAt } : {}),
+                        ...(verdict.homeDir ? { homeDir: verdict.homeDir } : {}),
+                        ...(verdict.projectPath ? { projectPath: verdict.projectPath } : {}),
+                        ...(verdict.branchName ? { branchName: verdict.branchName } : {}),
+                        ...(verdict.isWorktree !== undefined ? { isWorktree: verdict.isWorktree } : {}),
+                        ...(verdict.profileId ? { profileId: verdict.profileId } : {}),
+                        ...(verdict.dataEncryptionKey ? { dataEncryptionKey: verdict.dataEncryptionKey } : {}),
+                    };
+                    await this.seedSpawnedSessionRow(options, accepted);
+                    return this.wakeSpawnedSessionSources(accepted, options.machineId);
+                }
                 case 'error':
                     return { type: 'error', errorMessage: verdict.errorMessage };
             }
@@ -7882,11 +7918,104 @@ class Sync {
      * invalidated as a backstop for an older daemon that answered with a server id after creating
      * the session itself.
      */
-    private wakeSpawnedSessionSources(result: SpawnSessionResult): SpawnSessionResult {
-        if (result.type === 'accepted') {
-            this.refreshRosterSoon(0);
-        } else if (result.type === 'success') {
-            this.refreshRosterSoon(0);
+    private refreshMachineRosterSoon(machineId: string, delayMs: number): void {
+        const timer = setTimeout(() => {
+            void this.refreshMachineSessionList(machineId).catch((error) => {
+                log.log(`📡 fetchSessions: targeted roster for ${machineId.slice(0, 8)} failed: ${String(error)}`);
+            });
+        }, delayMs);
+        (timer as unknown as { unref?: () => void }).unref?.();
+    }
+
+    /**
+     * Seeds the App's row from the machine's accepted answer: id, checkout, agent, and the
+     * wrapped session key when the machine minted it. The channel's later `update-session`
+     * mirror upgrades metadata/agentState in place; no roster poll is needed to make the chat
+     * exist.
+     */
+    private async seedSpawnedSessionRow(
+        options: SpawnSessionOptions,
+        verdict: Extract<SpawnSessionResult, { type: 'accepted' }>,
+    ): Promise<void> {
+        const id = verdict.sessionUid ?? verdict.tag;
+        if (!id) return;
+        // Register the key before the row becomes readable: a daemon push that lands in between
+        // would otherwise find the row with no session encryption and ask for a full server list.
+        if (verdict.dataEncryptionKey && !this.encryption.getSessionEncryption(id)) {
+            try {
+                const key = await this.encryption.decryptEncryptionKey(verdict.dataEncryptionKey);
+                if (key) {
+                    await this.encryption.initializeSessions(new Map([[id, key]]));
+                    this.sessionEncryptionKeySources.set(id, verdict.dataEncryptionKey);
+                }
+            } catch {
+                // A key this build cannot open leaves the channel's roster/update to fill it in.
+            }
+        }
+        const existing = getSession(id)
+            ?? ((verdict.sessionUid || verdict.tag)
+                ? Object.values(getSessions()).find((session) =>
+                    (verdict.sessionUid !== undefined && session.sessionUid === verdict.sessionUid)
+                    || (verdict.tag !== undefined && session.daemonTag === verdict.tag))
+                : undefined);
+        if (existing) return;
+        const machine = storage.getState().machines[options.machineId];
+        const agent = verdict.agent ?? options.agent ?? 'claude';
+        const now = verdict.createdAt ?? Date.now();
+        const seed = options.seed;
+        storage.getState().applySessions([{
+            id,
+            ...(verdict.sessionUid ? { sessionUid: verdict.sessionUid } : {}),
+            ...(verdict.tag ? { daemonTag: verdict.tag } : {}),
+            seq: 0,
+            createdAt: now,
+            updatedAt: now,
+            active: true,
+            activeAt: now,
+            metadata: {
+                path: verdict.directory ?? options.directory,
+                host: machine?.metadata?.host ?? '',
+                machineId: options.machineId,
+                flavor: agent === 'acp-cursor' ? 'cursor-acp' : agent,
+                ...(verdict.sessionUid ? { sessionUid: verdict.sessionUid } : {}),
+                ...(verdict.homeDir ? { homeDir: verdict.homeDir } : {}),
+                ...(verdict.projectPath ? { projectPath: verdict.projectPath } : {}),
+                ...(verdict.branchName ? { branchName: verdict.branchName } : {}),
+                ...(verdict.isWorktree !== undefined ? { isWorktree: verdict.isWorktree } : {}),
+                ...(verdict.profileId ? { profileId: verdict.profileId } : {}),
+                ...(seed?.metadata ?? {}),
+            } as unknown as Metadata,
+            metadataVersion: 0,
+            agentState: null,
+            agentStateVersion: 0,
+            thinking: false,
+            thinkingAt: 0,
+            ...(seed?.permissionMode !== undefined ? { permissionMode: seed.permissionMode } : {}),
+            ...(seed?.modelMode !== undefined ? { modelMode: seed.modelMode } : {}),
+            ...(seed?.maxMode !== undefined ? { maxMode: seed.maxMode } : {}),
+            ...(seed?.thinkingLevel !== undefined ? { thinkingLevel: seed.thinkingLevel ?? undefined } : {}),
+            ...(seed?.serviceTier !== undefined ? { serviceTier: seed.serviceTier } : {}),
+            ...(seed?.profileId !== undefined ? { profileId: seed.profileId ?? undefined } : {}),
+            ...(seed?.sandboxIsolation !== undefined ? { sandboxIsolation: seed.sandboxIsolation } : {}),
+            origin: 'daemon',
+        }], false);
+        // Keep the uid-keyed row in the list cache across a reload; otherwise the next cold
+        // start can only learn the session from the server's list and key it by the server id,
+        // losing the alias and the local config stored under it.
+        const accumulatedKeys: Record<string, string> = {};
+        for (const [sid, key] of this.sessionEncryptionKeySources) {
+            accumulatedKeys[sid] = key;
+        }
+        void saveSessionsListCache(
+            Object.values(getSessions()).map(({ presence: _presence, ...session }) => session),
+            accumulatedKeys,
+        );
+    }
+
+    private wakeSpawnedSessionSources(result: SpawnSessionResult, machineId: string): SpawnSessionResult {
+        if (result.type === 'success') {
+            // Older daemons still create the server row first; ask both sources in the background.
+            this.refreshMachineRosterSoon(machineId, 0);
             this.sessionsSync.invalidate();
         }
         return result;
@@ -7914,11 +8043,16 @@ class Sync {
                 if (ready()) return true;
             }
             // The machine's log is the source for a session it created; its LAN/relay roster is
-            // fast. Only if that has still not produced a row do we ask the machines once more —
-            // the server list is never part of this wait.
+            // fast. Only if that has still not produced a row do we ask that machine once more —
+            // the server list and a full LAN discovery are never part of this wait.
             if (!askedRoster && elapsed >= 1_500) {
                 askedRoster = true;
-                this.refreshRosterSoon(0);
+                const machineId = getSession(sessionId)?.metadata?.machineId;
+                if (machineId) {
+                    void this.refreshMachineSessionList(machineId).catch(() => 0);
+                } else {
+                    this.refreshRosterSoon(0);
+                }
             }
             await new Promise((resolve) => setTimeout(resolve, 100));
         }
@@ -8110,32 +8244,16 @@ class Sync {
         }
     }
 
-    async fetchSessionListFromDaemons(): Promise<number> {
-        const accountPublicKey = this.encryption?.contentDataKey;
-        if (!accountPublicKey) {
-            return 0;
-        }
-        const routes = this.daemonRoutesEnabled();
-        const answers = await listSessionsOverLan({
-            accountPublicKey,
-            // Resolved per machine: a key only answers its own machine's challenge.
-            machineKeyFor: (machineId) => this.getMachineKey(machineId),
-            relays: routes.relay ? Object.values(storage.getState().relayEndpoints) : [],
-            browseLan: routes.lan,
-            // Where this App is already holding a machine on this network: a live LAN socket sits at
-            // an address that answered, and that address serves a roster the same way — which is what
-            // frees the list from depending on a browse finding the machine, on a network where
-            // multicast never reaches anyone. Held sockets only, deliberately: a published address
-            // nothing has answered at is a claim, and walking claims here would cost a timeout per
-            // dead one on a device that is not on this network at all — claims are what the socket
-            // layer spends its backoff proving, not what a list read pays for.
-            lanAddresses: routes.lan ? this.heldLanAddresses() : [],
-            recorder: this.healthRecorder(),
-        });
-        if (answers.length === 0) {
-            log.log('📡 fetchSessions: server unreachable, and no daemon answered on the LAN or the relay');
-            return 0;
-        }
+    /**
+     * Applies one or more daemon roster answers and returns how many session summaries they named.
+     *
+     * Extracted from the discovery path so a targeted single-machine read (after a spawn the
+     * daemon just accepted) and the full roaming roster share the same freshness, alias, runtime,
+     * catalog and deletion rules.
+     */
+    private async applyDaemonRosterAnswers(
+        answers: Awaited<ReturnType<typeof listSessionsOverLan>>,
+    ): Promise<number> {
         // An answer is a snapshot at the daemon's revision. The same machine can be asked over
         // two channels at once, and the slower answer may have been captured before the faster
         // one; the counter is what tells them apart. Only answers at or above what this App has
@@ -8436,6 +8554,80 @@ class Sync {
         // looked for on a network it is not on.
         void this.refreshDaemonVersions(answers.map((answer) => answer.machineId));
         return sessions.length;
+    }
+
+    async fetchSessionListFromDaemons(): Promise<number> {
+        const accountPublicKey = this.encryption?.contentDataKey;
+        if (!accountPublicKey) {
+            return 0;
+        }
+        const routes = this.daemonRoutesEnabled();
+        const answers = await listSessionsOverLan({
+            accountPublicKey,
+            // Resolved per machine: a key only answers its own machine's challenge.
+            machineKeyFor: (machineId) => this.getMachineKey(machineId),
+            relays: routes.relay ? Object.values(storage.getState().relayEndpoints) : [],
+            browseLan: routes.lan,
+            // Where this App is already holding a machine on this network: a live LAN socket sits at
+            // an address that answered, and that address serves a roster the same way — which is what
+            // frees the list from depending on a browse finding the machine, on a network where
+            // multicast never reaches anyone. Held sockets only, deliberately: a published address
+            // nothing has answered at is a claim, and walking claims here would cost a timeout per
+            // dead one on a device that is not on this network at all — claims are what the socket
+            // layer spends its backoff proving, not what a list read pays for.
+            lanAddresses: routes.lan ? this.heldLanAddresses() : [],
+            recorder: this.healthRecorder(),
+        });
+        if (answers.length === 0) {
+            log.log('📡 fetchSessions: server unreachable, and no daemon answered on the LAN or the relay');
+            return 0;
+        }
+        return this.applyDaemonRosterAnswers(answers);
+    }
+
+    /**
+     * Reads one specific machine's roster over its own channel endpoints.
+     *
+     * No LAN discovery and no fan-out to unrelated machines/relays: the caller has just heard from
+     * this machine (e.g. it accepted a spawn), and waiting for a browse timeout or a dead relay
+     * from somebody else would hide that row for seconds. The same driver `accepts`/`endpoints`
+     * answers where to ask, and the same roster merge applies the result.
+     */
+    async refreshMachineSessionList(machineId: string): Promise<number> {
+        const machineKey = this.getMachineKey(machineId);
+        if (!machineKey) {
+            return 0;
+        }
+        const now = Date.now();
+        const drivers = this.channelDrivers().filter((driver) =>
+            driver.channel !== 'server'
+            && driver.accepts('listSessions', machineId, now));
+        if (drivers.length === 0) {
+            return 0;
+        }
+        const answers = (await Promise.all(drivers.flatMap((driver) =>
+            driver.endpoints(machineId, now).map(async (endpoint) => {
+                if (endpoint.kind !== 'address') {
+                    return null;
+                }
+                try {
+                    const { token } = await getLanCredential(endpoint.baseUrl, machineKey);
+                    const list = await fetchSessions(endpoint.baseUrl, token);
+                    return {
+                        machineId,
+                        via: driver.channel as DaemonRoute,
+                        baseUrl: endpoint.baseUrl,
+                        ...list,
+                    };
+                } catch {
+                    return null;
+                }
+            }),
+        ))).filter((answer): answer is NonNullable<typeof answer> => answer !== null);
+        if (answers.length === 0) {
+            return 0;
+        }
+        return this.applyDaemonRosterAnswers(answers);
     }
 
     /**
@@ -9138,8 +9330,13 @@ class Sync {
             this.profileVaultSignature = null;
             this.scheduleProfileVaultPublish(250);
         });
+        const kvWatch = hub.onKvUpdated(() => {
+            // The relay nudge names no account or key; documents the App holds decide whether
+            // anything needs revalidating.
+            notifyRelayKvNudge();
+        });
         const machinesWatch = this.relayHubWatch;
-        this.relayHubWatch = () => { machinesWatch(); statusWatch(); vaultWatch(); };
+        this.relayHubWatch = () => { machinesWatch(); statusWatch(); vaultWatch(); kvWatch(); };
         hub.connect();
         log.log(`🔁 relay hub connecting to ${endpoint}`);
     }

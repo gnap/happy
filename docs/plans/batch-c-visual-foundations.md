@@ -115,7 +115,7 @@ detail:
 
 The Tauri fallback is deliberately not a fake blur: it is a translucent
 `glass` fill plus hairline. The `NSVisualEffectView` bridge study is in
-[`../tauri-native-glass.md`](../tauri-native-glass.md): a public per-control
+[`../archive/tauri-native-glass.md`](../archive/tauri-native-glass.md): a public per-control
 material cannot be placed between DOM elements, and an overlay above the
 webview would cover the header's own text/icons. **Decision accepted
 2026-12-07: do not build this bridge.** Real Mac glass belongs to the AppKit

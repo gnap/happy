@@ -5,6 +5,7 @@ import { Purchases, purchasesDefaults, purchasesParse } from './purchases';
 import { Profile, profileDefaults, profileParse } from './profile';
 import type { RelayEndpoint } from './lan/types';
 import type { PermissionModeKey } from '@/components/PermissionModeSelector';
+import type { RelayKvSnapshot } from './relayKv';
 
 /**
  * Settings and per-session preferences, written so that a full disk cannot take a screen down.
@@ -536,6 +537,69 @@ export function loadProfileVaultRecipients(): StoredVaultRecipients {
 
 export function saveProfileVaultRecipients(value: StoredVaultRecipients) {
     mmkv.set('profile-vault-recipients-v1', JSON.stringify(value));
+}
+
+/**
+ * Local replica of an account-scoped encrypted document.
+ *
+ * Both members are relay-shaped signed envelopes, so nothing plaintext is stored on disk. The
+ * record is namespaced by vaultId and opaque key: switching accounts cannot read another account's
+ * replica even when both use the same logical document key.
+ */
+export type StoredAccountDocument = {
+    snapshot: RelayKvSnapshot | null;
+    pending: RelayKvSnapshot | null;
+};
+
+function accountDocumentStorageKey(vaultId: string, key: string): string {
+    return `account-document-v1:${vaultId}:${key}`;
+}
+
+function validStoredSnapshot(value: unknown, vaultId: string, key: string): value is RelayKvSnapshot {
+    if (!value || typeof value !== 'object') return false;
+    const snapshot = value as Partial<RelayKvSnapshot>;
+    if (
+        typeof snapshot.version !== 'number' || !Number.isInteger(snapshot.version) || snapshot.version < 1
+        || !snapshot.envelope || typeof snapshot.envelope !== 'object'
+        || typeof snapshot.proof !== 'string' || snapshot.proof.length === 0
+    ) {
+        return false;
+    }
+    const envelope = snapshot.envelope;
+    if (
+        envelope.vaultId !== vaultId
+        || envelope.key !== key
+        || envelope.version !== snapshot.version
+        || typeof envelope.nonce !== 'string'
+        || typeof envelope.ciphertext !== 'string'
+        || typeof envelope.updatedAt !== 'number' || !Number.isFinite(envelope.updatedAt)
+        || (envelope.deleted !== undefined && envelope.deleted !== true)
+        || (envelope.deleted === true && envelope.ciphertext.length !== 0)
+        || (envelope.deleted !== true && envelope.ciphertext.length === 0)
+    ) {
+        return false;
+    }
+    return true;
+}
+
+export function loadAccountDocument(vaultId: string, key: string): StoredAccountDocument {
+    const raw = mmkv.getString(accountDocumentStorageKey(vaultId, key));
+    if (!raw) return { snapshot: null, pending: null };
+    try {
+        const parsed = JSON.parse(raw) as { snapshot?: unknown; pending?: unknown };
+        return {
+            snapshot: validStoredSnapshot(parsed.snapshot, vaultId, key) ? parsed.snapshot : null,
+            pending: validStoredSnapshot(parsed.pending, vaultId, key) ? parsed.pending : null,
+        };
+    } catch {
+        // A local replica is a cache plus offline queue. Refusing to read corrupt state is safer
+        // than trusting it; the relay copy is verified again on the next refresh.
+        return { snapshot: null, pending: null };
+    }
+}
+
+export function saveAccountDocument(vaultId: string, key: string, value: StoredAccountDocument) {
+    mmkv.set(accountDocumentStorageKey(vaultId, key), JSON.stringify(value));
 }
 
 export function clearPersistence() {
