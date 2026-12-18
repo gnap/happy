@@ -89,10 +89,13 @@ export async function runSidecar(): Promise<void> {
                     // the session must outlive this process. Without it the session stays in the
                     // sidecar's process group and launchd reaps it whenever the job restarts —
                     // a sidecar update would take every GUI-dependent session down with it.
+                    const extraEnv = frame.env && typeof frame.env === 'object'
+                        ? Object.fromEntries(Object.entries(frame.env).filter((entry): entry is [string, string] => typeof entry[1] === 'string'))
+                        : {};
                     const child = spawn(command, args, {
                         cwd: frame.cwd,
                         stdio: 'ignore',
-                        env: process.env,
+                        env: { ...process.env, ...extraEnv },
                         detached: true,
                     });
                     if (!child.pid) {

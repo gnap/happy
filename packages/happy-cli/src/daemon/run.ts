@@ -45,6 +45,8 @@ import { foldLifecycleSpecs, LifecycleLog, type LifecycleSpec } from './lifecycl
 import { replayToServer } from './lifecycleServerReplay';
 import { ACCOUNT_PROOF_WINDOW_MS } from './accountProof';
 import nacl from 'tweetnacl';
+import { startMachineSshAgent, type MachineSshAgentHandle } from '@/sshAgent/agent';
+import { shellSingleQuote, writeMachineSshGitFiles } from '@/sshAgent/gitWrapper';
 import type { UpdateSessionBody } from '@slopus/happy-wire';
 import { versionStateOf } from './versionState';
 import { sessionTagOf, serverSessionIdForWebhook, persistedSessionForAddress } from './sessionTag';
@@ -425,6 +427,35 @@ export async function startDaemon(): Promise<void> {
     // Ensure auth and machine registration BEFORE anything else
     const { credentials, machineId } = await authAndSetupMachineIfNeeded();
     logger.debug('[DAEMON RUN] Auth and machine setup complete');
+
+    // Per-machine Git SSH identity: derived from the machine key, exposed only through a local
+    // user-only agent socket. Sessions get SSH_AUTH_SOCK; no private key file lands in ~/.ssh.
+    let machineSshAgent: MachineSshAgentHandle | null = null;
+    let machineSshGitCommand: string | null = null;
+    if (credentials.encryption.type === 'dataKey') {
+      try {
+        machineSshAgent = await startMachineSshAgent({
+          socketPath: join(configuration.happyHomeDir, 'ssh-agent.sock'),
+          machineKey: credentials.encryption.machineKey,
+        });
+        const files = writeMachineSshGitFiles({
+          happyHomeDir: configuration.happyHomeDir,
+          identity: machineSshAgent.identity,
+        });
+        // GIT_SSH_COMMAND is executed by Git through a shell; quote the path defensively.
+        machineSshGitCommand = shellSingleQuote(files.gitSshCommandPath);
+        logger.debug(
+          `[ssh-agent] listening at ${machineSshAgent.socketPath}`
+          + ` hostname=${machineSshAgent.identity.hostname}`
+          + ` fingerprint=${machineSshAgent.identity.fingerprint}`
+          + ` publicKey=${files.publicKeyPath}`
+        );
+      } catch (error) {
+        logger.warn('[ssh-agent] failed to start:', error);
+        machineSshAgent = null;
+        machineSshGitCommand = null;
+      }
+    }
 
     // The bridge is this machine's companion: present whenever the daemon is, independent of its
     // restarts. Start one only when nothing is already serving.
@@ -1754,6 +1785,16 @@ export async function startDaemon(): Promise<void> {
           extraEnv.HAPPY_PROXY_VIA_RELAY = viaRelay ? '1' : '0';
         }
 
+        // The daemon-owned machine SSH agent. Set after profile env so a profile cannot redirect
+        // sessions to a different agent socket. GIT_SSH_COMMAND is only set when neither the
+        // profile nor the daemon environment already supplies one.
+        if (machineSshAgent) {
+          extraEnv.SSH_AUTH_SOCK = machineSshAgent.socketPath;
+          if (machineSshGitCommand && !profileEnv.GIT_SSH_COMMAND && !process.env.GIT_SSH_COMMAND) {
+            extraEnv.GIT_SSH_COMMAND = machineSshGitCommand;
+          }
+        }
+
         // Minted here rather than in the child, so the session has a name before its process
         // exists. The row can then be listed while it starts instead of appearing only once the
         // webhook arrives — and the child treats a supplied tag exactly like one it minted.
@@ -2090,6 +2131,12 @@ export async function startDaemon(): Promise<void> {
               sessionId: sessionId ?? directory,
               cwd: directory,
               argv: [spec.executable, ...spec.argsPrefix, ...args],
+              ...(machineSshAgent ? {
+                env: {
+                  SSH_AUTH_SOCK: machineSshAgent.socketPath,
+                  ...(extraEnv.GIT_SSH_COMMAND ? { GIT_SSH_COMMAND: extraEnv.GIT_SSH_COMMAND } : {}),
+                },
+              } : {}),
             });
             if ('error' in spawned) {
               forgetPendingSpawn(sessionTag);
@@ -5677,6 +5724,8 @@ export async function startDaemon(): Promise<void> {
       federationService = null;
       await lanDiscovery?.stop().catch(() => undefined);
       await lanServer?.stop().catch(() => undefined);
+      await machineSshAgent?.close().catch(() => undefined);
+      machineSshAgent = null;
       sidecarHub?.stop();
       sidecarHub = null;
       await cleanupDaemonState();

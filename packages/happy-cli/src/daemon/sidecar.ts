@@ -32,7 +32,7 @@ export type SidecarFrame =
     | { t: 'state'; capabilities: SidecarCapabilities }
     | { t: 'ping' }
     | { t: 'pong'; at: number }
-    | { t: 'spawn'; requestId: string; sessionId: string; cwd: string; argv: string[] }
+    | { t: 'spawn'; requestId: string; sessionId: string; cwd: string; argv: string[]; env?: Record<string, string> }
     | { t: 'spawned'; requestId: string; sessionId: string; pid: number }
     | { t: 'error'; requestId: string; code: string; message: string }
     | { t: 'signal'; sessionId: string; signal: 'SIGTERM' | 'SIGKILL' }

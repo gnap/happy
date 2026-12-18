@@ -1,5 +1,5 @@
 import { homedir } from 'node:os';
-import { isAbsolute, resolve } from 'node:path';
+import { isAbsolute, join, resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { buildSandboxRuntimeConfig } from './config';
 import type { SandboxConfig } from '@/persistence';
@@ -154,6 +154,27 @@ describe('buildSandboxRuntimeConfig', () => {
             resolve(sessionPath, '.env'),
             resolve(sessionPath, 'relative/write-deny'),
         ]);
+    });
+
+    it('allows only Happy\'s machine SSH agent Unix socket', () => {
+        const originalHome = process.env.HAPPY_HOME_DIR;
+        const originalSocket = process.env.SSH_AUTH_SOCK;
+        try {
+            process.env.HAPPY_HOME_DIR = '~/.happy';
+            const expected = join(homedir(), '.happy', 'ssh-agent.sock');
+            process.env.SSH_AUTH_SOCK = expected;
+            const allowed = buildSandboxRuntimeConfig(createConfig({ networkMode: 'blocked' }), sessionPath);
+            expect(allowed.network?.allowUnixSockets).toEqual([expected]);
+
+            process.env.SSH_AUTH_SOCK = '/tmp/other-agent.sock';
+            const denied = buildSandboxRuntimeConfig(createConfig(), sessionPath);
+            expect(denied.network?.allowUnixSockets).toEqual([]);
+        } finally {
+            if (originalHome === undefined) delete process.env.HAPPY_HOME_DIR;
+            else process.env.HAPPY_HOME_DIR = originalHome;
+            if (originalSocket === undefined) delete process.env.SSH_AUTH_SOCK;
+            else process.env.SSH_AUTH_SOCK = originalSocket;
+        }
     });
 
     it('includes overridden CODEX_HOME and CLAUDE_CONFIG_DIR in allowWrite', () => {
