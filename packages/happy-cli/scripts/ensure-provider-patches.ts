@@ -40,9 +40,10 @@ for (const patchName of patches) {
     }
 }
 
-function runPatch(args: string[], patchPath: string) {
-    const result = spawnSync('patch', ['-p1', ...args, '-i', patchPath], {
+function runPatch(args: string[], input: string) {
+    const result = spawnSync('patch', ['-p1', '-N', ...args], {
         cwd: repoRoot,
+        input,
         encoding: 'utf8',
     });
     if (result.error) {
@@ -57,25 +58,37 @@ function detail(result: ReturnType<typeof runPatch>): string {
 
 for (const patchName of patches) {
     const patchPath = join(patchDir, patchName);
-    const reversed = runPatch(['-R', '--dry-run'], patchPath);
-    if (reversed.status === 0) {
-        console.log(`[provider-patches] ${patchName} already applied`);
-        continue;
+    const sections = readFileSync(patchPath, 'utf8')
+        .split(/(?=^diff --git )/mu)
+        .filter((section) => section.startsWith('diff --git '));
+    if (sections.length === 0) {
+        fail(`${patchName} has no file sections.`);
     }
-    if (checkOnly) {
-        fail(`${patchName} is not applied. Run \`bun scripts/ensure-provider-patches.ts\` or rebuild.`);
+    let appliedCount = 0;
+    for (const section of sections) {
+        const file = /^diff --git a\/(.+?) b\//u.exec(section)?.[1] ?? 'unknown file';
+        // Apply per file so a patch that gained a new file section since the last deploy still
+        // applies cleanly when earlier sections are already present in node_modules.
+        const reversed = runPatch(['-R', '--dry-run'], section);
+        if (reversed.status === 0) continue;
+        if (checkOnly) {
+            fail(`${patchName} is not applied to ${file}. Run \`bun scripts/ensure-provider-patches.ts\` or rebuild.`);
+        }
+        const forwardDryRun = runPatch(['--dry-run'], section);
+        if (forwardDryRun.status !== 0) {
+            fail(`${patchName} does not apply cleanly to ${file} (provider package drifted?):\n${detail(forwardDryRun)}`);
+        }
+        const applied = runPatch([], section);
+        if (applied.status !== 0) {
+            fail(`${patchName} failed to apply to ${file}:\n${detail(applied)}`);
+        }
+        const verified = runPatch(['-R', '--dry-run'], section);
+        if (verified.status !== 0) {
+            fail(`${patchName} applied to ${file} but failed verification:\n${detail(verified)}`);
+        }
+        appliedCount += 1;
     }
-    const forwardDryRun = runPatch(['--dry-run'], patchPath);
-    if (forwardDryRun.status !== 0) {
-        fail(`${patchName} does not apply cleanly (provider package drifted?):\n${detail(forwardDryRun)}`);
-    }
-    const applied = runPatch([], patchPath);
-    if (applied.status !== 0) {
-        fail(`${patchName} failed to apply:\n${detail(applied)}`);
-    }
-    const verified = runPatch(['-R', '--dry-run'], patchPath);
-    if (verified.status !== 0) {
-        fail(`${patchName} applied but failed verification:\n${detail(verified)}`);
-    }
-    console.log(`[provider-patches] applied ${patchName}`);
+    console.log(appliedCount === 0
+        ? `[provider-patches] ${patchName} already applied`
+        : `[provider-patches] applied ${patchName} (${appliedCount} file section${appliedCount === 1 ? '' : 's'})`);
 }
