@@ -54,7 +54,7 @@ import { sessionStatusOf, type SessionPhase, type SessionStatusFacts } from './s
 import { decideReconcile, nextReconcileProgress, type ReconcileProgress, type ReconcileSpec } from './lifecycleReconciler';
 import { BUILD_VERSION } from '../version';
 import type { ApiMachineClient } from '@/api/apiMachine';
-import { readSessionKey } from '@/api/sessionKeyPersistence';
+import { persistSessionKey, readSessionKey } from '@/api/sessionKeyPersistence';
 import { readSessionUid, resolveSessionUid } from '@/api/sessionUid';
 import { validatePath } from '@/modules/common/pathSecurity';
 import { c as createTar } from 'tar';
@@ -629,6 +629,39 @@ export async function startDaemon(): Promise<void> {
       pendingSpawnTimers.set(tag, timer);
     };
 
+    /**
+     * Wraps the lineage's content key to the account, minting the key file before the child
+     * starts when the credential is a dataKey. The child reads the same write-once file, so the
+     * accepted answer can hand the App a usable key immediately instead of making it wait for a
+     * roster or history read.
+     */
+    const earlyWrappedSessionKeys = new Map<string, string>();
+    const ensureWrappedSessionKey = (tag: string): string | undefined => {
+      if (credentials.encryption.type !== 'dataKey') {
+        return undefined;
+      }
+      const cached = earlyWrappedSessionKeys.get(tag);
+      if (cached) {
+        return cached;
+      }
+      try {
+        let key = readSessionKey(tag);
+        if (!key) {
+          key = new Uint8Array(randomBytes(32));
+          persistSessionKey(tag, key);
+        }
+        const wrapped = libsodiumEncryptForPublicKey(key, credentials.encryption.publicKey);
+        const blob = new Uint8Array(wrapped.length + 1);
+        blob[0] = 0;
+        blob.set(wrapped, 1);
+        const encoded = encodeBase64(blob);
+        earlyWrappedSessionKeys.set(tag, encoded);
+        return encoded;
+      } catch {
+        return undefined;
+      }
+    };
+
     /** Record the desired state before the process is launched. */
     const expectSpawn = (spec: PendingSpawnSpec): void => {
       // Mint the lineage's public name before any process exists. The session process resolves the
@@ -636,6 +669,7 @@ export async function startDaemon(): Promise<void> {
       // means a scheduled row can be named by something other than the CLI's private tag from the
       // moment it is listed. A failed write still leaves the row keyed the older way.
       const sessionUid = resolveSessionUid(spec.tag);
+      ensureWrappedSessionKey(spec.tag);
       pendingSpawns.set(spec.tag, { ...spec, sessionUid });
       armPendingSpawnExpiry(spec.tag, PENDING_SPAWN_GRACE_MS);
       persistNow();
@@ -1924,6 +1958,11 @@ export async function startDaemon(): Promise<void> {
                   ...(sessionUidOfTag(sessionTag) ? { sessionUid: sessionUidOfTag(sessionTag) } : {}),
                   generation: spawnGeneration,
                   phase: 'Starting',
+                  directory,
+                  agent: options.agent ?? 'claude',
+                  machineId,
+                  createdAt: Date.now(),
+                  ...(ensureWrappedSessionKey(sessionTag) ? { dataEncryptionKey: ensureWrappedSessionKey(sessionTag) } : {}),
                 });
               }
             });
@@ -2200,6 +2239,11 @@ export async function startDaemon(): Promise<void> {
                 ...(sessionUidOfTag(sessionTag) ? { sessionUid: sessionUidOfTag(sessionTag) } : {}),
                 generation: spawnGeneration,
                 phase: 'Starting',
+                directory,
+                agent: options.agent ?? 'claude',
+                machineId,
+                createdAt: Date.now(),
+                ...(ensureWrappedSessionKey(sessionTag) ? { dataEncryptionKey: ensureWrappedSessionKey(sessionTag) } : {}),
               });
             }
           });

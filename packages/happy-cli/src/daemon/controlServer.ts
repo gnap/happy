@@ -241,8 +241,14 @@ export function startDaemonControlServer({
             stage: z.string().optional(),
             ref: z.string().optional(),
             tag: z.string().optional(),
+            sessionUid: z.string().optional(),
             generation: z.number().optional(),
             phase: z.string().optional(),
+            directory: z.string().optional(),
+            agent: z.string().optional(),
+            machineId: z.string().optional(),
+            createdAt: z.number().optional(),
+            dataEncryptionKey: z.string().optional(),
             reason: z.string().optional(),
           }),
           409: z.object({
@@ -310,8 +316,14 @@ export function startDaemonControlServer({
             stage: 'starting',
             ref: result.ref,
             tag: result.tag,
+            ...(result.sessionUid ? { sessionUid: result.sessionUid } : {}),
             generation: result.generation,
             phase: result.phase,
+            ...(result.directory ? { directory: result.directory } : {}),
+            ...(result.agent ? { agent: result.agent } : {}),
+            ...(result.machineId ? { machineId: result.machineId } : {}),
+            ...(result.createdAt !== undefined ? { createdAt: result.createdAt } : {}),
+            ...(result.dataEncryptionKey ? { dataEncryptionKey: result.dataEncryptionKey } : {}),
           };
 
         case 'requestToApproveDirectoryCreation':

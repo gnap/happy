@@ -1158,6 +1158,11 @@ export async function startLanServer(opts: LanServerOptions): Promise<LanServerH
           ...(result.sessionUid ? { sessionUid: result.sessionUid } : {}),
           generation: result.generation,
           phase: result.phase,
+          ...(result.directory ? { directory: result.directory } : {}),
+          ...(result.agent ? { agent: result.agent } : {}),
+          ...(result.machineId ? { machineId: result.machineId } : {}),
+          ...(result.createdAt !== undefined ? { createdAt: result.createdAt } : {}),
+          ...(result.dataEncryptionKey ? { dataEncryptionKey: result.dataEncryptionKey } : {}),
         });
       case 'requestToApproveDirectoryCreation':
         return reply.send({ type: 'requestToApproveDirectoryCreation', directory: result.directory });

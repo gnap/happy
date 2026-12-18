@@ -634,6 +634,47 @@ describe('lanServer read-only API', () => {
             });
         });
 
+        it('forwards the accepted row facts and wrapped key so the App needs no roster read', async () => {
+            spawnHandler = async (options) => {
+                expect(options.expectAccepted).toBe(true);
+                return {
+                    type: 'accepted',
+                    ref: 'tag-new',
+                    tag: 'tag-new',
+                    sessionUid: 'uid-new',
+                    generation: 3,
+                    phase: 'Starting',
+                    directory: '/work/new',
+                    agent: 'codex',
+                    machineId: 'machine-1',
+                    createdAt: 123456,
+                    dataEncryptionKey: 'wrapped-key',
+                };
+            };
+            await start();
+            const token = await getToken();
+
+            const res = await fetch(url('/lan/spawn'), signed('/lan/spawn', {
+                token,
+                body: { directory: '/work/new', agent: 'codex', expectAccepted: true },
+            }));
+
+            expect(res.status).toBe(200);
+            expect(await res.json()).toEqual({
+                type: 'accepted',
+                ref: 'tag-new',
+                tag: 'tag-new',
+                sessionUid: 'uid-new',
+                generation: 3,
+                phase: 'Starting',
+                directory: '/work/new',
+                agent: 'codex',
+                machineId: 'machine-1',
+                createdAt: 123456,
+                dataEncryptionKey: 'wrapped-key',
+            });
+        });
+
         it('requires the token and the account proof', async () => {
             spawnHandler = async () => ({ type: 'success', sessionId: 'sess-new' });
             await start();
