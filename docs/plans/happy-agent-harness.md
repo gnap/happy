@@ -309,25 +309,33 @@ daemon 的轮询仍能工作（无 push 时最多等 30s，旧 relay 无 vault �
     `persistedSessionForAddress` 按直接 key/tag/uid/server id 解析，存活进程不再被重复拉起；
   - 实测：`cmxpvs...` 重启后 daemon 再重启，存活进程 `27624` 直接重新注册，无重复 spawn、无
     误启动 state-sink；`sessionTag.test.ts` 10 + `unixSocketServer.test.ts` 5 passed。
+- **旧 App 发布收缩的快速恢复**（`feature/cursor-agent` `fda512bf7`，`wip/device-debug-cache`
+  `42b3a9ff0`）：
+  - relay 在 vault PUT 成功后除通知 daemon 外，也向 `/client` hub 连接广播 `{t:'vault-updated'}`
+    （帧不带 vaultId，不泄露账户关系）；
+  - 新 App 的 `RelayHub` 增加 `onVaultUpdated` 监听；收到广播后清空本地 `profileVaultSignature`
+    并防抖触发 republish，发现旧 App 漏了本机已知 daemon wrap 时立即补发恢复；
+  - relay `vault.test.ts` 38 tests 与 App `relayHub.test.ts` 24 tests 通过；生产 relay 已部署
+    并重启（`/health` `daemons=18`），但不会阻止旧 App 推高 version，只是把 daemon 可读窗口
+    压到一次广播往返。
 - **验证**：CLI `src/happy-agent` 83 passed / 1 skipped；App `yarn typecheck` 与
-  `profileVault`/`persistence` 12 passed。
+  `profileVault`/`persistence`/`relayHub` 38 passed。
 - **Deploy（2026-12-18）**：`0.14.0-842d0906` 已构建并部署到本机、spark-3fbc、clawbox-05、
   pinecone-01；随后 `0.14.0-eae9a37e`、`0.14.0-51818c42`、`0.14.0-f6b0ec0f`（重启身份继承、
   adopted 透传、reconcile alias 解析）依次部署到四台；四台 daemon 均重启到最新版本、bridge 自动
   替换，日志确认 `profile-vault loaded version=... profiles=8`；每台主机构建日志均显示 patch
-  增量应用 1 个 section。
+  增量应用 1 个 section。生产 relay 已更新并启用 vault-updated hub 广播。
 
 ### 剩余 scope
 
 代码层已没有必做项。此前列出的 **OS keychain 迁移明确不做**：部署环境不限于 macOS，Linux
 上没有对应价值；保留 daemon 本机 X25519 keypair（`~/.happy/vault-key` 0600）作为跨平台方案。
 Vault rollout 的过渡开关已关闭；剩余是：
-- **App 发版**：vault 去抖、收件人持久化/清理、Tauri Codex 登录兼容、模型档位等 App 改动已在
-  `happy-cursor-ios`（`c220e4ed8`），按发版节奏覆盖即可；
-- **旧 App 版本造成的 vault 版本抖动**：新 App 已缓存/持久化收件人并跳过 shrink；但仍在运行的
-  旧 App 客户端没有这些修复，relay 目录短暂缺失某台 daemon 时仍会发布少 wrap 的快照并推高
-  version（部署后本机日志观察到 63→69 波动）。等旧 App 覆盖后收敛；relay 当前不合并/拒绝 wrap
-  收缩（新快照 DEK 每次重建，无法安全合并旧 wrap），必要时再评估 relay 侧策略；
+- **App 发版**：vault 去抖、收件人持久化/清理、relay 广播收敛、Tauri Codex 登录兼容、模型档位
+  等 App 改动已在 `happy-cursor-ios`，按发版节奏覆盖即可；
+- **旧 App 版本造成的 vault 版本抖动**：新 App 已缓存/持久化收件人并跳过 shrink，生产 relay
+  已广播 `vault-updated` 让新 App 快速补回旧 App 漏掉的 wrap；但旧 App 自身仍会推高 version
+  （新快照 DEK 每次重建，无法安全合并旧 wrap）。等旧 App 覆盖后收敛；relay 当前不拒绝收缩；
 - **残余边界**：旧 App 本地尚未同步的 profile 编辑不会被 vault 优先路径看到，settings 同步后收敛；
 - **不可达**：zw10g0525 不处理；
 - 账号凭据/余额问题（Codex Vendor6 重新登录、DeepSeek 余额）由账号侧解决。
