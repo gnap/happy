@@ -45,6 +45,7 @@ function signed(path: string, init: { token?: string; body?: unknown } = {}) {
     const isListing = /\/sessions\/[^/?]+\/listing(?:\?|$)/.test(path);
     const isDiff = /\/sessions\/[^/?]+\/diff(?:\?|$)/.test(path);
     const isSpawn = path === '/lan/spawn';
+    const isRpc = path.endsWith('/rpc');
     const sessionId = path.split('/sessions/')[1]?.split(/[/?]/)[0] ?? '-';
     // A file's (and a diff's) target is the session and the path it names, which is what the
     // route checks; the path travels in the query string, not the URL path. A preview names its
@@ -75,7 +76,9 @@ function signed(path: string, init: { token?: string; body?: unknown } = {}) {
                                         ? 'archive'
                                         : path.endsWith('/restart')
                                             ? 'restart'
-                                            : 'control';
+                                            : isRpc
+                                                ? 'rpc'
+                                                : 'control';
     // A spawn has no session: the proof names the directory, which is the part of the request
     // that decides what happens on disk.
     const target = isSpawn
@@ -137,6 +140,8 @@ let sent: { sessionId: string; localId: string; content: string }[] = [];
 let restarted: string[] = [];
 /** Control calls the route forwarded, in order. */
 let controlled: { sessionId: string; method: string; params: string }[] = [];
+let rpcHandler: ((args: { sessionId: string; method: string; params: string }) => Promise<{ ok: boolean; result?: unknown; error?: string; reason?: 'absent' | 'timeout' | 'error' }>) | undefined;
+const rpcCalls: { sessionId: string; method: string; params: string }[] = [];
 /** Whether the wired daemon claims a live session for the id it is handed. */
 let liveSessions: Set<string> = new Set(['sess-1']);
 /** The daemon's lifecycle log, as the route reads it. */
@@ -224,6 +229,7 @@ async function start(limits?: Parameters<typeof startLanServer>[0]['limits']) {
         ...(previewFileHandler ? { readPreviewFile: previewFileHandler } : {}),
         ...(sessionListingHandler ? { getSessionListing: sessionListingHandler } : {}),
         ...(sessionDiffHandler ? { getSessionDiff: sessionDiffHandler } : {}),
+        ...(rpcHandler ? { onSessionRpc: (args) => { rpcCalls.push(args); return rpcHandler!(args); } } : {}),
         lifecycle: {
             revision: () => lifecycleEntries.length,
             entriesSince: (since: number) => lifecycleEntries.filter((entry) => entry.rev > since),
@@ -282,6 +288,8 @@ afterEach(async () => {
     deleted = [];
     archived = [];
     controlled = [];
+    rpcCalls.length = 0;
+    rpcHandler = undefined;
     liveSessions = new Set(['sess-1']);
     lifecycleEntries = [];
     restartHandler = undefined;
@@ -1216,6 +1224,36 @@ describe('control calls inside a running session', () => {
         expect((await fetch(url('/lan/sessions/sess-1/control'), { method: 'POST' })).status).toBe(401);
         expect((await control(token, 'sess-1', { method: 'abort' })).status).toBe(400);
         expect(controlled).toEqual([]);
+    });
+});
+
+describe('request/response session rpc over the LAN', () => {
+    const rpc = (token: string, sessionId: string, body: unknown) =>
+        fetch(url(`/lan/sessions/${sessionId}/rpc`), signed(`/lan/sessions/${sessionId}/rpc`, { token, body }));
+
+    it('forwards the method and ciphertext, returning the session encrypted result', async () => {
+        rpcHandler = async () => ({ ok: true, result: 'ENCRYPTED-RESULT' });
+        await start();
+        const token = await getToken();
+        const res = await rpc(token, 'sess-1', { method: 'readFile', params: 'CIPHER' });
+        expect(res.status).toBe(200);
+        expect(await res.json()).toMatchObject({ result: 'ENCRYPTED-RESULT' });
+        expect(rpcCalls).toEqual([{ sessionId: 'sess-1', method: 'readFile', params: 'CIPHER' }]);
+    });
+
+    it('says 404 when no live session has that id, so another channel can carry it', async () => {
+        rpcHandler = async () => ({ ok: false, error: 'no live session', reason: 'absent' });
+        await start();
+        const token = await getToken();
+        expect((await rpc(token, 'sess-missing', { method: 'bash', params: 'CIPHER' })).status).toBe(404);
+    });
+
+    it('refuses methods outside the session rpc whitelist', async () => {
+        rpcHandler = async () => ({ ok: true, result: 'x' });
+        await start();
+        const token = await getToken();
+        expect((await rpc(token, 'sess-1', { method: 'spawn', params: 'CIPHER' })).status).toBe(400);
+        expect(rpcCalls).toEqual([]);
     });
 });
 

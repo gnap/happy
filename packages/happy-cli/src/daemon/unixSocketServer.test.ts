@@ -110,6 +110,57 @@ describe('unix socket server: two processes claiming one session id', () => {
     expect(reply).toMatchObject({ type: 'profile-response', requestId: 'req-error', ok: false, error: 'vault unavailable' });
   });
 
+  it('forwards a request/response session rpc over the socket and resolves its result', async () => {
+    const server = await start();
+    const live = await connectSession(server.socketPath, 'sess-rpc', 100);
+    const answers: string[] = [];
+    live.on('data', (chunk) => {
+      for (const line of chunk.toString().split('\n')) {
+        if (!line.trim()) continue;
+        const msg = JSON.parse(line);
+        if (msg.type !== 'rpc' || !msg.rpcId) continue;
+        answers.push(msg.rpc.method);
+        live.write(`${JSON.stringify({ type: 'rpc-result', rpcId: msg.rpcId, ok: true, result: 'ENCRYPTED-ANSWER' })}\n`);
+      }
+    });
+
+    const result = await server.requestSessionRpc('sess-rpc', 'bash', 'CIPHERTEXT');
+    expect(answers).toEqual(['bash']);
+    expect(result).toEqual({ ok: true, result: 'ENCRYPTED-ANSWER' });
+  });
+
+  it('reports no live session for an rpc request addressed to a disconnected session', async () => {
+    const server = await start();
+    expect(await server.requestSessionRpc('sess-missing', 'bash', 'CIPHERTEXT')).toEqual({
+      ok: false,
+      error: 'no live session by that id on this machine',
+      reason: 'absent',
+    });
+  });
+
+  it('round-trips an rpc through the real unix socket client and session handler', async () => {
+    const server = await start();
+    const { startUnixSocketClient } = await import('./unixSocketClient');
+    const calls: { method: string; params?: string }[] = [];
+    const stopClient = startUnixSocketClient(
+      { sessionId: 'sess-client', pid: 4321, metadata: { path: '/tmp' } },
+      undefined,
+      undefined,
+      async (rpc) => {
+        calls.push(rpc);
+        return `ANSWER:${rpc.method}:${rpc.params}`;
+      },
+    );
+    try {
+      await wait(100);
+      const result = await server.requestSessionRpc('sess-client', 'readFile', 'CIPHER');
+      expect(calls).toEqual([{ method: 'readFile', params: 'CIPHER' }]);
+      expect(result).toEqual({ ok: true, result: 'ANSWER:readFile:CIPHER' });
+    } finally {
+      stopClient();
+    }
+  });
+
   it('reports the session gone once every claimant has disconnected', async () => {
     const server = await start();
     const first = await connectSession(server.socketPath, 'sess-2', 100);

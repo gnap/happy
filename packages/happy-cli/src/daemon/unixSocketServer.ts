@@ -2,11 +2,12 @@ import { createServer, Server, Socket } from 'node:net';
 import { StringDecoder } from 'node:string_decoder';
 import { unlinkSync, existsSync } from 'node:fs';
 import { join } from 'node:path';
+import { randomUUID } from 'node:crypto';
 import { homedir } from 'node:os';
 import { logger } from '@/ui/logger';
 
 export interface DaemonSocketMessage {
-    type: 'hello' | 'heartbeat' | 'goodbye' | 'session-event' | 'lan-delivered' | 'profile-request' | 'profile-response';
+    type: 'hello' | 'heartbeat' | 'goodbye' | 'session-event' | 'lan-delivered' | 'profile-request' | 'profile-response' | 'rpc-result';
     sessionId?: string;
     pid?: number;
     sessionTag?: string;
@@ -32,6 +33,9 @@ export interface DaemonSocketMessage {
     delivered?: boolean;
     /** For `profile-request` / `profile-response`: one request/answer pair over the session socket. */
     requestId?: string;
+    /** For `rpc` / `rpc-result`: one forwarded session RPC and its encrypted result. */
+    rpcId?: string;
+    result?: unknown;
     method?: string;
     profileId?: string;
     ok?: boolean;
@@ -100,6 +104,18 @@ export function startUnixSocketServer(callbacks: {
     isSessionConnected: (sessionId: string) => boolean;
     /** Delivers a message to a session's process. False when it holds no live socket. */
     sendToSession: (sessionId: string, message: Record<string, unknown>) => boolean;
+    /**
+     * Sends one session RPC over the daemon↔session socket and waits for the session's answer.
+     *
+     * The daemon is only the carrier: `params` and `result` stay the session's ciphertext. This
+     * is the request/response counterpart of `sendToSession`, used by the LAN session RPC route.
+     */
+    requestSessionRpc: (
+        sessionId: string,
+        method: string,
+        params: string,
+        timeoutMs?: number,
+    ) => Promise<{ ok: boolean; result?: unknown; error?: string; reason?: 'absent' | 'timeout' | 'error' }>;
 } {
     /** Set of session IDs with active socket connections. Survives daemon restart gaps. */
     const connectedSessions = new Set<string>();
@@ -109,6 +125,21 @@ export function startUnixSocketServer(callbacks: {
      * unreachable — still reach the session process that can act on it.
      */
     const sessionSockets = new Map<string, Socket[]>();
+    const pendingRpc = new Map<string, {
+        socket: Socket;
+        resolve: (value: { ok: boolean; result?: unknown; error?: string; reason?: 'absent' | 'timeout' | 'error' }) => void;
+        timer: ReturnType<typeof setTimeout>;
+    }>();
+    const settlePendingForSocket = (socket: Socket, error: string) => {
+        for (const [id, pending] of pendingRpc) {
+            if (pending.socket !== socket) continue;
+            pendingRpc.delete(id);
+            clearTimeout(pending.timer);
+            pending.resolve({ ok: false, error, reason: 'error' });
+        }
+    };
+    const liveSocketFor = (sessionId: string): Socket | undefined =>
+        [...(sessionSockets.get(sessionId) ?? [])].reverse().find((candidate) => !candidate.destroyed && candidate.writable);
     // Clean up stale socket file from previous daemon run
     if (existsSync(SOCKET_PATH)) {
         try { unlinkSync(SOCKET_PATH); } catch { /* ignore */ }
@@ -196,6 +227,17 @@ export function startUnixSocketServer(callbacks: {
                                 callbacks.onLanDelivery(state.sessionId, msg.localId, msg.delivered === true);
                             }
                             break;
+                        case 'rpc-result': {
+                            if (typeof msg.rpcId !== 'string') break;
+                            const pending = pendingRpc.get(msg.rpcId);
+                            if (!pending) break;
+                            pendingRpc.delete(msg.rpcId);
+                            clearTimeout(pending.timer);
+                            pending.resolve(msg.ok === false
+                                ? { ok: false, error: typeof msg.error === 'string' ? msg.error : 'session rpc failed', reason: 'error' }
+                                : { ok: true, ...(msg.result !== undefined ? { result: msg.result } : {}) });
+                            break;
+                        }
                         case 'profile-request': {
                             if (!state.sessionId || typeof msg.requestId !== 'string') break;
                             const reply = (body: Record<string, unknown>) => {
@@ -228,6 +270,7 @@ export function startUnixSocketServer(callbacks: {
 
         socket.on('close', () => {
             if (heartbeatTimer) clearTimeout(heartbeatTimer);
+            settlePendingForSocket(socket, 'session socket disconnected');
             if (state.sessionId) {
                 const remaining = (sessionSockets.get(state.sessionId) ?? []).filter((existing) => existing !== socket && !existing.destroyed);
                 if (remaining.length > 0) {
@@ -261,13 +304,35 @@ export function startUnixSocketServer(callbacks: {
         sendToSession: (sessionId: string, message: Record<string, unknown>) => {
             // `writable` rather than just a lookup: a socket can linger after the peer is gone, and
             // reporting success for a write nobody receives would be worse than reporting failure.
-            const socket = [...(sessionSockets.get(sessionId) ?? [])].reverse().find((candidate) => !candidate.destroyed && candidate.writable);
+            const socket = liveSocketFor(sessionId);
             if (!socket) {
                 return false;
             }
             // Same newline-delimited framing the sessions use on the way in.
             socket.write(`${JSON.stringify(message)}\n`);
             return true;
+        },
+        requestSessionRpc: (sessionId, method, params, timeoutMs = 60_000) => {
+            const socket = liveSocketFor(sessionId);
+            if (!socket) {
+                return Promise.resolve({ ok: false, error: 'no live session by that id on this machine', reason: 'absent' });
+            }
+            const rpcId = randomUUID();
+            return new Promise((resolve) => {
+                const timer = setTimeout(() => {
+                    if (!pendingRpc.delete(rpcId)) return;
+                    resolve({ ok: false, error: 'session rpc timed out', reason: 'timeout' });
+                }, timeoutMs);
+                timer.unref?.();
+                pendingRpc.set(rpcId, { socket, resolve, timer });
+                try {
+                    socket.write(`${JSON.stringify({ type: 'rpc', rpcId, rpc: { method, params } })}\n`);
+                } catch (error) {
+                    pendingRpc.delete(rpcId);
+                    clearTimeout(timer);
+                    resolve({ ok: false, error: error instanceof Error ? error.message : String(error), reason: 'error' });
+                }
+            });
         },
         stop: async () => {
             return new Promise<void>((resolve) => {

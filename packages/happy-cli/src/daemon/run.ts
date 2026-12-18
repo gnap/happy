@@ -639,6 +639,27 @@ export async function startDaemon(): Promise<void> {
       pendingSpawns.set(spec.tag, { ...spec, sessionUid });
       armPendingSpawnExpiry(spec.tag, PENDING_SPAWN_GRACE_MS);
       persistNow();
+
+      // The create is a want in the machine's log from the moment it is accepted, not only once
+      // a process reports. Write the same `created` running entry registration would write
+      // (skip when a restart already stated this generation), then announce it so LAN/relay
+      // readers refresh their roster now instead of waiting for the first webhook or a poll.
+      // Registration later repeats `created` with the server id when one is learned.
+      const alreadyStated = lifecycleLog.read().some((entry) => entry.op === 'created'
+        && entry.tag === spec.tag
+        && (entry.generation ?? 0) === spec.generation);
+      if (!alreadyStated) {
+        lifecycleLog.record({
+          op: 'created',
+          tag: spec.tag,
+          ...(sessionUid !== undefined ? { sessionUid } : {}),
+          directory: spec.directory,
+          agent: spec.agent,
+          lifecycle: 'running',
+          generation: spec.generation,
+        });
+        announceLifecycle();
+      }
     };
 
     /**
@@ -3781,7 +3802,7 @@ export async function startDaemon(): Promise<void> {
     // Start Unix Domain Socket server for real-time daemon ↔ session IPC.
     // Sessions connect on startup and register via { type: 'hello' }.
     // Replaces the periodic HTTP webhook for registration and heartbeat.
-    const { stop: stopSocketServer, socketPath, isSessionConnected, sendToSession } = startUnixSocketServer({
+    const { stop: stopSocketServer, socketPath, isSessionConnected, sendToSession, requestSessionRpc } = startUnixSocketServer({
       onProfileRequest: async (_address, request) => {
         if (!profileVaultClient) return { ok: false, error: 'profile vault is not available' };
         if (!profileVaultClient.snapshot()) {
@@ -4518,6 +4539,13 @@ export async function startDaemon(): Promise<void> {
                 return false;
               }
               return sendToLiveSession(sessionId, { type: 'rpc', rpc: { method, params } });
+            },
+            onSessionRpc: async ({ sessionId, method, params }) => {
+              const target = namesOfLiveSession(sessionId).find((name) => isSessionConnected(name));
+              if (!target) {
+                return { ok: false, error: 'no live session by that id on this machine', reason: 'absent' };
+              }
+              return requestSessionRpc(target, method, params);
             },
             // The daemon is the only party that knows both what it is running and what is on disk,
             // and the two differ whenever the bundle was rebuilt under it. Read per request, since

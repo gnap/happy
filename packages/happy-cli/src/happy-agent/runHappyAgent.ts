@@ -310,7 +310,7 @@ export async function runHappyAgent(opts: RunHappyAgentOptions): Promise<void> {
             logger.debug(`[happy-agent] LAN user message ${delivered ? 'routed' : 'rejected (did not decrypt)'}`);
             reportLanDelivery(payload.localId, delivered);
         }, (rpc) => {
-            void session.rpcHandlerManager.handleRequest({
+            return session.rpcHandlerManager.handleRequest({
                 method: `${session.sessionId}:${rpc.method}`,
                 params: rpc.params ?? '',
             });
