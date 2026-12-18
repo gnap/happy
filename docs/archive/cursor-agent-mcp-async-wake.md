@@ -1,5 +1,7 @@
 # Cursor-Agent MCP：是否有「异步等待再唤醒」机制？
 
+> Status: **archived — abandoned / out of scope (2026-12-18)**. Kept for historical reference only; not a pending plan.
+
 ## 结论：**当前没有**
 
 - **MCP 协议**：工具调用是**单次请求-响应**，没有标准意义上的「先返回 pending，稍后由服务端推送唤醒」。

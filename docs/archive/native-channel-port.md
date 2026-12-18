@@ -1,5 +1,7 @@
 # Porting the channel layer to native
 
+> Status: **archived — consolidated (2026-12-18)** into `docs/plans/native-migration.md`; kept for the full channel-port design and phases.
+
 Status: design notes; nothing implemented.
 
 The native client already has account, sync, store, reducer and UI. The part

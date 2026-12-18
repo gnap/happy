@@ -330,13 +330,11 @@ daemon 的轮询仍能工作（无 push 时最多等 30s，旧 relay 无 vault �
 
 代码层已没有必做项。此前列出的 **OS keychain 迁移明确不做**：部署环境不限于 macOS，Linux
 上没有对应价值；保留 daemon 本机 X25519 keypair（`~/.happy/vault-key` 0600）作为跨平台方案。
-Vault rollout 的过渡开关已关闭；剩余是：
-- **App 发版**：vault 去抖、收件人持久化/清理、relay 广播收敛、Tauri Codex 登录兼容、模型档位
-  等 App 改动已在 `happy-cursor-ios`，按发版节奏覆盖即可；
-- **旧 App 版本造成的 vault 版本抖动**：新 App 已缓存/持久化收件人并跳过 shrink，生产 relay
-  已广播 `vault-updated` 让新 App 快速补回旧 App 漏掉的 wrap；但旧 App 自身仍会推高 version
-  （新快照 DEK 每次重建，无法安全合并旧 wrap）。等旧 App 覆盖后收敛；relay 当前不拒绝收缩；
-- **残余边界**：旧 App 本地尚未同步的 profile 编辑不会被 vault 优先路径看到，settings 同步后收敛；
+Vault rollout 的过渡开关已关闭。App 已经多轮发版，当前 vault / profile / local-first 兼容性
+正常；旧 App 覆盖度及残余兼容问题先放放、按需观察，不再作为当前待办：
+- **App 兼容性（观察项）**：旧 App 仍可能在发布时推高 vault version，且本地未同步的 profile
+  编辑不会被 vault 优先路径看到；当前新 App 已缓存/持久化收件人并跳过 shrink，relay 广播会
+  触发补 wrap，观测到 vault version 稳定（69）。后续如出现抖动再看，不列为待办；
 - **不可达**：zw10g0525 不处理；
 - 账号凭据/余额问题（Codex Vendor6 重新登录、DeepSeek 余额）由账号侧解决。
 
@@ -844,7 +842,7 @@ project/workspace/task/artifact 在 legacy session 里没有对应实体，App �
 4. **B 只在明确需要“happy-cli 自己拥有 Happy Agent session”时做**；成本中等偏高，需先定义
    单向事实源和双写规则。
 5. 这是对 Batch E “reference-only” 的一次**窄重开**：触发条件是 Happy-Agent-only capability
-   / portable channel core；在动代码前应把决策记录回 `batch-e-desktop-integration.md`。
+   / portable channel core；在动代码前应把决策记录回 `docs/archive/batch-e-desktop-integration.md`。
 
 ## 8. 验证计划（历史 rig 路线）
 

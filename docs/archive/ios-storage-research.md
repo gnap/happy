@@ -1,5 +1,7 @@
 # iOS local storage — SQLite, alternatives and WAL
 
+> Status: **archived — abandoned / out of scope (2026-12-18)**. Kept for historical reference only; not a pending plan.
+
 Status: research only. No code change.
 Date: 2026-12-05.
 

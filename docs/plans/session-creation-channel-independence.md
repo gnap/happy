@@ -8,8 +8,8 @@
 
 ## 兼容范围
 
-- **纳入验证**：Claude、Codex、happy-agent、Antigravity（`agy acp`）。
-- **本轮不追加验证**（后续迭代再做）：generic ACP、Cursor、Gemini；代码路径保留，不阻塞本轮。
+- **支持范围与验证范围**：Claude、Codex、happy-agent、Antigravity（`agy acp`）。我们的日常使用就是这些（Claude、Codex、Antigravity，加上 Happy Harness）。
+- **不在支持范围**：generic ACP、Cursor、Gemini。不关心它们是否兼容，不承诺兼容性，也不列为后续待办；代码路径保留，但不为它们增加验证成本或阻塞发布。
 - **兼容底线**：server API/schema 不变；旧 daemon 不设置 `HAPPY_LOCAL_FIRST=1` 时新 CLI 仍走
   server-first；旧 CLI / 旧 App 不要求支持 alias 行旁路；server 恢复后按 tag 幂等注册并按
   `sessionUid` 合并，不产生重复行、不分裂历史；新 daemon + 旧 session 继续正常。
@@ -33,7 +33,7 @@ App 的 LAN/relay spawn 404 后回落到 server RPC，一并卡住。
 - `accepted` spawn 结果、`expectAccepted` 和 `spawnRequestCache` 已存在。
 
 目标是 server 完全不可达时 daemon 仍能在 LAN/relay 下创建、显示、读取并继续使用会话；server
-恢复后幂等注册，App 按 `sessionUid` 合并。与 `docs/p2p-roadmap.md` 的“客户端拥有身份、server
+恢复后幂等注册，App 按 `sessionUid` 合并。与 `docs/archive/p2p-roadmap.md`（已归档）的“客户端拥有身份、server
 降为 registrar、创建是可复制日志事件”一致。
 
 ## 架构决定
@@ -118,6 +118,16 @@ App 的 LAN/relay spawn 404 后回落到 server RPC，一并卡住。
   立即出现选中 tab 与正确名称，不再等待 server 往返（`d6eebc365`、`7bfdc64d0`）。
 - LAN 401 时 `withLanCredential` invalidate 并重试一次；403 不重试。
 
+### Channel 层（合并自 channel-layer-handoff，2026-12-18）
+
+- 通道判断统一在 `sources/sync/channels/`：driver contract、candidate health、`carryOperation`、
+  `readRoute` 与每 machine socket；调用方描述 operation，不直接拼地址。规则：reachability 是
+  观测不是声明；不能承载某操作的 channel 不提供候选；pin/forced route 优先；refusal 是答案；
+  read 不重建状态。
+- 发送路径 `flushOutbox` 已统一到 `channels/ops.ts` 的 `sendBatch`（`ops.test.ts` 覆盖顺序与
+  各通道结果）；队列层是否还需单独 harness 测试按需补，不再列为架构缺口。
+- `channel-layer-handoff.md` 的其余唯一待办已并入本文“仍未完成”。
+
 ## 数据/协议形状
 
 ```ts
@@ -187,17 +197,29 @@ App 的 LAN/relay spawn 404 后回落到 server RPC，一并卡住。
 ## 仍未完成
 
 - f7fb（clawbox-05）的 server 阻断 E2E（需要远端构建/重启，用户决定暂缓）。
-- 旧 App 真机包实测（真实设备侧）。
+- App 已多轮发版，当前兼容性正常；旧 App 真机包/残余兼容问题先放放，按需观察，不作为当前待办。
 - 远端机器上的旧 daemon 升级与新构建部署（按需单独进行）。
 - 既有遗留：服务器上其它测试 inactive 会话清理。
+- Channel 层遗留（合并自 `docs/archive/channel-layer-handoff.md`）：
+  - LAN 上的 machine data key：`machineRPC` / machine metadata 仍需 server 下发的 machine
+    data key；LAN 目前覆盖 session 级读写与控制，machine-scoped 操作尚未脱离 server。
+  - daemon server registration 偶发 `ERR_CANCELED`；注册请求不应被自身 client 取消。
+  - LAN TLS：deferred。
+  - account proof 与 machine-key proof 的 header 命名空间：当前 App/CLI 均使用
+    `x-happy-proof-*` 且测试按此覆盖；旧 handoff 记录的冲突需在旧客户端兼容确认后再决定是否
+    改用独立 `x-happy-account-proof-*`，暂不列为待办。
+  - `Failed to get git status` toast（与本架构无关的独立小问题）。
 
 ## 发布/回滚
 
 1. server 零改动；先发 CLI/daemon，再发 App。
-2. CLI 本地优先与 App accepted 可用 feature flag（`HAPPY_LOCAL_FIRST` / App 开关）控制；关闭回到
-   现有 server-first 行为。
+2. `HAPPY_LOCAL_FIRST=1` 只是 daemon 给子进程的能力通告/调试开关（旧 daemon 不设置时自然走
+   server-first 兼容路径），不是用户功能开关，也不应作为长期架构开关。目标是 daemon 负责会话
+   生命周期、各通道物化正交、基于日志事务保证最终一致：通道不可用时仍能创建/更新会话，恢复后
+   追平；身份与 server 等通道解耦，一次请求即可确认创建，CLI Agent 的启动与状态作为后续更新。
 3. 旧 daemon 仍 server-only；旧 App 仍只在 server 注册后显示会话。
-4. 回滚：关闭 flag；已产生的 alias 行保留，server 记录按 uid 合并；无 server schema 迁移。
+4. 回滚：不依赖某个用户开关；旧 daemon 不设置 `HAPPY_LOCAL_FIRST` 时自然走 server-first 兼容
+   路径。已产生的 alias 行保留，server 记录按 uid 合并；无 server schema 迁移。
 
 ## 风险与开放问题
 

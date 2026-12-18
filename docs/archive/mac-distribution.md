@@ -1,5 +1,7 @@
 # Mac: distribution and native support
 
+> Status: **archived — consolidated (2026-12-18)** into `docs/plans/native-migration.md`; kept for the full Mac distribution research.
+
 Status: research notes; no distribution change made.
 
 ## The four ways an iOS app reaches a Mac

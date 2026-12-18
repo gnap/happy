@@ -1,5 +1,7 @@
 # MCP 协议的流式设计
 
+> Status: **archived — abandoned / out of scope (2026-12-18)**. Kept for historical reference only; not a pending plan.
+
 基于 [MCP 规范 2025-11-25](https://modelcontextprotocol.io/specification/2025-11-25/)，协议**有**流式相关设计，主要体现在以下几部分。
 
 ---

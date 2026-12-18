@@ -1,5 +1,7 @@
 # happy-desktop in this fork
 
+> Status: **archived — abandoned / out of scope (2026-12-18)**. Kept for historical reference only; not a pending plan.
+
 Status: imported working tree under `apps/happy-desktop`; not committed.
 Batch E reviewed the integration options and closed them as **reference-only**
 (no adapter, no daemon protocol move); see

@@ -1,5 +1,7 @@
 # Model selection and protocol — upstream vs Happy Agent
 
+> Status: **archived — abandoned / out of scope (2026-12-18)**. Kept for historical reference only; not a pending plan.
+
 Status: research, 2026-12-07. No product code changed. This compares how the
 upstream native client and Happy Agent handle model choice and agent output, so
 the Gemini/LLMCenter work can follow one of those contracts instead of inventing

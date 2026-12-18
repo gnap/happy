@@ -1,12 +1,15 @@
 # Batch E — Desktop workspace integration review
 
+> Status: **archived — closed / reference-only (2026-12-18)**. Desktop workspace integration is not planned; kept for historical reference.
+
+
 Status: reviewed and closed 2026-12-07. Decision: **reference-only for now**.
 No bridge code is written; the imported Electron workspace stays a visual and
 product reference, not a second runtime connected to our daemon.
 
 Inputs:
 
-- [`../desktop-integration.md`](../desktop-integration.md) — the import, first
+- [`../archive/desktop-integration.md`](../archive/desktop-integration.md) — the import, first
   run and the validated DeepSeek session;
 - [`../upstream-port-assessment.md`](../upstream-port-assessment.md) — the
   decision to keep the Desktop workspace as a reference, and the unified visual

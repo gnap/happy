@@ -13,8 +13,9 @@ This folder documents how Happy works internally, with a focus on protocol, back
 - session-protocol-claude.md: Claude-specific session-protocol flow (local vs remote launchers, dedupe/restarts).
 - permission-resolution.md: State-based permission mode resolution across app and CLI (including sandbox behavior).
 - happy-wire.md: Shared wire schemas/types package and migration notes.
-- p2p-roadmap.md: Progressive P2P enhancement plan (LAN-first direct connect, dual-write to server, replicated-log sync invariants, per-phase rollout).
-- plans/lan-channel-switching.md: App-side design for reading one session across the server and the CLI's LAN channel, plus what the CLI side still lacks (the App is a reader and does no double-writing).
+- plans/session-creation-channel-independence.md: daemon-owned session lifecycle, orthogonal channel sinks, and server catch-up.
+- plans/memory-system.md: shared cross-harness memory plan, v0 compatibility contract, and verification checklist.
+- archive/README.md: archived research, abandoned prototypes, and superseded plans (for example P2P roadmap and native research originals).
 
 ## Conventions
 - Paths and field names reflect the current implementation in `packages/happy-server`.

@@ -1,5 +1,7 @@
 # Channel layer: where it stands, and what is left
 
+> Status: **archived — superseded (2026-12-18)**. Unique remaining items were merged into `docs/plans/session-creation-channel-independence.md`; use that plan as the active entry point.
+
 Written to be read on another host. Everything below is in `wip/device-debug-cache` (App) — the CLI
 half is in `feature/cursor-agent` — and everything described as done is pushed.
 

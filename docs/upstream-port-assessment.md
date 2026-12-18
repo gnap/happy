@@ -364,7 +364,7 @@ on Chromium, and a tonal fallback on Tauri/WebKit and Android.
 `GlassContainer` batches the header's three controls; no list row or diff body
 gets glass. The sidebar/inspector toggles now use Octicons, and the unused
 FontAwesome registration is gone. The `NSVisualEffectView` study is in
-[`tauri-native-glass.md`](tauri-native-glass.md): a per-control native material
+[`archive/tauri-native-glass.md`](archive/tauri-native-glass.md): a per-control native material
 cannot be placed between DOM elements, and an overlay above the webview would
 cover the header's content. **Decision accepted 2026-12-07: do not build the
 per-control bridge**; real Mac glass belongs to the AppKit `HappyMac`
@@ -403,7 +403,7 @@ approved, record the decision and close the workstream explicitly — it stays
 in scope until then.
 
 Status 2026-12-07: **reviewed and closed — no-go now**, recorded in
-[`plans/batch-d-native-migration.md`](plans/batch-d-native-migration.md). The
+[`plans/native-migration.md`](plans/native-migration.md). The
 decision is a deferral with named re-open triggers (measured frame-budget
 failure after Track 1, a native-only capability requirement, a portable
 channel core, or sustained second-client capacity), not an indefinite
@@ -418,7 +418,7 @@ against moving the daemon to the Happy Agent protocol; pick one only after the
 review. No bridge code before that decision.
 
 Status 2026-12-07: **reviewed and closed — reference-only**, recorded in
-[`plans/batch-e-desktop-integration.md`](plans/batch-e-desktop-integration.md).
+[`archive/batch-e-desktop-integration.md`](archive/batch-e-desktop-integration.md).
 No adapter and no daemon protocol move. The Electron workspace stays an
 independently runnable visual/product reference; a second desktop client would
 duplicate the channel/local-first layer and add a second release path. Re-open
