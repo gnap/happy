@@ -1,0 +1,143 @@
+diff --git a/node_modules/@slopus/happy-providers/dist/vendors/claude/ClaudeSession.js b/node_modules/@slopus/happy-providers/dist/vendors/claude/ClaudeSession.js
+index a07d10c..91402eb 100644
+--- a/node_modules/@slopus/happy-providers/dist/vendors/claude/ClaudeSession.js
++++ b/node_modules/@slopus/happy-providers/dist/vendors/claude/ClaudeSession.js
+@@ -628,13 +628,14 @@ export class ClaudeSession extends BaseSession {
+                         event.content_block.type === "thinking") {
+                         activeOutputBlocks.set(event.index, {
+                             type: "reasoning",
+-                            reasoning: event.content_block.signature,
++                            reasoning: event.content_block.signature ?? "",
+                         });
+                         yield { type: "reasoning_start" };
+-                        if (event.content_block.thinking.length > 0) {
++                        const thinking = event.content_block.thinking ?? "";
++                        if (thinking.length > 0) {
+                             yield {
+                                 type: "reasoning_delta",
+-                                delta: event.content_block.thinking,
++                                delta: thinking,
+                             };
+                         }
+                         continue;
+@@ -643,7 +644,7 @@ export class ClaudeSession extends BaseSession {
+                         event.content_block.type === "redacted_thinking") {
+                         activeOutputBlocks.set(event.index, {
+                             type: "reasoning",
+-                            reasoning: event.content_block.data,
++                            reasoning: event.content_block.data ?? "",
+                         });
+                         yield { type: "reasoning_start" };
+                         continue;
+@@ -731,7 +732,7 @@ export class ClaudeSession extends BaseSession {
+                                 });
+                                 yield { type: "reasoning_start" };
+                             }
+-                            yield { type: "reasoning_delta", delta: event.delta.thinking };
++                            yield { type: "reasoning_delta", delta: event.delta.thinking ?? "" };
+                         }
+                         else if (event.delta.type === "signature_delta") {
+                             let block = activeOutputBlocks.get(event.index);
+@@ -740,7 +741,7 @@ export class ClaudeSession extends BaseSession {
+                                 activeOutputBlocks.set(event.index, block);
+                                 yield { type: "reasoning_start" };
+                             }
+-                            block.reasoning += event.delta.signature;
++                            block.reasoning = (block.reasoning ?? "") + (event.delta.signature ?? "");
+                         }
+                         else if (event.delta.type === "input_json_delta") {
+                             const block = activeTools.get(event.index);
+@@ -772,7 +773,7 @@ export class ClaudeSession extends BaseSession {
+                         else if (outputBlock?.type === "reasoning") {
+                             yield {
+                                 type: "reasoning_end",
+-                                ...(outputBlock.reasoning.length === 0
++                                ...((outputBlock.reasoning ?? "").length === 0
+                                     ? {}
+                                     : { reasoning: outputBlock.reasoning }),
+                             };
+@@ -1102,7 +1103,7 @@ function* closeClaudeOutputBlocks(blocks) {
+         else {
+             yield {
+                 type: "reasoning_end",
+-                ...(block.reasoning.length === 0 ? {} : { reasoning: block.reasoning }),
++                ...((block.reasoning ?? "").length === 0 ? {} : { reasoning: block.reasoning }),
+             };
+         }
+     }
+diff --git a/node_modules/@slopus/happy-providers/dist/vendors/codex/impl/refreshCodexAuthFile.js b/node_modules/@slopus/happy-providers/dist/vendors/codex/impl/refreshCodexAuthFile.js
+index 76beb53..7c78922 100644
+--- a/node_modules/@slopus/happy-providers/dist/vendors/codex/impl/refreshCodexAuthFile.js
++++ b/node_modules/@slopus/happy-providers/dist/vendors/codex/impl/refreshCodexAuthFile.js
+@@ -1,5 +1,5 @@
+ import { randomUUID } from "node:crypto";
+-import { chmod, open, readFile, rename, unlink } from "node:fs/promises";
++import { chmod, open, readFile, realpath, rename, unlink } from "node:fs/promises";
+ import { Type } from "@sinclair/typebox";
+ import { Value } from "@sinclair/typebox/value";
+ import { credentialRefreshRequest, readCredentialRefreshJson, } from "../../../core/impl/credentialRefresh.js";
+@@ -19,7 +19,11 @@ const responseSchema = Type.Object({
+     refresh_token: Type.Optional(Type.String({ minLength: 1 })),
+ }, { additionalProperties: true });
+ export async function refreshCodexAuthFile(options) {
+-    const contents = await readFile(options.authFile, "utf8");
++    // CODEX_HOME's auth.json may be a symlink to a per-account file shared by several
++    // sessions. Resolve it so the atomic rename updates the account file instead of
++    // replacing the symlink with a private copy and losing the rotated refresh token.
++    const targetPath = await realpath(options.authFile).catch(() => options.authFile);
++    const contents = await readFile(targetPath, "utf8");
+     const parsed = JSON.parse(contents);
+     if (!Value.Check(authSchema, parsed)) {
+         throw new Error("Codex authentication is missing a refresh token.");
+@@ -46,7 +50,7 @@ export async function refreshCodexAuthFile(options) {
+         return body;
+     });
+     // Do not resurrect a sign-out or overwrite credentials changed while the network was busy.
+-    if ((await readFile(options.authFile, "utf8")) !== contents) {
++    if ((await readFile(targetPath, "utf8")) !== contents) {
+         throw new Error("Codex authentication changed during token refresh.");
+     }
+     const tokens = parsed.tokens;
+@@ -56,7 +60,7 @@ export async function refreshCodexAuthFile(options) {
+     if (typeof body.refresh_token === "string")
+         tokens.refresh_token = body.refresh_token;
+     parsed.last_refresh = new Date().toISOString();
+-    const temporaryPath = `${options.authFile}.${process.pid}.${randomUUID()}.tmp`;
++    const temporaryPath = `${targetPath}.${process.pid}.${randomUUID()}.tmp`;
+     const temporary = await open(temporaryPath, "wx", 0o600);
+     try {
+         await temporary.writeFile(`${JSON.stringify(parsed, null, 2)}\n`);
+@@ -66,8 +70,8 @@ export async function refreshCodexAuthFile(options) {
+         await temporary.close();
+     }
+     try {
+-        await rename(temporaryPath, options.authFile);
+-        await chmod(options.authFile, 0o600);
++        await rename(temporaryPath, targetPath);
++        await chmod(targetPath, 0o600);
+     }
+     finally {
+         await unlink(temporaryPath).catch((error) => {
+diff --git a/node_modules/@slopus/happy-providers/dist/core/ProviderModelCompatibility.js b/node_modules/@slopus/happy-providers/dist/core/ProviderModelCompatibility.js
+--- a/node_modules/@slopus/happy-providers/dist/core/ProviderModelCompatibility.js
++++ b/node_modules/@slopus/happy-providers/dist/core/ProviderModelCompatibility.js
+@@ -26,9 +26,17 @@
+     // model on one of these always starts a fresh context.
+     openai_compatible: {},
+ };
++function nativeProviderModelFamily(providerType) {
++    if (providerType === "claude" || providerType === "codex" || providerType === "grok")
++        return providerType;
++    return undefined;
++}
+ export function areProviderModelsCompatible(left, right) {
+-    const leftFamily = providerModelFamily(left.modelId);
+-    const rightFamily = providerModelFamily(right.modelId);
++    // Native providers can name models without a family prefix (for example profile slugs
++    // like `gpt-6.2-sol` or custom Anthropic-compatible model names). Their provider type
++    // already names the transcript family, while openai_compatible and bedrock stay fail-closed.
++    const leftFamily = providerModelFamily(left.modelId) ?? nativeProviderModelFamily(left.providerType);
++    const rightFamily = providerModelFamily(right.modelId) ?? nativeProviderModelFamily(right.providerType);
+     if (leftFamily === undefined || leftFamily !== rightFamily)
+         return false;
+     const compatibleFamilies = PROVIDER_MODEL_COMPATIBILITY_MATRIX[left.providerType][right.providerType];

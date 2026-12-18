@@ -731,7 +731,7 @@ export async function runAcp(opts: RunAcpOptions): Promise<void> {
       logger.debug(`[acp] LAN user message ${delivered ? 'routed' : 'rejected (did not decrypt)'}`);
       reportLanDelivery(payload.localId, delivered);
     }, (rpc) => {
-      void session.rpcHandlerManager.handleRequest({
+      return session.rpcHandlerManager.handleRequest({
         method: `${session.sessionId}:${rpc.method}`,
         params: rpc.params ?? '',
       });
@@ -806,8 +806,10 @@ export async function runAcp(opts: RunAcpOptions): Promise<void> {
   });
   const mcpServers = {
     happy: {
-      command: join(projectPath(), 'bin', 'happy-mcp.mjs'),
-      args: ['--url', happyServer.url],
+      // Launch through the current runtime, not the script's `#!/usr/bin/env node` shebang:
+      // bun-only hosts have no node, and the failed launch hides every Happy tool.
+      command: process.execPath,
+      args: [join(projectPath(), 'bin', 'happy-mcp.mjs'), '--url', happyServer.url],
     },
   };
 

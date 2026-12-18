@@ -52,8 +52,8 @@ function asTier(value: string | null | undefined): CodexModelTier | undefined {
 }
 
 /** The concrete model a tier means on this machine. */
-export function modelForTier(tier: CodexModelTier): string {
-    return nonEmpty(process.env[`CODEX_MODEL_${tier.toUpperCase()}`]) ?? DEFAULT_TIER_MODELS[tier];
+export function modelForTier(tier: CodexModelTier, env: NodeJS.ProcessEnv = process.env): string {
+    return nonEmpty(env[`CODEX_MODEL_${tier.toUpperCase()}`]) ?? DEFAULT_TIER_MODELS[tier];
 }
 
 /** The tier a model key names, when it names one; otherwise the raw model. */
@@ -69,18 +69,18 @@ export function tierOfModel(model: string | null | undefined): string | undefine
  * A tier name (or a legacy tier key) becomes its concrete model; a real slug passes through. With
  * no request, `CODEX_MODEL` is the default when set, else the Sol tier.
  */
-export function resolveCodexModel(requested?: string | null): string {
+export function resolveCodexModel(requested?: string | null, env: NodeJS.ProcessEnv = process.env): string {
     const value = nonEmpty(requested);
     if (value) {
         const tier = asTier(value);
-        return tier ? modelForTier(tier) : value;
+        return tier ? modelForTier(tier, env) : value;
     }
-    const configured = nonEmpty(process.env.CODEX_MODEL);
+    const configured = nonEmpty(env.CODEX_MODEL);
     if (configured) {
         const tier = asTier(configured);
-        return tier ? modelForTier(tier) : configured;
+        return tier ? modelForTier(tier, env) : configured;
     }
-    return modelForTier('sol');
+    return modelForTier('sol', env);
 }
 
 /**
@@ -118,12 +118,12 @@ export function codexModelOptions(): Array<{ code: string; value: string; descri
 }
 
 /** The tier key to publish as the session's current model, falling back to the raw model. */
-export function currentTierCode(requested?: string | null): string {
+export function currentTierCode(requested?: string | null, env: NodeJS.ProcessEnv = process.env): string {
     const value = nonEmpty(requested);
     const tier = asTier(value);
     if (tier) return tier;
     if (value) return value;
-    const configured = nonEmpty(process.env.CODEX_MODEL);
+    const configured = nonEmpty(env.CODEX_MODEL);
     const configuredTier = asTier(configured);
     return configuredTier ?? configured ?? 'sol';
 }

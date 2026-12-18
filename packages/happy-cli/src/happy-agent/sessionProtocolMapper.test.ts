@@ -30,6 +30,24 @@ describe('HappyHarnessSessionMapper', () => {
         });
     });
 
+    it('flushes one envelope per text block at block end without a timer', () => {
+        const mapper = new HappyHarnessSessionMapper();
+        mapper.startTurn();
+        mapper.mapEvent({ type: 'text_delta', delta: 'first block' });
+        const first = mapper.mapEvent({ type: 'text_end' });
+        expect(first.map((envelope) => envelope.ev)).toEqual([{ t: 'text', text: 'first block' }]);
+        mapper.mapEvent({ type: 'reasoning_delta', delta: 'a thought' });
+        const reasoning = mapper.mapEvent({ type: 'reasoning_end' });
+        expect(reasoning.map((envelope) => envelope.ev)).toEqual([
+            { t: 'text', text: 'a thought', thinking: true },
+        ]);
+        mapper.mapEvent({ type: 'text_delta', delta: 'second block' });
+        const second = mapper.mapEvent({ type: 'text_end' });
+        expect(second.map((envelope) => envelope.ev)).toEqual([{ t: 'text', text: 'second block' }]);
+        expect(second[0]?.turn).toBe(first[0]?.turn);
+        expect(second[0]?.time).toBeGreaterThan(first[0]?.time ?? 0);
+    });
+
     it('keeps reasoning buffered separately and flushes it before output', () => {
         const mapper = new HappyHarnessSessionMapper();
         mapper.startTurn();

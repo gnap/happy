@@ -11,6 +11,7 @@ import {
 import { afterEach, describe, expect, it } from 'vitest';
 
 import { HAPPY_AGENT_PROVIDER_ID, resolveHappyHarnessRuntime } from './harnessEnv';
+import { resolveHappyHarnessModel } from './modelTiers';
 
 const roots: string[] = [];
 
@@ -33,6 +34,30 @@ describe('resolveHappyHarnessRuntime', () => {
         expect(runtime.models).toEqual([
             expect.objectContaining({ providerId: HAPPY_AGENT_PROVIDER_ID, id: 'claude-opus-4-6' }),
         ]);
+        expect(runtime.modelOptions.map((model) => model.code)).toEqual([
+            'default',
+            'adaptiveUsage',
+            'sonnet',
+            'opus',
+            'fable',
+        ]);
+        expect(runtime.defaultModelCode).toBe('default');
+    });
+
+    it('maps abstract Claude tiers through the profile environment', async () => {
+        const runtime = await resolveHappyHarnessRuntime({
+            ANTHROPIC_AUTH_TOKEN: 'token',
+            ANTHROPIC_MODEL: 'deepseek-reasoner',
+            ANTHROPIC_DEFAULT_OPUS_MODEL: 'deepseek-opus',
+            ANTHROPIC_DEFAULT_SONNET_MODEL: 'deepseek-sonnet',
+            ANTHROPIC_DEFAULT_FABLE_MODEL: 'deepseek-fable',
+        });
+        expect(runtime.model).toBe('deepseek-reasoner');
+        expect(resolveHappyHarnessModel(runtime, 'default')).toBe('deepseek-reasoner');
+        expect(resolveHappyHarnessModel(runtime, 'adaptiveUsage')).toBe('deepseek-reasoner');
+        expect(resolveHappyHarnessModel(runtime, 'opus')).toBe('deepseek-opus');
+        expect(resolveHappyHarnessModel(runtime, 'sonnet')).toBe('deepseek-sonnet');
+        expect(resolveHappyHarnessModel(runtime, 'fable')).toBe('deepseek-fable');
     });
 
     it('builds a Codex provider from App-supplied OpenAI profile env', async () => {
@@ -44,6 +69,34 @@ describe('resolveHappyHarnessRuntime', () => {
         expect(runtime.kind).toBe('codex');
         expect(runtime.provider).toBeInstanceOf(CodexProvider);
         expect(runtime.model).toBe('gpt-6.2-sol');
+        expect(runtime.modelOptions.map((model) => model.code)).toEqual(['sol', 'astra', 'terra', 'luna']);
+        expect(runtime.defaultModelCode).toBe('sol');
+    });
+
+    it('maps abstract Codex tiers through the profile environment', async () => {
+        const runtime = await resolveHappyHarnessRuntime({
+            OPENAI_API_KEY: 'key',
+            OPENAI_BASE_URL: 'https://llm.example/v1',
+            OPENAI_MODEL: 'gpt-6.2-sol',
+            CODEX_MODEL_ASTRA: 'gpt-6.9-astra',
+        });
+        expect(resolveHappyHarnessModel(runtime, 'sol')).toBe('gpt-6.2-sol');
+        expect(resolveHappyHarnessModel(runtime, 'astra')).toBe('gpt-6.9-astra');
+        expect(resolveHappyHarnessModel(runtime, 'terra')).toBe('gpt-6.1-terra');
+    });
+
+    it('provides a model-bound Codex provider for a selected tier', async () => {
+        const runtime = await resolveHappyHarnessRuntime({
+            OPENAI_API_KEY: 'key',
+            OPENAI_BASE_URL: 'https://llm.example/v1',
+            OPENAI_MODEL: 'gpt-6.2-sol',
+            CODEX_MODEL_ASTRA: 'gpt-6.3-astra',
+        });
+        const astra = runtime.providerForModel?.('gpt-6.3-astra');
+        expect(astra).toBeInstanceOf(CodexProvider);
+        expect((astra as CodexProvider).model).toBe('gpt-6.3-astra');
+        expect(runtime.provider).toBeInstanceOf(CodexProvider);
+        expect((runtime.provider as CodexProvider).model).toBe('gpt-6.2-sol');
     });
 
     it('builds a Codex session credential from a profile ChatGPT login', async () => {

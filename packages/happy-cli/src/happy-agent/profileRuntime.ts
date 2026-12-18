@@ -41,7 +41,13 @@ export function registerHappyProvider(
     if (replace) {
         providers.remove(HAPPY_AGENT_PROVIDER_ID);
     }
-    providers.add(HAPPY_AGENT_PROVIDER_ID, runtime.provider, runtime.kind);
+    providers.add(
+        HAPPY_AGENT_PROVIDER_ID,
+        runtime.providerForModel
+            ? ({ model }) => runtime.providerForModel!(model)
+            : runtime.provider,
+        runtime.kind,
+    );
 }
 
 /** Add any foreign harnesses not registered yet, leaving existing harness registrations alone. */

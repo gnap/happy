@@ -1,0 +1,81 @@
+import { describe, expect, it } from 'vitest';
+
+import {
+    CLAUDE_MODEL_OPTIONS,
+    claudeModelForEnv,
+    codexDefaultModelCode,
+    codexModelForEnv,
+    codexModelOptionsForApp,
+    resolveHappyHarnessModel,
+    selectHappyModelCode,
+} from './modelTiers';
+
+describe('Happy Harness model tiers', () => {
+    it('maps Claude tiers to the profile environment', () => {
+        const env: NodeJS.ProcessEnv = {
+            ANTHROPIC_MODEL: 'deepseek-reasoner',
+            ANTHROPIC_DEFAULT_OPUS_MODEL: 'deepseek-opus',
+            ANTHROPIC_DEFAULT_SONNET_MODEL: 'deepseek-sonnet',
+            ANTHROPIC_DEFAULT_FABLE_MODEL: 'deepseek-fable',
+        };
+        expect(claudeModelForEnv(env, 'default')).toBe('deepseek-reasoner');
+        expect(claudeModelForEnv(env, 'adaptiveUsage')).toBe('deepseek-reasoner');
+        expect(claudeModelForEnv(env, 'sonnet')).toBe('deepseek-sonnet');
+        expect(claudeModelForEnv(env, 'opus')).toBe('deepseek-opus');
+        expect(claudeModelForEnv(env, 'fable')).toBe('deepseek-fable');
+        expect(claudeModelForEnv({ ANTHROPIC_MODEL: 'only-primary' }, 'opus')).toBe('only-primary');
+    });
+
+    it('maps Codex tiers through CODEX_MODEL_<TIER>, preserving a single concrete default', () => {
+        expect(codexDefaultModelCode({ CODEX_MODEL: 'astra' })).toBe('astra');
+        expect(codexDefaultModelCode({ OPENAI_MODEL: 'gpt-6.2-sol' })).toBe('sol');
+        expect(codexModelForEnv({
+            OPENAI_MODEL: 'vendor/sol',
+            CODEX_MODEL_ASTRA: 'vendor/astra',
+        }, 'sol')).toBe('vendor/sol');
+        expect(codexModelForEnv({
+            OPENAI_MODEL: 'vendor/sol',
+            CODEX_MODEL_ASTRA: 'vendor/astra',
+        }, 'astra')).toBe('vendor/astra');
+        expect(codexModelForEnv({ CODEX_MODEL: 'astra' }, 'sol')).toBe('gpt-6.2-sol');
+        expect(codexModelOptionsForApp().map((model) => model.code)).toEqual(['sol', 'astra', 'terra', 'luna']);
+    });
+
+    it('keeps the selected abstract tier across profiles and falls back on a family switch', () => {
+        const claude = {
+            modelOptions: CLAUDE_MODEL_OPTIONS,
+            defaultModelCode: 'default',
+        };
+        const codex = {
+            modelOptions: codexModelOptionsForApp(),
+            defaultModelCode: 'sol',
+        };
+        expect(selectHappyModelCode(claude, 'opus', 'default')).toBe('opus');
+        expect(selectHappyModelCode(claude, null, 'opus')).toBe('opus');
+        expect(selectHappyModelCode(codex, 'opus', 'opus')).toBe('sol');
+        expect(selectHappyModelCode(codex, 'Astra', 'sol')).toBe('astra');
+        expect(selectHappyModelCode(claude, 'unknown-concrete', 'sonnet')).toBe('sonnet');
+    });
+
+    it('resolves runtime model selection for Claude and Codex families', () => {
+        const claudeRuntime = {
+            kind: 'claude' as const,
+            env: { ANTHROPIC_MODEL: 'primary', ANTHROPIC_DEFAULT_OPUS_MODEL: 'opus-model' },
+            model: 'primary',
+            modelOptions: CLAUDE_MODEL_OPTIONS,
+            defaultModelCode: 'default',
+        };
+        expect(resolveHappyHarnessModel(claudeRuntime, 'opus')).toBe('opus-model');
+        expect(resolveHappyHarnessModel(claudeRuntime, 'default')).toBe('primary');
+
+        const codexRuntime = {
+            kind: 'codex' as const,
+            env: { CODEX_MODEL_SOL: 'custom-sol', CODEX_MODEL_ASTRA: 'custom-astra' },
+            model: 'custom-sol',
+            modelOptions: codexModelOptionsForApp(),
+            defaultModelCode: 'sol',
+        };
+        expect(resolveHappyHarnessModel(codexRuntime, 'sol')).toBe('custom-sol');
+        expect(resolveHappyHarnessModel(codexRuntime, 'astra')).toBe('custom-astra');
+    });
+});

@@ -29,6 +29,12 @@ Two build traps worth knowing: a system `node` older than 18 cannot run the Type
 resolves a different React than the CLI expects — move it to
 `packages/happy-cli/node_modules/ink` after install.
 
+`build:bun` runs `packages/happy-cli/scripts/ensure-provider-patches.ts` before bundling. It
+idempotently applies the `patches/@slopus+happy-providers+*.patch` files to
+`node_modules/@slopus/happy-providers`, verifies they reverse cleanly, and fails on a version or
+context mismatch so an unpatched provider cannot be deployed by accident. `bun scripts/ensure-provider-patches.ts --check`
+checks without writing. The daemon version suffix always uses an 8-character commit hash.
+
 ## Installing, Linux (systemd user service)
 
 ```bash

@@ -446,6 +446,15 @@ export type LanServerOptions = {
    */
   onSessionControl?: (request: { sessionId: string; method: string; params: string }) => boolean;
   /**
+   * A request/response session RPC forwarded to the session process. Unlike control, the caller
+   * waits for the handler's encrypted result; 404-like absence is `reason: 'absent'`.
+   */
+  onSessionRpc?: (request: {
+    sessionId: string;
+    method: string;
+    params: string;
+  }) => Promise<{ ok: boolean; result?: unknown; error?: string; reason?: 'absent' | 'timeout' | 'error' }>;
+  /**
    * Checking that a side-effecting request was made by the account, not merely by a device holding
    * the machine key.
    *
@@ -1432,6 +1441,54 @@ export async function startLanServer(opts: LanServerOptions): Promise<LanServerH
       return reply.code(404).send({ error: 'no live session by that id on this machine' });
     }
     return reply.send({ v: LAN_PROTOCOL_VERSION });
+  });
+
+  /**
+   * Request/response session RPCs the App used to reach only through the server.
+   *
+   * Same trust boundary as control: machine token plus the account's proof of the action, and a
+   * whitelist of methods the session itself already exposes over the server's RPC route. The
+   * daemon forwards the caller's ciphertext to the session socket and returns the session's
+   * encrypted result unchanged; it never holds the key that can open either.
+   */
+  const SESSION_RPC_METHODS = new Set([
+    'communication',
+    'switch',
+    'bash',
+    'readFile',
+    'writeFile',
+    'listDirectory',
+    'getDirectoryTree',
+    'ripgrep',
+  ]);
+  app.post('/lan/sessions/:sessionId/rpc', { bodyLimit: CONTROL_BODY_LIMIT_BYTES }, async (request, reply) => {
+    if (!requireToken(request)) {
+      return reply.code(401).send({ error: 'unauthorized' });
+    }
+    if (!opts.onSessionRpc) {
+      return reply.code(404).send({ error: 'this daemon does not forward session rpcs' });
+    }
+    const { sessionId } = request.params as { sessionId: string };
+    if (!requireAccountProof(request, { operation: 'rpc', target: sessionId })) {
+      return reply.code(403).send({ error: 'account proof required' });
+    }
+    const body = request.body as { method?: unknown; params?: unknown } | null;
+    const method = typeof body?.method === 'string' ? body.method : null;
+    if (method === null || !SESSION_RPC_METHODS.has(method)) {
+      logger.debug(`[lan] rpc refused: method=${String(body?.method)}`);
+      return reply.code(400).send({ error: 'that is not an rpc this API forwards' });
+    }
+    if (typeof body?.params !== 'string') {
+      return reply.code(400).send({ error: 'params must be the ciphertext the session can open' });
+    }
+    const answer = await opts.onSessionRpc({ sessionId, method, params: body.params });
+    if (!answer.ok) {
+      const status = answer.reason === 'absent' ? 404 : answer.reason === 'timeout' ? 504 : 502;
+      logger.debug(`[lan] rpc ${method} ${sessionId} failed status=${status} reason=${answer.reason ?? 'error'}`);
+      return reply.code(status).send({ error: answer.error ?? 'session rpc failed', reason: answer.reason ?? 'error' });
+    }
+    logger.debug(`[lan] rpc ${method} ${sessionId} from=${clientAddress(request)} ok=true`);
+    return reply.send({ v: LAN_PROTOCOL_VERSION, ...(answer.result !== undefined ? { result: answer.result } : {}) });
   });
 
   app.get('/lan/sessions/:sessionId/history', async (request, reply) => {

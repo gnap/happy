@@ -412,7 +412,7 @@ export async function runClaude(credentials: Credentials, options: StartOptions 
         // reads, so the daemon's acceptance is the whole of what it needs.
         // Prefixed here rather than by the sender: the prefix is the session's own id, and the
         // daemon is not the party that owns it.
-        void session.rpcHandlerManager.handleRequest({
+        return session.rpcHandlerManager.handleRequest({
             method: `${session.sessionId}:${rpc.method}`,
             params: rpc.params ?? '',
         });
