@@ -269,16 +269,47 @@ daemon 的轮询仍能工作（无 push 时最多等 30s，旧 relay 无 vault �
 - **已知非代码问题**：`Codex (Vendor6)` 登录凭据需在 App 中重新登录；DeepSeek profile 曾返回
   DeepSeek 接口 `402 Insufficient Balance`（账号余额）；均不阻塞代码。
 
+### 已落地（2026-12-18，模型兼容、provider patch 硬化、vault 收件人缓存）
+
+- **模型切换上下文兼容**（`feature/cursor-agent` `1c61f9400`）：
+  - `patches/@slopus+happy-providers+0.0.61.patch` 增加 `ProviderModelCompatibility` 补丁：
+    原生 `claude` / `codex` / `grok` provider 在模型 id 没有 family 前缀时（如
+    `gpt-6.2-sol`、`gpt-6.3-astra`、`deepseek-flash[1m]`）按 provider type 归属 family，
+    切档位不再被 `AgentBase` 判为不兼容而清空上下文；`openai_compatible` / `bedrock` 保持
+    fail-closed；
+  - 新增 `providerCompatibility.test.ts` 覆盖 Codex/Claude/Grok 兼容与跨 family/兼容端点重置。
+- **Provider patch 构建硬化**（`1c61f9400`、`842d09062`）：
+  - 新增 `packages/happy-cli/scripts/ensure-provider-patches.ts`，`prebuild` 时按文件 section
+    幂等应用并反向验证 patch 文件，支持旧主机部分已应用后的增量补丁；`--check` 仅校验；
+    patch 目标版本与已安装 provider 版本不一致时直接失败；
+  - `prebuild` 的提交短 hash 固定为 8 位（`--short=8`），各主机版本号一致；
+  - 新增 `providerPatches.test.ts`：覆盖 Claude thinking block 缺
+    `signature`/`thinking` 不崩溃、Codex symlink `auth.json` 刷新后保留 symlink 并更新目标文件；
+  - `sessionProtocolMapper.test.ts` 增加按 block 发送边界测试（无定时器、每 text block 一封 envelope）。
+- **Vault 收件人持久化与移除**（`wip/device-debug-cache` `01bfb6f55`，合并到 feature/iOS）：
+  - App 将已验证的 daemon vault recipient 持久化到 `profile-vault-recipients-v1`，冷启动早于
+    relay 目录到达时也不会丢 wrap；`profileVaultRemovalPending` 持久化后强制下一次发布收缩；
+  - `/v1/machines` 成功返回后，对请求开始前已知但已不在列表中的机器清理 recipient、machine tag、
+    machine key 与 wrapped key（避免 stale relay 目录重新加回），并触发 republish；
+  - 旧 App 快照不含 payload `machineKeys` 时，新 App 的 `matchesLocal`/`coversLocal` 均判 false，
+    会重发恢复 wraps；新增持久化解析/脏数据测试。
+- **验证**：CLI `src/happy-agent` 83 passed / 1 skipped；App `yarn typecheck` 与
+  `profileVault`/`persistence` 12 passed。
+- **Deploy（2026-12-18）**：`0.14.0-842d0906` 已构建并部署到本机、spark-3fbc、clawbox-05、
+  pinecone-01；四台 daemon 均重启到该版本、bridge 自动替换，日志确认
+  `profile-vault loaded version=... profiles=8`；每台主机构建日志均显示 patch 增量应用 1 个 section。
+
 ### 剩余 scope
 
 代码层已没有必做项。此前列出的 **OS keychain 迁移明确不做**：部署环境不限于 macOS，Linux
 上没有对应价值；保留 daemon 本机 X25519 keypair（`~/.happy/vault-key` 0600）作为跨平台方案。
 Vault rollout 的过渡开关已关闭；剩余是：
-- **部署 daemon 最新构建**：在 `feature/cursor-agent` `13dcadab2` 重建并更新各主机 daemon
-  （目前各主机运行 `0.14.0-0b4d40bd3`；新提交包含 `8026c2003` 的 happy-agent 修复与
-  provider patch，部署时需确保主机应用 `patches/@slopus+happy-providers+0.0.61.patch`）；
-- **App 发版**：vault 去抖、Tauri Codex 登录兼容、模型档位等 App 改动已在
-  `happy-cursor-ios`（`e584ea3d6`），按发版节奏覆盖即可；
+- **App 发版**：vault 去抖、收件人持久化/清理、Tauri Codex 登录兼容、模型档位等 App 改动已在
+  `happy-cursor-ios`（`c220e4ed8`），按发版节奏覆盖即可；
+- **旧 App 版本造成的 vault 版本抖动**：新 App 已缓存/持久化收件人并跳过 shrink；但仍在运行的
+  旧 App 客户端没有这些修复，relay 目录短暂缺失某台 daemon 时仍会发布少 wrap 的快照并推高
+  version（部署后本机日志观察到 63→69 波动）。等旧 App 覆盖后收敛；relay 当前不合并/拒绝 wrap
+  收缩（新快照 DEK 每次重建，无法安全合并旧 wrap），必要时再评估 relay 侧策略；
 - **残余边界**：旧 App 本地尚未同步的 profile 编辑不会被 vault 优先路径看到，settings 同步后收敛；
 - **不可达**：zw10g0525 不处理；
 - 账号凭据/余额问题（Codex Vendor6 重新登录、DeepSeek 余额）由账号侧解决。
