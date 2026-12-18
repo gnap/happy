@@ -5502,9 +5502,14 @@ class Sync {
                 const agentState = updateData.body.agentState && sessionEncryption
                     ? await sessionEncryption.decryptAgentState(updateData.body.agentState.version, updateData.body.agentState.value)
                     : session.agentState;
-                const metadata = updateData.body.metadata && sessionEncryption
-                    ? await sessionEncryption.decryptMetadata(updateData.body.metadata.version, updateData.body.metadata.value)
+                const decryptedMetadata = updateData.body.metadata && sessionEncryption
+                    ? await sessionEncryption.decryptMetadata(updateData.body.metadata.version, updateData.body.metadata.value).catch(() => null)
                     : session.metadata;
+                // A metadata frame we cannot open (for example a key that does not match the
+                // sender's) must not erase what the row already knows: replacing it with null
+                // turns the chat into an anonymous "unknown" row.
+                const metadataDecoded = !updateData.body.metadata || decryptedMetadata != null;
+                const metadata = metadataDecoded ? decryptedMetadata : session.metadata;
 
                 // What the machine may say about a session, which no amount of the session's own
                 // state can express: everything else here is ciphertext from the session process,
@@ -5546,7 +5551,7 @@ class Sync {
                         ? updateData.body.agentState.version
                         : session.agentStateVersion,
                     metadata,
-                    metadataVersion: updateData.body.metadata
+                    metadataVersion: updateData.body.metadata && metadataDecoded
                         ? updateData.body.metadata.version
                         : session.metadataVersion,
                     updatedAt: updateData.createdAt
