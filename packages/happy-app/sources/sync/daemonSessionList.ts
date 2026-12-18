@@ -51,6 +51,71 @@ export type DaemonSessionEntry = {
 export type DaemonSessionReport = Omit<DaemonSessionEntry, 'at'> & { happySessionId?: string };
 
 /**
+ * Whether a session needs a desktop session, and whether one is available right now.
+ *
+ * `availableKnown` distinguishes a live machine answer from metadata's requirement alone: the
+ * latter knows the session needs a desktop but cannot say whether one exists on the machine.
+ */
+export type SessionDesktopState = { required: boolean; available: boolean; availableKnown: boolean };
+
+/** The session fields needed to find its machine row across every alias the App holds. */
+export type SessionDesktopSubject = {
+    id?: string;
+    sessionUid?: string;
+    serverSessionId?: string;
+    daemonTag?: string;
+    metadata?: { sessionUid?: string; requiresDesktop?: boolean } | null;
+};
+
+/**
+ * Resolve a session's desktop requirement from the machine's live roster and the session's own
+ * metadata.
+ *
+ * The roster may be keyed by a different name than the App row (a local-first session keyed by
+ * server id while the daemon keys its row by uid, or the reverse), so every alias is tried — and
+ * the metadata field keeps the requirement visible even when no daemon roster row has arrived.
+ * Availability is only ever a live machine fact; without a roster entry a required desktop is
+ * reported unavailable rather than assumed. An explicit metadata `false` does not erase a
+ * machine's live `required: true`.
+ */
+export function resolveSessionDesktopState(
+    sessionId: string,
+    session: SessionDesktopSubject | null | undefined,
+    roster: Readonly<Record<string, DaemonSessionEntry>>,
+): SessionDesktopState | null {
+    const names = new Set<string>([sessionId]);
+    if (session?.id) names.add(session.id);
+    if (session?.sessionUid) names.add(session.sessionUid);
+    if (session?.metadata?.sessionUid) names.add(session.metadata.sessionUid);
+    if (session?.serverSessionId) names.add(session.serverSessionId);
+    if (session?.daemonTag) names.add(session.daemonTag);
+    let desktop: DaemonSessionEntry['desktop'] | undefined;
+    for (const name of names) {
+        const candidate = roster[name]?.desktop;
+        if (candidate) {
+            desktop = candidate;
+            break;
+        }
+    }
+    if (!desktop) {
+        for (const entry of Object.values(roster)) {
+            if (!entry.desktop) continue;
+            if ((entry.happySessionId !== undefined && names.has(entry.happySessionId))
+                || (entry.sessionUid !== undefined && names.has(entry.sessionUid))
+                || (entry.tag !== undefined && names.has(entry.tag))) {
+                desktop = entry.desktop;
+                break;
+            }
+        }
+    }
+    const metadataRequired = session?.metadata?.requiresDesktop === true;
+    if (desktop) {
+        return { required: desktop.required || metadataRequired, available: desktop.available, availableKnown: true };
+    }
+    return metadataRequired ? { required: true, available: false, availableKnown: false } : null;
+}
+
+/**
  * The table the store keeps from one round of answers.
  *
  * A row may be named by its tag alone: the daemon mints the tag before it launches the process,

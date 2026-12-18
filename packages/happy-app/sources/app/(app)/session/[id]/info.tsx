@@ -437,7 +437,10 @@ function SessionInfoContent({ session }: { session: Session }) {
         if (!session.metadata?.machineId) {
             throw new HappyError(t('sessionInfo.noMachineId'), false);
         }
-        if (desktop?.required && !desktop.available) {
+        // Only a live machine answer can say the desktop is unavailable. Metadata alone knows
+        // the requirement but not whether the machine has a sidecar right now; let the daemon
+        // decide instead of refusing every restart while the roster is unavailable.
+        if (desktop?.required && desktop.availableKnown && !desktop.available) {
             throw new HappyError(t('sessionInfo.needsDesktop'), false);
         }
         // The generation this device saw the session at, so the machine can tell a repeat of this

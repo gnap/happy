@@ -7,6 +7,7 @@ import {
     keepPendingDaemonSessionRows,
     mergeSessionRuntime,
     preferDaemonSessionAnswer,
+    resolveSessionDesktopState,
     type DaemonSessionReport,
 } from './daemonSessionList';
 
@@ -501,5 +502,54 @@ describe('daemonSessionListSignature', () => {
         const b = daemonSessionRows([report({ happySessionId: 'session-2', tag: 'tag-2' }), report()], 10);
 
         expect(daemonSessionListSignature(a)).toBe(daemonSessionListSignature(b));
+    });
+});
+
+describe('resolveSessionDesktopState', () => {
+    it('keeps the requirement visible from metadata when no daemon roster row arrived', () => {
+        const resolved = resolveSessionDesktopState(
+            'server-1',
+            { id: 'server-1', metadata: { requiresDesktop: true } },
+            {},
+        );
+
+        expect(resolved).toEqual({ required: true, available: false, availableKnown: false });
+    });
+
+    it('finds a local-first roster row keyed by uid when the App row is keyed by server id', () => {
+        const roster = daemonSessionRows([report({
+            happySessionId: 'server-1',
+            sessionUid: 'uid-1',
+            localFirst: true,
+            serverSessionId: 'server-1',
+            desktop: { required: true, available: true },
+        })], 10);
+
+        expect(resolveSessionDesktopState(
+            'server-1',
+            { id: 'server-1', sessionUid: 'uid-1', metadata: { sessionUid: 'uid-1', requiresDesktop: true } },
+            roster,
+                )).toEqual({ required: true, available: true, availableKnown: true });
+    });
+
+    it('uses live availability from a roster entry even when metadata only knows the requirement', () => {
+        const roster = daemonSessionRows([report({
+            happySessionId: 'server-1',
+            desktop: { required: true, available: false },
+        })], 10);
+
+        expect(resolveSessionDesktopState(
+            'server-1',
+            { id: 'server-1', metadata: { requiresDesktop: true } },
+            roster,
+                )).toEqual({ required: true, available: false, availableKnown: true });
+    });
+
+    it('draws no requirement when neither metadata nor roster says desktop is needed', () => {
+        expect(resolveSessionDesktopState(
+            'server-1',
+            { id: 'server-1', metadata: { requiresDesktop: false } },
+            {},
+        )).toBeNull();
     });
 });
