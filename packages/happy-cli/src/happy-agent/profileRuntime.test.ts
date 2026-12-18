@@ -67,6 +67,9 @@ describe('Happy profile runtime', () => {
         expect(switched.foreignHarnesses.map((harness) => harness.id)).toEqual(['codex-cli', 'opencode']);
         expect(providers.typeOf(HAPPY_AGENT_PROVIDER_ID)).toBe('codex');
         expect(await providers.resolve(HAPPY_AGENT_PROVIDER_ID, switched.runtime.model)).toBeInstanceOf(CodexProvider);
+        const astra = await providers.resolve(HAPPY_AGENT_PROVIDER_ID, 'gpt-6.3-astra');
+        expect(astra).toBeInstanceOf(CodexProvider);
+        expect((astra as CodexProvider).model).toBe('gpt-6.3-astra');
         // The previously registered harness stays registered; the new one is added once.
         expect([...providers.ids].sort()).toEqual([HAPPY_AGENT_PROVIDER_ID, 'claude-code', 'codex-cli', 'opencode'].sort());
         expect([...registeredHarnessIds]).toEqual(['claude-code', 'codex-cli', 'opencode']);

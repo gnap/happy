@@ -655,7 +655,13 @@ export async function runHappyAgent(opts: RunHappyAgentOptions): Promise<void> {
                     const previous = profileProviderIds.get(requestedProfileId);
                     if (!previous || previous.signature !== signature) {
                         providers.remove(providerIdForProfile);
-                        providers.add(providerIdForProfile, profileRuntime.provider, profileRuntime.kind);
+                        providers.add(
+                            providerIdForProfile,
+                            profileRuntime.providerForModel
+                                ? ({ model: selectedModel }) => profileRuntime.providerForModel!(selectedModel)
+                                : profileRuntime.provider,
+                            profileRuntime.kind,
+                        );
                         profileProviderIds.set(requestedProfileId, { signature, providerId: providerIdForProfile });
                     }
                     providerId = providerIdForProfile;
@@ -1141,16 +1147,6 @@ export async function runHappyAgent(opts: RunHappyAgentOptions): Promise<void> {
     registerSessionHandlers(session);
     startLanSocket();
 
-    const textFlushInterval = setInterval(() => {
-        const envelopes = [
-            ...mapper.flushText(),
-            ...[...childAgents.values()].flatMap((child) => child.mapper.flushText()),
-        ];
-        if (envelopes.length > 0) {
-            sendEnvelopes(envelopes);
-        }
-    }, 80);
-
     process.once('exit', () => lanSocketRef.stop?.());
     const triggerExit = (reason: string) => {
         if (shouldExit) return;
@@ -1184,7 +1180,6 @@ export async function runHappyAgent(opts: RunHappyAgentOptions): Promise<void> {
         if (reportToDaemonInterval !== null) {
             clearInterval(reportToDaemonInterval);
         }
-        clearInterval(textFlushInterval);
         reconnectionHandle?.cancel();
 
         try {

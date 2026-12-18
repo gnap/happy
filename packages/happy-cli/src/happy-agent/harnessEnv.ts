@@ -53,6 +53,12 @@ const TOGETHER_DEFAULT_ENDPOINT = 'https://api.together.xyz/v1';
 export interface HappyHarnessRuntimeConfig {
     readonly kind: HappyHarnessKind;
     readonly provider: BaseProvider;
+    /**
+     * A fresh provider for a selected model when the provider binds model-visible configuration
+     * to the session it opens (Codex rejects switching to a model that was not configured when
+     * the session was created). Plain providers expose only {@link provider}.
+     */
+    readonly providerForModel?: (model?: string) => BaseProvider;
     readonly model: string;
     readonly modelName: string;
     readonly models: AgentModel[];
@@ -253,14 +259,16 @@ export async function resolveHappyHarnessRuntime(
                 : nonEmpty(env.OPENAI_BASE_URL)
                     ?? nonEmpty(env.CODEX_BASE_URL)
                     ?? nonEmpty(env.OPENAI_API_BASE);
-            const provider = new CodexProvider({
+            const providerForModel = (selectedModel?: string): BaseProvider => new CodexProvider({
                 credential,
-                model,
+                model: selectedModel?.trim() || model,
                 ...(endpoint ? { endpoint } : {}),
             });
+            const provider = providerForModel();
             return {
                 kind: 'codex',
                 provider,
+                providerForModel,
                 model,
                 modelName: displayModelName(model),
                 models: [makeModel(model)],

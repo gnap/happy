@@ -85,6 +85,20 @@ describe('resolveHappyHarnessRuntime', () => {
         expect(resolveHappyHarnessModel(runtime, 'terra')).toBe('gpt-6.1-terra');
     });
 
+    it('provides a model-bound Codex provider for a selected tier', async () => {
+        const runtime = await resolveHappyHarnessRuntime({
+            OPENAI_API_KEY: 'key',
+            OPENAI_BASE_URL: 'https://llm.example/v1',
+            OPENAI_MODEL: 'gpt-6.2-sol',
+            CODEX_MODEL_ASTRA: 'gpt-6.3-astra',
+        });
+        const astra = runtime.providerForModel?.('gpt-6.3-astra');
+        expect(astra).toBeInstanceOf(CodexProvider);
+        expect((astra as CodexProvider).model).toBe('gpt-6.3-astra');
+        expect(runtime.provider).toBeInstanceOf(CodexProvider);
+        expect((runtime.provider as CodexProvider).model).toBe('gpt-6.2-sol');
+    });
+
     it('builds a Codex session credential from a profile ChatGPT login', async () => {
         const root = mkdtempSync(join(tmpdir(), 'happy-agent-codex-login-'));
         roots.push(root);
