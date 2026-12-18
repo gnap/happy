@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { serverSessionIdForWebhook, sessionTagOf } from './sessionTag';
+import { persistedSessionForAddress, serverSessionIdForWebhook, sessionTagOf } from './sessionTag';
 
 describe('sessionTagOf', () => {
     it('names a session its live process is running', () => {
@@ -72,5 +72,17 @@ describe('serverSessionIdForWebhook', () => {
             sessionUid: 'uid-1',
             persisted: { 'uid-1': { sessionUid: 'uid-1', serverSessionId: '' } },
         })).toBeUndefined();
+    });
+});
+
+describe('persistedSessionForAddress', () => {
+    it('resolves a uid-keyed local-first row from an older server-id or tag-only spec', () => {
+        const persisted = {
+            'uid-1': { sessionUid: 'uid-1', sessionTag: 'tag-1', serverSessionId: 'server-1' },
+        };
+        expect(persistedSessionForAddress(persisted, { sessionId: 'server-1' })).toBe(persisted['uid-1']);
+        expect(persistedSessionForAddress(persisted, { tag: 'tag-1' })).toBe(persisted['uid-1']);
+        expect(persistedSessionForAddress(persisted, { sessionId: 'uid-1' })).toBe(persisted['uid-1']);
+        expect(persistedSessionForAddress(persisted, { sessionId: 'missing' })).toBeUndefined();
     });
 });

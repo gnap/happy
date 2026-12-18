@@ -95,3 +95,23 @@ export function serverSessionIdForWebhook(args: {
     }
     return undefined;
 }
+
+/** Resolve the persisted row behind a lifecycle spec by direct key, tag, uid or server id. */
+export function persistedSessionForAddress<T extends PersistedSessionName & { serverSessionId?: string }>(
+    persisted: Readonly<Record<string, T>>,
+    spec: { sessionId?: string; tag?: string },
+): T | undefined {
+    if (spec.sessionId !== undefined) {
+        const direct = persisted[spec.sessionId];
+        if (direct !== undefined) return direct;
+    }
+    if (spec.tag !== undefined && spec.tag.length > 0) {
+        const byTag = Object.values(persisted).find((row) => row.sessionTag === spec.tag);
+        if (byTag !== undefined) return byTag;
+    }
+    if (spec.sessionId !== undefined) {
+        return Object.values(persisted).find((row) =>
+            row.sessionUid === spec.sessionId || row.serverSessionId === spec.sessionId);
+    }
+    return undefined;
+}

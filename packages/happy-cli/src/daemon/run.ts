@@ -47,7 +47,7 @@ import { ACCOUNT_PROOF_WINDOW_MS } from './accountProof';
 import nacl from 'tweetnacl';
 import type { UpdateSessionBody } from '@slopus/happy-wire';
 import { versionStateOf } from './versionState';
-import { sessionTagOf, serverSessionIdForWebhook } from './sessionTag';
+import { sessionTagOf, serverSessionIdForWebhook, persistedSessionForAddress } from './sessionTag';
 import { createSpawnRequestCache } from './spawnRequestCache';
 import { mergeSessionRoster } from './sessionRoster';
 import { sessionStatusOf, type SessionPhase, type SessionStatusFacts } from './sessionStatus';
@@ -2735,6 +2735,17 @@ export async function startDaemon(): Promise<void> {
         : tracked.find((session) => session.sessionTag === spec.tag);
     };
 
+    /**
+     * The persisted row behind a spec, resolving tag/uid/server-id aliases the way readers do.
+     *
+     * A local-first row is keyed by its uid while an older lifecycle spec may still carry the
+     * server id (or only the tag). Looking up `sessions[spec.sessionId]` alone missed a surviving
+     * process after daemon restart, so reconcile spawned beside it and the duplicate lock killed
+     * both. Resolve by any known name before deciding the session is gone.
+     */
+    const persistedSessionForSpec = (spec: LifecycleSpec): PersistedSession | undefined =>
+      persistedSessionForAddress(sessions, spec);
+
     /** A spawn this machine has accepted for the spec and not seen register. */
     const pendingSpawnForSpec = (spec: LifecycleSpec): PendingSpawnSpec | undefined => {
       if (spec.tag !== undefined) {
@@ -2762,7 +2773,7 @@ export async function startDaemon(): Promise<void> {
     const observeSpec = (spec: LifecycleSpec, now: number): SessionStatusFacts => {
       const tracked = trackedSessionForSpec(spec);
       const alive = tracked !== undefined && tracked.exitTime === undefined && pidAlive(tracked.pid);
-      const stored = spec.sessionId === undefined ? undefined : sessions[spec.sessionId];
+      const stored = persistedSessionForSpec(spec);
       const pending = pendingSpawnForSpec(spec);
       const restartingSince = spec.sessionId === undefined ? undefined : restartingStartedAt.get(spec.sessionId);
       const archivedAt = spec.sessionId === undefined ? undefined : archivedSessionIds[spec.sessionId];
@@ -2818,7 +2829,7 @@ export async function startDaemon(): Promise<void> {
      * falls back to the log entry, because the log is the thing that outlived the snapshot.
      */
     const resumeTargetOf = (spec: LifecycleSpec): ResumeTarget | undefined => {
-      const persisted = spec.sessionId === undefined ? undefined : sessions[spec.sessionId];
+      const persisted = persistedSessionForSpec(spec);
       if (persisted?.directory) {
         return { directory: persisted.directory, agent: resumeAgent(persisted.agent) };
       }
@@ -2879,7 +2890,7 @@ export async function startDaemon(): Promise<void> {
         logger.debug(`[DAEMON RUN] Reconcile: no directory for ${key}; cannot resume generation ${spec.generation}`);
         return;
       }
-      const persisted = sessionId === undefined ? undefined : sessions[sessionId];
+      const persisted = persistedSessionForSpec(spec);
       const tracked = trackedSessionForSpec(spec);
       const stopped = sessionId === undefined ? undefined : stoppedSessions.get(sessionId);
       // The process from before this daemon is still there but has not rejoined the tracked index,
