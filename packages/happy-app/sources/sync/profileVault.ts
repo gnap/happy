@@ -310,6 +310,36 @@ export function vaultSnapshotMatchesLocal(input: {
     return remoteDaemonTags === localDaemonTags
         && input.envelope.wraps.some((wrap) => wrap.kind === 'account');
 }
+/**
+ * Whether the relay snapshot already covers everything this device knows about.
+ *
+ * A transiently incomplete relay directory must not make this App publish a snapshot that drops
+ * wraps for daemons it already knew: doing so would bump the vault version without any profile
+ * change, and those daemons would stop being able to open the new snapshot. The relay snapshot's
+ * signed payload is authoritative here — every daemon key this App would publish must already be
+ * present with the same key, and the snapshot must have an account wrap. Extra daemon wraps in
+ * the relay snapshot are left in place until profiles actually change.
+ */
+export function vaultSnapshotCoversLocal(input: {
+    payload: Pick<VaultPayload, 'profiles' | 'machineKeys'>;
+    envelope: Pick<VaultEnvelope, 'wraps'>;
+    profiles: readonly VaultProfile[];
+    machineKeys: Record<string, string>;
+}): boolean {
+    if (!vaultProfilesEqual(input.payload.profiles, input.profiles)) return false;
+    if (!input.envelope.wraps.some((wrap) => wrap.kind === 'account')) return false;
+    const remoteKeys = input.payload.machineKeys ?? {};
+    const localEntries = Object.entries(input.machineKeys);
+    if (!localEntries.every(([tag, key]) => remoteKeys[tag] === key)) return false;
+    // Every daemon key claimed by the signed payload must actually have a wrap in the envelope;
+    // otherwise the snapshot is malformed and should be republished rather than trusted.
+    const wrapped = new Set(
+        input.envelope.wraps
+            .filter((wrap) => wrap.kind === 'daemon')
+            .map((wrap) => wrap.recipient),
+    );
+    return Object.keys(remoteKeys).every((tag) => wrapped.has(tag));
+}
 
 export type ProfileVaultConflict = {
     reason: 'remote-newer' | 'profiles-differ';
