@@ -16,6 +16,8 @@ export interface DaemonSocketMessage {
     serverSessionId?: string;
     /** True while this session exists without a server id. */
     localFirst?: boolean;
+    /** The process has built its real server client; the daemon must not mirror state for it. */
+    adopted?: boolean;
     metadata?: Record<string, unknown>;
     /** Current turn state at the moment of the hello, so a restarted daemon has a snapshot. */
     presence?: { thinking: boolean; thinkingAt: number; startedAt: number } | null;

@@ -3917,7 +3917,7 @@ export async function startDaemon(): Promise<void> {
         }
       },
       onSessionHello(_sock, msg) {
-        const { sessionId, pid, sessionTag, sessionUid, serverSessionId, localFirst, metadata, presence } = msg;
+        const { sessionId, pid, sessionTag, sessionUid, serverSessionId, localFirst, adopted, metadata, presence } = msg;
         if (!sessionId || !pid) return;
         logger.debug(`[DAEMON RUN] Socket session registered: ${sessionId} (pid=${pid})`);
         // Build sessionMetadata — must match Metadata type. hostPid is required by the handler.
@@ -3940,6 +3940,7 @@ export async function startDaemon(): Promise<void> {
           ...(sessionTag !== undefined ? { sessionTag } : {}),
           ...(serverSessionId !== undefined ? { serverSessionId } : {}),
           ...(localFirst !== undefined ? { localFirst } : {}),
+          ...(adopted !== undefined ? { adopted } : {}),
         });
         // The daemon may have restarted with an empty mirror; the hello carries the session's
         // current state so a LAN reader is not left with "idle" until the next turn boundary.

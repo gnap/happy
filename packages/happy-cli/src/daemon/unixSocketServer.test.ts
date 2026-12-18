@@ -26,10 +26,13 @@ describe('unix socket server: two processes claiming one session id', () => {
     delete process.env.HAPPY_HOME_DIR;
   });
 
-  async function start(onProfileRequest?: (address: { sessionId: string | null; sessionTag: string | null }, request: any) => any) {
+  async function start(
+    onProfileRequest?: (address: { sessionId: string | null; sessionTag: string | null }, request: any) => any,
+    onSessionHello?: (socket: Socket, msg: any) => void,
+  ) {
     const { startUnixSocketServer } = await import('./unixSocketServer');
     const server = startUnixSocketServer({
-      onSessionHello: () => {},
+      onSessionHello: onSessionHello ?? (() => {}),
       onSessionDisconnect: () => {},
       onSessionEvent: () => {},
       onLanDelivery: () => {},
@@ -117,5 +120,43 @@ describe('unix socket server: two processes claiming one session id', () => {
 
     expect(server.isSessionConnected('sess-2')).toBe(false);
     expect(server.sendToSession('sess-2', { type: 'deliver' })).toBe(false);
+  });
+});
+
+describe('unix socket server: adopted identity', () => {
+  it('forwards adopted in hello so a restarted daemon does not restart the state sink', async () => {
+    const home = mkdtempSync(join(tmpdir(), 'happy-usock-adopted-'));
+    process.env.HAPPY_HOME_DIR = home;
+    vi.resetModules();
+    const seen: any[] = [];
+    const { startUnixSocketServer } = await import('./unixSocketServer');
+    const server = startUnixSocketServer({
+      onSessionHello: (_socket, msg) => seen.push(msg),
+      onSessionDisconnect: () => {},
+      onSessionEvent: () => {},
+      onLanDelivery: () => {},
+    });
+    await wait(50);
+    const client = createConnection(server.socketPath);
+    try {
+      await new Promise<void>((resolve) => client.once('connect', () => resolve()));
+      client.write(`${JSON.stringify({
+        type: 'hello',
+        sessionId: 'uid-1',
+        sessionTag: 'tag-1',
+        sessionUid: 'uid-1',
+        localFirst: true,
+        adopted: true,
+        pid: 123,
+      })}\n`);
+      await wait(50);
+      expect(seen).toHaveLength(1);
+      expect(seen[0]).toMatchObject({ adopted: true, localFirst: true });
+    } finally {
+      client.destroy();
+      await server.stop();
+      rmSync(home, { recursive: true, force: true });
+      delete process.env.HAPPY_HOME_DIR;
+    }
   });
 });
