@@ -26,7 +26,7 @@ interface SessionSocketState {
      */
     onDeliver: ((payload: { sessionId: string; localId: string; content: string }) => void) | null;
     /** A control call forwarded by the daemon for this session to act on. */
-    onRpc: ((rpc: { method: string; params?: string }) => void) | null;
+    onRpc: ((rpc: { method: string; params?: string }) => unknown | Promise<unknown>) | null;
     /** The current session state, read at every hello so a daemon restart gets a snapshot. */
     getPresence: (() => { thinking: boolean; thinkingAt: number; startedAt: number } | null) | null;
     /** In-flight profile-vault requests to the daemon, keyed by client request id. */
@@ -141,11 +141,35 @@ function connect(client: SessionSocketState, helloPayload: Record<string, unknow
                     process.exit(0);
                 }
                 if (msg.type === 'rpc' && msg.rpc) {
-                    // A control call the daemon took in over its own API and is forwarding: abort a
-                    // turn, answer a permission request. Handled off the socket callback for the same
-                    // reason a delivery is — a slow handler must not stall the heartbeat.
+                    // A call the daemon took in over its own API and is forwarding: abort a turn,
+                    // answer a permission request, or one of the session's request/response RPCs.
+                    // Handled off the socket callback for the same reason a delivery is — a slow
+                    // handler must not stall the heartbeat. When the daemon attached an id it is
+                    // waiting for the handler's answer, so send it back over the same socket; an
+                    // older daemon sends no id and gets no reply.
                     const rpc = msg.rpc as { method: string; params?: string };
-                    setTimeout(() => client.onRpc?.(rpc), 0);
+                    const rpcId = typeof msg.rpcId === 'string' ? msg.rpcId : undefined;
+                    setTimeout(() => {
+                        let answer: Promise<unknown>;
+                        try {
+                            answer = Promise.resolve(client.onRpc?.(rpc));
+                        } catch (error) {
+                            answer = Promise.reject(error);
+                        }
+                        if (!rpcId) {
+                            void answer.catch(() => undefined);
+                            return;
+                        }
+                        void answer.then(
+                            (result) => send(socket, { type: 'rpc-result', rpcId, ok: true, result }),
+                            (error) => send(socket, {
+                                type: 'rpc-result',
+                                rpcId,
+                                ok: false,
+                                error: error instanceof Error ? error.message : String(error),
+                            }),
+                        );
+                    }, 0);
                 }
                 if (msg.type === 'deliver' && msg.deliver) {
                     // A user message the daemon took in over its LAN API. Handled off the socket
@@ -208,8 +232,8 @@ export function startUnixSocketClient(
     helloPayload: Record<string, unknown>,
     heartbeatFallback?: () => void,
     onDeliver?: (payload: { sessionId: string; localId: string; content: string }) => void,
-    /** Forwarded control calls: the same handlers the server's rpc-call reaches. */
-    onRpc?: (rpc: { method: string; params?: string }) => void,
+    /** Forwarded calls: the same handlers the server's rpc-call reaches. */
+    onRpc?: (rpc: { method: string; params?: string }) => unknown | Promise<unknown>,
     getPresence?: () => { thinking: boolean; thinkingAt: number; startedAt: number } | null,
     onConnect?: () => void,
 ): () => void {

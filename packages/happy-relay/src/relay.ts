@@ -620,15 +620,24 @@ export function startRelay(options: RelayOptions): RelayHandle {
                     });
                 }
                 // Wake connected daemons so they fetch the new ciphertext immediately instead of
-                // waiting for their next poll. The ping names no vault: which one changed is the
-                // receiver's own business, so accounts sharing this relay learn nothing about
-                // each other.
+                // waiting for their next poll, and tell hub clients a publisher moved so an App
+                // with a cached recipient set can restore missing wraps quickly. The ping names
+                // no vault: which one changed is the receiver's own business, so accounts sharing
+                // this relay learn nothing about each other.
+                const vaultUpdated = JSON.stringify({ t: 'vault-updated' });
                 for (const daemon of daemons.values()) {
                     if (daemon.lane !== 'control') continue;
                     try {
-                        daemon.ws.send(JSON.stringify({ t: 'vault-updated' }));
+                        daemon.ws.send(vaultUpdated);
                     } catch {
                         // A dying socket is cleaned up by its own close handler.
+                    }
+                }
+                for (const client of hubClients) {
+                    try {
+                        client.send(vaultUpdated);
+                    } catch {
+                        // A dying client is cleaned up by its own close handler.
                     }
                 }
                 return json(200, { version: stored.version });

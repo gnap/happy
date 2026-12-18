@@ -147,7 +147,8 @@ vi.mock('./foreignHarnesses', () => ({
 }));
 
 import { runHappyAgent } from './runHappyAgent';
-import { resolveDaemonProfile } from '@/daemon/unixSocketClient';
+import { resolveDaemonProfile, startUnixSocketClient } from '@/daemon/unixSocketClient';
+import { notifyDaemonSessionStarted } from '@/daemon/controlClient';
 
 const PNG_DATA = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=';
 
@@ -432,19 +433,25 @@ describe('runHappyAgent integration', () => {
                     effortLevels: ['medium'],
                     defaultEffort: 'medium',
                 }],
+                modelOptions: [
+                    { code: 'default', name: 'Default', description: 'Use CLI settings' },
+                    { code: 'adaptiveUsage', name: 'Adaptive Usage', description: 'Balanced model routing' },
+                    { code: 'sonnet', name: 'Sonnet', description: 'Fast and capable' },
+                    { code: 'opus', name: 'Opus', description: 'Most capable' },
+                    { code: 'fable', name: 'Fable', description: 'Next-gen superfast model' },
+                ],
+                defaultModelCode: 'default',
                 env,
                 defaultEffort: 'medium',
             };
         };
+        delete process.env.ANTHROPIC_DEFAULT_MODEL;
+        delete process.env.ANTHROPIC_DEFAULT_OPUS_MODEL;
+        delete process.env.ANTHROPIC_DEFAULT_SONNET_MODEL;
+        delete process.env.ANTHROPIC_DEFAULT_FABLE_MODEL;
         process.env.ANTHROPIC_MODEL = 'model-a';
         process.env.ANTHROPIC_AUTH_TOKEN = 'token-a';
         process.env.ANTHROPIC_BASE_URL = 'https://example.test';
-        runPromise = runHappyAgent({
-            credentials: { token: 't', encryption: { type: 'legacy', secret: new Uint8Array(32) } },
-            startedBy: 'terminal',
-            noSandbox: true,
-            verbose: true,
-        });
     });
 
     afterEach(async () => {
@@ -453,6 +460,17 @@ describe('runHappyAgent integration', () => {
         process.env = originalEnv;
         rmSync(tempDir, { recursive: true, force: true });
     });
+
+    function startAgent(startedBy: 'daemon' | 'terminal' = 'terminal'): void {
+        if (startedBy === 'daemon') process.env.HAPPY_LOCAL_FIRST = '1';
+        else delete process.env.HAPPY_LOCAL_FIRST;
+        runPromise = runHappyAgent({
+            credentials: { token: 't', encryption: { type: 'legacy', secret: new Uint8Array(32) } },
+            startedBy,
+            noSandbox: true,
+            verbose: true,
+        });
+    }
 
     async function waitForReady(): Promise<void> {
         const started = Date.now();
@@ -463,6 +481,7 @@ describe('runHappyAgent integration', () => {
     }
 
     it('rebuilds the provider and metadata when a message switches profile env, and delivers image blocks', async () => {
+        startAgent();
         await waitForReady();
         session.sendUserMessage({ type: 'text', text: 'first' }, { permissionMode: 'bypassPermissions' });
         await waitForText(session, 'first:model-a');
@@ -478,7 +497,7 @@ describe('runHappyAgent integration', () => {
         });
         await waitForText(session, 'second:model-b');
         expect(state.mainRequests.at(-1)?.model).toBe('model-b');
-        expect(session.metadata.currentModelCode).toBe('model-b');
+        expect(session.metadata.currentModelCode).toBe('default');
 
         session.sendUserMessage({
             type: 'content',
@@ -496,7 +515,33 @@ describe('runHappyAgent integration', () => {
         ]));
     });
 
+    it('keeps the selected abstract tier across profile switches and maps it through the new env', async () => {
+        startAgent();
+        await waitForReady();
+        session.sendUserMessage({ type: 'text', text: 'tier one' }, {
+            permissionMode: 'bypassPermissions',
+            model: 'opus',
+        });
+        await waitForText(session, 'tier one:model-a');
+        expect(session.metadata.currentModelCode).toBe('opus');
+
+        session.sendUserMessage({ type: 'text', text: 'tier two' }, {
+            permissionMode: 'bypassPermissions',
+            model: 'opus',
+            environmentVariables: {
+                ANTHROPIC_AUTH_TOKEN: 'token-b',
+                ANTHROPIC_BASE_URL: 'https://example.test',
+                ANTHROPIC_MODEL: 'model-b',
+                ANTHROPIC_DEFAULT_OPUS_MODEL: 'model-b-opus',
+            },
+        });
+        await waitForText(session, 'tier two:model-b-opus');
+        expect(state.mainRequests.at(-1)?.model).toBe('model-b-opus');
+        expect(session.metadata.currentModelCode).toBe('opus');
+    });
+
     it('prefers daemon vault profiles for the main harness and falls back to message env', async () => {
+        startAgent();
         await waitForReady();
 
         const vaultProfile = (model: string) => ({
@@ -562,6 +607,7 @@ describe('runHappyAgent integration', () => {
                 ANTHROPIC_BASE_URL: 'https://profile.example.test',
             },
         });
+        startAgent();
         await waitForReady();
         session.sendUserMessage({ type: 'text', text: 'spawn profile child' }, { permissionMode: 'bypassPermissions' });
         await waitForText(session, 'profile child thing:model-p:model-a');
@@ -580,6 +626,7 @@ describe('runHappyAgent integration', () => {
     });
 
     it('runs an external-harness child through create_agent and emits its subagent stream and metadata', async () => {
+        startAgent();
         await waitForReady();
         session.sendUserMessage({ type: 'text', text: 'spawn child' }, { permissionMode: 'bypassPermissions' });
         await waitForText(session, 'PARENT:Sub-agent');
@@ -603,5 +650,45 @@ describe('runHappyAgent integration', () => {
         expect(session.envelopes.some((envelope) =>
             envelope.subagent === record.id && envelope.ev?.t === 'text' && envelope.ev.text.includes('CHILD:do child thing')))
             .toBe(true);
+    });
+
+    it('starts local-first when the daemon allows it and answers without waiting for server create', async () => {
+        state.api.loadLocalSession = vi.fn(() => ({
+            id: 'uid-local-1',
+            sessionUid: 'uid-local-1',
+            tag: 'tag-local-1',
+            site: 'machine-1',
+            localFirst: true,
+            metadata: {},
+            metadataVersion: 0,
+            agentState: {},
+            agentStateVersion: 0,
+            encryptionKey: new Uint8Array(32),
+            encryptionVariant: 'legacy' as const,
+        }));
+        state.api.getOrCreateSession = vi.fn(() => new Promise(() => {}));
+        vi.mocked(notifyDaemonSessionStarted).mockClear();
+        vi.mocked(startUnixSocketClient).mockClear();
+
+        startAgent('daemon');
+        await waitForReady();
+
+        expect(state.api.loadLocalSession).toHaveBeenCalledWith(expect.objectContaining({
+            tag: expect.any(String),
+            site: 'machine-1',
+        }));
+        const hello = vi.mocked(startUnixSocketClient).mock.calls.at(-1)?.[0];
+        expect(hello).toMatchObject({
+            sessionUid: 'uid-local-1',
+            localFirst: true,
+        });
+        expect(hello?.adopted).toBeUndefined();
+        expect(vi.mocked(notifyDaemonSessionStarted).mock.calls.at(-1)?.[2]).toMatchObject({
+            sessionUid: 'uid-local-1',
+            localFirst: true,
+        });
+
+        session.sendUserMessage({ type: 'text', text: 'offline' }, { permissionMode: 'bypassPermissions' });
+        await waitForText(session, 'offline:model-a');
     });
 });

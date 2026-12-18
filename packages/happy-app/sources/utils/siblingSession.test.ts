@@ -1,7 +1,14 @@
 import { describe, expect, it } from 'vitest';
 import type { Metadata, Session } from '@/sync/storageTypes';
 import type { AIBackendProfile } from '@/sync/settings';
-import { buildComposerDataFromSession, buildSiblingSpawnOptions, sessionSiblingSnapshot } from './siblingSession';
+import {
+    buildComposerDataFromSession,
+    buildSiblingSpawnOptions,
+    findSpawnedSiblingSession,
+    pendingSiblingResolved,
+    sessionMatchesSiblingTargets,
+    sessionSiblingSnapshot,
+} from './siblingSession';
 
 const profile: AIBackendProfile = {
     id: 'test-profile',
@@ -133,6 +140,67 @@ describe('siblingSession', () => {
             sandboxIsolation: 'off',
             profileId: null,
         });
+    });
+
+
+    it('falls back to the metadata profile when the row has no local override yet', () => {
+        const session = makeSession(
+            { path: '/tmp/repo', flavor: 'claude', profileId: 'test-profile' },
+            { profileId: undefined },
+        );
+        expect(sessionSiblingSnapshot(session).profileId).toBe('test-profile');
+    });
+
+    it('keeps an explicit happy-agent default model tier', () => {
+        const session = makeSession(
+            { path: '/tmp/repo', flavor: 'happy-agent', currentModelCode: 'default' },
+            { modelMode: 'default', profileId: 'test-profile' },
+        );
+        expect(sessionSiblingSnapshot(session).modelModeKey).toBe('default');
+    });
+
+    it('matches a spawned row by any identity the daemon may use', () => {
+        const row = makeSession({}, {
+            id: 'local-uid',
+            sessionUid: 'local-uid',
+            daemonTag: 'daemon-tag',
+            serverSessionId: 'server-id',
+        });
+        expect(sessionMatchesSiblingTargets(row, ['server-id'])).toBe(true);
+        expect(sessionMatchesSiblingTargets(row, ['daemon-tag'])).toBe(true);
+        expect(sessionMatchesSiblingTargets(row, ['other'])).toBe(false);
+    });
+
+    it('retires the pending placeholder once the real tab is listed', () => {
+        const pending = { baseline: ['source'], targets: ['new-uid'] };
+        const source = makeSession({});
+        expect(pendingSiblingResolved(pending, [source])).toBe(false);
+        // A row under the announced uid, even before the answer's target matched it.
+        expect(pendingSiblingResolved({ baseline: ['source'], targets: [] }, [
+            source,
+            makeSession({}, { id: 'new-uid' }),
+        ])).toBe(true);
+        // A row already present under its server id.
+        expect(pendingSiblingResolved(pending, [
+            source,
+            makeSession({}, { id: 'server-id', serverSessionId: 'new-uid' }),
+        ])).toBe(true);
+    });
+
+    it('finds the spawned row by identity or as the new row in the same checkout', () => {
+        const source = makeSession({ path: '/tmp/repo', machineId: 'machine-1' }, { id: 'source' });
+        const pending = { baseline: ['source'], targets: ['new-uid'] };
+        const byUid = makeSession({}, { id: 'alias-id', sessionUid: 'new-uid' });
+        expect(findSpawnedSiblingSession([source, byUid], pending, source)?.id).toBe('alias-id');
+
+        const newRow = makeSession({ path: '/tmp/repo', machineId: 'machine-1' }, {
+            id: 'server-id',
+            createdAt: 1000,
+        });
+        expect(findSpawnedSiblingSession([source, newRow], { baseline: ['source'], targets: [] }, source, 500)?.id).toBe('server-id');
+        expect(findSpawnedSiblingSession([source, newRow], { baseline: ['source'], targets: [] }, source, 2000)).toBeUndefined();
+        const elsewhere = makeSession({ path: '/tmp/other', machineId: 'machine-1' }, { id: 'elsewhere' });
+        expect(findSpawnedSiblingSession([source, elsewhere], { baseline: ['source'], targets: [] }, source)).toBeUndefined();
     });
 
     it('refuses a session without a machine or directory', () => {

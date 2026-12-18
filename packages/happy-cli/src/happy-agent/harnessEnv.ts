@@ -19,6 +19,18 @@ import {
 import type { AgentModel } from '@slopus/happy-agent-base';
 
 import { readProfileCodexConfig, writeProfileCodexHome } from '@/codex/profileCodexHome';
+import {
+    CLAUDE_MODEL_OPTIONS,
+    DEFAULT_GROK_MODEL,
+    DEFAULT_MODEL_OPTION,
+    GROK_MODEL_IDS,
+    claudeModelForEnv,
+    codexDefaultModelCode,
+    codexModelForEnv,
+    codexModelOptionsForApp,
+    grokModelOptions,
+    type HappyModelOption,
+} from './modelTiers';
 
 /** The registry id the one Happy harness provider is registered under. */
 export const HAPPY_AGENT_PROVIDER_ID = 'happy';
@@ -36,18 +48,22 @@ export const HAPPY_AGENT_EFFORT_LEVELS: readonly SessionReasoningEffort[] = [
 ];
 
 const DEFAULT_EFFORT: SessionReasoningEffort = 'medium';
-const DEFAULT_CLAUDE_MODEL = 'anthropic/sonnet-5';
-const DEFAULT_CODEX_MODEL = 'openai/gpt-6.2-sol';
-const DEFAULT_GROK_MODEL = 'grok-4.5';
-const GROK_MODELS = ['grok-4.7', 'grok-4.6', 'grok-build', 'grok-4.5', 'grok-composer-2.5-fast'] as const;
 const TOGETHER_DEFAULT_ENDPOINT = 'https://api.together.xyz/v1';
 
 export interface HappyHarnessRuntimeConfig {
     readonly kind: HappyHarnessKind;
     readonly provider: BaseProvider;
+    /**
+     * A fresh provider for a selected model when the provider binds model-visible configuration
+     * to the session it opens (Codex rejects switching to a model that was not configured when
+     * the session was created). Plain providers expose only {@link provider}.
+     */
+    readonly providerForModel?: (model?: string) => BaseProvider;
     readonly model: string;
     readonly modelName: string;
     readonly models: AgentModel[];
+    readonly modelOptions: readonly HappyModelOption[];
+    readonly defaultModelCode: string;
     readonly env: NodeJS.ProcessEnv;
     readonly defaultEffort: SessionReasoningEffort;
 }
@@ -202,6 +218,8 @@ export async function resolveHappyHarnessRuntime(
             model,
             modelName: displayModelName(model),
             models: [makeModel(model)],
+            modelOptions: [DEFAULT_MODEL_OPTION],
+            defaultModelCode: 'default',
             env,
             defaultEffort: DEFAULT_EFFORT,
         };
@@ -210,9 +228,7 @@ export async function resolveHappyHarnessRuntime(
     if (wantsClaude) {
         const credential = await loadClaudeCredential(env);
         if (credential) {
-            const model = nonEmpty(env.ANTHROPIC_MODEL)
-                ?? nonEmpty(env.ANTHROPIC_DEFAULT_SONNET_MODEL)
-                ?? DEFAULT_CLAUDE_MODEL;
+            const model = claudeModelForEnv(env, 'default');
             const provider = new AnthropicProvider({
                 credential,
                 env,
@@ -225,6 +241,8 @@ export async function resolveHappyHarnessRuntime(
                 model,
                 modelName: displayModelName(model),
                 models: [makeModel(model)],
+                modelOptions: CLAUDE_MODEL_OPTIONS,
+                defaultModelCode: 'default',
                 env,
                 defaultEffort: DEFAULT_EFFORT,
             };
@@ -234,25 +252,28 @@ export async function resolveHappyHarnessRuntime(
     if (wantsCodex) {
         const credential = await loadCodexProfileCredential(env, options);
         if (credential) {
-            const model = nonEmpty(env.OPENAI_MODEL)
-                ?? nonEmpty(env.CODEX_MODEL)
-                ?? DEFAULT_CODEX_MODEL;
+            const defaultModelCode = codexDefaultModelCode(env);
+            const model = codexModelForEnv(env, defaultModelCode);
             const endpoint = credential.name === 'codex-session'
                 ? undefined
                 : nonEmpty(env.OPENAI_BASE_URL)
                     ?? nonEmpty(env.CODEX_BASE_URL)
                     ?? nonEmpty(env.OPENAI_API_BASE);
-            const provider = new CodexProvider({
+            const providerForModel = (selectedModel?: string): BaseProvider => new CodexProvider({
                 credential,
-                model,
+                model: selectedModel?.trim() || model,
                 ...(endpoint ? { endpoint } : {}),
             });
+            const provider = providerForModel();
             return {
                 kind: 'codex',
                 provider,
+                providerForModel,
                 model,
                 modelName: displayModelName(model),
                 models: [makeModel(model)],
+                modelOptions: codexModelOptionsForApp(),
+                defaultModelCode,
                 env,
                 defaultEffort: DEFAULT_EFFORT,
             };
@@ -277,6 +298,8 @@ export async function resolveHappyHarnessRuntime(
                 model,
                 modelName: displayModelName(model),
                 models: [makeModel(model)],
+                modelOptions: [DEFAULT_MODEL_OPTION],
+                defaultModelCode: 'default',
                 env,
                 defaultEffort: DEFAULT_EFFORT,
             };
@@ -300,7 +323,9 @@ export async function resolveHappyHarnessRuntime(
                 provider,
                 model,
                 modelName: displayModelName(model),
-                models: makeCatalog([model, ...GROK_MODELS]),
+                models: makeCatalog([model, ...GROK_MODEL_IDS]),
+                modelOptions: grokModelOptions(model),
+                defaultModelCode: model,
                 env,
                 defaultEffort: DEFAULT_EFFORT,
             };

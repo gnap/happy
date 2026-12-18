@@ -1375,10 +1375,21 @@ export const storage = create<StorageState>()((set, get) => {
                 const existingProfileId = existing?.profileId;
                 const savedProfileId = savedProfileIds[session.id];
                 // '__none__' sentinel means user explicitly chose 'No Profile'.
-                // Do NOT fall back to metadata in that case.
+                // A local choice (in memory or persisted) wins over the metadata the CLI published
+                // for an older profile; on a full refresh `existing` is absent, so the persisted
+                // map is the only local memory there is. Do NOT fall back to metadata after
+                // '__none__': that would undo an explicit "No Profile" choice.
                 const savedIsNone = savedProfileId === '__none__';
-                const metadataProfileId = savedIsNone ? undefined : (session.metadata?.profileId ?? undefined);
-                const resolvedProfileId = existingProfileId ?? metadataProfileId ?? (savedIsNone ? null : savedProfileId) ?? session.profileId ?? undefined;
+                const metadataProfileId = session.metadata?.profileId ?? undefined;
+                const resolvedProfileId = existingProfileId !== undefined
+                    ? existingProfileId
+                    : savedIsNone
+                        ? null
+                        : savedProfileId ?? metadataProfileId ?? session.profileId ?? undefined;
+                const existingThinkingLevel = heldSessions[session.id]?.thinkingLevel;
+                const resolvedThinkingLevel = existingThinkingLevel !== undefined
+                    ? existingThinkingLevel
+                    : session.thinkingLevel;
                 // Sandbox isolation: local preference > metadata
                 const existingSandboxIsolation = heldSessions[session.id]?.sandboxIsolation;
                 const savedSandboxIsolation = savedSandboxIsolations[session.id];
@@ -1415,6 +1426,7 @@ export const storage = create<StorageState>()((set, get) => {
                     permissionMode: resolvedPermissionMode,
                     modelMode: resolvedModelMode,
                     maxMode: resolvedMaxMode,
+                    thinkingLevel: resolvedThinkingLevel,
                     serviceTier: resolvedServiceTier,
                     profileId: resolvedProfileId,
                     sandboxIsolation: resolvedSandboxIsolation,

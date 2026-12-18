@@ -70,6 +70,7 @@ import {
     registerHappyProvider,
     switchHappyHarnessProfile,
 } from './profileRuntime';
+import { resolveHappyHarnessModel, selectHappyModelCode } from './modelTiers';
 import type { PermissionResult } from '@/utils/BasePermissionHandler';
 
 const SYSTEM_PROMPT = [
@@ -119,12 +120,26 @@ function effortLabel(effort: string): string {
     return effort.charAt(0).toUpperCase() + effort.slice(1);
 }
 
-function resolveRequestedModel(requested: string | null | undefined, runtime: HappyHarnessRuntimeConfig): string {
-    const trimmed = requested?.trim();
-    if (!trimmed || trimmed === 'default') {
-        return runtime.model;
-    }
-    return trimmed;
+function metadataModelOptions(runtime: HappyHarnessRuntimeConfig) {
+    return runtime.modelOptions.map((model) => ({
+        code: model.code,
+        value: model.name,
+        ...(model.description ? { description: model.description } : {}),
+    }));
+}
+
+function modelOptionsChanged(
+    current: Metadata['models'],
+    next: ReturnType<typeof metadataModelOptions>,
+): boolean {
+    if (!current || current.length !== next.length) return true;
+    return next.some((model, index) => {
+        const existing = current[index];
+        return !existing
+            || existing.code !== model.code
+            || existing.value !== model.value
+            || (existing.description ?? null) !== (model.description ?? null);
+    });
 }
 
 async function readMainAgentId(file: string): Promise<string | undefined> {
@@ -167,14 +182,13 @@ export async function runHappyAgent(opts: RunHappyAgentOptions): Promise<void> {
         code: effort,
         value: effortLabel(effort),
     })) ?? [];
+    const initialModelCode = runtime.defaultModelCode;
+    const initialModel = resolveHappyHarnessModel(runtime, initialModelCode);
     const metadata: Metadata = {
         ...baseMetadata,
-        models: runtime.models.map((model) => ({
-            code: model.id,
-            value: model.name,
-        })),
-        currentModelCode: runtime.model,
-        sessionModel: runtime.modelName,
+        models: metadataModelOptions(runtime),
+        currentModelCode: initialModelCode,
+        sessionModel: modelLabel(initialModel),
         operatingModes: [...HAPPY_AGENT_OPERATING_MODES],
         currentOperatingModeCode: DEFAULT_HAPPY_AGENT_OPERATING_MODE,
         ...(thoughtLevels.length > 0 ? {
@@ -296,7 +310,7 @@ export async function runHappyAgent(opts: RunHappyAgentOptions): Promise<void> {
             logger.debug(`[happy-agent] LAN user message ${delivered ? 'routed' : 'rejected (did not decrypt)'}`);
             reportLanDelivery(payload.localId, delivered);
         }, (rpc) => {
-            void session.rpcHandlerManager.handleRequest({
+            return session.rpcHandlerManager.handleRequest({
                 method: `${session.sessionId}:${rpc.method}`,
                 params: rpc.params ?? '',
             });
@@ -634,21 +648,28 @@ export async function runHappyAgent(opts: RunHappyAgentOptions): Promise<void> {
             let harnessLabel: string;
             let defaultEffort = profileRuntime?.defaultEffort ?? runtime.defaultEffort;
             if (requestedHarness === 'happy' || requestedHarness === 'happy-agent') {
+                const chosenRuntime = profileRuntime ?? runtime;
                 if (profileRuntime && profileEnv && requestedProfileId) {
                     const signature = happyProfileSignature(profileEnv);
                     const providerIdForProfile = `happy-profile-${profileHash}`;
                     const previous = profileProviderIds.get(requestedProfileId);
                     if (!previous || previous.signature !== signature) {
                         providers.remove(providerIdForProfile);
-                        providers.add(providerIdForProfile, profileRuntime.provider, profileRuntime.kind);
+                        providers.add(
+                            providerIdForProfile,
+                            profileRuntime.providerForModel
+                                ? ({ model: selectedModel }) => profileRuntime.providerForModel!(selectedModel)
+                                : profileRuntime.provider,
+                            profileRuntime.kind,
+                        );
                         profileProviderIds.set(requestedProfileId, { signature, providerId: providerIdForProfile });
                     }
                     providerId = providerIdForProfile;
-                    model = args.model?.trim() || profileRuntime.model;
                 } else {
                     providerId = HAPPY_AGENT_PROVIDER_ID;
-                    model = args.model?.trim() || runtime.model;
                 }
+                const selectedCode = selectHappyModelCode(chosenRuntime, args.model);
+                model = resolveHappyHarnessModel(chosenRuntime, selectedCode);
                 harnessLabel = 'Happy Agent';
             } else {
                 const harnessCatalog = profileEnv
@@ -933,7 +954,8 @@ export async function runHappyAgent(opts: RunHappyAgentOptions): Promise<void> {
         },
     }));
 
-    let currentModel = runtime.model;
+    let currentModelCode = runtime.defaultModelCode;
+    let currentModel = resolveHappyHarnessModel(runtime, currentModelCode);
     let currentProfileSignature = happyProfileSignature(process.env);
     let currentProfileId: string | null = initialProfileIdFromEnv() ?? null;
     let currentEffort = runtime.defaultEffort;
@@ -1036,7 +1058,6 @@ export async function runHappyAgent(opts: RunHappyAgentOptions): Promise<void> {
                 runtime = switched.runtime;
                 currentProfileSignature = switched.signature;
                 profileChanged = true;
-                currentModel = switched.runtime.model;
                 foreignHarnesses = switched.foreignHarnesses;
                 logger.debug(`[happy-agent] profile env changed: provider=${switched.runtime.kind} model=${switched.runtime.model} source=${profileEnvFromVault ? 'vault' : 'message'}`);
             } else if (switched.error) {
@@ -1047,30 +1068,32 @@ export async function runHappyAgent(opts: RunHappyAgentOptions): Promise<void> {
             currentProfileId = requestedProfileId;
         }
 
-        const requestedModel = profileChanged
-            ? runtime.model
-            : resolveRequestedModel(message.meta?.model, runtime);
+        const selectedModelCode = selectHappyModelCode(runtime, message.meta?.model, currentModelCode);
+        const requestedModel = resolveHappyHarnessModel(runtime, selectedModelCode);
         const requestedEffort = normalizeHappyAgentEffort(message.meta?.effort)
             ?? normalizeHappyAgentEffort(message.meta?.model)
             ?? runtime.defaultEffort;
         const permissionMode = toAgentPermissionMode(message.meta?.permissionMode);
 
         const modelChanged = requestedModel !== currentModel;
+        const modelCodeChanged = selectedModelCode !== currentModelCode;
         currentModel = requestedModel;
+        currentModelCode = selectedModelCode;
         currentEffort = requestedEffort;
         if (permissionMode) currentPermissionMode = permissionMode;
         const thoughtLevels = runtime.models[0]?.effortLevels.map((effort) => ({
             code: effort,
             value: effortLabel(effort),
         })) ?? [];
+        const nextModels = metadataModelOptions(runtime);
         void session.updateMetadata((currentMetadata) => ({
             ...currentMetadata,
-            ...(profileChanged ? {
-                models: runtime.models.map((model) => ({ code: model.id, value: model.name })),
+            ...(profileChanged || modelOptionsChanged(currentMetadata.models, nextModels) ? {
+                models: nextModels,
                 ...(thoughtLevels.length > 0 ? { thoughtLevels } : {}),
             } : {}),
-            currentModelCode: requestedModel,
-            ...(modelChanged || profileChanged ? { sessionModel: runtime.modelName } : {}),
+            currentModelCode: selectedModelCode,
+            ...(modelChanged || modelCodeChanged || profileChanged ? { sessionModel: modelLabel(requestedModel) } : {}),
             currentThoughtLevelCode: requestedEffort,
             ...(profileIdProvided ? { profileId: requestedProfileId } : {}),
             ...(message.meta?.permissionMode
@@ -1124,16 +1147,6 @@ export async function runHappyAgent(opts: RunHappyAgentOptions): Promise<void> {
     registerSessionHandlers(session);
     startLanSocket();
 
-    const textFlushInterval = setInterval(() => {
-        const envelopes = [
-            ...mapper.flushText(),
-            ...[...childAgents.values()].flatMap((child) => child.mapper.flushText()),
-        ];
-        if (envelopes.length > 0) {
-            sendEnvelopes(envelopes);
-        }
-    }, 80);
-
     process.once('exit', () => lanSocketRef.stop?.());
     const triggerExit = (reason: string) => {
         if (shouldExit) return;
@@ -1167,7 +1180,6 @@ export async function runHappyAgent(opts: RunHappyAgentOptions): Promise<void> {
         if (reportToDaemonInterval !== null) {
             clearInterval(reportToDaemonInterval);
         }
-        clearInterval(textFlushInterval);
         reconnectionHandle?.cancel();
 
         try {

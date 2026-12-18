@@ -47,6 +47,7 @@ const mocks = vi.hoisted(() => {
     // A tag that has not been through the server yet has no cached binding; tests that start
     // from one override this.
     mockLoadCachedSession: vi.fn((_opts: unknown): unknown => null),
+    mockLoadLocalSession: vi.fn((_opts: unknown): unknown => null),
     mockLoop: vi.fn(async () => 0),
     mockStartHappyServer: vi.fn(async () => ({
       url: 'http://127.0.0.1:9999',
@@ -211,10 +212,14 @@ import { loop } from '@/claude/loop';
 describe('runClaude resume plumbing', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    // These tests exercise the default server-first startup; an inherited daemon env must not
+    // silently opt them into local-first mode.
+    delete process.env.HAPPY_LOCAL_FIRST;
     mocks.mockApiCreate.mockResolvedValue({
       getOrCreateMachine: mocks.mockGetOrCreateMachine,
       getOrCreateSession: mocks.mockGetOrCreateSession,
       loadCachedSession: mocks.mockLoadCachedSession,
+      loadLocalSession: mocks.mockLoadLocalSession,
       sessionSyncClient: mocks.mockSessionSyncClient,
     });
     vi.spyOn(process, 'exit').mockImplementation(((code?: number) => undefined as never) as typeof process.exit);
@@ -316,6 +321,48 @@ describe('runClaude resume plumbing', () => {
       expect.objectContaining({ sessionTag: 'session-tag-1' }),
     );
     expect(loop).toHaveBeenCalled();
+  });
+
+  it('starts local-first from loadLocalSession when the daemon allows it', async () => {
+    const previous = process.env.HAPPY_LOCAL_FIRST;
+    process.env.HAPPY_LOCAL_FIRST = '1';
+    mocks.mockLoadLocalSession.mockReturnValueOnce({
+      id: 'uid-local-1',
+      sessionUid: 'uid-local-1',
+      tag: 'session-tag-1',
+      site: 'machine-1',
+      localFirst: true,
+      seq: 0,
+      metadata: { path: '/tmp/repo' },
+      metadataVersion: 0,
+      agentState: null,
+      agentStateVersion: 0,
+      encryptionKey: new Uint8Array(32),
+      encryptionVariant: 'legacy' as const,
+    });
+    mocks.mockGetOrCreateSession.mockReturnValue(new Promise(() => {}));
+    try {
+      await runClaude({} as any, {
+        startedBy: 'daemon',
+        startingMode: 'remote',
+        resumeSessionTag: 'session-tag-1',
+      });
+    } finally {
+      if (previous === undefined) delete process.env.HAPPY_LOCAL_FIRST;
+      else process.env.HAPPY_LOCAL_FIRST = previous;
+    }
+
+    expect(mocks.mockLoadLocalSession).toHaveBeenCalled();
+    expect(mocks.mockSessionSyncClient).not.toHaveBeenCalled();
+    expect(mocks.mockLoop).toHaveBeenCalled();
+    expect(mocks.mockNotifyDaemonSessionStarted).toHaveBeenCalledWith(
+      'uid-local-1',
+      expect.anything(),
+      expect.objectContaining({
+        sessionUid: 'uid-local-1',
+        localFirst: true,
+      }),
+    );
   });
 
   it('settles the server cursor when the answer arrives after a cached start', async () => {

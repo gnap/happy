@@ -69,3 +69,49 @@ export function sessionTagOf(
     }
     return null;
 }
+
+/**
+ * The server id a restarted local-first process should inherit before it has adopted one.
+ *
+ * The process opens its lineage by uid/tag while the server may be unreachable; the persisted
+ * row still names the server id the App is addressing. Returning it here lets the daemon track
+ * the live process under both names immediately instead of leaving sends and restarts unmatched.
+ */
+export function serverSessionIdForWebhook(args: {
+    explicit?: string;
+    wireId: string;
+    sessionUid?: string;
+    sessionTag?: string;
+    persisted: Readonly<Record<string, PersistedSessionName>>;
+}): string | undefined {
+    if (args.explicit) return args.explicit;
+    const direct = args.persisted[args.wireId]?.serverSessionId;
+    if (direct) return direct;
+    for (const record of Object.values(args.persisted)) {
+        if ((args.sessionUid && record.sessionUid === args.sessionUid)
+            || (args.sessionTag && record.sessionTag === args.sessionTag)) {
+            if (record.serverSessionId) return record.serverSessionId;
+        }
+    }
+    return undefined;
+}
+
+/** Resolve the persisted row behind a lifecycle spec by direct key, tag, uid or server id. */
+export function persistedSessionForAddress<T extends PersistedSessionName & { serverSessionId?: string }>(
+    persisted: Readonly<Record<string, T>>,
+    spec: { sessionId?: string; tag?: string },
+): T | undefined {
+    if (spec.sessionId !== undefined) {
+        const direct = persisted[spec.sessionId];
+        if (direct !== undefined) return direct;
+    }
+    if (spec.tag !== undefined && spec.tag.length > 0) {
+        const byTag = Object.values(persisted).find((row) => row.sessionTag === spec.tag);
+        if (byTag !== undefined) return byTag;
+    }
+    if (spec.sessionId !== undefined) {
+        return Object.values(persisted).find((row) =>
+            row.sessionUid === spec.sessionId || row.serverSessionId === spec.sessionId);
+    }
+    return undefined;
+}

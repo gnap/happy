@@ -245,13 +245,15 @@ describe('relay profile vault', () => {
         expect(read.status).toBe(200);
     });
 
-    it('notifies connected daemons when a vault snapshot is published', async () => {
+    it('notifies connected daemons and hub clients when a vault snapshot is published', async () => {
         const port = relay().port;
         const account = nacl.sign.keyPair();
         const vaultId = vaultIdOf(account.publicKey);
         const frames: any[] = [];
+        const hubFrames: any[] = [];
         const daemon = nacl.sign.keyPair();
         const ws = new WebSocket(`ws://127.0.0.1:${port}/daemon`);
+        const hub = new WebSocket(`ws://127.0.0.1:${port}/client?dir=http`);
         try {
             const registered = new Promise<void>((resolve, reject) => {
                 ws.onopen = () => resolve();
@@ -273,6 +275,14 @@ describe('relay profile vault', () => {
                 }
             };
             await registered;
+            await new Promise<void>((resolve, reject) => {
+                if (hub.readyState === WebSocket.OPEN) { resolve(); return; }
+                hub.onopen = () => resolve();
+                hub.onerror = () => reject(new Error('hub socket failed'));
+            });
+            hub.onmessage = (event) => {
+                hubFrames.push(JSON.parse(String(event.data)));
+            };
             for (let index = 0; index < 100 && !frames.some((frame) => frame.t === 'ok'); index += 1) {
                 await Bun.sleep(20);
             }
@@ -287,13 +297,17 @@ describe('relay profile vault', () => {
             });
             expect(daemonRead.status).toBe(200);
             let pushed = false;
-            for (let index = 0; index < 100 && !pushed; index += 1) {
+            let hubPushed = false;
+            for (let index = 0; index < 100 && !(pushed && hubPushed); index += 1) {
                 pushed = frames.some((frame) => frame.t === 'vault-updated');
-                if (!pushed) await Bun.sleep(20);
+                hubPushed = hubFrames.some((frame) => frame.t === 'vault-updated');
+                if (!(pushed && hubPushed)) await Bun.sleep(20);
             }
             expect(pushed).toBe(true);
+            expect(hubPushed).toBe(true);
         } finally {
             ws.close();
+            hub.close();
         }
     });
 

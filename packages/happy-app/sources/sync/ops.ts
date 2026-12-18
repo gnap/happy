@@ -417,29 +417,27 @@ async function sessionControl<T>(
     method: 'abort' | 'permission',
     params: unknown,
 ): Promise<T> {
-    const sessionEncryption = sync.encryption?.getSessionEncryption(sessionId);
-    if (sessionEncryption) {
-        const encrypted = await sessionEncryption.encryptRaw(params);
-        const outcome = await sync.sessionControl(sessionId, method, encrypted);
-        if (outcome.kind === 'done') {
-            return undefined as T;
-        }
-        if (outcome.kind === 'refused') {
-            // The machine answered. Nothing else carries this now: the caller is told what it
-            // actually said, rather than a theory about why — the difference between a proof it
-            // would not take and a session it does not have is a fix this App cannot pick for it.
-            throw new Error(outcome.body
-                ? `The machine refused this action (${outcome.status ?? 'refused'}): ${outcome.body}`
-                : 'The machine refused this action. It needs the account to authorise it.');
-        }
-        if (outcome.kind === 'rejected') {
-            // The request itself: a body over a route's limit, a shape the API will not parse.
-            // Another channel would be handed the same bytes, so this is reported — not retried,
-            // not substituted.
-            throw new Error(`The machine rejected this request (${outcome.status}): ${outcome.body ?? 'no explanation'}`);
-        }
+    // Every channel — including the server's RPC — is a candidate inside sync.sessionControl's
+    // carry. There is no server fallback written outside the channel layer here.
+    const outcome = await sync.sessionControl(sessionId, method, params);
+    if (outcome.kind === 'done') {
+        return undefined as T;
     }
-    return apiSocket.sessionRPC<T, unknown>(serverSessionIdFor(sessionId), method, params);
+    if (outcome.kind === 'refused') {
+        // The machine answered. Nothing else carries this now: the caller is told what it
+        // actually said, rather than a theory about why — the difference between a proof it
+        // would not take and a session it does not have is a fix this App cannot pick for it.
+        throw new Error(outcome.body
+            ? `The machine refused this action (${outcome.status ?? 'refused'}): ${outcome.body}`
+            : 'The machine refused this action. It needs the account to authorise it.');
+    }
+    if (outcome.kind === 'rejected') {
+        // The request itself: a body over a route's limit, a shape the API will not parse.
+        // Another channel would be handed the same bytes, so this is reported — not retried,
+        // not substituted.
+        throw new Error(`The machine rejected this request (${outcome.status}): ${outcome.body ?? 'no explanation'}`);
+    }
+    throw new Error('No enabled channel could deliver this action to the session.');
 }
 
 export async function sessionAbort(sessionId: string): Promise<void> {
@@ -474,7 +472,7 @@ export async function sessionAnswerCommunication(
     id: string,
     answers: Record<string, { options?: string[]; custom?: string }>,
 ): Promise<void> {
-    await apiSocket.sessionRPC(serverSessionIdFor(sessionId), 'communication', {
+    await sync.sessionRpc<void, unknown>(sessionId, 'communication', {
         id,
         answers,
         status: 'answered',
@@ -483,7 +481,7 @@ export async function sessionAnswerCommunication(
 
 /** Dismiss a Happy Agent question without answering it. */
 export async function sessionDismissCommunication(sessionId: string, id: string): Promise<void> {
-    await apiSocket.sessionRPC(serverSessionIdFor(sessionId), 'communication', {
+    await sync.sessionRpc<void, unknown>(sessionId, 'communication', {
         id,
         status: 'cancelled',
     });
@@ -494,12 +492,7 @@ export async function sessionDismissCommunication(sessionId: string, id: string)
  */
 export async function sessionSwitch(sessionId: string, to: 'remote' | 'local'): Promise<boolean> {
     const request: SessionModeChangeRequest = { to };
-    const response = await apiSocket.sessionRPC<boolean, SessionModeChangeRequest>(
-        serverSessionIdFor(sessionId),
-        'switch',
-        request,
-    );
-    return response;
+    return await sync.sessionRpc<boolean, SessionModeChangeRequest>(sessionId, 'switch', request);
 }
 
 /**
@@ -507,12 +500,7 @@ export async function sessionSwitch(sessionId: string, to: 'remote' | 'local'): 
  */
 export async function sessionBash(sessionId: string, request: SessionBashRequest): Promise<SessionBashResponse> {
     try {
-        const response = await apiSocket.sessionRPC<SessionBashResponse, SessionBashRequest>(
-            serverSessionIdFor(sessionId),
-            'bash',
-            request
-        );
-        return response;
+        return await sync.sessionRpc<SessionBashResponse, SessionBashRequest>(sessionId, 'bash', request);
     } catch (error) {
         return {
             success: false,
@@ -530,12 +518,7 @@ export async function sessionBash(sessionId: string, request: SessionBashRequest
 export async function sessionReadFile(sessionId: string, path: string): Promise<SessionReadFileResponse> {
     try {
         const request: SessionReadFileRequest = { path };
-        const response = await apiSocket.sessionRPC<SessionReadFileResponse, SessionReadFileRequest>(
-            serverSessionIdFor(sessionId),
-            'readFile',
-            request
-        );
-        return response;
+        return await sync.sessionRpc<SessionReadFileResponse, SessionReadFileRequest>(sessionId, 'readFile', request);
     } catch (error) {
         return {
             success: false,
@@ -555,12 +538,7 @@ export async function sessionWriteFile(
 ): Promise<SessionWriteFileResponse> {
     try {
         const request: SessionWriteFileRequest = { path, content, expectedHash };
-        const response = await apiSocket.sessionRPC<SessionWriteFileResponse, SessionWriteFileRequest>(
-            serverSessionIdFor(sessionId),
-            'writeFile',
-            request
-        );
-        return response;
+        return await sync.sessionRpc<SessionWriteFileResponse, SessionWriteFileRequest>(sessionId, 'writeFile', request);
     } catch (error) {
         return {
             success: false,
@@ -575,12 +553,7 @@ export async function sessionWriteFile(
 export async function sessionListDirectory(sessionId: string, path: string): Promise<SessionListDirectoryResponse> {
     try {
         const request: SessionListDirectoryRequest = { path };
-        const response = await apiSocket.sessionRPC<SessionListDirectoryResponse, SessionListDirectoryRequest>(
-            serverSessionIdFor(sessionId),
-            'listDirectory',
-            request
-        );
-        return response;
+        return await sync.sessionRpc<SessionListDirectoryResponse, SessionListDirectoryRequest>(sessionId, 'listDirectory', request);
     } catch (error) {
         return {
             success: false,
@@ -599,12 +572,7 @@ export async function sessionGetDirectoryTree(
 ): Promise<SessionGetDirectoryTreeResponse> {
     try {
         const request: SessionGetDirectoryTreeRequest = { path, maxDepth };
-        const response = await apiSocket.sessionRPC<SessionGetDirectoryTreeResponse, SessionGetDirectoryTreeRequest>(
-            serverSessionIdFor(sessionId),
-            'getDirectoryTree',
-            request
-        );
-        return response;
+        return await sync.sessionRpc<SessionGetDirectoryTreeResponse, SessionGetDirectoryTreeRequest>(sessionId, 'getDirectoryTree', request);
     } catch (error) {
         return {
             success: false,
@@ -623,12 +591,7 @@ export async function sessionRipgrep(
 ): Promise<SessionRipgrepResponse> {
     try {
         const request: SessionRipgrepRequest = { args, cwd };
-        const response = await apiSocket.sessionRPC<SessionRipgrepResponse, SessionRipgrepRequest>(
-            serverSessionIdFor(sessionId),
-            'ripgrep',
-            request
-        );
-        return response;
+        return await sync.sessionRpc<SessionRipgrepResponse, SessionRipgrepRequest>(sessionId, 'ripgrep', request);
     } catch (error) {
         return {
             success: false,
