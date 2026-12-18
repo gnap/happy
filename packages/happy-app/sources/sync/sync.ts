@@ -6103,7 +6103,7 @@ class Sync {
             }
             this.daemonVersionChecks.add(machineId);
             try {
-                const carried = await this.carryAtDaemon<{ running: string; onDisk: string | null; restartRequired: boolean }>({
+                const carried = await this.carryChannelAction<{ running: string; onDisk: string | null; restartRequired: boolean }>(null, {
                     machineId,
                     operation: 'identity',
                     run: async (baseUrl, token) => {
@@ -6757,12 +6757,12 @@ class Sync {
         if (!this.getMachineKey(machineId)) {
             return { ok: false, error: 'This device holds no key for that machine' };
         }
-        const carried = await this.carryAtDaemon<{ uri?: string; bytes?: Uint8Array; size: number }>({
+        const carried = await this.carryChannelAction<{ uri?: string; bytes?: Uint8Array; size: number }>(sessionId, {
             machineId,
             operation: 'read',
             // Plaintext file contents: the account signs for this, exactly as it does for a tool
             // call's full payload.
-            proofAction: { operation: 'file', target: `${sessionId}:${path}` },
+            proof: { operation: 'file', target: `${sessionId}:${path}` },
             run: async (baseUrl, token, proof) => {
                 const result = await downloadSessionFileFromDaemon({
                     baseUrl,
@@ -6825,11 +6825,11 @@ class Sync {
         if (!this.getMachineKey(machineId)) {
             return { ok: false, error: 'This device holds no key for that machine' };
         }
-        const carried = await this.carryAtDaemon<{ uri?: string; bytes?: Uint8Array; name: string }>({
+        const carried = await this.carryChannelAction<{ uri?: string; bytes?: Uint8Array; name: string }>(sessionId, {
             machineId,
             operation: 'read',
             // A directory's contents are as plaintext as the files in it, so the account signs.
-            proofAction: { operation: 'folder', target: `${sessionId}:${path}` },
+            proof: { operation: 'folder', target: `${sessionId}:${path}` },
             run: async (baseUrl, token, proof) => {
                 const result = await downloadSessionFolderFromDaemon({
                     baseUrl,
@@ -6884,11 +6884,11 @@ class Sync {
         if (!machineId || !this.getMachineKey(machineId)) {
             return null;
         }
-        const carried = await this.carryAtDaemon<{ url: string }>({
+        const carried = await this.carryChannelAction<{ url: string }>(sessionId, {
             machineId,
             operation: 'read',
             // The account signs for reading the tree; the token it mints is scoped and short-lived.
-            proofAction: { operation: 'preview', target: `${sessionId}:${path}` },
+            proof: { operation: 'preview', target: `${sessionId}:${path}` },
             run: async (baseUrl, token, proof) => {
                 const grant = await fetchPreviewGrant(baseUrl, token, sessionId, path, proof);
                 return grant ? { url: previewUrlFor(baseUrl, grant.token, path) } : null;
@@ -6918,12 +6918,12 @@ class Sync {
         const machineId = getSession(sessionId)?.metadata?.machineId;
         let value: SessionListing | null = null;
         if (machineId && this.getMachineKey(machineId)) {
-            const carried = await this.carryAtDaemon<SessionListing>({
+            const carried = await this.carryChannelAction<SessionListing>(sessionId, {
                 machineId,
                 operation: 'read',
                 // File names and the branch are plaintext; the account signs for them exactly as
                 // it signs for the file bytes themselves.
-                proofAction: { operation: 'listing', target: sessionId },
+                proof: { operation: 'listing', target: sessionId },
                 run: (baseUrl, token, proof) => fetchSessionListing(baseUrl, token, sessionId, proof),
             });
             if (carried.kind === 'done') {
@@ -7433,65 +7433,6 @@ class Sync {
         return outcome;
     }
 
-    /**
-     * Asks a machine's own channels for something, without the caller naming a route or an address.
-     *
-     * The credential per address and the classification of a refusal live here rather than at each
-     * call site, because they are the same question everywhere: a daemon that answers and refuses is
-     * refusing *this device*, so every one of its addresses would say the same and the attempt is an
-     * answer rather than an address failure. A thrown anything-else is silence, which is exactly what
-     * the address health is for.
-     *
-     * `proofAction` is for the actions the account has to authorise (restart, control): the proof
-     * names the action and its target, which is what the machine checks and what does not change with
-     * the route the request takes.
-     */
-    private async carryAtDaemon<T>(args: {
-        machineId: string;
-        operation: ChannelOperation;
-        proofAction?: { operation: string; target: string };
-        /** Only these channels, in this order — the caller's policy, e.g. where the session is read. */
-        drivers?: readonly ChannelDriver[];
-        run: (baseUrl: string, token: string, proof: Record<string, string> | undefined) => Promise<T | null>;
-    }): Promise<CarryOutcome<T>> {
-        const machineKey = this.getMachineKey(args.machineId);
-        if (!machineKey) {
-            return { kind: 'refused', reason: 'unsupported', channel: null };
-        }
-        // A machine's own channels only: nothing this is asked to carry has a server answer, and
-        // offering it one is how the server's structural "cannot" came to be recorded as an
-        // answer a machine gave.
-        const drivers = (args.drivers ?? this.channelDrivers()).filter((driver) => driver.channel !== 'server');
-        const outcome = await carryOperation<T>({
-            drivers,
-            operation: args.operation,
-            machineId: args.machineId,
-            attempt: async (endpoint) => {
-                if (endpoint.kind !== 'address') {
-                    // The server is filtered out above, so its nameless endpoint cannot occur.
-                    return { kind: 'unreachable' };
-                }
-                try {
-                    // The credential and proof are inside the try for the same reason the run is:
-                    // a handshake the daemon answers is an answer, and it used to escape this
-                    // block as silence — recording a healthy address as failing for saying no.
-                    const { token } = await getLanCredential(endpoint.baseUrl, machineKey);
-                    const proof = args.proofAction ? await accountProofHeaders(args.proofAction) : null;
-                    const value = await args.run(endpoint.baseUrl, token, proof ?? undefined);
-                    // It answered. Whether the answer is what was wanted is its verdict about the
-                    // request, not something to hold against the address.
-                    return value === null ? { kind: 'absent' } : { kind: 'done', value };
-                } catch (error) {
-                    if (error instanceof LanRequestError) {
-                        return attemptFromStatus(error.status, error.body);
-                    }
-                    throw error;
-                }
-            },
-            recorder: this.healthRecorder(),
-        });
-        return outcome;
-    }
 
     /**
      * Starts a session on a machine, over whichever channel carries it.
@@ -7784,7 +7725,7 @@ class Sync {
      * offline or predates the route answers with null; the UI says "unknown", not "no links".
      */
     async federationStatus(machineId: string): Promise<LanFederationStatus | null> {
-        const outcome = await this.carryAtDaemon<LanFederationStatus>({
+        const outcome = await this.carryChannelAction<LanFederationStatus>(null, {
             machineId,
             operation: 'federation',
             run: (baseUrl, token) => fetchFederationStatus(baseUrl, token),
@@ -7829,10 +7770,10 @@ class Sync {
             name,
             peer,
         });
-        const installedA = await this.carryAtDaemon<{ ok: boolean }>({
+        const installedA = await this.carryChannelAction<{ ok: boolean }>(null, {
             machineId: machineA,
             operation: 'federation',
-            proofAction: { operation: 'federation-link', target: keysB.tag },
+            proof: { operation: 'federation-link', target: keysB.tag },
             run: (baseUrl, token, proof) => linkFederationAt(
                 baseUrl,
                 token,
@@ -7844,10 +7785,10 @@ class Sync {
             return { ok: false, error: federationFailure(installedA) };
         }
 
-        const installedB = await this.carryAtDaemon<{ ok: boolean }>({
+        const installedB = await this.carryChannelAction<{ ok: boolean }>(null, {
             machineId: machineB,
             operation: 'federation',
-            proofAction: { operation: 'federation-link', target: keysA.tag },
+            proof: { operation: 'federation-link', target: keysA.tag },
             run: (baseUrl, token, proof) => linkFederationAt(
                 baseUrl,
                 token,
@@ -7858,10 +7799,10 @@ class Sync {
         if (installedB.kind !== 'done' || installedB.value.ok !== true) {
             // Leave neither side half-linked. Best effort: the failure that caused this is the one
             // worth reporting, and the user can retry either way.
-            await this.carryAtDaemon<{ ok: boolean }>({
+            await this.carryChannelAction<{ ok: boolean }>(null, {
                 machineId: machineA,
                 operation: 'federation',
-                proofAction: { operation: 'federation-unlink', target: keysB.tag },
+                proof: { operation: 'federation-unlink', target: keysB.tag },
                 run: (baseUrl, token, proof) => unlinkFederationAt(baseUrl, token, keysB.tag, proof ?? undefined),
             }).catch(() => undefined);
             return { ok: false, error: federationFailure(installedB) };
@@ -7883,16 +7824,16 @@ class Sync {
             federationKeysFor(keyB, crypto),
         ]);
         const results = await Promise.all([
-            this.carryAtDaemon<{ ok: boolean }>({
+            this.carryChannelAction<{ ok: boolean }>(null, {
                 machineId: machineA,
                 operation: 'federation',
-                proofAction: { operation: 'federation-unlink', target: keysB.tag },
+                proof: { operation: 'federation-unlink', target: keysB.tag },
                 run: (baseUrl, token, proof) => unlinkFederationAt(baseUrl, token, keysB.tag, proof ?? undefined),
             }),
-            this.carryAtDaemon<{ ok: boolean }>({
+            this.carryChannelAction<{ ok: boolean }>(null, {
                 machineId: machineB,
                 operation: 'federation',
-                proofAction: { operation: 'federation-unlink', target: keysA.tag },
+                proof: { operation: 'federation-unlink', target: keysA.tag },
                 run: (baseUrl, token, proof) => unlinkFederationAt(baseUrl, token, keysA.tag, proof ?? undefined),
             }),
         ]);
