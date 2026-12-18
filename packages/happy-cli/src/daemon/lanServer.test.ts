@@ -648,6 +648,11 @@ describe('lanServer read-only API', () => {
                     agent: 'codex',
                     machineId: 'machine-1',
                     createdAt: 123456,
+                    homeDir: '/Users/me',
+                    projectPath: '/Users/me/Projects/app',
+                    branchName: 'feature/x',
+                    isWorktree: true,
+                    profileId: 'profile-1',
                     dataEncryptionKey: 'wrapped-key',
                 };
             };
@@ -671,6 +676,11 @@ describe('lanServer read-only API', () => {
                 agent: 'codex',
                 machineId: 'machine-1',
                 createdAt: 123456,
+                homeDir: '/Users/me',
+                projectPath: '/Users/me/Projects/app',
+                branchName: 'feature/x',
+                isWorktree: true,
+                profileId: 'profile-1',
                 dataEncryptionKey: 'wrapped-key',
             });
         });

@@ -205,6 +205,11 @@ export type SpawnSessionResult =
         agent?: string;
         machineId?: string;
         createdAt?: number;
+        homeDir?: string;
+        projectPath?: string;
+        branchName?: string;
+        isWorktree?: boolean;
+        profileId?: string;
         /** The session content key wrapped to the account, when the machine minted it. */
         dataEncryptionKey?: string;
     }

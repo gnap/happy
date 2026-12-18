@@ -248,6 +248,11 @@ export function startDaemonControlServer({
             agent: z.string().optional(),
             machineId: z.string().optional(),
             createdAt: z.number().optional(),
+            homeDir: z.string().optional(),
+            projectPath: z.string().optional(),
+            branchName: z.string().optional(),
+            isWorktree: z.boolean().optional(),
+            profileId: z.string().optional(),
             dataEncryptionKey: z.string().optional(),
             reason: z.string().optional(),
           }),
@@ -323,6 +328,11 @@ export function startDaemonControlServer({
             ...(result.agent ? { agent: result.agent } : {}),
             ...(result.machineId ? { machineId: result.machineId } : {}),
             ...(result.createdAt !== undefined ? { createdAt: result.createdAt } : {}),
+            ...(result.homeDir ? { homeDir: result.homeDir } : {}),
+            ...(result.projectPath ? { projectPath: result.projectPath } : {}),
+            ...(result.branchName ? { branchName: result.branchName } : {}),
+            ...(result.isWorktree !== undefined ? { isWorktree: result.isWorktree } : {}),
+            ...(result.profileId ? { profileId: result.profileId } : {}),
             ...(result.dataEncryptionKey ? { dataEncryptionKey: result.dataEncryptionKey } : {}),
           };
 

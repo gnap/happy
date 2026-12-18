@@ -1162,6 +1162,11 @@ export async function startLanServer(opts: LanServerOptions): Promise<LanServerH
           ...(result.agent ? { agent: result.agent } : {}),
           ...(result.machineId ? { machineId: result.machineId } : {}),
           ...(result.createdAt !== undefined ? { createdAt: result.createdAt } : {}),
+          ...(result.homeDir ? { homeDir: result.homeDir } : {}),
+          ...(result.projectPath ? { projectPath: result.projectPath } : {}),
+          ...(result.branchName ? { branchName: result.branchName } : {}),
+          ...(result.isWorktree !== undefined ? { isWorktree: result.isWorktree } : {}),
+          ...(result.profileId ? { profileId: result.profileId } : {}),
           ...(result.dataEncryptionKey ? { dataEncryptionKey: result.dataEncryptionKey } : {}),
         });
       case 'requestToApproveDirectoryCreation':

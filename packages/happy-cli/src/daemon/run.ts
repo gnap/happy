@@ -55,6 +55,7 @@ import { decideReconcile, nextReconcileProgress, type ReconcileProgress, type Re
 import { BUILD_VERSION } from '../version';
 import type { ApiMachineClient } from '@/api/apiMachine';
 import { persistSessionKey, readSessionKey } from '@/api/sessionKeyPersistence';
+import { detectWorktree } from '@/utils/createSessionMetadata';
 import { readSessionUid, resolveSessionUid } from '@/api/sessionUid';
 import { validatePath } from '@/modules/common/pathSecurity';
 import { c as createTar } from 'tar';
@@ -1819,6 +1820,37 @@ export async function startDaemon(): Promise<void> {
         // point is an attempt to realize it; if the attempt fails, the spec is taken back, and
         // while it exists the roster reports the session as `Scheduling` rather than as absent.
         const spawnGeneration = options.generation ?? 0;
+
+        /**
+         * The facts the App needs to place a row in its list before the session process reports:
+         * identity, checkout grouping, and the profile it was started under. Everything else the
+         * child will publish in its encrypted metadata.
+         */
+        const acceptedAnswer = () => {
+          const checkout = detectWorktree(directory);
+          const profileId = extraEnv.HAPPY_INITIAL_PROFILE_ID?.trim();
+          const dataEncryptionKey = ensureWrappedSessionKey(sessionTag);
+          return {
+            type: 'accepted' as const,
+            ref: sessionTag,
+            tag: sessionTag,
+            ...(sessionUidOfTag(sessionTag) ? { sessionUid: sessionUidOfTag(sessionTag) } : {}),
+            generation: spawnGeneration,
+            phase: 'Starting' as const,
+            directory,
+            agent: options.agent ?? 'claude',
+            machineId,
+            createdAt: Date.now(),
+            homeDir: os.homedir(),
+            ...(checkout ? {
+              projectPath: checkout.projectPath,
+              ...(checkout.branchName ? { branchName: checkout.branchName } : {}),
+              isWorktree: checkout.isWorktree,
+            } : {}),
+            ...(profileId ? { profileId } : {}),
+            ...(dataEncryptionKey ? { dataEncryptionKey } : {}),
+          };
+        };
         expectSpawn({
           tag: sessionTag,
           directory,
@@ -1951,19 +1983,7 @@ export async function startDaemon(): Promise<void> {
                 // The process exists; registration is now a fact this machine will record, not
                 // something the caller has to wait through. The timeout above still runs, so a
                 // session that never registers loses its spec either way.
-                resolve({
-                  type: 'accepted',
-                  ref: sessionTag,
-                  tag: sessionTag,
-                  ...(sessionUidOfTag(sessionTag) ? { sessionUid: sessionUidOfTag(sessionTag) } : {}),
-                  generation: spawnGeneration,
-                  phase: 'Starting',
-                  directory,
-                  agent: options.agent ?? 'claude',
-                  machineId,
-                  createdAt: Date.now(),
-                  ...(ensureWrappedSessionKey(sessionTag) ? { dataEncryptionKey: ensureWrappedSessionKey(sessionTag) } : {}),
-                });
+                resolve(acceptedAnswer());
               }
             });
           } else {
@@ -2232,19 +2252,7 @@ export async function startDaemon(): Promise<void> {
               // A process exists, which is all "accepted" promises. Registration still runs its
               // course above; the timeout and exit handler remain armed to take the spec back if
               // it never does.
-              resolve({
-                type: 'accepted',
-                ref: sessionTag,
-                tag: sessionTag,
-                ...(sessionUidOfTag(sessionTag) ? { sessionUid: sessionUidOfTag(sessionTag) } : {}),
-                generation: spawnGeneration,
-                phase: 'Starting',
-                directory,
-                agent: options.agent ?? 'claude',
-                machineId,
-                createdAt: Date.now(),
-                ...(ensureWrappedSessionKey(sessionTag) ? { dataEncryptionKey: ensureWrappedSessionKey(sessionTag) } : {}),
-              });
+              resolve(acceptedAnswer());
             }
           });
         }
