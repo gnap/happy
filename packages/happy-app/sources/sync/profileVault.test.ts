@@ -18,6 +18,7 @@ import {
     vaultReadHeaders,
     vaultReadMessage,
     verifyVaultSnapshotProof,
+    vaultSnapshotCoversLocal,
     vaultSnapshotMatchesLocal,
     vaultSigningMessage,
     type VaultCrypto,
@@ -265,6 +266,51 @@ describe('App profile vault publishing', () => {
             machineKeys: { 'tag-a': encodeBase64(nacl.box.keyPair().publicKey) },
         })).toBe(false);
         expect(vaultSnapshotMatchesLocal({
+            ...local,
+            envelope: { wraps: built.snapshot.envelope.wraps.filter((wrap) => wrap.kind !== 'account') },
+        })).toBe(false);
+    });
+
+    it('treats a relay snapshot with extra daemon wraps as covering local machines', async () => {
+        const crypto = testCrypto();
+        const accountSignSeed = nacl.randomBytes(32);
+        const accountBox = nacl.box.keyPair();
+        const machineA = machineRecipient('tag-a', crypto);
+        const machineB = machineRecipient('tag-b', crypto);
+        const built = await buildVaultSnapshot({
+            profiles: [profile],
+            settingsVersion: 3,
+            accountSigningSecret: accountSignSeed,
+            accountBoxPublicKey: accountBox.publicKey,
+            machines: [machineA.recipient, machineB.recipient],
+            expectedVersion: 0,
+        }, crypto);
+        const local = {
+            payload: built.payload,
+            envelope: built.snapshot.envelope,
+            profiles: built.payload.profiles,
+            machineKeys: { 'tag-a': machineA.recipient.vaultPublicKey },
+        };
+        expect(vaultSnapshotCoversLocal(local)).toBe(true);
+        expect(vaultSnapshotCoversLocal({
+            ...local,
+            machineKeys: {
+                'tag-a': machineA.recipient.vaultPublicKey,
+                'tag-b': encodeBase64(nacl.box.keyPair().publicKey),
+            },
+        })).toBe(false);
+        expect(vaultSnapshotCoversLocal({
+            ...local,
+            machineKeys: {
+                'tag-a': machineA.recipient.vaultPublicKey,
+                'tag-c': encodeBase64(nacl.box.keyPair().publicKey),
+            },
+        })).toBe(false);
+        expect(vaultSnapshotCoversLocal({
+            ...local,
+            profiles: [{ ...built.payload.profiles[0], name: 'Changed' }],
+        })).toBe(false);
+        expect(vaultSnapshotCoversLocal({
             ...local,
             envelope: { wraps: built.snapshot.envelope.wraps.filter((wrap) => wrap.kind !== 'account') },
         })).toBe(false);

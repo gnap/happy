@@ -93,6 +93,7 @@ import {
     publishVaultSnapshot,
     setProfileVaultConflict,
     vaultIdForPublicKey,
+    vaultSnapshotCoversLocal,
     vaultSnapshotMatchesLocal,
     verifyVaultSnapshotProof,
 } from './profileVault';
@@ -8559,6 +8560,18 @@ class Sync {
     private profileVaultPublishAgain = false;
     private profileVaultSignature: string | null = null;
     /**
+     * Last verified vault public key per machine. A relay directory only lists daemons connected
+     * right now; keeping the last value lets a reconnect/partial directory pass without removing
+     * wraps and bumping the snapshot version. A daemon that rotates its vault key replaces its
+     * entry as soon as it announces the new one.
+     */
+    private profileVaultRecipients = new Map<string, {
+        machineId: string;
+        tag: string;
+        vaultPublicKey: string;
+        proof: string;
+    }>();
+    /**
      * Machines whose daemon does not answer heartbeats, so a live socket to them is not proof that
      * anything is arriving.
      *
@@ -8599,6 +8612,18 @@ class Sync {
                 });
             } else {
                 unknownTags.push(machine.tag);
+            }
+        }
+        // Remember each daemon's announced vault key independently of whether the directory keeps
+        // listing it. A transient disconnect must not cause a republish with fewer wraps.
+        for (const entry of entries) {
+            if (entry.vaultKey?.publicKey && entry.vaultKey.proof) {
+                this.profileVaultRecipients.set(entry.machineId, {
+                    machineId: entry.machineId,
+                    tag: entry.tag,
+                    vaultPublicKey: entry.vaultKey.publicKey,
+                    proof: entry.vaultKey.proof,
+                });
             }
         }
         // Where each machine says it can be reached, merged exactly as the server's copy of the same
@@ -8670,13 +8695,22 @@ class Sync {
             const accountSign = sodium.crypto_sign_seed_keypair(accountSigningSecret);
             const vaultId = await vaultIdForPublicKey(accountSign.publicKey);
             const relayUrl = relayOriginFrom(state.relayEndpoints);
-            const machines = Object.values(state.relayDirectory)
-                .filter((entry) => entry.vaultKey?.publicKey && entry.vaultKey.proof)
+            for (const entry of Object.values(state.relayDirectory)) {
+                if (entry.vaultKey?.publicKey && entry.vaultKey.proof) {
+                    this.profileVaultRecipients.set(entry.machineId, {
+                        machineId: entry.machineId,
+                        tag: entry.tag,
+                        vaultPublicKey: entry.vaultKey.publicKey,
+                        proof: entry.vaultKey.proof,
+                    });
+                }
+            }
+            const machines = [...this.profileVaultRecipients.values()]
                 .map((entry) => ({
                     tag: entry.tag,
                     machineKey: this.getMachineKey(entry.machineId),
-                    vaultPublicKey: entry.vaultKey!.publicKey,
-                    proof: entry.vaultKey!.proof,
+                    vaultPublicKey: entry.vaultPublicKey,
+                    proof: entry.proof,
                 }))
                 .filter((entry): entry is { tag: string; machineKey: Uint8Array; vaultPublicKey: string; proof: string } => entry.machineKey !== null)
                 .sort((a, b) => a.tag.localeCompare(b.tag));
@@ -8709,13 +8743,15 @@ class Sync {
                         const localMachineKeys = Object.fromEntries(
                             machines.map((machine) => [machine.tag, machine.vaultPublicKey]),
                         );
-                        if (vaultSnapshotMatchesLocal({
+                        const coversLocal = {
                             payload: decrypted.payload,
                             envelope: current.envelope,
                             profiles: localProfiles,
                             machineKeys: localMachineKeys,
-                        })) {
-                            log.log(`🔐 profile vault: relay already matches local snapshot v${current.version}; skipping publish`);
+                        };
+                        if (vaultSnapshotMatchesLocal(coversLocal)
+                            || vaultSnapshotCoversLocal(coversLocal)) {
+                            log.log(`🔐 profile vault: relay already covers local snapshot v${current.version}; skipping publish`);
                             this.profileVaultSignature = signature;
                             setProfileVaultConflict(null);
                             return;
