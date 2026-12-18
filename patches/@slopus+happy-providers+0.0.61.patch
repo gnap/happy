@@ -118,3 +118,26 @@ index 76beb53..7c78922 100644
      }
      finally {
          await unlink(temporaryPath).catch((error) => {
+diff --git a/node_modules/@slopus/happy-providers/dist/core/ProviderModelCompatibility.js b/node_modules/@slopus/happy-providers/dist/core/ProviderModelCompatibility.js
+--- a/node_modules/@slopus/happy-providers/dist/core/ProviderModelCompatibility.js
++++ b/node_modules/@slopus/happy-providers/dist/core/ProviderModelCompatibility.js
+@@ -26,9 +26,17 @@
+     // model on one of these always starts a fresh context.
+     openai_compatible: {},
+ };
++function nativeProviderModelFamily(providerType) {
++    if (providerType === "claude" || providerType === "codex" || providerType === "grok")
++        return providerType;
++    return undefined;
++}
+ export function areProviderModelsCompatible(left, right) {
+-    const leftFamily = providerModelFamily(left.modelId);
+-    const rightFamily = providerModelFamily(right.modelId);
++    // Native providers can name models without a family prefix (for example profile slugs
++    // like `gpt-6.2-sol` or custom Anthropic-compatible model names). Their provider type
++    // already names the transcript family, while openai_compatible and bedrock stay fail-closed.
++    const leftFamily = providerModelFamily(left.modelId) ?? nativeProviderModelFamily(left.providerType);
++    const rightFamily = providerModelFamily(right.modelId) ?? nativeProviderModelFamily(right.providerType);
+     if (leftFamily === undefined || leftFamily !== rightFamily)
+         return false;
+     const compatibleFamilies = PROVIDER_MODEL_COMPATIBILITY_MATRIX[left.providerType][right.providerType];
