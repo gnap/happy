@@ -831,6 +831,38 @@ export async function sessionControlAt(
 }
 
 /**
+ * A request/response session RPC over the machine's own channel.
+ *
+ * The daemon forwards the ciphertext to the live session and returns the session's encrypted result
+ * unchanged. Null means the daemon has no live session or no route (the server channel may have it);
+ * refusals and malformed requests are thrown with the daemon's own words.
+ */
+export async function sessionRpcAt(
+    baseUrl: string,
+    token: string,
+    sessionId: string,
+    method: string,
+    params: string,
+    proof?: Record<string, string>,
+): Promise<unknown> {
+    const response = await request(`${baseUrl}/lan/sessions/${encodeURIComponent(sessionId)}/rpc`, {
+        method: 'POST',
+        token,
+        headers: { 'content-type': 'application/json', ...(proof ?? {}) },
+        body: JSON.stringify({ method, params }),
+        timeoutMs: 60_000,
+    });
+    if (response.status === 404) {
+        return null;
+    }
+    if (!response.ok) {
+        return throwAnswer(response, 'session rpc failed');
+    }
+    const body = await response.json() as { result?: unknown };
+    return body.result;
+}
+
+/**
  * Asks a daemon to delete one of its sessions, as a transaction in its own log.
  *
  * This is a deletion, not a request to hide a row: the daemon records it, keeps the fact after a

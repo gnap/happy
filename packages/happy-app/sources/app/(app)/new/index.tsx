@@ -1435,25 +1435,10 @@ function NewSessionWizard() {
                     }
                     // The draft is cleared only once the prompt has somewhere to go: clearing it
                     // here lost the text when the session was not ready to be sent to.
-                    // The machine that spawned it knows the session before the server does: its
-                    // roster is what puts the row on screen, over whichever channel answered
-                    // (relay included). The server list is the richer source and still runs, but
-                    // it is not the one this waits for first.
-                    await sync.fetchSessionListFromDaemons().catch(() => 0);
-                    await sync.refreshSessions();
-                    // Ready means the session can be *sent to*, not merely that a roster row
-                    // exists. `sendMessage` drops a message when the session's encryption is not
-                    // initialised yet — the initial prompt used to disappear exactly there, since
-                    // the row could exist while the key was still being fetched. Ask for the
-                    // session itself (which unwraps the key over whatever channel reaches it) and
-                    // keep trying before claiming anything to the user.
-                    const ready = () => !!sync.encryption.getSessionEncryption(sessionId);
-                    for (let attempt = 0; attempt < 5 && !ready(); attempt += 1) {
-                        await new Promise((r) => setTimeout(r, 1500));
-                        await sync.fetchSessionListFromDaemons().catch(() => 0);
-                        await sync.refreshSessions();
-                        await sync.fetchSessionFromDaemon(sessionId).catch(() => {});
-                    }
+                    // Readiness belongs to the sync layer: it knows which channel carried the
+                    // spawn, wakes the drivers, and waits for the row and its key in the local
+                    // store. Screens do not fetch channel lists themselves.
+                    const canSend = await sync.waitForSessionReady(sessionId);
                     storage.getState().updateSessionPermissionMode(
                         sessionId,
                         permissionMode.key,
@@ -1468,7 +1453,6 @@ function NewSessionWizard() {
                     if (selectedProfileId) {
                         storage.getState().updateSessionProfileId(sessionId, selectedProfileId);
                     }
-                    const canSend = ready();
                     if (canSend) {
                         clearNewSessionDraft();
                         if (sessionPrompt.trim()) {

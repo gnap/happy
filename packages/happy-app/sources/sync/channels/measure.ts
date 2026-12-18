@@ -53,9 +53,9 @@ export type ChannelState = {
  * What a machine's own API can do.
  *
  * The daemon serves reads, takes a message for a session it already has, restarts that session's
- * process, and says what it is running — and refuses to start sessions or run things inside them.
- * `packages/happy-cli/src/daemon/lanServer.test.ts` asserts the refusals, so this list and that
- * test are the two halves of one boundary.
+ * process, starts sessions as a logged transaction, and says what it is running. Operations that
+ * need something only the machine can do (federation) live here too; `/lan/` routes it refuses
+ * remain absent from this set.
  */
 const DAEMON_OPERATIONS: ReadonlySet<ChannelOperation> = new Set([
     'read',
@@ -69,6 +69,8 @@ const DAEMON_OPERATIONS: ReadonlySet<ChannelOperation> = new Set([
     // lifecycle log, and the server only names the session afterwards. Listing it here is what
     // lets a new session be created while the server channel is down.
     'spawn',
+    // Request/response session RPCs are forwarded to the live session over the daemon socket.
+    'rpc',
     // Links are installed by the machine and verified by its account proof; the server has no
     // concept of them.
     'federation',
@@ -89,6 +91,7 @@ const SERVER_OPERATIONS: ReadonlySet<ChannelOperation> = new Set([
     'spawn',
     'stop',
     'exec',
+    'rpc',
 ]);
 
 /** A connection this App is holding to a machine, on any route. */
@@ -179,18 +182,16 @@ function serverDriver(state: ChannelState): ChannelDriver {
         // The server is always a channel this machine has while it is switched on: a server that
         // does not report the machine is still a channel the App could use.
         capable: () => true,
-        // Everything. A machine's own channels cannot start a session — the daemon's API refuses it
-        // on purpose, because starting one is the server's record to keep — and that is the whole
-        // reason this axis exists.
+        // The server is a peer channel: its capabilities are declared here and compared with the
+        // machine drivers' through the same `accepts`/priority path, never assumed outside them.
         supports: (operation) => SERVER_OPERATIONS.has(operation),
         // The server is one connection rather than a set of addresses, so it is named rather than
         // addressed — and it offers itself only while that connection is usable.
         endpoints: () => (serverCanCarry(state.socketStatus) ? [{ kind: 'server' as const }] : []),
         // No socket to hold: this *is* the socket.
         socketTarget: () => null,
-        // No operation filter: starting a session is exactly what the server is for, and `supports`
-        // above already says this channel can carry anything. What is left is whether its connection
-        // is usable at all.
+        // `supports` above says what this channel can carry; what is left is whether its
+        // connection is usable at all.
         accepts: () => serverCanCarry(state.socketStatus),
         session: (sessionId) => {
             const session = state.sessions[sessionId];
@@ -296,9 +297,9 @@ function lanDriver(state: ChannelState): ChannelDriver {
         socketTarget: (machineId, now) => asEndpoints(candidatesFor(state, machineId, now, ['lan']))[0] ?? null,
         accepts: (operation, machineId, now) =>
             DAEMON_OPERATIONS.has(operation) && candidatesFor(state, machineId, now, ['lan']).length > 0,
-        // A machine can serve its own sessions: read them, take a message, restart a process, say
-        // what it is running. What it cannot do is start one, or act inside one — those are the
-        // server's, and the daemon's API is built that way.
+        // A machine can serve its own sessions: read them, take a message, restart a process, start
+        // a session as its own logged transaction, say what it is running. Operations absent from
+        // the set are not offered to this channel rather than discovered by failing.
         supports: (operation) => DAEMON_OPERATIONS.has(operation),
         session: (sessionId, machineId, now) => {
             const answered = state.daemonSessionList[sessionId];

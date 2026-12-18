@@ -4,7 +4,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 // other LAN tests use.
 vi.mock('@/encryption/hmac_sha256', () => ({ hmac_sha256: vi.fn(async () => new Uint8Array(32)) }));
 
-const { archiveSessionAt, deleteSessionAt, deleteSessionAtLegacy, fetchSessionSubagents, restartAskBody, restartSessionAt, sessionControlAt } = await import('./client');
+const { archiveSessionAt, deleteSessionAt, deleteSessionAtLegacy, fetchSessionSubagents, restartAskBody, restartSessionAt, sessionControlAt, sessionRpcAt } = await import('./client');
 
 const base = 'http://10.0.0.2:55673';
 
@@ -49,6 +49,29 @@ describe('sessionControlAt', () => {
         stub({ status: 413, body: { error: 'Payload Too Large' } });
         await expect(sessionControlAt(base, 't1', 'sess-1', 'permission', 'cipher'))
             .rejects.toMatchObject({ name: 'LanRequestError', status: 413, body: 'Payload Too Large' });
+    });
+});
+
+describe('sessionRpcAt', () => {
+    it('posts method and ciphertext to the rpc route and returns the session result', async () => {
+        const calls = stub({ status: 200, body: { result: 'ENCRYPTED-ANSWER' } });
+        expect(await sessionRpcAt(base, 't1', 'sess-1', 'bash', 'CIPHER', { 'x-happy-proof-signature': 'sig' }))
+            .toBe('ENCRYPTED-ANSWER');
+        expect(calls[0].url).toBe(`${base}/lan/sessions/sess-1/rpc`);
+        expect(calls[0].init.method).toBe('POST');
+        expect(JSON.parse(calls[0].init.body)).toEqual({ method: 'bash', params: 'CIPHER' });
+        expect(calls[0].init.headers['x-happy-proof-signature']).toBe('sig');
+    });
+
+    it('returns null only when the machine has no live session or no route', async () => {
+        stub({ status: 404 });
+        expect(await sessionRpcAt(base, 't1', 'sess-1', 'bash', 'CIPHER')).toBeNull();
+    });
+
+    it('throws a refusal with the daemon answer rather than treating it as absence', async () => {
+        stub({ status: 403, body: { error: 'account proof required' } });
+        await expect(sessionRpcAt(base, 't1', 'sess-1', 'bash', 'CIPHER'))
+            .rejects.toMatchObject({ name: 'LanRequestError', status: 403, body: 'account proof required' });
     });
 });
 

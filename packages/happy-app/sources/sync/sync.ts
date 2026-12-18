@@ -43,7 +43,7 @@ import { AsyncLock } from '@/utils/lock';
 import { voiceHooks } from '@/realtime/hooks/voiceHooks';
 import { Message } from './typesMessage';
 import { EncryptionCache } from './encryption/encryptionCache';
-import { fetchIdentity, LanRequestError, archiveSessionAt, deleteSessionAt, deleteSessionAtLegacy, fetchSessionSubagents, restartAskBody, restartSessionAt, sessionControlAt, fetchFederationStatus, linkFederationAt, unlinkFederationAt, type LanFederationStatus, type LanFederationLinkBody, type LanRestartVerdict, type RestartAsk } from './lan/client';
+import { fetchIdentity, LanRequestError, archiveSessionAt, deleteSessionAt, deleteSessionAtLegacy, fetchSessionSubagents, restartAskBody, restartSessionAt, sessionControlAt, sessionRpcAt, fetchFederationStatus, linkFederationAt, unlinkFederationAt, type LanFederationStatus, type LanFederationLinkBody, type LanRestartVerdict, type RestartAsk } from './lan/client';
 import { accountProofHeaders } from '@/auth/accountProof';
 import { getLanCredential } from './lan/credentials';
 import { readSessionOverLan, listSessionsOverLan, toNormalizedMessages, type LanConnection, type LanSessionRead } from './lan/sessionChannel';
@@ -6179,7 +6179,7 @@ class Sync {
      * rather than an error, because there is nothing the person could do about either.
      */
     async listSessionSubagents(sessionId: string): Promise<LanSubagentSummary[] | null> {
-        const outcome = await this.carrySessionAction<LanSubagentSummary[]>(sessionId, {
+        const outcome = await this.carryChannelAction<LanSubagentSummary[]>(sessionId, {
             operation: 'read',
             path: `/lan/sessions/${encodeURIComponent(sessionId)}/subagents`,
             run: (baseUrl, token) => fetchSessionSubagents(baseUrl, token, sessionId),
@@ -6638,6 +6638,50 @@ class Sync {
      * already failed is better reported than turned into a browse.
      */
     /**
+     * A request/response session RPC over whichever channel carries the session.
+     *
+     * Parameters are encrypted once here; daemon channels forward the ciphertext and return the
+     * session's encrypted result, while the server channel's RPC encrypts/decrypts its own copy.
+     * Both are attempts on the same carry, in channel priority order — the server is not a fallback
+     * branch outside the channel layer.
+     */
+    async sessionRpc<T, A = unknown>(sessionId: string, method: string, params: A): Promise<T> {
+        const encryption = this.encryption?.getSessionEncryption(sessionId);
+        if (!encryption) {
+            throw new Error(`Session encryption not found for ${sessionId}`);
+        }
+        const encrypted = await encryption.encryptRaw(params);
+        const outcome = await this.carryChannelAction<T>(sessionId, {
+            operation: 'rpc',
+            proof: { operation: 'rpc', target: sessionId },
+            run: async (baseUrl, token, proof) => {
+                const result = await sessionRpcAt(baseUrl, token, sessionId, method, encrypted, proof);
+                if (result === null) return null;
+                if (typeof result !== 'string') return undefined as T;
+                return await encryption.decryptRaw(result) as T;
+            },
+            onServer: () => apiSocket.sessionRPC<T, A>(this.serverIdForRow(sessionId), method, params),
+        });
+        if (outcome.kind === 'done') {
+            return outcome.value;
+        }
+        if (outcome.kind === 'bad-request') {
+            throw new Error(`The machine rejected this request (${outcome.status}): ${outcome.body ?? 'no explanation'}`);
+        }
+        if (outcome.kind === 'refused' && outcome.reason === 'no-endpoint') {
+            throw new Error(outcome.body
+                ? `The machine refused this action (${outcome.status ?? 'refused'}): ${outcome.body}`
+                : 'The machine refused this action. It needs the account to authorise it.');
+        }
+        if (outcome.kind === 'unreachable' && outcome.channel === 'server') {
+            throw outcome.error instanceof Error
+                ? outcome.error
+                : new Error(outcome.error !== undefined ? String(outcome.error) : 'RPC call failed');
+        }
+        throw new Error('No enabled channel could carry this request to the session.');
+    }
+
+    /**
      * One tool call's full input and result, from whichever channel has it.
      *
      * The message stream carries a truncated copy — that is what keeps a session's log, its pages
@@ -6648,36 +6692,39 @@ class Sync {
      * is down, which is the case the LAN channel exists for.
      */
     async getToolCallFullContent(sessionId: string, callId: string): Promise<GetToolCallFullContentResponse> {
-        const machineId = getSession(sessionId)?.metadata?.machineId;
-        if (machineId && this.getMachineKey(machineId)) {
-            const carried = await this.carryAtDaemon<{ args?: unknown; result?: unknown }>({
-                machineId,
-                operation: 'read',
-                // The daemon serves this one only to the account: the payload is plaintext, unlike
-                // the ciphertext every other route carries.
-                proofAction: { operation: 'tool-content', target: `${sessionId}:${callId}` },
-                run: (baseUrl, token, proof) => fetchToolContent(baseUrl, token, sessionId, callId, proof),
-            });
-            if (carried.kind === 'done' && carried.value) {
+        const outcome = await this.carryChannelAction<GetToolCallFullContentResponse>(sessionId, {
+            operation: 'read',
+            // The daemon serves this one only to the account: the payload is plaintext, unlike
+            // the ciphertext every other route carries.
+            proof: { operation: 'tool-content', target: `${sessionId}:${callId}` },
+            run: async (baseUrl, token, proof) => {
+                const carried = await fetchToolContent(baseUrl, token, sessionId, callId, proof);
+                if (!carried) return null;
                 return {
                     success: true,
-                    // The file on disk was written from the tool's arguments, which are an object;
+                    // The file on disk was written from the tool's arguments, which is an object;
                     // the daemon passes the JSON through without inspecting it.
-                    args: carried.value.args as Record<string, unknown> | undefined,
-                    result: carried.value.result,
+                    args: carried.args as Record<string, unknown> | undefined,
+                    result: carried.result,
                 };
-            }
-            if (carried.kind === 'refused' && carried.reason === 'no-endpoint') {
-                // The machine answered and said no. The server's copy of this payload is the
-                // truncated one, and standing it in for the full text is what a refusal used to be
-                // silently swapped for — its own words are worth more than a lesser copy.
-                return { success: false, error: `the machine refused (${carried.status ?? 'refused'}): ${carried.body ?? 'it needs the account to authorise it'}` };
-            }
-            if (carried.kind === 'bad-request') {
-                return { success: false, error: `the machine rejected this request (${carried.status}): ${carried.body ?? 'no explanation'}` };
-            }
+            },
+            // The server is a peer channel on the same carry: the session process serves the
+            // same payload over its RPC, tried in the device's channel order.
+            onServer: () => getToolCallFullContentFromServer(sessionId, callId),
+        });
+        if (outcome.kind === 'done') {
+            return outcome.value;
         }
-        return getToolCallFullContentFromServer(sessionId, callId);
+        if (outcome.kind === 'refused' && outcome.reason === 'no-endpoint') {
+            // The machine answered and said no. The server's copy of this payload is the
+            // truncated one, and standing it in for the full text is what a refusal used to be
+            // silently swapped for — its own words are worth more than a lesser copy.
+            return { success: false, error: `the machine refused (${outcome.status ?? 'refused'}): ${outcome.body ?? 'it needs the account to authorise it'}` };
+        }
+        if (outcome.kind === 'bad-request') {
+            return { success: false, error: `the machine rejected this request (${outcome.status}): ${outcome.body ?? 'no explanation'}` };
+        }
+        return { success: false, error: 'No enabled channel could load the full tool call.' };
     }
 
     /**
@@ -6912,36 +6959,34 @@ class Sync {
      * remains for daemons that predate the route.
      */
     async getFileDiff(sessionId: string, path: string): Promise<string | null> {
-        const machineId = getSession(sessionId)?.metadata?.machineId;
-        if (machineId && this.getMachineKey(machineId)) {
-            const carried = await this.carryAtDaemon<{ diff: string }>({
-                machineId,
-                operation: 'read',
-                proofAction: { operation: 'diff', target: `${sessionId}:${path}` },
-                run: async (baseUrl, token, proof) => {
-                    const diff = await fetchSessionDiff(baseUrl, token, sessionId, path, proof);
-                    return diff === null ? null : { diff };
-                },
-            });
-            if (carried.kind === 'done') {
-                return carried.value.diff.trim() ? carried.value.diff : null;
-            }
-            log.log(`📄 diff ${sessionId} ${path}: ${carried.kind}`);
-        }
-        const sessionPath = getSession(sessionId)?.metadata?.path;
-        if (!sessionPath) {
-            return null;
-        }
-        const response = await sessionBash(sessionId, {
-            // If someone is using a custom diff tool like difftastic, the parser would break. So
-            // instead force git to use the built in diff tool.
-            command: `git diff --no-ext-diff -- "${path}"`,
-            cwd: sessionPath,
-            timeout: 5000,
+        const outcome = await this.carryChannelAction<{ diff: string }>(sessionId, {
+            operation: 'read',
+            proof: { operation: 'diff', target: `${sessionId}:${path}` },
+            run: async (baseUrl, token, proof) => {
+                const diff = await fetchSessionDiff(baseUrl, token, sessionId, path, proof);
+                return diff === null ? null : { diff };
+            },
+            // Same carry, server channel as a peer: an older daemon without the diff route asks
+            // the session's bash RPC for the same command.
+            onServer: async () => {
+                const sessionPath = getSession(sessionId)?.metadata?.path;
+                if (!sessionPath) return null;
+                const response = await sessionBash(sessionId, {
+                    // If someone is using a custom diff tool like difftastic, the parser would break. So
+                    // instead force git to use the built in diff tool.
+                    command: `git diff --no-ext-diff -- "${path}"`,
+                    cwd: sessionPath,
+                    timeout: 5000,
+                });
+                return response.success && response.stdout.trim() ? { diff: response.stdout } : null;
+            },
         });
-        return response.success && response.stdout.trim() ? response.stdout : null;
+        if (outcome.kind === 'done') {
+            return outcome.value.diff.trim() ? outcome.value.diff : null;
+        }
+        log.log(`📄 diff ${sessionId} ${path}: ${outcome.kind}`);
+        return null;
     }
-
     /**
      * Hands a control call to the session over a channel this App already has to its machine.
      *
@@ -6958,16 +7003,28 @@ class Sync {
     async sessionControl(
         sessionId: string,
         method: 'abort' | 'permission',
-        params: string,
+        params: unknown,
     ): Promise<SessionControlResult> {
-        const outcome = await this.carrySessionAction<boolean>(sessionId, {
+        const encryption = this.encryption?.getSessionEncryption(sessionId);
+        if (!encryption) {
+            return { kind: 'unavailable' };
+        }
+        // Daemon routes carry the ciphertext; the server channel encrypts the same parameters
+        // itself on the way out. One carry, one driver order: server is a peer channel here too,
+        // not a second attempt written outside the channel layer.
+        const encrypted = await encryption.encryptRaw(params);
+        const outcome = await this.carryChannelAction<boolean>(sessionId, {
             operation: 'send',
             path: `/lan/sessions/${encodeURIComponent(sessionId)}/control`,
             proof: { operation: 'control', target: sessionId },
-            run: (baseUrl, token, proof) => sessionControlAt(baseUrl, token, sessionId, method, params, proof).then((ok) => (ok ? true : null)),
+            run: (baseUrl, token, proof) => sessionControlAt(baseUrl, token, sessionId, method, encrypted, proof).then((ok) => (ok ? true : null)),
+            onServer: async () => {
+                await apiSocket.sessionRPC<void, unknown>(this.serverIdForRow(sessionId), method, params);
+                return true;
+            },
         });
         if (outcome.kind === 'done') {
-            log.log(`🔄 ${method} ${sessionId}: handed to the session`);
+            log.log(`🔄 ${method} ${sessionId}: handed to the session via ${outcome.channel}`);
             return { kind: 'done' };
         }
         if (outcome.kind === 'bad-request') {
@@ -6976,8 +7033,13 @@ class Sync {
         if (outcome.kind === 'refused' && outcome.reason === 'no-endpoint') {
             return { kind: 'refused', status: outcome.status, body: outcome.body };
         }
-        // Absent — no channel has this session — or silence from every one of them: the server
-        // is the remaining road, and it is a different one rather than the same request asked twice.
+        if (outcome.kind === 'unreachable' && outcome.channel === 'server') {
+            // The server channel was asked and its RPC threw: surface what it said, as the old
+            // server fallback did, rather than flattening it into "no channel".
+            throw outcome.error instanceof Error
+                ? outcome.error
+                : new Error(outcome.error !== undefined ? String(outcome.error) : 'RPC call failed');
+        }
         return { kind: 'unavailable' };
     }
 
@@ -7017,7 +7079,7 @@ class Sync {
      */
     private async deleteSessionOnMachine(sessionId: string, machineId: string): Promise<SessionActionOutcome> {
         const path = `/lan/v2/sessions/${encodeURIComponent(sessionId)}/delete`;
-        const outcome = await this.carrySessionAction<MachineLifecycleVerdict>(sessionId, {
+        const outcome = await this.carryChannelAction<MachineLifecycleVerdict>(sessionId, {
             machineId,
             operation: 'delete',
             path,
@@ -7050,7 +7112,7 @@ class Sync {
         // The canonical route and RPC did not exist on this machine, so it is a build from before
         // they did. The old path always meant a deletion; asking it with the words that build
         // checks is how a delete still lands there.
-        const legacy = await this.carrySessionAction<MachineLifecycleVerdict>(sessionId, {
+        const legacy = await this.carryChannelAction<MachineLifecycleVerdict>(sessionId, {
             machineId,
             operation: 'archive',
             path: `/lan/sessions/${encodeURIComponent(sessionId)}/archive`,
@@ -7095,7 +7157,7 @@ class Sync {
         if (!owner) {
             return { kind: 'unavailable' };
         }
-        const outcome = await this.carrySessionAction<MachineLifecycleVerdict>(sessionId, {
+        const outcome = await this.carryChannelAction<MachineLifecycleVerdict>(sessionId, {
             machineId: owner,
             operation: 'archive',
             path: `/lan/v2/sessions/${encodeURIComponent(sessionId)}/archive`,
@@ -7252,25 +7314,25 @@ class Sync {
     }
 
     /**
-     * An action a machine's own channels carry for a session: abort, answer a prompt, restart.
+     * An action a channel carries for a session or a machine: spawn, restart, delete, archive,
+     * control, subagents.
      *
-     * One method for all of them, because they differ only in what they ask for. The rest is the
-     * same and should not be written once per action: the order the channels are tried in, the
-     * credential per address, the account's proof of *this* request over *this* path, and the rule
-     * that an address which does not answer is a reason to try the machine's next one.
-     *
-     * It used to be written per action — control and restart held the same block twice — and both
-     * took the first address on a route and never the second, so one unreachable address stood for
-     * the whole channel.
+     * One method for all of them, because they differ only in what they ask for. The server and
+     * the machine's own routes are peers here: the order comes from the device's channel priority
+     * (or the session's selected channel), each driver declares whether it accepts the operation,
+     * and its endpoints come from the driver itself. The same rules apply everywhere — credential
+     * per daemon address when a daemon channel is tried, account proof of this request, and an
+     * unanswered address is a reason to try the next address/channel, while a refusal ends the
+     * carry.
      *
      * Returns the carry's own outcome, so a caller answers "what did the machine say" from what it
      * actually said rather than from which bucket the answer was filed in.
      */
-    private async carrySessionAction<T>(
-        sessionId: string,
+    private async carryChannelAction<T>(
+        sessionId: string | null,
         action: {
             operation: ChannelOperation;
-            path: string;
+            path?: string;
             /**
              * The machine to ask, when the caller knows it without the row — a queued deletion
              * outlives the local session, and the intent is where its owner is remembered.
@@ -7288,37 +7350,40 @@ class Sync {
             onServer?: () => Promise<T | null>;
         },
     ): Promise<CarryOutcome<T>> {
-        const machineId = action.machineId ?? getSession(sessionId)?.metadata?.machineId;
+        const machineId = action.machineId ?? (sessionId ? getSession(sessionId)?.metadata?.machineId : undefined);
         if (!machineId) {
             return { kind: 'refused', reason: 'unsupported', channel: null };
         }
         const machineKey = this.getMachineKey(machineId);
-        // The same decision the session's messages are read over, so an action goes the way the
-        // session is already being talked to — and the server is one of the channels here, not a
-        // special case bolted on outside: which channel carries it is `accepts` and the order, and
-        // a channel that fails is where the next one starts.
-        const preferred = this.preferredChannel(sessionId);
-        const enabled = this.daemonRoutesEnabled();
+        // The same decision the session's messages are read over, when there is a session; a
+        // machine action with no session yet (spawn) follows the device's channel order directly.
+        // The server is one of the channels here, not a special case bolted on outside: which
+        // channel carries it is `accepts` and the order, and a channel that fails is where the
+        // next one starts.
+        const preferred = sessionId ? this.preferredChannel(sessionId) : null;
+        const enabled = enabledChannels(this.channelPriority());
         // Structural, so it is decided before any attempt rather than answered by one: a server
-        // with no way to carry this action, and a machine this device holds no key for, are
-        // channels that were never candidates — and inventing an answer from them is how
-        // "refused via server" once said something no machine ever said.
+        // with no way to carry this action, a channel switched off, and a machine this device
+        // holds no key for are channels that were never candidates — and inventing an answer from
+        // them is how "refused via server" once said something no machine ever said.
         const drivers = this.channelDrivers().filter(
             (driver): driver is ChannelDriver =>
                 driver.channel === 'server'
-                    ? !!action.onServer
+                    ? enabled.server === true && !!action.onServer && driver.supports(action.operation)
                     : enabled[driver.channel as DaemonRoute] === true && !!machineKey,
         );
         // A real comparison: the preferred channel first, the rest in the order the device lists
         // them. `sort` needs an answer that does not depend on which side it is asked about.
-        const rank = (channel: SessionChannel): number => (channel === preferred ? 0 : 1);
-        const order = [...drivers].sort((a, b) => rank(a.channel) - rank(b.channel));
+        const rank = (channel: SessionChannel): number => (preferred !== null && channel === preferred ? 0 : 1);
+        const order = preferred === null
+            ? drivers
+            : [...drivers].sort((a, b) => rank(a.channel) - rank(b.channel));
 
         // Which channels this action will actually be offered to, and why — the list's answer and
         // this one are computed from different facts (reach vs usable addresses), and when they
         // disagree the action silently goes somewhere the screen never said it would.
         log.log(
-            `🔄 carry ${action.operation} ${sessionId}: preferred=${preferred}` +
+            `🔄 carry ${action.operation} ${sessionId ?? machineId}: preferred=${preferred ?? 'priority'}` +
             ` order=[${order.map((d) => d.channel).join('>')}]` +
             ` accepts=[${order.filter((d) => d.accepts(action.operation, machineId, Date.now())).map((d) => d.channel).join('>')}]` +
             ` machineKey=${machineKey ? 'yes' : 'no'}`
@@ -7429,12 +7494,14 @@ class Sync {
     }
 
     /**
-     * Starts a session on a machine, over whichever channel can carry it.
+     * Starts a session on a machine, over whichever channel carries it.
      *
-     * Spawn used to be server-only: the machine RPC was the only route, so a new session failed
-     * — with no id, after the daemon had already started the process — whenever the server
-     * channel was slow or down. The machine carries it now, with the server RPC kept as the
-     * fallback for older daemons and for a device holding no machine key.
+     * Every channel is a peer here: the machine's own routes and the server's RPC both name the
+     * same daemon action, are offered in the device's channel order, and are asked through the
+     * same carry as restart/control/delete. The server is not a separate fallback branch; it is
+     * the channel whose attempt forwards `spawn-happy-session` through the server socket, while
+     * a daemon channel posts the same fields to `/lan/spawn`. A refusal or malformed request ends
+     * the carry with the machine's answer; silence or an older daemon without the route moves on.
      */
     async spawnSessionOnMachine(options: SpawnSessionOptions): Promise<SpawnSessionResult> {
         // One id for this create action, repeated on every channel this call tries. The daemon
@@ -7442,78 +7509,110 @@ class Sync {
         // started cannot become a second session on the fallback.
         const spawnRequestId = options.spawnRequestId ?? randomUUID();
         const clientRequestId = options.clientRequestId ?? spawnRequestId;
-        const machineKey = this.getMachineKey(options.machineId);
-        const routes = this.daemonRoutesEnabled();
-        if (machineKey && (routes.lan || routes.relay)) {
-            const body = {
-                directory: options.directory,
-                spawnRequestId,
-                clientRequestId,
-                ...(options.approvedNewDirectoryCreation !== undefined
-                    ? { approvedNewDirectoryCreation: options.approvedNewDirectoryCreation }
-                    : {}),
-                ...(options.token ? { token: options.token } : {}),
-                ...(options.agent ? { agent: options.agent } : {}),
-                ...(options.environmentVariables ? { environmentVariables: options.environmentVariables } : {}),
-                ...(options.proxyViaRelay !== undefined ? { proxyViaRelay: options.proxyViaRelay } : {}),
-                ...(options.sandboxConfig ? { sandboxConfig: options.sandboxConfig } : {}),
-                ...(options.requiresDesktop ? { requiresDesktop: true } : {}),
-                // A machine that can answer before the server names the session should do so:
-                // without this the App waits its 30s for an id and the local-first start looks
-                // like a failed spawn.
-                expectAccepted: true,
-            };
-            const outcome = await this.carryAtDaemon<LanSpawnVerdict>({
-                machineId: options.machineId,
-                operation: 'spawn',
-                proofAction: { operation: 'spawn', target: options.directory },
-                run: (baseUrl, token, proof) => spawnSessionAt(baseUrl, token, body, proof ?? undefined),
-            });
-            log.log(`🔄 spawn ${options.directory}: ${outcome.kind}${outcome.kind === 'done' ? ` via ${outcome.channel}` : ''}`);
-            if (outcome.kind === 'done') {
-                const verdict = outcome.value;
-                switch (verdict.type) {
+        const body = {
+            directory: options.directory,
+            spawnRequestId,
+            clientRequestId,
+            ...(options.approvedNewDirectoryCreation !== undefined
+                ? { approvedNewDirectoryCreation: options.approvedNewDirectoryCreation }
+                : {}),
+            ...(options.token ? { token: options.token } : {}),
+            ...(options.agent ? { agent: options.agent } : {}),
+            ...(options.environmentVariables ? { environmentVariables: options.environmentVariables } : {}),
+            ...(options.proxyViaRelay !== undefined ? { proxyViaRelay: options.proxyViaRelay } : {}),
+            ...(options.sandboxConfig ? { sandboxConfig: options.sandboxConfig } : {}),
+            ...(options.requiresDesktop ? { requiresDesktop: true } : {}),
+            // A machine that can answer before the server names the session should do so:
+            // without this the App waits its 30s for an id and the local-first start looks
+            // like a failed spawn.
+            expectAccepted: true,
+        };
+        const outcome = await this.carryChannelAction<LanSpawnVerdict>(null, {
+            machineId: options.machineId,
+            operation: 'spawn',
+            proof: { operation: 'spawn', target: options.directory },
+            run: (baseUrl, token, proof) => spawnSessionAt(baseUrl, token, body, proof ?? undefined),
+            onServer: async () => {
+                const result = await machineSpawnNewSession({ ...options, spawnRequestId });
+                switch (result.type) {
                     case 'success':
-                        return { type: 'success', sessionId: verdict.sessionId };
+                        return { type: 'success', sessionId: result.sessionId };
+                    case 'accepted':
+                        return {
+                            type: 'accepted',
+                            ref: result.ref,
+                            tag: result.tag,
+                            ...(result.sessionUid ? { sessionUid: result.sessionUid } : {}),
+                            generation: result.generation,
+                            phase: result.phase,
+                        };
                     case 'requestToApproveDirectoryCreation':
-                        return { type: 'requestToApproveDirectoryCreation', directory: verdict.directory };
+                        return { type: 'requestToApproveDirectoryCreation', directory: result.directory };
                     case 'pending':
                         return {
                             type: 'pending',
-                            clientRequestId: verdict.clientRequestId,
-                            retryAfterMs: verdict.retryAfterMs,
-                        };
-                    case 'accepted':
-                        // Only produced for a caller that asks for it. The row is addressable by
-                        // uid right away; the server id arrives through the machine's sink and is
-                        // merged into the same row.
-                        return {
-                            type: 'accepted',
-                            ref: verdict.ref,
-                            tag: verdict.tag,
-                            ...(verdict.sessionUid ? { sessionUid: verdict.sessionUid } : {}),
-                            generation: verdict.generation,
-                            phase: verdict.phase,
+                            clientRequestId: result.clientRequestId,
+                            retryAfterMs: result.retryAfterMs,
                         };
                     case 'error':
-                        return { type: 'error', errorMessage: verdict.errorMessage };
+                        return { type: 'error', errorMessage: result.errorMessage };
                 }
+            },
+        });
+        log.log(`🔄 spawn ${options.directory}: ${outcome.kind}${outcome.kind === 'done' ? ` via ${outcome.channel}` : ''}`);
+        if (outcome.kind === 'done') {
+            const verdict = outcome.value;
+            switch (verdict.type) {
+                case 'success':
+                    return this.wakeSpawnedSessionSources({ type: 'success', sessionId: verdict.sessionId });
+                case 'requestToApproveDirectoryCreation':
+                    return { type: 'requestToApproveDirectoryCreation', directory: verdict.directory };
+                case 'pending':
+                    return {
+                        type: 'pending',
+                        clientRequestId: verdict.clientRequestId,
+                        retryAfterMs: verdict.retryAfterMs,
+                    };
+                case 'accepted':
+                    // Only produced for a caller that asks for it. The row is addressable by uid
+                    // right away; the server id arrives through the machine's sink and is merged
+                    // into the same row.
+                    return this.wakeSpawnedSessionSources({
+                        type: 'accepted',
+                        ref: verdict.ref,
+                        tag: verdict.tag,
+                        ...(verdict.sessionUid ? { sessionUid: verdict.sessionUid } : {}),
+                        generation: verdict.generation,
+                        phase: verdict.phase,
+                    });
+                case 'error':
+                    return { type: 'error', errorMessage: verdict.errorMessage };
             }
-            if (outcome.kind === 'refused' || outcome.kind === 'bad-request') {
-                // The machine answered. Asking the server too would at best be a second spawn,
-                // and at worst contradict the machine's own answer.
-                return {
-                    type: 'error',
-                    errorMessage: outcome.kind === 'bad-request'
-                        ? `the machine rejected the request: ${outcome.body ?? `HTTP ${outcome.status}`}`
-                        : 'the machine refused to start the session',
-                };
-            }
-            // absent (an older daemon with no spawn route) or unreachable: the server may still
-            // carry it. A spawn the machine performed whose answer was lost, then repeated on
-            // the server, is the known cost of a second route.
         }
-        return machineSpawnNewSession({ ...options, spawnRequestId });
+        if (outcome.kind === 'bad-request') {
+            return {
+                type: 'error',
+                errorMessage: `the machine rejected the request: ${outcome.body ?? `HTTP ${outcome.status}`}`,
+            };
+        }
+        if (outcome.kind === 'refused') {
+            return {
+                type: 'error',
+                errorMessage: outcome.reason === 'no-endpoint'
+                    ? 'the machine refused to start the session'
+                    : 'no enabled channel can start a session on this machine',
+            };
+        }
+        if (outcome.kind === 'unreachable') {
+            return {
+                type: 'error',
+                errorMessage: `Session spawning failed - could not reach ${options.machineId} on any channel`,
+            };
+        }
+        return {
+            type: 'error',
+            errorMessage: 'Session spawning failed - the machine does not support starting sessions',
+        };
     }
 
     /**
@@ -7606,10 +7705,9 @@ class Sync {
      * under way, and the next listing is what says so. `null` is kept for "no channel offered it".
      */
     async restartSession(sessionId: string, machineId: string, options?: RestartAsk): Promise<LanRestartVerdict | null> {
-        const machineKey = this.getMachineKey(machineId);
-        if (!machineKey) {
-            return null;
-        }
+        // No early machine-key guard: the machine's own channels need it, the server channel does
+        // not, and `carryChannelAction` filters channels by what each can carry. The server is a
+        // peer route for this action, not a fallback outside the channel layer.
         // The profile as it is *now*, not as the last user message left it. A restart is asked for
         // after an edit (a new route, a new login) and before any message exists to carry it; the
         // daemon can only recover the older copy. Sending the current one is what makes a restart
@@ -7627,7 +7725,7 @@ class Sync {
         // pinned to one channel is restarted on it, and one the App is reading over the LAN is
         // restarted there. The server carries it too, when no machine channel answered first — an
         // answer from the machine ends the carry and is reported, not routed around.
-        const outcome = await this.carrySessionAction<LanRestartVerdict>(sessionId, {
+        const outcome = await this.carryChannelAction<LanRestartVerdict>(sessionId, {
             operation: 'restart',
             path: `/lan/sessions/${encodeURIComponent(sessionId)}/restart`,
             proof: { operation: 'restart', target: sessionId },
@@ -7823,7 +7921,7 @@ class Sync {
      * projects is different now — a session created or deleted — and the App's answer is to read
      * that state, which is the same read every other path uses.
      */
-    private refreshRosterSoon(): void {
+    private refreshRosterSoon(delayMs: number = Sync.ROSTER_REFRESH_DEBOUNCE_MS): void {
         if (this.rosterRefreshTimer) {
             return;
         }
@@ -7832,7 +7930,58 @@ class Sync {
             void this.fetchSessionListFromDaemons().catch((error) => {
                 log.log(`📡 fetchSessions: roster after a machine's log move failed: ${String(error)}`);
             });
-        }, Sync.ROSTER_REFRESH_DEBOUNCE_MS);
+        }, delayMs);
+    }
+
+    /**
+     * Tells the channel layer that a spawn has just happened.
+     *
+     * A screen that has a session id should not have to know which channel will list the row.
+     * The machine's own roster is the fast source and needs no server; the server list is only
+     * invalidated as a backstop for an older daemon that answered with a server id after creating
+     * the session itself.
+     */
+    private wakeSpawnedSessionSources(result: SpawnSessionResult): SpawnSessionResult {
+        if (result.type === 'accepted') {
+            this.refreshRosterSoon(0);
+        } else if (result.type === 'success') {
+            this.refreshRosterSoon(0);
+            this.sessionsSync.invalidate();
+        }
+        return result;
+    }
+
+    /**
+     * Waits until a freshly spawned session is usable: its row is in the store and its session
+     * key is known. Channel choice stays in the drivers — the spawn call already woke them, and
+     * readiness is read from the same local store every screen reads. A row that arrived without
+     * its key asks the session's own daemon channel; the server list is only a delayed backstop.
+     */
+    async waitForSessionReady(sessionId: string, timeoutMs: number = 15_000): Promise<boolean> {
+        const startedAt = Date.now();
+        const deadline = startedAt + timeoutMs;
+        let askedDaemon = false;
+        let askedRoster = false;
+        const ready = () => getSession(sessionId) !== undefined
+            && this.encryption.getSessionEncryption(sessionId) != null;
+        while (Date.now() < deadline) {
+            if (ready()) return true;
+            const elapsed = Date.now() - startedAt;
+            if (!askedDaemon && getSession(sessionId) !== undefined && elapsed >= 250) {
+                askedDaemon = true;
+                await this.fetchSessionFromDaemon(sessionId).catch(() => null);
+                if (ready()) return true;
+            }
+            // The machine's log is the source for a session it created; its LAN/relay roster is
+            // fast. Only if that has still not produced a row do we ask the machines once more —
+            // the server list is never part of this wait.
+            if (!askedRoster && elapsed >= 1_500) {
+                askedRoster = true;
+                this.refreshRosterSoon(0);
+            }
+            await new Promise((resolve) => setTimeout(resolve, 100));
+        }
+        return ready();
     }
 
     /**
@@ -8466,23 +8615,28 @@ class Sync {
         if (override) {
             return [override, 'pinned'];
         }
+        const priority = this.channelPriority();
+        // The server is a peer channel: these structural answers only fall back to it while it is
+        // enabled and in the device's order. With the server switched off, the first enabled
+        // channel is the one that gets to answer (or fail), exactly as in the daemon-absent path.
+        const fallback: SessionChannel = enabledChannels(priority).server ? 'server' : priority[0];
         const session = getSession(sessionId);
         // A session that never declared the capability is running a build that cannot serve the LAN
         // at all: it keeps no message log for the LAN to read, and it cannot take a message
         // delivered back over it. Preferring the LAN for one would show an empty session and
         // swallow sends, so an undeclared session stays on the server until it restarts.
         if (!session) {
-            return ['server', 'session-not-loaded'];
+            return [fallback, 'session-not-loaded'];
         }
         if (!session.agentState?.lanSocket) {
-            return ['server', 'not-declared'];
+            return [fallback, 'not-declared'];
         }
         const machineId = session.metadata?.machineId;
         if (!machineId) {
-            return ['server', 'no-machine-id'];
+            return [fallback, 'no-machine-id'];
         }
         if (!this.getMachineKey(machineId)) {
-            return ['server', 'no-machine-key'];
+            return [fallback, 'no-machine-key'];
         }
         // The three channels are peers, ordered by the (debug-configurable) priority list; a
         // channel that is switched off is simply not in it.
@@ -8496,13 +8650,12 @@ class Sync {
         // until that failure ages out. Anything else puts a WiFi icon on a device that never
         // found a daemon on its network.
         const state = storage.getState();
-        const priority = this.channelPriority();
         const unavailableUntil = this.daemonSessionUnavailable.get(sessionId);
         if (unavailableUntil !== undefined) {
             if (unavailableUntil > Date.now()) {
                 // The machine has no log for this session right now. The server holds the same
                 // conversation; asking the daemon again this tick would only repeat the 404.
-                return [enabledChannels(priority).server ? 'server' : priority[0], 'daemon-absent'];
+                return [fallback, 'daemon-absent'];
             }
             this.daemonSessionUnavailable.delete(sessionId);
         }
@@ -8520,7 +8673,7 @@ class Sync {
             // came from — rather than being labelled with a channel that was never established.
             // Unless the server is switched off, in which case that path is not this App's to
             // take either: the session is simply unreachable, and says so.
-            return [enabledChannels(priority).server ? 'server' : priority[0], 'not-on-network'];
+            return [fallback, 'not-on-network'];
         }
         if (channel === 'lan') {
             return ['lan', 'reachable'];

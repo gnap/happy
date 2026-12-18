@@ -79,7 +79,7 @@ export function sessionSiblingSnapshot(session: Session): SessionSiblingSnapshot
         ...(mode.maxMode !== undefined ? { maxMode: mode.maxMode } : {}),
         ...(mode.effort !== undefined ? { effort: mode.effort } : {}),
         sandboxIsolation: sandboxIsolationOfSession(session),
-        profileId: session.profileId ?? null,
+        profileId: session.profileId ?? metadata?.profileId ?? null,
     };
 }
 
@@ -150,4 +150,77 @@ export function buildComposerDataFromSession(session: Session): NewSessionData {
         sandboxIsolation: snapshot.sandboxIsolation,
         profileId: snapshot.profileId,
     };
+}
+
+
+/**
+ * A chat that is being started beside another one, while its row is still in flight.
+ *
+ * `baseline` is the checkout's tabs at the moment `+` was pressed. When a tab outside that set
+ * appears, the real chat has arrived and the placeholder must give way to it rather than sit
+ * beside it as a second, spinning tab. `targets` are the names the spawn answer published for
+ * the same row (uid, tag, server id), so the placeholder retires even if the row was already
+ * listed under one of them before the answer came back.
+ */
+export interface PendingSiblingStart {
+    baseline: readonly string[];
+    targets: readonly string[];
+}
+
+type SiblingSessionIdentity = Pick<Session, 'id'>
+    & Partial<Pick<Session, 'sessionUid' | 'daemonTag' | 'serverSessionId'>>;
+
+/** Whether a row is one the spawn answer named, under any of its identities. */
+export function sessionMatchesSiblingTargets(
+    session: SiblingSessionIdentity,
+    targets: readonly string[],
+): boolean {
+    return targets.some((target) => target.length > 0 && (
+        session.id === target
+        || session.sessionUid === target
+        || session.daemonTag === target
+        || session.serverSessionId === target
+    ));
+}
+
+/** Whether the pending placeholder has a real tab to stand down for. */
+export function pendingSiblingResolved(
+    pending: PendingSiblingStart | null | undefined,
+    sessions: readonly SiblingSessionIdentity[],
+): boolean {
+    if (!pending) return false;
+    const baseline = new Set(pending.baseline);
+    return sessions.some((session) => (
+        sessionMatchesSiblingTargets(session, pending.targets)
+        || (pending.baseline.length > 0 && !baseline.has(session.id))
+    ));
+}
+
+/**
+ * The row a spawn answer produced, from the sessions the App holds.
+ *
+ * The answer's names are tried first. Some daemons answer before their roster has the new row, and
+ * some rows are folded under a uid while the answer carries the server's name; the checkout's
+ * previous tab ids and the source's checkout keep a late arrival from being mistaken for another
+ * chat.
+ */
+export function findSpawnedSiblingSession(
+    sessions: readonly Session[],
+    pending: PendingSiblingStart,
+    source: Pick<Session, 'id' | 'metadata'>,
+    notBefore?: number,
+): Session | undefined {
+    const byIdentity = sessions.find((session) => sessionMatchesSiblingTargets(session, pending.targets));
+    if (byIdentity) return byIdentity;
+    const known = new Set(pending.baseline);
+    known.add(source.id);
+    const machineId = source.metadata?.machineId;
+    const path = source.metadata?.path;
+    if (!machineId || !path) return undefined;
+    return sessions.find((session) => (
+        !known.has(session.id)
+        && session.metadata?.machineId === machineId
+        && session.metadata?.path === path
+        && (notBefore === undefined || (session.createdAt ?? 0) >= notBefore)
+    ));
 }

@@ -2,7 +2,7 @@ import * as React from 'react';
 import { useRouter } from 'expo-router';
 import { Modal } from '@/modal';
 import { t } from '@/text';
-import { getSession, storage } from '@/sync/storage';
+import { getSession, getSessions, storage } from '@/sync/storage';
 import { sync } from '@/sync/sync';
 import type { Session } from '@/sync/storageTypes';
 import type { SpawnSessionOptions } from '@/sync/ops';
@@ -11,11 +11,15 @@ import { storeTempData } from '@/utils/tempDataStore';
 import {
     buildComposerDataFromSession,
     buildSiblingSpawnOptions,
+    findSpawnedSiblingSession,
     sessionSiblingSnapshot,
+    type PendingSiblingStart,
 } from '@/utils/siblingSession';
 
 /** Put the chat's chosen modes onto the freshly spawned row so its first turn looks like the source. */
 function applySpawnedSessionConfig(sessionId: string, source: Session): void {
+    // The row may have arrived under a uid while the spawn answer carried a server id (or the
+    // reverse). Refuse nothing silently: the caller has just resolved this id from the store.
     if (!getSession(sessionId)) return;
     const snapshot = sessionSiblingSnapshot(source);
     const state = storage.getState();
@@ -60,16 +64,24 @@ async function spawnWithPendingRetry(options: SpawnSessionOptions) {
 export function useStartSiblingSession(
     session: Session | null | undefined,
     openSession: (sessionId: string) => void,
+    knownSessionIds: readonly string[] = [],
 ) {
     const router = useRouter();
-    const [starting, setStarting] = React.useState(false);
+    const [pending, setPending] = React.useState<PendingSiblingStart | null>(null);
     const startingRef = React.useRef(false);
+    // Read at the press rather than kept in the callback's dependencies: the tab strip passes a
+    // fresh array every render and should not have its `onAdd` invalidated for that.
+    const knownSessionIdsRef = React.useRef(knownSessionIds);
+    knownSessionIdsRef.current = knownSessionIds;
 
     const startSibling = React.useCallback(async () => {
         if (!session || startingRef.current) return;
         const source = session;
+        const startedAt = Date.now();
+        const baseline = Array.from(new Set(knownSessionIdsRef.current));
+        const pendingStart: PendingSiblingStart = { baseline, targets: [] };
         startingRef.current = true;
-        setStarting(true);
+        setPending(pendingStart);
         try {
             const profiles = storage.getState().settings.profiles ?? [];
             const options = buildSiblingSpawnOptions(source, profiles);
@@ -86,24 +98,44 @@ export function useStartSiblingSession(
                 // answering a request it should not have received.
                 throw new Error(t('newSession.failedToStart'));
             }
-            const sessionId = result.type === 'success'
-                ? result.sessionId
-                : (result.sessionUid ?? result.tag);
-            if (!sessionId) {
+            const targets = Array.from(new Set(
+                (result.type === 'success'
+                    ? [result.sessionId]
+                    : [result.sessionUid, result.tag, result.ref])
+                    .filter((id): id is string => typeof id === 'string' && id.length > 0),
+            ));
+            if (targets.length === 0) {
                 throw new Error(t('newSession.failedToStart'));
             }
-            for (let attempt = 0; attempt < 10; attempt += 1) {
-                await sync.fetchSessionListFromDaemons().catch(() => 0);
-                await sync.refreshSessions();
-                if (getSession(sessionId)) break;
-                await delay(500);
+            const pendingWithTargets: PendingSiblingStart = { baseline, targets };
+            setPending(pendingWithTargets);
+
+            // Channel choice and listing belong to the sync drivers: the spawn call above already
+            // woke them, so this hook only watches the local read model for the row. No channel
+            // fetch is awaited here — the server list alone can take 18-85s, which used to keep
+            // the placeholder spinning after the daemon had answered.
+            const deadline = Date.now() + 20_000;
+            let target: Session | undefined;
+            while (Date.now() < deadline) {
+                target = findSpawnedSiblingSession(
+                    Object.values(getSessions()),
+                    pendingWithTargets,
+                    source,
+                    startedAt - 5_000,
+                );
+                if (target) break;
+                await delay(100);
             }
-            if (!getSession(sessionId)) {
+            if (!target) {
                 Modal.alert(t('common.success'), t('newSession.sessionCreatedPending'));
                 return;
             }
-            applySpawnedSessionConfig(sessionId, source);
-            openSession(sessionId);
+            applySpawnedSessionConfig(target.id, source);
+            // Drop the placeholder before asking the route to move: the real tab is already in
+            // the strip, and leaving both on screen for even a frame reads as two new chats.
+            startingRef.current = false;
+            setPending(null);
+            openSession(target.id);
         } catch (error) {
             console.error('Failed to start sibling session', error);
             const message = error instanceof Error && error.message
@@ -112,7 +144,7 @@ export function useStartSiblingSession(
             Modal.alert(t('common.error'), message);
         } finally {
             startingRef.current = false;
-            setStarting(false);
+            setPending(null);
         }
     }, [session, openSession]);
 
@@ -128,5 +160,5 @@ export function useStartSiblingSession(
         router.push(`/new?${query}`);
     }, [session, router]);
 
-    return { startSibling, openComposer, starting };
+    return { startSibling, openComposer, starting: pending !== null, pending };
 }

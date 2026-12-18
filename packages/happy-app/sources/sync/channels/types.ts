@@ -77,10 +77,11 @@ export type ChannelMachineReport = {
 /**
  * Something the App asks a channel to do.
  *
- * Declared per channel rather than assumed, because the channels genuinely differ and the
- * difference is not a defect to be smoothed over: a machine's own channels can read its sessions,
- * carry a message and restart a process, while *starting* a session is an RPC the server forwards
- * to the daemon — the daemon's own API refuses it, by design and with a test that says so.
+ * Declared per channel rather than assumed. The server and the machine's own channels are peers
+ * here: each channel names what it can carry, and any operation a channel does not support is
+ * absent from the candidates before an attempt is made. Starting a session is carried both by the
+ * daemon's own routes and by the server RPC that forwards the same action; neither is a special
+ * case outside the channel layer.
  *
  * Naming the operations is what turns "this only works over the server" from something each call
  * site discovers by failing into something the App can say before it tries.
@@ -106,6 +107,8 @@ export type ChannelOperation =
     | 'stop'
     /** Run something inside a session — a shell command, a file operation. */
     | 'exec'
+    /** A request/response session RPC (bash, files, ripgrep, communication, switch). */
+    | 'rpc'
     /** Install/read a cross-daemon link; only the machine's own channels can carry it. */
     | 'federation';
 

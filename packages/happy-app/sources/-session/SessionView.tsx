@@ -22,6 +22,7 @@ import { useDraft } from '@/hooks/useDraft';
 import { useActivityRailVisible } from '@/hooks/useActivityRail';
 import { useStartSiblingSession } from '@/hooks/useStartSiblingSession';
 import { useArchiveCheckoutTab } from '@/hooks/useArchiveCheckoutTab';
+import { pendingSiblingResolved } from '@/utils/siblingSession';
 import { Modal } from '@/modal';
 import { gitStatusSync } from '@/sync/gitStatusSync';
 import { sessionAbort } from '@/sync/ops';
@@ -138,11 +139,18 @@ export const SessionView = React.memo((props: { id: string }) => {
         startSibling,
         openComposer,
         starting: startingSibling,
-    } = useStartSiblingSession(session, openSessionInPlace);
+        pending: pendingSibling,
+    } = useStartSiblingSession(session, openSessionInPlace, checkoutTabs.map((chat) => chat.session.id));
     const {
         visibleTabs: checkoutTabsVisible,
         requestArchive: requestArchiveTab,
     } = useArchiveCheckoutTab(sessionId, checkoutTabs, openSessionInPlace);
+    // The placeholder stands in only until the real tab lands; a tab outside the checkout's
+    // baseline is that row, even before the hook has caught up with it.
+    const showPendingSibling = startingSibling && !pendingSiblingResolved(
+        pendingSibling,
+        checkoutTabs.map((chat) => chat.session),
+    );
     const headerHeight = useHeaderHeight();
     const showWorktreeTabs = !hideHeader && sessionListGrouping === 'project' && checkoutLocation !== null && checkoutTabs.length > 0;
     const tabStripHeight = showWorktreeTabs ? WORKTREE_TAB_STRIP_HEIGHT : 0;
@@ -410,7 +418,7 @@ export const SessionView = React.memo((props: { id: string }) => {
                             onTabLongPress={requestArchiveTab}
                             onAdd={startSibling}
                             onAddLongPress={openComposer}
-                            adding={startingSibling}
+                            adding={showPendingSibling}
                         />
                     )}
                     {/* Voice status bar below header - not on tablet (shown in sidebar) */}
