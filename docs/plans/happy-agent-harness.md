@@ -293,11 +293,20 @@ daemon 的轮询仍能工作（无 push 时最多等 30s，旧 relay 无 vault �
     machine key 与 wrapped key（避免 stale relay 目录重新加回），并触发 republish；
   - 旧 App 快照不含 payload `machineKeys` 时，新 App 的 `matchesLocal`/`coversLocal` 均判 false，
     会重发恢复 wraps；新增持久化解析/脏数据测试。
+- **local-first 重启身份继承**（`feature/cursor-agent` `eae9a37e6`）：
+  - 重启后的 local-first 进程在 server 不可达/尚未 adoption 时只上报 uid，daemon 之前不认旧
+    server id，LAN 发送报 `no live session socket`，并发 restart-session 还会与新进程抢
+    SQLite lock（`AgentSQLiteDatabaseLockedError`）；
+  - webhook 现在从持久化记录继承 `serverSessionId`（`serverSessionIdForWebhook`），LAN 发送和
+    restart-session 立即按旧 server id / sessionTag 命中活跃进程；`performRestart` 增加按 tag
+    兜底终止同 lineage 活跃进程；
+  - `sessionTag.test.ts` 新增继承/显式 id 单测，9 passed。
 - **验证**：CLI `src/happy-agent` 83 passed / 1 skipped；App `yarn typecheck` 与
   `profileVault`/`persistence` 12 passed。
 - **Deploy（2026-12-18）**：`0.14.0-842d0906` 已构建并部署到本机、spark-3fbc、clawbox-05、
-  pinecone-01；四台 daemon 均重启到该版本、bridge 自动替换，日志确认
-  `profile-vault loaded version=... profiles=8`；每台主机构建日志均显示 patch 增量应用 1 个 section。
+  pinecone-01；随后 `0.14.0-eae9a37e`（含重启身份继承）再次部署到四台；四台 daemon 均重启到
+  最新版本、bridge 自动替换，日志确认 `profile-vault loaded version=... profiles=8`；每台主机
+  构建日志均显示 patch 增量应用 1 个 section。
 
 ### 剩余 scope
 
