@@ -9037,8 +9037,15 @@ class Sync {
         const statusWatch = hub.onStatus((connected) => {
             storage.getState().setRelayHubConnected(connected);
         });
+        const vaultWatch = hub.onVaultUpdated(() => {
+            // Any publisher can move a snapshot — including an older App that omitted daemon
+            // wraps it could not see. Forget the memoized local signature so the next publish
+            // fetches the relay copy and restores whatever is missing from this device's cache.
+            this.profileVaultSignature = null;
+            this.scheduleProfileVaultPublish(250);
+        });
         const machinesWatch = this.relayHubWatch;
-        this.relayHubWatch = () => { machinesWatch(); statusWatch(); };
+        this.relayHubWatch = () => { machinesWatch(); statusWatch(); vaultWatch(); };
         hub.connect();
         log.log(`🔁 relay hub connecting to ${endpoint}`);
     }

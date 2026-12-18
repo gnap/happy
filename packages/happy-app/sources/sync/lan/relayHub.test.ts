@@ -406,3 +406,18 @@ describe('RelayHub', () => {
         expect(closed).toEqual([-1, 4502]);
     });
 });
+
+describe('relay hub vault updates', () => {
+    it('delivers vault-updated to listeners and can unsubscribe', () => {
+        const { hub, socket } = hubWith();
+        socket.accept();
+        let updates = 0;
+        const off = hub.onVaultUpdated(() => { updates += 1; });
+        socket.deliver({ t: 'vault-updated' });
+        expect(updates).toBe(1);
+        off();
+        socket.deliver({ t: 'vault-updated' });
+        expect(updates).toBe(1);
+        hub.close();
+    });
+});
