@@ -568,6 +568,128 @@ fn navigate_login_window(app: &AppHandle, url: tauri::Url) {
     }
 }
 
+/// Hosts Google uses for its OAuth flow. Google refuses embedded webviews for sign-in and shows
+/// a JavaScript-required page there, so those navigations must leave for a real browser.
+fn is_google_signin_url(url: &tauri::Url) -> bool {
+    let Some(host) = url.host_str() else { return false; };
+    let host = host.to_ascii_lowercase();
+    host == "accounts.google.com"
+        || host == "myaccount.google.com"
+        || host == "accounts.googleusercontent.com"
+}
+
+fn find_chrome() -> Option<PathBuf> {
+    if let Ok(explicit) = std::env::var("HAPPY_CHROME_BIN") {
+        let path = PathBuf::from(explicit);
+        if is_executable(&path) {
+            return Some(path);
+        }
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let home = std::env::var("HOME").unwrap_or_default();
+        for candidate in [
+            "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome".to_string(),
+            format!("{home}/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"),
+            "/Applications/Chromium.app/Contents/MacOS/Chromium".to_string(),
+        ] {
+            let path = PathBuf::from(candidate);
+            if is_executable(&path) {
+                return Some(path);
+            }
+        }
+    }
+    #[cfg(target_os = "linux")]
+    {
+        for name in ["google-chrome", "google-chrome-stable", "chromium", "chromium-browser"] {
+            if let Ok(path) = std::env::var("PATH") {
+                for dir in path.split(':').filter(|dir| !dir.is_empty()) {
+                    let candidate = Path::new(dir).join(name);
+                    if is_executable(&candidate) {
+                        return Some(candidate);
+                    }
+                }
+            }
+        }
+    }
+    #[cfg(target_os = "windows")]
+    {
+        let candidates = [
+            std::env::var("PROGRAMFILES").map(|root| PathBuf::from(root).join("Google/Chrome/Application/chrome.exe")),
+            std::env::var("PROGRAMFILES(X86)").map(|root| PathBuf::from(root).join("Google/Chrome/Application/chrome.exe")),
+            std::env::var("LOCALAPPDATA").map(|root| PathBuf::from(root).join("Google/Chrome/Application/chrome.exe")),
+        ];
+        for path in candidates.into_iter().flatten() {
+            if is_executable(&path) {
+                return Some(path);
+            }
+        }
+    }
+    None
+}
+
+/// Opens a URL in the system browser. Chrome gets a throw-away profile plus the sign-in route's
+/// proxy so its egress matches the CLI's polling instead of leaving by another address.
+fn open_external_browser(url: &str, proxy_url: Option<&str>) -> Result<(), String> {
+    if let Some(chrome) = find_chrome() {
+        let profile = std::env::temp_dir().join(format!(
+            "happy-codex-login-{}-{}",
+            std::process::id(),
+            now_ms()
+        ));
+        fs::create_dir_all(&profile).map_err(|error| format!("could not create browser profile: {error}"))?;
+        let mut command = Command::new(chrome);
+        command
+            .arg(format!("--user-data-dir={}", profile.display()))
+            .arg("--no-first-run")
+            .arg("--no-default-browser-check")
+            .arg("--new-window");
+        if let Some(proxy) = proxy_url.filter(|value| !value.trim().is_empty()) {
+            // Keep the browser's egress on the same route as the CLI's device-code polling.
+            command.arg(format!("--proxy-server={proxy}"));
+        }
+        command
+            .arg(url)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .map_err(|error| format!("could not open browser: {error}"))?;
+        return Ok(());
+    }
+    #[cfg(target_os = "macos")]
+    let mut command = {
+        let mut command = Command::new("open");
+        command.arg(url);
+        command
+    };
+    #[cfg(target_os = "linux")]
+    let mut command = {
+        let mut command = Command::new("xdg-open");
+        command.arg(url);
+        command
+    };
+    #[cfg(target_os = "windows")]
+    let mut command = {
+        let mut command = Command::new("cmd");
+        command.args(["/C", "start", "", url]);
+        command
+    };
+    command
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .map_err(|error| format!("could not open browser: {error}"))?;
+    Ok(())
+}
+
+fn leave_for_external_sign_in(app: &AppHandle, device_url: &str, proxy_url: Option<&str>) -> bool {
+    let _ = open_external_browser(device_url, proxy_url);
+    close_login_window(app);
+    false
+}
+
 #[tauri::command]
 pub fn codex_login_open_window(
     app: AppHandle,
@@ -587,17 +709,39 @@ pub fn codex_login_open_window(
         None => "Sign in to Codex".to_string(),
     };
     let app_for_links = app.clone();
+    let app_for_navigation = app.clone();
+    let device_url_for_links = url.clone();
+    let device_url_for_navigation = url.clone();
+    let proxy_for_links = proxy_url.clone();
+    let proxy_for_navigation = proxy_url.clone();
     let mut builder = tauri::WebviewWindowBuilder::new(&app, LOGIN_WINDOW, tauri::WebviewUrl::External(target))
         .title(title)
         .inner_size(520.0, 780.0)
         .min_inner_size(380.0, 520.0)
         .center()
         .incognito(true)
-        .on_navigation(allowed_login_url)
+        .on_navigation(move |url| {
+            if is_google_signin_url(url) {
+                return leave_for_external_sign_in(
+                    &app_for_navigation,
+                    &device_url_for_navigation,
+                    proxy_for_navigation.as_deref(),
+                );
+            }
+            allowed_login_url(url)
+        })
         // A link that asks for a new window (the consent page's Security Settings link does) is
         // loaded in this same window: denying it without a destination is why the click did
         // nothing, and a system-browser tab would leave by a different route than the login.
         .on_new_window(move |url, _features| {
+            if is_google_signin_url(&url) {
+                leave_for_external_sign_in(
+                    &app_for_links,
+                    &device_url_for_links,
+                    proxy_for_links.as_deref(),
+                );
+                return tauri::webview::NewWindowResponse::Deny;
+            }
             navigate_login_window(&app_for_links, url);
             tauri::webview::NewWindowResponse::Deny
         });
@@ -657,6 +801,16 @@ mod tests {
         let text = "Open https://chatgpt.com/codex/device and enter the code shown above\n";
         let (_, code) = parse_login_output(text).expect("url");
         assert_eq!(code, None);
+    }
+
+    #[test]
+    fn detects_google_signin_hosts_only() {
+        let google: tauri::Url = "https://accounts.google.com/o/oauth2/v2/auth?x=1".parse().unwrap();
+        assert!(is_google_signin_url(&google));
+        let openai: tauri::Url = "https://auth.openai.com/codex/device".parse().unwrap();
+        assert!(!is_google_signin_url(&openai));
+        let lookalike: tauri::Url = "https://accounts.google.com.evil.test/".parse().unwrap();
+        assert!(!is_google_signin_url(&lookalike));
     }
 
     #[test]
