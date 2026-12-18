@@ -216,8 +216,8 @@ daemon 的轮询仍能工作（无 push 时最多等 30s，旧 relay 无 vault �
   的具体模型。消息 metadata 的模型目录也会迁移为档位目录。
 - **验证**：CLI `modelTiers`、`harnessEnv`、`runHappyAgent` 集成与 Codex `modelTiers` 测试通过
   （`src/happy-agent` + `src/codex` 共 138 passed）；App `modelModeOptions`、`messageMeta` 测试
-  通过；CLI/App typecheck 通过。CLI 部分已提交并推送到 `feature/cursor-agent` 的 `442a46807`；
-  App 侧改动仍在 wip 工作区待提交。
+  通过；CLI/App typecheck 通过。CLI 已提交到 `feature/cursor-agent` 的 `442a46807`；App 已提交到
+  `wip/device-debug-cache` 的 `2ba7b30b7` 并合并到 `happy-cursor-ios`。
 
 ### 已落地（2026-12-17，bridge 旧进程替换）
 
@@ -231,15 +231,57 @@ daemon 的轮询仍能工作（无 push 时最多等 30s，旧 relay 无 vault �
   `73f3482a-a40f-490b-b3b3-eded1e89bc4b`），双向 bridge 消息收发验证通过。
 - 同时已把 wip 的 `2de155a1a` 同步到 feature（`3f04eef85`），feature 已推送到 `0b4d40bd3`。
 
+### 已落地（2026-12-18，happy-agent 反馈修复、vault 发布稳定、Tauri Codex 登录）
+
+- **happy-agent provider / 模型修复**（`feature/cursor-agent` `8026c2003`，合并进
+  `feature/cursor-agent` 的 `13dcadab2`）：
+  - Codex 按所选模型经 `providerForModel` 创建新 provider，修复切换 `sol`/`astra` 等档位时报
+    `requires a model configuration supplied when the session is created`；
+  - 增加 `patches/@slopus+happy-providers+0.0.61.patch`：Claude thinking block 缺
+    `signature`/`thinking` 时安全兜底（修复 GLM `outputBlock.reasoning.length` 崩溃），以及
+    Codex `refreshCodexAuthFile` 刷新前 `realpath` 跟随 symlink，避免重命名替换 `auth.json`
+    symlink 后丢失轮换的 refresh token；
+  - 移除 happy-agent 每 80ms 的文本 flush 定时器，改为按完整 text/reasoning block 发送，
+    避免新 iOS 等不合并连续 text envelope 的客户端把回复拆成多行；
+  - 验证：`src/happy-agent` 76 passed / 1 skipped，CLI typecheck 通过。
+- **Vault 发布去抖**（`wip/device-debug-cache` `365e831b1`，合并到 feature / iOS）：
+  - App 缓存每台 daemon 已验证的 vault key，并新增 `vaultSnapshotCoversLocal`；relay 快照
+    已覆盖本地 recipients 时跳过重发，目录短暂掉线/daemon 重连不再缩小 wrap 集合并
+    推高 vault version；
+  - `profileVault.test.ts` 10 passed，App typecheck 通过。
+- **Tauri Codex 登录 Google SSO 兼容**（`wip/device-debug-cache` `69867bba2`，合并到 feature / iOS）：
+  - Google 拒绝在 embedded WebView 里完成 OAuth；Tauri 登录窗口在导航到 Google 登录域名时
+    改为用独立临时 profile 的 Chrome 打开 device-auth URL，并携带 profile 的 route proxy
+    (`--proxy-server=http://127.0.0.1:<port>`)；若找不到 Chrome 再回退系统浏览器；
+  - URL 与 proxy 在创建登录窗口时捕获进导航闭包，避免 `codex_login_finish` 提前 take 状态
+    导致回退默认浏览器（Firefox）且丢代理；
+  - `cargo test codex_login` 6 passed；Tauri dev watcher 已重建验证。
+- **Vault rollout / daemon 部署进展**：
+  - 本机、spark-3fbc、clawbox-05、pinecone-01 均已部署
+    `feature/cursor-agent` 的 `0.14.0-0b4d40bd3`；clawbox/spark 的旧 bridge 已自动替换；
+  - pinecone-01 补齐 `encryption.signPublicKey`、`HAPPY_RELAY_URL` 与 `HAPPY_LAN_ENABLED=1`，
+    已生成 vault-key 并由 App 补 wrap，日志确认 `profile-vault loaded version=53 profiles=8`；
+  - 生产 relay 已移除 `RELAY_VAULT_ALLOW_UNSIGNED_READS=1` 并重启，strict 读取验证通过
+    （未签名 GET `/vault/...` 401，本机/spark/clawbox 均成功刷新到新版本）；
+  - zw10g0525 不可达，按决定忽略。
+- **App 分支同步**：`wip/device-debug-cache` 已合并到 `feature/cursor-agent`（`13dcadab2`）和
+  `happy-cursor-ios`（`e584ea3d6`）并推送。
+- **已知非代码问题**：`Codex (Vendor6)` 登录凭据需在 App 中重新登录；DeepSeek profile 曾返回
+  DeepSeek 接口 `402 Insufficient Balance`（账号余额）；均不阻塞代码。
+
 ### 剩余 scope
 
 代码层已没有必做项。此前列出的 **OS keychain 迁移明确不做**：部署环境不限于 macOS，Linux
 上没有对应价值；保留 daemon 本机 X25519 keypair（`~/.happy/vault-key` 0600）作为跨平台方案。
-剩余仅是上方 vault rollout 的部署顺序与旧 App 边界说明，以及：
-- 部署重启 daemon 以加载 `feature/cursor-agent` 最新 bundle `0.14.0-0b4d40bd3`
-  （包含 `3f04eef85`、`442a46807`、`0b4d40bd3`；当前运行中的 daemon 仍是
-  `0.14.0-b7c0603d3`）；
-- App 侧抽象模型档位改动仍在 wip 工作区，待提交/发版。
+Vault rollout 的过渡开关已关闭；剩余是：
+- **部署 daemon 最新构建**：在 `feature/cursor-agent` `13dcadab2` 重建并更新各主机 daemon
+  （目前各主机运行 `0.14.0-0b4d40bd3`；新提交包含 `8026c2003` 的 happy-agent 修复与
+  provider patch，部署时需确保主机应用 `patches/@slopus+happy-providers+0.0.61.patch`）；
+- **App 发版**：vault 去抖、Tauri Codex 登录兼容、模型档位等 App 改动已在
+  `happy-cursor-ios`（`e584ea3d6`），按发版节奏覆盖即可；
+- **残余边界**：旧 App 本地尚未同步的 profile 编辑不会被 vault 优先路径看到，settings 同步后收敛；
+- **不可达**：zw10g0525 不处理；
+- 账号凭据/余额问题（Codex Vendor6 重新登录、DeepSeek 余额）由账号侧解决。
 
 ### 设计：relay 版本化 profile vault + 子 agent profile 选择
 
