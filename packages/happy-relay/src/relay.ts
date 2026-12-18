@@ -28,6 +28,7 @@ import { mkdirSync, writeFileSync } from 'node:fs';
 import { connect as connectTcp, type Socket as TcpSocket } from 'node:net';
 import { parseSocks5Url, socks5Connect, type Socks5Endpoint } from './socks5';
 import { isVaultEnvelope, VaultStore, VAULT_ID_RE, vaultIdOf, verifyVaultProof, verifyVaultReadProof } from './vault';
+import { isKvEnvelope, KvStore, KV_KEY_RE, KV_VAULT_RE, verifyKvProof, verifyKvReadProof } from './kv';
 
 export const REGISTER_CONTEXT = 'happy-relay-v1.register.';
 
@@ -59,6 +60,11 @@ export type RelayOptions = {
      * across a relay restart.
      */
     vaultDir?: string;
+    /**
+     * Durable directory for the account-scoped encrypted KV store. Omitted means process-local
+     * storage (tests only); production passes a directory so versions survive relay restarts.
+     */
+    kvDir?: string;
     /**
      * Transitional rollout switch: accept unsigned vault reads alongside signed ones.
      * Defaults to false (strict); set only while older vault-aware clients are still rolling out.
@@ -396,6 +402,7 @@ export function startRelay(options: RelayOptions): RelayHandle {
     const rate = options.ratePerMinute ?? 600;
     const daemons = new Map<string, Daemon>();
     const vaults = new VaultStore(options.vaultDir);
+    const kvs = new KvStore(options.kvDir);
     /**
      * Route name -> hop. Parsed once at startup: a route that cannot be parsed is refused here,
      * loudly, rather than turning every request through it into a runtime failure.
@@ -457,7 +464,8 @@ export function startRelay(options: RelayOptions): RelayHandle {
         'access-control-allow-headers':
             'authorization,content-type,x-happy-client-version,x-happy-proof-nonce,x-happy-proof-at,x-happy-proof-signature,'
             + 'x-happy-account-pub,x-happy-account-at,x-happy-account-sig,x-happy-daemon-pub,x-happy-daemon-at,x-happy-daemon-sig',
-        'access-control-allow-methods': 'GET,POST,PUT,OPTIONS',
+        'access-control-allow-methods': 'GET,POST,PUT,DELETE,OPTIONS',
+        'access-control-expose-headers': 'etag',
         'access-control-max-age': '600',
     };
 
@@ -638,6 +646,108 @@ export function startRelay(options: RelayOptions): RelayHandle {
                         client.send(vaultUpdated);
                     } catch {
                         // A dying client is cleaned up by its own close handler.
+                    }
+                }
+                return json(200, { version: stored.version });
+            }
+            const kvMatch = url.pathname.match(/^\/kv\/([^/]+)\/([^/]+)$/);
+            if (kvMatch) {
+                if (limited(ip)) return json(429, { error: 'rate' });
+                const vaultId = kvMatch[1];
+                const key = kvMatch[2];
+                if (!KV_VAULT_RE.test(vaultId) || !KV_KEY_RE.test(key)) return json(404, { error: 'not found' });
+                if (req.method === 'GET' || req.method === 'HEAD') {
+                    const accountPub = req.headers.get('x-happy-account-pub');
+                    const accountAt = Number(req.headers.get('x-happy-account-at'));
+                    const accountSig = req.headers.get('x-happy-account-sig');
+                    let authorized = false;
+                    if (accountPub && accountSig && Number.isFinite(accountAt)) {
+                        try {
+                            const pub = Buffer.from(accountPub, 'base64');
+                            if (vaultIdOf(pub) === vaultId && verifyKvReadProof({
+                                vaultId,
+                                key,
+                                at: accountAt,
+                                publicKey: pub,
+                                signature: Buffer.from(accountSig, 'base64'),
+                            })) {
+                                authorized = true;
+                            }
+                        } catch { /* malformed auth headers are just unauthorized */ }
+                    }
+                    if (!authorized) return json(401, { error: 'unauthorized' });
+                    let stored;
+                    try {
+                        stored = kvs.get(vaultId, key);
+                    } catch (error) {
+                        console.error(`[kv] ${error instanceof Error ? error.message : String(error)}`);
+                        return json(500, { error: 'kv-store' });
+                    }
+                    if (!stored) return json(404, { error: 'no-key' });
+                    const etag = `"v${stored.version}"`;
+                    const headers = { 'content-type': 'application/json', 'cache-control': 'no-cache', etag, ...CORS };
+                    if (req.headers.get('if-none-match') === etag) {
+                        return new Response(null, { status: 304, headers });
+                    }
+                    return new Response(
+                        req.method === 'HEAD' ? null : JSON.stringify(stored),
+                        { status: 200, headers },
+                    );
+                }
+                if (req.method !== 'PUT' && req.method !== 'POST' && req.method !== 'DELETE') {
+                    return json(405, { error: 'method' });
+                }
+                let body: any;
+                try {
+                    body = await req.json();
+                } catch {
+                    return json(400, { error: 'bad-json' });
+                }
+                const expectedVersion = body?.expectedVersion;
+                if (typeof expectedVersion !== 'number' || !Number.isInteger(expectedVersion) || expectedVersion < 0) {
+                    return json(400, { error: 'bad-expected-version' });
+                }
+                if (typeof body?.accountPublicKey !== 'string' || typeof body?.proof !== 'string' || !isKvEnvelope(body?.envelope)) {
+                    return json(400, { error: 'bad-kv-body' });
+                }
+                let accountPublicKey: Uint8Array;
+                let signature: Uint8Array;
+                try {
+                    accountPublicKey = Buffer.from(body.accountPublicKey, 'base64');
+                    signature = Buffer.from(body.proof, 'base64');
+                } catch {
+                    return json(400, { error: 'bad-base64' });
+                }
+                if (vaultIdOf(accountPublicKey) !== vaultId) return json(403, { error: 'vault-id-mismatch' });
+                const envelope = body.envelope;
+                if (envelope.vaultId !== vaultId || envelope.key !== key) return json(400, { error: 'kv-key-mismatch' });
+                if (envelope.version !== expectedVersion + 1) return json(400, { error: 'bad-version' });
+                if (req.method === 'DELETE' && envelope.deleted !== true) return json(400, { error: 'delete-needs-tombstone' });
+                if (!verifyKvProof(envelope, accountPublicKey, signature)) {
+                    return json(403, { error: 'bad-proof' });
+                }
+                let stored;
+                try {
+                    stored = kvs.put(vaultId, key, expectedVersion, envelope, body.proof);
+                } catch (error) {
+                    console.error(`[kv] put failed: ${error instanceof Error ? error.message : String(error)}`);
+                    return json(500, { error: 'kv-store' });
+                }
+                if (!stored) {
+                    const current = kvs.get(vaultId, key);
+                    return json(409, {
+                        error: 'version-mismatch',
+                        version: current?.version ?? 0,
+                        envelope: current?.envelope ?? null,
+                        ...(current ? { proof: current.proof } : {}),
+                    });
+                }
+                const kvUpdated = JSON.stringify({ t: 'kv-updated' });
+                for (const client of hubClients) {
+                    try {
+                        client.send(kvUpdated);
+                    } catch {
+                        // A dying client is cleaned up by its close handler.
                     }
                 }
                 return json(200, { version: stored.version });
