@@ -97,6 +97,11 @@ import {
     vaultSnapshotMatchesLocal,
     verifyVaultSnapshotProof,
 } from './profileVault';
+import {
+    pruneProfileVaultRecipients,
+    rememberProfileVaultRecipient,
+    type ProfileVaultRecipient,
+} from './profileVaultRecipients';
 import { loadMessageCache, loadOlderCachedMessages, saveMessageCache, clearMessageCache, clearAllMessageCaches, preloadSessionCacheDB, getCachedLastSeq, compactCacheMessages } from './cache/messageCache';
 import { hydrateWindowRelation, mergePageIntoWindow } from './messageIdentity';
 import { findMessageGaps, type SessionMessageGap } from './messageGaps';
@@ -8699,20 +8704,10 @@ class Sync {
     }
 
     /** Cache one daemon's advertised vault key, replacing a rotated key. */
-    private rememberProfileVaultRecipient(recipient: {
-        machineId: string;
-        tag: string;
-        vaultPublicKey: string;
-        proof: string;
-    }): boolean {
-        const previous = this.profileVaultRecipients.get(recipient.machineId);
-        if (previous
-            && previous.tag === recipient.tag
-            && previous.vaultPublicKey === recipient.vaultPublicKey
-            && previous.proof === recipient.proof) {
+    private rememberProfileVaultRecipient(recipient: ProfileVaultRecipient): boolean {
+        if (!rememberProfileVaultRecipient(this.profileVaultRecipients, recipient)) {
             return false;
         }
-        this.profileVaultRecipients.set(recipient.machineId, recipient);
         this.persistProfileVaultRecipients();
         return true;
     }
@@ -8726,11 +8721,14 @@ class Sync {
         validMachineIds: ReadonlySet<string>,
         candidateMachineIds: ReadonlySet<string>,
     ): boolean {
-        let removedRecipient = false;
+        const removedRecipients = pruneProfileVaultRecipients(
+            this.profileVaultRecipients,
+            validMachineIds,
+            candidateMachineIds,
+        );
         let removedIdentity = false;
         for (const machineId of candidateMachineIds) {
             if (validMachineIds.has(machineId)) continue;
-            if (this.profileVaultRecipients.delete(machineId)) removedRecipient = true;
             if (this.machineTags.delete(machineId)) removedIdentity = true;
             if (this.machineDataKeys.delete(machineId)) removedIdentity = true;
         }
@@ -8745,11 +8743,11 @@ class Sync {
             }
             if (changed) saveWrappedMachineKeys(wrapped);
         }
-        if (removedRecipient) {
+        if (removedRecipients.length > 0) {
             this.profileVaultRemovalPending = true;
             this.persistProfileVaultRecipients();
         }
-        return removedRecipient;
+        return removedRecipients.length > 0;
     }
 
     /**
