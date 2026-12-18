@@ -47,7 +47,7 @@ import { ACCOUNT_PROOF_WINDOW_MS } from './accountProof';
 import nacl from 'tweetnacl';
 import type { UpdateSessionBody } from '@slopus/happy-wire';
 import { versionStateOf } from './versionState';
-import { sessionTagOf } from './sessionTag';
+import { sessionTagOf, serverSessionIdForWebhook } from './sessionTag';
 import { createSpawnRequestCache } from './spawnRequestCache';
 import { mergeSessionRoster } from './sessionRoster';
 import { sessionStatusOf, type SessionPhase, type SessionStatusFacts } from './sessionStatus';
@@ -1273,25 +1273,36 @@ export async function startDaemon(): Promise<void> {
       const serverSessionId = identity.serverSessionId
         ?? (sessionId !== sessionUid ? sessionId : undefined);
       const wireId = localFirst ? (sessionUid ?? sessionId) : (serverSessionId ?? sessionId);
+      // A restarted local-first process reports its uid before the server answers (or while it
+      // is unreachable). The persisted lineage still remembers the server id the App holds for
+      // this tag; inheriting it keeps LAN sends and restart lookups addressable by the old
+      // server id instead of failing with "no live session socket" until adoption completes.
+      const knownServerSessionId = serverSessionIdForWebhook({
+        ...(serverSessionId !== undefined ? { explicit: serverSessionId } : {}),
+        wireId,
+        ...(sessionUid !== undefined ? { sessionUid } : {}),
+        ...(tag !== undefined ? { sessionTag: tag } : {}),
+        persisted: sessions,
+      });
 
-      logger.debug(`[DAEMON RUN] Session webhook: ${wireId} (server ${serverSessionId ?? 'pending'}, uid ${sessionUid ?? 'none'}), PID: ${pid}, started by: ${sessionMetadata.startedBy || 'unknown'}`);
+      logger.debug(`[DAEMON RUN] Session webhook: ${wireId} (server ${knownServerSessionId ?? 'pending'}, uid ${sessionUid ?? 'none'}), PID: ${pid}, started by: ${sessionMetadata.startedBy || 'unknown'}`);
       logger.debug(`[DAEMON RUN] Current tracked sessions before webhook: ${Array.from(pidToTrackedSession.keys()).join(', ')}`);
       // A process that reports after its session was archived is the orphan the archive was meant
       // to remove, not a session coming back. Registering it would append a newer `created` and
       // undo the want; the tombstone is the stronger statement, so the process is signalled
       // instead. This is the half the reconciler cannot finish when it had no tracked PID to stop.
-      if (archivedSessionIds[wireId] || (serverSessionId !== undefined && archivedSessionIds[serverSessionId])) {
+      if (archivedSessionIds[wireId] || (knownServerSessionId !== undefined && archivedSessionIds[knownServerSessionId])) {
         logger.debug(`[DAEMON RUN] Session ${wireId} reported after being archived; stopping PID ${pid}`);
         signalSession({ pid }, 'SIGTERM');
         return;
       }
       // A process that is live now supersedes any pending offline write for its dead predecessor.
-      expectedStatusReconciler.cancel(serverSessionId ?? wireId, tag);
+      expectedStatusReconciler.cancel(knownServerSessionId ?? wireId, tag);
       if (!replaceDuplicateActiveSessions(wireId, pid)) {
         return;
       }
       stoppedSessions.delete(wireId);
-      if (serverSessionId !== undefined) stoppedSessions.delete(serverSessionId);
+      if (knownServerSessionId !== undefined) stoppedSessions.delete(knownServerSessionId);
 
       // Check if we already have this PID (daemon-spawned)
       const existingSession = pidToTrackedSession.get(pid);
@@ -1300,7 +1311,7 @@ export async function startDaemon(): Promise<void> {
         // Update daemon-spawned session with reported data. A local-first process keeps reporting
         // without a server id even after the daemon's registrar learned one; that report must not
         // erase the adoption.
-        existingSession.happySessionId = serverSessionId ?? existingSession.happySessionId;
+        existingSession.happySessionId = knownServerSessionId ?? existingSession.happySessionId;
         existingSession.wireId = wireId;
         existingSession.sessionUid = sessionUid;
         existingSession.localFirst = localFirst;
@@ -1330,7 +1341,7 @@ export async function startDaemon(): Promise<void> {
         // New session started externally (or re-registration after daemon restart)
         const trackedSession: TrackedSession = {
           startedBy: sessionMetadata.startedBy === 'daemon' ? 'daemon' : 'happy directly - likely by user from terminal',
-          happySessionId: serverSessionId,
+          happySessionId: knownServerSessionId,
           wireId,
           sessionUid,
           localFirst,
@@ -1358,7 +1369,7 @@ export async function startDaemon(): Promise<void> {
         // already knows. A report that names ownership replaces it, so a stale local-first mark
         // from an earlier daemon build cannot outlive the fact.
         if (identity.localFirst !== undefined) existingSession.localFirst = localFirst;
-        if (!existingSession.happySessionId && serverSessionId !== undefined) existingSession.happySessionId = serverSessionId;
+        if (!existingSession.happySessionId && knownServerSessionId !== undefined) existingSession.happySessionId = knownServerSessionId;
         if (!existingSession.directory && sessionMetadata.path) existingSession.directory = sessionMetadata.path;
         if (!existingSession.sessionTag && tag) existingSession.sessionTag = tag;
         if (!existingSession.agent && sessionMetadata.flavor) existingSession.agent = sessionMetadata.flavor as TrackedSession['agent'];
@@ -3440,6 +3451,17 @@ export async function startDaemon(): Promise<void> {
       const activeMatches = activeSessionsBySessionId(sessionId);
       if (activeMatches.length > 0) {
         found = activeMatches[0][1];
+      } else {
+        // A local-first process that has not reported its persisted server id yet is still the
+        // same lineage; resolve through the tag so a restart never spawns beside the live process
+        // and collides on its SQLite lock.
+        const tagForAddress = sessionTagOf(sessionId, pidToTrackedSession.values(), sessions);
+        if (tagForAddress) {
+          activeMatches.push(...activeSessionsBySessionId(tagForAddress));
+          if (activeMatches.length > 0) {
+            found = activeMatches[0][1];
+          }
+        }
       }
       if (!found) {
         // The address may be the uid the App holds while the row was stored under the server id;
@@ -3519,6 +3541,10 @@ export async function startDaemon(): Promise<void> {
       // Kill tracked processes. Unix socket's isSessionConnected prevents
       // daemon from respawning if old sessions are still connected.
       const activePids = activeSessionsBySessionId(sessionId);
+      if (activePids.length === 0) {
+        const activeTag = sessionTagOf(sessionId, pidToTrackedSession.values(), sessions);
+        if (activeTag) activePids.push(...activeSessionsBySessionId(activeTag));
+      }
       if (activePids.length > 0) {
         logger.debug(`[DAEMON RUN] Restart: terminating ${activePids.length} active process(es) for ${sessionId} before respawn`);
         for (const [pid, session] of activePids) {

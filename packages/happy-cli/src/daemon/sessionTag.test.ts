@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { sessionTagOf } from './sessionTag';
+import { serverSessionIdForWebhook, sessionTagOf } from './sessionTag';
 
 describe('sessionTagOf', () => {
     it('names a session its live process is running', () => {
@@ -37,5 +37,40 @@ describe('sessionTagOf', () => {
 
     it('refuses an empty id rather than matching an entry that has no id either', () => {
         expect(sessionTagOf('', [{ sessionTag: 'tag-1' }], {})).toBeNull();
+    });
+});
+
+describe('serverSessionIdForWebhook', () => {
+    it('lets a restarted local-first process inherit the persisted server id by uid or tag', () => {
+        const persisted = {
+            'uid-1': { sessionUid: 'uid-1', sessionTag: 'tag-1', serverSessionId: 'server-1' },
+        };
+        expect(serverSessionIdForWebhook({
+            wireId: 'uid-1',
+            sessionUid: 'uid-1',
+            sessionTag: 'tag-1',
+            persisted,
+        })).toBe('server-1');
+        expect(serverSessionIdForWebhook({
+            wireId: 'other-key',
+            sessionTag: 'tag-1',
+            persisted,
+        })).toBe('server-1');
+    });
+
+    it('prefers an explicitly reported server id and ignores an empty one', () => {
+        const persisted = {
+            'uid-1': { sessionUid: 'uid-1', sessionTag: 'tag-1', serverSessionId: 'server-1' },
+        };
+        expect(serverSessionIdForWebhook({
+            explicit: 'server-2',
+            wireId: 'uid-1',
+            persisted,
+        })).toBe('server-2');
+        expect(serverSessionIdForWebhook({
+            wireId: 'uid-1',
+            sessionUid: 'uid-1',
+            persisted: { 'uid-1': { sessionUid: 'uid-1', serverSessionId: '' } },
+        })).toBeUndefined();
     });
 });

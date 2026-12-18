@@ -69,3 +69,29 @@ export function sessionTagOf(
     }
     return null;
 }
+
+/**
+ * The server id a restarted local-first process should inherit before it has adopted one.
+ *
+ * The process opens its lineage by uid/tag while the server may be unreachable; the persisted
+ * row still names the server id the App is addressing. Returning it here lets the daemon track
+ * the live process under both names immediately instead of leaving sends and restarts unmatched.
+ */
+export function serverSessionIdForWebhook(args: {
+    explicit?: string;
+    wireId: string;
+    sessionUid?: string;
+    sessionTag?: string;
+    persisted: Readonly<Record<string, PersistedSessionName>>;
+}): string | undefined {
+    if (args.explicit) return args.explicit;
+    const direct = args.persisted[args.wireId]?.serverSessionId;
+    if (direct) return direct;
+    for (const record of Object.values(args.persisted)) {
+        if ((args.sessionUid && record.sessionUid === args.sessionUid)
+            || (args.sessionTag && record.sessionTag === args.sessionTag)) {
+            if (record.serverSessionId) return record.serverSessionId;
+        }
+    }
+    return undefined;
+}
