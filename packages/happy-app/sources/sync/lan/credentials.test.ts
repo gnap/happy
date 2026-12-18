@@ -4,7 +4,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 // native module on device. The daemon's answer is what is under test here, not the MAC.
 vi.mock('@/encryption/hmac_sha256', () => ({ hmac_sha256: vi.fn(async () => new Uint8Array(32)) }));
 
-const { getLanCredential, invalidateLanCredential, resetLanCredentials } = await import('./credentials');
+const { getLanCredential, invalidateLanCredential, withLanCredential, resetLanCredentials } = await import('./credentials');
+const { LanRequestError } = await import('./client');
 
 const base = 'http://10.0.0.2:55673';
 const key = new Uint8Array(32);
@@ -88,5 +89,38 @@ describe('getLanCredential', () => {
         await expect(getLanCredential(base, key)).rejects.toThrow();
         stubDaemon();
         await expect(getLanCredential(base, key)).resolves.toMatchObject({ token: 't1' });
+    });
+});
+
+describe('withLanCredential', () => {
+    it('replaces a token the restarted daemon rejected and retries once', async () => {
+        const seen: string[] = [];
+        const token = await withLanCredential(base, key, async (current) => {
+            seen.push(current);
+            if (seen.length === 1) {
+                throw new LanRequestError('unauthorized', 401);
+            }
+            return current;
+        });
+        expect(seen).toEqual(['t1', 't2']);
+        expect(token).toBe('t2');
+    });
+
+    it('leaves a proof refusal alone instead of retrying with another token', async () => {
+        const seen: string[] = [];
+        await expect(withLanCredential(base, key, async (current) => {
+            seen.push(current);
+            throw new LanRequestError('forbidden', 403);
+        })).rejects.toMatchObject({ status: 403 });
+        expect(seen).toEqual(['t1']);
+    });
+
+    it('stops after the fresh token is rejected too', async () => {
+        const seen: string[] = [];
+        await expect(withLanCredential(base, key, async (current) => {
+            seen.push(current);
+            throw new LanRequestError('unauthorized', 401);
+        })).rejects.toMatchObject({ status: 401 });
+        expect(seen).toEqual(['t1', 't2']);
     });
 });

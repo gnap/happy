@@ -45,7 +45,7 @@ import { Message } from './typesMessage';
 import { EncryptionCache } from './encryption/encryptionCache';
 import { fetchIdentity, fetchSessions, LanRequestError, archiveSessionAt, deleteSessionAt, deleteSessionAtLegacy, fetchSessionSubagents, restartAskBody, restartSessionAt, sessionControlAt, sessionRpcAt, fetchFederationStatus, linkFederationAt, unlinkFederationAt, type LanFederationStatus, type LanFederationLinkBody, type LanRestartVerdict, type RestartAsk } from './lan/client';
 import { accountProofHeaders } from '@/auth/accountProof';
-import { getLanCredential } from './lan/credentials';
+import { getLanCredential, withLanCredential } from './lan/credentials';
 import { readSessionOverLan, listSessionsOverLan, toNormalizedMessages, type LanConnection, type LanSessionRead } from './lan/sessionChannel';
 import { decryptLanEntries } from './lan/history';
 import { SessionReadScheduler } from './sessionReadScheduler';
@@ -7412,9 +7412,12 @@ class Sync {
                     // The credential and the proof are inside the try for the same reason the run
                     // is: a handshake the daemon answers is an answer, and it used to escape this
                     // block as silence — recording a healthy address as failing for saying no.
-                    const { token } = await getLanCredential(endpoint.baseUrl, machineKey!);
-                    const proof = action.proof ? await accountProofHeaders(action.proof) : null;
-                    const value = await action.run(endpoint.baseUrl, token, proof ?? undefined);
+                    // A token minted before a daemon restart is replaced and tried once more;
+                    // its 401 came from the token check, before the route or the proof ran.
+                    const value = await withLanCredential(endpoint.baseUrl, machineKey!, async (token) => {
+                        const proof = action.proof ? await accountProofHeaders(action.proof) : null;
+                        return await action.run(endpoint.baseUrl, token, proof ?? undefined);
+                    });
                     return value === null ? { kind: 'absent' } : { kind: 'done', value };
                 } catch (error) {
                     if (error instanceof LanRequestError) {
