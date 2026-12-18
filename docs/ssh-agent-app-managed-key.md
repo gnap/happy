@@ -6,10 +6,11 @@
   `sources/sync/gitProviders/machineKeys.ts`，CLI 侧 `src/sshAgent/identity.ts`）。
 - App 的 Git Providers → SSH Keys 页面可按机器添加/删除该公钥到 GitHub/Bitbucket。
 - CLI daemon 启动本机用户专属 agent socket `$HAPPY_HOME_DIR/ssh-agent.sock`，实现
-  `REQUEST_IDENTITIES` / `SIGN_REQUEST`；会话注入 `SSH_AUTH_SOCK`，sandbox 只放行该 socket；
-  写入 `$HAPPY_HOME_DIR/ssh-agent.pub` 与 `GIT_SSH_COMMAND` wrapper（GitHub/Bitbucket 优先使用
-  机器 key）。真实 `ssh-add -L`、`ssh-keygen -Y sign` 与 GitHub SSH 客户端探测已通过；
-  daemon 尚待提交/重启部署后对会话生效。
+  `REQUEST_IDENTITIES` / `SIGN_REQUEST`；会话只注入 `SSH_AUTH_SOCK`，sandbox 只放行该 socket；
+  同时写出 `$HAPPY_HOME_DIR/ssh-agent.pub`（固定 hostname comment 的标准公钥文件）。不注入
+  `GIT_SSH_COMMAND` 或 ssh wrapper：会话内按 OpenSSH 正常顺位优先使用 agent key，传统 key/配置
+  继续兼容；会话外不注入环境变量，完全保持原有配置。真实 `ssh-add -L`、`ssh-keygen -Y sign`
+  与 GitHub SSH 客户端探测已通过。
 目标：把目前分散在设备/会话上的免 passphrase SSH 私钥收敛到 App 管理，让不同机器、
 不同 harness 的会话通过类似 SSH agent forwarding 的机制请求签名，而不是持有私钥文件。
 
