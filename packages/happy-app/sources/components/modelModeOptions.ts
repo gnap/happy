@@ -116,6 +116,71 @@ export function getClaudeModelModes(): ModelMode[] {
     ];
 }
 
+export type HappyAgentModelFamily = 'claude' | 'codex' | 'grok' | 'generic';
+
+const GROK_MODEL_IDS = [
+    'grok-4.7',
+    'grok-4.6',
+    'grok-build',
+    'grok-4.5',
+    'grok-composer-2.5-fast',
+] as const;
+
+/** A literal value from a profile env template, including a `${VAR:-fallback}` default. */
+function resolveProfileEnvLiteral(value: string | undefined | null): string | undefined {
+    const trimmed = value?.trim();
+    if (!trimmed) return undefined;
+    if (!trimmed.includes('${')) return trimmed;
+    const match = /^\$\{[^}:]+:-([^}]*)\}$/.exec(trimmed);
+    const fallback = match?.[1]?.trim();
+    return fallback ? fallback : undefined;
+}
+
+/**
+ * Which provider family a Happy Agent profile env selects, matching the CLI's precedence.
+ * `null` means no profile was chosen at all; an empty env is the local Claude Code login.
+ */
+export function happyAgentModelFamilyFromEnv(
+    env: Record<string, string> | null | undefined,
+): HappyAgentModelFamily | null {
+    if (!env) return null;
+    const keys = Object.keys(env);
+    if (keys.some((key) => key.startsWith('OPENAI_COMPATIBLE_'))) return 'generic';
+    if (keys.some((key) => key.startsWith('ANTHROPIC_') || key.startsWith('CLAUDE_CODE_'))) return 'claude';
+    if (keys.some((key) => key.startsWith('OPENAI_') || key.startsWith('CODEX_') || key.startsWith('AZURE_OPENAI_'))) return 'codex';
+    if (keys.some((key) => key.startsWith('TOGETHER_'))) return 'generic';
+    if (keys.some((key) => key.startsWith('XAI_') || key.startsWith('GROK_'))) return 'grok';
+    return 'claude';
+}
+
+/**
+ * The abstract models Happy Agent offers for a profile environment. The profile env decides
+ * which family the harness runs, and the harness family's own tier keys are what the App shows —
+ * the CLI maps the selected tier to the concrete model configured in that same env.
+ */
+export function getHappyAgentModelModes(
+    env: Record<string, string> | null | undefined,
+    translate: Translate,
+): ModelMode[] {
+    const family = happyAgentModelFamilyFromEnv(env);
+    if (!family) {
+        return [{ key: 'default', name: 'Default', description: null }];
+    }
+    if (family === 'claude') {
+        return getClaudeModelModes();
+    }
+    if (family === 'codex') {
+        return getCodexModelModes(translate);
+    }
+    if (family === 'grok') {
+        const configured = resolveProfileEnvLiteral(env?.GROK_MODEL)
+            ?? resolveProfileEnvLiteral(env?.XAI_MODEL);
+        const ids = [...new Set([...(configured ? [configured] : []), ...GROK_MODEL_IDS])];
+        return ids.map((id) => ({ key: id, name: id, description: null }));
+    }
+    return [{ key: 'default', name: 'Default', description: 'Use the profile model' }];
+}
+
 /**
  * Codex model tiers, not model versions.
  *
@@ -305,7 +370,11 @@ export function getAvailableModels(
     flavor: AgentFlavor,
     metadata: Metadata | null | undefined,
     translate: Translate,
+    happyAgentEnv?: Record<string, string> | null,
 ): ModelMode[] {
+    if (flavor === 'happy-agent' && happyAgentEnv !== undefined) {
+        return getHappyAgentModelModes(happyAgentEnv, translate);
+    }
     const metadataModels = mapMetadataOptions(metadata?.models);
     if (metadataModels.length > 0) {
         return metadataModels;
@@ -369,7 +438,34 @@ export function resolveCurrentOption<T extends ModeOption>(
     return null;
 }
 
-export function getDefaultModelKey(flavor: AgentFlavor): string {
+export function getDefaultModelKey(
+    flavor: AgentFlavor,
+    happyAgentEnv?: Record<string, string> | null,
+): string {
+    if (flavor === 'happy-agent') {
+        const family = happyAgentModelFamilyFromEnv(happyAgentEnv);
+        if (family === 'codex') {
+            const configured = resolveProfileEnvLiteral(happyAgentEnv?.CODEX_MODEL)
+                ?? resolveProfileEnvLiteral(happyAgentEnv?.OPENAI_MODEL);
+            const lower = configured?.toLowerCase();
+            const legacyTier: Record<string, string> = {
+                'gpt-5-codex-high': 'sol',
+                'gpt-5-codex-medium': 'terra',
+                'gpt-5-codex-low': 'luna',
+            };
+            const tier = lower ? legacyTier[lower] ?? lower : undefined;
+            if (tier === 'sol' || tier === 'astra' || tier === 'terra' || tier === 'luna') {
+                return tier;
+            }
+            return 'sol';
+        }
+        if (family === 'grok') {
+            return resolveProfileEnvLiteral(happyAgentEnv?.GROK_MODEL)
+                ?? resolveProfileEnvLiteral(happyAgentEnv?.XAI_MODEL)
+                ?? 'grok-4.5';
+        }
+        return 'default';
+    }
     if (flavor === 'codex') {
         return 'sol';
     }
