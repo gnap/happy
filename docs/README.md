@@ -15,6 +15,7 @@ This folder documents how Happy works internally, with a focus on protocol, back
 - happy-wire.md: Shared wire schemas/types package and migration notes.
 - plans/session-creation-channel-independence.md: daemon-owned session lifecycle, orthogonal channel sinks, and server catch-up.
 - plans/memory-system.md: shared cross-harness memory plan, v0 compatibility contract, and verification checklist.
+- plans/git-provider-connections.md: App-first GitHub/Bitbucket provider connections and SSH public-key management plan.
 - archive/README.md: archived research, abandoned prototypes, and superseded plans (for example P2P roadmap and native research originals).
 
 ## Conventions
