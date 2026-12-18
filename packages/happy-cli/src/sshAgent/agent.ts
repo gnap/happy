@@ -6,7 +6,7 @@
  * directory; no private key file is written to ~/.ssh.
  */
 import { createServer, type Server, type Socket } from 'node:net';
-import { chmodSync, existsSync, lstatSync, mkdirSync, unlinkSync } from 'node:fs';
+import { chmodSync, existsSync, lstatSync, mkdirSync, unlinkSync, writeFileSync } from 'node:fs';
 import { dirname } from 'node:path';
 import nacl from 'tweetnacl';
 import { deriveMachineSshIdentity, type MachineSshIdentity } from './identity';
@@ -93,6 +93,12 @@ export function handleAgentMessage(identity: MachineSshIdentity, request: Uint8A
         ]);
     }
     return failure();
+}
+
+/** Write the fixed OpenSSH public key line (fixed hostname comment) for tooling to read. */
+export function writeMachineSshPublicKeyFile(publicKeyPath: string, identity: MachineSshIdentity): void {
+    writeFileSync(publicKeyPath, `${identity.publicKeyLine}\n`, { encoding: 'utf8', mode: 0o644 });
+    chmodSync(publicKeyPath, 0o644);
 }
 
 export function encodeAgentFrame(payload: Uint8Array): Buffer {

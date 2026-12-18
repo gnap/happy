@@ -45,8 +45,7 @@ import { foldLifecycleSpecs, LifecycleLog, type LifecycleSpec } from './lifecycl
 import { replayToServer } from './lifecycleServerReplay';
 import { ACCOUNT_PROOF_WINDOW_MS } from './accountProof';
 import nacl from 'tweetnacl';
-import { startMachineSshAgent, type MachineSshAgentHandle } from '@/sshAgent/agent';
-import { shellSingleQuote, writeMachineSshGitFiles } from '@/sshAgent/gitWrapper';
+import { startMachineSshAgent, writeMachineSshPublicKeyFile, type MachineSshAgentHandle } from '@/sshAgent/agent';
 import type { UpdateSessionBody } from '@slopus/happy-wire';
 import { versionStateOf } from './versionState';
 import { sessionTagOf, serverSessionIdForWebhook, persistedSessionForAddress } from './sessionTag';
@@ -431,29 +430,23 @@ export async function startDaemon(): Promise<void> {
     // Per-machine Git SSH identity: derived from the machine key, exposed only through a local
     // user-only agent socket. Sessions get SSH_AUTH_SOCK; no private key file lands in ~/.ssh.
     let machineSshAgent: MachineSshAgentHandle | null = null;
-    let machineSshGitCommand: string | null = null;
     if (credentials.encryption.type === 'dataKey') {
       try {
         machineSshAgent = await startMachineSshAgent({
           socketPath: join(configuration.happyHomeDir, 'ssh-agent.sock'),
           machineKey: credentials.encryption.machineKey,
         });
-        const files = writeMachineSshGitFiles({
-          happyHomeDir: configuration.happyHomeDir,
-          identity: machineSshAgent.identity,
-        });
-        // GIT_SSH_COMMAND is executed by Git through a shell; quote the path defensively.
-        machineSshGitCommand = shellSingleQuote(files.gitSshCommandPath);
+        const publicKeyPath = join(configuration.happyHomeDir, 'ssh-agent.pub');
+        writeMachineSshPublicKeyFile(publicKeyPath, machineSshAgent.identity);
         logger.debug(
           `[ssh-agent] listening at ${machineSshAgent.socketPath}`
           + ` hostname=${machineSshAgent.identity.hostname}`
           + ` fingerprint=${machineSshAgent.identity.fingerprint}`
-          + ` publicKey=${files.publicKeyPath}`
+          + ` publicKey=${publicKeyPath}`
         );
       } catch (error) {
         logger.warn('[ssh-agent] failed to start:', error);
         machineSshAgent = null;
-        machineSshGitCommand = null;
       }
     }
 
@@ -1786,13 +1779,9 @@ export async function startDaemon(): Promise<void> {
         }
 
         // The daemon-owned machine SSH agent. Set after profile env so a profile cannot redirect
-        // sessions to a different agent socket. GIT_SSH_COMMAND is only set when neither the
-        // profile nor the daemon environment already supplies one.
+        // sessions to a different agent socket. Everything else follows the user's SSH config.
         if (machineSshAgent) {
           extraEnv.SSH_AUTH_SOCK = machineSshAgent.socketPath;
-          if (machineSshGitCommand && !profileEnv.GIT_SSH_COMMAND && !process.env.GIT_SSH_COMMAND) {
-            extraEnv.GIT_SSH_COMMAND = machineSshGitCommand;
-          }
         }
 
         // Minted here rather than in the child, so the session has a name before its process
@@ -2131,12 +2120,7 @@ export async function startDaemon(): Promise<void> {
               sessionId: sessionId ?? directory,
               cwd: directory,
               argv: [spec.executable, ...spec.argsPrefix, ...args],
-              ...(machineSshAgent ? {
-                env: {
-                  SSH_AUTH_SOCK: machineSshAgent.socketPath,
-                  ...(extraEnv.GIT_SSH_COMMAND ? { GIT_SSH_COMMAND: extraEnv.GIT_SSH_COMMAND } : {}),
-                },
-              } : {}),
+              ...(machineSshAgent ? { env: { SSH_AUTH_SOCK: machineSshAgent.socketPath } } : {}),
             });
             if ('error' in spawned) {
               forgetPendingSpawn(sessionTag);

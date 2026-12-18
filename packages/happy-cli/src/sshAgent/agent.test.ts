@@ -1,5 +1,5 @@
 import { connect } from 'node:net';
-import { mkdtempSync, rmSync, existsSync, statSync } from 'node:fs';
+import { mkdtempSync, rmSync, existsSync, readFileSync, statSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import nacl from 'tweetnacl';
@@ -13,6 +13,7 @@ import {
     encodeAgentFrame,
     handleAgentMessage,
     startMachineSshAgent,
+    writeMachineSshPublicKeyFile,
 } from './agent';
 import { deriveMachineSshIdentity } from './identity';
 
@@ -103,6 +104,15 @@ describe('SSH agent protocol', () => {
         expect(handleAgentMessage(identity, signRequest(other.publicKeyBlob, Buffer.from('x')))[0]).toBe(SSH_AGENT_FAILURE);
         expect(handleAgentMessage(identity, Buffer.from([17]))[0]).toBe(SSH_AGENT_FAILURE);
         expect(handleAgentMessage(identity, Buffer.alloc(0))[0]).toBe(SSH_AGENT_FAILURE);
+    });
+
+    it('writes the fixed public key line for tooling', () => {
+        const dir = mkdtempSync(join(tmpdir(), 'happy-ssh-pub-'));
+        dirs.push(dir);
+        const publicKeyPath = join(dir, 'ssh-agent.pub');
+        writeMachineSshPublicKeyFile(publicKeyPath, identity);
+        expect(readFileSync(publicKeyPath, 'utf8')).toBe(`${identity.publicKeyLine}\n`);
+        expect(statSync(publicKeyPath).mode & 0o777).toBe(0o644);
     });
 
     it('serves the protocol on a user-only Unix socket and cleans it up', async () => {
