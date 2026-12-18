@@ -33,7 +33,7 @@ import { startHookServer } from '@/claude/utils/startHookServer';
 import { generateHookSettingsFile, cleanupHookSettingsFile } from '@/claude/utils/generateHookSettings';
 import { registerKillSessionHandler } from './registerKillSessionHandler';
 import { projectPath } from '../projectPath';
-import { detectWorktree } from '../utils/createSessionMetadata';
+import { detectWorktree, requiresDesktopFromEnv } from '../utils/createSessionMetadata';
 import { resolveSessionUid } from '@/api/sessionUid';
 import { startOfflineReconnection, connectionState } from '@/utils/serverConnectionErrors';
 import { createOfflineSessionStub } from '@/utils/offlineSessionStub';
@@ -197,6 +197,7 @@ export async function runClaude(credentials: Credentials, options: StartOptions 
         flavor: 'claude',
         sandbox: sandboxConfig?.enabled ? sandboxConfig : null,
         dangerouslySkipPermissions,
+        requiresDesktop: requiresDesktopFromEnv(),
         ...(initialProfileId ? { profileId: initialProfileId } : {}),
         ...(worktree ? {
             projectPath: worktree.projectPath,

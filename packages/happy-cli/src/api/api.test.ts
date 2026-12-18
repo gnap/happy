@@ -449,6 +449,24 @@ describe('Api server error handling', () => {
             });
         });
 
+        it('publishes the desktop session requirement', () => {
+            expect(sanitizeSessionMetadataForApp({ ...testMetadata, requiresDesktop: true }).requiresDesktop).toBe(true);
+        });
+
+        it('syncs a changed desktop requirement in both directions', () => {
+            const current = { ...testMetadata, requiresDesktop: true };
+            const regular = { ...testMetadata, requiresDesktop: false };
+            expect(shouldSyncSessionMetadata(current, regular)).toBe(true);
+            expect(buildSyncedSessionMetadata(current, regular).requiresDesktop).toBe(false);
+            expect(buildSyncedSessionMetadata(regular, current).requiresDesktop).toBe(true);
+        });
+
+        it('does not churn metadata when an older process says nothing about the desktop mode', () => {
+            const current = { ...testMetadata, requiresDesktop: true };
+            expect(shouldSyncSessionMetadata(current, testMetadata)).toBe(false);
+            expect(buildSyncedSessionMetadata(current, testMetadata).requiresDesktop).toBe(true);
+        });
+
         it('publishes the expected session status', () => {
             const sanitized = sanitizeSessionMetadataForApp({
                 ...testMetadata,

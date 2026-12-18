@@ -190,6 +190,8 @@ type DirectorySession = {
         attempts?: number;
         blocked?: boolean;
     };
+    /** Whether the session needs the user's desktop session, and whether one is available now. */
+    desktop?: { required: boolean; available: boolean };
 };
 
 /**
@@ -224,9 +226,16 @@ function divergence(entry: unknown): DirectorySession['divergence'] {
     return row;
 }
 
+function desktopState(entry: unknown): DirectorySession['desktop'] {
+    if (!entry || typeof entry !== 'object') return undefined;
+    const value = entry as { required?: unknown; available?: unknown };
+    if (typeof value.required !== 'boolean' || typeof value.available !== 'boolean') return undefined;
+    return { required: value.required, available: value.available };
+}
+
 function directorySession(entry: unknown): DirectorySession | null {
     if (!entry || typeof entry !== 'object') return null;
-    const session = entry as { happySessionId?: unknown; tag?: unknown; sessionUid?: unknown; isAlive?: unknown; origin?: unknown; restartingSince?: unknown; phase?: unknown; generation?: unknown; observedGeneration?: unknown; observedAt?: unknown; reason?: unknown; desiredLifecycle?: unknown; divergence?: unknown };
+    const session = entry as { happySessionId?: unknown; tag?: unknown; sessionUid?: unknown; isAlive?: unknown; origin?: unknown; restartingSince?: unknown; phase?: unknown; generation?: unknown; observedGeneration?: unknown; observedAt?: unknown; reason?: unknown; desiredLifecycle?: unknown; divergence?: unknown; desktop?: unknown };
     const row: DirectorySession = { isAlive: session.isAlive === true };
     if (typeof session.happySessionId === 'string') row.happySessionId = session.happySessionId;
     if (typeof session.tag === 'string') row.tag = session.tag;
@@ -243,6 +252,8 @@ function directorySession(entry: unknown): DirectorySession | null {
     if (typeof session.desiredLifecycle === 'string') row.desiredLifecycle = session.desiredLifecycle;
     const narrowed = divergence(session.divergence);
     if (narrowed !== undefined) row.divergence = narrowed;
+    const desktop = desktopState(session.desktop);
+    if (desktop !== undefined) row.desktop = desktop;
     return row;
 }
 

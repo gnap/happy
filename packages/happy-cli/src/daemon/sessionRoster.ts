@@ -37,6 +37,8 @@ export type PersistedSessionEntry = {
     dataEncryptionKey?: string | null;
     createdAt?: number;
     updatedAt?: number;
+    /** Whether this session was started in the user's desktop session. */
+    requiresDesktop?: boolean;
 };
 
 /**
@@ -65,6 +67,7 @@ export function mergeSessionRoster(
     live: readonly LanSessionSummary[],
     persisted: Readonly<Record<string, PersistedSessionEntry>>,
     archived: Readonly<Record<string, number>>,
+    options?: { desktopAvailable?: boolean },
 ): LanSessionSummary[] {
     const roster = live.filter((session) => !(session.happySessionId && archived[session.happySessionId]));
 
@@ -120,6 +123,7 @@ export function mergeSessionRoster(
             startedBy: 'daemon',
             isAlive: false,
             ...(entry.lastHeartbeat !== undefined ? { lastHeartbeat: entry.lastHeartbeat } : {}),
+            ...(entry.requiresDesktop ? { desktop: { required: true, available: options?.desktopAvailable ?? false } } : {}),
             ...(entry.origin ? { origin: entry.origin } : {}),
             ...(entry.serverMetadata ? { metadataVersion: entry.serverMetadata.version, metadata: entry.serverMetadata.value } : {}),
             ...(entry.serverAgentState ? { agentStateVersion: entry.serverAgentState.version, agentState: entry.serverAgentState.value } : {}),

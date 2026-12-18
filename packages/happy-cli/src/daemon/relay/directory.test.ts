@@ -27,6 +27,17 @@ describe('directoryRows', () => {
     ]);
   });
 
+  it('carries the desktop requirement and its live availability', () => {
+    expect(directoryRows([full({ desktop: { required: true, available: false } })])).toEqual([
+      {
+        happySessionId: 'session-1',
+        tag: 'tag-1',
+        isAlive: true,
+        desktop: { required: true, available: false },
+      },
+    ]);
+  });
+
   it('keeps origin when the row is an import of the server record', () => {
     expect(directoryRows([full({ origin: 'server' })])).toEqual([
       { happySessionId: 'session-1', tag: 'tag-1', isAlive: true, origin: 'server' },

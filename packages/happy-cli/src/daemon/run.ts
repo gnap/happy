@@ -192,6 +192,32 @@ function cursorCliMaxModeArg(extraEnv: Record<string, string | undefined>): '--m
   return '--max-mode';
 }
 
+/** The first boolean among the candidates, so a deliberate `false` still wins over an older `true`. */
+function firstDefinedBoolean(...values: Array<boolean | undefined>): boolean | undefined {
+  for (const value of values) {
+    if (typeof value === 'boolean') return value;
+  }
+  return undefined;
+}
+
+/**
+ * Apply a desktop requirement to a persisted row without letting an old `true` survive an
+ * explicit move back into the daemon's domain. A row that has never been desktop stays without
+ * the field; clearing writes `false` so a spread of the previous row cannot restore it.
+ */
+function withRequiresDesktop(
+  row: PersistedSession,
+  requiresDesktop: boolean | undefined,
+): PersistedSession {
+  if (requiresDesktop === true) {
+    return row.requiresDesktop === true ? row : { ...row, requiresDesktop: true };
+  }
+  if (requiresDesktop === false && row.requiresDesktop === true) {
+    return { ...row, requiresDesktop: false };
+  }
+  return row;
+}
+
 function isRunningUnderSystemdService(): boolean {
   return typeof process.env.INVOCATION_ID === 'string' && process.env.INVOCATION_ID.length > 0;
 }
@@ -716,6 +742,7 @@ export async function startDaemon(): Promise<void> {
           agent: spec.agent,
           lifecycle: 'running',
           generation: spec.generation,
+          ...(typeof spec.requiresDesktop === 'boolean' ? { requiresDesktop: spec.requiresDesktop } : {}),
         });
         announceLifecycle();
       }
@@ -997,7 +1024,7 @@ export async function startDaemon(): Promise<void> {
     const persistSessionTagBeforeRemove = (session: TrackedSession) => {
       if (session.happySessionId && session.sessionTag) {
         const existing = sessions[session.happySessionId];
-        sessions[session.happySessionId] = {
+        sessions[session.happySessionId] = withRequiresDesktop({
           sessionId: session.happySessionId,
           directory: session.directory ?? existing?.directory ?? '',
           sessionTag: session.sessionTag,
@@ -1011,11 +1038,9 @@ export async function startDaemon(): Promise<void> {
           // leave the record looking like it never observed the want it did, and the reconciler
           // would read an ordinary exit as a restart that never happened.
           generation: session.generation ?? existing?.generation,
-          // Losing this here would turn a desktop session into a daemon one the moment it exits.
-          ...(session.requiresDesktop || existing?.requiresDesktop ? { requiresDesktop: true } : {}),
           exitReason: session.exitReason ?? existing?.exitReason,
           exitTime: session.exitTime ?? existing?.exitTime,
-        };
+        }, firstDefinedBoolean(session.requiresDesktop, existing?.requiresDesktop));
       }
     };
     const markSessionArchived = (sessionId: string) => {
@@ -1396,6 +1421,11 @@ export async function startDaemon(): Promise<void> {
         existingSession.sessionUid = sessionUid;
         existingSession.localFirst = localFirst;
         existingSession.happySessionMetadataFromLocalWebhook = sessionMetadata;
+        // The process is authoritative about the mode it was launched in; a spawn's explicit
+        // false was already put on the tracked record, so only a reported true needs applying.
+        if (sessionMetadata.requiresDesktop === true) {
+          existingSession.requiresDesktop = true;
+        }
         if (tag) {
           existingSession.sessionTag = tag;
         }
@@ -1435,8 +1465,11 @@ export async function startDaemon(): Promise<void> {
           scopeUnit: scopeUnitFromProcCgroup(pid) ?? undefined,
           lastHeartbeat: Date.now(),
           // A session restarted into the desktop keeps that mode across a daemon restart; the
-          // flag is in the persisted record, and this is where a surviving process rejoins.
-          ...(sessions[wireId]?.requiresDesktop ? { requiresDesktop: true } : {}),
+          // flag is in the persisted record (and now in the session's own metadata), and this is
+          // where a surviving process rejoins.
+          ...(sessionMetadata.requiresDesktop === true || sessions[wireId]?.requiresDesktop === true
+            ? { requiresDesktop: true }
+            : {}),
         };
         pidToTrackedSession.set(pid, trackedSession);
         logger.debug(`[DAEMON RUN] Registered session ${wireId} (started by: ${trackedSession.startedBy})`);
@@ -1453,6 +1486,7 @@ export async function startDaemon(): Promise<void> {
         if (!existingSession.directory && sessionMetadata.path) existingSession.directory = sessionMetadata.path;
         if (!existingSession.sessionTag && tag) existingSession.sessionTag = tag;
         if (!existingSession.agent && sessionMetadata.flavor) existingSession.agent = sessionMetadata.flavor as TrackedSession['agent'];
+        if (sessionMetadata.requiresDesktop === true) existingSession.requiresDesktop = true;
       }
       const s = pidToTrackedSession.get(pid);
       const mirrorTag = s?.sessionTag ?? tag ?? identity.sessionTag;
@@ -1494,6 +1528,11 @@ export async function startDaemon(): Promise<void> {
         const alreadyWritten = knownLifecycle.some((entry) => entry.op === 'created'
           && entry.tag === s.sessionTag
           && entry.sessionId === s.happySessionId);
+        const desktopRequirement = firstDefinedBoolean(
+          s.requiresDesktop,
+          typeof sessionMetadata.requiresDesktop === 'boolean' ? sessionMetadata.requiresDesktop : undefined,
+          sessions[storeKey]?.requiresDesktop ?? sessions[s.happySessionId]?.requiresDesktop,
+        );
         if (s.sessionTag && !alreadyWritten) {
           const uid = sessionUidOfTag(s.sessionTag);
           lifecycleLog.record({
@@ -1508,6 +1547,7 @@ export async function startDaemon(): Promise<void> {
             // the original one.
             lifecycle: 'running',
             generation: s.generation ?? sessions[storeKey]?.generation ?? 0,
+            ...(desktopRequirement !== undefined ? { requiresDesktop: desktopRequirement } : {}),
           });
           announceLifecycle();
         }
@@ -1527,7 +1567,7 @@ export async function startDaemon(): Promise<void> {
         if (staleLocalFirstRow !== undefined) {
           delete sessions[staleLocalFirstRow.sessionId];
         }
-        sessions[storeKey] = {
+        sessions[storeKey] = withRequiresDesktop({
           // Spread first so what the server imported for this row — its ciphertext and versions —
           // is not thrown away by this machine running the session itself. The fields below are
           // this machine's own facts and win over whatever was recorded.
@@ -1549,8 +1589,7 @@ export async function startDaemon(): Promise<void> {
           // A row this machine runs is this machine's own answer, whatever it was before: its
           // liveness is no longer the server's word.
           origin: 'daemon',
-          ...(s.requiresDesktop || existing?.requiresDesktop ? { requiresDesktop: true } : {}),
-        };
+        }, desktopRequirement);
         if (s.happySessionId !== storeKey) {
           delete sessions[s.happySessionId];
         }
@@ -1562,6 +1601,11 @@ export async function startDaemon(): Promise<void> {
         const alreadyWritten = knownLifecycle.some((entry) => entry.op === 'created'
           && entry.tag === s.sessionTag
           && entry.sessionId === undefined);
+        const desktopRequirement = firstDefinedBoolean(
+          s.requiresDesktop,
+          typeof sessionMetadata.requiresDesktop === 'boolean' ? sessionMetadata.requiresDesktop : undefined,
+          sessions[storeKey]?.requiresDesktop,
+        );
         if (!alreadyWritten) {
           const uid = s.sessionUid ?? sessionUidOfTag(s.sessionTag);
           lifecycleLog.record({
@@ -1572,11 +1616,12 @@ export async function startDaemon(): Promise<void> {
             agent: s.agent,
             lifecycle: 'running',
             generation: s.generation ?? sessions[storeKey]?.generation ?? 0,
+            ...(desktopRequirement !== undefined ? { requiresDesktop: desktopRequirement } : {}),
           });
           announceLifecycle();
         }
         const existing = sessions[storeKey];
-        sessions[storeKey] = {
+        sessions[storeKey] = withRequiresDesktop({
           ...existing,
           sessionId: storeKey,
           ...(s.sessionUid ? { sessionUid: s.sessionUid } : {}),
@@ -1592,8 +1637,7 @@ export async function startDaemon(): Promise<void> {
           lastHeartbeat: Date.now(),
           generation: s.generation ?? existing?.generation,
           origin: 'daemon',
-          ...(s.requiresDesktop || existing?.requiresDesktop ? { requiresDesktop: true } : {}),
-        };
+        }, desktopRequirement);
       }
       // Persist immediately so session maps survive unclean daemon kills (SIGKILL, OOM, etc.)
       // Each session reports itself every 60s, so this is at most once-per-minute per session.
@@ -1759,6 +1803,11 @@ export async function startDaemon(): Promise<void> {
         extraEnv = expandEnvironmentVariables(extraEnv, process.env);
         logger.debug(`[DAEMON RUN] After variable expansion: ${Object.keys(extraEnv).join(', ')}`);
 
+        // The spawn's desktop mode is daemon policy, not a profile choice. The child publishes it
+        // in session metadata, and a restart/reconcile reads the desired mode from the lifecycle
+        // log rather than inferring it again.
+        extraEnv.HAPPY_REQUIRES_DESKTOP = options.requiresDesktop ? '1' : '0';
+
         // Which of this environment came from the profile, by name only. The session needs it to
         // know what its spawn-time baseline is: without it the baseline looks like just the
         // provider variables, the first message "discovers" the rest, and the conversation pays a
@@ -1845,6 +1894,12 @@ export async function startDaemon(): Promise<void> {
             logger.debug(`[DAEMON RUN] tmux session name specified but tmux not available, falling back to regular spawning`);
           }
         }
+        // A desktop session only exists inside the user's Aqua session; tmux would start the
+        // process in the daemon's domain, so this mode always goes through Happy Sidecar.
+        if (options.requiresDesktop && useTmux) {
+          logger.debug(`[DAEMON RUN] Desktop-required session bypasses tmux; spawning through Happy Sidecar`);
+          useTmux = false;
+        }
 
         // The desired state goes on disk before the process is launched. Everything after this
         // point is an attempt to realize it; if the attempt fails, the spec is taken back, and
@@ -1889,7 +1944,7 @@ export async function startDaemon(): Promise<void> {
           requestedAt: Date.now(),
           reason: options.spawnReason ?? (sessionId ? 'restart' : 'create'),
           ...(options.replacesSessionId ? { replacesSessionId: options.replacesSessionId } : {}),
-          ...(options.requiresDesktop ? { requiresDesktop: true } : {}),
+          requiresDesktop: options.requiresDesktop === true,
         });
         pendingTag = sessionTag;
 
@@ -2115,12 +2170,18 @@ export async function startDaemon(): Promise<void> {
             }
             const spec = getHappyCliLaunchSpec();
             const requestId = `spawn-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+            // The sidecar merges its own desktop environment with this delta. The session needs
+            // the profile/auth variables and daemon markers exactly as a daemon-domain child
+            // would, not only the SSH agent socket.
+            const sidecarEnv = Object.fromEntries(
+              Object.entries(extraEnv).filter((entry): entry is [string, string] => typeof entry[1] === 'string')
+            );
             const spawned = await sidecarHub.requestSpawn({
               requestId,
               sessionId: sessionId ?? directory,
               cwd: directory,
               argv: [spec.executable, ...spec.argsPrefix, ...args],
-              ...(machineSshAgent ? { env: { SSH_AUTH_SOCK: machineSshAgent.socketPath } } : {}),
+              ...(Object.keys(sidecarEnv).length > 0 ? { env: sidecarEnv } : {}),
             });
             if ('error' in spawned) {
               forgetPendingSpawn(sessionTag);
@@ -2180,7 +2241,8 @@ export async function startDaemon(): Promise<void> {
           const trackedSession: TrackedSession = {
             startedBy: 'daemon',
             pid: spawnedPid,
-            ...(options.requiresDesktop ? { requiresDesktop: true } : {}),
+            // Explicit for every spawn so moving out of the desktop can clear a stale true.
+            requiresDesktop: options.requiresDesktop === true,
             ...(happyProcess ? { childProcess: happyProcess } : {}),
             directoryCreated,
             directory,
@@ -2475,6 +2537,11 @@ export async function startDaemon(): Promise<void> {
       if (current?.lifecycle !== 'archived') {
         generation = Math.max(current?.generation ?? 0, stored?.generation ?? 0) + 1;
         const uid = sessionUidOfTag(tag);
+        const requiresDesktop = firstDefinedBoolean(
+          current?.requiresDesktop,
+          stored?.requiresDesktop,
+          tracked?.requiresDesktop,
+        );
         lifecycleLog.record({
           op: 'created',
           tag,
@@ -2482,6 +2549,7 @@ export async function startDaemon(): Promise<void> {
           ...(uid !== undefined ? { sessionUid: uid } : {}),
           lifecycle: 'archived',
           generation,
+          ...(requiresDesktop !== undefined ? { requiresDesktop } : {}),
         });
       }
       // The want is on disk; now make the facts match it. Only the process is stopped — the row
@@ -2980,6 +3048,26 @@ export async function startDaemon(): Promise<void> {
     };
 
     /**
+     * The desktop mode a want should realize.
+     *
+     * The lifecycle log is the durable desired state; a session record from before the spec
+     * carried the field still answers for it, and an explicit `false` is a move back to the
+     * daemon's own domain — not an unknown to be filled from the previous mode.
+     */
+    const desktopRequirementOfSpec = (spec: LifecycleSpec): boolean | undefined => {
+      const persisted = persistedSessionForSpec(spec);
+      const tracked = trackedSessionForSpec(spec);
+      const sessionId = sessionIdOfSpec(spec);
+      const stopped = sessionId !== undefined ? stoppedSessions.get(sessionId) : undefined;
+      return firstDefinedBoolean(
+        spec.requiresDesktop,
+        tracked?.requiresDesktop,
+        persisted?.requiresDesktop,
+        stopped?.requiresDesktop,
+      );
+    };
+
+    /**
      * Realize a `running` want that no process has observed.
      *
      * The same spawn the restart path performs, with the generation the want was stated at, so the
@@ -3034,6 +3122,7 @@ export async function startDaemon(): Promise<void> {
         target.agent,
       );
       logger.debug(`[DAEMON RUN] Reconcile: resuming ${key} at generation ${spec.generation}`);
+      const requiresDesktop = desktopRequirementOfSpec(spec);
       const result = await spawnSession({
         directory: target.directory,
         agent: target.agent,
@@ -3047,9 +3136,7 @@ export async function startDaemon(): Promise<void> {
         spawnReason: 'restart',
         ...(sessionId !== undefined ? { replacesSessionId: sessionId } : {}),
         expectAccepted: true,
-        ...((persisted?.requiresDesktop ?? tracked?.requiresDesktop ?? stopped?.requiresDesktop)
-          ? { requiresDesktop: true }
-          : {}),
+        ...(requiresDesktop !== undefined ? { requiresDesktop } : {}),
       });
       if (result.type === 'error') {
         logger.debug(`[DAEMON RUN] Reconcile: resume of ${key} failed: ${result.errorMessage}`);
@@ -3077,14 +3164,18 @@ export async function startDaemon(): Promise<void> {
       logger.debug(`[DAEMON RUN] Reconcile: applied archived want for ${sessionId} (process stopped: ${applied})`);
     };
 
-    const reconcileSpecOf = (spec: LifecycleSpec, key: string): ReconcileSpec => ({
-      key,
-      lifecycle: spec.lifecycle,
-      generation: spec.generation,
-      at: spec.at,
-      ...(spec.tag !== undefined ? { tag: spec.tag } : {}),
-      ...(spec.sessionId !== undefined ? { sessionId: spec.sessionId } : {}),
-    });
+    const reconcileSpecOf = (spec: LifecycleSpec, key: string): ReconcileSpec => {
+      const requiresDesktop = desktopRequirementOfSpec(spec);
+      return {
+        key,
+        lifecycle: spec.lifecycle,
+        generation: spec.generation,
+        at: spec.at,
+        ...(spec.tag !== undefined ? { tag: spec.tag } : {}),
+        ...(spec.sessionId !== undefined ? { sessionId: spec.sessionId } : {}),
+        ...(requiresDesktop !== undefined ? { requiresDesktop } : {}),
+      };
+    };
 
     const scheduleLifecycleReconcile = (delayMs: number): void => {
       const dueAt = Date.now() + Math.max(0, delayMs);
@@ -3139,7 +3230,11 @@ export async function startDaemon(): Promise<void> {
           const reconcileSpec = reconcileSpecOf(spec, key);
           const decision = decideReconcile({
             spec: reconcileSpec,
-            observation: { phase: observation.phase, observedGeneration: observation.observedGeneration },
+            observation: {
+              phase: observation.phase,
+              observedGeneration: observation.observedGeneration,
+              desktopAvailable: sidecarHub?.usable ?? false,
+            },
             ...(progress !== undefined ? { progress } : {}),
             now,
           });
@@ -3354,10 +3449,28 @@ export async function startDaemon(): Promise<void> {
         stoppedRecord?.generation ?? 0,
         trackedGeneration ?? 0,
       );
-      const desiredGeneration = specFor(
+      const priorSpec = specFor(
         sessionId,
         restartRecord?.sessionTag ?? stoppedRecord?.sessionTag,
-      )?.generation ?? 0;
+      );
+      const desiredGeneration = priorSpec?.generation ?? 0;
+      const desktopLookupTag = restartRecord?.sessionTag ?? stoppedRecord?.sessionTag;
+      const trackedForDesktop = Array.from(pidToTrackedSession.values()).find((session) =>
+        session.happySessionId === sessionId
+        || session.wireId === sessionId
+        || session.sessionUid === sessionId
+        || session.sessionTag === sessionId
+        || (desktopLookupTag !== undefined && session.sessionTag === desktopLookupTag));
+      // Explicit wins (including false, a move out of the desktop); otherwise the existing desired
+      // state, then the session's own records. The resolved value goes into the lifecycle log so
+      // a failed/interrupted restart is resumed in the same mode, not silently as a daemon one.
+      const requiresDesktopForRestart = firstDefinedBoolean(
+        requiresDesktop,
+        priorSpec?.requiresDesktop,
+        trackedForDesktop?.requiresDesktop,
+        restartRecord?.requiresDesktop,
+        stoppedRecord?.requiresDesktop,
+      );
 
       const finished = lastRestartFinishedAt.get(sessionId);
       const decision = restartDecision({
@@ -3452,6 +3565,7 @@ export async function startDaemon(): Promise<void> {
           ...(restartRecord.agent ? { agent: restartRecord.agent } : {}),
           lifecycle: 'running',
           generation: nextGeneration,
+          ...(requiresDesktopForRestart !== undefined ? { requiresDesktop: requiresDesktopForRestart } : {}),
         });
         announceLifecycle();
       }
@@ -3472,16 +3586,19 @@ export async function startDaemon(): Promise<void> {
       // told "accepted" must not be answered before the machine has taken responsibility.
       const work = (async (): Promise<RestartSessionResult> => {
         try {
-          const result = await performRestart(sessionId, sandboxConfig, requiresDesktop, nextGeneration, profile);
+          const result = await performRestart(sessionId, sandboxConfig, requiresDesktopForRestart, nextGeneration, profile);
           // Only a restart that happened arms the repeat window and moves the record: one that
           // failed has nothing for a repeat ask to be a repeat of, and a bumped generation would
           // make the retry look like it had already happened.
           if (result.success) {
             succeeded = true;
             lastRestartFinishedAt.set(sessionId, Date.now());
-            const record = sessions[sessionId];
+            const record = sessions[recordKey ?? sessionId];
             if (record) {
-              sessions[sessionId] = { ...record, generation: nextGeneration };
+              sessions[recordKey ?? sessionId] = withRequiresDesktop(
+                { ...record, generation: nextGeneration },
+                requiresDesktopForRestart,
+              );
               persistNow();
             }
           }
@@ -3628,7 +3745,7 @@ export async function startDaemon(): Promise<void> {
               persistedAgent === 'acp-cursor' ||
               persistedAgent === 'happy-agent'
             ) ? persistedAgent : 'cursor',
-            ...(persisted?.requiresDesktop ? { requiresDesktop: true } : {}),
+            ...(typeof persisted?.requiresDesktop === 'boolean' ? { requiresDesktop: persisted.requiresDesktop } : {}),
           };
           logger.debug(`[DAEMON RUN] Restart: session ${sessionId} restored from persisted session record`);
         } else {
@@ -3848,7 +3965,11 @@ export async function startDaemon(): Promise<void> {
         }
         const key = tracked?.wireId ?? (localFirst ? record.sessionUid : serverSessionId);
         const existing = sessions[key] ?? sessions[serverSessionId];
-        sessions[key] = {
+        const desktopRequirement = firstDefinedBoolean(
+          tracked?.requiresDesktop,
+          existing?.requiresDesktop,
+        );
+        sessions[key] = withRequiresDesktop({
           ...(existing ?? {
             directory: tracked?.directory ?? '',
             sessionTag: record.tag,
@@ -3868,7 +3989,7 @@ export async function startDaemon(): Promise<void> {
           serverAgentState: existing?.serverAgentState
             ?? (record.agentState ? { version: record.agentStateVersion, value: record.agentState } : null),
           dataEncryptionKey: existing?.dataEncryptionKey ?? record.dataEncryptionKey,
-        };
+        }, desktopRequirement);
         if (serverSessionId !== key) {
           delete sessions[serverSessionId];
         }
@@ -4260,6 +4381,28 @@ export async function startDaemon(): Promise<void> {
               now,
             });
           };
+          /**
+           * Project the desktop requirement from the same hierarchy the reconciler acts on.
+           *
+           * The lifecycle spec is the durable desired state, so an explicit false can move a row
+           * out of the desktop; without a spec value the live record and persisted session answer.
+           */
+          const withDesktopState = (summary: LanSessionSummary): LanSessionSummary => {
+            const spec = specFor(
+              summary.happySessionId ?? summary.serverSessionId ?? summary.sessionUid,
+              summary.tag,
+            );
+            const required = firstDefinedBoolean(
+              spec?.requiresDesktop,
+              summary.desktop?.required,
+            ) === true;
+            if (!required) {
+              if (summary.desktop === undefined) return summary;
+              const { desktop: _drop, ...rest } = summary;
+              return rest;
+            }
+            return { ...summary, desktop: { required: true, available: sidecarHub?.usable ?? false } };
+          };
           // The restart timestamp, with the grace readers apply. Expiry is normally removed
           // elsewhere; checking here as well is what keeps the list and a control result from
           // disagreeing during the sweep.
@@ -4290,6 +4433,9 @@ export async function startDaemon(): Promise<void> {
               });
               const wireId = session.wireId ?? session.happySessionId;
               const mirrored = wireId ? lanSessionState.get(wireId) : undefined;
+              const storedDesktop = (wireId ? sessions[wireId] : undefined)
+                ?? (session.happySessionId ? sessions[session.happySessionId] : undefined)
+                ?? (session.sessionUid ? sessions[session.sessionUid] : undefined);
               // A row with no server id, or one whose stable wire address is its uid, is local-first
               // for the reader: the App must key it by uid and, once adopted, read the server id as
               // an attribute rather than moving the row.
@@ -4313,8 +4459,7 @@ export async function startDaemon(): Promise<void> {
               // process that survived a daemon restart is re-registered on a path that has not
               // read the flag back, and the roster must not start claiming it is not a desktop
               // session just because the daemon was restarted.
-              ...((session.requiresDesktop ||
-                (session.happySessionId && sessions[session.happySessionId]?.requiresDesktop))
+              ...(firstDefinedBoolean(session.requiresDesktop, storedDesktop?.requiresDesktop)
                 ? { desktop: { required: true, available: sidecarHub?.usable ?? false } }
                 : {}),
               ...(mirrored?.metadata
@@ -4355,7 +4500,9 @@ export async function startDaemon(): Promise<void> {
           // changes whether a session is alive, not whether it exists — only archiving means that
           // — so the durable store is what this list is of, and the live index above is what says
           // which of them are running. See `mergeSessionRoster` for what a reboot did without it.
-          const roster = mergeSessionRoster(summaries, sessions, archivedSessionIds);
+          const roster = mergeSessionRoster(summaries, sessions, archivedSessionIds, {
+            desktopAvailable: sidecarHub?.usable ?? false,
+          });
           summaries.length = 0;
           summaries.push(...roster.map((summary): LanSessionSummary => {
             // The lineage's public name rides with every row that has a tag, whichever store the
@@ -4404,6 +4551,9 @@ export async function startDaemon(): Promise<void> {
                 startedBy: 'daemon',
                 isAlive: false,
                 restartingSince: at,
+                ...(sessions[id]?.requiresDesktop
+                  ? { desktop: { required: true, available: sidecarHub?.usable ?? false } }
+                  : {}),
                 ...statusFor(id, tag, { restartingSince: at }),
               });
             }
@@ -4435,7 +4585,7 @@ export async function startDaemon(): Promise<void> {
               }),
             });
           }
-          return summaries;
+          return summaries.map(withDesktopState);
         };
 
         /**
@@ -5247,7 +5397,7 @@ export async function startDaemon(): Promise<void> {
           sandbox: entry.sandbox,
           scopeUnit: entry.scopeUnit,
           ...(entry.generation !== undefined ? { generation: entry.generation } : {}),
-          ...(entry.requiresDesktop ? { requiresDesktop: true } : {}),
+          ...(typeof entry.requiresDesktop === 'boolean' ? { requiresDesktop: entry.requiresDesktop } : {}),
         });
       }
     }
@@ -5272,6 +5422,7 @@ export async function startDaemon(): Promise<void> {
           agent: entry.agent as any,
           scopeUnit: entry.scopeUnit,
           ...(entry.generation !== undefined ? { generation: entry.generation } : {}),
+          ...(typeof entry.requiresDesktop === 'boolean' ? { requiresDesktop: entry.requiresDesktop } : {}),
         });
         stoppedFallbackCount++;
       }
@@ -5282,13 +5433,12 @@ export async function startDaemon(): Promise<void> {
     const syncStoppedToSessions = () => {
       for (const [id, s] of stoppedSessions) {
         const existing = sessions[id];
-        sessions[id] = {
+        sessions[id] = withRequiresDesktop({
           // The server's ciphertext for this row is still worth keeping: a session that stopped
           // has not stopped having a name, and a reader that opens the catalog should find it.
           ...existing,
           sessionId: id,
           directory: s.directory ?? existing?.directory ?? '',
-          ...(s.requiresDesktop || existing?.requiresDesktop ? { requiresDesktop: true } : {}),
           sessionTag: s.sessionTag ?? existing?.sessionTag ?? '',
           agent: s.agent ?? existing?.agent ?? 'cursor',
           sandbox: (s as any).sandbox ?? existing?.sandbox,
@@ -5301,7 +5451,7 @@ export async function startDaemon(): Promise<void> {
           lastHeartbeat: s.lastHeartbeat ?? existing?.lastHeartbeat,
           // It ran here, so this machine is the one that can answer for it.
           origin: 'daemon',
-        };
+        }, firstDefinedBoolean(s.requiresDesktop, existing?.requiresDesktop));
       }
     };
 
@@ -5345,7 +5495,7 @@ export async function startDaemon(): Promise<void> {
       for (const [, tracked] of pidToTrackedSession) {
         const id = tracked.happySessionId;
         if (!id || !sessions[id]) continue;
-        sessions[id] = {
+        sessions[id] = withRequiresDesktop({
           ...sessions[id],
           directory: tracked.directory ?? sessions[id].directory,
           sessionTag: tracked.sessionTag ?? sessions[id].sessionTag,
@@ -5354,8 +5504,7 @@ export async function startDaemon(): Promise<void> {
           pid: tracked.pid,
           status: 'running',
           lastHeartbeat: tracked.lastHeartbeat ?? sessions[id].lastHeartbeat,
-          ...(tracked.requiresDesktop ? { requiresDesktop: true } : {}),
-        };
+        }, firstDefinedBoolean(tracked.requiresDesktop, sessions[id].requiresDesktop));
       }
       writeDaemonState({
         pid: process.pid,
@@ -5463,7 +5612,11 @@ export async function startDaemon(): Promise<void> {
         const now = Date.now();
         for (const record of changedSessions) {
           const { id, seq, active } = record;
-          const prevSeq = sessions[id]?.lastSeq ?? -1;
+          // A local-first session is stored under its uid, not the server's id, so the sequence
+          // baseline and every row below have to resolve the alias or the wake silently skips
+          // the very sessions that use the local-first startup path.
+          const beforeMerge = resolveSession(id);
+          const prevSeq = (sessions[id] ?? beforeMerge.stored?.session)?.lastSeq ?? -1;
           // The catalog is fed by the same poll: a session created on another machine, or one
           // this daemon has never run, becomes visible to its own readers even while the server
           // and this machine disagree about whether it is active.
@@ -5476,7 +5629,11 @@ export async function startDaemon(): Promise<void> {
           if (!initialPollDone) continue;
           if (seq <= prevSeq) continue;
 
-          const daemonManagedStopped = stoppedSessions.get(id)?.startedBy === 'daemon';
+          const resolved = resolveSession(id);
+          const sessionEntry = resolved.stored?.session ?? sessions[id];
+          const trackedEntry = resolved.tracked?.session;
+          const stoppedEntry = resolved.stopped?.session ?? stoppedSessions.get(id);
+          const daemonManagedStopped = stoppedEntry?.startedBy === 'daemon';
           if (active && !daemonManagedStopped) {
             logger.debug(`[DAEMON RUN] Auto-respawn skipped for ${id}: server active=true (local process still online or external session)`);
             continue;
@@ -5489,7 +5646,8 @@ export async function startDaemon(): Promise<void> {
           // `created` spec with lifecycle archived and deliberately keeps the row (so it can be
           // resumed), which leaves `archivedSessionIds` empty. Without asking the log here the
           // poll saw the session as merely stopped and respawned it seconds after archiving.
-          const wantedArchived = specFor(id, sessions[id]?.sessionTag)?.lifecycle === 'archived';
+          const sessionSpec = specFor(id, resolved.tag ?? sessionEntry?.sessionTag);
+          const wantedArchived = sessionSpec?.lifecycle === 'archived';
           if (archivedSessionIds[id] || wantedArchived) {
             logger.debug(`[DAEMON RUN] Auto-respawn skipped for archived session ${id}`);
             continue;
@@ -5501,16 +5659,17 @@ export async function startDaemon(): Promise<void> {
           //    whose socket hasn't reconnected yet after daemon restart.
           // 3. Unix socket connected? (in-memory set, instant) — ground truth once
           //    the old session binary reconnects.
-          const inMemory = Array.from(pidToTrackedSession.values()).some(s => s.happySessionId === id);
-          if (inMemory || isSessionConnected(id)) continue;
-          const stoppedEntry = stoppedSessions.get(id);
+          const inMemory = trackedEntry !== undefined;
+          if (inMemory
+            || isSessionConnected(id)
+            || (resolved.uid !== undefined && isSessionConnected(resolved.uid))
+            || (resolved.serverSessionId !== undefined && isSessionConnected(resolved.serverSessionId))) continue;
           if (stoppedEntry && stoppedEntry.pid > 0 && await isPidRunningAndNotZombie(stoppedEntry.pid)) {
             logger.debug(`[DAEMON RUN] Auto-respawn skipped for ${id}: PID ${stoppedEntry.pid} still alive (awaiting socket reconnect)`);
             continue;
           }
 
-          const sessionEntry = sessions[id];
-          const directory = sessionEntry?.directory;
+          const directory = sessionEntry?.directory ?? stoppedEntry?.directory;
           if (!directory) continue;
 
           const lastAttempt = lastSpawnAttemptBySessionId[id] ?? 0;
@@ -5519,13 +5678,13 @@ export async function startDaemon(): Promise<void> {
             continue;
           }
 
-          const tag = sessionEntry.sessionTag;
+          const tag = resolved.tag ?? sessionEntry?.sessionTag ?? stoppedEntry?.sessionTag;
           if (!tag) {
             logger.debug(`[DAEMON RUN] Auto-respawn skipped for session ${id}: no session-specific tag is known`);
             continue;
           }
 
-          const agent = (sessionEntry.agent as 'cursor' | 'claude' | 'codex' | 'gemini' | 'agy' | 'acp-cursor' | 'happy-agent') ?? 'cursor';
+          const agent = ((stoppedEntry?.agent ?? sessionEntry?.agent) as 'cursor' | 'claude' | 'codex' | 'gemini' | 'agy' | 'acp-cursor' | 'happy-agent') ?? 'cursor';
           // Avoid resumeAfterSeq=0 on first poll (prevSeq=-1, seq=1): tag-respawn often loads an older session.
           const resumeAfterSeq = prevSeq >= 0 ? prevSeq : (seq > 1 ? seq - 1 : undefined);
           logger.debug(
@@ -5533,7 +5692,15 @@ export async function startDaemon(): Promise<void> {
           );
 
           lastSpawnAttemptBySessionId[id] = now;
-          const autoSandbox = sessionEntry.sandbox ?? undefined;
+          const autoSandbox = sessionEntry?.sandbox ?? stoppedEntry?.sandbox ?? undefined;
+          // The desired mode is part of the wake: a session that was moved into the desktop must
+          // not come back as a daemon-domain process. A missing sidecar is a failed attempt, not
+          // a reason to quietly spawn the wrong mode.
+          const autoRequiresDesktop = firstDefinedBoolean(
+            sessionSpec?.requiresDesktop,
+            sessionEntry?.requiresDesktop,
+            stoppedEntry?.requiresDesktop,
+          );
           // Recover the profile the session was last using, the same way a user-initiated restart
           // does. Without it the child starts with the daemon's baseline environment and *no*
           // ANTHROPIC credentials, and an inbox turn that arrives before the next user message is
@@ -5548,7 +5715,7 @@ export async function startDaemon(): Promise<void> {
               ]),
               agent,
             );
-            await spawnSession({
+            const spawned = await spawnSession({
               directory,
               agent,
               resumeSessionTag: tag,
@@ -5558,7 +5725,11 @@ export async function startDaemon(): Promise<void> {
                 ? { proxyViaRelay: recoveredProfile.proxyViaRelay }
                 : {}),
               sandboxConfig: autoSandbox,
+              ...(autoRequiresDesktop !== undefined ? { requiresDesktop: autoRequiresDesktop } : {}),
             });
+            if (spawned.type === 'error') {
+              logger.debug(`[DAEMON RUN] Auto-respawn failed for session ${id}: ${spawned.errorMessage}`);
+            }
           })().catch((err: unknown) => {
             logger.debug(`[DAEMON RUN] Auto-respawn failed for session ${id}:`, err);
           });

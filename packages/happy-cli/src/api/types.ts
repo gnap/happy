@@ -406,6 +406,14 @@ export type Metadata = {
   flavor?: string
   /** Active environment profile ID (synced from App message meta, persisted to session metadata). */
   profileId?: string | null
+  /**
+   * Whether this session must run inside the user's desktop session (spawned by Happy Sidecar).
+   *
+   * Published so every reader of the session's metadata knows the requirement even when the
+   * machine's live roster is not reachable; the machine's lifecycle log carries the desired mode
+   * independently so restarts and auto-respawn preserve it.
+   */
+  requiresDesktop?: boolean
   sandbox?: SandboxConfig | null
   dangerouslySkipPermissions?: boolean | null
   /**
@@ -451,6 +459,7 @@ const SESSION_STATIC_METADATA_KEYS = [
   'flavor',
   'sandbox',
   'dangerouslySkipPermissions',
+  'requiresDesktop',
 ] as const;
 
 /**
@@ -495,6 +504,7 @@ export function sanitizeSessionMetadataForApp(metadata: Metadata): AppCompatible
     sandbox,
     profileId,
     dangerouslySkipPermissions,
+    requiresDesktop,
     gitStatus,
     expectedStatus,
     expectedStatusSince,
@@ -535,6 +545,7 @@ export function sanitizeSessionMetadataForApp(metadata: Metadata): AppCompatible
     ...(flavor !== undefined ? { flavor } : {}),
     ...(sandbox !== undefined ? { sandbox } : {}),
     ...(dangerouslySkipPermissions !== undefined ? { dangerouslySkipPermissions } : {}),
+    ...(requiresDesktop !== undefined ? { requiresDesktop } : {}),
     ...(gitStatus !== undefined ? { gitStatus } : {}),
     ...(expectedStatus !== undefined ? { expectedStatus } : {}),
     ...(expectedStatusSince !== undefined ? { expectedStatusSince } : {}),
@@ -559,7 +570,14 @@ export function shouldSyncSessionMetadata(current: Metadata | null, next: Metada
     return true;
   }
 
-  return SESSION_STATIC_METADATA_KEYS.some((key) => current[key] !== next[key]);
+  return SESSION_STATIC_METADATA_KEYS.some((key) => {
+    if (key === 'requiresDesktop') {
+      // Silence from a process that predates the field must not churn metadata updates; an
+      // explicit boolean (including false) is a statement and syncs when it differs.
+      return next.requiresDesktop !== undefined && current.requiresDesktop !== next.requiresDesktop;
+    }
+    return current[key] !== next[key];
+  });
 }
 
 export function buildSyncedSessionMetadata(current: Metadata | null, next: Metadata): Metadata {
@@ -584,6 +602,11 @@ export function buildSyncedSessionMetadata(current: Metadata | null, next: Metad
     flavor: next.flavor,
     sandbox: next.sandbox,
     dangerouslySkipPermissions: next.dangerouslySkipPermissions,
+    ...(next.requiresDesktop !== undefined
+      ? { requiresDesktop: next.requiresDesktop }
+      : current?.requiresDesktop !== undefined
+        ? { requiresDesktop: current.requiresDesktop }
+        : {}),
     ...(next.expectedStatus !== undefined
       ? {
           expectedStatus: next.expectedStatus,
