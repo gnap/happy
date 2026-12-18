@@ -4,6 +4,7 @@ import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 
 import { ApiClient } from '@/api/api';
+import { readSessionKey } from '@/api/sessionKeyPersistence';
 import { reconcileSubagentRecords } from '@/api/subagents';
 import { logger } from '@/ui/logger';
 import { loop } from '@/claude/loop';
@@ -62,15 +63,24 @@ export type JsRuntime = 'node' | 'bun'
 
 const CLAUDE_SESSION_KEY_FILE = 'claude-session-key';
 
-function getClaudeSessionKeyPaths(sessionTag: string): string[] {
-    return [
-        join(configuration.happyHomeDir, `${CLAUDE_SESSION_KEY_FILE}-${sessionTag}`),
-        join(configuration.happyHomeDir, CLAUDE_SESSION_KEY_FILE),
-    ];
+function claudeSessionKeyPath(sessionTag: string): string {
+    return join(configuration.happyHomeDir, `${CLAUDE_SESSION_KEY_FILE}-${sessionTag}`);
 }
 
-function readClaudeSessionEncryptionKey(sessionTag: string): Uint8Array | undefined {
-    for (const keyPath of getClaudeSessionKeyPaths(sessionTag)) {
+function readClaudeSessionEncryptionKey(sessionTag: string, allowLegacyGlobal: boolean): Uint8Array | undefined {
+    // Canonical storage is tag-keyed (`session-key-<hash>`), minted by the daemon before a spawn
+    // so the App receives the same key the child encrypts with. The unkeyed global file was a
+    // single-session leftover: reading it for a fresh tag made every new session reuse whichever
+    // key happened to be there last. Only an explicit resume may fall back to it.
+    const persisted = readSessionKey(sessionTag);
+    if (persisted) {
+        return persisted;
+    }
+    const keyPaths = [claudeSessionKeyPath(sessionTag)];
+    if (allowLegacyGlobal) {
+        keyPaths.push(join(configuration.happyHomeDir, CLAUDE_SESSION_KEY_FILE));
+    }
+    for (const keyPath of keyPaths) {
         try {
             if (!existsSync(keyPath)) continue;
             const raw = readFileSync(keyPath, 'utf8').trim();
@@ -84,13 +94,11 @@ function readClaudeSessionEncryptionKey(sessionTag: string): Uint8Array | undefi
 }
 
 function writeClaudeSessionEncryptionKey(sessionTag: string, key: Uint8Array): void {
-    const encodedKey = Buffer.from(key).toString('base64');
-    for (const keyPath of getClaudeSessionKeyPaths(sessionTag)) {
-        try {
-            writeFileSync(keyPath, encodedKey, 'utf8');
-        } catch (error) {
-            logger.debug('[CLAUDE] Failed to persist session encryption key', { keyPath, error });
-        }
+    const keyPath = claudeSessionKeyPath(sessionTag);
+    try {
+        writeFileSync(keyPath, Buffer.from(key).toString('base64'), 'utf8');
+    } catch (error) {
+        logger.debug('[CLAUDE] Failed to persist session encryption key', { keyPath, error });
     }
 }
 
@@ -136,7 +144,7 @@ export async function runClaude(credentials: Credentials, options: StartOptions 
 
     // Create session service
     const api = await ApiClient.create(credentials);
-    const existingEncryptionKey = readClaudeSessionEncryptionKey(sessionTag);
+    const existingEncryptionKey = readClaudeSessionEncryptionKey(sessionTag, Boolean(options.resumeSessionTag?.trim()));
 
     // Create a new session
     let state: AgentState = {};
