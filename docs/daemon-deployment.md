@@ -72,6 +72,50 @@ It then backs up the agent, removes it (an agent and a daemon with one label fig
 `/Library/LaunchDaemons/com.happy-cli.daemon.plist`, and bootstraps it in the system domain. Rollback
 is printed by the script and documented in `macos-daemon-launchd.md`.
 
+## Local services (bridge + memory)
+
+Bridge and memory run in one merged process (`happy services serve`) under their own OS service
+unit, independent of the daemon:
+
+- macOS: `com.happy-cli.services` (`/Library/LaunchDaemons/` when installed as root, or
+  `~/Library/LaunchAgents/` for a non-root install);
+- Linux: `happy-services.service` systemd user service.
+
+Install or remove the unit:
+
+```bash
+# macOS (non-root installs a LaunchAgent in gui/$UID; sudo installs a system LaunchDaemon)
+happy services install
+sudo happy services install
+happy services uninstall
+
+# Linux
+happy services install
+happy services uninstall
+```
+
+Lifecycle commands:
+
+```bash
+happy services status
+happy services start
+happy services restart
+happy services stop
+```
+
+- Daemon restart does **not** stop or replace bridge/memory. Deploying a new build restarts the
+  services unit explicitly (`happy services restart`, or `launchctl kickstart -k` /
+  `systemctl --user restart happy-services.service`).
+- Restarting services restarts both bridge and memory together. Sessions stay alive: bridge
+  adapters re-register automatically and memory requests retry; memory writes are protected by
+  `~/.happy/memory/pending.jsonl` until committed to `~/.happy/memory.git`.
+- State/logs: `~/.happy/services/state.json`, `~/.happy/services.log`, `~/.happy/services.err`;
+  bridge keeps its existing `~/.happy/bridge/` paths and memory exposes `~/.happy/memory.sock`.
+- When bridge is hosted by services, use `happy services stop/restart`; `happy bridge stop`
+  refuses to kill the merged process.
+- `happy daemon install` only manages the daemon unit. Run `happy services install` separately
+  when setting up a machine (or re-run it after moving the CLI build path).
+
 ## The env file: one source of truth
 
 Linux reads `~/.config/happy/daemon.env`; the macOS plist carries the same keys. Both outlive the
