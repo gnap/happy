@@ -335,7 +335,7 @@ export class MemoryService {
     private knownHead: string | undefined;
     private lastFlushedRevision: number;
     private lastFlushError: string | null = null;
-    private readonly remote?: { name: string; branch: string };
+    private readonly remote?: { name: string; branch?: string };
     private lastSyncError: string | null = null;
     private lastSyncedAt: number | null = null;
     private lastRemoteHead: string | null = null;
@@ -351,9 +351,7 @@ export class MemoryService {
         this.remote = options.remote
             ? {
                 name: options.remote.name ?? 'origin',
-                branch: options.remote.branch
-                    ?? options.git?.configValue('happy.remoteBranch')
-                    ?? 'main',
+                ...(options.remote.branch ? { branch: options.remote.branch } : {}),
             }
             : undefined;
         this.knownHead = options.git?.headCommit(this.ref);
@@ -424,13 +422,17 @@ export class MemoryService {
         return this.lastSyncedAt;
     }
 
+    private resolveRemoteBranch(): string {
+        return this.remote?.branch ?? this.git?.configValue('happy.remoteBranch') ?? 'main';
+    }
+
     remoteStatus(): Record<string, unknown> | null {
         if (!this.remote) return null;
         const url = this.git?.remoteUrl(this.remote.name);
         if (url) this.lastRemoteUrl = url;
         return {
             name: this.remote.name,
-            branch: this.remote.branch,
+            branch: this.resolveRemoteBranch(),
             configured: Boolean(this.lastRemoteUrl),
             ...(this.lastRemoteUrl ? { url: redactRemoteUrl(this.lastRemoteUrl) } : {}),
             head: this.lastRemoteHead,
@@ -835,13 +837,14 @@ export class MemoryService {
             return result;
         }
         this.lastRemoteUrl = url;
+        const branch = this.resolveRemoteBranch();
         let pulled = false;
-        const trackingRef = `refs/happy/remote/${remote.name}/${remote.branch.replace(/[^A-Za-z0-9._-]/g, '_')}`;
+        const trackingRef = `refs/happy/remote/${remote.name}/${branch.replace(/[^A-Za-z0-9._-]/g, '_')}`;
         try {
             if (this.pendingFlush) this.flush();
             const maxAttempts = 4;
             for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
-                const remoteHead = (await this.git.fetchRemoteBranch(remote.name, remote.branch, trackingRef)) ?? null;
+                const remoteHead = (await this.git.fetchRemoteBranch(remote.name, branch, trackingRef)) ?? null;
                 const remoteEntries = remoteHead ? this.git.read(trackingRef).entries : [];
                 const localEntries = this.store.journalEntries();
                 const merged = mergeMemoryJournals(remoteEntries, localEntries);
@@ -915,7 +918,7 @@ export class MemoryService {
                 }
                 this.knownHead = commitHead ?? undefined;
                 try {
-                    await this.git.pushRef(this.ref, remote.name, remote.branch);
+                    await this.git.pushRef(this.ref, remote.name, branch);
                 } catch (pushError) {
                     // Another machine moved the remote branch between our fetch and push. Fetch
                     // it again and merge on the new head; the local commit is already durable.

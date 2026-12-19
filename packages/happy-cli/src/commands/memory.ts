@@ -635,6 +635,8 @@ export async function handleMemoryCommand(argv: string[]): Promise<void> {
                 if (branch) journal.setConfig('happy.remoteBranch', branch);
                 const live = await callMemoryService({ type: 'status' });
                 const remote = (live?.remote ?? null) as Record<string, unknown> | null;
+                // Apply the new remote/branch immediately when the memory service is running.
+                const syncResult = await callMemoryService({ type: 'sync' }, 30_000).catch(() => null);
                 if (hasFlag(parsed, 'json')) {
                     console.log(JSON.stringify({
                         ok: true,
@@ -642,6 +644,7 @@ export async function handleMemoryCommand(argv: string[]): Promise<void> {
                         url,
                         branch: branch ?? journal.configValue('happy.remoteBranch') ?? 'main',
                         ...(remote ? { service: remote } : {}),
+                        ...(syncResult ? { sync: syncResult } : {}),
                     }, null, 2));
                 } else {
                     console.log(`configured memory remote origin: ${url}`);
