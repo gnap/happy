@@ -273,6 +273,41 @@ export class GitMemoryJournal {
         return snapshot ? MemoryStore.fromSnapshot(snapshot, options) : undefined;
     }
 
+    /** Configure (or replace) a Git remote on the memory repository. */
+    setRemoteUrl(remote: string, url: string): void {
+        const existing = this.remoteUrl(remote);
+        const result = this.git(existing ? ['remote', 'set-url', remote, url] : ['remote', 'add', remote, url]);
+        if (result.status !== 0) {
+            throw new GitMemoryError(`could not configure memory remote ${remote}`, result.stderr);
+        }
+    }
+
+    /** Remove a Git remote from the memory repository (no-op when absent). */
+    removeRemote(remote: string): void {
+        if (!this.remoteUrl(remote)) return;
+        const result = this.git(['remote', 'remove', remote]);
+        if (result.status !== 0) {
+            throw new GitMemoryError(`could not remove memory remote ${remote}`, result.stderr);
+        }
+    }
+
+    /** Set a Git config value on the memory repository. */
+    setConfig(key: string, value: string): void {
+        const result = this.git(['config', key, value]);
+        if (result.status !== 0) {
+            throw new GitMemoryError(`could not set memory config ${key}`, result.stderr);
+        }
+    }
+
+    /** Remove a Git config value from the memory repository (no-op when absent). */
+    unsetConfig(key: string): void {
+        const result = this.git(['config', '--unset-all', key]);
+        if (result.status !== 0 && result.status !== 5) {
+            // git config --unset exits 5 when the key is not present.
+            throw new GitMemoryError(`could not unset memory config ${key}`, result.stderr);
+        }
+    }
+
     /** Read a Git config value (for example `happy.remoteBranch`) from the memory repo. */
     configValue(key: string): string | undefined {
         const result = this.git(['config', '--get', key]);

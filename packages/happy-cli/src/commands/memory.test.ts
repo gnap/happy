@@ -85,5 +85,26 @@ describe('happy memory CLI (offline read/debug path)', () => {
             sessionId: expect.stringContaining('session:'),
             repositoryId: scope.repositoryId,
         });
+
+        const remoteSet = runCli(home, ['memory', 'remote', 'set', 'git@ssh.bitbucket.org:gnap/mymemory.git', '--branch', 'main', '--json']);
+        expect(remoteSet.status).toBe(0);
+        expect(JSON.parse(remoteSet.stdout)).toMatchObject({
+            ok: true,
+            name: 'origin',
+            url: 'git@ssh.bitbucket.org:gnap/mymemory.git',
+            branch: 'main',
+        });
+        const remoteShow = runCli(home, ['memory', 'remote', '--json']);
+        expect(remoteShow.status).toBe(0);
+        expect(JSON.parse(remoteShow.stdout)).toMatchObject({
+            ok: true,
+            configured: true,
+            url: 'git@ssh.bitbucket.org:gnap/mymemory.git',
+            branch: 'main',
+        });
+        const remoteUnset = runCli(home, ['memory', 'remote', 'unset', '--json']);
+        expect(remoteUnset.status).toBe(0);
+        const remoteAfter = runCli(home, ['memory', 'remote', '--json']);
+        expect(JSON.parse(remoteAfter.stdout)).toMatchObject({ ok: true, configured: false });
     });
 });

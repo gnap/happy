@@ -442,6 +442,7 @@ ${chalk.bold('Usage:')}
   happy memory journal [--limit <n>] [--offset <n>] [--json]
   happy memory verify [--json]
   happy memory sync [--json]
+  happy memory remote [show|set <url> [--branch <name>]|unset] [--json]
   happy memory watch [--interval <ms>] [--all] [--json]
   happy memory context [--cwd <dir>] [--focus <text>] [--max-facts <n>] [--max-chars <n>] [--json]
   happy memory search [query] [--entity <id>] [--predicate <name>] [--limit <n>] [--json]
@@ -617,6 +618,71 @@ export async function handleMemoryCommand(argv: string[]): Promise<void> {
                 }
             }
             if (!report.ok) process.exitCode = 1;
+            return;
+        }
+        case 'remote': {
+            const action = parsed.positionals[0] ?? 'show';
+            const journal = offlineJournal();
+            if (action === 'set') {
+                const url = parsed.positionals[1]?.trim();
+                if (!url) throw new Error('Usage: happy memory remote set <url> [--branch <branch>]');
+                const branch = flagString(parsed, 'branch')?.trim();
+                if (branch !== undefined && (!/^[A-Za-z0-9._/-]+$/.test(branch) || branch.includes('..'))) {
+                    throw new Error('--branch must be a valid branch name');
+                }
+                journal.ensureRepository();
+                journal.setRemoteUrl('origin', url);
+                if (branch) journal.setConfig('happy.remoteBranch', branch);
+                const live = await callMemoryService({ type: 'status' });
+                const remote = (live?.remote ?? null) as Record<string, unknown> | null;
+                if (hasFlag(parsed, 'json')) {
+                    console.log(JSON.stringify({
+                        ok: true,
+                        name: 'origin',
+                        url,
+                        branch: branch ?? journal.configValue('happy.remoteBranch') ?? 'main',
+                        ...(remote ? { service: remote } : {}),
+                    }, null, 2));
+                } else {
+                    console.log(`configured memory remote origin: ${url}`);
+                    console.log(`branch: ${branch ?? journal.configValue('happy.remoteBranch') ?? 'main'}`);
+                }
+                return;
+            }
+            if (action === 'unset' || action === 'remove' || action === 'clear') {
+                if (journal.isRepository()) {
+                    journal.removeRemote('origin');
+                    journal.unsetConfig('happy.remoteBranch');
+                }
+                if (hasFlag(parsed, 'json')) {
+                    console.log(JSON.stringify({ ok: true, remote: null }, null, 2));
+                } else {
+                    console.log('memory remote cleared');
+                }
+                return;
+            }
+            if (action !== 'show') throw new Error('Usage: happy memory remote [show|set <url>|unset]');
+            const url = journal.isRepository() ? journal.remoteUrl('origin') : undefined;
+            const branch = journal.isRepository() ? (journal.configValue('happy.remoteBranch') ?? 'main') : 'main';
+            const live = await callMemoryService({ type: 'status' });
+            const serviceRemote = (live?.remote ?? null) as Record<string, unknown> | null;
+            if (hasFlag(parsed, 'json')) {
+                console.log(JSON.stringify({
+                    ok: true,
+                    configured: Boolean(url),
+                    ...(url ? { url, branch } : {}),
+                    ...(serviceRemote ? { service: serviceRemote } : {}),
+                }, null, 2));
+            } else {
+                console.log(`remote: ${url ? `origin:${branch}` : '(not configured)'}`);
+                if (url) console.log(`url:    ${url}`);
+                if (serviceRemote) {
+                    const synced = typeof serviceRemote.lastSyncedAt === 'number'
+                        ? new Date(serviceRemote.lastSyncedAt).toISOString()
+                        : 'never';
+                    console.log(`sync:   last ${synced}${serviceRemote.lastSyncError ? ` (error: ${String(serviceRemote.lastSyncError)})` : ''}`);
+                }
+            }
             return;
         }
         case 'sync': {
