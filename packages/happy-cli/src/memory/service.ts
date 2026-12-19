@@ -917,16 +917,17 @@ export class MemoryService {
                     if (attempt === maxAttempts - 1) throw pushError;
                     continue;
                 }
+                const pushedHead = this.git.headCommit(this.ref) ?? commitHead;
                 this.lastFlushedRevision = this.store.revision;
-                this.lastRemoteHead = remoteHead;
+                this.lastRemoteHead = pushedHead;
                 this.lastSyncedAt = Date.now();
                 this.lastSyncError = null;
                 return {
                     synced: true,
                     pulled,
                     pushed: true,
-                    localHead: this.git.headCommit(this.ref) ?? null,
-                    remoteHead,
+                    localHead: pushedHead,
+                    remoteHead: pushedHead,
                     revision: this.store.revision,
                 };
             }
