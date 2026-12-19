@@ -2,13 +2,13 @@
 
 状态：**本地实现完成，进入自动化验证与真实 harness 联调阶段（2026-12-19）。**
 
-- 已完成并自动化验证：Phase 0–3、Phase 5 的读取/Gen UI/调试面，以及 Phase 4 的本地 journal 合并与离线恢复。
+- 已完成并自动化验证：Phase 0–3、Phase 5 的读取/Gen UI/调试面、Phase 4 的本地 journal 合并与离线恢复，以及远程 Git 同步（Bitbucket `mymemory` 仓库 `origin/main`；启动 / 每 30s / `happy memory sync`）。
 - 真实 harness 联调：V10、V11、V12、V13、V14（claude-code 子 agent）已于 2026-12-19 实跑通过
   （V13 用真实 `agy 1.5.25` ACP 进程 + 本地假 Gemini endpoint 验证首轮 preamble / MCP 工具 / 写入链路；
   当前环境没有 Google 登录 / `GEMINI_API_KEY`，真实 Google 端点未跑）。V11 实跑发现并修复：
   Claude SDK hooks 里的 `SessionStart: undefined` 会让 SDK initialize 抛错，导致 `systemPrompt`
   （含 App append prompt 与 memory preamble）未发送。
-- 暂缓：V9 以及 Phase 4 的远程 Git 同步/跨机器 worktree 归一化（等待新仓库后再调试）。
+- 暂缓：Phase 4 剩余的跨机器 worktree 身份归一化。
 - 待拍板：V5 的 v0 HTTP 写契约；目前本地写入口为 daemon RPC / MCP / `happy memory` 调试控制面。
 完整研究、外部对比和设计推导见 `docs/memory-repo-design.md`；本文是实现顺序、兼容契约和待验证清单的入口。
 
