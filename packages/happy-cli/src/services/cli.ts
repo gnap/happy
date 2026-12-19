@@ -14,19 +14,30 @@ export async function handleServicesCommand(argv: string[]): Promise<void> {
     if (subcommand === 'status') {
         const state = readServicesState();
         if (!state) {
+            if (argv.includes('--json')) {
+                console.log(JSON.stringify({ running: false }, null, 2));
+                process.exit(1);
+            }
             console.log('Local services are not running');
             process.exit(1);
         }
+        if (argv.includes('--json')) {
+            console.log(JSON.stringify({ running: true, state }, null, 2));
+            return;
+        }
         const uptime = Math.max(0, Math.round((Date.now() - state.startedAt) / 1000));
         console.log(`Local services running (pid ${state.pid}, version ${state.version}, up ${uptime}s)`);
-        console.log(`  bridge: port ${state.modules.bridge.port} (protocol ${state.modules.bridge.protocol})`);
-        console.log(`  memory: ${state.modules.memory.socketPath}`);
+        console.log(`  bridge: ${state.modules.bridge ? `port ${state.modules.bridge.port} (protocol ${state.modules.bridge.protocol})` : 'not running'}`);
+        console.log(`  memory: ${state.modules.memory?.socketPath ?? 'not running'}`);
         if (state.modules.proxy) {
             console.log(`  proxy: 127.0.0.1:${state.modules.proxy.port}`
                 + (state.modules.proxy.namedRoutes.length > 0 ? ` (routes: ${state.modules.proxy.namedRoutes.join(', ')})` : ''));
         }
         if (state.modules.sshAgent) {
             console.log(`  ssh-agent: ${state.modules.sshAgent.socketPath} (${state.modules.sshAgent.fingerprint})`);
+        }
+        for (const [name, error] of Object.entries(state.moduleErrors ?? {})) {
+            if (error) console.log(`  ${chalk.red(name)}: ${error}`);
         }
         return;
     }
@@ -80,7 +91,7 @@ export async function handleServicesCommand(argv: string[]): Promise<void> {
 ${chalk.bold('happy services')} - local bridge + memory service
 
 ${chalk.bold('Usage:')}
-  happy services status      Show local services status
+  happy services status [--json]  Show local services status
   happy services start       Start local services (detached)
   happy services stop        Stop local services
   happy services restart     Restart local services

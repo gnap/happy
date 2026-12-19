@@ -3877,27 +3877,34 @@ export async function startDaemon(): Promise<void> {
     // Proxy route mirror sync with local services: seed from services after a daemon restart,
     // and push the mirror back after a services restart so live sessions keep their routes.
     let lastProxyServicesPid: number | null | undefined;
+    let proxyRouteSyncDirty = false;
     let proxyRouteSyncTimer: ReturnType<typeof setInterval> | null = null;
     const syncProxyRoutesWithServices = async (): Promise<void> => {
       const state = readServicesState();
       if (!state?.modules.proxy) return;
-      if (lastProxyServicesPid === state.pid) return;
-      lastProxyServicesPid = state.pid;
-      const remote = await getServicesProxyRoutes();
-      if (remote) {
-        for (const [token, route] of Object.entries(remote)) {
-          if (!proxyRoutes.has(token)) proxyRoutes.set(token, route);
-        }
-        if (proxyRoutes.size > MAX_PROXY_ROUTES) {
-          for (const token of [...proxyRoutes.keys()].slice(0, proxyRoutes.size - MAX_PROXY_ROUTES)) {
-            proxyRoutes.delete(token);
+      const pidChanged = lastProxyServicesPid !== state.pid;
+      if (!pidChanged && !proxyRouteSyncDirty) return;
+      if (pidChanged) {
+        lastProxyServicesPid = state.pid;
+        const remote = await getServicesProxyRoutes();
+        if (remote) {
+          for (const [token, route] of Object.entries(remote)) {
+            if (!proxyRoutes.has(token)) proxyRoutes.set(token, route);
+          }
+          if (proxyRoutes.size > MAX_PROXY_ROUTES) {
+            for (const token of [...proxyRoutes.keys()].slice(0, proxyRoutes.size - MAX_PROXY_ROUTES)) {
+              proxyRoutes.delete(token);
+            }
           }
         }
       }
       const pushed = await replaceServicesProxyRoutes(Object.fromEntries(proxyRoutes));
-      if (!pushed) {
+      if (pushed) {
+        proxyRouteSyncDirty = false;
+      } else {
         logger.debug('[DAEMON RUN] Could not sync proxy routes to local services');
         lastProxyServicesPid = undefined;
+        proxyRouteSyncDirty = true;
       }
     };
     void syncProxyRoutesWithServices();
@@ -4077,7 +4084,10 @@ export async function startDaemon(): Promise<void> {
         if (!config) {
           proxyRoutes.delete(token);
           void setServicesProxyRoute(token, null).then((ok) => {
-            if (!ok) logger.debug('[DAEMON RUN] Could not clear proxy route in local services');
+            if (!ok) {
+              proxyRouteSyncDirty = true;
+              logger.debug('[DAEMON RUN] Could not clear proxy route in local services');
+            }
           });
           return;
         }
@@ -4097,7 +4107,10 @@ export async function startDaemon(): Promise<void> {
           if (oldest !== undefined) proxyRoutes.delete(oldest);
         }
         void setServicesProxyRoute(token, route).then((ok) => {
-          if (!ok) logger.debug('[DAEMON RUN] Could not set proxy route in local services');
+          if (!ok) {
+            proxyRouteSyncDirty = true;
+            logger.debug('[DAEMON RUN] Could not set proxy route in local services');
+          }
         });
       },
     });

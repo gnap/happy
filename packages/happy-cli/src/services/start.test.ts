@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { spawn, spawnSync } from 'node:child_process';
@@ -51,7 +51,7 @@ describe('merged local services process', () => {
                     memory: { socketPath: join(home, 'memory.sock') },
                 },
             });
-            expect(state.modules.bridge.port).toBeGreaterThan(0);
+            expect(state.modules.bridge?.port).toBeGreaterThan(0);
             expect(state.modules.proxy?.port).toBeGreaterThan(0);
 
             const proxyControlSocket = join(home, 'services', 'services.sock');
@@ -73,7 +73,7 @@ describe('merged local services process', () => {
                 join(home, 'memory.sock'),
             );
             expect(status).toMatchObject({ ok: true, revision: 0 });
-            const bridgeStatus = await fetch(`http://127.0.0.1:${state.modules.bridge.port}/health`);
+            const bridgeStatus = await fetch(`http://127.0.0.1:${state.modules.bridge?.port}/health`);
             expect(bridgeStatus.status).toBe(200);
 
             const scopeOut = spawnSync(process.execPath, [cliPath, 'memory', 'scope', '--cwd', home, '--session', 'cli-service', '--remote', 'git@github.com:gnap/happy.git', '--json'], {
@@ -251,6 +251,33 @@ describe('merged local services process', () => {
         } finally {
             if (child.exitCode === null) child.kill('SIGKILL');
             await new Promise<void>((resolve) => target.close(() => resolve()));
+            rmSync(home, { recursive: true, force: true });
+        }
+    }, 20_000);
+
+    it('keeps other modules alive when one module fails to start', async () => {
+        const home = mkdtempSync(join(tmpdir(), 'happy-services-isolation-'));
+        mkdirSync(join(home, 'bridge'), { recursive: true });
+        // A live foreign holder of the bridge lock simulates a bridge module startup failure.
+        writeFileSync(join(home, 'bridge', 'bridge.lock'), String(process.pid), { mode: 0o600 });
+        const { DANGEROUSLY_LOG_TO_SERVER_FOR_AI_AUTO_DEBUGGING: _remote, ...env } = process.env;
+        const child = spawn(process.execPath, [cliPath, 'services', 'serve'], {
+            env: { ...env, HAPPY_HOME_DIR: home },
+            stdio: 'ignore',
+        });
+        try {
+            const raw = await waitForFile(join(home, 'services', 'state.json'));
+            const state = JSON.parse(raw) as HappyServicesState;
+            expect(state.modules.bridge).toBeUndefined();
+            expect(state.moduleErrors?.bridge).toContain('already running');
+            expect(state.modules.memory).toBeDefined();
+            expect(state.modules.proxy?.port).toBeGreaterThan(0);
+            const status = await callMemoryService({ type: 'status' }, 2_000, join(home, 'memory.sock'));
+            expect(status).toMatchObject({ ok: true });
+            child.kill('SIGTERM');
+            await new Promise<void>((resolve) => child.once('exit', () => resolve()));
+        } finally {
+            if (child.exitCode === null) child.kill('SIGKILL');
             rmSync(home, { recursive: true, force: true });
         }
     }, 20_000);

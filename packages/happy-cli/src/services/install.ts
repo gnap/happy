@@ -5,7 +5,7 @@
  *
  * The unit is independent of the daemon; daemon restarts never stop or replace it.
  */
-import { chmodSync, existsSync, mkdirSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, readFileSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import os from 'node:os';
 import { execFileSync, execSync } from 'node:child_process';
@@ -62,6 +62,67 @@ function resolveDaemonIdentity(happyHomeDir: string): { user: string; group: str
     return { user, group, uid };
 }
 
+function readXmlEnvValue(path: string, key: string): string | undefined {
+    try {
+        if (!existsSync(path)) return undefined;
+        const raw = readFileSync(path, 'utf8');
+        const escaped = key.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+        const match = new RegExp(`<key>${escaped}</key>\\s*<string>([^<]*)</string>`).exec(raw);
+        const value = match?.[1]?.trim();
+        return value ? value.replace(/&amp;/g, '&').replace(/&lt;/g, '<').replace(/&gt;/g, '>') : undefined;
+    } catch {
+        return undefined;
+    }
+}
+
+function readEnvFileValue(path: string, key: string): string | undefined {
+    try {
+        if (!existsSync(path)) return undefined;
+        const line = readFileSync(path, 'utf8').split('\n').find((entry) => entry.startsWith(`${key}=`));
+        const value = line?.slice(key.length + 1).trim();
+        return value || undefined;
+    } catch {
+        return undefined;
+    }
+}
+
+function resolveRelayUrl(happyHomeDir: string, variant: Variant, isRoot: boolean, existingServicesPaths: string[]): string | undefined {
+    const fromEnv = process.env.HAPPY_RELAY_URL?.trim();
+    if (fromEnv) return fromEnv;
+    if (process.platform === 'darwin') {
+        const daemonLabel = variant === 'dev' ? 'com.happy-cli.daemon.dev' : 'com.happy-cli.daemon';
+        const userHome = (() => {
+            try {
+                const out = execFileSync('dscl', ['.', '-read', `/Users/${process.env.SUDO_USER ?? process.env.USER ?? ''}`, 'NFSHomeDirectory'], { encoding: 'utf8' });
+                return /NFSHomeDirectory:\s*(.+)/.exec(out)?.[1]?.trim() ?? os.homedir();
+            } catch {
+                return os.homedir();
+            }
+        })();
+        // The dev host keeps the daemon in the system LaunchDaemon while services may be a
+        // non-root LaunchAgent, so read both candidate locations regardless of installer uid.
+        const candidates = [
+            `/Library/LaunchDaemons/${daemonLabel}.plist`,
+            join(userHome, 'Library', 'LaunchAgents', `${daemonLabel}.plist`),
+            ...existingServicesPaths,
+        ];
+        for (const path of candidates) {
+            const value = readXmlEnvValue(path, 'HAPPY_RELAY_URL');
+            if (value) return value;
+        }
+        return undefined;
+    }
+    const candidates = [
+        join(os.homedir(), '.config', 'happy', 'daemon.env'),
+        ...existingServicesPaths,
+    ];
+    for (const path of candidates) {
+        const value = readEnvFileValue(path, 'HAPPY_RELAY_URL');
+        if (value) return value;
+    }
+    return undefined;
+}
+
 function installMacServices(): void {
     const isRoot = typeof process.getuid === 'function' && process.getuid() === 0;
     const variant = resolveVariant();
@@ -72,6 +133,7 @@ function installMacServices(): void {
     const domain = isRoot ? 'system' : `gui/${process.getuid?.() ?? 0}`;
     const happyHomeDir = resolveHappyHomeDir(variant);
     const daemonIdentity = resolveDaemonIdentity(happyHomeDir);
+    const relayUrl = resolveRelayUrl(happyHomeDir, variant, isRoot, [plistFile]);
 
     if (isRoot && daemonIdentity) {
         // A previous non-root install lives in the invoking user's GUI domain; stop and remove
@@ -157,6 +219,7 @@ function installLinuxServices(): void {
     mkdirSync(unitDir, { recursive: true });
     mkdirSync(envDir, { recursive: true });
 
+    const relayUrl = resolveRelayUrl(homeDir, variant, false, [envPath]);
     const launchSpec = getHappyCliLaunchSpec('bun');
     const execStart = [launchSpec.executable, ...launchSpec.argsPrefix, 'services', 'serve']
         .map((part) => JSON.stringify(part))
@@ -186,11 +249,14 @@ function installLinuxServices(): void {
             `HOME=${os.homedir()}`,
             `HAPPY_HOME_DIR=${homeDir}`,
             `HAPPY_PROJECT_ROOT=${process.env.HAPPY_PROJECT_ROOT ?? projectPath()}`,
-            ...(process.env.HAPPY_RELAY_URL ? [`HAPPY_RELAY_URL=${process.env.HAPPY_RELAY_URL}`] : []),
+            ...(relayUrl ? [`HAPPY_RELAY_URL=${relayUrl}`] : []),
             `PATH=${process.env.PATH ?? '/usr/local/bin:/usr/bin:/bin'}`,
             '',
         ];
         writeFileSync(envPath, lines.join('\n'), { mode: 0o600 });
+    } else if (relayUrl && !readEnvFileValue(envPath, 'HAPPY_RELAY_URL')) {
+        const existing = readFileSync(envPath, 'utf8');
+        writeFileSync(envPath, `${existing.replace(/\n*$/, '\n')}HAPPY_RELAY_URL=${relayUrl}\n`, { mode: 0o600 });
     }
     execSync('systemctl --user daemon-reload', { stdio: 'inherit' });
     execSync('systemctl --user enable --now happy-services.service', { stdio: 'inherit' });

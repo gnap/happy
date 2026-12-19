@@ -53,39 +53,93 @@ export async function runHappyServices(): Promise<void> {
     let proxyRuntime: ServicesProxyRuntime | null = null;
     let servicesControlServer: ServicesControlServerHandle | null = null;
 
+    let memoryInfo: HappyServicesState['modules']['memory'];
+    let bridgeInfo: HappyServicesState['modules']['bridge'];
+    const moduleErrors: NonNullable<HappyServicesState['moduleErrors']> = {};
+    const errorMessage = (error: unknown) => error instanceof Error ? error.message : String(error);
+    const startedAt = Date.now();
     try {
-        // Migration: a standalone bridge might be running from before the merged service.
-        const existingBridge = readBridgeState();
-        if (existingBridge && existingBridge.pid !== process.pid) {
-            logger.info(`[services] stopping standalone bridge pid=${existingBridge.pid} before merged start`);
-            const stopped = await stopBridge();
-            if (!stopped.stopped) {
-                throw new Error(`could not stop standalone bridge: ${stopped.error ?? 'unknown error'}`);
+        // Modules initialize independently: one broken subsystem must not take the others down.
+        try {
+            memoryService = MemoryService.open({
+                repoPath: join(configuration.happyHomeDir, 'memory.git'),
+                pendingPath: memoryPendingFile(),
+            });
+            memoryServer = await startMemoryServiceServer(memoryService);
+            memoryInfo = { socketPath: memoryServer.socketPath };
+        } catch (error) {
+            logger.warn('[services][memory] failed to start:', error);
+            moduleErrors.memory = errorMessage(error);
+            memoryServer = null;
+            memoryService = null;
+        }
+
+        try {
+            // Migration: a standalone bridge might be running from before the merged service.
+            const existingBridge = readBridgeState();
+            if (existingBridge && existingBridge.pid !== process.pid) {
+                logger.info(`[services] stopping standalone bridge pid=${existingBridge.pid} before merged start`);
+                const stopped = await stopBridge();
+                if (!stopped.stopped) {
+                    throw new Error(`could not stop standalone bridge: ${stopped.error ?? 'unknown error'}`);
+                }
+            }
+            releaseBridgeLock = acquirePidLock(bridgeLockFile());
+
+            const bridgeStore = new BridgeStore({ messages: bridgeMessagesFile() });
+            bridgeStore.load();
+            let bridgePort = 0;
+            bridgeServer = await startBridgeServer({
+                store: bridgeStore,
+                version: BUILD_VERSION,
+                describe: () => ({ port: bridgePort, startedAt }),
+                federation: {
+                    listRemotePeers: listFederatedPeers,
+                    sendMessage: sendFederatedMessage,
+                    sendEvent: sendFederatedEvent,
+                },
+            }, { socketPath: bridgeSocketPath() });
+            bridgePort = bridgeServer.port;
+
+            writeFileAtomic(bridgeStateFile(), JSON.stringify({
+                pid: process.pid,
+                port: bridgePort,
+                socketPath: bridgeSocketPath(),
+                startedAt,
+                version: BUILD_VERSION,
+                protocol: BRIDGE_PROTOCOL_VERSION,
+            }, null, 2));
+
+            bridgeInfo = {
+                port: bridgePort,
+                socketPath: bridgeSocketPath(),
+                protocol: BRIDGE_PROTOCOL_VERSION,
+            };
+            pruneTimer = setInterval(() => {
+                try {
+                    bridgeStore.prune();
+                } catch (error) {
+                    logger.warn('[services] periodic bridge message prune failed', { error: String(error) });
+                }
+            }, 60_000);
+            pruneTimer.unref?.();
+        } catch (error) {
+            logger.warn('[services][bridge] failed to start:', error);
+            moduleErrors.bridge = errorMessage(error);
+            if (bridgeServer) {
+                await bridgeServer.close().catch(() => undefined);
+                bridgeServer = null;
+            }
+            if (pruneTimer) {
+                clearInterval(pruneTimer);
+                pruneTimer = null;
+            }
+            removeIfExists(bridgeStateFile());
+            if (releaseBridgeLock) {
+                releaseBridgeLock();
+                releaseBridgeLock = null;
             }
         }
-        releaseBridgeLock = acquirePidLock(bridgeLockFile());
-
-        const startedAt = Date.now();
-        memoryService = MemoryService.open({
-            repoPath: join(configuration.happyHomeDir, 'memory.git'),
-            pendingPath: memoryPendingFile(),
-        });
-        memoryServer = await startMemoryServiceServer(memoryService);
-
-        const bridgeStore = new BridgeStore({ messages: bridgeMessagesFile() });
-        bridgeStore.load();
-        let bridgePort = 0;
-        bridgeServer = await startBridgeServer({
-            store: bridgeStore,
-            version: BUILD_VERSION,
-            describe: () => ({ port: bridgePort, startedAt }),
-            federation: {
-                listRemotePeers: listFederatedPeers,
-                sendMessage: sendFederatedMessage,
-                sendEvent: sendFederatedEvent,
-            },
-        }, { socketPath: bridgeSocketPath() });
-        bridgePort = bridgeServer.port;
 
         const credentials = await readCredentials().catch(() => null);
         const machineKey = credentials?.encryption.type === 'dataKey'
@@ -117,6 +171,7 @@ export async function runHappyServices(): Promise<void> {
             }
         } catch (error) {
             logger.warn('[services][ssh-agent] failed to start:', error);
+            moduleErrors.sshAgent = errorMessage(error);
             machineSshAgent = null;
         }
 
@@ -127,6 +182,7 @@ export async function runHappyServices(): Promise<void> {
             await proxyRuntime.start(machineKey);
         } catch (error) {
             logger.warn('[services][proxy] failed to start:', error);
+            moduleErrors.proxy = errorMessage(error);
             await proxyRuntime?.stop().catch(() => undefined);
             proxyRuntime = null;
         }
@@ -141,45 +197,28 @@ export async function runHappyServices(): Promise<void> {
             });
         }
 
-        writeFileAtomic(bridgeStateFile(), JSON.stringify({
-            pid: process.pid,
-            port: bridgePort,
-            socketPath: bridgeSocketPath(),
-            startedAt,
-            version: BUILD_VERSION,
-            protocol: BRIDGE_PROTOCOL_VERSION,
-        }, null, 2));
-
         const state: HappyServicesState = {
             pid: process.pid,
             version: BUILD_VERSION,
             protocol: SERVICES_PROTOCOL_VERSION,
             startedAt,
             modules: {
-                bridge: {
-                    port: bridgePort,
-                    socketPath: bridgeSocketPath(),
-                    protocol: BRIDGE_PROTOCOL_VERSION,
-                },
-                memory: {
-                    socketPath: memoryServer.socketPath,
-                },
+                ...(bridgeInfo ? { bridge: bridgeInfo } : {}),
+                ...(memoryInfo ? { memory: memoryInfo } : {}),
                 ...(sshAgentInfo ? { sshAgent: sshAgentInfo } : {}),
                 ...(proxyInfo ? { proxy: proxyInfo } : {}),
             },
+            ...(Object.keys(moduleErrors).length > 0 ? { moduleErrors } : {}),
         };
         writeFileAtomic(servicesStateFile(), JSON.stringify(state, null, 2));
 
-        pruneTimer = setInterval(() => {
-            try {
-                bridgeStore.prune();
-            } catch (error) {
-                logger.warn('[services] periodic bridge message prune failed', { error: String(error) });
-            }
-        }, 60_000);
-        pruneTimer.unref?.();
-
-        logger.info(`[services] started pid=${process.pid} bridgePort=${bridgePort} memorySocket=${memoryServer.socketPath} version=${BUILD_VERSION}`);
+        logger.info(
+            `[services] started pid=${process.pid}`
+            + ` bridgePort=${bridgeInfo?.port ?? '-'}`
+            + ` memorySocket=${memoryInfo?.socketPath ?? '-'}`
+            + ` proxyPort=${proxyInfo?.port ?? '-'}`
+            + ` version=${BUILD_VERSION}`,
+        );
 
         await new Promise<void>((resolve) => {
             const stop = () => resolve();

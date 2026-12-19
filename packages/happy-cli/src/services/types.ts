@@ -6,12 +6,12 @@ export type HappyServicesState = {
     protocol: number;
     startedAt: number;
     modules: {
-        bridge: {
+        bridge?: {
             port: number;
             socketPath: string;
             protocol: number;
         };
-        memory: {
+        memory?: {
             socketPath: string;
         };
         sshAgent?: {
@@ -24,4 +24,5 @@ export type HappyServicesState = {
             namedRoutes: string[];
         };
     };
+    moduleErrors?: Partial<Record<'memory' | 'bridge' | 'sshAgent' | 'proxy', string>>;
 };
