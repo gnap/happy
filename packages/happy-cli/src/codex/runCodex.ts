@@ -27,7 +27,7 @@ import { dirname, join } from 'node:path';
 import { createSessionMetadata } from '@/utils/createSessionMetadata';
 import fs from 'node:fs';
 import { startHappyServer } from '@/claude/utils/startHappyServer';
-import { composeMemoryInstructions, createDaemonMemoryBridge, memoryInstructionsForSession } from '@/memory/tools';
+import { composeMemoryInstructions, createMemoryServiceBridge, memoryInstructionsForSession, memoryScopeInputForSession } from '@/memory/tools';
 import { MessageBuffer } from "@/ui/ink/messageBuffer";
 import { CodexDisplay } from "@/ui/ink/CodexDisplay";
 import { CHANGE_TITLE_INSTRUCTION } from '@/gemini/constants';
@@ -1532,7 +1532,16 @@ export async function runCodex(opts: {
         useDaemonA2ARoute: opts.startedBy === 'daemon',
         onA2aMessage: (message) => handleUserMessage?.(message),
         workspacePath: process.cwd(),
-        memory: createDaemonMemoryBridge(),
+        memory: createMemoryServiceBridge(() => memoryScopeInputForSession({
+            sessionUid: metadata.sessionUid,
+            sessionTag,
+            workspacePath: metadata.path,
+            projectPath: metadata.projectPath,
+            branchName: metadata.branchName,
+            isWorktree: metadata.isWorktree,
+            machineId: metadata.machineId,
+            host: metadata.host,
+        })),
         bridge: {
             peerId: sessionTag,
             getToken: () => bridgeAdapter?.token ?? null,

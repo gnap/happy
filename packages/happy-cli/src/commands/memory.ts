@@ -17,6 +17,7 @@ import { MemoryService } from '@/memory/service';
 import { MemoryStore } from '@/memory/store';
 import { projectV0MemoryGraph } from '@/memory/v0';
 import { verifyMemoryRepository } from '@/memory/verify';
+import { callMemoryService } from '@/memory/serviceClient';
 import { handleMemoryRpc } from '@/memory/daemon';
 import { resolveMemoryScope, type MemoryScopeInput } from '@/memory/scope';
 import { memoryScopeInputForDirectory, type LocalScopeOverrides } from '@/memory/localScope';
@@ -146,19 +147,29 @@ function errorText(result: Record<string, unknown> | null | undefined): string {
 }
 
 function canFallbackOffline(error: string): boolean {
-    return /No daemon running|No daemon state|stale|HTTP 404/i.test(error);
+    return /No daemon running|No daemon state|stale|HTTP 404|memory service is unavailable/i.test(error);
 }
 
-type ReadMode = 'daemon' | 'offline';
+type ReadMode = 'services' | 'daemon' | 'offline';
 
 async function runRead<T>(
     parsed: Parsed,
     path: string,
     body: Record<string, unknown>,
     offline: () => Promise<T>,
+    direct?: () => Promise<Record<string, unknown> | null>,
 ): Promise<{ value: T; mode: ReadMode; note?: string }> {
     if (hasFlag(parsed, 'offline')) {
         return { value: await offline(), mode: 'offline', note: '--offline' };
+    }
+    if (direct) {
+        const result = await direct();
+        if (result) {
+            if (result.ok === false && typeof result.error === 'string') {
+                throw new Error(result.error);
+            }
+            return { value: result as T, mode: 'services' };
+        }
     }
     const response = await postDaemonMemoryControl(path, body) as Record<string, unknown>;
     if (!response || typeof response.error !== 'string') {
@@ -187,6 +198,12 @@ async function readJournalSlice(parsed: Parsed, offset: number, limit: number): 
     entries: MemoryJournalEntry[];
     total?: number;
 }> {
+    if (!hasFlag(parsed, 'offline')) {
+        const direct = await callMemoryService({ type: 'journal', limit, offset });
+        if (direct && direct.ok !== false) {
+            return { mode: 'services', entries: (direct.entries ?? []) as MemoryJournalEntry[] };
+        }
+    }
     const result = await runRead(parsed, '/memory/journal', { limit, offset }, async () => {
         const git = offlineJournal();
         const entries = git.isRepository() ? git.read(DEFAULT_MEMORY_REF).entries : [];
@@ -344,6 +361,12 @@ function printStatus(status: Record<string, unknown>, mode: ReadMode, note?: str
             : ''));
     console.log(`revision:  ${String(status.revision ?? 0)}${status.pendingFlush === true ? chalk.yellow(' (pending flush)') : ''}`);
     console.log(`journal:   ${String(status.journalEntries ?? 0)} entries`);
+    if (typeof status.pendingSpoolEntries === 'number' && status.pendingSpoolEntries > 0) {
+        console.log(`pending:   ${status.pendingSpoolEntries} spooled entries`);
+    }
+    if (typeof status.lastFlushError === 'string' && status.lastFlushError.length > 0) {
+        console.log(`last flush: ${chalk.yellow(status.lastFlushError)}`);
+    }
     console.log(`entities:  ${String(status.entities ?? 0)} (predicates: ${String(status.predicates ?? 0)})`);
     console.log(`assertions: ${String(status.liveAssertions ?? 0)} live / ${String(status.assertions ?? 0)} total`);
     if (status.initialized === false) console.log(chalk.yellow('repository is not initialized yet'));
@@ -462,6 +485,7 @@ export async function handleMemoryCommand(argv: string[]): Promise<void> {
                 '/memory/status',
                 live ?? { scope: scope! },
                 async (): Promise<Record<string, unknown>> => live ? liveOfflineError() : ({ ok: true, ...offlineStatus(scope) }),
+                live ? undefined : () => callMemoryService({ type: 'status', scope: scope! }),
             );
             if (hasFlag(parsed, 'json')) {
                 console.log(JSON.stringify({ mode: result.mode, ...result.value }, null, 2));
@@ -510,7 +534,10 @@ export async function handleMemoryCommand(argv: string[]): Promise<void> {
                     ? git.readStore(DEFAULT_MEMORY_REF).graph({ truncated: hasFlag(parsed, 'truncated') })
                     : projectV0MemoryGraph(emptyMemoryState(), { truncated: false });
                 return { ok: true, graph };
-            });
+            }, () => callMemoryService({
+                type: 'graph',
+                ...(hasFlag(parsed, 'truncated') ? { truncated: true } : {}),
+            }));
             if (hasFlag(parsed, 'json')) {
                 console.log(JSON.stringify(result.value.graph, null, 2));
             } else {
@@ -529,7 +556,7 @@ export async function handleMemoryCommand(argv: string[]): Promise<void> {
                 const entity = git.isRepository() ? git.readStore(DEFAULT_MEMORY_REF).entityDetail(entityId) : undefined;
                 if (!entity) throw new Error(`Memory entity ${entityId} not found`);
                 return { ok: true, entity };
-            });
+            }, () => callMemoryService({ type: 'entity', entityId }));
             console.log(JSON.stringify(result.value.entity, null, 2));
             return;
         }
@@ -548,7 +575,7 @@ export async function handleMemoryCommand(argv: string[]): Promise<void> {
                     offset,
                     entries: entries.slice(offset, offset + limit),
                 };
-            });
+            }, () => callMemoryService({ type: 'journal', limit, offset }));
             const entries = (result.value.entries ?? []) as MemoryJournalEntry[];
             if (hasFlag(parsed, 'json')) {
                 console.log(JSON.stringify(entries, null, 2));
@@ -593,7 +620,7 @@ export async function handleMemoryCommand(argv: string[]): Promise<void> {
                 journalEntries: offlineJournal().isRepository()
                     ? offlineJournal().read(DEFAULT_MEMORY_REF).entries.length
                     : 0,
-            }));
+            }), () => callMemoryService({ type: 'status' }));
             mode = initial.mode;
             const initialStatus = initial.value as Record<string, unknown>;
             offset = hasFlag(parsed, 'all') ? 0 : Number(initialStatus.journalEntries ?? 0);
@@ -664,6 +691,7 @@ export async function handleMemoryCommand(argv: string[]): Promise<void> {
                     const service = new MemoryService({ store: offlineStore() });
                     return await handleMemoryRpc({ service, scope: scope! }, request);
                 },
+                live ? undefined : () => callMemoryService({ type: 'request', scope: scope!, request }),
             );
             const value = result.value as Record<string, unknown>;
             if (value.ok !== true) throw new Error(errorText(value));
@@ -733,7 +761,11 @@ export async function handleMemoryCommand(argv: string[]): Promise<void> {
             }
             const live = liveSessionTarget(parsed);
             const target: DaemonWriteTarget = live ?? { scope: await scopeInputFromFlags(parsed) };
-            const result = await runDaemonWrite(target, request, { kind: 'user', id: 'happy-cli' });
+            const direct = 'scope' in target
+                ? await callMemoryService({ type: 'request', scope: target.scope, request, source: { kind: 'user', id: 'happy-cli' } })
+                : null;
+            const result = direct ?? await runDaemonWrite(target, request, { kind: 'user', id: 'happy-cli' });
+            if (result.ok !== true) throw new Error(errorText(result));
             if (result.warning) console.error(chalk.yellow(`warning: ${String(result.warning)}`));
             if (hasFlag(parsed, 'json')) {
                 console.log(JSON.stringify(result, null, 2));
@@ -757,15 +789,20 @@ export async function handleMemoryCommand(argv: string[]): Promise<void> {
             if (!assertionId) throw new Error('Usage: happy memory retract <assertionId>');
             const live = liveSessionTarget(parsed);
             const target: DaemonWriteTarget = live ?? { scope: await scopeInputFromFlags(parsed) };
-            const result = await runDaemonWrite(
+            const request = {
+                op: 'retract',
+                assertionId,
+                ...(flagString(parsed, 'evidence') !== undefined ? { evidence: flagString(parsed, 'evidence') } : {}),
+            };
+            const direct = 'scope' in target
+                ? await callMemoryService({ type: 'request', scope: target.scope, request, source: { kind: 'user', id: 'happy-cli' } })
+                : null;
+            const result = direct ?? await runDaemonWrite(
                 target,
-                {
-                    op: 'retract',
-                    assertionId,
-                    ...(flagString(parsed, 'evidence') !== undefined ? { evidence: flagString(parsed, 'evidence') } : {}),
-                },
+                request,
                 { kind: 'user', id: 'happy-cli' },
             );
+            if (result.ok !== true) throw new Error(errorText(result));
             if (result.warning) console.error(chalk.yellow(`warning: ${String(result.warning)}`));
             if (hasFlag(parsed, 'json')) {
                 console.log(JSON.stringify(result, null, 2));

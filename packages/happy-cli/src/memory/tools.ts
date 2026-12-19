@@ -6,11 +6,12 @@
  * gets a clear unavailable answer instead of writing a private side store.
  */
 import { requestDaemonMemory } from '@/daemon/unixSocketClient';
+import { callMemoryService } from './serviceClient';
 import type { MemoryRpcRequest } from './daemon';
 import type { MemoryCardinality, MemoryValue, MemoryValueType } from './model';
 import { emptyMemoryState } from './journal';
 import { renderMemoryPreamble, memoryScopeInputFromSessionMetadata } from './service';
-import { resolveMemoryScope } from './scope';
+import { resolveMemoryScope, type MemoryScopeInput } from './scope';
 
 export type MemoryToolBridge = {
     request(request: MemoryRpcRequest): Promise<Record<string, unknown> | null>;
@@ -21,6 +22,7 @@ export type MemoryToolResult = {
     isError: boolean;
 };
 
+/** Legacy daemon-socket bridge, kept for compatibility with older callers/tests. */
 export function createDaemonMemoryBridge(): MemoryToolBridge {
     return {
         request: (request) => requestDaemonMemory(request as unknown as Record<string, unknown>),
@@ -28,12 +30,23 @@ export function createDaemonMemoryBridge(): MemoryToolBridge {
 }
 
 /**
- * Canonical memory instructions for a session's system/developer prompt.
- *
- * Only the preamble and scope anchors are injected here; facts are fetched on demand through the
- * memory tools. That keeps prompt size bounded and avoids a daemon round trip during startup.
+ * Direct bridge to the merged local services memory socket. The scope is resolved once per
+ * session and attached to every request, so memory no longer depends on the daemon registry.
  */
-export function memoryInstructionsForSession(input: {
+export function createMemoryServiceBridge(
+    scope: MemoryScopeInput | (() => MemoryScopeInput),
+): MemoryToolBridge {
+    let cached: MemoryScopeInput | undefined = typeof scope === 'function' ? undefined : scope;
+    const scopeInput = (): MemoryScopeInput => {
+        if (!cached) cached = (scope as () => MemoryScopeInput)();
+        return cached;
+    };
+    return {
+        request: (request) => callMemoryService({ type: 'request', scope: scopeInput(), request }),
+    };
+}
+
+export type MemorySessionInput = {
     sessionUid?: string | null;
     sessionTag?: string | null;
     sessionName?: string | null;
@@ -47,7 +60,19 @@ export function memoryInstructionsForSession(input: {
     host?: string | null;
     userId?: string | null;
     userName?: string | null;
-}): string {
+};
+
+export function memoryScopeInputForSession(input: MemorySessionInput): MemoryScopeInput {
+    return memoryScopeInputFromSessionMetadata(input);
+}
+
+/**
+ * Canonical memory instructions for a session's system/developer prompt.
+ *
+ * Only the preamble and scope anchors are injected here; facts are fetched on demand through the
+ * memory tools. That keeps prompt size bounded and avoids a service round trip during startup.
+ */
+export function memoryInstructionsForSession(input: MemorySessionInput): string {
     const scope = resolveMemoryScope(memoryScopeInputFromSessionMetadata(input));
     return renderMemoryPreamble(scope, emptyMemoryState());
 }

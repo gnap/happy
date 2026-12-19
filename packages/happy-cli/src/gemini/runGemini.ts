@@ -20,7 +20,7 @@ import { MessageQueue2 } from '@/utils/MessageQueue2';
 import { hashObject } from '@/utils/deterministicJson';
 import { projectPath } from '@/projectPath';
 import { startHappyServer } from '@/claude/utils/startHappyServer';
-import { composeMemoryInstructions, createDaemonMemoryBridge, memoryInstructionsForSession } from '@/memory/tools';
+import { composeMemoryInstructions, createMemoryServiceBridge, memoryInstructionsForSession, memoryScopeInputForSession } from '@/memory/tools';
 import { BridgeSessionAdapter } from '@/bridge/adapter';
 import { createBridgeTurnDeduper } from '@/bridge/dedupe';
 import { formatBridgeTurnText, readBridgeTurnMeta } from '@/bridge/protocol';
@@ -652,7 +652,16 @@ export async function runGemini(opts: {
     useDaemonA2ARoute: opts.startedBy === 'daemon',
     onA2aMessage: (message) => handleUserMessage?.(message),
     workspacePath: process.cwd(),
-    memory: createDaemonMemoryBridge(),
+    memory: createMemoryServiceBridge(() => memoryScopeInputForSession({
+      sessionUid: metadata.sessionUid,
+      sessionTag,
+      workspacePath: process.cwd(),
+      projectPath: metadata.projectPath,
+      branchName: metadata.branchName,
+      isWorktree: metadata.isWorktree,
+      machineId: metadata.machineId,
+      host: metadata.host,
+    })),
     bridge: {
       peerId: sessionTag,
       getToken: () => bridgeAdapter?.token ?? null,

@@ -16,6 +16,8 @@ import { startCaffeinate, stopCaffeinate } from '@/utils/caffeinate';
 import { getEnvironmentInfo } from '@/ui/doctor';
 import { getHappyCliLaunchSpec, spawnHappyCLI } from '@/utils/spawnHappyCLI';
 import { readBridgeState, stopBridge, waitForBridgeState } from '@/bridge/control';
+import { BRIDGE_PROTOCOL_VERSION } from '@/bridge/types';
+import { readServicesState } from '@/services/control';
 import { writeDaemonState, DaemonLocallyPersistedState, readDaemonState, acquireDaemonLock, releaseDaemonLock, readSettings, validateProfileForAgent, getProfileEnvironmentVariables, SandboxConfigSchema, PersistedSession, PendingSpawnSpec, migrateLegacySessionState } from '@/persistence';
 
 import { cleanupDaemonState, checkIfDaemonRunningAndCleanupStaleState } from './controlClient';
@@ -26,7 +28,7 @@ import { SessionStateSink, type MirroredSessionState } from './sessionStateSink'
 import { SessionExpectedStatusReconciler } from './sessionExpectedStatus';
 import { listSessionMirrors, removeSessionMirror, writeSessionMirror, type SessionMirrorRecord } from './sessionMirrorPersistence';
 import { loadSessionCreateRecord, removeSessionCreateRecord } from '@/api/sessionCreateRecord';
-import { readFileSync, writeFileSync } from 'fs';
+import { closeSync, mkdirSync, openSync, readFileSync, readSync, statSync, writeFileSync } from 'fs';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { basename, dirname, extname, join, resolve } from 'path';
 import { projectPath } from '@/projectPath';
@@ -51,9 +53,9 @@ import { versionStateOf } from './versionState';
 import { sessionTagOf, serverSessionIdForWebhook, persistedSessionForAddress } from './sessionTag';
 import { createSpawnRequestCache } from './spawnRequestCache';
 import { mergeSessionRoster } from './sessionRoster';
-import { handleMemoryRpc } from '@/memory/daemon';
-import { MemoryService, memoryScopeInputFromSessionMetadata } from '@/memory/service';
-import { resolveMemoryScope, type MemoryScopeInput } from '@/memory/scope';
+import { memoryScopeInputFromSessionMetadata } from '@/memory/service';
+import type { MemoryScopeInput } from '@/memory/scope';
+import { callMemoryService, subscribeMemoryChanges } from '@/memory/serviceClient';
 import { sessionStatusOf, type SessionPhase, type SessionStatusFacts } from './sessionStatus';
 import { decideReconcile, nextReconcileProgress, type ReconcileProgress, type ReconcileSpec } from './lifecycleReconciler';
 import { BUILD_VERSION } from '../version';
@@ -324,39 +326,66 @@ function versionArtifacts(): string[] {
  * Deliberately a start-time check, not a watchdog: a bridge stopped on purpose stays stopped, and
  * the next daemon start is what brings it back.
  */
-async function ensureBridgeRunning(): Promise<void> {
-  const existing = readBridgeState();
-  if (existing) {
-    if (existing.version === BUILD_VERSION) {
-      logger.debug(`[DAEMON RUN] Bridge already running (pid ${existing.pid}, port ${existing.port})`);
-      return;
-    }
-    logger.info(`[DAEMON RUN] Replacing stale bridge (pid ${existing.pid}, version ${existing.version}, expected ${BUILD_VERSION})`);
-    const stopped = await stopBridge();
-    if (!stopped.stopped) {
-      logger.warn(`[DAEMON RUN] Could not stop stale bridge: ${stopped.error ?? 'unknown error'}`);
-      return;
-    }
-  }
+function sessionOutputLogPath(sessionTag: string): string {
+  const safe = sessionTag.replace(/[^A-Za-z0-9_.-]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 80) || 'session';
+  return join(configuration.happyHomeDir, 'logs', `session-${safe}.out.log`);
+}
 
+function openSessionOutputLog(sessionTag: string): { path: string; fd: number } | undefined {
+  const path = sessionOutputLogPath(sessionTag);
   try {
-    logger.info('[DAEMON RUN] Starting bridge');
-    const child = spawnHappyCLI(['bridge', 'start-sync'], {
-      detached: true,
-      stdio: 'ignore',
-      env: process.env,
-    });
-    child.unref();
-    void waitForBridgeState(5_000).then((state) => {
-      if (state) {
-        logger.info(`[DAEMON RUN] Bridge running (pid ${state.pid}, port ${state.port})`);
-      } else {
-        logger.warn('[DAEMON RUN] Bridge did not report a state; check its log');
-      }
-    });
+    mkdirSync(join(configuration.happyHomeDir, 'logs'), { recursive: true, mode: 0o700 });
+    const fd = openSync(path, 'a', 0o600);
+    return { path, fd };
   } catch (error) {
-    logger.warn(`[DAEMON RUN] Could not start the bridge: ${error instanceof Error ? error.message : String(error)}`);
+    logger.debug('[DAEMON RUN] Could not open session output log; discarding session output', error);
+    return undefined;
   }
+}
+
+function readLogTail(path: string, maxBytes = 8192): string {
+  try {
+    const stat = statSync(path);
+    const length = Math.min(maxBytes, stat.size);
+    if (length <= 0) return '';
+    const start = stat.size - length;
+    const fd = openSync(path, 'r');
+    try {
+      const buffer = Buffer.alloc(length);
+      readSync(fd, buffer, 0, length, start);
+      return buffer.toString('utf8');
+    } finally {
+      closeSync(fd);
+    }
+  } catch {
+    return '';
+  }
+}
+
+async function ensureBridgeRunning(): Promise<void> {
+  // Bridge and memory now live in the independent local services OS unit. Daemon restarts must
+  // never stop, replace or spawn that process; only report what is observable.
+  const services = readServicesState();
+  const bridge = readBridgeState();
+  if (services && bridge) {
+    const protocol = bridge.protocol ?? BRIDGE_PROTOCOL_VERSION;
+    logger.debug(
+      `[DAEMON RUN] Local services running (pid ${services.pid}, bridge port ${bridge.port}, protocol ${protocol})`,
+    );
+    if (protocol !== BRIDGE_PROTOCOL_VERSION) {
+      logger.warn(
+        `[DAEMON RUN] Local services bridge protocol ${protocol} differs from daemon protocol ${BRIDGE_PROTOCOL_VERSION}; restart happy services when upgrading`,
+      );
+    }
+    return;
+  }
+  if (bridge) {
+    logger.warn(
+      `[DAEMON RUN] Standalone bridge running (pid ${bridge.pid}); local services unit is not running. Start happy services to serve memory too.`,
+    );
+    return;
+  }
+  logger.warn('[DAEMON RUN] Local services (bridge + memory) are not running. Start happy services or install the OS service unit.');
 }
 
 export async function startDaemon(): Promise<void> {
@@ -2156,6 +2185,7 @@ export async function startDaemon(): Promise<void> {
           // PID is unchanged either way: systemd-run execs the command in place.
           let happyProcess: ReturnType<typeof spawnHappyCLI> | null = null;
           let scopeUnit: string | undefined;
+          let sessionOutputPath: string | undefined;
           /**
            * A session that needs the desktop is started by Happy Sidecar, inside the user's Aqua
            * session — the only place the login keychain exists. The daemon still owns the session:
@@ -2192,42 +2222,46 @@ export async function startDaemon(): Promise<void> {
             }
             sidecarPid = spawned.pid;
             logger.debug(`[DAEMON RUN] Spawned session through Happy Sidecar with PID ${sidecarPid}`);
-          } else if (sessionScopeMode.enabled) {
-            scopeUnit = buildSessionScopeUnitName(sessionId ?? directory);
-            logger.info(`[DAEMON RUN] Spawning session in systemd scope ${scopeUnit} (slice=${sessionScopeMode.slice})`);
-            happyProcess = spawnHappyCLIInSessionScope(args, {
-              cwd: directory,
-              env: spawnEnv,
-              unitName: scopeUnit,
-              slice: sessionScopeMode.slice,
-            });
           } else {
-            happyProcess = spawnHappyCLI(args, {
-              cwd: directory,
-              detached: true,  // Sessions stay alive when daemon stops
-              stdio: ['ignore', 'pipe', 'pipe'],  // Capture stdout/stderr for debugging
-              env: spawnEnv,
-            });
+            // Never attach session stdout/stderr to daemon-owned pipes: daemon shutdown must not
+            // close a file descriptor the session still writes to. A per-session log file keeps
+            // diagnostics while the session owns its inherited descriptor independently.
+            const outputLog = openSessionOutputLog(sessionTag);
+            sessionOutputPath = outputLog?.path;
+            const stdio = outputLog
+              ? ['ignore', outputLog.fd, outputLog.fd] as const
+              : ['ignore', 'ignore', 'ignore'] as const;
+            try {
+              if (sessionScopeMode.enabled) {
+                scopeUnit = buildSessionScopeUnitName(sessionId ?? directory);
+                logger.info(`[DAEMON RUN] Spawning session in systemd scope ${scopeUnit} (slice=${sessionScopeMode.slice})`);
+                happyProcess = spawnHappyCLIInSessionScope(args, {
+                  cwd: directory,
+                  env: spawnEnv,
+                  unitName: scopeUnit,
+                  slice: sessionScopeMode.slice,
+                  stdio: [...stdio],
+                });
+              } else {
+                happyProcess = spawnHappyCLI(args, {
+                  cwd: directory,
+                  detached: true,  // Sessions stay alive when daemon stops
+                  stdio: [...stdio],
+                  env: spawnEnv,
+                });
+              }
+            } finally {
+              if (outputLog) {
+                try { closeSync(outputLog.fd); } catch { /* child keeps its dup */ }
+              }
+            }
+            if (sessionOutputPath) {
+              logger.debug(`[DAEMON RUN] Session output log: ${sessionOutputPath}`);
+            }
           }
 
-          // Keep the child's last words: a scope that fails to start says why on stderr, and that
-          // is the only place the reason exists. Always attached (not just under DEBUG) so the
-          // pipe cannot fill up and stall the child.
-          let stderrTail = '';
-          happyProcess?.stderr?.on('data', (data: Buffer) => {
-            stderrTail = (stderrTail + data.toString()).slice(-8192);
-          });
+          const spawnDiagnostics = (): string => sessionOutputPath ? readLogTail(sessionOutputPath).trim() : '';
           let settleSpawn: ((result: SpawnSessionResult) => void) | null = null;
-
-          // Log output for debugging
-          if (process.env.DEBUG) {
-            happyProcess?.stdout?.on('data', (data) => {
-              logger.debug(`[DAEMON RUN] Child stdout: ${data.toString()}`);
-            });
-            happyProcess?.stderr?.on('data', (data) => {
-              logger.debug(`[DAEMON RUN] Child stderr: ${data.toString()}`);
-            });
-          }
 
           const spawnedPid = sidecarPid ?? happyProcess?.pid;
           if (!spawnedPid) {
@@ -2286,7 +2320,7 @@ export async function startDaemon(): Promise<void> {
             // leaving the caller on the full timeout.
             settleSpawn?.({
               type: 'error',
-              errorMessage: `Session process exited before it reported itself (code=${code} signal=${signal})${stderrTail.trim() ? `: ${stderrTail.trim().slice(-1000)}` : ''}`,
+              errorMessage: `Session process exited before it reported itself (code=${code} signal=${signal})${spawnDiagnostics() ? `: ${spawnDiagnostics().slice(-1000)}` : ''}`,
             });
           });
 
@@ -2301,7 +2335,7 @@ export async function startDaemon(): Promise<void> {
               }
               onChildExited(spawnedPid, 1, null);
             }
-            settleSpawn?.({ type: 'error', errorMessage: `Failed to start session process: ${error.message}${stderrTail.trim() ? `: ${stderrTail.trim().slice(-1000)}` : ''}` });
+            settleSpawn?.({ type: 'error', errorMessage: `Failed to start session process: ${error.message}${spawnDiagnostics() ? `: ${spawnDiagnostics().slice(-1000)}` : ''}` });
           });
 
           // Wait for webhook to populate session with happySessionId
@@ -3894,20 +3928,11 @@ export async function startDaemon(): Promise<void> {
     }
 
     /**
-     * Daemon-owned project memory, opened lazily on the first session/debug request.
-     *
-     * Sessions never write the Git journal directly; they submit intents over the unix socket
-     * and the daemon resolves their workspace scope and applies/flushes the write.
+     * Memory is served by the merged local services process (`happy services serve`). The daemon
+     * only resolves session scopes from its registry for old session RPCs and debug/live-session
+     * routes, then forwards requests to the memory service socket.
      */
-    let memoryService: MemoryService | null = null;
-    const getMemoryService = (): MemoryService => {
-      if (!memoryService) {
-        memoryService = MemoryService.open({
-          repoPath: join(configuration.happyHomeDir, 'memory.git'),
-        });
-      }
-      return memoryService;
-    };
+    let memoryEventsStop: { stop: () => void } | null = null;
     const memoryScopeInputForAddress = (
       address: { sessionId: string | null; sessionTag: string | null },
       options: { omitSession?: boolean } = {},
@@ -3935,36 +3960,6 @@ export async function startDaemon(): Promise<void> {
         host: metadata?.host,
       });
     };
-    const executeMemoryRequest = async (
-      scopeInput: MemoryScopeInput,
-      rawRequest: unknown,
-      source?: Parameters<typeof handleMemoryRpc>[0]['source'],
-    ): Promise<Record<string, unknown>> => {
-      const service = getMemoryService();
-      const before = service.revision;
-      const raw = rawRequest && typeof rawRequest === 'object' && !Array.isArray(rawRequest)
-        ? rawRequest as { op?: unknown; childAgentId?: unknown }
-        : undefined;
-      const result = await handleMemoryRpc({
-        service,
-        scope: scopeInput,
-        ...(source ? { source } : {}),
-      }, rawRequest);
-      const op = typeof raw?.op === 'string' ? raw.op : 'unknown';
-      if (result.ok === true) {
-        if ((op === 'remember' || op === 'retract') && service.revision !== before) {
-          lanServer?.broadcast('memory.changed', { revision: String(service.revision) });
-        }
-        logger.debug(
-          `[MEMORY] op=${op} ok revision=${service.revision}`
-          + (raw?.childAgentId ? ` child=${String(raw.childAgentId)}` : '')
-          + (result.warning ? ` warning=${String(result.warning)}` : ''),
-        );
-      } else {
-        logger.debug(`[MEMORY] op=${op} failed: ${String(result.error ?? 'unknown')}`);
-      }
-      return result;
-    };
     const memoryDebugScopeInput = (target?: {
       scope?: MemoryScopeInput;
       sessionId?: string;
@@ -3985,92 +3980,60 @@ export async function startDaemon(): Promise<void> {
         sessionTag: target?.sessionTag ?? null,
       });
     };
-    const memoryDebugStatus = (target?: {
+    const memoryServiceRequest = async (
+      scopeInput: MemoryScopeInput,
+      rawRequest: unknown,
+      source?: { kind: 'system' | 'agent' | 'user'; id: string | null },
+    ): Promise<Record<string, unknown>> => {
+      const raw = rawRequest && typeof rawRequest === 'object' && !Array.isArray(rawRequest)
+        ? rawRequest as { op?: unknown; childAgentId?: unknown }
+        : undefined;
+      const op = typeof raw?.op === 'string' ? raw.op : 'unknown';
+      const result = await callMemoryService({
+        type: 'request',
+        scope: scopeInput,
+        request: rawRequest,
+        ...(source ? { source } : {}),
+      });
+      if (!result) {
+        logger.debug(`[MEMORY] op=${op} failed: memory service is unavailable`);
+        return { ok: false, error: 'memory service is unavailable' };
+      }
+      if (result.ok === true) {
+        logger.debug(
+          `[MEMORY] op=${op} ok`
+          + (raw?.childAgentId ? ` child=${String(raw.childAgentId)}` : '')
+          + (result.warning ? ` warning=${String(result.warning)}` : ''),
+        );
+      } else {
+        logger.debug(`[MEMORY] op=${op} failed: ${String(result.error ?? 'unknown')}`);
+      }
+      return result;
+    };
+    const memoryDebugStatus = async (target?: {
       scope?: MemoryScopeInput;
       sessionId?: string;
       sessionTag?: string;
-    }) => {
-      const service = getMemoryService();
-      const state = service.repository.getState();
+    }): Promise<Record<string, unknown>> => {
       const scopeInput = memoryDebugScopeInput(target);
-      const scope = scopeInput ? resolveMemoryScope(scopeInput) : undefined;
+      const response = await callMemoryService({
+        type: 'status',
+        ...(scopeInput ? { scope: scopeInput } : {}),
+      });
+      if (!response) return { ok: false, error: 'memory service is unavailable' };
       return {
+        ...response,
         daemonVersion: BUILD_VERSION,
         daemonPid: process.pid,
-        repoPath: join(configuration.happyHomeDir, 'memory.git'),
-        ref: service.refName,
-        head: service.head ?? null,
-        baseHead: service.baseHead,
-        revision: service.revision,
-        pendingFlush: service.pendingFlush,
-        journalEntries: service.repository.journalEntries().length,
-        entities: state.entities.size,
-        predicates: state.predicates.size,
-        assertions: state.assertions.length,
-        liveAssertions: state.assertions.filter((assertion) => assertion.retractedAt === null).length,
-        ...(scope ? {
-          scope: {
-            ...(scope.sessionId ? { sessionId: scope.sessionId } : {}),
-            ...(scope.worktreeId ? { worktreeId: scope.worktreeId } : {}),
-            ...(scope.repositoryId ? { repositoryId: scope.repositoryId } : {}),
-            ...(scope.userId ? { userId: scope.userId } : {}),
-            ...(scope.computerId ? { computerId: scope.computerId } : {}),
-            ...(scope.repositoryIdentity ? { repositoryIdentity: scope.repositoryIdentity } : {}),
-            scopes: scope.scopes.map((entry) => ({ key: entry.key, level: entry.level, rank: entry.rank })),
-          },
-        } : {}),
       };
     };
-
-    const memoryCreateEntity = async (body: {
-      scope?: MemoryScopeInput;
-      sessionId?: string;
-      sessionTag?: string;
-      key?: string;
-      type: string;
-      name: string;
-      source?: { kind: 'system' | 'agent' | 'user'; id: string | null };
-    }): Promise<Record<string, unknown>> => {
-      const service = getMemoryService();
-      const scopeInput = memoryDebugScopeInput({
-        ...(body.scope ? { scope: body.scope } : {}),
-        ...(body.sessionId ? { sessionId: body.sessionId } : {}),
-        ...(body.sessionTag ? { sessionTag: body.sessionTag } : {}),
+    try {
+      memoryEventsStop = subscribeMemoryChanges((revision) => {
+        lanServer?.broadcast('memory.changed', { revision });
       });
-      if (!scopeInput) throw new Error('memory entity scope is unavailable');
-      const scope = service.prepareScope(scopeInput);
-      const originSessionId = scope.sessionId;
-      if (!originSessionId) throw new Error('creating a memory entity requires a session scope');
-      const actor = body.source ?? { kind: 'agent' as const, id: originSessionId };
-      const before = service.revision;
-      const entityId = service.repository.createEntity({
-        ...(body.key ? { key: body.key } : {}),
-        type: body.type,
-        name: body.name,
-        originSessionId,
-        source: actor,
-      });
-      let warning: string | undefined;
-      try {
-        service.flush();
-      } catch (error) {
-        warning = `memory saved but not persisted: ${error instanceof Error ? error.message : String(error)}`;
-      }
-      if (service.revision !== before) {
-        lanServer?.broadcast('memory.changed', { revision: String(service.revision) });
-      }
-      logger.debug(
-        `[MEMORY] entity create ok id=${entityId} revision=${service.revision}`
-        + (warning ? ` warning=${warning}` : ''),
-      );
-      const detail = service.entityDetail(entityId);
-      return {
-        ok: true,
-        entityId,
-        entity: detail?.entity ?? null,
-        ...(warning ? { warning } : {}),
-      };
-    };
+    } catch (error) {
+      logger.debug('[MEMORY] failed to start memory event subscription:', error);
+    }
 
     // Start control server
     const { port: controlPort, stop: stopControlServer } = await startDaemonControlServer({
@@ -4088,16 +4051,50 @@ export async function startDaemon(): Promise<void> {
       onSessionEnding,
       memory: {
         status: (target) => memoryDebugStatus(target),
-        graph: (options) => getMemoryService().graph(options),
-        entity: (entityId) => getMemoryService().entityDetail(entityId),
-        journal: ({ limit = 50, offset = 0 } = {}) =>
-          getMemoryService().repository.journalEntries().slice(offset, offset + limit),
+        graph: async (options) => {
+          const response = await callMemoryService({
+            type: 'graph',
+            ...(options?.truncated ? { truncated: true } : {}),
+          });
+          if (!response) throw new Error('memory service is unavailable');
+          if (response.ok === false) throw new Error(String(response.error ?? 'memory graph failed'));
+          return response.graph;
+        },
+        entity: async (entityId) => {
+          const response = await callMemoryService({ type: 'entity', entityId });
+          if (!response) throw new Error('memory service is unavailable');
+          if (response.ok === false) return undefined;
+          return response.entity;
+        },
+        journal: async ({ limit = 50, offset = 0 } = {}) => {
+          const response = await callMemoryService({ type: 'journal', limit, offset });
+          if (!response) throw new Error('memory service is unavailable');
+          if (response.ok === false) throw new Error(String(response.error ?? 'memory journal failed'));
+          return (response.entries ?? []) as unknown[];
+        },
         request: async ({ scope, sessionId, sessionTag, request, source }) => {
           const scopeInput = memoryDebugScopeInput({ ...(scope ? { scope } : {}), ...(sessionId ? { sessionId } : {}), ...(sessionTag ? { sessionTag } : {}) });
           if (!scopeInput) throw new Error('memory request scope is unavailable');
-          return await executeMemoryRequest(scopeInput, request, source);
+          return await memoryServiceRequest(scopeInput, request, source);
         },
-        createEntity: async (body) => await memoryCreateEntity(body),
+        createEntity: async (body) => {
+          const scopeInput = memoryDebugScopeInput({
+            ...(body.scope ? { scope: body.scope } : {}),
+            ...(body.sessionId ? { sessionId: body.sessionId } : {}),
+            ...(body.sessionTag ? { sessionTag: body.sessionTag } : {}),
+          });
+          if (!scopeInput) throw new Error('memory entity scope is unavailable');
+          const response = await callMemoryService({
+            type: 'createEntity',
+            scope: scopeInput,
+            ...(body.key ? { key: body.key } : {}),
+            entityType: body.type,
+            name: body.name,
+            ...(body.source ? { source: body.source } : {}),
+          });
+          if (!response) throw new Error('memory service is unavailable');
+          return response;
+        },
       },
       onProxyConfig: (token, config) => {
         if (!config) {
@@ -4207,7 +4204,7 @@ export async function startDaemon(): Promise<void> {
         const childAgentId = typeof raw?.childAgentId === 'string' && raw.childAgentId.trim()
           ? raw.childAgentId.trim()
           : undefined;
-        return await executeMemoryRequest(
+        return await memoryServiceRequest(
           memoryScopeInputForAddress(address, { omitSession: childAgentId !== undefined }),
           request.request,
           childAgentId ? { kind: 'agent', id: childAgentId } : undefined,
@@ -4913,8 +4910,18 @@ export async function startDaemon(): Promise<void> {
             },
             getSessions: sessionSummaries,
             memory: {
-              graph: () => getMemoryService().graph(),
-              entityDetail: (entityId) => getMemoryService().entityDetail(entityId),
+              graph: async () => {
+                const response = await callMemoryService({ type: 'graph' });
+                if (!response) throw new Error('memory service is unavailable');
+                if (response.ok === false) throw new Error(String(response.error ?? 'memory graph failed'));
+                return response.graph;
+              },
+              entityDetail: async (entityId) => {
+                const response = await callMemoryService({ type: 'entity', entityId });
+                if (!response) throw new Error('memory service is unavailable');
+                if (response.ok === false) return undefined;
+                return response.entity;
+              },
             },
             getTombstones,
             // Starting a session is a machine operation; the server's RPC is one route to it, not
@@ -6075,6 +6082,8 @@ export async function startDaemon(): Promise<void> {
       await new Promise(resolve => setTimeout(resolve, 100));
 
       apiMachine.shutdown();
+      memoryEventsStop?.stop();
+      memoryEventsStop = null;
       await stopSocketServer();
       await stopControlServer();
       // Withdraw the advertisement before the listener goes away, so peers do not keep a

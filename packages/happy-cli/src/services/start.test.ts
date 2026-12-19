@@ -1,0 +1,85 @@
+import { describe, expect, it } from 'vitest';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { spawn, spawnSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
+import { callMemoryService } from '@/memory/serviceClient';
+import type { HappyServicesState } from './types';
+
+const cliPath = fileURLToPath(new URL('../../dist/index.mjs', import.meta.url));
+
+async function waitForFile(path: string, timeoutMs = 8_000): Promise<string> {
+    const deadline = Date.now() + timeoutMs;
+    while (Date.now() < deadline) {
+        try {
+            // eslint-disable-next-line @typescript-eslint/no-require-imports
+            const foo = await import('node:fs');
+            if (foo.existsSync(path)) return foo.readFileSync(path, 'utf8');
+        } catch {
+            // retry
+        }
+        await new Promise((resolve) => setTimeout(resolve, 50));
+    }
+    throw new Error(`timed out waiting for ${path}`);
+}
+
+describe('merged local services process', () => {
+    it('starts bridge + memory in one process, writes state and exits cleanly', async () => {
+        const home = mkdtempSync(join(tmpdir(), 'happy-services-start-'));
+        const { DANGEROUSLY_LOG_TO_SERVER_FOR_AI_AUTO_DEBUGGING: _remote, ...env } = process.env;
+        const child = spawn(process.execPath, [cliPath, 'services', 'serve'], {
+            env: { ...env, HAPPY_HOME_DIR: home },
+            stdio: 'ignore',
+        });
+        try {
+            const statePath = join(home, 'services', 'state.json');
+            const raw = await waitForFile(statePath);
+            const state = JSON.parse(raw) as HappyServicesState;
+            expect(state).toMatchObject({
+                pid: child.pid,
+                protocol: 1,
+                modules: {
+                    bridge: { protocol: 1 },
+                    memory: { socketPath: join(home, 'memory.sock') },
+                },
+            });
+            expect(state.modules.bridge.port).toBeGreaterThan(0);
+
+            const status = await callMemoryService(
+                { type: 'status' },
+                2_000,
+                join(home, 'memory.sock'),
+            );
+            expect(status).toMatchObject({ ok: true, revision: 0 });
+            const bridgeStatus = await fetch(`http://127.0.0.1:${state.modules.bridge.port}/health`);
+            expect(bridgeStatus.status).toBe(200);
+
+            const scopeOut = spawnSync(process.execPath, [cliPath, 'memory', 'scope', '--cwd', home, '--session', 'cli-service', '--remote', 'git@github.com:gnap/happy.git', '--json'], {
+                encoding: 'utf8',
+                env: { ...env, HAPPY_HOME_DIR: home },
+            });
+            expect(scopeOut.status).toBe(0);
+            const repositoryId = JSON.parse(scopeOut.stdout).repositoryId as string;
+            const remembered = spawnSync(process.execPath, [
+                cliPath, 'memory', 'remember', repositoryId, 'core/note', 'service cli fact',
+                '--cwd', home, '--session', 'cli-service', '--remote', 'git@github.com:gnap/happy.git', '--json',
+            ], { encoding: 'utf8', env: { ...env, HAPPY_HOME_DIR: home } });
+            expect(remembered.status).toBe(0);
+            expect(JSON.parse(remembered.stdout)).toMatchObject({ ok: true });
+            const cliStatus = spawnSync(process.execPath, [cliPath, 'memory', 'status', '--json'], {
+                encoding: 'utf8',
+                env: { ...env, HAPPY_HOME_DIR: home },
+            });
+            expect(cliStatus.status).toBe(0);
+            expect(JSON.parse(cliStatus.stdout)).toMatchObject({ mode: 'services', pendingFlush: false });
+
+            child.kill('SIGTERM');
+            const exitCode = await new Promise<number | null>((resolve) => child.once('exit', (code) => resolve(code)));
+            expect(exitCode).toBe(0);
+        } finally {
+            if (child.exitCode === null) child.kill('SIGKILL');
+            rmSync(home, { recursive: true, force: true });
+        }
+    }, 20_000);
+});

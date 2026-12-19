@@ -21,7 +21,7 @@ import { notifyDaemonSessionStarted } from '@/daemon/controlClient';
 import { startUnixSocketClient, reportLanDelivery } from '@/daemon/unixSocketClient';
 import { registerKillSessionHandler } from '@/claude/registerKillSessionHandler';
 import { startHappyServer } from '@/claude/utils/startHappyServer';
-import { createDaemonMemoryBridge, memoryInstructionsForSession } from '@/memory/tools';
+import { createMemoryServiceBridge, memoryInstructionsForSession, memoryScopeInputForSession } from '@/memory/tools';
 import { projectPath } from '@/projectPath';
 import { configuration } from '@/configuration';
 import { applyNetworkProxyPolicy, networkProxySettled, resetNetworkProxyPolicy } from '@/utils/networkProxy';
@@ -814,7 +814,16 @@ export async function runAcp(opts: RunAcpOptions): Promise<void> {
   const happyServer = await startHappyServer(() => session, {
     useDaemonA2ARoute: opts.startedBy === 'daemon',
     onA2aMessage: (message) => userMessageHandler?.(message),
-    memory: createDaemonMemoryBridge(),
+    memory: createMemoryServiceBridge(() => memoryScopeInputForSession({
+      sessionUid: metadata.sessionUid,
+      sessionTag,
+      workspacePath: process.cwd(),
+      projectPath: metadata.projectPath,
+      branchName: metadata.branchName,
+      isWorktree: metadata.isWorktree,
+      machineId: metadata.machineId,
+      host: metadata.host,
+    })),
   });
   const mcpServers = {
     happy: {

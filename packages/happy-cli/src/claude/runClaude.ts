@@ -25,7 +25,7 @@ import { notifyDaemonSessionStarted, notifyDaemonSessionEnding } from '@/daemon/
 import { startUnixSocketClient, reportLanDelivery } from '@/daemon/unixSocketClient';
 import { initialMachineMetadata } from '@/daemon/run';
 import { startHappyServer } from '@/claude/utils/startHappyServer';
-import { composeMemoryInstructions, createDaemonMemoryBridge, memoryInstructionsForSession } from '@/memory/tools';
+import { composeMemoryInstructions, createMemoryServiceBridge, memoryInstructionsForSession, memoryScopeInputForSession } from '@/memory/tools';
 import { BridgeSessionAdapter } from '@/bridge/adapter';
 import { createBridgeTurnDeduper } from '@/bridge/dedupe';
 import { formatBridgeTurnText } from '@/bridge/protocol';
@@ -524,7 +524,16 @@ export async function runClaude(credentials: Credentials, options: StartOptions 
         isA2AInboxTurnActive: () => isA2AInboxTurnActiveFn(),
         describeInboxMcpScope: () => describeInboxMcpScopeFn(),
         workspacePath: workingDirectory,
-        memory: createDaemonMemoryBridge(),
+        memory: createMemoryServiceBridge(() => memoryScopeInputForSession({
+            sessionUid: metadata.sessionUid,
+            sessionTag,
+            workspacePath: workingDirectory,
+            projectPath: metadata.projectPath,
+            branchName: metadata.branchName,
+            isWorktree: metadata.isWorktree,
+            machineId: metadata.machineId,
+            host: metadata.host,
+        })),
         bridge: {
             peerId: sessionTag,
             getToken: () => bridgeAdapter?.token ?? null,

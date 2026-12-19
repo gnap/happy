@@ -1,11 +1,12 @@
 import { describe, expect, it } from 'vitest';
-import { mkdtempSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { MemoryService, MEMORY_PREAMBLE, memoryScopeInputFromSessionMetadata } from './service';
 import { resolveMemoryScope, type MemoryScopeInput } from './scope';
 import { MemoryStore } from './store';
 import { SYSTEM_SOURCE } from './model';
+import { serializeMemoryJournalEntry } from './journal';
 
 const tempRepo = () => join(mkdtempSync(join(tmpdir(), 'happy-memory-service-')), 'memory.git');
 
@@ -344,6 +345,48 @@ describe('MemoryService', () => {
             'second fact',
             'offline fact',
         ]));
+    });
+
+    it('replays a pending spool into Git on startup and clears it after commit', () => {
+        const repoPath = tempRepo();
+        const pendingPath = join(mkdtempSync(join(tmpdir(), 'happy-memory-pending-')), 'pending.jsonl');
+        const offline = new MemoryStore({ now: () => 1_000 });
+        const session = offline.reflectEntity({ baseType: 'session', key: 'pending-session', type: 'Session', name: 'Pending' });
+        offline.assert({
+            subjectId: session,
+            predicateName: 'core/note',
+            value: { kind: 'text', text: 'pending fact' },
+            source: { kind: 'agent', id: session },
+            scope: 'global',
+        });
+        writeFileSync(
+            pendingPath,
+            offline.journalEntries().map((entry) => `${serializeMemoryJournalEntry(entry)}\n`).join(''),
+            { mode: 0o600 },
+        );
+
+        const opened = MemoryService.open({ repoPath, pendingPath, now: () => 2_000 });
+        expect(opened.graph().assertions.some((a) => a.value === 'pending fact')).toBe(true);
+        expect(existsSync(pendingPath)).toBe(false);
+        expect(opened.pendingSpoolEntries).toBe(0);
+        expect(opened.pendingFlush).toBe(false);
+        expect(opened.lastFlushErrorMessage).toBeNull();
+        const persisted = MemoryService.open({ repoPath, now: () => 3_000 });
+        expect(persisted.graph().assertions.some((a) => a.value === 'pending fact')).toBe(true);
+
+        const scope = persisted.prepareScope(sessionInput());
+        const before = readFileSync(join(repoPath, 'HEAD'), 'utf8').trim();
+        expect(before.length).toBeGreaterThan(0);
+        persisted.remember(scope, {
+            subjectId: scope.repositoryId!,
+            predicateName: 'core/note',
+            value: { kind: 'text', text: 'pending cleared after normalize' },
+            source: { kind: 'agent', id: scope.sessionId! },
+            scope: scope.repositoryId,
+            at: 3_100,
+        });
+        persisted.flush();
+        expect(existsSync(pendingPath)).toBe(false);
     });
 
     it('flattens newlines in recalled labels and values so facts stay data lines', () => {

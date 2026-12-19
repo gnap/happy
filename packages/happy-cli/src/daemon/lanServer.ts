@@ -492,8 +492,8 @@ export type LanServerOptions = {
    * and the live socket carries `memory.changed` events with the new decimal revision.
    */
   memory?: {
-    graph: () => unknown;
-    entityDetail: (entityId: string) => unknown | undefined;
+    graph: () => unknown | Promise<unknown>;
+    entityDetail: (entityId: string) => unknown | undefined | Promise<unknown | undefined>;
   };
   /**
    * This machine's lifecycle log: which sessions it has started and archived, in order.
@@ -916,7 +916,7 @@ export async function startLanServer(opts: LanServerOptions): Promise<LanServerH
     if (!opts.memory) {
       return reply.code(404).send({ error: 'this daemon does not serve memory' });
     }
-    return reply.send(opts.memory.graph());
+    return reply.send(await opts.memory.graph());
   });
 
   app.get('/v0/memory/entities/:id', async (request, reply) => {
@@ -927,7 +927,7 @@ export async function startLanServer(opts: LanServerOptions): Promise<LanServerH
       return reply.code(404).send({ error: 'this daemon does not serve memory' });
     }
     const { id } = request.params as { id: string };
-    const detail = opts.memory.entityDetail(id);
+    const detail = await opts.memory.entityDetail(id);
     if (detail === undefined) {
       return reply.code(404).send({ error: 'memory entity not found' });
     }

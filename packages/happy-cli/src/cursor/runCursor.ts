@@ -31,7 +31,7 @@ import { MessageQueue2 } from '@/utils/MessageQueue2';
 import { hashObject } from '@/utils/deterministicJson';
 import { projectPath } from '@/projectPath';
 import { startHappyServer } from '@/claude/utils/startHappyServer';
-import { createDaemonMemoryBridge, memoryInstructionsForSession } from '@/memory/tools';
+import { createMemoryServiceBridge, memoryInstructionsForSession, memoryScopeInputForSession } from '@/memory/tools';
 import { BridgeSessionAdapter } from '@/bridge/adapter';
 import { createBridgeTurnDeduper } from '@/bridge/dedupe';
 import { formatBridgeTurnText, readBridgeTurnMeta } from '@/bridge/protocol';
@@ -1103,7 +1103,16 @@ export async function runCursor(opts: {
       getAbortSignal: () => abortController.signal,
     },
     onA2aMessage: handleUserMessage,
-    memory: createDaemonMemoryBridge(),
+    memory: createMemoryServiceBridge(() => memoryScopeInputForSession({
+      sessionUid: metadata.sessionUid,
+      sessionTag,
+      workspacePath,
+      projectPath: metadata.projectPath,
+      branchName: metadata.branchName,
+      isWorktree: metadata.isWorktree,
+      machineId: metadata.machineId,
+      host: metadata.host,
+    })),
     bridge: {
       peerId: sessionTag,
       getToken: () => bridgeAdapter?.token ?? null,

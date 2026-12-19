@@ -133,9 +133,9 @@ export async function runSidecar(): Promise<void> {
     const shutdown = (): void => {
         stopped = true;
         socket?.destroy();
-        for (const child of children.values()) {
-            try { child.kill('SIGTERM'); } catch { /* already gone */ }
-        }
+        // Spawned sessions are detached and must outlive this sidecar: a sidecar restart or
+        // LaunchAgent reload must never take GUI sessions down. The daemon tracks sessions by
+        // PID and will signal them explicitly for stop/archive/restart.
     };
     process.on('SIGTERM', shutdown);
     process.on('SIGINT', shutdown);

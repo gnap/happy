@@ -6,11 +6,13 @@
  * injected into a session, and attributes writes to the requesting session/agent. The daemon owns
  * one instance backed by `MemoryStore` (optionally persisted to a Git ref via `GitMemoryJournal`).
  */
+import { closeSync, existsSync, fsyncSync, mkdirSync, openSync, readFileSync, renameSync, unlinkSync, writeSync } from 'node:fs';
+import { basename, dirname } from 'node:path';
 import {
     GitMemoryJournal,
     type GitMemoryCommitResult,
 } from './gitJournal';
-import { mergeMemoryJournals, type MemoryState } from './journal';
+import { mergeMemoryJournals, parseMemoryJournal, serializeMemoryJournalEntry, type MemoryJournalEntry, type MemoryState } from './journal';
 import {
     BUILTIN_PREDICATE_BY_NAME,
     memoryValuesEqual,
@@ -121,12 +123,15 @@ export type MemoryServiceOptions = {
     git?: GitMemoryJournal;
     ref?: string;
     now?: () => number;
+    /** Local pending spool file; when present, every flush durably writes pending before Git. */
+    pendingPath?: string;
 };
 
 export type MemoryServiceOpenOptions = {
     repoPath: string;
     ref?: string;
     now?: () => number;
+    pendingPath?: string;
 };
 
 export function memoryScopeInputFromSessionMetadata(input: {
@@ -290,14 +295,17 @@ export class MemoryService {
     private readonly git?: GitMemoryJournal;
     private readonly ref: string;
     private readonly now?: () => number;
+    private readonly pendingPath?: string;
     private knownHead: string | undefined;
     private lastFlushedRevision: number;
+    private lastFlushError: string | null = null;
 
     constructor(options: MemoryServiceOptions) {
         this.store = options.store;
         this.git = options.git;
         this.ref = options.ref ?? 'refs/happy/global';
         this.now = options.now;
+        this.pendingPath = options.pendingPath;
         this.knownHead = options.git?.headCommit(this.ref);
         this.lastFlushedRevision = this.store.revision;
     }
@@ -306,9 +314,29 @@ export class MemoryService {
     static open(options: MemoryServiceOpenOptions): MemoryService {
         const git = new GitMemoryJournal({ repoPath: options.repoPath, ref: options.ref });
         git.ensureRepository();
-        const store = git.readStore(options.ref, { ...(options.now ? { now: options.now } : {}) });
-        const service = new MemoryService({ store, git, ...(options.ref ? { ref: options.ref } : {}) });
+        const head = git.read(options.ref);
+        const gitEntries = head.entries;
+        const pendingEntries = options.pendingPath ? readPendingSpool(options.pendingPath) : [];
+        const merged = pendingEntries.length > 0
+            ? mergeMemoryJournals(gitEntries, pendingEntries)
+            : gitEntries;
+        const store = MemoryStore.fromJournalEntries(merged, { ...(options.now ? { now: options.now } : {}) });
+        const service = new MemoryService({
+            store,
+            git,
+            ...(options.ref ? { ref: options.ref } : {}),
+            ...(options.now ? { now: options.now } : {}),
+            ...(options.pendingPath ? { pendingPath: options.pendingPath } : {}),
+        });
         service.knownHead = git.headCommit(options.ref ?? 'refs/happy/global');
+        service.lastFlushedRevision = gitEntries.length > 0 ? gitEntries[gitEntries.length - 1]!.rev : 0;
+        if (pendingEntries.length > 0) {
+            try {
+                service.flush();
+            } catch (error) {
+                service.lastFlushError = error instanceof Error ? error.message : String(error);
+            }
+        }
         return service;
     }
 
@@ -323,6 +351,14 @@ export class MemoryService {
     /** True when the in-memory journal has revisions not yet committed to the Git ref. */
     get pendingFlush(): boolean {
         return this.store.revision !== this.lastFlushedRevision;
+    }
+
+    get pendingSpoolEntries(): number {
+        return this.pendingPath ? readPendingSpool(this.pendingPath).length : 0;
+    }
+
+    get lastFlushErrorMessage(): string | null {
+        return this.lastFlushError;
     }
 
     /** Current commit on the configured Git ref, or undefined when unavailable. */
@@ -650,6 +686,12 @@ export class MemoryService {
      */
     flush(): GitMemoryCommitResult | undefined {
         if (!this.git) return undefined;
+        // Persist the current journal to the local pending spool before touching Git. On a crash
+        // or Git failure the next start replays/merges it idempotently; it is removed only after
+        // the Git commit succeeds.
+        if (this.pendingPath) {
+            writePendingSpool(this.pendingPath, this.store.journalEntries());
+        }
         const maxAttempts = 3;
         for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
             try {
@@ -659,8 +701,11 @@ export class MemoryService {
                 });
                 this.knownHead = result.head;
                 this.lastFlushedRevision = this.store.revision;
+                this.lastFlushError = null;
+                if (this.pendingPath) clearPendingSpool(this.pendingPath);
                 return result;
             } catch (error) {
+                this.lastFlushError = error instanceof Error ? error.message : String(error);
                 const remote = this.git.read(this.ref);
                 if ((remote.head ?? null) === (this.knownHead ?? null)) throw error;
                 const merged = mergeMemoryJournals(remote.entries, this.store.journalEntries());
@@ -676,6 +721,37 @@ export class MemoryService {
 
     disableEntity(entityId: string, at?: number): boolean {
         return this.store.disableEntity(entityId, at);
+    }
+}
+
+function readPendingSpool(path: string): MemoryJournalEntry[] {
+    try {
+        if (!existsSync(path)) return [];
+        return parseMemoryJournal(readFileSync(path, 'utf8'));
+    } catch {
+        return [];
+    }
+}
+
+function writePendingSpool(path: string, entries: readonly MemoryJournalEntry[]): void {
+    mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
+    const tmp = `${path}.${process.pid}.${Date.now()}.tmp`;
+    const body = entries.map((entry) => `${serializeMemoryJournalEntry(entry)}\n`).join('');
+    const fd = openSync(tmp, 'w', 0o600);
+    try {
+        writeSync(fd, Buffer.from(body, 'utf8'));
+        fsyncSync(fd);
+    } finally {
+        closeSync(fd);
+    }
+    renameSync(tmp, path);
+}
+
+function clearPendingSpool(path: string): void {
+    try {
+        if (existsSync(path)) unlinkSync(path);
+    } catch {
+        // A stale pending spool is harmless: replay dedupes against Git.
     }
 }
 

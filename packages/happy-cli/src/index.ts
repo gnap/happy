@@ -31,6 +31,7 @@ import { handleAuthCommand } from './commands/auth'
 import { handleConnectCommand } from './commands/connect'
 import { handleSandboxCommand } from './commands/sandbox'
 import { handleMemoryCommand } from './commands/memory'
+import { handleServicesCommand } from './services/cli'
 import { parseResumeAfterSeqValue } from '@/utils/resumeAfterSeq'
 import { spawnHappyCLI } from './utils/spawnHappyCLI'
 import { claudeCliPath } from './claude/claudeLocal'
@@ -908,6 +909,15 @@ ${chalk.bold('To clean up runaway processes:')} Use ${chalk.cyan('happy doctor c
 `)
     }
     return;
+  } else if (subcommand === 'services') {
+    try {
+      await handleServicesCommand(args.slice(1));
+    } catch (error) {
+      console.error(chalk.red('Error:'), error instanceof Error ? error.message : 'Unknown error');
+      if (process.env.DEBUG) console.error(error);
+      process.exit(1);
+    }
+    return;
   } else if (subcommand === 'bridge') {
     const bridgeSubcommand = args[1];
     const { readBridgeState, waitForBridgeState, stopBridge, bridgeStatus, bridgePeers, bridgeMessages } = await import('./bridge/control');
@@ -942,6 +952,12 @@ ${chalk.bold('To clean up runaway processes:')} Use ${chalk.cyan('happy doctor c
       }
       process.exit(0);
     } else if (bridgeSubcommand === 'stop') {
+      const services = (await import('./services/control')).readServicesState();
+      const bridge = readBridgeState();
+      if (services && bridge && services.pid === bridge.pid) {
+        console.error('Bridge is hosted by happy services; use "happy services restart" or "happy services stop" instead.');
+        process.exit(1);
+      }
       const result = await stopBridge();
       if (!result.stopped) {
         console.error(result.error ?? 'Failed to stop bridge');

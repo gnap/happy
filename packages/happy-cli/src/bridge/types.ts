@@ -81,6 +81,9 @@ export type BridgeInboundTurn = {
     text: string;
 };
 
+/** Wire/state contract version; daemon only replaces a bridge on incompatible protocol. */
+export const BRIDGE_PROTOCOL_VERSION = 1;
+
 export type BridgeState = {
     pid: number;
     /** Loopback port the sessions and the CLI's tool calls use. */
@@ -89,6 +92,8 @@ export type BridgeState = {
     socketPath: string;
     startedAt: number;
     version: string;
+    /** Protocol/capability version; absent in older state files, treated as 1. */
+    protocol?: number;
 };
 
 /** A session as the control interface and `list_peers` show it. */

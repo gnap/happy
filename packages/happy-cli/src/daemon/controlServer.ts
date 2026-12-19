@@ -63,10 +63,10 @@ export function startDaemonControlServer({
    * as session requests.
    */
   memory?: {
-    status: (target?: { scope?: MemoryScopeInput; sessionId?: string; sessionTag?: string }) => Record<string, unknown>;
-    graph: (options?: { truncated?: boolean }) => unknown;
-    entity: (entityId: string) => unknown | undefined;
-    journal: (options: { limit?: number; offset?: number }) => unknown[];
+    status: (target?: { scope?: MemoryScopeInput; sessionId?: string; sessionTag?: string }) => Record<string, unknown> | Promise<Record<string, unknown>>;
+    graph: (options?: { truncated?: boolean }) => unknown | Promise<unknown>;
+    entity: (entityId: string) => unknown | undefined | Promise<unknown | undefined>;
+    journal: (options: { limit?: number; offset?: number }) => unknown[] | Promise<unknown[]>;
     request: (body: {
       scope?: MemoryScopeInput;
       sessionId?: string;
@@ -210,7 +210,7 @@ export function startDaemonControlServer({
       try {
         const query = request.query as { truncated?: string } | undefined;
         const truncated = query?.truncated === '1' || query?.truncated === 'true';
-        return reply.send(memory.graph({ truncated }));
+        return reply.send(await memory.graph({ truncated }));
       } catch (error) {
         reply.code(500);
         return reply.send({ error: error instanceof Error ? error.message : String(error) });
@@ -221,7 +221,7 @@ export function startDaemonControlServer({
       if (!memory) return reply.code(503).send(memoryUnavailable);
       try {
         const { id } = request.params as { id: string };
-        const detail = memory.entity(id);
+        const detail = await memory.entity(id);
         if (detail === undefined) {
           return reply.code(404).send({ error: 'memory entity not found' });
         }
@@ -243,7 +243,7 @@ export function startDaemonControlServer({
         const sessionTag = typeof body.sessionTag === 'string' && body.sessionTag.trim() ? body.sessionTag.trim() : undefined;
         return {
           ok: true as const,
-          ...memory.status({ ...(scope ? { scope } : {}), ...(sessionId ? { sessionId } : {}), ...(sessionTag ? { sessionTag } : {}) }),
+          ...(await memory.status({ ...(scope ? { scope } : {}), ...(sessionId ? { sessionId } : {}), ...(sessionTag ? { sessionTag } : {}) })),
         };
       } catch (error) {
         reply.code(500);
@@ -255,7 +255,7 @@ export function startDaemonControlServer({
       if (!memory) return reply.code(503).send(memoryUnavailable);
       try {
         const body = memoryBody(request.body);
-        return { ok: true as const, graph: memory.graph({ truncated: body.truncated === true }) };
+        return { ok: true as const, graph: await memory.graph({ truncated: body.truncated === true }) };
       } catch (error) {
         reply.code(500);
         return { ok: false as const, error: error instanceof Error ? error.message : String(error) };
@@ -268,7 +268,7 @@ export function startDaemonControlServer({
         const body = memoryBody(request.body);
         const entityId = typeof body.entityId === 'string' ? body.entityId.trim() : '';
         if (!entityId) return reply.code(400).send({ ok: false, error: 'entityId is required' });
-        const detail = memory.entity(entityId);
+        const detail = await memory.entity(entityId);
         if (!detail) return { ok: false as const, error: `Memory entity ${entityId} not found` };
         return { ok: true as const, entity: detail };
       } catch (error) {
@@ -287,7 +287,7 @@ export function startDaemonControlServer({
         const offset = typeof body.offset === 'number' && Number.isFinite(body.offset)
           ? Math.max(0, Math.floor(body.offset))
           : 0;
-        const entries = memory.journal({ limit, offset });
+        const entries = await memory.journal({ limit, offset });
         return { ok: true as const, limit, offset, entries };
       } catch (error) {
         reply.code(500);

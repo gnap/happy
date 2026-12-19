@@ -29,7 +29,7 @@ import { initialMachineMetadata } from '@/daemon/run';
 import { listDaemonProfiles, reportLanDelivery, resolveDaemonProfile, startUnixSocketClient } from '@/daemon/unixSocketClient';
 import { registerKillSessionHandler } from '@/claude/registerKillSessionHandler';
 import { startHappyServer } from '@/claude/utils/startHappyServer';
-import { createDaemonMemoryBridge, memoryInstructionsForSession } from '@/memory/tools';
+import { createMemoryServiceBridge, memoryInstructionsForSession, memoryScopeInputForSession } from '@/memory/tools';
 import { BridgeSessionAdapter } from '@/bridge/adapter';
 import { formatBridgeTurnText } from '@/bridge/protocol';
 import type { BridgeInboundTurn } from '@/bridge/types';
@@ -976,7 +976,16 @@ export async function runHappyAgent(opts: RunHappyAgentOptions): Promise<void> {
         },
         getWorkspacePath: () => process.cwd(),
         isInboxTurnActive: () => inboxScheduler?.isActive() === true,
-        memory: createDaemonMemoryBridge(),
+        memory: createMemoryServiceBridge(() => memoryScopeInputForSession({
+            sessionUid: metadata.sessionUid,
+            sessionTag,
+            workspacePath: metadata.path,
+            projectPath: metadata.projectPath,
+            branchName: metadata.branchName,
+            isWorktree: metadata.isWorktree,
+            machineId: metadata.machineId,
+            host: metadata.host,
+        })),
         getMainAgentId: () => mainAgentId,
         requestPermission: async (callId, toolName, input) => {
             if (!permissionHandler) throw new Error('Permission handler is not ready');
@@ -1156,7 +1165,16 @@ export async function runHappyAgent(opts: RunHappyAgentOptions): Promise<void> {
         useDaemonA2ARoute: opts.startedBy === 'daemon',
         onA2aMessage: (message) => userMessageHandler?.(message),
         workspacePath: process.cwd(),
-        memory: createDaemonMemoryBridge(),
+        memory: createMemoryServiceBridge(() => memoryScopeInputForSession({
+            sessionUid: metadata.sessionUid,
+            sessionTag,
+            workspacePath: metadata.path,
+            projectPath: metadata.projectPath,
+            branchName: metadata.branchName,
+            isWorktree: metadata.isWorktree,
+            machineId: metadata.machineId,
+            host: metadata.host,
+        })),
         bridge: {
             peerId: sessionTag,
             getToken: () => bridgeAdapter?.token ?? null,
