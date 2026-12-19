@@ -9,6 +9,10 @@ import type { HappyServicesState } from './types';
 
 const cliPath = fileURLToPath(new URL('../../dist/index.mjs', import.meta.url));
 
+function isPidAlive(pid: number): boolean {
+    try { process.kill(pid, 0); return true; } catch { return false; }
+}
+
 async function waitForFile(path: string, timeoutMs = 8_000): Promise<string> {
     const deadline = Date.now() + timeoutMs;
     while (Date.now() < deadline) {
@@ -79,6 +83,41 @@ describe('merged local services process', () => {
             expect(exitCode).toBe(0);
         } finally {
             if (child.exitCode === null) child.kill('SIGKILL');
+            rmSync(home, { recursive: true, force: true });
+        }
+    }, 20_000);
+
+    it('starts, restarts and stops detached services in an isolated home', async () => {
+        const home = mkdtempSync(join(tmpdir(), 'happy-services-cli-'));
+        const { DANGEROUSLY_LOG_TO_SERVER_FOR_AI_AUTO_DEBUGGING: _remote, ...env } = process.env;
+        const run = (...args: string[]) => spawnSync(process.execPath, [cliPath, 'services', ...args], {
+            encoding: 'utf8',
+            env: { ...env, HAPPY_HOME_DIR: home },
+        });
+        let pid: number | undefined;
+        try {
+            const started = run('start');
+            expect(started.status).toBe(0);
+            const statePath = join(home, 'services', 'state.json');
+            const first = JSON.parse(await waitForFile(statePath)) as HappyServicesState;
+            pid = first.pid;
+            expect((await callMemoryService({ type: 'status' }, 2_000, join(home, 'memory.sock')))?.ok).toBe(true);
+
+            const restarted = run('restart');
+            expect(restarted.status).toBe(0);
+            const second = JSON.parse(await waitForFile(statePath)) as HappyServicesState;
+            expect(second.pid).not.toBe(first.pid);
+            pid = second.pid;
+            expect((await callMemoryService({ type: 'status' }, 2_000, join(home, 'memory.sock')))?.ok).toBe(true);
+
+            const stopped = run('stop');
+            expect(stopped.status).toBe(0);
+            expect(isPidAlive(second.pid)).toBe(false);
+            pid = undefined;
+        } finally {
+            if (pid) {
+                try { process.kill(pid, 'SIGKILL'); } catch { /* gone */ }
+            }
             rmSync(home, { recursive: true, force: true });
         }
     }, 20_000);

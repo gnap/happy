@@ -1,5 +1,5 @@
 import chalk from 'chalk';
-import { readServicesState, startServicesDetached, stopServices, waitForServicesState } from './control';
+import { readServicesState, restartServices, startServices, stopServices } from './control';
 import { installServices, uninstallServices } from './install';
 
 export async function handleServicesCommand(argv: string[]): Promise<void> {
@@ -30,8 +30,7 @@ export async function handleServicesCommand(argv: string[]): Promise<void> {
             console.log(`Local services already running (pid ${existing.pid})`);
             return;
         }
-        startServicesDetached();
-        const state = await waitForServicesState();
+        const state = await startServices();
         if (!state) {
             console.error('Failed to start local services');
             process.exit(1);
@@ -61,21 +60,12 @@ export async function handleServicesCommand(argv: string[]): Promise<void> {
     }
 
     if (subcommand === 'restart') {
-        const existing = readServicesState();
-        if (existing) {
-            const stopped = await stopServices();
-            if (!stopped.stopped) {
-                console.error(stopped.error ?? 'Failed to stop local services');
-                process.exit(1);
-            }
-        }
-        startServicesDetached();
-        const state = await waitForServicesState();
-        if (!state) {
-            console.error('Failed to start local services');
+        const result = await restartServices();
+        if (!result.state) {
+            console.error(result.error ?? 'Failed to restart local services');
             process.exit(1);
         }
-        console.log(`Local services restarted (pid ${state.pid})`);
+        console.log(`Local services restarted (pid ${result.state.pid})`);
         return;
     }
 

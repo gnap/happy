@@ -1,4 +1,8 @@
+import { execFileSync } from 'node:child_process';
 import { existsSync, readFileSync } from 'node:fs';
+import { configuration } from '@/configuration';
+import { homedir } from 'node:os';
+import { join } from 'node:path';
 import { spawnHappyCLI } from '@/utils/spawnHappyCLI';
 import { isPidAlive } from '@/bridge/registry';
 import { servicesStateFile } from './paths';
@@ -24,21 +28,108 @@ export function readServicesState(): HappyServicesState | null {
     }
 }
 
-export async function waitForServicesState(timeoutMs = 5_000): Promise<HappyServicesState | null> {
+export async function waitForServicesState(
+    timeoutMs = 5_000,
+    options: { exceptPid?: number } = {},
+): Promise<HappyServicesState | null> {
     const deadline = Date.now() + timeoutMs;
     while (Date.now() < deadline) {
         const state = readServicesState();
-        if (state) return state;
+        if (state && state.pid !== options.exceptPid) return state;
         await new Promise((resolve) => setTimeout(resolve, 100));
     }
-    return readServicesState();
+    const state = readServicesState();
+    return state && state.pid !== options.exceptPid ? state : null;
+}
+
+type OsServiceManager =
+    | { kind: 'launchd'; domain: string; target: string; plist: string }
+    | { kind: 'systemd' };
+
+function serviceLabel(): string {
+    return (process.env.HAPPY_VARIANT || '').toLowerCase() === 'dev'
+        ? 'com.happy-cli.services.dev'
+        : 'com.happy-cli.services';
+}
+
+function macPlistMatchesHome(path: string): boolean {
+    try {
+        if (!existsSync(path)) return false;
+        const raw = readFileSync(path, 'utf8');
+        const match = /<key>HAPPY_HOME_DIR<\/key>\s*<string>([^<]*)<\/string>/.exec(raw);
+        if (!match) return true;
+        return match[1]!.replace(/^~/, homedir()) === configuration.happyHomeDir;
+    } catch {
+        return false;
+    }
+}
+
+function linuxUnitMatchesHome(): boolean {
+    try {
+        const envPath = join(homedir(), '.config', 'happy', 'services.env');
+        if (!existsSync(envPath)) return false;
+        const lines = readFileSync(envPath, 'utf8').split('\n');
+        const line = lines.find((entry) => entry.startsWith('HAPPY_HOME_DIR='));
+        return line ? line.slice('HAPPY_HOME_DIR='.length).trim() === configuration.happyHomeDir : false;
+    } catch {
+        return false;
+    }
+}
+
+function detectOsManager(): OsServiceManager | null {
+    if (process.platform === 'darwin') {
+        const label = serviceLabel();
+        const uid = typeof process.getuid === 'function' ? process.getuid() : 0;
+        const candidates: Array<{ domain: string; target: string; plist: string }> = [
+            ...(uid === 0 ? [{
+                domain: 'system',
+                target: `system/${label}`,
+                plist: `/Library/LaunchDaemons/${label}.plist`,
+            }] : []),
+            {
+                domain: `gui/${uid}`,
+                target: `gui/${uid}/${label}`,
+                plist: join(homedir(), 'Library', 'LaunchAgents', `${label}.plist`),
+            },
+        ];
+        for (const candidate of candidates) {
+            if (!macPlistMatchesHome(candidate.plist)) continue;
+            try {
+                execFileSync('launchctl', ['print', candidate.target], { stdio: 'ignore', timeout: 2000 });
+                return { kind: 'launchd', ...candidate };
+            } catch {
+                // not loaded
+            }
+        }
+        return null;
+    }
+    if (process.platform === 'linux') {
+        if (!linuxUnitMatchesHome()) return null;
+        try {
+            execFileSync('systemctl', ['--user', 'is-active', '--quiet', 'happy-services.service'], {
+                stdio: 'ignore',
+                timeout: 2000,
+            });
+            return { kind: 'systemd' };
+        } catch {
+            // use manual detached lifecycle
+        }
+    }
+    return null;
 }
 
 export async function stopServices(): Promise<{ stopped: boolean; error?: string }> {
+    const manager = detectOsManager();
     const state = readServicesState();
     if (!state) return { stopped: false, error: 'services are not running' };
     try {
-        process.kill(state.pid, 'SIGTERM');
+        if (manager?.kind === 'launchd') {
+            execFileSync('launchctl', ['bootout', manager.target], { stdio: 'ignore', timeout: 5000 });
+        } else if (manager?.kind === 'systemd') {
+            execFileSync('systemctl', ['--user', 'stop', 'happy-services.service'], { stdio: 'ignore', timeout: 5000 });
+        } else {
+            process.kill(state.pid, 'SIGTERM');
+        }
     } catch (error) {
         return { stopped: false, error: error instanceof Error ? error.message : String(error) };
     }
@@ -50,6 +141,34 @@ export async function stopServices(): Promise<{ stopped: boolean; error?: string
     return { stopped: false, error: 'services did not stop within 5s' };
 }
 
+export async function startServices(): Promise<HappyServicesState | null> {
+    const manager = detectOsManager();
+    if (manager?.kind === 'launchd') {
+        if (existsSync(manager.plist)) {
+            try {
+                execFileSync('launchctl', ['bootstrap', manager.domain, manager.plist], { stdio: 'ignore', timeout: 5000 });
+            } catch {
+                // already loaded; kickstart below
+                try { execFileSync('launchctl', ['kickstart', manager.target], { stdio: 'ignore', timeout: 5000 }); } catch { /* wait reports */ }
+            }
+        } else {
+            try { execFileSync('launchctl', ['kickstart', manager.target], { stdio: 'ignore', timeout: 5000 }); } catch { /* wait reports */ }
+        }
+        return await waitForServicesState();
+    }
+    if (manager?.kind === 'systemd') {
+        try { execFileSync('systemctl', ['--user', 'start', 'happy-services.service'], { stdio: 'ignore', timeout: 5000 }); } catch { /* wait reports */ }
+        return await waitForServicesState();
+    }
+    const child = spawnHappyCLI(['services', 'serve'], {
+        detached: true,
+        stdio: 'ignore',
+        env: process.env,
+    });
+    child.unref();
+    return await waitForServicesState();
+}
+
 export function startServicesDetached(): void {
     const child = spawnHappyCLI(['services', 'serve'], {
         detached: true,
@@ -57,4 +176,39 @@ export function startServicesDetached(): void {
         env: process.env,
     });
     child.unref();
+}
+
+export async function restartServices(): Promise<{ state: HappyServicesState | null; error?: string }> {
+    const existing = readServicesState();
+    const manager = detectOsManager();
+    if (manager?.kind === 'launchd') {
+        try {
+            execFileSync('launchctl', ['kickstart', '-k', manager.target], { stdio: 'ignore', timeout: 5000 });
+        } catch (error) {
+            return { state: null, error: error instanceof Error ? error.message : String(error) };
+        }
+        const state = await waitForServicesState(10_000, { exceptPid: existing?.pid });
+        return state ? { state } : { state: null, error: 'services did not come back after restart' };
+    }
+    if (manager?.kind === 'systemd') {
+        try {
+            execFileSync('systemctl', ['--user', 'restart', 'happy-services.service'], { stdio: 'ignore', timeout: 5000 });
+        } catch (error) {
+            return { state: null, error: error instanceof Error ? error.message : String(error) };
+        }
+        const state = await waitForServicesState(10_000, { exceptPid: existing?.pid });
+        return state ? { state } : { state: null, error: 'services did not come back after restart' };
+    }
+    if (existing) {
+        const stopped = await stopServices();
+        if (!stopped.stopped) return { state: null, error: stopped.error };
+    }
+    const child = spawnHappyCLI(['services', 'serve'], {
+        detached: true,
+        stdio: 'ignore',
+        env: process.env,
+    });
+    child.unref();
+    const state = await waitForServicesState();
+    return state ? { state } : { state: null, error: 'Failed to start local services' };
 }

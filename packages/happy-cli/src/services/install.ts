@@ -5,10 +5,10 @@
  *
  * The unit is independent of the daemon; daemon restarts never stop or replace it.
  */
-import { chmodSync, existsSync, mkdirSync, unlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import os from 'node:os';
-import { execSync } from 'node:child_process';
+import { execFileSync, execSync } from 'node:child_process';
 import { logger } from '@/ui/logger';
 import { trimIdent } from '@/utils/trimIdent';
 import { getHappyCliLaunchSpec } from '@/utils/spawnHappyCLI';
@@ -34,6 +34,34 @@ function xmlEscape(value: string): string {
         .replace(/'/g, '&apos;');
 }
 
+function macUserHome(user: string): string {
+    try {
+        const out = execFileSync('dscl', ['.', '-read', `/Users/${user}`, 'NFSHomeDirectory'], { encoding: 'utf8' });
+        const match = /NFSHomeDirectory:\s*(.+)/.exec(out);
+        if (match?.[1]?.trim()) return match[1].trim();
+    } catch { /* fall through */ }
+    return `/Users/${user}`;
+}
+
+function resolveDaemonIdentity(happyHomeDir: string): { user: string; group: string; uid: number } | null {
+    if (typeof process.getuid !== 'function' || process.getuid() !== 0) return null;
+    let uid = process.env.SUDO_UID ? Number(process.env.SUDO_UID) : undefined;
+    let gid = process.env.SUDO_GID ? Number(process.env.SUDO_GID) : undefined;
+    if ((uid === undefined || gid === undefined) && existsSync(happyHomeDir)) {
+        const stat = statSync(happyHomeDir);
+        uid = uid ?? stat.uid;
+        gid = gid ?? stat.gid;
+    }
+    if (uid === undefined || gid === undefined || !Number.isFinite(uid) || !Number.isFinite(gid)) {
+        throw new Error('cannot determine target user for macOS LaunchDaemon; set HAPPY_HOME_DIR to an existing user home directory');
+    }
+    const user = process.env.HAPPY_DAEMON_USER
+        ?? execFileSync('id', ['-un', String(uid)], { encoding: 'utf8' }).trim();
+    const group = process.env.HAPPY_DAEMON_GROUP
+        ?? execFileSync('id', ['-gn', String(gid)], { encoding: 'utf8' }).trim();
+    return { user, group, uid };
+}
+
 function installMacServices(): void {
     const isRoot = typeof process.getuid === 'function' && process.getuid() === 0;
     const variant = resolveVariant();
@@ -43,7 +71,18 @@ function installMacServices(): void {
         : join(os.homedir(), 'Library', 'LaunchAgents', `${label}.plist`);
     const domain = isRoot ? 'system' : `gui/${process.getuid?.() ?? 0}`;
     const happyHomeDir = resolveHappyHomeDir(variant);
+    const daemonIdentity = resolveDaemonIdentity(happyHomeDir);
 
+    if (isRoot && daemonIdentity) {
+        // A previous non-root install lives in the invoking user's GUI domain; stop and remove
+        // it before bootstrapping the system LaunchDaemon so two instances never race.
+        const userHome = macUserHome(daemonIdentity.user);
+        const agentPlist = join(userHome, 'Library', 'LaunchAgents', `${label}.plist`);
+        if (existsSync(agentPlist)) {
+            try { execSync(`launchctl bootout gui/${daemonIdentity.uid} ${agentPlist}`, { stdio: 'ignore' }); } catch { /* not loaded */ }
+            try { unlinkSync(agentPlist); } catch { /* best effort */ }
+        }
+    }
     mkdirSync(happyHomeDir, { recursive: true, mode: 0o700 });
     if (existsSync(plistFile)) {
         try { execSync(`launchctl bootout ${domain} ${plistFile}`, { stdio: 'ignore' }); } catch { /* not loaded */ }
@@ -57,6 +96,14 @@ function installMacServices(): void {
         <dict>
             <key>Label</key>
             <string>${label}</string>
+            ${daemonIdentity ? `<key>UserName</key>
+            <string>${xmlEscape(daemonIdentity.user)}</string>
+            <key>GroupName</key>
+            <string>${xmlEscape(daemonIdentity.group)}</string>
+            <key>ProcessType</key>
+            <string>Interactive</string>
+            <key>ThrottleInterval</key>
+            <integer>10</integer>` : ''}
             <key>ProgramArguments</key>
             <array>
                 <string>${xmlEscape(launchSpec.executable)}</string>
