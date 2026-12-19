@@ -133,7 +133,7 @@
       realpath/symlink/大小写/移动后的稳定性；确认 worktree 用独立实体还是派生关系。
 - [x] **V8. 查询与隔离**：从 session → repository/worktree/lineage 的检索结果符合预期；
       不跨仓库泄露；`cardinality: one` 冲突按 scope 优先/时间规则处理；retracted/disabled 不注入。
-- [ ] **V9. 跨机器 Git 同步**：本地 journal 确定性合并、冲突检测、stale flush 恢复已完成；Git remote 推送/拉取与跨机器 ref 同步暂缓（等待新仓库），FTS 已关闭。
+- [x] **V9. 跨机器 Git 同步**（2026-12-19 已接入 Bitbucket `mymemory` 仓库 `origin/main`）：本地 journal 确定性合并、冲突检测、stale flush 恢复已完成；`GitMemoryJournal` 支持远程 fetch/push、分叉历史合并提交、保留远端非 memory 文件（如 `.gitignore`）；memory 服务启动时、每 30s 及 `happy memory sync` 触发同步，SSH 使用 machine SSH agent；离线时本地提交与 pending spool 保留，恢复后重试推送。FTS 已关闭。
 
 ### C. 各 Harness 注入
 - [x] **V10. Happy Harness**（2026-12-19 live 验证）：在 `AgentModule.beforeStart.instructions` 注入 preamble/context 后，
