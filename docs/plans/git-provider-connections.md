@@ -1,6 +1,11 @@
 # Git provider connections (App-first)
 
 状态：**Phase 1（App 连接 + 加密文档副本 + Relay KV）与 Phase 2 账户级 SSH 公钥管理代码已实现并通过单测/隔离 UI 测试（2026-12-18）；真实 GitHub/Bitbucket API 联调与 Relay 部署仍待验证。**
+验证进展（2026-12-19）：
+- 用户已在 App 侧配置 GitHub/Bitbucket 连接；本机 Git/SSH 实测通过：GitHub `git@github.com:gnap/happy.git` 认证为 `gnap`，Bitbucket `git@ssh.bitbucket.org:gnap/mymemory.git` 认证并可读 `main`。
+- 线上 relay 已支持 `/kv/:vaultId/:key`：无 proof 返回 401，合法账户签名的只读请求对不存在的 key 返回 `404 {"error":"no-key"}`，说明 KV 路由与 proof 校验已部署；durable volume 与磁盘丢失恢复策略尚未从外部确认。
+- App 内 provider token 只存在于设备上的加密 account document，本机 CLI 没有账户签名密钥，无法直接读取；scope 细节、422/过期、deploy key 与跨设备联调仍需设备端操作或临时 token 实测。
+
 实现位置：
 - Relay KV：`packages/happy-relay/src/kv.ts`、`relay.ts`（`/kv/:vaultId/:key` + `kv-updated` hub nudge）、`main.ts`（`RELAY_KV_DIR`）。
 - App 文档层：`sources/sync/relayKv.ts`、`sources/sync/accountDocuments.ts`、`sources/sync/persistence.ts`、`sources/hooks/useAccountDocument.ts`、`relayHub.ts`/`sync.ts` nudge 接线。
