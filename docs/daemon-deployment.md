@@ -111,10 +111,16 @@ happy services stop
   `~/.happy/memory/pending.jsonl` until committed to `~/.happy/memory.git`.
 - State/logs: `~/.happy/services/state.json`, `~/.happy/services.log`, `~/.happy/services.err`;
   bridge keeps its existing `~/.happy/bridge/` paths and memory exposes `~/.happy/memory.sock`.
+  The machine SSH agent (`~/.happy/ssh-agent.sock`, public key `~/.happy/ssh-agent.pub`) also
+  lives in local services, so daemon restarts no longer invalidate `SSH_AUTH_SOCK` for sessions.
+  The session HTTP proxy (`HAPPY_LOCAL_PROXY_URL`) and fixed named-route listeners also live in
+  local services; the session proxy port is persisted in `~/.happy/services/proxy.port` so
+  restarts keep existing session proxy URLs valid. Local services uses an egress-only relay client
+  for proxy tunnels and does not replace the daemon's relay control connection.
 - When bridge is hosted by services, use `happy services stop/restart`; `happy bridge stop`
   refuses to kill the merged process.
-- `happy daemon install` only manages the daemon unit. Run `happy services install` separately
-  when setting up a machine (or re-run it after moving the CLI build path).
+- `happy daemon install` installs both the daemon unit and the local services unit; run
+  `happy services install` separately to install/reinstall services only.
 
 ## The env file: one source of truth
 

@@ -3,13 +3,19 @@
 状态：**实施中（2026-12-19）。** 已落地 Phase 0（sidecar 重启不杀会话、daemon 会话
 stdio 解耦、bridge protocol 版本判断）、Phase 1/2 核心（合并 `happy services serve`、
 `memory.sock`、会话直连 scope、pending spool、OS 单元安装/启停入口与重启测试）；已在本机以
-`gui/501` LaunchAgent 形式部署；LaunchDaemon root 安装路径已支持，待需要跨登出常驻时再执行。
+`gui/501` LaunchAgent 形式部署；machine SSH agent 也已并入 local services，daemon 重启不再
+使会话的 `SSH_AUTH_SOCK` 失效。LaunchDaemon root 安装路径已支持，待需要跨登出常驻时再执行。
 
 已拍板：
 1. **bridge / memory 合并为一个本地服务进程**（`happy services serve`），使用独立 OS 服务单元
    （macOS LaunchDaemon，Linux systemd user service），不依赖 daemon 进程托管。
 2. memory 请求由**会话携带 `MemoryScopeInput`**，memory 服务不反向查询 daemon 会话注册表。
 3. memory 写入使用**本地 pending spool** 保证 Git 失败/服务重启时不丢。
+
+原剩余风险已处理：session 本地 HTTP 代理和 named route listener 已迁移到 local services；
+代理端口持久化到 `~/.happy/services/proxy.port`，daemon 重启不会关闭会话正在使用的代理端口；
+services 使用独立的 egress-only relay client（daemon 不再占用 egress lanes）并通过
+`services.sock` 接收/恢复 daemon 的 proxy route 镜像。
 
 目标：把 daemon、本地 services（bridge + memory）、sidecar 和会话进程的职责与生命周期拆清楚。
 任何服务重启都不应终止或破坏正在运行的 agent 会话；会话只需要通过可重连的客户端访问服务。
