@@ -60,10 +60,57 @@ export async function runHappyServices(): Promise<void> {
     const startedAt = Date.now();
     try {
         // Modules initialize independently: one broken subsystem must not take the others down.
+        // Machine SSH identity starts before memory so remote memory sync can use its socket.
+        const credentials = await readCredentials().catch(() => null);
+        const machineKey = credentials?.encryption.type === 'dataKey'
+            ? credentials.encryption.machineKey
+            : null;
+        const sshAgentSocketPath = join(configuration.happyHomeDir, 'ssh-agent.sock');
+        const sshAgentPublicKeyPath = join(configuration.happyHomeDir, 'ssh-agent.pub');
+
+        // Machine SSH identity lives here so daemon restarts do not invalidate SSH_AUTH_SOCK
+        // for running sessions. The key is derived locally from credentials; no network call.
+        let sshAgentInfo: HappyServicesState['modules']['sshAgent'];
+        try {
+            if (machineKey) {
+                machineSshAgent = await startMachineSshAgent({
+                    socketPath: sshAgentSocketPath,
+                    machineKey,
+                });
+                writeMachineSshPublicKeyFile(sshAgentPublicKeyPath, machineSshAgent.identity);
+                sshAgentInfo = {
+                    socketPath: sshAgentSocketPath,
+                    publicKeyPath: sshAgentPublicKeyPath,
+                    fingerprint: machineSshAgent.identity.fingerprint,
+                };
+                logger.debug(
+                    `[services][ssh-agent] listening at ${sshAgentSocketPath}`
+                    + ` hostname=${machineSshAgent.identity.hostname}`
+                    + ` fingerprint=${machineSshAgent.identity.fingerprint}`,
+                );
+            }
+        } catch (error) {
+            logger.warn('[services][ssh-agent] failed to start:', error);
+            moduleErrors.sshAgent = errorMessage(error);
+            machineSshAgent = null;
+        }
+
         try {
             memoryService = MemoryService.open({
                 repoPath: join(configuration.happyHomeDir, 'memory.git'),
                 pendingPath: memoryPendingFile(),
+                remote: {
+                    name: 'origin',
+                    branch: process.env.HAPPY_MEMORY_REMOTE_BRANCH?.trim() || 'main',
+                },
+                ...(machineKey
+                    ? {
+                        remoteSsh: {
+                            socketPath: sshAgentSocketPath,
+                            publicKeyPath: sshAgentPublicKeyPath,
+                        },
+                    }
+                    : {}),
             });
             memoryServer = await startMemoryServiceServer(memoryService);
             memoryInfo = { socketPath: memoryServer.socketPath };
@@ -139,40 +186,6 @@ export async function runHappyServices(): Promise<void> {
                 releaseBridgeLock();
                 releaseBridgeLock = null;
             }
-        }
-
-        const credentials = await readCredentials().catch(() => null);
-        const machineKey = credentials?.encryption.type === 'dataKey'
-            ? credentials.encryption.machineKey
-            : null;
-
-        // Machine SSH identity lives here so daemon restarts do not invalidate SSH_AUTH_SOCK
-        // for running sessions. The key is derived locally from credentials; no network call.
-        let sshAgentInfo: HappyServicesState['modules']['sshAgent'];
-        try {
-            if (machineKey) {
-                const socketPath = join(configuration.happyHomeDir, 'ssh-agent.sock');
-                const publicKeyPath = join(configuration.happyHomeDir, 'ssh-agent.pub');
-                machineSshAgent = await startMachineSshAgent({
-                    socketPath,
-                    machineKey,
-                });
-                writeMachineSshPublicKeyFile(publicKeyPath, machineSshAgent.identity);
-                sshAgentInfo = {
-                    socketPath,
-                    publicKeyPath,
-                    fingerprint: machineSshAgent.identity.fingerprint,
-                };
-                logger.debug(
-                    `[services][ssh-agent] listening at ${socketPath}`
-                    + ` hostname=${machineSshAgent.identity.hostname}`
-                    + ` fingerprint=${machineSshAgent.identity.fingerprint}`,
-                );
-            }
-        } catch (error) {
-            logger.warn('[services][ssh-agent] failed to start:', error);
-            moduleErrors.sshAgent = errorMessage(error);
-            machineSshAgent = null;
         }
 
         // Session HTTP proxy + named relay route listeners live here so daemon restarts do not

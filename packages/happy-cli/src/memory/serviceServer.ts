@@ -29,7 +29,7 @@ export type MemoryServiceServerHandle = {
 
 export async function startMemoryServiceServer(
     service: MemoryService,
-    options: { socketPath?: string } = {},
+    options: { socketPath?: string; syncIntervalMs?: number } = {},
 ): Promise<MemoryServiceServerHandle> {
     const socketPath = options.socketPath ?? memorySocketPath();
     mkdirSync(dirname(socketPath), { recursive: true, mode: 0o700 });
@@ -118,12 +118,47 @@ export async function startMemoryServiceServer(
                 }
                 return { reply: result };
             }
+            case 'sync': {
+                const before = service.revision;
+                try {
+                    const result = await service.syncRemote();
+                    if (service.revision !== before) broadcast();
+                    return { reply: { ok: true, ...result } };
+                } catch (error) {
+                    if (service.revision !== before) broadcast();
+                    return {
+                        reply: {
+                            ok: false,
+                            error: error instanceof Error ? error.message : String(error),
+                            revision: service.revision,
+                        },
+                    };
+                }
+            }
             case 'subscribe':
                 return { subscribe: undefined as unknown as Socket };
             default:
                 return { reply: { ok: false, error: `Unknown memory service message type: ${String((message as { type?: unknown }).type)}` } };
         }
     };
+
+    let syncTimer: ReturnType<typeof setInterval> | null = null;
+    const syncIntervalMs = options.syncIntervalMs ?? 30_000;
+    if (syncIntervalMs > 0) {
+        const runSync = async (): Promise<void> => {
+            const before = service.revision;
+            try {
+                await service.syncRemote();
+            } catch (error) {
+                logger.warn('[memory-service] remote sync failed:', error);
+            } finally {
+                if (service.revision !== before) broadcast();
+            }
+        };
+        void runSync();
+        syncTimer = setInterval(() => { void runSync(); }, syncIntervalMs);
+        syncTimer.unref?.();
+    }
 
     const server: Server = createServer((socket) => {
         socket.setEncoding('utf8');
@@ -185,6 +220,7 @@ export async function startMemoryServiceServer(
     return {
         socketPath,
         close: async () => {
+            if (syncTimer) clearInterval(syncTimer);
             for (const socket of subscribers) socket.destroy();
             subscribers.clear();
             await new Promise<void>((resolve) => server.close(() => resolve()));

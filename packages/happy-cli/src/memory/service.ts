@@ -12,7 +12,7 @@ import {
     GitMemoryJournal,
     type GitMemoryCommitResult,
 } from './gitJournal';
-import { mergeMemoryJournals, parseMemoryJournal, serializeMemoryJournalEntry, type MemoryJournalEntry, type MemoryState } from './journal';
+import { createMemorySnapshot, mergeMemoryJournals, parseMemoryJournal, serializeMemoryJournalEntry, type MemoryJournalEntry, type MemoryState } from './journal';
 import {
     BUILTIN_PREDICATE_BY_NAME,
     memoryValuesEqual,
@@ -118,6 +118,29 @@ export type MemoryRememberInput = {
     };
 };
 
+export type MemoryRemoteOptions = {
+    /** Git remote name; defaults to `origin`. */
+    name?: string;
+    /** Remote branch mirrored from the local ref; defaults to `main`. */
+    branch?: string;
+};
+
+export type MemoryRemoteSshOptions = {
+    socketPath: string;
+    publicKeyPath: string;
+    sshBin?: string;
+};
+
+export type MemorySyncResult = {
+    synced: boolean;
+    pulled: boolean;
+    pushed: boolean;
+    localHead: string | null;
+    remoteHead: string | null;
+    revision: number;
+    error?: string;
+};
+
 export type MemoryServiceOptions = {
     store: MemoryStore;
     git?: GitMemoryJournal;
@@ -125,6 +148,7 @@ export type MemoryServiceOptions = {
     now?: () => number;
     /** Local pending spool file; when present, every flush durably writes pending before Git. */
     pendingPath?: string;
+    remote?: MemoryRemoteOptions;
 };
 
 export type MemoryServiceOpenOptions = {
@@ -132,7 +156,19 @@ export type MemoryServiceOpenOptions = {
     ref?: string;
     now?: () => number;
     pendingPath?: string;
+    remote?: MemoryRemoteOptions;
+    /** Machine SSH agent used when the memory remote is an SSH URL. */
+    remoteSsh?: MemoryRemoteSshOptions;
 };
+
+function journalSignature(entries: readonly MemoryJournalEntry[]): string {
+    return entries.map((entry) => serializeMemoryJournalEntry(entry)).join('\n');
+}
+
+function redactRemoteUrl(url: string): string {
+    // Never surface credentials embedded in an HTTPS remote URL in status output.
+    return url.replace(/^([a-z][a-z0-9+.-]*:\/\/)[^@/]+@/i, '$1<redacted>@');
+}
 
 export function memoryScopeInputFromSessionMetadata(input: {
     sessionUid?: string | null;
@@ -299,6 +335,12 @@ export class MemoryService {
     private knownHead: string | undefined;
     private lastFlushedRevision: number;
     private lastFlushError: string | null = null;
+    private readonly remote?: { name: string; branch: string };
+    private lastSyncError: string | null = null;
+    private lastSyncedAt: number | null = null;
+    private lastRemoteHead: string | null = null;
+    private lastRemoteUrl: string | null = null;
+    private syncPromise: Promise<MemorySyncResult> | null = null;
 
     constructor(options: MemoryServiceOptions) {
         this.store = options.store;
@@ -306,13 +348,20 @@ export class MemoryService {
         this.ref = options.ref ?? 'refs/happy/global';
         this.now = options.now;
         this.pendingPath = options.pendingPath;
+        this.remote = options.remote
+            ? { name: options.remote.name ?? 'origin', branch: options.remote.branch ?? 'main' }
+            : undefined;
         this.knownHead = options.git?.headCommit(this.ref);
         this.lastFlushedRevision = this.store.revision;
     }
 
     /** Open or initialize the memory repo and build a service over its journal. */
     static open(options: MemoryServiceOpenOptions): MemoryService {
-        const git = new GitMemoryJournal({ repoPath: options.repoPath, ref: options.ref });
+        const git = new GitMemoryJournal({
+            repoPath: options.repoPath,
+            ref: options.ref,
+            ...(options.remoteSsh ? { remoteSsh: options.remoteSsh } : {}),
+        });
         git.ensureRepository();
         const head = git.read(options.ref);
         const gitEntries = head.entries;
@@ -327,6 +376,7 @@ export class MemoryService {
             ...(options.ref ? { ref: options.ref } : {}),
             ...(options.now ? { now: options.now } : {}),
             ...(options.pendingPath ? { pendingPath: options.pendingPath } : {}),
+            ...(options.remote ? { remote: options.remote } : {}),
         });
         service.knownHead = git.headCommit(options.ref ?? 'refs/happy/global');
         service.lastFlushedRevision = gitEntries.length > 0 ? gitEntries[gitEntries.length - 1]!.rev : 0;
@@ -359,6 +409,29 @@ export class MemoryService {
 
     get lastFlushErrorMessage(): string | null {
         return this.lastFlushError;
+    }
+
+    get lastSyncErrorMessage(): string | null {
+        return this.lastSyncError;
+    }
+
+    get lastSyncAt(): number | null {
+        return this.lastSyncedAt;
+    }
+
+    remoteStatus(): Record<string, unknown> | null {
+        if (!this.remote) return null;
+        const url = this.git?.remoteUrl(this.remote.name);
+        if (url) this.lastRemoteUrl = url;
+        return {
+            name: this.remote.name,
+            branch: this.remote.branch,
+            configured: Boolean(this.lastRemoteUrl),
+            ...(this.lastRemoteUrl ? { url: redactRemoteUrl(this.lastRemoteUrl) } : {}),
+            head: this.lastRemoteHead,
+            lastSyncedAt: this.lastSyncedAt,
+            lastSyncError: this.lastSyncError,
+        };
     }
 
     /** Current commit on the configured Git ref, or undefined when unavailable. */
@@ -717,6 +790,151 @@ export class MemoryService {
             }
         }
         return undefined;
+    }
+
+    /**
+     * Pull the remote memory branch, deterministically merge it with the local journal, and push
+     * local-only operations back. Local refs/pending spool stay authoritative while offline; a
+     * push race is retried by re-fetching and re-merging on the new remote head.
+     */
+    syncRemote(): Promise<MemorySyncResult> {
+        if (this.syncPromise) return this.syncPromise;
+        this.syncPromise = this.performSyncRemote().finally(() => {
+            this.syncPromise = null;
+        });
+        return this.syncPromise;
+    }
+
+    private async performSyncRemote(): Promise<MemorySyncResult> {
+        const remote = this.remote;
+        if (!this.git || !remote) {
+            return {
+                synced: false,
+                pulled: false,
+                pushed: false,
+                localHead: this.knownHead ?? null,
+                remoteHead: null,
+                revision: this.store.revision,
+            };
+        }
+        const url = this.git.remoteUrl(remote.name);
+        if (!url) {
+            const result: MemorySyncResult = {
+                synced: false,
+                pulled: false,
+                pushed: false,
+                localHead: this.knownHead ?? null,
+                remoteHead: null,
+                revision: this.store.revision,
+            };
+            return result;
+        }
+        this.lastRemoteUrl = url;
+        let pulled = false;
+        const trackingRef = `refs/happy/remote/${remote.name}/${remote.branch.replace(/[^A-Za-z0-9._-]/g, '_')}`;
+        try {
+            if (this.pendingFlush) this.flush();
+            const maxAttempts = 4;
+            for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
+                const remoteHead = (await this.git.fetchRemoteBranch(remote.name, remote.branch, trackingRef)) ?? null;
+                const remoteEntries = remoteHead ? this.git.read(trackingRef).entries : [];
+                const localEntries = this.store.journalEntries();
+                const merged = mergeMemoryJournals(remoteEntries, localEntries);
+                const mergedChangedLocal = journalSignature(merged) !== journalSignature(localEntries);
+                if (mergedChangedLocal) {
+                    this.store = MemoryStore.fromJournalEntries(merged, {
+                        ...(this.now ? { now: this.now } : {}),
+                    });
+                    pulled = true;
+                }
+                const localEntriesNow = this.store.journalEntries();
+                if (journalSignature(localEntriesNow) === journalSignature(remoteEntries)) {
+                    if (remoteHead) {
+                        const localHead = this.git.headCommit(this.ref);
+                        if (localHead !== remoteHead) this.git.setRef(this.ref, remoteHead);
+                        this.knownHead = remoteHead;
+                    }
+                    this.lastFlushedRevision = this.store.revision;
+                    this.lastRemoteHead = remoteHead;
+                    this.lastSyncedAt = Date.now();
+                    this.lastSyncError = null;
+                    return {
+                        synced: true,
+                        pulled,
+                        pushed: false,
+                        localHead: this.git.headCommit(this.ref) ?? null,
+                        remoteHead,
+                        revision: this.store.revision,
+                    };
+                }
+
+                const localHeadBefore = this.git.headCommit(this.ref) ?? null;
+                let commitHead = localHeadBefore;
+                const localTreeEntries = localHeadBefore ? this.git.read(localHeadBefore).entries : undefined;
+                const localTreeMatches = localTreeEntries !== undefined
+                    && journalSignature(localTreeEntries) === journalSignature(localEntriesNow);
+                let reused = false;
+                if (localHeadBefore && localTreeMatches) {
+                    if (!remoteHead) {
+                        reused = true;
+                    } else if (remoteHead === localHeadBefore) {
+                        // Same commit yet entries differ: the ref needs a new commit on top of it.
+                        reused = false;
+                    } else if (this.git.isAncestor(remoteHead, localHeadBefore)) {
+                        reused = true;
+                    }
+                }
+                if (!reused) {
+                    let parents: string[];
+                    if (remoteHead && localHeadBefore) {
+                        if (localHeadBefore === remoteHead) parents = [remoteHead];
+                        else if (this.git.isAncestor(remoteHead, localHeadBefore)) parents = [localHeadBefore];
+                        else if (this.git.isAncestor(localHeadBefore, remoteHead)) parents = [remoteHead];
+                        else parents = [localHeadBefore, remoteHead];
+                    } else if (remoteHead) {
+                        parents = [remoteHead];
+                    } else if (localHeadBefore) {
+                        parents = [localHeadBefore];
+                    } else {
+                        parents = [];
+                    }
+                    const committed = this.git.commit(localEntriesNow, {
+                        ref: this.ref,
+                        expectedParent: localHeadBefore,
+                        parents,
+                        preserveFrom: remoteHead ?? localHeadBefore ?? undefined,
+                        message: `memory: sync rev ${this.store.revision}`,
+                        snapshot: createMemorySnapshot(this.store.getState()),
+                    });
+                    commitHead = committed.head;
+                }
+                this.knownHead = commitHead ?? undefined;
+                try {
+                    await this.git.pushRef(this.ref, remote.name, remote.branch);
+                } catch (pushError) {
+                    // Another machine moved the remote branch between our fetch and push. Fetch
+                    // it again and merge on the new head; the local commit is already durable.
+                    if (attempt === maxAttempts - 1) throw pushError;
+                    continue;
+                }
+                this.lastFlushedRevision = this.store.revision;
+                this.lastRemoteHead = remoteHead;
+                this.lastSyncedAt = Date.now();
+                this.lastSyncError = null;
+                return {
+                    synced: true,
+                    pulled,
+                    pushed: true,
+                    localHead: this.git.headCommit(this.ref) ?? null,
+                    remoteHead,
+                    revision: this.store.revision,
+                };
+            }
+            throw new Error('memory remote sync did not converge');
+        } catch (error) {
+            this.lastSyncError = error instanceof Error ? error.message : String(error);
+            throw error;
+        }
     }
 
     disableEntity(entityId: string, at?: number): boolean {

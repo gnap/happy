@@ -9,8 +9,10 @@
  * This module owns one ref at a time. Per-scope refs and multi-machine merge policy build on the
  * same plumbing in a later phase; the journal format itself does not change.
  */
-import { existsSync, mkdirSync } from 'node:fs';
-import { spawnSync } from 'node:child_process';
+import { existsSync, mkdirSync, mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { execFile, spawnSync } from 'node:child_process';
 import {
     appendMemoryJournalEntry,
     createMemorySnapshot,
@@ -30,11 +32,18 @@ export type GitMemoryAuthor = {
     readonly email: string;
 };
 
+export type GitMemoryRemoteSsh = {
+    readonly socketPath: string;
+    readonly publicKeyPath: string;
+    readonly sshBin?: string;
+};
+
 export type GitMemoryJournalOptions = {
     repoPath: string;
     ref?: string;
     gitBin?: string;
     author?: GitMemoryAuthor;
+    remoteSsh?: GitMemoryRemoteSsh;
 };
 
 export type GitMemoryHead = {
@@ -55,6 +64,13 @@ export type GitMemoryCommitOptions = {
      * value (`null` means the ref must not exist yet).
      */
     expectedParent?: string | null;
+    /**
+     * Explicit parent commits. When omitted the commit's parent is the ref's current head. The
+     * first parent's tree is preserved apart from the memory files replaced by this commit.
+     */
+    parents?: readonly string[];
+    /** Parent/tree whose non-memory files are preserved; defaults to the first parent. */
+    preserveFrom?: string;
 };
 
 export type GitMemoryCommitResult = {
@@ -79,12 +95,14 @@ export class GitMemoryJournal {
     private readonly ref: string;
     private readonly gitBin: string;
     private readonly author: GitMemoryAuthor;
+    private readonly remoteSsh?: GitMemoryRemoteSsh;
 
     constructor(options: GitMemoryJournalOptions) {
         this.repoPath = options.repoPath;
         this.ref = options.ref ?? DEFAULT_MEMORY_REF;
         this.gitBin = options.gitBin ?? 'git';
         this.author = options.author ?? { name: 'Happy Memory', email: 'memory@happy.local' };
+        this.remoteSsh = options.remoteSsh;
     }
 
     /** Create the bare repository when it does not exist yet (idempotent). */
@@ -166,13 +184,21 @@ export class GitMemoryJournal {
         // Validate before writing anything: a corrupt journal must not become a commit.
         foldMemoryJournal(entries);
         const ref = options.ref ?? this.ref;
-        const parent = this.headCommit(ref);
+        const current = this.headCommit(ref);
         if (options.expectedParent !== undefined) {
             const expected = options.expectedParent;
-            if (expected !== (parent ?? null)) {
+            if (expected !== (current ?? null)) {
                 throw new GitMemoryError(
-                    `memory ref ${ref} moved (expected ${expected ?? 'no parent'}, got ${parent ?? 'no parent'})`,
+                    `memory ref ${ref} moved (expected ${expected ?? 'no parent'}, got ${current ?? 'no parent'})`,
                 );
+            }
+        }
+        const parents = options.parents
+            ? [...options.parents]
+            : current ? [current] : [];
+        for (const parent of parents) {
+            if (!this.headCommit(parent)) {
+                throw new GitMemoryError(`memory parent commit ${parent} does not exist`);
             }
         }
         const revision = entries.length > 0 ? entries[entries.length - 1]!.rev : 0;
@@ -186,17 +212,17 @@ export class GitMemoryJournal {
             const snapshot = options.snapshot ?? createMemorySnapshot(foldMemoryJournal(entries));
             files.push({ name: 'snapshot.json', content: `${JSON.stringify(snapshot, null, 2)}\n` });
         }
-        const tree = this.buildTree(files);
+        const tree = this.buildTree(files, options.preserveFrom ?? parents[0]);
         const message = options.message ?? `memory: rev ${revision}`;
         const commitArgs = ['commit-tree', tree];
-        if (parent) commitArgs.push('-p', parent);
+        for (const parent of parents) commitArgs.push('-p', parent);
         commitArgs.push('-m', message);
         const commitResult = this.git(commitArgs);
         if (commitResult.status !== 0) {
             throw new GitMemoryError('could not create memory commit', commitResult.stderr);
         }
         const head = commitResult.stdout.trim();
-        const update = this.git(['update-ref', ref, head, parent ?? ZERO_OID]);
+        const update = this.git(['update-ref', ref, head, current ?? ZERO_OID]);
         if (update.status !== 0) {
             throw new GitMemoryError(`could not update memory ref ${ref}`, update.stderr);
         }
@@ -247,21 +273,170 @@ export class GitMemoryJournal {
         return snapshot ? MemoryStore.fromSnapshot(snapshot, options) : undefined;
     }
 
-    private buildTree(files: ReadonlyArray<{ name: string; content: string }>): string {
-        const lines: string[] = [];
-        for (const file of files) {
-            const blob = this.git(['hash-object', '-w', '--stdin'], { input: file.content });
-            if (blob.status !== 0) throw new GitMemoryError('could not write memory blob', blob.stderr);
-            lines.push(`100644 blob ${blob.stdout.trim()}\t${file.name}`);
+    /** Resolve the configured URL for a Git remote, if the repo has one. */
+    remoteUrl(remote = 'origin'): string | undefined {
+        const result = this.git(['remote', 'get-url', remote]);
+        if (result.status !== 0) return undefined;
+        const url = result.stdout.trim();
+        return url.length > 0 ? url : undefined;
+    }
+
+    /**
+     * Fetch a remote branch into a local tracking ref. Returns undefined when the remote has no
+     * such branch yet (a freshly created empty repository).
+     */
+    async fetchRemoteBranch(remote: string, branch: string, trackingRef: string): Promise<string | undefined> {
+        const remoteRef = branch.startsWith('refs/') ? branch : `refs/heads/${branch}`;
+        const probe = await this.gitAsync(['ls-remote', '--heads', remote, remoteRef], { remote: true, timeoutMs: 15_000 });
+        if (probe.status !== 0) {
+            throw new GitMemoryError(`could not inspect memory remote ${remote}`, probe.stderr);
         }
-        const tree = this.git(['mktree'], { input: `${lines.join('\n')}\n` });
-        if (tree.status !== 0) throw new GitMemoryError('could not build memory tree', tree.stderr);
-        return tree.stdout.trim();
+        if (!probe.stdout.trim()) return undefined;
+        const fetch = await this.gitAsync(
+            ['fetch', '--no-tags', '--quiet', '--force', remote, `+${remoteRef}:${trackingRef}`],
+            { remote: true, timeoutMs: 20_000 },
+        );
+        if (fetch.status !== 0) {
+            throw new GitMemoryError(`could not fetch memory remote ${remote}:${branch}`, fetch.stderr);
+        }
+        return this.headCommit(trackingRef);
+    }
+
+    /** Push the current local ref to a remote branch (fast-forward only). */
+    async pushRef(ref: string, remote: string, branch: string): Promise<void> {
+        if (!this.headCommit(ref)) {
+            throw new GitMemoryError(`memory ref ${ref} has no commit to push`);
+        }
+        const remoteRef = branch.startsWith('refs/') ? branch : `refs/heads/${branch}`;
+        const push = await this.gitAsync(['push', '--porcelain', remote, `${ref}:${remoteRef}`], {
+            remote: true,
+            timeoutMs: 20_000,
+        });
+        if (push.status !== 0) {
+            throw new GitMemoryError(
+                `could not push memory ref ${ref} to ${remote}:${branch}`,
+                push.stderr || push.stdout,
+            );
+        }
+    }
+
+    isAncestor(ancestor: string, descendant: string): boolean {
+        const result = this.git(['merge-base', '--is-ancestor', ancestor, descendant]);
+        if (result.status === 0) return true;
+        if (result.status === 1) return false;
+        throw new GitMemoryError('could not compare memory commits', result.stderr);
+    }
+
+    /** Force-move a local ref to an existing commit (used when adopting the remote head). */
+    setRef(ref: string, head: string): void {
+        const update = this.git(['update-ref', ref, head]);
+        if (update.status !== 0) {
+            throw new GitMemoryError(`could not update memory ref ${ref}`, update.stderr);
+        }
+    }
+
+    private buildTree(
+        files: ReadonlyArray<{ name: string; content: string }>,
+        preserveFrom?: string,
+    ): string {
+        if (!preserveFrom) {
+            const lines: string[] = [];
+            for (const file of files) {
+                const blob = this.git(['hash-object', '-w', '--stdin'], { input: file.content });
+                if (blob.status !== 0) throw new GitMemoryError('could not write memory blob', blob.stderr);
+                lines.push(`100644 blob ${blob.stdout.trim()}\t${file.name}`);
+            }
+            const tree = this.git(['mktree'], { input: `${lines.join('\n')}\n` });
+            if (tree.status !== 0) throw new GitMemoryError('could not build memory tree', tree.stderr);
+            return tree.stdout.trim();
+        }
+        // Preserve the parent tree's non-memory files (for example .gitignore/README) by replacing
+        // only the journal/snapshot entries in a temporary index.
+        const dir = mkdtempSync(join(tmpdir(), 'happy-memory-index-'));
+        const extraEnv = { GIT_INDEX_FILE: join(dir, 'index') };
+        try {
+            const read = this.git(['read-tree', preserveFrom], { extraEnv });
+            if (read.status !== 0) throw new GitMemoryError('could not read memory parent tree', read.stderr);
+            for (const file of files) {
+                const blob = this.git(['hash-object', '-w', '--stdin'], { input: file.content });
+                if (blob.status !== 0) throw new GitMemoryError('could not write memory blob', blob.stderr);
+                const update = this.git(
+                    ['update-index', '--add', '--cacheinfo', '100644', blob.stdout.trim(), file.name],
+                    { extraEnv },
+                );
+                if (update.status !== 0) {
+                    throw new GitMemoryError('could not update memory tree index', update.stderr);
+                }
+            }
+            const tree = this.git(['write-tree'], { extraEnv });
+            if (tree.status !== 0) throw new GitMemoryError('could not build memory tree', tree.stderr);
+            return tree.stdout.trim();
+        } finally {
+            rmSync(dir, { recursive: true, force: true });
+        }
+    }
+
+    private remoteGitEnv(): NodeJS.ProcessEnv {
+        const base: NodeJS.ProcessEnv = { GIT_TERMINAL_PROMPT: '0' };
+        const ssh = this.remoteSsh;
+        if (!ssh) return base;
+        const quote = (value: string): string => `'${value.replace(/'/g, `'\\''`)}'`;
+        const sshBin = ssh.sshBin ?? 'ssh';
+        return {
+            ...base,
+            SSH_AUTH_SOCK: ssh.socketPath,
+            GIT_SSH_COMMAND: [
+                quote(sshBin),
+                '-o', 'BatchMode=yes',
+                '-o', 'StrictHostKeyChecking=accept-new',
+                '-o', 'IdentitiesOnly=yes',
+                '-o', `IdentityAgent=${quote(ssh.socketPath)}`,
+                '-i', quote(ssh.publicKeyPath),
+            ].join(' '),
+        };
+    }
+
+    private gitAsync(
+        args: string[],
+        options: { remote?: boolean; timeoutMs?: number } = {},
+    ): Promise<{ status: number | null; stdout: string; stderr: string }> {
+        const env = {
+            ...process.env,
+            GIT_AUTHOR_NAME: this.author.name,
+            GIT_AUTHOR_EMAIL: this.author.email,
+            GIT_COMMITTER_NAME: this.author.name,
+            GIT_COMMITTER_EMAIL: this.author.email,
+            ...(options.remote ? this.remoteGitEnv() : {}),
+        };
+        return new Promise((resolve, reject) => {
+            execFile(
+                this.gitBin,
+                ['-C', this.repoPath, '-c', 'commit.gpgsign=false', ...args],
+                {
+                    encoding: 'utf8',
+                    maxBuffer: 16 * 1024 * 1024,
+                    ...(options.timeoutMs !== undefined ? { timeout: options.timeoutMs } : {}),
+                    env,
+                },
+                (error, stdout, stderr) => {
+                    if (error) {
+                        const code = typeof error.code === 'number' ? error.code : null;
+                        if (code !== null && !error.killed) {
+                            resolve({ status: code, stdout: stdout ?? '', stderr: stderr ?? '' });
+                            return;
+                        }
+                        reject(new GitMemoryError(`git ${args[0] ?? ''} failed: ${error.message}`, stderr ?? undefined));
+                        return;
+                    }
+                    resolve({ status: 0, stdout: stdout ?? '', stderr: stderr ?? '' });
+                },
+            );
+        });
     }
 
     private git(
         args: string[],
-        options: { input?: string } = {},
+        options: { input?: string; remote?: boolean; extraEnv?: NodeJS.ProcessEnv; timeoutMs?: number } = {},
     ): { status: number | null; stdout: string; stderr: string } {
         const result = spawnSync(
             this.gitBin,
@@ -269,12 +444,15 @@ export class GitMemoryJournal {
             {
                 input: options.input,
                 encoding: 'utf8',
+                ...(options.timeoutMs !== undefined ? { timeout: options.timeoutMs } : {}),
                 env: {
                     ...process.env,
                     GIT_AUTHOR_NAME: this.author.name,
                     GIT_AUTHOR_EMAIL: this.author.email,
                     GIT_COMMITTER_NAME: this.author.name,
                     GIT_COMMITTER_EMAIL: this.author.email,
+                    ...(options.remote ? this.remoteGitEnv() : {}),
+                    ...(options.extraEnv ?? {}),
                 },
             },
         );

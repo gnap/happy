@@ -8,6 +8,7 @@ export type MemoryServiceClientMessage =
     | { type: 'entity'; entityId: string }
     | { type: 'journal'; limit?: number; offset?: number }
     | { type: 'createEntity'; scope: MemoryScopeInput; key?: string; entityType: string; name: string; source?: MemorySource }
+    | { type: 'sync' }
     | { type: 'subscribe' };
 
 export type MemoryServiceServerEvent = {

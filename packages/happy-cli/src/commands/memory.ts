@@ -367,6 +367,18 @@ function printStatus(status: Record<string, unknown>, mode: ReadMode, note?: str
     if (typeof status.lastFlushError === 'string' && status.lastFlushError.length > 0) {
         console.log(`last flush: ${chalk.yellow(status.lastFlushError)}`);
     }
+    const remote = status.remote as Record<string, unknown> | undefined;
+    if (remote) {
+        const state = remote.configured ? 'configured' : 'not configured';
+        const synced = typeof remote.lastSyncedAt === 'number'
+            ? ` last synced ${new Date(remote.lastSyncedAt).toISOString()}`
+            : '';
+        console.log(`remote:    ${String(remote.name ?? 'origin')}:${String(remote.branch ?? 'main')} (${state})${synced}`);
+        if (typeof remote.head === 'string' && remote.head) console.log(`remote head: ${remote.head}`);
+        if (typeof remote.lastSyncError === 'string' && remote.lastSyncError.length > 0) {
+            console.log(`remote sync: ${chalk.yellow(remote.lastSyncError)}`);
+        }
+    }
     console.log(`entities:  ${String(status.entities ?? 0)} (predicates: ${String(status.predicates ?? 0)})`);
     console.log(`assertions: ${String(status.liveAssertions ?? 0)} live / ${String(status.assertions ?? 0)} total`);
     if (status.initialized === false) console.log(chalk.yellow('repository is not initialized yet'));
@@ -429,6 +441,7 @@ ${chalk.bold('Usage:')}
   happy memory entity <entityId>
   happy memory journal [--limit <n>] [--offset <n>] [--json]
   happy memory verify [--json]
+  happy memory sync [--json]
   happy memory watch [--interval <ms>] [--all] [--json]
   happy memory context [--cwd <dir>] [--focus <text>] [--max-facts <n>] [--max-chars <n>] [--json]
   happy memory search [query] [--entity <id>] [--predicate <name>] [--limit <n>] [--json]
@@ -604,6 +617,22 @@ export async function handleMemoryCommand(argv: string[]): Promise<void> {
                 }
             }
             if (!report.ok) process.exitCode = 1;
+            return;
+        }
+        case 'sync': {
+            if (hasFlag(parsed, 'offline')) throw new Error('happy memory sync requires the memory service');
+            const result = await callMemoryService({ type: 'sync' });
+            if (!result) throw new Error('Memory service is not running');
+            if (hasFlag(parsed, 'json')) {
+                console.log(JSON.stringify(result, null, 2));
+            } else if (result.ok === false) {
+                console.error(chalk.red(String(result.error ?? 'memory remote sync failed')));
+            } else {
+                console.log(`memory sync: revision ${String(result.revision ?? '?')},`
+                    + ` ${result.pushed === true ? 'pushed' : 'up to date'}`
+                    + `${result.pulled === true ? ', pulled remote changes' : ''}`);
+            }
+            if (result.ok === false) process.exitCode = 1;
             return;
         }
         case 'watch': {

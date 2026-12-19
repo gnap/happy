@@ -9,6 +9,7 @@ export function memoryServiceStatus(
 ): Record<string, unknown> {
     const state = service.repository.getState();
     const scope = scopeInput ? resolveMemoryScope(scopeInput) : undefined;
+    const remote = service.remoteStatus();
     return {
         ref: service.refName,
         head: service.head ?? null,
@@ -22,6 +23,7 @@ export function memoryServiceStatus(
         predicates: state.predicates.size,
         assertions: state.assertions.length,
         liveAssertions: state.assertions.filter((assertion) => assertion.retractedAt === null).length,
+        ...(remote ? { remote } : {}),
         ...(scope ? {
             scope: {
                 ...(scope.sessionId ? { sessionId: scope.sessionId } : {}),
