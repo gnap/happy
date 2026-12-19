@@ -59,9 +59,36 @@ function macPlistMatchesHome(path: string): boolean {
         const match = /<key>HAPPY_HOME_DIR<\/key>\s*<string>([^<]*)<\/string>/.exec(raw);
         if (!match) return true;
         return match[1]!.replace(/^~/, homedir()) === configuration.happyHomeDir;
-    } catch {
-        return false;
+    } catch (error) {
+        // System LaunchDaemon plists are root-only (0600); a non-root CLI can still
+        // inspect the loaded job through launchctl below.
+        return (error as NodeJS.ErrnoException).code === 'EACCES';
     }
+}
+
+function launchdLoadedMatchesHome(target: string): boolean | null {
+    try {
+        const out = execFileSync('launchctl', ['print', target], {
+            encoding: 'utf8',
+            timeout: 2000,
+            stdio: ['ignore', 'pipe', 'ignore'],
+        });
+        const match = /HAPPY_HOME_DIR\s*=>\s*([^\n}]+)/.exec(out);
+        return match ? match[1]!.trim() === configuration.happyHomeDir : true;
+    } catch {
+        return null;
+    }
+}
+
+function launchdRequiresRoot(manager: OsServiceManager | null): boolean {
+    return manager?.kind === 'launchd'
+        && manager.domain === 'system'
+        && typeof process.getuid === 'function'
+        && process.getuid() !== 0;
+}
+
+export function servicesNeedsRoot(): boolean {
+    return launchdRequiresRoot(detectOsManager());
 }
 
 function linuxUnitMatchesHome(): boolean {
@@ -81,11 +108,11 @@ function detectOsManager(): OsServiceManager | null {
         const label = serviceLabel();
         const uid = typeof process.getuid === 'function' ? process.getuid() : 0;
         const candidates: Array<{ domain: string; target: string; plist: string }> = [
-            ...(uid === 0 ? [{
+            {
                 domain: 'system',
                 target: `system/${label}`,
                 plist: `/Library/LaunchDaemons/${label}.plist`,
-            }] : []),
+            },
             {
                 domain: `gui/${uid}`,
                 target: `gui/${uid}/${label}`,
@@ -94,11 +121,10 @@ function detectOsManager(): OsServiceManager | null {
         ];
         let installed: OsServiceManager | null = null;
         for (const candidate of candidates) {
-            if (!macPlistMatchesHome(candidate.plist)) continue;
-            try {
-                execFileSync('launchctl', ['print', candidate.target], { stdio: 'ignore', timeout: 2000 });
-                return { kind: 'launchd', ...candidate, loaded: true };
-            } catch {
+            const loadedMatch = launchdLoadedMatchesHome(candidate.target);
+            if (loadedMatch === true) return { kind: 'launchd', ...candidate, loaded: true };
+            if (loadedMatch === false) continue;
+            if (macPlistMatchesHome(candidate.plist)) {
                 // plist exists but is not currently bootstrapped
                 installed ??= { kind: 'launchd', ...candidate, loaded: false };
             }
@@ -126,6 +152,9 @@ export async function stopServices(): Promise<{ stopped: boolean; error?: string
     const manager = detectOsManager();
     const state = readServicesState();
     if (!state) return { stopped: false, error: 'services are not running' };
+    if (launchdRequiresRoot(manager)) {
+        return { stopped: false, error: 'services is installed as a system LaunchDaemon; run with sudo' };
+    }
     try {
         if (manager?.kind === 'launchd' && manager.loaded) {
             execFileSync('launchctl', ['bootout', manager.target], { stdio: 'ignore', timeout: 5000 });
@@ -147,6 +176,7 @@ export async function stopServices(): Promise<{ stopped: boolean; error?: string
 
 export async function startServices(): Promise<HappyServicesState | null> {
     const manager = detectOsManager();
+    if (launchdRequiresRoot(manager)) return null;
     if (manager?.kind === 'launchd') {
         if (manager.loaded) {
             try { execFileSync('launchctl', ['kickstart', manager.target], { stdio: 'ignore', timeout: 5000 }); } catch { /* wait reports */ }
@@ -184,6 +214,9 @@ export function startServicesDetached(): void {
 export async function restartServices(): Promise<{ state: HappyServicesState | null; error?: string }> {
     const existing = readServicesState();
     const manager = detectOsManager();
+    if (launchdRequiresRoot(manager)) {
+        return { state: null, error: 'services is installed as a system LaunchDaemon; run with sudo' };
+    }
     if (manager?.kind === 'launchd') {
         if (manager.loaded) {
             try {

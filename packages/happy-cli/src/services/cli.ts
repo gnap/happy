@@ -1,5 +1,5 @@
 import chalk from 'chalk';
-import { readServicesState, restartServices, startServices, stopServices } from './control';
+import { readServicesState, restartServices, servicesNeedsRoot, startServices, stopServices } from './control';
 import { installServices, uninstallServices } from './install';
 
 export async function handleServicesCommand(argv: string[]): Promise<void> {
@@ -48,6 +48,10 @@ export async function handleServicesCommand(argv: string[]): Promise<void> {
             console.log(`Local services already running (pid ${existing.pid})`);
             return;
         }
+        if (servicesNeedsRoot()) {
+            console.error('Local services is installed as a system LaunchDaemon; run with sudo (e.g. `sudo happy services start`)');
+            process.exit(1);
+        }
         const state = await startServices();
         if (!state) {
             console.error('Failed to start local services');
@@ -58,6 +62,10 @@ export async function handleServicesCommand(argv: string[]): Promise<void> {
     }
 
     if (subcommand === 'stop') {
+        if (servicesNeedsRoot()) {
+            console.error('Local services is installed as a system LaunchDaemon; run with sudo (e.g. `sudo happy services stop`)');
+            process.exit(1);
+        }
         const result = await stopServices();
         if (!result.stopped) {
             console.error(result.error ?? 'Failed to stop local services');
@@ -78,6 +86,10 @@ export async function handleServicesCommand(argv: string[]): Promise<void> {
     }
 
     if (subcommand === 'restart') {
+        if (servicesNeedsRoot()) {
+            console.error('Local services is installed as a system LaunchDaemon; run with sudo (e.g. `sudo happy services restart`)');
+            process.exit(1);
+        }
         const result = await restartServices();
         if (!result.state) {
             console.error(result.error ?? 'Failed to restart local services');
