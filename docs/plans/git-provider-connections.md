@@ -1,8 +1,8 @@
 # Git provider connections (App-first)
 
-状态：**Phase 1（App 连接 + 加密文档副本 + Relay KV）与 Phase 2 账户级 SSH 公钥管理已实现并通过单测/隔离 UI 测试；机器详情页 GitHub/Bitbucket 授权开关已完成（2026-12-19）；线上 Relay KV 路由已验证在线，剩余真实双设备与 provider 边界联调。**
+状态：**Phase 1（App 连接 + 加密文档副本 + Relay KV）与 Phase 2 账户级 SSH 公钥管理已实现并通过单测/隔离 UI 测试；GitHub/Bitbucket 两个账号已在 App 认证成功；机器详情页授权开关已完成（2026-12-19）；线上 Relay KV 路由已验证在线。剩余仅为边界验证、双设备联调与可选扩展。**
 验证进展（2026-12-19）：
-- 用户已在 App 侧配置 GitHub/Bitbucket 连接；本机 Git/SSH 实测通过：GitHub `git@github.com:gnap/happy.git` 认证为 `gnap`，Bitbucket `git@ssh.bitbucket.org:gnap/mymemory.git` 认证并可读 `main`。
+- 用户已在 App 侧认证 GitHub/Bitbucket 两个账号，基础连接与 SSH key 管理已可用，不需要重新授权；本机 Git/SSH 实测通过：GitHub `git@github.com:gnap/happy.git` 认证为 `gnap`，Bitbucket `git@ssh.bitbucket.org:gnap/mymemory.git` 认证并可读 `main`。
 - 线上 relay 已支持 `/kv/:vaultId/:key`：无 proof 返回 401，合法账户签名的只读请求对不存在的 key 返回 `404 {"error":"no-key"}`，说明 KV 路由与 proof 校验已部署；durable volume 与磁盘丢失恢复策略尚未从外部确认。
 - App 内 provider token 只存在于设备上的加密 account document，本机 CLI 没有账户签名密钥，无法直接读取；scope 细节、422/过期、deploy key 与跨设备联调仍需设备端操作或临时 token 实测。
 - 机器详情页已提供 GitHub/Bitbucket 两个授权开关，按机器派生公钥添加/撤销 provider 用户 SSH key；单测与 dev-loop fixture 已验证。
