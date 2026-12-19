@@ -9,7 +9,7 @@
   Claude SDK hooks 里的 `SessionStart: undefined` 会让 SDK initialize 抛错，导致 `systemPrompt`
   （含 App append prompt 与 memory preamble）未发送。
 - 同步配置与隐私边界：Git 内容本身无需加密（私有 Bitbucket `mymemory` 仓库保存明文 `journal.jsonl` / `snapshot.json`）；remote URL 存 account settings（`memoryGitRemote`），经加密 profile vault 同步给各机器 daemon 并写入 memory.git config。
-- 待拍板：V5 的 v0 HTTP 写契约；目前本地写入口为 daemon RPC / MCP / `happy memory` 调试控制面。
+- V5 本地 v0 HTTP 写契约定为附加扩展：loopback 控制面与 LAN 使用同一路径和返回体；LAN 写入除 bearer token 外还要求 account proof（`memory-assert` / `memory-retract` / `memory-entity`）。上游尚未发布正式写接口，未来若发布再按其契约适配；日常写入口仍为 daemon RPC / MCP / `happy memory`。
 完整研究、外部对比和设计推导见 `docs/memory-repo-design.md`；本文是实现顺序、兼容契约和待验证清单的入口。
 
 ## 1. 目标
@@ -109,7 +109,7 @@
 - 在 daemon/本地服务暴露 `GET /v0/memory/graph`、`GET /v0/memory/entities/:id`、
   `memory.changed`；
 - 评估/补齐 Gen UI `ui` render；
-- 为未来 CLI/App 迁移到 v0 API 保持读取契约不变，写契约按上游确认后适配。
+- 为未来 CLI/App 迁移到 v0 API 保持读取契约不变；本地写入口为附加扩展，按 V5 的 LAN 鉴权与返回形状实现，上游正式写契约发布后再适配。
 
 ## 5. 待验证的点（逐项确认）
 
@@ -123,8 +123,7 @@
 - [x] **V4. 实体 ID 与 predicate 约定**：反射实体 `<baseType>:<baseId>`、内置 `core:<name>`、
       agent 创建实体 24 位 opaque ID；predicate entity 不出现在 graph.entities；“reflected vs agent”
       和 `core/*` predicate 的 cardinality/valueType 对齐。
-- [ ] **V5. 写入契约**（本地 loopback 控制面已提供附加扩展 `POST /v0/memory/assertions`、`POST /v0/memory/entities`、`POST /v0/memory/retract`，以及 daemon RPC/MCP/`happy memory` 写入；LAN 鉴权/上游正式写契约仍待拍板）：确认上游 v0 memory 是否/如何定义写接口；桌面端当前只观察到读取侧，
-      我们附加的 `POST /v0/memory/assertions`、实体创建、retract 的路径/鉴权/返回形状需拍板。
+- [x] **V5. 写入契约**（2026-12-19 本地契约已定；上游正式写接口仍未发布）：`POST /v0/memory/assertions`、`POST /v0/memory/entities`、`POST /v0/memory/retract` 在 loopback 控制面与 LAN 共用同一套 handler 和返回体；LAN 写入要求 bearer token + account proof（operation 分别为 `memory-assert` / `memory-entity` / `memory-retract`，target 分别取 `subjectId` / `key` 或 `type:name` / `assertionId`），路由体上限 256KB，返回与 memory service `request` / `createEntity` 结果一致。daemon RPC、MCP 与 `happy memory` 保持不变；若上游发布正式 v0 写接口，再按上游路径/字段适配。
 
 ### B. Scope 与实体关系
 - [x] **V6. repository 身份**：同一项目在不同目录/机器映射到同一 repository entity；
