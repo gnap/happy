@@ -825,6 +825,12 @@ export const es: TranslationStructure = {
     },
 
     settingsAccount: {
+        memory: "Memoria",
+        memoryGitRemote: "Repositorio remoto Git de memoria",
+        memoryGitRemoteNotSet: "No configurado",
+        memoryGitRemotePromptMessage: "URL SSH de Git usada para sincronizar la memoria del proyecto entre máquinas. Déjalo vacío para borrarlo.",
+        memoryGitRemotePlaceholder: "git@ssh.bitbucket.org:workspace/repo.git",
+        memoryGitRemoteFooter: "Se guarda en la configuración de la cuenta y se comparte con las máquinas vinculadas.",
         // Account settings screen
         accountInformation: 'Información de la cuenta',
         status: 'Estado',
@@ -972,6 +978,10 @@ export const es: TranslationStructure = {
     },
 
     machine: {
+        gitAuthorization: 'Autorización de Git',
+        gitAuthorizationHint: 'Elige qué proveedores de Git conectados confían en la clave SSH de esta máquina. Solo se sube la clave pública.',
+        gitAuthorizationNoKey: 'La clave SSH de esta máquina no está disponible en este dispositivo.',
+        gitAuthorizationKeyPending: 'Preparando la clave SSH de esta máquina…',
         federation: 'Daemon links',
         federationUnavailable: 'This machine did not answer its federation status.',
         linkDaemon: 'Link',

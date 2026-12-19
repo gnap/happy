@@ -835,6 +835,12 @@ export const ru: TranslationStructure = {
     },
 
     settingsAccount: {
+        memory: "Память",
+        memoryGitRemote: "Git-remote памяти",
+        memoryGitRemoteNotSet: "Не настроено",
+        memoryGitRemotePromptMessage: "Git SSH URL для синхронизации памяти проекта между машинами. Оставьте пустым, чтобы очистить.",
+        memoryGitRemotePlaceholder: "git@ssh.bitbucket.org:workspace/repo.git",
+        memoryGitRemoteFooter: "Хранится в настройках аккаунта и передаётся связанным машинам.",
         // Account settings screen
         accountInformation: 'Информация об аккаунте',
         status: 'Статус',
@@ -970,6 +976,10 @@ export const ru: TranslationStructure = {
     },
 
     machine: {
+        gitAuthorization: 'Авторизация Git',
+        gitAuthorizationHint: 'Выберите, какие подключённые Git-провайдеры доверяют SSH-ключу этой машины. Загружается только открытый ключ.',
+        gitAuthorizationNoKey: 'SSH-ключ этой машины недоступен на этом устройстве.',
+        gitAuthorizationKeyPending: 'Подготовка SSH-ключа этой машины…',
         federation: 'Daemon links',
         federationUnavailable: 'This machine did not answer its federation status.',
         linkDaemon: 'Link',

@@ -1471,8 +1471,9 @@ describe('reducer', () => {
             const result2 = reducer(state, toolMessages);
             expect(result2.messages).toHaveLength(1);
             if (result2.messages[0].kind === 'tool-call') {
-                expect(result2.messages[0].tool.state).toBe('running'); // Result was ignored
-                expect(result2.messages[0].tool.result).toBeUndefined();
+                // The early result was buffered and replayed when the tool call arrived.
+                expect(result2.messages[0].tool.state).toBe('completed');
+                expect(result2.messages[0].tool.result).toBe('Success');
             }
             
             // Result arrives again (with different message ID since it's a new message)
@@ -1501,11 +1502,10 @@ describe('reducer', () => {
             const msgId = state.toolIdToMessageId.get(toolId);
             const message = msgId ? state.messages.get(msgId) : null;
             
-            expect(result3.messages).toHaveLength(1);
-            if (result3.messages[0].kind === 'tool-call') {
-                expect(result3.messages[0].tool.state).toBe('completed');
-                expect(result3.messages[0].tool.result).toBe('Success');
-            }
+            // The repeated result is ignored because the tool already completed from the buffer.
+            expect(result3.messages).toHaveLength(0);
+            expect(message?.tool?.state).toBe('completed');
+            expect(message?.tool?.result).toBe('Success');
         });
 
         it('should handle interleaved messages from multiple sources correctly', () => {

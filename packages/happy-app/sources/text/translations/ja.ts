@@ -961,6 +961,12 @@ export const ja: TranslationStructure = {
     },
 
     settingsAccount: {
+        memory: "メモリ",
+        memoryGitRemote: "メモリの Git リモート",
+        memoryGitRemoteNotSet: "未設定",
+        memoryGitRemotePromptMessage: "マシン間でプロジェクトメモリを同期する Git SSH URL。空欄で解除します。",
+        memoryGitRemotePlaceholder: "git@ssh.bitbucket.org:workspace/repo.git",
+        memoryGitRemoteFooter: "アカウント設定に保存され、ペアリング済みのマシンに共有されます。",
         // Account settings screen
         accountInformation: 'アカウント情報',
         status: 'ステータス',
@@ -1108,6 +1114,10 @@ export const ja: TranslationStructure = {
     },
 
     machine: {
+        gitAuthorization: 'Git 認証',
+        gitAuthorizationHint: 'このマシンの SSH キーを信頼する接続済み Git プロバイダーを選択します。アップロードされるのは公開キーのみです。',
+        gitAuthorizationNoKey: 'このマシンの SSH キーはこのデバイスでは利用できません。',
+        gitAuthorizationKeyPending: 'このマシンの SSH キーを準備中…',
         federation: 'Daemon links',
         federationUnavailable: 'This machine did not answer its federation status.',
         linkDaemon: 'Link',

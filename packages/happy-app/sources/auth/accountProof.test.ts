@@ -1,4 +1,11 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
+
+// The pure message test must not pull native storage/sodium indirection into Node.
+vi.mock('./tokenStorage', () => ({
+    TokenStorage: { getCredentials: vi.fn(async () => null) },
+}));
+vi.mock('@/encryption/libsodium.lib', () => ({ default: {} }));
+
 import { accountProofMessage } from './accountProof';
 
 describe('accountProofMessage', () => {

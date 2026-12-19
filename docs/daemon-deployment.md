@@ -72,6 +72,64 @@ It then backs up the agent, removes it (an agent and a daemon with one label fig
 `/Library/LaunchDaemons/com.happy-cli.daemon.plist`, and bootstraps it in the system domain. Rollback
 is printed by the script and documented in `macos-daemon-launchd.md`.
 
+## Local services (bridge + memory)
+
+Bridge and memory run in one merged process (`happy services serve`) under their own OS service
+unit, independent of the daemon:
+
+- macOS: `com.happy-cli.services` (`/Library/LaunchDaemons/` when installed as root, or
+  `~/Library/LaunchAgents/` for a non-root install). This machine runs the system LaunchDaemon
+  as `gnap`, with the relay URL copied from the daemon plist; reinstall with
+  `sudo happy services install`;
+- Linux: `happy-services.service` systemd user service.
+
+Install or remove the unit:
+
+```bash
+# macOS (non-root installs a LaunchAgent in gui/$UID; sudo installs a system LaunchDaemon)
+happy services install
+sudo happy services install
+happy services uninstall
+
+# Linux
+happy services install
+happy services uninstall
+```
+
+Lifecycle commands:
+
+```bash
+happy services status
+happy services start
+happy services restart
+happy services stop
+```
+
+- Daemon restart does **not** stop or replace bridge/memory. Deploying a new build restarts the
+  services unit explicitly (`happy services restart`, or `launchctl kickstart -k` /
+  `systemctl --user restart happy-services.service`). When services is installed as the root
+  LaunchDaemon, non-root `happy services start/stop/restart` refuses with a sudo hint; restart
+  with `sudo launchctl kickstart -k system/com.happy-cli.services` (or run the CLI with
+  `HAPPY_HOME_DIR` as root).
+- Restarting services restarts both bridge and memory together. Sessions stay alive: bridge
+  adapters re-register automatically and memory requests retry; memory writes are protected by
+  `~/.happy/memory/pending.jsonl` until committed to `~/.happy/memory.git`.
+- State/logs: `~/.happy/services/state.json`, `~/.happy/services.log`, `~/.happy/services.err`;
+  bridge keeps its existing `~/.happy/bridge/` paths and memory exposes `~/.happy/memory.sock`.
+  The machine SSH agent (`~/.happy/ssh-agent.sock`, public key `~/.happy/ssh-agent.pub`) also
+  lives in local services, so daemon restarts no longer invalidate `SSH_AUTH_SOCK` for sessions.
+  The session HTTP proxy (`HAPPY_LOCAL_PROXY_URL`) and fixed named-route listeners also live in
+  local services; the session proxy port is persisted in `~/.happy/services/proxy.port` so
+  restarts keep existing session proxy URLs valid. Local services uses an egress-only relay client
+  for proxy tunnels and does not replace the daemon's relay control connection.
+  First deployment of the proxy migration: sessions spawned by the previous daemon still carry
+  the old daemon's ephemeral proxy port; restart those sessions once to pick up the services proxy
+  URL. Future daemon/services restarts keep the persisted services port.
+- When bridge is hosted by services, use `happy services stop/restart`; `happy bridge stop`
+  refuses to kill the merged process.
+- `happy daemon install` installs both the daemon unit and the local services unit; run
+  `happy services install` separately to install/reinstall services only.
+
 ## The env file: one source of truth
 
 Linux reads `~/.config/happy/daemon.env`; the macOS plist carries the same keys. Both outlive the

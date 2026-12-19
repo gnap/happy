@@ -69,6 +69,27 @@ export async function sshPublicKeyFingerprint(
     return `SHA256:${encodeBase64(digest).replace(/=+$/, '')}`;
 }
 
+/** Find a provider key that is the same OpenSSH key as `publicKey` (comments ignored). */
+export function findProviderKeyForPublicKey(
+    keys: readonly ManagedSshKey[],
+    publicKey: string,
+): ManagedSshKey | undefined {
+    let canonical: string;
+    try {
+        canonical = parseSshPublicKey(publicKey).key;
+    } catch {
+        return undefined;
+    }
+    for (const key of keys) {
+        try {
+            if (parseSshPublicKey(key.publicKey).key === canonical) return key;
+        } catch {
+            // Ignore provider entries that are not valid OpenSSH public keys.
+        }
+    }
+    return undefined;
+}
+
 export async function listProviderSshKeys(
     connection: GitProviderConnection,
     options: { fetch?: typeof fetch } = {},

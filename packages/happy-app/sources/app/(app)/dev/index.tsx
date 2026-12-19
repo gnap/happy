@@ -431,6 +431,13 @@ export default function DevScreen() {
                     testID="dev-activity-rail-fixture"
                 />
                 <Item
+                    title="Machine Git Authorization Fixture"
+                    subtitle="Per-machine GitHub and Bitbucket authorization switches"
+                    icon={<Ionicons name="key-outline" size={28} color="#5856D6" />}
+                    onPress={() => router.push('/dev/git-authorization')}
+                    testID="dev-git-authorization-fixture"
+                />
+                <Item
                     title="Session Inspector Fixture"
                     subtitle="Tabbed Activity / Session / Files / Diff column"
                     icon={<Ionicons name="grid-outline" size={28} color="#5856D6" />}

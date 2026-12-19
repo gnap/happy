@@ -42,12 +42,13 @@ describe('apiGithub', () => {
 
             expect(global.fetch).toHaveBeenCalledWith(
                 'https://api.test.com/v1/connect/github',
-                {
+                expect.objectContaining({
                     method: 'DELETE',
                     headers: {
                         'Authorization': 'Bearer test-token'
-                    }
-                }
+                    },
+                    signal: expect.any(AbortSignal)
+                })
             );
         });
 

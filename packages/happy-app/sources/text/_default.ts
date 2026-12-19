@@ -820,6 +820,12 @@ export const en = {
 
     settingsAccount: {
         // Account settings screen
+        memory: 'Memory',
+        memoryGitRemote: 'Memory Git Remote',
+        memoryGitRemoteNotSet: 'Not configured',
+        memoryGitRemotePromptMessage: 'Git SSH URL used to sync project memory across machines. Leave empty to clear.',
+        memoryGitRemotePlaceholder: 'git@ssh.bitbucket.org:workspace/repo.git',
+        memoryGitRemoteFooter: 'Stored in your account settings and shared with paired machines.',
         accountInformation: 'Account Information',
         status: 'Status',
         statusActive: 'Active',
@@ -966,6 +972,10 @@ export const en = {
     },
 
     machine: {
+        gitAuthorization: 'Git authorization',
+        gitAuthorizationHint: 'Choose which connected Git providers trust this machine’s SSH key. Only the public key is uploaded.',
+        gitAuthorizationNoKey: 'This machine’s SSH key is not available on this device.',
+        gitAuthorizationKeyPending: 'Preparing this machine’s SSH key…',
         federation: 'Daemon links',
         federationUnavailable: 'This machine did not answer its federation status.',
         linkDaemon: 'Link',

@@ -826,6 +826,12 @@ export const zhHant: TranslationStructure = {
     },
 
     settingsAccount: {
+        memory: "記憶",
+        memoryGitRemote: "記憶 Git 遠端倉庫",
+        memoryGitRemoteNotSet: "未設定",
+        memoryGitRemotePromptMessage: "用於跨機器同步專案記憶的 Git SSH 網址。留空以清除。",
+        memoryGitRemotePlaceholder: "git@ssh.bitbucket.org:workspace/repo.git",
+        memoryGitRemoteFooter: "儲存在帳號設定中，並同步給已配對的機器。",
         // Account settings screen
         accountInformation: '帳戶資訊',
         status: '狀態',
@@ -973,6 +979,10 @@ export const zhHant: TranslationStructure = {
     },
 
     machine: {
+        gitAuthorization: 'Git 授權',
+        gitAuthorizationHint: '選擇哪些已連接的 Git 服務信任此機器的 SSH 金鑰。僅上傳公開金鑰。',
+        gitAuthorizationNoKey: '此機器的 SSH 金鑰在目前裝置上無法使用。',
+        gitAuthorizationKeyPending: '正在準備此機器的 SSH 金鑰…',
         federation: 'Daemon links',
         federationUnavailable: 'This machine did not answer its federation status.',
         linkDaemon: 'Link',

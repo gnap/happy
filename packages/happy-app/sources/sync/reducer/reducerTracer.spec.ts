@@ -381,7 +381,7 @@ describe('reducerTracer', () => {
             expect(state.orphanMessages.size).toBe(0);
         });
 
-        it('should not orphan non-uuid parent references', () => {
+        it('buffers non-uuid sidechain children until their parent tool call arrives', () => {
             const state = createTracer();
 
             const orphanSubagent: NormalizedMessage = {
@@ -399,10 +399,30 @@ describe('reducerTracer', () => {
             };
 
             const firstPass = traceMessages(state, [orphanSubagent]);
-            expect(firstPass).toHaveLength(1);
-            expect(firstPass[0].id).toBe('subagent-child');
-            expect(firstPass[0].sidechainId).toBeUndefined();
-            expect(state.orphanMessages.has('tool-call-late')).toBe(false);
+            expect(firstPass).toHaveLength(0);
+            expect(state.orphanMessages.has('tool-call-late')).toBe(true);
+
+            const parentTool: NormalizedMessage = {
+                id: 'parent-tool-message',
+                localId: null,
+                createdAt: 2000,
+                role: 'agent',
+                isSidechain: false,
+                content: [{
+                    type: 'tool-call',
+                    id: 'tool-call-late',
+                    name: 'Agent',
+                    input: {},
+                    description: null,
+                    uuid: 'parent-tool-uuid',
+                    parentUUID: null
+                }]
+            };
+
+            const secondPass = traceMessages(state, [parentTool]);
+            expect(secondPass.map((message) => message.id).sort()).toEqual(['parent-tool-message', 'subagent-child']);
+            expect(secondPass.find((message) => message.id === 'subagent-child')?.sidechainId).toBe('parent-tool-message');
+            expect(state.orphanMessages.size).toBe(0);
         });
 
         it('should skip already processed messages', () => {

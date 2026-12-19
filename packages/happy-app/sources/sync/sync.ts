@@ -89,6 +89,7 @@ import {
     decideVaultConflict,
     decryptVaultSnapshotWithOpenBox,
     fetchVaultSnapshot,
+    normalizeMemoryGitRemote,
     profileSnapshot,
     publishVaultSnapshot,
     setProfileVaultConflict,
@@ -9061,6 +9062,7 @@ class Sync {
         try {
             const state = storage.getState();
             const profiles = state.settings.profiles ?? [];
+            const memoryGitRemote = normalizeMemoryGitRemote(state.settings.memoryGitRemote);
             const accountSigningSecret = decodeBase64(this.credentials.secret, 'base64url');
             const accountSign = sodium.crypto_sign_seed_keypair(accountSigningSecret);
             const vaultId = await vaultIdForPublicKey(accountSign.publicKey);
@@ -9089,6 +9091,7 @@ class Sync {
                 relayUrl,
                 vaultId,
                 profiles: localProfiles,
+                memoryGitRemote,
                 machines: machines.map((machine) => [machine.tag, machine.vaultPublicKey]),
             });
             if (this.profileVaultSignature === signature && !this.profileVaultRemovalPending) {
@@ -9118,6 +9121,7 @@ class Sync {
                             envelope: current.envelope,
                             profiles: localProfiles,
                             machineKeys: localMachineKeys,
+                            memoryGitRemote,
                         };
                         const exactMatch = vaultSnapshotMatchesLocal(coversLocal);
                         // A pending removal must shrink the snapshot; a plain coverage match is only
@@ -9138,7 +9142,8 @@ class Sync {
                             localSettingsVersion: settingsVersion,
                             remoteProfiles: decrypted.payload.profiles,
                             localProfiles,
-                            hasPendingProfileEdit: this.pendingSettings.profiles !== undefined,
+                            hasPendingProfileEdit: this.pendingSettings.profiles !== undefined
+                                || this.pendingSettings.memoryGitRemote !== undefined,
                         });
                         if (decision === 'wait') {
                             log.log(
@@ -9167,6 +9172,7 @@ class Sync {
                 const expectedVersion = current?.version ?? 0;
                 const built = await buildVaultSnapshot({
                     profiles,
+                    memoryGitRemote,
                     settingsVersion,
                     accountSigningSecret,
                     accountBoxPublicKey: this.encryption.accountBoxPublicKey,

@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import { describe, expect, it } from 'vitest';
-import { parseSshPublicKey, sshPublicKeyFingerprint } from './sshKeys';
+import { findProviderKeyForPublicKey, parseSshPublicKey, sshPublicKeyFingerprint } from './sshKeys';
 import type { VaultCrypto } from '@/sync/profileVault';
 
 const sha256Crypto = {
@@ -29,5 +29,20 @@ describe('SSH public key helpers', () => {
         const parsed = parseSshPublicKey(key);
         const expected = 'SHA256:' + createHash('sha256').update(parsed.blob).digest('base64').replace(/=+$/, '');
         expect(await sshPublicKeyFingerprint(key, sha256Crypto)).toBe(expected);
+    });
+
+    it('matches a machine public key against provider key comments', () => {
+        const machineKey = 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl mac-mini';
+        const keys = [
+            {
+                provider: 'github' as const,
+                remoteKeyId: '7',
+                publicKey: 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl older-label',
+                fingerprint: 'SHA256:test',
+                label: 'older',
+            },
+        ];
+        expect(findProviderKeyForPublicKey(keys, machineKey)?.remoteKeyId).toBe('7');
+        expect(findProviderKeyForPublicKey(keys, 'not-a-key')).toBeUndefined();
     });
 });

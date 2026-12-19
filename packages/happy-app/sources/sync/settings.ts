@@ -467,6 +467,8 @@ export const SettingsSchema = z.object({
     favoriteDirectories: z.array(z.string()).describe('User-defined favorite directories for quick access in path selection'),
     // Favorite machines for quick machine selection
     favoriteMachines: z.array(z.string()).describe('User-defined favorite machines (machine IDs) for quick access in machine selection'),
+    // Account-level memory sync remote (SSH URL); synced via the account vault to paired daemons.
+    memoryGitRemote: z.string().nullable().describe('Git remote URL used to sync project memory across machines'),
     // Dismissed CLI warning banners (supports both per-machine and global dismissal)
     dismissedCLIWarnings: z.object({
         perMachine: z.record(z.string(), z.object({
@@ -536,6 +538,8 @@ export const settingsDefaults: Settings = {
     favoriteDirectories: ['~/src', '~/Desktop', '~/Documents'],
     // Favorite machines (empty by default)
     favoriteMachines: [],
+    // Account-level memory sync remote (empty = use local git config / walk CLI setup)
+    memoryGitRemote: null,
     // Dismissed CLI warnings (empty by default)
     dismissedCLIWarnings: { perMachine: {}, global: {} },
 };

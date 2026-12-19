@@ -41,3 +41,33 @@ test('settings exposes Git providers and the connection screen renders', async (
     expect(statusBox!.x).toBeGreaterThanOrEqual(0);
     await screenshot(page, 'git-providers');
 });
+
+test('a machine authorizes GitHub and Bitbucket with per-provider switches', async ({ context, page }) => {
+    await seedIsolatedAuth(context);
+    await page.goto('/dev/git-authorization');
+
+    const githubRow = page.getByTestId('machine-git-github');
+    const bitbucketRow = page.getByTestId('machine-git-bitbucket');
+    await expect(githubRow).toBeVisible({ timeout: 60_000 });
+    await expect(bitbucketRow).toBeVisible();
+
+    const githubBox = await githubRow.boundingBox();
+    const bitbucketBox = await bitbucketRow.boundingBox();
+    expect(githubBox).not.toBeNull();
+    expect(bitbucketBox).not.toBeNull();
+    expect(Math.round(githubBox!.x)).toBe(Math.round(bitbucketBox!.x));
+    expect(Math.round(githubBox!.width)).toBe(Math.round(bitbucketBox!.width));
+    expect(bitbucketBox!.y).toBeGreaterThan(githubBox!.y);
+
+    const githubSwitch = page.getByTestId('machine-git-github-switch').locator('input');
+    const bitbucketSwitch = page.getByTestId('machine-git-bitbucket-switch').locator('input');
+    await expect(githubSwitch).toBeChecked();
+    await expect(bitbucketSwitch).not.toBeChecked();
+
+    await bitbucketSwitch.click();
+    await expect(bitbucketSwitch).toBeChecked();
+    await githubSwitch.click();
+    await expect(githubSwitch).not.toBeChecked();
+
+    await screenshot(page, 'machine-git-authorization');
+});

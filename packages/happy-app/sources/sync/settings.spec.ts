@@ -123,6 +123,7 @@ describe('settings', () => {
                 lastUsedProfile: null,
                 favoriteDirectories: [],
                 favoriteMachines: [],
+                memoryGitRemote: null,
                 dismissedCLIWarnings: { perMachine: {}, global: {} },
             };
             const delta: Partial<Settings> = {
@@ -158,6 +159,7 @@ describe('settings', () => {
                 lastUsedProfile: null,
                 favoriteDirectories: [],
                 favoriteMachines: [],
+                memoryGitRemote: null,
                 dismissedCLIWarnings: { perMachine: {}, global: {} },
             });
         });
@@ -193,6 +195,7 @@ describe('settings', () => {
                 lastUsedProfile: null,
                 favoriteDirectories: [],
                 favoriteMachines: [],
+                memoryGitRemote: null,
                 dismissedCLIWarnings: { perMachine: {}, global: {} },
             };
             const delta: Partial<Settings> = {};
@@ -230,6 +233,7 @@ describe('settings', () => {
                 lastUsedProfile: null,
                 favoriteDirectories: [],
                 favoriteMachines: [],
+                memoryGitRemote: null,
                 dismissedCLIWarnings: { perMachine: {}, global: {} },
             };
             const delta: Partial<Settings> = {
@@ -272,6 +276,7 @@ describe('settings', () => {
                 lastUsedProfile: null,
                 favoriteDirectories: [],
                 favoriteMachines: [],
+                memoryGitRemote: null,
                 dismissedCLIWarnings: { perMachine: {}, global: {} },
             };
             expect(applySettings(currentSettings, {})).toEqual(currentSettings);
@@ -323,6 +328,7 @@ describe('settings', () => {
                 lastUsedProfile: null,
                 favoriteDirectories: [],
                 favoriteMachines: [],
+                memoryGitRemote: null,
                 dismissedCLIWarnings: { perMachine: {}, global: {} },
             };
             const delta: any = {
@@ -385,6 +391,7 @@ describe('settings', () => {
                 lastUsedProfile: null,
                 favoriteDirectories: ['~/src', '~/Desktop', '~/Documents'],
                 favoriteMachines: [],
+                memoryGitRemote: null,
                 dismissedCLIWarnings: { perMachine: {}, global: {} },
                 useEnhancedSessionWizard: false,
             });
