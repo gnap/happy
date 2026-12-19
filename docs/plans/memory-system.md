@@ -1,6 +1,6 @@
 # Memory system — implementation plan
 
-状态：**本地实现完成，进入自动化验证与真实 harness 联调阶段（2026-12-19）。**
+状态：**本地实现与自动化/真实 harness 验证完成（2026-12-19）；上游 v0 正式写接口尚未发布。**
 
 - 已完成并自动化验证：Phase 0–3、Phase 5 的读取/Gen UI/调试面、Phase 4 的本地 journal 合并与离线恢复，以及远程 Git 同步（Bitbucket `mymemory` 仓库 `origin/main`；启动 / 每 30s / `happy memory sync`）。
 - 真实 harness 联调：V10、V11、V12、V13、V14（claude-code 子 agent）已于 2026-12-19 实跑通过

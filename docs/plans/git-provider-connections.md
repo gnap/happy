@@ -1,10 +1,11 @@
 # Git provider connections (App-first)
 
-状态：**Phase 1（App 连接 + 加密文档副本 + Relay KV）与 Phase 2 账户级 SSH 公钥管理代码已实现并通过单测/隔离 UI 测试（2026-12-18）；真实 GitHub/Bitbucket API 联调与 Relay 部署仍待验证。**
+状态：**Phase 1（App 连接 + 加密文档副本 + Relay KV）与 Phase 2 账户级 SSH 公钥管理已实现并通过单测/隔离 UI 测试；机器详情页 GitHub/Bitbucket 授权开关已完成（2026-12-19）；线上 Relay KV 路由已验证在线，剩余真实双设备与 provider 边界联调。**
 验证进展（2026-12-19）：
 - 用户已在 App 侧配置 GitHub/Bitbucket 连接；本机 Git/SSH 实测通过：GitHub `git@github.com:gnap/happy.git` 认证为 `gnap`，Bitbucket `git@ssh.bitbucket.org:gnap/mymemory.git` 认证并可读 `main`。
 - 线上 relay 已支持 `/kv/:vaultId/:key`：无 proof 返回 401，合法账户签名的只读请求对不存在的 key 返回 `404 {"error":"no-key"}`，说明 KV 路由与 proof 校验已部署；durable volume 与磁盘丢失恢复策略尚未从外部确认。
 - App 内 provider token 只存在于设备上的加密 account document，本机 CLI 没有账户签名密钥，无法直接读取；scope 细节、422/过期、deploy key 与跨设备联调仍需设备端操作或临时 token 实测。
+- 机器详情页已提供 GitHub/Bitbucket 两个授权开关，按机器派生公钥添加/撤销 provider 用户 SSH key；单测与 dev-loop fixture 已验证。
 
 实现位置：
 - Relay KV：`packages/happy-relay/src/kv.ts`、`relay.ts`（`/kv/:vaultId/:key` + `kv-updated` hub nudge）、`main.ts`（`RELAY_KV_DIR`）。
@@ -231,7 +232,7 @@
 - [x] Relay KV 持久化：密文/version/tombstone 原子落盘，relay 重启/升级后 version 不倒退、
       读回一致；文件损坏 fail-closed（`KvStore` temp+rename、0600、损坏抛错）。
 - [ ] 部署 durable volume、单实例/共享存储约束及磁盘丢失恢复策略：代码默认 `RELAY_KV_DIR=/opt/happy-relay/kv`；
-      Relay 尚未部署本次 KV 改动。
+      2026-12-19 线上已验证 `/kv` 路由与 proof 校验在线（合法 proof 读不存在 key 返回 `404 no-key`），durable volume 与磁盘丢失恢复策略仍需确认。
 - [x] 多账户隔离：账户 A 无法读写/删除/枚举账户 B 的 `(vaultId,key)`（即使猜到路径）；
       vaultId 必须由 accountPublicKey 校验；App 本地 replica 按 `(vaultId, opaqueKey)` 分开存储，
       切换账户立即清空内存视图（`accountDocuments.test.ts` 验证跨账户隔离）。
@@ -241,7 +242,7 @@
       覆盖本地恢复、离线 pending、409 rebase/merge、tombstone）。
 - [ ] 跨 App 真机/双设备联调：App A 连接 GitHub 后 App B（同账号不同设备）从 relay 获取独立 key
       并显示已连接；校验 relay 只见密文、opaque key 不暴露 feature 名称、日志无 token/明文。
-      （nudge 订阅、刷新与密文存储已实现并有单测；需 Relay 部署后联调）
+      （nudge 订阅、刷新与密文存储已实现并有单测；线上 Relay 已在线，仍待双设备联调）
 - [ ] Server 可选副本：relay 写入成功后异步镜像到 `/v1/kv`；server 副本落后时读取只按内部
       document version 比较，不覆盖 relay/App 更新；server 离线/旧版本时 Relay/App 正常工作；
       `kv-batch-update` 仅刷新提示，不触发版本反转。
@@ -258,6 +259,7 @@
 ### 安全/范围
 - [x] 账户级 user key 管理（GitHub `/user/keys`、Bitbucket `/2.0/users/{id}/ssh-keys`）已实现列表/添加/删除
       与 fingerprint 计算；
+- [x] 机器详情页按机器勾选 GitHub/Bitbucket 授权已实现（添加/撤销机器派生公钥；`useMachineGitAuthorizations` + `MachineGitAuthorization`，单测 + dev-loop fixture 已验证）；
 - [ ] repo deploy key 与 least-privilege 默认策略（首版未做 repo-scoped）。
 - [ ] 是否支持多个 provider 账号/workspace（先单账号，后续扩展）；
 - [ ] Bitbucket OAuth broker 是否需要作为后续 server 能力（当前不做）；
