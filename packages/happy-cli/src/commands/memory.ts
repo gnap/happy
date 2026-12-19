@@ -621,7 +621,7 @@ export async function handleMemoryCommand(argv: string[]): Promise<void> {
         }
         case 'sync': {
             if (hasFlag(parsed, 'offline')) throw new Error('happy memory sync requires the memory service');
-            const result = await callMemoryService({ type: 'sync' });
+            const result = await callMemoryService({ type: 'sync' }, 30_000);
             if (!result) throw new Error('Memory service is not running');
             if (hasFlag(parsed, 'json')) {
                 console.log(JSON.stringify(result, null, 2));

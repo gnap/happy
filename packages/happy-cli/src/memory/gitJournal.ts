@@ -390,6 +390,8 @@ export class GitMemoryJournal {
                 '-o', 'BatchMode=yes',
                 '-o', 'StrictHostKeyChecking=accept-new',
                 '-o', 'IdentitiesOnly=yes',
+                '-o', 'ControlMaster=no',
+                '-o', 'ControlPath=none',
                 '-o', `IdentityAgent=${quote(ssh.socketPath)}`,
                 '-i', quote(ssh.publicKeyPath),
             ].join(' '),
