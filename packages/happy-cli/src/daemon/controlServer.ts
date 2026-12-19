@@ -16,6 +16,7 @@ import { sendA2aMessage } from './sendA2aMessage';
 import { legacyLifecycleEnabled } from './legacySurface';
 import type { MemoryScopeInput } from '@/memory/scope';
 import type { MemorySource } from '@/memory/model';
+import { normalizeMemoryToolValue } from '@/memory/tools';
 
 export function startDaemonControlServer({
   getChildren,
@@ -71,6 +72,15 @@ export function startDaemonControlServer({
       sessionId?: string;
       sessionTag?: string;
       request: unknown;
+      source?: MemorySource;
+    }) => Promise<Record<string, unknown>>;
+    createEntity?: (body: {
+      scope?: MemoryScopeInput;
+      sessionId?: string;
+      sessionTag?: string;
+      key?: string;
+      type: string;
+      name: string;
       source?: MemorySource;
     }) => Promise<Record<string, unknown>>;
   };
@@ -169,6 +179,30 @@ export function startDaemonControlServer({
     const memoryBody = (body: unknown): Record<string, unknown> =>
       body && typeof body === 'object' && !Array.isArray(body) ? body as Record<string, unknown> : {};
     const memoryUnavailable = { ok: false as const, error: 'memory service is not available' };
+    const parseMemoryTarget = (body: Record<string, unknown>) => {
+      const scope = body.scope && typeof body.scope === 'object' && !Array.isArray(body.scope)
+        ? body.scope as MemoryScopeInput
+        : undefined;
+      const sessionId = typeof body.sessionId === 'string' && body.sessionId.trim() ? body.sessionId.trim() : undefined;
+      const sessionTag = typeof body.sessionTag === 'string' && body.sessionTag.trim() ? body.sessionTag.trim() : undefined;
+      if (!scope && !sessionId && !sessionTag) return undefined;
+      return {
+        ...(scope ? { scope } : {}),
+        ...(sessionId ? { sessionId } : {}),
+        ...(sessionTag ? { sessionTag } : {}),
+      };
+    };
+    const parseMemorySource = (value: unknown): MemorySource | undefined | 'invalid' => {
+      if (value === undefined) return undefined;
+      const raw = memoryBody(value);
+      if (
+        (raw.kind !== 'system' && raw.kind !== 'agent' && raw.kind !== 'user')
+        || (raw.id !== null && typeof raw.id !== 'string')
+      ) {
+        return 'invalid';
+      }
+      return { kind: raw.kind, id: raw.id as string | null };
+    };
 
     // Local v0 read surface mirroring the LAN routes, for curl/desktop debugging on loopback.
     app.get('/v0/memory/graph', async (request, reply) => {
@@ -261,36 +295,144 @@ export function startDaemonControlServer({
       }
     });
 
+    // Additive local v0 write extensions (control server loopback; no LAN auth contract yet).
+    app.post('/v0/memory/assertions', async (request, reply) => {
+      if (!memory) return reply.code(503).send(memoryUnavailable);
+      const body = memoryBody(request.body);
+      const target = parseMemoryTarget(body);
+      if (!target) {
+        return reply.code(400).send({ ok: false, error: 'scope, sessionId or sessionTag is required' });
+      }
+      const subjectId = typeof body.subjectId === 'string' ? body.subjectId.trim() : '';
+      if (!subjectId) return reply.code(400).send({ ok: false, error: 'subjectId is required' });
+      let predicateId = typeof body.predicateId === 'string' && body.predicateId.trim()
+        ? body.predicateId.trim()
+        : undefined;
+      let predicateName = typeof body.predicateName === 'string' && body.predicateName.trim()
+        ? body.predicateName.trim()
+        : undefined;
+      const predicate = typeof body.predicate === 'string' ? body.predicate.trim() : '';
+      if (!predicateId && !predicateName) {
+        if (!predicate) return reply.code(400).send({ ok: false, error: 'predicate, predicateId or predicateName is required' });
+        if (predicate.includes('/')) predicateName = predicate;
+        else predicateId = predicate;
+      }
+      let value;
+      try {
+        value = normalizeMemoryToolValue(body.value);
+      } catch (error) {
+        return reply.code(400).send({ ok: false, error: error instanceof Error ? error.message : String(error) });
+      }
+      if (body.evidence !== undefined && body.evidence !== null && typeof body.evidence !== 'string') {
+        return reply.code(400).send({ ok: false, error: 'evidence must be a string or null' });
+      }
+      const assertionScope = typeof body.assertionScope === 'string' && body.assertionScope.trim()
+        ? body.assertionScope.trim()
+        : undefined;
+      if (body.assertionScope !== undefined && !assertionScope) {
+        return reply.code(400).send({ ok: false, error: 'assertionScope must be a non-empty string' });
+      }
+      const source = parseMemorySource(body.source);
+      if (source === 'invalid') return reply.code(400).send({ ok: false, error: 'invalid memory source' });
+      try {
+        return await memory.request({
+          ...target,
+          source: source ?? { kind: 'user', id: 'v0-api' },
+          request: {
+            op: 'remember',
+            subjectId,
+            ...(predicateId ? { predicateId } : {}),
+            ...(predicateName ? { predicateName } : {}),
+            value,
+            ...(body.evidence !== undefined ? { evidence: body.evidence } : {}),
+            ...(assertionScope ? { scope: assertionScope } : {}),
+            ...(body.createPredicate !== undefined ? { createPredicate: body.createPredicate } : {}),
+          },
+        });
+      } catch (error) {
+        reply.code(500);
+        return { ok: false as const, error: error instanceof Error ? error.message : String(error) };
+      }
+    });
+
+    app.post('/v0/memory/retract', async (request, reply) => {
+      if (!memory) return reply.code(503).send(memoryUnavailable);
+      const body = memoryBody(request.body);
+      const target = parseMemoryTarget(body);
+      if (!target) {
+        return reply.code(400).send({ ok: false, error: 'scope, sessionId or sessionTag is required' });
+      }
+      const assertionId = typeof body.assertionId === 'string' ? body.assertionId.trim() : '';
+      if (!assertionId) return reply.code(400).send({ ok: false, error: 'assertionId is required' });
+      if (body.evidence !== undefined && body.evidence !== null && typeof body.evidence !== 'string') {
+        return reply.code(400).send({ ok: false, error: 'evidence must be a string or null' });
+      }
+      const source = parseMemorySource(body.source);
+      if (source === 'invalid') return reply.code(400).send({ ok: false, error: 'invalid memory source' });
+      try {
+        return await memory.request({
+          ...target,
+          source: source ?? { kind: 'user', id: 'v0-api' },
+          request: {
+            op: 'retract',
+            assertionId,
+            ...(body.evidence !== undefined ? { evidence: body.evidence } : {}),
+          },
+        });
+      } catch (error) {
+        reply.code(500);
+        return { ok: false as const, error: error instanceof Error ? error.message : String(error) };
+      }
+    });
+
+    app.post('/v0/memory/entities', async (request, reply) => {
+      if (!memory) return reply.code(503).send(memoryUnavailable);
+      if (!memory.createEntity) return reply.code(503).send(memoryUnavailable);
+      const body = memoryBody(request.body);
+      const target = parseMemoryTarget(body);
+      if (!target) {
+        return reply.code(400).send({ ok: false, error: 'scope, sessionId or sessionTag is required' });
+      }
+      const type = typeof body.type === 'string' ? body.type.trim() : '';
+      const name = typeof body.name === 'string' ? body.name.trim() : '';
+      if (!type || !name) return reply.code(400).send({ ok: false, error: 'type and name are required' });
+      const key = typeof body.key === 'string' && body.key.trim() ? body.key.trim() : undefined;
+      if (body.key !== undefined && !key) {
+        return reply.code(400).send({ ok: false, error: 'key must be a non-empty string' });
+      }
+      const source = parseMemorySource(body.source);
+      if (source === 'invalid') return reply.code(400).send({ ok: false, error: 'invalid memory source' });
+      try {
+        return await memory.createEntity({
+          ...target,
+          ...(key ? { key } : {}),
+          type,
+          name,
+          ...(source ? { source } : {}),
+        });
+      } catch (error) {
+        reply.code(500);
+        return { ok: false as const, error: error instanceof Error ? error.message : String(error) };
+      }
+    });
+
     app.post('/memory/request', async (request, reply) => {
       if (!memory) return reply.code(503).send(memoryUnavailable);
       const body = memoryBody(request.body);
-      const scope = body.scope && typeof body.scope === 'object' && !Array.isArray(body.scope)
-        ? body.scope as MemoryScopeInput
-        : undefined;
-      const sessionId = typeof body.sessionId === 'string' && body.sessionId.trim() ? body.sessionId.trim() : undefined;
-      const sessionTag = typeof body.sessionTag === 'string' && body.sessionTag.trim() ? body.sessionTag.trim() : undefined;
-      if (!scope && !sessionId && !sessionTag) {
+      const target = parseMemoryTarget(body);
+      if (!target) {
         return reply.code(400).send({ ok: false, error: 'scope, sessionId or sessionTag is required' });
       }
       if (!body.request || typeof body.request !== 'object' || Array.isArray(body.request)) {
         return reply.code(400).send({ ok: false, error: 'request is required' });
       }
-      let source: MemorySource | undefined;
-      if (body.source !== undefined) {
-        const raw = memoryBody(body.source);
-        if (
-          (raw.kind !== 'system' && raw.kind !== 'agent' && raw.kind !== 'user')
-          || (raw.id !== null && typeof raw.id !== 'string')
-        ) {
-          return reply.code(400).send({ ok: false, error: 'invalid memory source' });
-        }
-        source = { kind: raw.kind, id: raw.id as string | null };
+      const source = parseMemorySource(body.source);
+      if (source === 'invalid') {
+        return reply.code(400).send({ ok: false, error: 'invalid memory source' });
       }
       try {
         return await memory.request({
-          ...(scope ? { scope } : {}),
-          ...(sessionId ? { sessionId } : {}),
-          ...(sessionTag ? { sessionTag } : {}),
+          ...target,
           request: body.request,
           ...(source ? { source } : {}),
         });

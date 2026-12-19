@@ -21,6 +21,7 @@ import { handleMemoryRpc } from '@/memory/daemon';
 import { resolveMemoryScope, type MemoryScopeInput } from '@/memory/scope';
 import { memoryScopeInputForDirectory, type LocalScopeOverrides } from '@/memory/localScope';
 import type { MemorySource, MemoryValue, MemoryValueType } from '@/memory/model';
+import { BUILD_VERSION } from '@/version';
 
 const BOOLEAN_FLAGS = new Set([
     'json',
@@ -328,6 +329,13 @@ function printScope(scope: ReturnType<typeof resolveMemoryScope>): void {
 
 function printStatus(status: Record<string, unknown>, mode: ReadMode, note?: string): void {
     console.log(`mode:      ${mode}${note ? chalk.gray(` (${note})`) : ''}`);
+    if (typeof status.daemonVersion === 'string') {
+        const version = status.daemonVersion;
+        const mismatch = version !== BUILD_VERSION
+            ? chalk.yellow(` (cli ${BUILD_VERSION})`)
+            : '';
+        console.log(`daemon:    ${version}${status.daemonPid ? ` (pid ${String(status.daemonPid)})` : ''}${mismatch}`);
+    }
     console.log(`repo:      ${String(status.repoPath ?? memoryRepoPath())}`);
     console.log(`ref:       ${String(status.ref ?? DEFAULT_MEMORY_REF)}`);
     console.log(`head:      ${status.head ? String(status.head) : '(none)'}`

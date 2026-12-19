@@ -3995,6 +3995,8 @@ export async function startDaemon(): Promise<void> {
       const scopeInput = memoryDebugScopeInput(target);
       const scope = scopeInput ? resolveMemoryScope(scopeInput) : undefined;
       return {
+        daemonVersion: BUILD_VERSION,
+        daemonPid: process.pid,
         repoPath: join(configuration.happyHomeDir, 'memory.git'),
         ref: service.refName,
         head: service.head ?? null,
@@ -4017,6 +4019,56 @@ export async function startDaemon(): Promise<void> {
             scopes: scope.scopes.map((entry) => ({ key: entry.key, level: entry.level, rank: entry.rank })),
           },
         } : {}),
+      };
+    };
+
+    const memoryCreateEntity = async (body: {
+      scope?: MemoryScopeInput;
+      sessionId?: string;
+      sessionTag?: string;
+      key?: string;
+      type: string;
+      name: string;
+      source?: { kind: 'system' | 'agent' | 'user'; id: string | null };
+    }): Promise<Record<string, unknown>> => {
+      const service = getMemoryService();
+      const scopeInput = memoryDebugScopeInput({
+        ...(body.scope ? { scope: body.scope } : {}),
+        ...(body.sessionId ? { sessionId: body.sessionId } : {}),
+        ...(body.sessionTag ? { sessionTag: body.sessionTag } : {}),
+      });
+      if (!scopeInput) throw new Error('memory entity scope is unavailable');
+      const scope = service.prepareScope(scopeInput);
+      const originSessionId = scope.sessionId;
+      if (!originSessionId) throw new Error('creating a memory entity requires a session scope');
+      const actor = body.source ?? { kind: 'agent' as const, id: originSessionId };
+      const before = service.revision;
+      const entityId = service.repository.createEntity({
+        ...(body.key ? { key: body.key } : {}),
+        type: body.type,
+        name: body.name,
+        originSessionId,
+        source: actor,
+      });
+      let warning: string | undefined;
+      try {
+        service.flush();
+      } catch (error) {
+        warning = `memory saved but not persisted: ${error instanceof Error ? error.message : String(error)}`;
+      }
+      if (service.revision !== before) {
+        lanServer?.broadcast('memory.changed', { revision: String(service.revision) });
+      }
+      logger.debug(
+        `[MEMORY] entity create ok id=${entityId} revision=${service.revision}`
+        + (warning ? ` warning=${warning}` : ''),
+      );
+      const detail = service.entityDetail(entityId);
+      return {
+        ok: true,
+        entityId,
+        entity: detail?.entity ?? null,
+        ...(warning ? { warning } : {}),
       };
     };
 
@@ -4045,6 +4097,7 @@ export async function startDaemon(): Promise<void> {
           if (!scopeInput) throw new Error('memory request scope is unavailable');
           return await executeMemoryRequest(scopeInput, request, source);
         },
+        createEntity: async (body) => await memoryCreateEntity(body),
       },
       onProxyConfig: (token, config) => {
         if (!config) {

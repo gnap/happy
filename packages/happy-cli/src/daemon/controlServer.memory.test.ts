@@ -85,6 +85,26 @@ describe('daemon memory control routes', () => {
                     if (!resolvedScope) throw new Error('test expects an explicit scope');
                     return await handleMemoryRpc({ service, scope: resolvedScope, ...(source ? { source } : {}) }, request);
                 },
+                createEntity: async ({ scope, sessionId, key, type, name, source }: {
+                    scope?: MemoryScopeInput;
+                    sessionId?: string;
+                    sessionTag?: string;
+                    key?: string;
+                    type: string;
+                    name: string;
+                    source?: MemorySource;
+                }) => {
+                    const resolved = resolveMemoryScope(scope ?? (sessionId === 'live-session' ? scopeInput : scopeInput));
+                    service.prepareScope(resolved);
+                    const entityId = service.repository.createEntity({
+                        ...(key ? { key } : {}),
+                        type,
+                        name,
+                        originSessionId: resolved.sessionId!,
+                        source: source ?? { kind: 'agent', id: resolved.sessionId! },
+                    });
+                    return { ok: true, entityId, entity: service.entityDetail(entityId)?.entity ?? null };
+                },
             },
         } as unknown as ControlServerOptions;
         const server = await startDaemonControlServer(options);
@@ -150,6 +170,41 @@ describe('daemon memory control routes', () => {
         expect(liveContext.ok).toBe(true);
         expect(liveContext.facts.some((fact: any) => fact.value === 'debug fact')).toBe(true);
 
+        const v0Assertion = await post('/v0/memory/assertions', {
+            sessionId: 'live-session',
+            subjectId: scope.repositoryId,
+            predicate: 'core/note',
+            value: 'v0 assertion fact',
+            evidence: 'v0 route',
+            source: { kind: 'user', id: 'v0-tester' },
+        });
+        expect(v0Assertion).toMatchObject({
+            ok: true,
+            assertion: {
+                subjectId: scope.repositoryId,
+                source: { kind: 'user', id: 'v0-tester' },
+                evidence: 'v0 route',
+            },
+        });
+        const v0Entity = await post('/v0/memory/entities', {
+            sessionId: 'live-session',
+            key: 'v0-note',
+            type: 'Note',
+            name: 'V0 Note',
+            source: { kind: 'agent', id: 'v0-tester' },
+        });
+        expect(v0Entity).toMatchObject({ ok: true, entity: { types: ['Note'], name: 'V0 Note' } });
+        const v0Retract = await post('/v0/memory/retract', {
+            sessionId: 'live-session',
+            assertionId: v0Assertion.assertion.id,
+            evidence: 'retracted via v0',
+            source: { kind: 'user', id: 'v0-tester' },
+        });
+        expect(v0Retract).toEqual({ ok: true, retracted: true });
+        const v0GraphAfter = await post('/memory/graph', {});
+        expect(v0GraphAfter.graph.assertions.some((a: any) => a.value === 'v0 assertion fact')).toBe(false);
+        expect((await post('/memory/journal', { limit: 1, offset: 0 })).ok).toBe(true);
+
         const journal = await post('/memory/journal', { limit: 2, offset: 0 });
         expect(journal.ok).toBe(true);
         expect(journal.entries).toHaveLength(2);
@@ -163,5 +218,36 @@ describe('daemon memory control routes', () => {
         expect(v0Detail.ui).toBeDefined();
         const missingResponse = await fetch(`http://127.0.0.1:${server.port}/v0/memory/entities/repository%3Amissing`);
         expect(missingResponse.status).toBe(404);
+
+        const rawPost = (path: string, body: unknown) => fetch(`http://127.0.0.1:${server.port}${path}`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(body),
+        });
+        expect((await rawPost('/v0/memory/assertions', {
+            subjectId: scope.repositoryId,
+            predicate: 'core/note',
+            value: 'missing target',
+        })).status).toBe(400);
+        expect((await rawPost('/v0/memory/assertions', {
+            sessionId: 'live-session',
+            subjectId: scope.repositoryId,
+            predicate: 'core/note',
+            value: null,
+        })).status).toBe(400);
+        expect((await rawPost('/v0/memory/assertions', {
+            sessionId: 'live-session',
+            subjectId: scope.repositoryId,
+            predicate: 'core/note',
+            value: 'bad source',
+            source: { kind: 'bogus', id: null },
+        })).status).toBe(400);
+        expect((await rawPost('/v0/memory/entities', {
+            sessionId: 'live-session',
+            type: 'Note',
+        })).status).toBe(400);
+        expect((await rawPost('/v0/memory/retract', {
+            sessionId: 'live-session',
+        })).status).toBe(400);
     });
 });
