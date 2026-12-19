@@ -49,6 +49,7 @@ export async function runHappyServices(): Promise<void> {
     let bridgeServer: Awaited<ReturnType<typeof startBridgeServer>> | null = null;
     let pruneTimer: ReturnType<typeof setInterval> | null = null;
     let machineSshAgent: MachineSshAgentHandle | null = null;
+    let memoryService: MemoryService | null = null;
     let proxyRuntime: ServicesProxyRuntime | null = null;
     let servicesControlServer: ServicesControlServerHandle | null = null;
 
@@ -65,7 +66,7 @@ export async function runHappyServices(): Promise<void> {
         releaseBridgeLock = acquirePidLock(bridgeLockFile());
 
         const startedAt = Date.now();
-        const memoryService = MemoryService.open({
+        memoryService = MemoryService.open({
             repoPath: join(configuration.happyHomeDir, 'memory.git'),
             pendingPath: memoryPendingFile(),
         });
@@ -190,6 +191,13 @@ export async function runHappyServices(): Promise<void> {
         if (pruneTimer) clearInterval(pruneTimer);
         logger.info('[services] stopping');
         if (memoryServer) await memoryServer.close().catch(() => undefined);
+        if (memoryService && (memoryService.pendingFlush || memoryService.pendingSpoolEntries > 0)) {
+            try {
+                memoryService.flush();
+            } catch (error) {
+                logger.warn('[services][memory] final flush failed; pending spool kept for next start:', error);
+            }
+        }
         if (bridgeServer) await bridgeServer.close().catch(() => undefined);
         if (servicesControlServer) await servicesControlServer.close().catch(() => undefined);
         if (proxyRuntime) await proxyRuntime.stop().catch(() => undefined);

@@ -3,6 +3,8 @@ import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'no
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { spawn, spawnSync } from 'node:child_process';
+import { createServer as createHttpServer } from 'node:http';
+import { connect } from 'node:net';
 import { fileURLToPath } from 'node:url';
 import { callMemoryService } from '@/memory/serviceClient';
 import { sendServicesControl } from '@/services/controlClient';
@@ -116,7 +118,31 @@ describe('merged local services process', () => {
             const statePath = join(home, 'services', 'state.json');
             const first = JSON.parse(await waitForFile(statePath)) as HappyServicesState;
             pid = first.pid;
-            expect((await callMemoryService({ type: 'status' }, 2_000, join(home, 'memory.sock')))?.ok).toBe(true);
+            const memorySocket = join(home, 'memory.sock');
+            const memoryScope = {
+                sessionKey: 'service-restart-session',
+                workspacePath: '/repos/happy',
+                gitRoot: '/repos/happy',
+                gitRemote: 'git@github.com:gnap/happy.git',
+                branchName: 'main',
+                projectName: 'happy',
+                computerId: 'machine-1',
+            };
+            const statusBefore = await callMemoryService({ type: 'status', scope: memoryScope }, 2_000, memorySocket);
+            expect(statusBefore).toMatchObject({ ok: true });
+            const repositoryId = (statusBefore!.scope as Record<string, string>).repositoryId;
+            const remembered = await callMemoryService({
+                type: 'request',
+                scope: memoryScope,
+                source: { kind: 'user', id: 'test' },
+                request: {
+                    op: 'remember',
+                    subjectId: repositoryId,
+                    predicateName: 'core/note',
+                    value: { kind: 'text', text: 'survives restart' },
+                },
+            }, 2_000, memorySocket);
+            expect(remembered).toMatchObject({ ok: true });
 
             const restarted = run('restart');
             expect(restarted.status).toBe(0);
@@ -124,7 +150,13 @@ describe('merged local services process', () => {
             expect(second.pid).not.toBe(first.pid);
             expect(second.modules.proxy?.port).toBe(first.modules.proxy?.port);
             pid = second.pid;
-            expect((await callMemoryService({ type: 'status' }, 2_000, join(home, 'memory.sock')))?.ok).toBe(true);
+            const contextAfter = await callMemoryService({
+                type: 'request',
+                scope: memoryScope,
+                request: { op: 'context' },
+            }, 2_000, memorySocket);
+            expect(contextAfter).toMatchObject({ ok: true });
+            expect((contextAfter!.facts as Array<{ value: string }>).map((fact) => fact.value)).toContain('survives restart');
 
             const stopped = run('stop');
             expect(stopped.status).toBe(0);
@@ -167,6 +199,58 @@ describe('merged local services process', () => {
             expect(existsSync(join(home, 'ssh-agent.sock'))).toBe(false);
         } finally {
             if (child.exitCode === null) child.kill('SIGKILL');
+            rmSync(home, { recursive: true, force: true });
+        }
+    }, 20_000);
+
+    it('serves routed session HTTP proxy requests through the merged service', async () => {
+        const home = mkdtempSync(join(tmpdir(), 'happy-services-proxy-'));
+        const target = createHttpServer((_req, res) => {
+            res.writeHead(200, { 'Content-Type': 'text/plain' });
+            res.end('PROXY_OK');
+        });
+        await new Promise<void>((resolve) => target.listen(0, '127.0.0.1', resolve));
+        const targetPort = (target.address() as { port: number }).port;
+        const { DANGEROUSLY_LOG_TO_SERVER_FOR_AI_AUTO_DEBUGGING: _remote, ...env } = process.env;
+        const child = spawn(process.execPath, [cliPath, 'services', 'serve'], {
+            env: { ...env, HAPPY_HOME_DIR: home },
+            stdio: 'ignore',
+        });
+        try {
+            const state = JSON.parse(await waitForFile(join(home, 'services', 'state.json'))) as HappyServicesState;
+            const proxyPort = state.modules.proxy?.port;
+            expect(proxyPort).toBeGreaterThan(0);
+            const socketPath = join(home, 'services', 'services.sock');
+            expect(await sendServicesControl({
+                type: 'setProxyRoute',
+                token: 'token-proxy',
+                route: { viaRelay: false, only: ['api.example'] },
+            }, 2_000, socketPath)).toEqual({ ok: true });
+
+            const rawResponse = await new Promise<string>((resolve, reject) => {
+                const socket = connect(proxyPort!, '127.0.0.1');
+                let data = '';
+                socket.setEncoding('utf8');
+                socket.on('connect', () => {
+                    socket.write(
+                        `GET http://127.0.0.1:${targetPort}/ HTTP/1.1\r\n`
+                        + `Host: 127.0.0.1:${targetPort}\r\n`
+                        + `Proxy-Authorization: Basic ${Buffer.from('token-proxy:').toString('base64')}\r\n`
+                        + 'Connection: close\r\n\r\n',
+                    );
+                });
+                socket.on('data', (chunk: string) => { data += chunk; });
+                socket.on('end', () => resolve(data));
+                socket.on('error', reject);
+            });
+            expect(rawResponse).toContain('200 OK');
+            expect(rawResponse).toContain('PROXY_OK');
+
+            child.kill('SIGTERM');
+            await new Promise<void>((resolve) => child.once('exit', () => resolve()));
+        } finally {
+            if (child.exitCode === null) child.kill('SIGKILL');
+            await new Promise<void>((resolve) => target.close(() => resolve()));
             rmSync(home, { recursive: true, force: true });
         }
     }, 20_000);

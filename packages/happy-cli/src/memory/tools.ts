@@ -35,14 +35,27 @@ export function createDaemonMemoryBridge(): MemoryToolBridge {
  */
 export function createMemoryServiceBridge(
     scope: MemoryScopeInput | (() => MemoryScopeInput),
+    options: { socketPath?: string; retryDelayMs?: number } = {},
 ): MemoryToolBridge {
     let cached: MemoryScopeInput | undefined = typeof scope === 'function' ? undefined : scope;
     const scopeInput = (): MemoryScopeInput => {
         if (!cached) cached = (scope as () => MemoryScopeInput)();
         return cached;
     };
+    const call = (payload: Parameters<typeof callMemoryService>[0]) =>
+        callMemoryService(payload, undefined, options.socketPath);
     return {
-        request: (request) => callMemoryService({ type: 'request', scope: scopeInput(), request }),
+        request: async (request) => {
+            const payload = { type: 'request' as const, scope: scopeInput(), request };
+            const first = await call(payload);
+            if (first !== null) return first;
+            // A short retry covers a memory service restart without hiding a real outage.
+            // Retract is skipped to avoid a duplicate call reporting retracted=false after the
+            // first request already succeeded but its reply was lost.
+            if (request.op === 'retract') return null;
+            await new Promise((resolve) => setTimeout(resolve, options.retryDelayMs ?? 150));
+            return await call(payload);
+        },
     };
 }
 

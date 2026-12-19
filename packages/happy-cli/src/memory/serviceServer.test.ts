@@ -5,6 +5,7 @@ import { join } from 'node:path';
 import { MemoryService } from './service';
 import { startMemoryServiceServer } from './serviceServer';
 import { callMemoryService, subscribeMemoryChanges } from './serviceClient';
+import { createMemoryServiceBridge } from './tools';
 
 const scopeInput = {
     sessionKey: 'session-a',
@@ -103,6 +104,30 @@ describe('memory service socket', () => {
             expect(Number(revisions.at(-1))).toBeGreaterThan(0);
         } finally {
             subscription.stop();
+            await server.close();
+        }
+    });
+
+    it('serves the session memory bridge directly over memory.sock', async () => {
+        const dir = mkdtempSync(join(tmpdir(), 'happy-memory-bridge-'));
+        const socketPath = join(dir, 'memory.sock');
+        const service = MemoryService.open({ repoPath: join(dir, 'memory.git'), now: () => 5_000 });
+        const server = await startMemoryServiceServer(service, { socketPath });
+        try {
+            const bridge = createMemoryServiceBridge(scopeInput, { socketPath, retryDelayMs: 10 });
+            const context = await bridge.request({ op: 'context' });
+            expect(context).toMatchObject({ ok: true });
+            const repositoryId = (context!.scope as Record<string, string>).repositoryId;
+            const remembered = await bridge.request({
+                op: 'remember',
+                subjectId: repositoryId,
+                predicateName: 'core/note',
+                value: { kind: 'text', text: 'bridge fact' },
+            });
+            expect(remembered).toMatchObject({ ok: true });
+            const after = await bridge.request({ op: 'context', focus: 'bridge fact' });
+            expect((after!.facts as Array<{ value: string }>).map((fact) => fact.value)).toContain('bridge fact');
+        } finally {
             await server.close();
         }
     });
