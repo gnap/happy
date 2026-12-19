@@ -8,7 +8,7 @@
   当前环境没有 Google 登录 / `GEMINI_API_KEY`，真实 Google 端点未跑）。V11 实跑发现并修复：
   Claude SDK hooks 里的 `SessionStart: undefined` 会让 SDK initialize 抛错，导致 `systemPrompt`
   （含 App append prompt 与 memory preamble）未发送。
-- 远程同步隐私边界：当前 Bitbucket memory 仓库保存明文 `journal.jsonl` / `snapshot.json`；远程 E2E 加密另行设计。
+- 同步配置与隐私边界：Git 内容本身无需加密（私有 Bitbucket `mymemory` 仓库保存明文 `journal.jsonl` / `snapshot.json`）；remote URL 存 account settings（`memoryGitRemote`），经加密 profile vault 同步给各机器 daemon 并写入 memory.git config。
 - 待拍板：V5 的 v0 HTTP 写契约；目前本地写入口为 daemon RPC / MCP / `happy memory` 调试控制面。
 完整研究、外部对比和设计推导见 `docs/memory-repo-design.md`；本文是实现顺序、兼容契约和待验证清单的入口。
 
@@ -158,7 +158,7 @@
 ### D. 写入、权限与安全
 - [x] **V15. 归因与证据**：`memory_remember`/`memory_retract` 的 source/evidence/session 归因正确；
       `cardinality: one` 自动 retract、重复提交/幂等、失败回滚和审计记录。
-- [ ] **V16.**（本地权限、MCP annotations、prompt injection 归一化、0600/0700 存储权限已完成；Git 同步已接入，但 Bitbucket remote 当前为明文，远程 E2E 加密边界仍待设计/决策） 权限与安全边界**：写入工具是否默认只读/需权限、会话级 allowlist 是否适用；
+- [x] **V16.**（本地权限、MCP annotations、prompt injection 归一化、0600/0700 存储权限已完成；用户确认 Git 内容无需加密，remote URL 入 account settings 并通过加密 profile vault 同步给各机器 daemon） 权限与安全边界**：写入工具是否默认只读/需权限、会话级 allowlist 是否适用；
       记忆内容作为 data 注入（防 prompt injection），不把记忆断言当系统指令执行；
       确认 E2E/本地存储的隐私与密钥边界。
 
