@@ -3,10 +3,11 @@
 状态：**本地实现完成，进入自动化验证与真实 harness 联调阶段（2026-12-19）。**
 
 - 已完成并自动化验证：Phase 0–3、Phase 5 的读取/Gen UI/调试面，以及 Phase 4 的本地 journal 合并与离线恢复。
-- 真实 harness 联调：V10、V11、V12、V14（claude-code 子 agent）已于 2026-12-19 实跑通过；
-  V13（Antigravity）已安装 `agy 1.5.25`，但当前环境没有 Google 登录 / `GEMINI_API_KEY`，待具备
-  凭据后补跑。V11 实跑发现并修复：Claude SDK hooks 里的 `SessionStart: undefined` 会让 SDK initialize
-  抛错，导致 `systemPrompt`（含 App append prompt 与 memory preamble）未发送。
+- 真实 harness 联调：V10、V11、V12、V13、V14（claude-code 子 agent）已于 2026-12-19 实跑通过
+  （V13 用真实 `agy 1.5.25` ACP 进程 + 本地假 Gemini endpoint 验证首轮 preamble / MCP 工具 / 写入链路；
+  当前环境没有 Google 登录 / `GEMINI_API_KEY`，真实 Google 端点未跑）。V11 实跑发现并修复：
+  Claude SDK hooks 里的 `SessionStart: undefined` 会让 SDK initialize 抛错，导致 `systemPrompt`
+  （含 App append prompt 与 memory preamble）未发送。
 - 暂缓：V9 以及 Phase 4 的远程 Git 同步/跨机器 worktree 归一化（等待新仓库后再调试）。
 - 待拍板：V5 的 v0 HTTP 写契约；目前本地写入口为 daemon RPC / MCP / `happy memory` 调试控制面。
 完整研究、外部对比和设计推导见 `docs/memory-repo-design.md`；本文是实现顺序、兼容契约和待验证清单的入口。
@@ -146,8 +147,10 @@
       `mcpServers` 下 memory tools 可用；profile/managed `CODEX_HOME` 场景不丢配置。
       live 实跑使用 DeepSeek Responses API（`CODEX_BASE_URL` + `CODEX_API_KEY` + `CODEX_MODEL`），
       模型确认 developer instructions 包含 Happy memory，写入并召回 `CODEX-MEMORY-TOKEN-7731`。
-- [ ] **V13. Antigravity (`agy acp`)**（实现+单测完成，含 ACP 重启重新注入 preamble，待 live harness；本机已有 `agy 1.5.25`，但需要 Google 登录或 profile 内的 `GEMINI_API_KEY`；当前环境未配置）：确认 ACP 是否有 instruction/system prompt 字段可用；
-      若无，验证首轮 preamble + `session/new` MCP memory tools 的实际效果，扫清隔离 Antigravity lane。
+- [x] **V13. Antigravity (`agy acp`)**（2026-12-19 live 验证，无 Google 凭据时用本地假 Gemini endpoint）：确认 ACP 是否有 instruction/system prompt 字段可用；
+      ACP `session/new` 预加载 happy MCP server，工具列表包含 `mcp_happy_memory_context/search/remember/retract`；
+      首轮 prompt 带 memory preamble（`systemInstruction` 仍是 Antigravity 自身提示）；agy 注入必填
+      `toolSummary` 参数后，假模型发出的 `mcp_happy_memory_remember` 调用成功写入 journal（rev 64）。
 - [x] **V14. 外部子 harness**（2026-12-19 live 验证 claude-code；其余外部 harness 共用同一子 scope 传递，未单独实跑）：`create_agent` 启动 claude-code 子会话时，
       子会话通过 MCP bridge 调用 `memory_context` / `memory_remember`，写入来源为 child agent id、scope 为 worktree（无 session 锚点）。
 
