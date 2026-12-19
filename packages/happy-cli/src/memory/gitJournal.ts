@@ -287,16 +287,13 @@ export class GitMemoryJournal {
      */
     async fetchRemoteBranch(remote: string, branch: string, trackingRef: string): Promise<string | undefined> {
         const remoteRef = branch.startsWith('refs/') ? branch : `refs/heads/${branch}`;
-        const probe = await this.gitAsync(['ls-remote', '--heads', remote, remoteRef], { remote: true, timeoutMs: 15_000 });
-        if (probe.status !== 0) {
-            throw new GitMemoryError(`could not inspect memory remote ${remote}`, probe.stderr);
-        }
-        if (!probe.stdout.trim()) return undefined;
+        // A single fetch (rather than ls-remote + fetch) keeps one SSH round trip per sync.
         const fetch = await this.gitAsync(
             ['fetch', '--no-tags', '--quiet', '--force', remote, `+${remoteRef}:${trackingRef}`],
             { remote: true, timeoutMs: 20_000 },
         );
         if (fetch.status !== 0) {
+            if (/couldn't find remote ref/i.test(fetch.stderr)) return undefined;
             throw new GitMemoryError(`could not fetch memory remote ${remote}:${branch}`, fetch.stderr);
         }
         return this.headCommit(trackingRef);
