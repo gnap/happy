@@ -184,6 +184,29 @@ export async function startMemoryServiceServer(
                     };
                 }
             }
+            case 'setRemote': {
+                const before = service.revision;
+                try {
+                    const result = await service.configureRemote(message.url, message.branch);
+                    if (service.revision !== before) broadcast();
+                    return {
+                        reply: {
+                            ok: true,
+                            configured: Boolean(message.url?.trim()),
+                            ...result,
+                        },
+                    };
+                } catch (error) {
+                    if (service.revision !== before) broadcast();
+                    return {
+                        reply: {
+                            ok: false,
+                            error: error instanceof Error ? error.message : String(error),
+                            revision: service.revision,
+                        },
+                    };
+                }
+            }
             case 'subscribe':
                 return { subscribe: undefined as unknown as Socket };
             default:

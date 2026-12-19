@@ -3318,6 +3318,28 @@ export async function startDaemon(): Promise<void> {
     let profileVaultTimer: ReturnType<typeof setInterval> | null = null;
     let refreshProfileVault: (() => void) | null = null;
     let lastProfileVaultVersion = 0;
+    let appliedMemoryGitRemote: string | null | undefined;
+    let memoryRemoteApplyPending = false;
+    const applyVaultMemoryRemote = (vault: { payload: { memoryGitRemote?: unknown } } | null): void => {
+      if (!vault || !Object.prototype.hasOwnProperty.call(vault.payload, 'memoryGitRemote')) return;
+      const raw = vault.payload.memoryGitRemote;
+      const next = typeof raw === 'string' && raw.trim().length > 0 ? raw.trim() : null;
+      if (next === appliedMemoryGitRemote) return;
+      if (next === null && (appliedMemoryGitRemote === undefined || appliedMemoryGitRemote === null)) {
+        // No account-level remote configured: leave a local CLI remote alone.
+        appliedMemoryGitRemote = null;
+        return;
+      }
+      if (memoryRemoteApplyPending) return;
+      memoryRemoteApplyPending = true;
+      void callMemoryService({ type: 'setRemote', url: next })
+        .then((result) => {
+          if (result?.ok === true) appliedMemoryGitRemote = next;
+          else logger.debug('[profile-vault] memory remote apply failed:', result?.error ?? 'memory service unavailable');
+        })
+        .catch((error) => logger.debug('[profile-vault] memory remote apply failed:', error))
+        .finally(() => { memoryRemoteApplyPending = false; });
+    };
     const happyAgentVaultProfile = (profileId: string | null | undefined): VaultProfile | null => {
       if (!profileId || !profileVaultClient) return null;
       return profileVaultClient.profile(profileId);
@@ -5346,9 +5368,11 @@ export async function startDaemon(): Promise<void> {
                         lastProfileVaultVersion = vault.version;
                         logger.debug(`[profile-vault] loaded version=${vault.version} profiles=${vault.profiles.length}`);
                       }
+                      if (vault) applyVaultMemoryRemote(vault);
                     })
                     .catch((error) => logger.debug('[profile-vault] refresh failed:', error));
                 };
+                applyVaultMemoryRemote(profileVaultClient.snapshot());
                 refreshProfileVault();
                 profileVaultTimer = setInterval(() => refreshProfileVault?.(), 30_000);
                 (profileVaultTimer as unknown as { unref?: () => void }).unref?.();

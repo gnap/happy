@@ -337,7 +337,7 @@ export class MemoryService {
     private knownHead: string | undefined;
     private lastFlushedRevision: number;
     private lastFlushError: string | null = null;
-    private readonly remote?: { name: string; branch?: string };
+    private remote?: { name: string; branch?: string };
     private lastSyncError: string | null = null;
     private lastSyncedAt: number | null = null;
     private lastRemoteHead: string | null = null;
@@ -799,6 +799,38 @@ export class MemoryService {
             }
         }
         return undefined;
+    }
+
+    /** Update the memory repository's Git remote and optionally its branch config, then sync. */
+    async configureRemote(url: string | null, branch?: string): Promise<MemorySyncResult> {
+        if (!this.git) throw new Error('memory repository is not available');
+        if (this.syncPromise) await this.syncPromise.catch(() => undefined);
+        const remoteName = this.remote?.name ?? 'origin';
+        const nextUrl = typeof url === 'string' ? url.trim() || null : null;
+        if (nextUrl) {
+            this.git.setRemoteUrl(remoteName, nextUrl);
+            const nextBranch = branch?.trim();
+            if (nextBranch) this.git.setConfig('happy.remoteBranch', nextBranch);
+        } else {
+            this.git.removeRemote(remoteName);
+            this.git.unsetConfig('happy.remoteBranch');
+        }
+        if (!this.remote) this.remote = { name: remoteName };
+        this.lastRemoteUrl = nextUrl;
+        this.lastRemoteHead = null;
+        this.lastSyncError = null;
+        this.lastSyncedAt = null;
+        if (!nextUrl) {
+            return {
+                synced: false,
+                pulled: false,
+                pushed: false,
+                localHead: this.knownHead ?? null,
+                remoteHead: null,
+                revision: this.store.revision,
+            };
+        }
+        return await this.syncRemote();
     }
 
     /**

@@ -242,6 +242,46 @@ describe('memory remote sync', () => {
         }
     });
 
+    it('configures the remote through the memory service setRemote RPC', async () => {
+        const root = mkdtempSync(join(tmpdir(), 'happy-memory-remote-'));
+        const remote = makeRemote(root, true);
+        const repo = join(root, 'configured.git');
+        new GitMemoryJournal({ repoPath: repo }).ensureRepository();
+        const service = MemoryService.open({ repoPath: repo, remote: { name: 'origin' } });
+        const scope = service.prepareScope(sessionInput('session-configured'));
+        service.remember(scope, {
+            subjectId: scope.repositoryId!,
+            predicateName: 'core/note',
+            value: { kind: 'text', text: 'configured through socket' },
+            source: { kind: 'agent', id: scope.sessionId! },
+            scope: scope.repositoryId,
+        });
+        const socketPath = join(root, 'memory.sock');
+        const server = await startMemoryServiceServer(service, { socketPath, syncIntervalMs: 0 });
+        try {
+            const reply = await callMemoryService({
+                type: 'setRemote',
+                url: remote,
+            }, 5_000, socketPath);
+            expect(reply?.ok).toBe(true);
+            expect(reply?.pushed).toBe(true);
+            expect(git(repo, ['remote', 'get-url', 'origin']).trim()).toBe(remote);
+            const remoteHead = git(remote, ['rev-parse', 'refs/heads/main']).trim();
+            expect(git(remote, ['show', `${remoteHead}:journal.jsonl`])).toContain('configured through socket');
+            expect(service.remoteStatus()).toMatchObject({
+                configured: true,
+                url: remote,
+                branch: 'main',
+            });
+
+            const cleared = await callMemoryService({ type: 'setRemote', url: null }, 5_000, socketPath);
+            expect(cleared?.ok).toBe(true);
+            expect(service.remoteStatus()).toMatchObject({ configured: false });
+        } finally {
+            await server.close();
+        }
+    });
+
     it('keeps local writes while the remote is unreachable and syncs once restored', async () => {
         const root = mkdtempSync(join(tmpdir(), 'happy-memory-remote-'));
         const missingRemote = join(root, 'missing.git');
