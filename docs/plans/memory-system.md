@@ -8,7 +8,7 @@
   当前环境没有 Google 登录 / `GEMINI_API_KEY`，真实 Google 端点未跑）。V11 实跑发现并修复：
   Claude SDK hooks 里的 `SessionStart: undefined` 会让 SDK initialize 抛错，导致 `systemPrompt`
   （含 App append prompt 与 memory preamble）未发送。
-- 暂缓：Phase 4 剩余的跨机器 worktree 身份归一化。
+- 远程同步隐私边界：当前 Bitbucket memory 仓库保存明文 `journal.jsonl` / `snapshot.json`；远程 E2E 加密另行设计。
 - 待拍板：V5 的 v0 HTTP 写契约；目前本地写入口为 daemon RPC / MCP / `happy memory` 调试控制面。
 完整研究、外部对比和设计推导见 `docs/memory-repo-design.md`；本文是实现顺序、兼容契约和待验证清单的入口。
 
@@ -129,8 +129,9 @@
 ### B. Scope 与实体关系
 - [x] **V6. repository 身份**：同一项目在不同目录/机器映射到同一 repository entity；
       确定使用 catalog project id、git root/remote 还是组合键，并定义无 git 仓库时的 fallback。
-- [x] **V7.**（本地 realpath/worktree 身份已完成；跨机器归一化待新仓库后处理） worktree 身份**：同一 worktree 目录共享、同仓库不同 worktree 的关系、分支 overlay、
-      realpath/symlink/大小写/移动后的稳定性；确认 worktree 用独立实体还是派生关系。
+- [x] **V7.**（本地 realpath/worktree 身份与跨机器仓库按 branch 归一化已完成） worktree 身份**：同一 worktree 目录共享、同仓库不同 worktree 的关系、分支 overlay、
+      realpath/symlink/大小写/移动后的稳定性；稳定 repository 身份下按 repository + branch 跨机器归一化，
+      无稳定远端/detached HEAD 时回退到 checkout path；worktree 为独立实体并通过 `core/repository` 关联。
 - [x] **V8. 查询与隔离**：从 session → repository/worktree/lineage 的检索结果符合预期；
       不跨仓库泄露；`cardinality: one` 冲突按 scope 优先/时间规则处理；retracted/disabled 不注入。
 - [x] **V9. 跨机器 Git 同步**（2026-12-19 已接入 Bitbucket `mymemory` 仓库 `origin/main`）：本地 journal 确定性合并、冲突检测、stale flush 恢复已完成；`GitMemoryJournal` 支持远程 fetch/push、分叉历史合并提交、保留远端非 memory 文件（如 `.gitignore`）；memory 服务启动时、每 30s 及 `happy memory sync` 触发同步，SSH 使用 machine SSH agent；离线时本地提交与 pending spool 保留，恢复后重试推送。FTS 已关闭。
@@ -157,7 +158,7 @@
 ### D. 写入、权限与安全
 - [x] **V15. 归因与证据**：`memory_remember`/`memory_retract` 的 source/evidence/session 归因正确；
       `cardinality: one` 自动 retract、重复提交/幂等、失败回滚和审计记录。
-- [ ] **V16.**（本地权限、MCP annotations、prompt injection 归一化、0600/0700 存储权限已完成；远程 E2E 加密边界随 Git 同步暂缓） 权限与安全边界**：写入工具是否默认只读/需权限、会话级 allowlist 是否适用；
+- [ ] **V16.**（本地权限、MCP annotations、prompt injection 归一化、0600/0700 存储权限已完成；Git 同步已接入，但 Bitbucket remote 当前为明文，远程 E2E 加密边界仍待设计/决策） 权限与安全边界**：写入工具是否默认只读/需权限、会话级 allowlist 是否适用；
       记忆内容作为 data 注入（防 prompt injection），不把记忆断言当系统指令执行；
       确认 E2E/本地存储的隐私与密钥边界。
 
