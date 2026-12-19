@@ -25,6 +25,7 @@ import { notifyDaemonSessionStarted, notifyDaemonSessionEnding } from '@/daemon/
 import { startUnixSocketClient, reportLanDelivery } from '@/daemon/unixSocketClient';
 import { initialMachineMetadata } from '@/daemon/run';
 import { startHappyServer } from '@/claude/utils/startHappyServer';
+import { composeMemoryInstructions, createDaemonMemoryBridge, memoryInstructionsForSession } from '@/memory/tools';
 import { BridgeSessionAdapter } from '@/bridge/adapter';
 import { createBridgeTurnDeduper } from '@/bridge/dedupe';
 import { formatBridgeTurnText } from '@/bridge/protocol';
@@ -523,6 +524,7 @@ export async function runClaude(credentials: Credentials, options: StartOptions 
         isA2AInboxTurnActive: () => isA2AInboxTurnActiveFn(),
         describeInboxMcpScope: () => describeInboxMcpScopeFn(),
         workspacePath: workingDirectory,
+        memory: createDaemonMemoryBridge(),
         bridge: {
             peerId: sessionTag,
             getToken: () => bridgeAdapter?.token ?? null,
@@ -631,7 +633,17 @@ export async function runClaude(credentials: Credentials, options: StartOptions 
     let currentFallbackModel: string | undefined = undefined; // Track current fallback model
     let currentEffort: EffortLevel = options.effort ?? 'medium';
     let currentCustomSystemPrompt: string | undefined = undefined; // Track current custom system prompt
-    let currentAppendSystemPrompt: string | undefined = undefined; // Track current append system prompt
+    const memoryInstructions = memoryInstructionsForSession({
+        sessionUid: metadata.sessionUid,
+        sessionTag,
+        workspacePath: workingDirectory,
+        projectPath: metadata.projectPath,
+        branchName: metadata.branchName,
+        isWorktree: metadata.isWorktree,
+        machineId: metadata.machineId,
+        host: metadata.host,
+    });
+    let currentAppendSystemPrompt: string | undefined = composeMemoryInstructions(undefined, memoryInstructions); // Track current append system prompt
     let currentAllowedTools: string[] | undefined = undefined; // Track current allowed tools
     let currentDisallowedTools: string[] | undefined = undefined; // Track current disallowed tools
     let currentProfileId: string | null | undefined = initialProfileId; // Track current env profile id for change detection
@@ -821,7 +833,8 @@ export async function runClaude(credentials: Credentials, options: StartOptions 
         // Resolve append system prompt - use message.meta.appendSystemPrompt if provided, otherwise use current
         let messageAppendSystemPrompt = currentAppendSystemPrompt;
         if (message.meta?.hasOwnProperty('appendSystemPrompt')) {
-            messageAppendSystemPrompt = message.meta.appendSystemPrompt || undefined; // null becomes undefined
+            const baseAppendSystemPrompt = message.meta.appendSystemPrompt || undefined; // null becomes undefined
+            messageAppendSystemPrompt = composeMemoryInstructions(baseAppendSystemPrompt, memoryInstructions);
             currentAppendSystemPrompt = messageAppendSystemPrompt;
             logger.debug(`[loop] Append system prompt updated from user message: ${messageAppendSystemPrompt ? 'set' : 'reset to none'}`);
         } else {
@@ -1273,7 +1286,7 @@ export async function runClaude(credentials: Credentials, options: StartOptions 
         initialSessionId: initialClaudeSessionId,
         messageQueue,
         api,
-        allowedTools: happyServer.toolNames.map(toolName => `mcp__happy__${toolName}`),
+        allowedTools: happyServer.autoAllowedToolNames.map(toolName => `mcp__happy__${toolName}`),
         onModeChange: (newMode) => {
             session.sendSessionEvent({ type: 'switch', mode: newMode });
             session.updateAgentState((currentState) => ({

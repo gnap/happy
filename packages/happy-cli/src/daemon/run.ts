@@ -51,6 +51,9 @@ import { versionStateOf } from './versionState';
 import { sessionTagOf, serverSessionIdForWebhook, persistedSessionForAddress } from './sessionTag';
 import { createSpawnRequestCache } from './spawnRequestCache';
 import { mergeSessionRoster } from './sessionRoster';
+import { handleMemoryRpc } from '@/memory/daemon';
+import { MemoryService, memoryScopeInputFromSessionMetadata } from '@/memory/service';
+import { resolveMemoryScope, type MemoryScopeInput } from '@/memory/scope';
 import { sessionStatusOf, type SessionPhase, type SessionStatusFacts } from './sessionStatus';
 import { decideReconcile, nextReconcileProgress, type ReconcileProgress, type ReconcileSpec } from './lifecycleReconciler';
 import { BUILD_VERSION } from '../version';
@@ -3890,6 +3893,133 @@ export async function startDaemon(): Promise<void> {
       }
     }
 
+    /**
+     * Daemon-owned project memory, opened lazily on the first session/debug request.
+     *
+     * Sessions never write the Git journal directly; they submit intents over the unix socket
+     * and the daemon resolves their workspace scope and applies/flushes the write.
+     */
+    let memoryService: MemoryService | null = null;
+    const getMemoryService = (): MemoryService => {
+      if (!memoryService) {
+        memoryService = MemoryService.open({
+          repoPath: join(configuration.happyHomeDir, 'memory.git'),
+        });
+      }
+      return memoryService;
+    };
+    const memoryScopeInputForAddress = (
+      address: { sessionId: string | null; sessionTag: string | null },
+      options: { omitSession?: boolean } = {},
+    ) => {
+      const resolved = resolveSession(address.sessionId ?? address.sessionTag ?? '');
+      const tracked = resolved.tracked?.session ?? resolved.stopped?.session;
+      const stored = resolved.stored?.session;
+      const metadata = tracked?.happySessionMetadataFromLocalWebhook;
+      const tag = resolved.tag ?? address.sessionTag ?? stored?.sessionTag ?? tracked?.sessionTag;
+      const sessionUid = metadata?.sessionUid ?? resolved.uid ?? sessionUidOfTag(tag);
+      const addressSessionId = address.sessionId ?? undefined;
+      return memoryScopeInputFromSessionMetadata({
+        // An internal child agent is not the main session: it gets the repository/worktree scope
+        // from its workspace, without inheriting the main session's session anchor.
+        ...(options.omitSession ? {} : {
+          sessionUid: sessionUid ?? (addressSessionId && !addressSessionId.startsWith('session:') ? addressSessionId : undefined),
+          sessionTag: tag,
+          sessionName: metadata?.summary?.text,
+        }),
+        workspacePath: metadata?.path ?? tracked?.directory ?? stored?.directory,
+        projectPath: metadata?.projectPath,
+        branchName: metadata?.branchName,
+        isWorktree: metadata?.isWorktree,
+        machineId: metadata?.machineId ?? machineId,
+        host: metadata?.host,
+      });
+    };
+    const executeMemoryRequest = async (
+      scopeInput: MemoryScopeInput,
+      rawRequest: unknown,
+      source?: Parameters<typeof handleMemoryRpc>[0]['source'],
+    ): Promise<Record<string, unknown>> => {
+      const service = getMemoryService();
+      const before = service.revision;
+      const raw = rawRequest && typeof rawRequest === 'object' && !Array.isArray(rawRequest)
+        ? rawRequest as { op?: unknown; childAgentId?: unknown }
+        : undefined;
+      const result = await handleMemoryRpc({
+        service,
+        scope: scopeInput,
+        ...(source ? { source } : {}),
+      }, rawRequest);
+      const op = typeof raw?.op === 'string' ? raw.op : 'unknown';
+      if (result.ok === true) {
+        if ((op === 'remember' || op === 'retract') && service.revision !== before) {
+          lanServer?.broadcast('memory.changed', { revision: String(service.revision) });
+        }
+        logger.debug(
+          `[MEMORY] op=${op} ok revision=${service.revision}`
+          + (raw?.childAgentId ? ` child=${String(raw.childAgentId)}` : '')
+          + (result.warning ? ` warning=${String(result.warning)}` : ''),
+        );
+      } else {
+        logger.debug(`[MEMORY] op=${op} failed: ${String(result.error ?? 'unknown')}`);
+      }
+      return result;
+    };
+    const memoryDebugScopeInput = (target?: {
+      scope?: MemoryScopeInput;
+      sessionId?: string;
+      sessionTag?: string;
+    }): MemoryScopeInput | undefined => {
+      if (target?.scope) return target.scope;
+      const addresses = [target?.sessionId, target?.sessionTag].filter((value): value is string => !!value);
+      if (addresses.length === 0) return undefined;
+      const found = addresses.find((address) => {
+        const resolved = resolveSession(address);
+        return !!(resolved.tracked || resolved.stopped || resolved.stored);
+      });
+      if (!found) {
+        throw new Error(`Session ${addresses[0]} not found on this daemon`);
+      }
+      return memoryScopeInputForAddress({
+        sessionId: found === target?.sessionId ? target.sessionId ?? null : null,
+        sessionTag: target?.sessionTag ?? null,
+      });
+    };
+    const memoryDebugStatus = (target?: {
+      scope?: MemoryScopeInput;
+      sessionId?: string;
+      sessionTag?: string;
+    }) => {
+      const service = getMemoryService();
+      const state = service.repository.getState();
+      const scopeInput = memoryDebugScopeInput(target);
+      const scope = scopeInput ? resolveMemoryScope(scopeInput) : undefined;
+      return {
+        repoPath: join(configuration.happyHomeDir, 'memory.git'),
+        ref: service.refName,
+        head: service.head ?? null,
+        baseHead: service.baseHead,
+        revision: service.revision,
+        pendingFlush: service.pendingFlush,
+        journalEntries: service.repository.journalEntries().length,
+        entities: state.entities.size,
+        predicates: state.predicates.size,
+        assertions: state.assertions.length,
+        liveAssertions: state.assertions.filter((assertion) => assertion.retractedAt === null).length,
+        ...(scope ? {
+          scope: {
+            ...(scope.sessionId ? { sessionId: scope.sessionId } : {}),
+            ...(scope.worktreeId ? { worktreeId: scope.worktreeId } : {}),
+            ...(scope.repositoryId ? { repositoryId: scope.repositoryId } : {}),
+            ...(scope.userId ? { userId: scope.userId } : {}),
+            ...(scope.computerId ? { computerId: scope.computerId } : {}),
+            ...(scope.repositoryIdentity ? { repositoryIdentity: scope.repositoryIdentity } : {}),
+            scopes: scope.scopes.map((entry) => ({ key: entry.key, level: entry.level, rank: entry.rank })),
+          },
+        } : {}),
+      };
+    };
+
     // Start control server
     const { port: controlPort, stop: stopControlServer } = await startDaemonControlServer({
       getChildren: getCurrentChildren,
@@ -3904,6 +4034,18 @@ export async function startDaemon(): Promise<void> {
       requestShutdown: () => requestShutdown('happy-cli'),
       onHappySessionWebhook,
       onSessionEnding,
+      memory: {
+        status: (target) => memoryDebugStatus(target),
+        graph: (options) => getMemoryService().graph(options),
+        entity: (entityId) => getMemoryService().entityDetail(entityId),
+        journal: ({ limit = 50, offset = 0 } = {}) =>
+          getMemoryService().repository.journalEntries().slice(offset, offset + limit),
+        request: async ({ scope, sessionId, sessionTag, request, source }) => {
+          const scopeInput = memoryDebugScopeInput({ ...(scope ? { scope } : {}), ...(sessionId ? { sessionId } : {}), ...(sessionTag ? { sessionTag } : {}) });
+          if (!scopeInput) throw new Error('memory request scope is unavailable');
+          return await executeMemoryRequest(scopeInput, request, source);
+        },
+      },
       onProxyConfig: (token, config) => {
         if (!config) {
           proxyRoutes.delete(token);
@@ -4007,6 +4149,17 @@ export async function startDaemon(): Promise<void> {
     // Sessions connect on startup and register via { type: 'hello' }.
     // Replaces the periodic HTTP webhook for registration and heartbeat.
     const { stop: stopSocketServer, socketPath, isSessionConnected, sendToSession, requestSessionRpc } = startUnixSocketServer({
+      onMemoryRequest: async (address, request) => {
+        const raw = request.request as { op?: unknown; childAgentId?: unknown } | null | undefined;
+        const childAgentId = typeof raw?.childAgentId === 'string' && raw.childAgentId.trim()
+          ? raw.childAgentId.trim()
+          : undefined;
+        return await executeMemoryRequest(
+          memoryScopeInputForAddress(address, { omitSession: childAgentId !== undefined }),
+          request.request,
+          childAgentId ? { kind: 'agent', id: childAgentId } : undefined,
+        );
+      },
       onProfileRequest: async (_address, request) => {
         if (!profileVaultClient) return { ok: false, error: 'profile vault is not available' };
         if (!profileVaultClient.snapshot()) {
@@ -4706,6 +4859,10 @@ export async function startDaemon(): Promise<void> {
               return frames;
             },
             getSessions: sessionSummaries,
+            memory: {
+              graph: () => getMemoryService().graph(),
+              entityDetail: (entityId) => getMemoryService().entityDetail(entityId),
+            },
             getTombstones,
             // Starting a session is a machine operation; the server's RPC is one route to it, not
             // the only one. Same handler, same refusals, whichever channel the App reaches.

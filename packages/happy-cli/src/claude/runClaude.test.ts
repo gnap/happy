@@ -51,7 +51,8 @@ const mocks = vi.hoisted(() => {
     mockLoop: vi.fn(async () => 0),
     mockStartHappyServer: vi.fn(async () => ({
       url: 'http://127.0.0.1:9999',
-      toolNames: ['bash'],
+      toolNames: ['bash', 'memory_context', 'memory_search', 'memory_remember', 'memory_retract'],
+      autoAllowedToolNames: ['bash', 'memory_context', 'memory_search'],
       stop: vi.fn(),
     })),
     mockStartHookServer: vi.fn(async () => ({
@@ -247,6 +248,13 @@ describe('runClaude resume plumbing', () => {
         initialSessionId: 'claude-chat-123',
       }),
     );
+    const loopOptions = vi.mocked(loop).mock.calls[0]?.[0] as {
+      allowedTools?: string[];
+    };
+    expect(loopOptions.allowedTools).toContain('mcp__happy__memory_context');
+    expect(loopOptions.allowedTools).toContain('mcp__happy__memory_search');
+    expect(loopOptions.allowedTools).not.toContain('mcp__happy__memory_remember');
+    expect(loopOptions.allowedTools).not.toContain('mcp__happy__memory_retract');
   });
 
   /**

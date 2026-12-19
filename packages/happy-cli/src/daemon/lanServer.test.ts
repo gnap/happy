@@ -187,6 +187,7 @@ let archiveHandler: ((sessionId: string) => SessionLifecycleResult) | undefined;
 let server: LanServerHandle | null = null;
 /** What a socket reader should be handed on connect; mutable so one test can set it. */
 let snapshot: Array<{ event: 'update' | 'ephemeral'; payload: unknown }> = [];
+let memoryHandler: LanServerOptions['memory'];
 
 async function start(limits?: Parameters<typeof startLanServer>[0]['limits']) {
     server = await startLanServer({
@@ -194,6 +195,7 @@ async function start(limits?: Parameters<typeof startLanServer>[0]['limits']) {
         machineId: 'machine-1',
         accountFingerprint: 'acct-fingerprint',
         getSessions: () => SESSIONS,
+        ...(memoryHandler ? { memory: memoryHandler } : {}),
         getHistory: (address, query) => {
             lastQuery = query;
             lastAddress = address;
@@ -308,6 +310,7 @@ afterEach(async () => {
     sessionListingHandler = undefined;
     sessionDiffHandler = undefined;
     proofNonces = new Set();
+    memoryHandler = undefined;
 });
 
 describe('lanServer read-only API', () => {
@@ -1090,6 +1093,20 @@ describe('lanServer read-only API', () => {
             expect(sent).toEqual([{ sessionId: 'sess-1', localId: 'local-9', content: 'CIPHER-9' }]);
         });
 
+        it('pushes memory.changed with the decimal revision to a live reader', async () => {
+            await start();
+            const socket = await connectSocket();
+            const received = new Promise<string>((resolve) => {
+                socket.addEventListener('message', (event) => resolve(String(event.data)), { once: true });
+            });
+            server!.broadcast('memory.changed', { revision: '42' });
+            expect(JSON.parse(await received)).toEqual({
+                event: 'memory.changed',
+                payload: { revision: '42' },
+            });
+            socket.close();
+        });
+
         it('replays the current session state to a reader that connects late', async () => {
             await start();
             const envelope = { id: 'lan-1', seq: 0, body: { t: 'update-session', id: 'sess-1' }, createdAt: 1 };
@@ -1723,5 +1740,51 @@ describe('lanServer preview capability', () => {
         const res = await fetch(url('/lan/preview/unknown/pkg/web/static/style.css'));
 
         expect(res.status).toBe(404);
+    });
+});
+
+describe('v0 memory routes', () => {
+    const graph = {
+        revision: '7',
+        entities: [{ id: 'session:abc', baseType: 'session', baseId: 'abc', types: ['Session'], name: 'A', createdAt: 1, updatedAt: 2, disabled: false }],
+        predicates: [],
+        assertions: [],
+        truncated: false,
+    };
+    const detail = {
+        entity: { id: 'session:abc', baseType: 'session', baseId: 'abc', types: ['Session'], name: 'A', createdAt: 1, updatedAt: 2, disabled: false },
+        assertions: [],
+        incoming: [],
+        ui: null,
+    };
+
+    it('serves the v0 graph and entity detail with the LAN bearer token', async () => {
+        memoryHandler = {
+            graph: () => graph,
+            entityDetail: (id) => (id === 'session:abc' ? detail : undefined),
+        };
+        await start();
+
+        expect((await fetch(url('/v0/memory/graph'))).status).toBe(401);
+        const token = await getToken();
+
+        const graphResponse = await fetch(url('/v0/memory/graph'), authorized(token));
+        expect(graphResponse.status).toBe(200);
+        expect(await graphResponse.json()).toEqual(graph);
+
+        // Entity ids contain ':' and are encoded in the path segment; Fastify decodes them.
+        const detailResponse = await fetch(url('/v0/memory/entities/session%3Aabc'), authorized(token));
+        expect(detailResponse.status).toBe(200);
+        expect(await detailResponse.json()).toEqual(detail);
+
+        expect((await fetch(url('/v0/memory/entities/session%3Amissing'), authorized(token))).status).toBe(404);
+    });
+
+    it('answers 404 for a daemon that does not serve memory', async () => {
+        memoryHandler = undefined;
+        await start();
+        const token = await getToken();
+        expect((await fetch(url('/v0/memory/graph'), authorized(token))).status).toBe(404);
+        expect((await fetch(url('/v0/memory/entities/session%3Aabc'), authorized(token))).status).toBe(404);
     });
 });

@@ -21,6 +21,7 @@ import { notifyDaemonSessionStarted } from '@/daemon/controlClient';
 import { startUnixSocketClient, reportLanDelivery } from '@/daemon/unixSocketClient';
 import { registerKillSessionHandler } from '@/claude/registerKillSessionHandler';
 import { startHappyServer } from '@/claude/utils/startHappyServer';
+import { createDaemonMemoryBridge, memoryInstructionsForSession } from '@/memory/tools';
 import { projectPath } from '@/projectPath';
 import { configuration } from '@/configuration';
 import { applyNetworkProxyPolicy, networkProxySettled, resetNetworkProxyPolicy } from '@/utils/networkProxy';
@@ -653,6 +654,16 @@ export async function runAcp(opts: RunAcpOptions): Promise<void> {
     ...(initialPermissionMode ? { currentOperatingModeCode: initialPermissionMode } : {}),
     ...(initialModel ? { currentModelCode: initialModel } : {}),
   };
+  const memoryInstructions = memoryInstructionsForSession({
+    sessionUid: metadata.sessionUid,
+    sessionTag,
+    workspacePath: process.cwd(),
+    projectPath: metadata.projectPath,
+    branchName: metadata.branchName,
+    isWorktree: metadata.isWorktree,
+    machineId: metadata.machineId,
+    host: metadata.host,
+  });
   const daemonMetadata: Metadata = {
     ...metadata,
     hostPid: process.pid,
@@ -803,6 +814,7 @@ export async function runAcp(opts: RunAcpOptions): Promise<void> {
   const happyServer = await startHappyServer(() => session, {
     useDaemonA2ARoute: opts.startedBy === 'daemon',
     onA2aMessage: (message) => userMessageHandler?.(message),
+    memory: createDaemonMemoryBridge(),
   });
   const mcpServers = {
     happy: {
@@ -845,6 +857,7 @@ export async function runAcp(opts: RunAcpOptions): Promise<void> {
   let backendStopped = false;
   let abortController = new AbortController();
   let pendingTurn: PendingTurn | null = null;
+  let memoryPreambleSent = false;
 
   const clearPendingTurn = (error?: Error) => {
     if (!pendingTurn) {
@@ -1414,7 +1427,14 @@ export async function runAcp(opts: RunAcpOptions): Promise<void> {
           await switchEffortIfRequested(requestedEffort);
         }
         turnInFlight = true;
-        await backend.sendPrompt(acpSessionId, batch.message);
+        let prompt = batch.message;
+        // ACP has no generic system-prompt field; Antigravity gets the canonical preamble on its
+        // first user turn. Other ACP harnesses already receive the Happy MCP memory tools.
+        if (!memoryPreambleSent && memoryInstructions && (opts.agentName === 'agy' || opts.agentName === 'antigravity')) {
+          memoryPreambleSent = true;
+          prompt = `${memoryInstructions}\n\n---\n\n${prompt}`;
+        }
+        await backend.sendPrompt(acpSessionId, prompt);
         await turnEnded;
         turnInFlight = false;
         // A stop that landed while the prompt was unwinding had no turn left to cancel. The
@@ -1449,6 +1469,8 @@ export async function runAcp(opts: RunAcpOptions): Promise<void> {
           backend.onMessage(onBackendMessage);
           const restarted = await backend.startSession();
           acpSessionId = restarted.sessionId;
+          // A fresh ACP session has no memory instructions from the previous one.
+          memoryPreambleSent = false;
           session.sendSessionEvent({ type: 'ready' });
           logAcp('muted', `Backend restarted after cancellation (new session: ${acpSessionId})`);
           continue;

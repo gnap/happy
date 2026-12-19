@@ -27,6 +27,7 @@ import { dirname, join } from 'node:path';
 import { createSessionMetadata } from '@/utils/createSessionMetadata';
 import fs from 'node:fs';
 import { startHappyServer } from '@/claude/utils/startHappyServer';
+import { composeMemoryInstructions, createDaemonMemoryBridge, memoryInstructionsForSession } from '@/memory/tools';
 import { MessageBuffer } from "@/ui/ink/messageBuffer";
 import { CodexDisplay } from "@/ui/ink/CodexDisplay";
 import { CHANGE_TITLE_INSTRUCTION } from '@/gemini/constants';
@@ -280,6 +281,20 @@ export async function runCodex(opts: {
         sessionTag,
         sandbox: sandboxConfig,
     });
+    const memoryInstructions = memoryInstructionsForSession({
+        sessionUid: metadata.sessionUid,
+        sessionTag,
+        workspacePath: metadata.path,
+        projectPath: metadata.projectPath,
+        branchName: metadata.branchName,
+        isWorktree: metadata.isWorktree,
+        machineId: metadata.machineId,
+        host: metadata.host,
+    });
+    const codexDeveloperInstructions = composeMemoryInstructions(
+        BRIDGE_DEVELOPER_INSTRUCTIONS,
+        memoryInstructions,
+    ) ?? BRIDGE_DEVELOPER_INSTRUCTIONS;
 
     // When started by the daemon, the machine is already registered — skip the redundant call.
     // Otherwise, parallelize machine registration and session creation since they are independent.
@@ -1517,6 +1532,7 @@ export async function runCodex(opts: {
         useDaemonA2ARoute: opts.startedBy === 'daemon',
         onA2aMessage: (message) => handleUserMessage?.(message),
         workspacePath: process.cwd(),
+        memory: createDaemonMemoryBridge(),
         bridge: {
             peerId: sessionTag,
             getToken: () => bridgeAdapter?.token ?? null,
@@ -1728,7 +1744,7 @@ export async function runCodex(opts: {
                                 approvalPolicy: executionPolicy.approvalPolicy,
                                 sandbox: executionPolicy.sandbox,
                                 mcpServers,
-                                developerInstructions: BRIDGE_DEVELOPER_INSTRUCTIONS,
+                                developerInstructions: codexDeveloperInstructions,
                             });
                             publishSessionModel(resumed.model);
                             logger.debug('[Codex] Resumed thread', storedThreadId);
@@ -1759,7 +1775,7 @@ export async function runCodex(opts: {
                             approvalPolicy: executionPolicy.approvalPolicy,
                             sandbox: executionPolicy.sandbox,
                             mcpServers,
-                            developerInstructions: BRIDGE_DEVELOPER_INSTRUCTIONS,
+                            developerInstructions: codexDeveloperInstructions,
                         });
                         publishSessionModel(started.model);
                     }

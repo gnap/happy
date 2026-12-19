@@ -13,6 +13,41 @@ describe('authorizeHappyToolCall', () => {
         expect(happyToolAccess('edit_file')).toBe('write');
         expect(happyToolAccess('bash')).toBe('shell');
         expect(happyToolAccess('unknown_tool')).toBe('shell');
+        expect(happyToolAccess('memory_context')).toBe('read');
+        expect(happyToolAccess('memory_search')).toBe('read');
+        expect(happyToolAccess('memory_remember')).toBe('write');
+        expect(happyToolAccess('memory_retract')).toBe('write');
+    });
+
+    it('keeps memory reads available in read_only and gates memory writes like other writes', async () => {
+        let asked = 0;
+        const ask = async () => {
+            asked += 1;
+            return { decision: 'approved' as const };
+        };
+        expect(await authorizeHappyToolCall('read_only', 'c1', 'memory_context', {}, ask)).toBeUndefined();
+        expect(await authorizeHappyToolCall('read_only', 'c2', 'memory_search', {}, ask)).toBeUndefined();
+        expect(await authorizeHappyToolCall('read_only', 'c3', 'memory_remember', {}, ask)).toMatchObject({
+            type: 'answer',
+            isError: true,
+        });
+        expect(await authorizeHappyToolCall('read_only', 'c4', 'memory_retract', {}, ask)).toMatchObject({
+            type: 'answer',
+            isError: true,
+        });
+        expect(asked).toBe(0);
+
+        expect(await authorizeHappyToolCall('workspace_write', 'c5', 'memory_remember', {}, ask)).toBeUndefined();
+        expect(asked).toBe(0);
+        expect(await authorizeHappyToolCall('auto', 'c6', 'memory_remember', {}, ask)).toEqual({
+            type: 'run',
+            permissionMode: 'full_access',
+        });
+        expect(asked).toBe(1);
+        const denied = await authorizeHappyToolCall('auto', 'c7', 'memory_retract', {}, async () => ({
+            decision: 'denied',
+        }));
+        expect(denied).toMatchObject({ type: 'answer', isError: true });
     });
 
     it('runs read tools without asking and everything in full access', async () => {

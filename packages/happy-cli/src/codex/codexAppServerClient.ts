@@ -240,6 +240,7 @@ export class CodexAppServerClient {
         approvalPolicy?: ApprovalPolicy;
         sandbox?: SandboxMode;
         mcpServers?: Record<string, unknown>;
+        developerInstructions?: string | null;
     } | null = null;
 
     // Turn completion tracking for the currently active sendTurnAndWait call.
@@ -871,6 +872,7 @@ export class CodexAppServerClient {
         approvalPolicy?: ApprovalPolicy;
         sandbox?: SandboxMode;
         mcpServers?: Record<string, unknown>;
+        developerInstructions?: string | null;
     }): void {
         this.threadDefaults = {
             model: opts.model,
@@ -878,6 +880,7 @@ export class CodexAppServerClient {
             approvalPolicy: opts.approvalPolicy,
             sandbox: opts.sandbox,
             mcpServers: opts.mcpServers,
+            developerInstructions: opts.developerInstructions,
         };
     }
 
@@ -942,7 +945,9 @@ export class CodexAppServerClient {
             sandbox: opts?.sandbox ?? defaults.sandbox ?? null,
             config: this.buildThreadConfig(opts?.mcpServers ?? defaults.mcpServers),
             baseInstructions: null,
-            developerInstructions: opts?.developerInstructions ?? null,
+            // Reconnect/resume without fresh options must keep the thread's original memory
+            // preamble and bridge instructions, not drop them to null.
+            developerInstructions: opts?.developerInstructions ?? defaults.developerInstructions ?? null,
             persistExtendedHistory: true,
         };
 
@@ -956,6 +961,7 @@ export class CodexAppServerClient {
             approvalPolicy: opts?.approvalPolicy ?? defaults.approvalPolicy,
             sandbox: opts?.sandbox ?? defaults.sandbox,
             mcpServers: opts?.mcpServers ?? defaults.mcpServers,
+            developerInstructions: opts?.developerInstructions ?? defaults.developerInstructions,
         });
         logger.debug('[CodexAppServer] Thread resumed:', this._threadId);
         return { threadId: result.thread.id, model: result.model };
@@ -979,7 +985,7 @@ export class CodexAppServerClient {
             sandbox: opts.sandbox ?? defaults.sandbox ?? null,
             config: this.buildThreadConfig(opts.mcpServers ?? defaults.mcpServers),
             baseInstructions: null,
-            developerInstructions: null,
+            developerInstructions: defaults.developerInstructions ?? null,
             ephemeral: false,
             threadSource: null,
         };
@@ -993,6 +999,7 @@ export class CodexAppServerClient {
             approvalPolicy: opts.approvalPolicy ?? defaults.approvalPolicy,
             sandbox: opts.sandbox ?? defaults.sandbox,
             mcpServers: opts.mcpServers ?? defaults.mcpServers,
+            developerInstructions: defaults.developerInstructions,
         });
         logger.debug('[CodexAppServer] Thread forked:', opts.threadId, '->', this._threadId);
         return { threadId: result.thread.id, model: result.model, thread: result.thread };

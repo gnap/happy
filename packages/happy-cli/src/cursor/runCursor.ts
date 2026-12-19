@@ -31,6 +31,7 @@ import { MessageQueue2 } from '@/utils/MessageQueue2';
 import { hashObject } from '@/utils/deterministicJson';
 import { projectPath } from '@/projectPath';
 import { startHappyServer } from '@/claude/utils/startHappyServer';
+import { createDaemonMemoryBridge, memoryInstructionsForSession } from '@/memory/tools';
 import { BridgeSessionAdapter } from '@/bridge/adapter';
 import { createBridgeTurnDeduper } from '@/bridge/dedupe';
 import { formatBridgeTurnText, readBridgeTurnMeta } from '@/bridge/protocol';
@@ -419,6 +420,16 @@ export async function runCursor(opts: {
     sessionTag,
     path: workspacePath,
     dangerouslySkipPermissions: false,
+  });
+  const memoryInstructions = memoryInstructionsForSession({
+    sessionUid: metadata.sessionUid,
+    sessionTag,
+    workspacePath,
+    projectPath: metadata.projectPath,
+    branchName: metadata.branchName,
+    isWorktree: metadata.isWorktree,
+    machineId: metadata.machineId,
+    host: metadata.host,
   });
 
   // When started by the daemon, the machine is already registered — skip the redundant call.
@@ -921,6 +932,7 @@ export async function runCursor(opts: {
 
   let abortController = new AbortController();
   let shouldExit = false;
+  let memoryPreambleSent = false;
   // Restore cursor chat ID from server-side agentState so restarts resume the same chat
   let cursorChatId: string | null = response?.agentState?.cursorChatId ?? null;
   if (cursorChatId) {
@@ -1091,6 +1103,7 @@ export async function runCursor(opts: {
       getAbortSignal: () => abortController.signal,
     },
     onA2aMessage: handleUserMessage,
+    memory: createDaemonMemoryBridge(),
     bridge: {
       peerId: sessionTag,
       getToken: () => bridgeAdapter?.token ?? null,
@@ -1211,6 +1224,12 @@ export async function runCursor(opts: {
       logger.debug(`[cursor] Processing message (length: ${userMessage.length})${isA2AInboxTurn ? ' [a2a-inbox-turn]' : ''}${isCursorCompactTurn ? ' [compact-turn]' : ''}; spawning cursor-agent`);
 
       let prompt = userMessage;
+      // Cursor has no generic system-prompt flag; carry the canonical memory preamble on the
+      // first user turn of this session. Its transcript persists across --resume turns.
+      if (!isA2AInboxTurn && !isCursorCompactTurn && !memoryPreambleSent && memoryInstructions) {
+        memoryPreambleSent = true;
+        prompt = `${memoryInstructions}\n\n---\n\n${prompt}`;
+      }
 
       // Accumulated response text for final message to mobile
       let accumulatedResponse = '';

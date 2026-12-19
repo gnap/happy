@@ -487,6 +487,15 @@ export type LanServerOptions = {
     peer: (body: unknown) => Promise<{ status: number; body: unknown }>;
   };
   /**
+   * Read-only v0 project memory surface. `GET /v0/memory/graph` and
+   * `GET /v0/memory/entities/:id` are authenticated with the same bearer token as the LAN API,
+   * and the live socket carries `memory.changed` events with the new decimal revision.
+   */
+  memory?: {
+    graph: () => unknown;
+    entityDetail: (entityId: string) => unknown | undefined;
+  };
+  /**
    * This machine's lifecycle log: which sessions it has started and archived, in order.
    *
    * A reader replays it at its own pace — that is what the cursor is for — so the App can be told
@@ -895,6 +904,36 @@ export async function startLanServer(opts: LanServerOptions): Promise<LanServerH
    * — and this is an ordered list of facts. A reader that wants to know what changed asks here; one
    * that wants to know what there is asks there.
    */
+  /**
+   * v0 memory reads. The desktop's memory client also expects `memory.changed` on the sync stream;
+   * writes are emitted on the LAN socket next to session updates. Route names are the upstream
+   * contract, not a `/lan` alias, so a client can point its existing reader at this daemon.
+   */
+  app.get('/v0/memory/graph', async (request, reply) => {
+    if (!requireToken(request)) {
+      return reply.code(401).send({ error: 'unauthorized' });
+    }
+    if (!opts.memory) {
+      return reply.code(404).send({ error: 'this daemon does not serve memory' });
+    }
+    return reply.send(opts.memory.graph());
+  });
+
+  app.get('/v0/memory/entities/:id', async (request, reply) => {
+    if (!requireToken(request)) {
+      return reply.code(401).send({ error: 'unauthorized' });
+    }
+    if (!opts.memory) {
+      return reply.code(404).send({ error: 'this daemon does not serve memory' });
+    }
+    const { id } = request.params as { id: string };
+    const detail = opts.memory.entityDetail(id);
+    if (detail === undefined) {
+      return reply.code(404).send({ error: 'memory entity not found' });
+    }
+    return reply.send(detail);
+  });
+
   app.get('/lan/lifecycle', async (request, reply) => {
     if (!requireToken(request)) {
       return reply.code(401).send({ error: 'unauthorized' });

@@ -2,7 +2,8 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
-import type { AnyAgentTool } from '@slopus/happy-agent-base';
+import { withAgentContext, type AnyAgentTool } from '@slopus/happy-agent-base';
+import { createRootContext, type Context } from '@steve.kite/stdlib';
 import { afterEach, describe, expect, it } from 'vitest';
 
 import { createHappyPlatformTools } from './platformTools';
@@ -21,8 +22,8 @@ function toolNamed(tools: AnyAgentTool[], name: string): AnyAgentTool {
     return tool;
 }
 
-async function run(tool: AnyAgentTool, args: unknown = {}): Promise<{ text: string; isError: boolean }> {
-    return await tool.execute({} as never, args as never, {
+async function run(tool: AnyAgentTool, args: unknown = {}, ctx?: Context): Promise<{ text: string; isError: boolean }> {
+    return await tool.execute((ctx ?? {}) as never, args as never, {
         id: 'call-1',
         kv: {} as never,
         commit: async (value: unknown) => value,
@@ -183,5 +184,100 @@ describe('Happy platform tools', () => {
         const send = await run(toolNamed(tools, 'send_to_peer'), { text: 'hello', to: 'peer-2' });
         expect(send.isError).toBe(true);
         expect(send.text).toContain('not registered');
+    });
+
+    it('exposes native memory tools backed by the daemon bridge', async () => {
+        const workspace = await makeWorkspace();
+        const requests: unknown[] = [];
+        const tools = createHappyPlatformTools({
+            getSession: () => ({ sessionId: 'session-1' } as never),
+            peerId: 'peer-1',
+            getBridgeToken: () => null,
+            getA2aMessageUri: async () => '',
+            getWorkspacePath: () => workspace,
+            isInboxTurnActive: () => false,
+            memory: {
+                async request(request) {
+                    requests.push(request);
+                    if (request.op === 'context') return { ok: true, text: 'memory context text' };
+                    if (request.op === 'search') return { ok: true, query: request.query, entities: [], assertions: [] };
+                    if (request.op === 'remember') return { ok: true, assertion: { id: 'a1' } };
+                    return { ok: true, retracted: true };
+                },
+            },
+        });
+        expect(toolNamed(tools, 'memory_context')).toBeDefined();
+        expect(await run(toolNamed(tools, 'memory_context'), { focus: 'state' })).toEqual({
+            text: 'memory context text',
+            isError: false,
+        });
+        expect((await run(toolNamed(tools, 'memory_search'), { query: 'x' })).isError).toBe(false);
+        expect(await run(toolNamed(tools, 'memory_remember'), {
+            subjectId: 'repository:r1',
+            predicate: 'core/note',
+            value: 'remembered',
+            evidence: 'test',
+        })).toMatchObject({ isError: false });
+        expect(await run(toolNamed(tools, 'memory_retract'), { assertionId: 'a1' })).toMatchObject({ isError: false });
+        expect(requests).toEqual([
+            { op: 'context', focus: 'state' },
+            { op: 'search', query: 'x' },
+            {
+                op: 'remember',
+                subjectId: 'repository:r1',
+                predicateName: 'core/note',
+                value: { kind: 'text', text: 'remembered' },
+                evidence: 'test',
+            },
+            { op: 'retract', assertionId: 'a1' },
+        ]);
+    });
+
+    it('marks memory requests from internal child agents, but not the main agent', async () => {
+        const workspace = await makeWorkspace();
+        const requests: unknown[] = [];
+        const tools = createHappyPlatformTools({
+            getSession: () => ({ sessionId: 'session-1' } as never),
+            peerId: 'peer-1',
+            getBridgeToken: () => null,
+            getA2aMessageUri: async () => '',
+            getWorkspacePath: () => workspace,
+            isInboxTurnActive: () => false,
+            getMainAgentId: () => 'main-agent',
+            memory: {
+                async request(request) {
+                    requests.push(request);
+                    if (request.op === 'context') return { ok: true, text: '' };
+                    if (request.op === 'search') return { ok: true, query: request.query, entities: [], assertions: [] };
+                    if (request.op === 'remember') return { ok: true, assertion: { id: 'a1' } };
+                    return { ok: true, retracted: true };
+                },
+            },
+        });
+        const contextOf = (id: string) => withAgentContext(createRootContext(), {
+            id,
+            provider: 'happy-harness',
+            permissionMode: 'workspace_write',
+        });
+        await run(toolNamed(tools, 'memory_context'), {}, contextOf('main-agent'));
+        await run(toolNamed(tools, 'memory_search'), { query: 'child' }, contextOf('child-agent'));
+        await run(toolNamed(tools, 'memory_remember'), {
+            subjectId: 'repository:r1',
+            predicate: 'core/note',
+            value: 'from child',
+        }, contextOf('child-agent'));
+        await run(toolNamed(tools, 'memory_retract'), { assertionId: 'a1' }, contextOf('child-agent'));
+        expect(requests).toEqual([
+            { op: 'context' },
+            { childAgentId: 'child-agent', op: 'search', query: 'child' },
+            {
+                childAgentId: 'child-agent',
+                op: 'remember',
+                subjectId: 'repository:r1',
+                predicateName: 'core/note',
+                value: { kind: 'text', text: 'from child' },
+            },
+            { childAgentId: 'child-agent', op: 'retract', assertionId: 'a1' },
+        ]);
     });
 });

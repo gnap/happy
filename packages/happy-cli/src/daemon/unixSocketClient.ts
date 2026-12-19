@@ -34,6 +34,11 @@ interface SessionSocketState {
         resolve: (value: Record<string, unknown>) => void;
         timer: ReturnType<typeof setTimeout>;
     }>;
+    /** In-flight memory-service requests to the daemon, keyed by client request id. */
+    memoryRequests: Map<string, {
+        resolve: (value: Record<string, unknown>) => void;
+        timer: ReturnType<typeof setTimeout>;
+    }>;
     onConnect: (() => void) | null;
     stop: () => void;
 }
@@ -185,6 +190,15 @@ function connect(client: SessionSocketState, helloPayload: Record<string, unknow
                         pending.resolve(msg as Record<string, unknown>);
                     }
                 }
+                if (msg.type === 'memory-response' && typeof msg.requestId === 'string') {
+                    const pending = client.memoryRequests.get(msg.requestId);
+                    if (pending) {
+                        client.memoryRequests.delete(msg.requestId);
+                        clearTimeout(pending.timer);
+                        const { type: _type, requestId: _requestId, ...body } = msg as Record<string, unknown>;
+                        pending.resolve(body);
+                    }
+                }
             } catch { /* ignore */ }
         }
     });
@@ -208,6 +222,11 @@ function connect(client: SessionSocketState, helloPayload: Record<string, unknow
             pending.resolve({ ok: false, error: 'daemon socket disconnected' });
         }
         client.profileRequests.clear();
+        for (const pending of client.memoryRequests.values()) {
+            clearTimeout(pending.timer);
+            pending.resolve({ ok: false, error: 'daemon socket disconnected' });
+        }
+        client.memoryRequests.clear();
         // Reconnect after delay. Checked against this client, not a process-wide flag: a replaced
         // client is stopped for good.
         if (!client.stopped) {
@@ -251,6 +270,7 @@ export function startUnixSocketClient(
         onRpc: onRpc ?? null,
         getPresence: getPresence ?? null,
         profileRequests: new Map(),
+        memoryRequests: new Map(),
         onConnect: onConnect ?? null,
         stop: () => {
             if (client.stopped) {
@@ -269,6 +289,11 @@ export function startUnixSocketClient(
                 pending.resolve({ ok: false, error: 'daemon socket stopped' });
             }
             client.profileRequests.clear();
+            for (const pending of client.memoryRequests.values()) {
+                clearTimeout(pending.timer);
+                pending.resolve({ ok: false, error: 'daemon socket stopped' });
+            }
+            client.memoryRequests.clear();
             if (activeClient === client) {
                 activeClient = null;
             }
@@ -411,6 +436,38 @@ export async function resolveDaemonProfile(profileId: string): Promise<DaemonRes
         ...(typeof p.proxyRoute === 'string' ? { proxyRoute: p.proxyRoute } : {}),
         ...(typeof p.proxyViaRelay === 'boolean' ? { proxyViaRelay: p.proxyViaRelay } : {}),
     };
+}
+
+/**
+ * Ask the daemon's memory service to execute one operation for this session.
+ *
+ * Returns null when no session socket is open (for example a terminal-started session); a daemon
+ * that answered with an error resolves `{ ok: false, error }`.
+ */
+export async function requestDaemonMemory(
+    request: Record<string, unknown>,
+    timeoutMs = 10_000,
+): Promise<Record<string, unknown> | null> {
+    const client = activeClient;
+    const socket = client?.socket ?? null;
+    if (!client || client.stopped || !socket || socket.readyState !== 'open') {
+        return null;
+    }
+    const requestId = `${process.pid}-${Date.now()}-${Math.random().toString(36).slice(2)}`;
+    return new Promise((resolve) => {
+        const timer = setTimeout(() => {
+            client.memoryRequests.delete(requestId);
+            resolve(null);
+        }, timeoutMs);
+        client.memoryRequests.set(requestId, { resolve: (value) => resolve(value), timer });
+        try {
+            send(socket, { type: 'memory-request', requestId, request });
+        } catch {
+            clearTimeout(timer);
+            client.memoryRequests.delete(requestId);
+            resolve(null);
+        }
+    });
 }
 
 /**

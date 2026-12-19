@@ -20,6 +20,7 @@ import { MessageQueue2 } from '@/utils/MessageQueue2';
 import { hashObject } from '@/utils/deterministicJson';
 import { projectPath } from '@/projectPath';
 import { startHappyServer } from '@/claude/utils/startHappyServer';
+import { composeMemoryInstructions, createDaemonMemoryBridge, memoryInstructionsForSession } from '@/memory/tools';
 import { BridgeSessionAdapter } from '@/bridge/adapter';
 import { createBridgeTurnDeduper } from '@/bridge/dedupe';
 import { formatBridgeTurnText, readBridgeTurnMeta } from '@/bridge/protocol';
@@ -135,6 +136,16 @@ export async function runGemini(opts: {
     startedBy: opts.startedBy,
     sessionTag,
     sandbox: sandboxConfig,
+  });
+  const memoryInstructions = memoryInstructionsForSession({
+    sessionUid: metadata.sessionUid,
+    sessionTag,
+    workspacePath: process.cwd(),
+    projectPath: metadata.projectPath,
+    branchName: metadata.branchName,
+    isWorktree: metadata.isWorktree,
+    machineId: metadata.machineId,
+    host: metadata.host,
   });
 
   // When started by the daemon, the machine is already registered — skip the redundant call.
@@ -371,17 +382,19 @@ export async function runGemini(opts: {
       // If message.meta.model is undefined, keep currentModel
     }
 
-    // Build the full prompt with appendSystemPrompt if provided
-    // Only include system prompt for the first message to avoid forcing tool usage on every message
+    // Build the full prompt with appendSystemPrompt and the memory preamble.
+    // Only include system instructions for the first message to avoid forcing tool usage on every message.
     const originalUserMessage = getUserMessageText(message);
+    const appendSystemPrompt = typeof message.meta?.appendSystemPrompt === 'string'
+      ? message.meta.appendSystemPrompt
+      : undefined;
+    const composedAppendSystemPrompt = composeMemoryInstructions(appendSystemPrompt, memoryInstructions);
     let fullPrompt = originalUserMessage;
-    if (isFirstMessage && message.meta?.appendSystemPrompt) {
-      // Prepend system prompt to user message only for first message
-      // Also add change_title instruction (like Codex does)
-      // Use EXACT same format as Codex: add instruction AFTER user message
-      // This matches Codex's approach exactly - instruction comes after user message
-      // Codex format: system prompt + user message + change_title instruction
-      fullPrompt = message.meta.appendSystemPrompt + '\n\n' + originalUserMessage + '\n\n' + CHANGE_TITLE_INSTRUCTION;
+    if (isFirstMessage && composedAppendSystemPrompt) {
+      // Prepend system instructions only for the first message. Keep the existing Codex-like
+      // change_title suffix when the caller supplied an explicit appendSystemPrompt.
+      fullPrompt = composedAppendSystemPrompt + '\n\n' + originalUserMessage
+        + (appendSystemPrompt ? '\n\n' + CHANGE_TITLE_INSTRUCTION : '');
       isFirstMessage = false;
     }
 
@@ -639,6 +652,7 @@ export async function runGemini(opts: {
     useDaemonA2ARoute: opts.startedBy === 'daemon',
     onA2aMessage: (message) => handleUserMessage?.(message),
     workspacePath: process.cwd(),
+    memory: createDaemonMemoryBridge(),
     bridge: {
       peerId: sessionTag,
       getToken: () => bridgeAdapter?.token ?? null,

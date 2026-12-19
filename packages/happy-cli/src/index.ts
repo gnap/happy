@@ -30,6 +30,7 @@ import { stopDaemonSession } from './daemon/controlClient'
 import { handleAuthCommand } from './commands/auth'
 import { handleConnectCommand } from './commands/connect'
 import { handleSandboxCommand } from './commands/sandbox'
+import { handleMemoryCommand } from './commands/memory'
 import { parseResumeAfterSeqValue } from '@/utils/resumeAfterSeq'
 import { spawnHappyCLI } from './utils/spawnHappyCLI'
 import { claudeCliPath } from './claude/claudeLocal'
@@ -90,6 +91,17 @@ import { captureSpawnProxyEnv } from './utils/networkProxy'
         console.error(error)
       }
       process.exit(1)
+    }
+    return;
+  } else if (subcommand === 'memory') {
+    try {
+      await handleMemoryCommand(args.slice(1));
+    } catch (error) {
+      console.error(chalk.red('Error:'), error instanceof Error ? error.message : 'Unknown error');
+      if (process.env.DEBUG) {
+        console.error(error);
+      }
+      process.exit(1);
     }
     return;
   } else if (subcommand === 'sandbox') {
@@ -1138,6 +1150,7 @@ ${chalk.bold('Usage:')}
   happy acp               Start a generic ACP-compatible agent
   happy connect           Connect AI vendor API keys
   happy sandbox           Configure and manage OS-level sandboxing
+  happy memory            Inspect and debug local project memory
   happy notify            Send push notification
   happy daemon            Manage background service that allows
                             to spawn new sessions away from your computer

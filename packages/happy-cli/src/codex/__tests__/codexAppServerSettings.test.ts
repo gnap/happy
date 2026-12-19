@@ -51,3 +51,46 @@ describe('thread/settings/updated', () => {
         expect(events).toEqual([{ type: 'thread_settings_updated', threadId: 'thread-3' }]);
     });
 });
+
+describe('Codex thread developer instructions', () => {
+    it('keeps memory instructions across resume and reconnect', async () => {
+        const client = new CodexAppServerClient();
+        const calls: Array<{ method: string; params: Record<string, unknown> }> = [];
+        const internals = client as unknown as {
+            request: (method: string, params?: unknown) => Promise<unknown>;
+            disconnectInternal: (options?: { preserveThreadState?: boolean }) => Promise<void>;
+            connect: () => Promise<void>;
+        };
+        internals.request = async (method, params) => {
+            calls.push({ method, params: (params ?? {}) as Record<string, unknown> });
+            if (method === 'thread/start' || method === 'thread/resume' || method === 'thread/fork') {
+                return { thread: { id: 'thread-1' }, model: 'gpt-test' };
+            }
+            return {};
+        };
+        internals.disconnectInternal = async () => {};
+        internals.connect = async () => {};
+
+        await client.startThread({
+            model: 'gpt-test',
+            cwd: '/workspace',
+            developerInstructions: 'Happy memory preamble',
+        });
+        expect(calls.at(-1)).toMatchObject({
+            method: 'thread/start',
+            params: { developerInstructions: 'Happy memory preamble' },
+        });
+
+        await client.resumeThread({ threadId: 'thread-1' });
+        expect(calls.at(-1)).toMatchObject({
+            method: 'thread/resume',
+            params: { developerInstructions: 'Happy memory preamble' },
+        });
+
+        await client.reconnectAndResumeThread();
+        expect(calls.at(-1)).toMatchObject({
+            method: 'thread/resume',
+            params: { developerInstructions: 'Happy memory preamble' },
+        });
+    });
+});
