@@ -78,7 +78,9 @@ Bridge and memory run in one merged process (`happy services serve`) under their
 unit, independent of the daemon:
 
 - macOS: `com.happy-cli.services` (`/Library/LaunchDaemons/` when installed as root, or
-  `~/Library/LaunchAgents/` for a non-root install);
+  `~/Library/LaunchAgents/` for a non-root install). This machine runs the system LaunchDaemon
+  as `gnap`, with the relay URL copied from the daemon plist; reinstall with
+  `sudo happy services install`;
 - Linux: `happy-services.service` systemd user service.
 
 Install or remove the unit:
