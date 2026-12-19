@@ -107,7 +107,10 @@ happy services stop
 
 - Daemon restart does **not** stop or replace bridge/memory. Deploying a new build restarts the
   services unit explicitly (`happy services restart`, or `launchctl kickstart -k` /
-  `systemctl --user restart happy-services.service`).
+  `systemctl --user restart happy-services.service`). When services is installed as the root
+  LaunchDaemon, non-root `happy services start/stop/restart` refuses with a sudo hint; restart
+  with `sudo launchctl kickstart -k system/com.happy-cli.services` (or run the CLI with
+  `HAPPY_HOME_DIR` as root).
 - Restarting services restarts both bridge and memory together. Sessions stay alive: bridge
   adapters re-register automatically and memory requests retry; memory writes are protected by
   `~/.happy/memory/pending.jsonl` until committed to `~/.happy/memory.git`.
