@@ -21,6 +21,13 @@ export async function handleServicesCommand(argv: string[]): Promise<void> {
         console.log(`Local services running (pid ${state.pid}, version ${state.version}, up ${uptime}s)`);
         console.log(`  bridge: port ${state.modules.bridge.port} (protocol ${state.modules.bridge.protocol})`);
         console.log(`  memory: ${state.modules.memory.socketPath}`);
+        if (state.modules.proxy) {
+            console.log(`  proxy: 127.0.0.1:${state.modules.proxy.port}`
+                + (state.modules.proxy.namedRoutes.length > 0 ? ` (routes: ${state.modules.proxy.namedRoutes.join(', ')})` : ''));
+        }
+        if (state.modules.sshAgent) {
+            console.log(`  ssh-agent: ${state.modules.sshAgent.socketPath} (${state.modules.sshAgent.fingerprint})`);
+        }
         return;
     }
 

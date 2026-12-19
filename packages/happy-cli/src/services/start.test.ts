@@ -1,10 +1,11 @@
 import { describe, expect, it } from 'vitest';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { spawn, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { callMemoryService } from '@/memory/serviceClient';
+import { sendServicesControl } from '@/services/controlClient';
 import type { HappyServicesState } from './types';
 
 const cliPath = fileURLToPath(new URL('../../dist/index.mjs', import.meta.url));
@@ -49,6 +50,20 @@ describe('merged local services process', () => {
                 },
             });
             expect(state.modules.bridge.port).toBeGreaterThan(0);
+            expect(state.modules.proxy?.port).toBeGreaterThan(0);
+
+            const proxyControlSocket = join(home, 'services', 'services.sock');
+            const setRoute = await sendServicesControl({
+                type: 'setProxyRoute',
+                token: 'token-a',
+                route: { viaRelay: false, label: 'test' },
+            }, 2_000, proxyControlSocket);
+            expect(setRoute).toEqual({ ok: true });
+            const fetchedRoutes = await sendServicesControl({ type: 'getProxyRoutes' }, 2_000, proxyControlSocket);
+            expect(fetchedRoutes).toMatchObject({
+                ok: true,
+                routes: { 'token-a': { viaRelay: false, label: 'test' } },
+            });
 
             const status = await callMemoryService(
                 { type: 'status' },
@@ -107,6 +122,7 @@ describe('merged local services process', () => {
             expect(restarted.status).toBe(0);
             const second = JSON.parse(await waitForFile(statePath)) as HappyServicesState;
             expect(second.pid).not.toBe(first.pid);
+            expect(second.modules.proxy?.port).toBe(first.modules.proxy?.port);
             pid = second.pid;
             expect((await callMemoryService({ type: 'status' }, 2_000, join(home, 'memory.sock')))?.ok).toBe(true);
 
@@ -118,6 +134,39 @@ describe('merged local services process', () => {
             if (pid) {
                 try { process.kill(pid, 'SIGKILL'); } catch { /* gone */ }
             }
+            rmSync(home, { recursive: true, force: true });
+        }
+    }, 20_000);
+
+    it('starts the machine SSH agent inside services and exposes a stable socket', async () => {
+        const home = mkdtempSync(join(tmpdir(), 'happy-services-ssh-'));
+        writeFileSync(join(home, 'access.key'), JSON.stringify({
+            token: 'test-token',
+            encryption: {
+                publicKey: Buffer.alloc(32, 3).toString('base64'),
+                machineKey: Buffer.alloc(32, 7).toString('base64'),
+            },
+        }), { mode: 0o600 });
+        const { DANGEROUSLY_LOG_TO_SERVER_FOR_AI_AUTO_DEBUGGING: _remote, ...env } = process.env;
+        const child = spawn(process.execPath, [cliPath, 'services', 'serve'], {
+            env: { ...env, HAPPY_HOME_DIR: home },
+            stdio: 'ignore',
+        });
+        try {
+            const raw = await waitForFile(join(home, 'services', 'state.json'));
+            const state = JSON.parse(raw) as HappyServicesState;
+            expect(state.modules.sshAgent).toMatchObject({
+                socketPath: join(home, 'ssh-agent.sock'),
+                publicKeyPath: join(home, 'ssh-agent.pub'),
+                fingerprint: expect.stringMatching(/^SHA256:/),
+            });
+            expect(existsSync(join(home, 'ssh-agent.sock'))).toBe(true);
+            expect(readFileSync(join(home, 'ssh-agent.pub'), 'utf8')).toMatch(/^ssh-ed25519 /);
+            child.kill('SIGTERM');
+            await new Promise<void>((resolve) => child.once('exit', () => resolve()));
+            expect(existsSync(join(home, 'ssh-agent.sock'))).toBe(false);
+        } finally {
+            if (child.exitCode === null) child.kill('SIGKILL');
             rmSync(home, { recursive: true, force: true });
         }
     }, 20_000);

@@ -1167,6 +1167,7 @@ ${chalk.bold('Usage:')}
   happy connect           Connect AI vendor API keys
   happy sandbox           Configure and manage OS-level sandboxing
   happy memory            Inspect and debug local project memory
+  happy services          Manage local bridge + memory + proxy + SSH agent services
   happy notify            Send push notification
   happy daemon            Manage background service that allows
                             to spawn new sessions away from your computer

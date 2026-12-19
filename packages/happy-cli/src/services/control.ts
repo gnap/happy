@@ -43,8 +43,8 @@ export async function waitForServicesState(
 }
 
 type OsServiceManager =
-    | { kind: 'launchd'; domain: string; target: string; plist: string }
-    | { kind: 'systemd' };
+    | { kind: 'launchd'; domain: string; target: string; plist: string; loaded: boolean }
+    | { kind: 'systemd'; loaded: boolean };
 
 function serviceLabel(): string {
     return (process.env.HAPPY_VARIANT || '').toLowerCase() === 'dev'
@@ -92,27 +92,31 @@ function detectOsManager(): OsServiceManager | null {
                 plist: join(homedir(), 'Library', 'LaunchAgents', `${label}.plist`),
             },
         ];
+        let installed: OsServiceManager | null = null;
         for (const candidate of candidates) {
             if (!macPlistMatchesHome(candidate.plist)) continue;
             try {
                 execFileSync('launchctl', ['print', candidate.target], { stdio: 'ignore', timeout: 2000 });
-                return { kind: 'launchd', ...candidate };
+                return { kind: 'launchd', ...candidate, loaded: true };
             } catch {
-                // not loaded
+                // plist exists but is not currently bootstrapped
+                installed ??= { kind: 'launchd', ...candidate, loaded: false };
             }
         }
-        return null;
+        return installed;
     }
     if (process.platform === 'linux') {
         if (!linuxUnitMatchesHome()) return null;
+        const unitPath = join(homedir(), '.config', 'systemd', 'user', 'happy-services.service');
+        if (!existsSync(unitPath)) return null;
         try {
             execFileSync('systemctl', ['--user', 'is-active', '--quiet', 'happy-services.service'], {
                 stdio: 'ignore',
                 timeout: 2000,
             });
-            return { kind: 'systemd' };
+            return { kind: 'systemd', loaded: true };
         } catch {
-            // use manual detached lifecycle
+            return { kind: 'systemd', loaded: false };
         }
     }
     return null;
@@ -123,9 +127,9 @@ export async function stopServices(): Promise<{ stopped: boolean; error?: string
     const state = readServicesState();
     if (!state) return { stopped: false, error: 'services are not running' };
     try {
-        if (manager?.kind === 'launchd') {
+        if (manager?.kind === 'launchd' && manager.loaded) {
             execFileSync('launchctl', ['bootout', manager.target], { stdio: 'ignore', timeout: 5000 });
-        } else if (manager?.kind === 'systemd') {
+        } else if (manager?.kind === 'systemd' && manager.loaded) {
             execFileSync('systemctl', ['--user', 'stop', 'happy-services.service'], { stdio: 'ignore', timeout: 5000 });
         } else {
             process.kill(state.pid, 'SIGTERM');
@@ -144,15 +148,14 @@ export async function stopServices(): Promise<{ stopped: boolean; error?: string
 export async function startServices(): Promise<HappyServicesState | null> {
     const manager = detectOsManager();
     if (manager?.kind === 'launchd') {
-        if (existsSync(manager.plist)) {
+        if (manager.loaded) {
+            try { execFileSync('launchctl', ['kickstart', manager.target], { stdio: 'ignore', timeout: 5000 }); } catch { /* wait reports */ }
+        } else {
             try {
                 execFileSync('launchctl', ['bootstrap', manager.domain, manager.plist], { stdio: 'ignore', timeout: 5000 });
             } catch {
-                // already loaded; kickstart below
                 try { execFileSync('launchctl', ['kickstart', manager.target], { stdio: 'ignore', timeout: 5000 }); } catch { /* wait reports */ }
             }
-        } else {
-            try { execFileSync('launchctl', ['kickstart', manager.target], { stdio: 'ignore', timeout: 5000 }); } catch { /* wait reports */ }
         }
         return await waitForServicesState();
     }
@@ -182,22 +185,42 @@ export async function restartServices(): Promise<{ state: HappyServicesState | n
     const existing = readServicesState();
     const manager = detectOsManager();
     if (manager?.kind === 'launchd') {
-        try {
-            execFileSync('launchctl', ['kickstart', '-k', manager.target], { stdio: 'ignore', timeout: 5000 });
-        } catch (error) {
-            return { state: null, error: error instanceof Error ? error.message : String(error) };
+        if (manager.loaded) {
+            try {
+                execFileSync('launchctl', ['kickstart', '-k', manager.target], { stdio: 'ignore', timeout: 5000 });
+            } catch (error) {
+                return { state: null, error: error instanceof Error ? error.message : String(error) };
+            }
+            const state = await waitForServicesState(10_000, { exceptPid: existing?.pid });
+            return state ? { state } : { state: null, error: 'services did not come back after restart' };
         }
-        const state = await waitForServicesState(10_000, { exceptPid: existing?.pid });
-        return state ? { state } : { state: null, error: 'services did not come back after restart' };
+        if (existing) {
+            const stopped = await stopServices();
+            if (!stopped.stopped) return { state: null, error: stopped.error };
+        }
+        const started = await startServices();
+        return started
+            ? { state: started }
+            : { state: null, error: 'services did not come back after restart' };
     }
     if (manager?.kind === 'systemd') {
-        try {
-            execFileSync('systemctl', ['--user', 'restart', 'happy-services.service'], { stdio: 'ignore', timeout: 5000 });
-        } catch (error) {
-            return { state: null, error: error instanceof Error ? error.message : String(error) };
+        if (manager.loaded) {
+            try {
+                execFileSync('systemctl', ['--user', 'restart', 'happy-services.service'], { stdio: 'ignore', timeout: 5000 });
+            } catch (error) {
+                return { state: null, error: error instanceof Error ? error.message : String(error) };
+            }
+            const state = await waitForServicesState(10_000, { exceptPid: existing?.pid });
+            return state ? { state } : { state: null, error: 'services did not come back after restart' };
         }
-        const state = await waitForServicesState(10_000, { exceptPid: existing?.pid });
-        return state ? { state } : { state: null, error: 'services did not come back after restart' };
+        if (existing) {
+            const stopped = await stopServices();
+            if (!stopped.stopped) return { state: null, error: stopped.error };
+        }
+        const started = await startServices();
+        return started
+            ? { state: started }
+            : { state: null, error: 'services did not come back after restart' };
     }
     if (existing) {
         const stopped = await stopServices();

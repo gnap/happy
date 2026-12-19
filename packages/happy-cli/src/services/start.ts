@@ -20,11 +20,15 @@ import {
     sendFederatedEvent,
     sendFederatedMessage,
 } from '@/bridge/federationClient';
+import { readCredentials } from '@/persistence';
+import { startMachineSshAgent, writeMachineSshPublicKeyFile, type MachineSshAgentHandle } from '@/sshAgent/agent';
 import { MemoryService } from '@/memory/service';
 import { startMemoryServiceServer } from '@/memory/serviceServer';
 import { memoryPendingFile, memoryServiceDir } from '@/memory/servicePaths';
+import { startServicesControlServer, type ServicesControlServerHandle } from './controlServer';
+import { ServicesProxyRuntime } from './proxyRuntime';
 import { acquirePidLock } from './lock';
-import { servicesDir, servicesLockFile, servicesStateFile } from './paths';
+import { servicesControlSocketPath, servicesDir, servicesLockFile, servicesStateFile } from './paths';
 import { SERVICES_PROTOCOL_VERSION, type HappyServicesState } from './types';
 
 function removeIfExists(path: string): void {
@@ -44,6 +48,9 @@ export async function runHappyServices(): Promise<void> {
     let memoryServer: Awaited<ReturnType<typeof startMemoryServiceServer>> | null = null;
     let bridgeServer: Awaited<ReturnType<typeof startBridgeServer>> | null = null;
     let pruneTimer: ReturnType<typeof setInterval> | null = null;
+    let machineSshAgent: MachineSshAgentHandle | null = null;
+    let proxyRuntime: ServicesProxyRuntime | null = null;
+    let servicesControlServer: ServicesControlServerHandle | null = null;
 
     try {
         // Migration: a standalone bridge might be running from before the merged service.
@@ -79,6 +86,60 @@ export async function runHappyServices(): Promise<void> {
         }, { socketPath: bridgeSocketPath() });
         bridgePort = bridgeServer.port;
 
+        const credentials = await readCredentials().catch(() => null);
+        const machineKey = credentials?.encryption.type === 'dataKey'
+            ? credentials.encryption.machineKey
+            : null;
+
+        // Machine SSH identity lives here so daemon restarts do not invalidate SSH_AUTH_SOCK
+        // for running sessions. The key is derived locally from credentials; no network call.
+        let sshAgentInfo: HappyServicesState['modules']['sshAgent'];
+        try {
+            if (machineKey) {
+                const socketPath = join(configuration.happyHomeDir, 'ssh-agent.sock');
+                const publicKeyPath = join(configuration.happyHomeDir, 'ssh-agent.pub');
+                machineSshAgent = await startMachineSshAgent({
+                    socketPath,
+                    machineKey,
+                });
+                writeMachineSshPublicKeyFile(publicKeyPath, machineSshAgent.identity);
+                sshAgentInfo = {
+                    socketPath,
+                    publicKeyPath,
+                    fingerprint: machineSshAgent.identity.fingerprint,
+                };
+                logger.debug(
+                    `[services][ssh-agent] listening at ${socketPath}`
+                    + ` hostname=${machineSshAgent.identity.hostname}`
+                    + ` fingerprint=${machineSshAgent.identity.fingerprint}`,
+                );
+            }
+        } catch (error) {
+            logger.warn('[services][ssh-agent] failed to start:', error);
+            machineSshAgent = null;
+        }
+
+        // Session HTTP proxy + named relay route listeners live here so daemon restarts do not
+        // close the ports sessions were pointed at. Route configs arrive over services.sock.
+        try {
+            proxyRuntime = new ServicesProxyRuntime();
+            await proxyRuntime.start(machineKey);
+        } catch (error) {
+            logger.warn('[services][proxy] failed to start:', error);
+            await proxyRuntime?.stop().catch(() => undefined);
+            proxyRuntime = null;
+        }
+        let proxyInfo: HappyServicesState['modules']['proxy'];
+        if (proxyRuntime) {
+            proxyInfo = { port: proxyRuntime.port, namedRoutes: proxyRuntime.names };
+            servicesControlServer = await startServicesControlServer({
+                socketPath: servicesControlSocketPath(),
+                setProxyRoute: (token, route) => proxyRuntime?.setProxyRoute(token, route),
+                replaceProxyRoutes: (routes) => proxyRuntime?.replaceProxyRoutes(routes),
+                getProxyRoutes: () => proxyRuntime?.getProxyRoutes() ?? {},
+            });
+        }
+
         writeFileAtomic(bridgeStateFile(), JSON.stringify({
             pid: process.pid,
             port: bridgePort,
@@ -102,6 +163,8 @@ export async function runHappyServices(): Promise<void> {
                 memory: {
                     socketPath: memoryServer.socketPath,
                 },
+                ...(sshAgentInfo ? { sshAgent: sshAgentInfo } : {}),
+                ...(proxyInfo ? { proxy: proxyInfo } : {}),
             },
         };
         writeFileAtomic(servicesStateFile(), JSON.stringify(state, null, 2));
@@ -128,6 +191,9 @@ export async function runHappyServices(): Promise<void> {
         logger.info('[services] stopping');
         if (memoryServer) await memoryServer.close().catch(() => undefined);
         if (bridgeServer) await bridgeServer.close().catch(() => undefined);
+        if (servicesControlServer) await servicesControlServer.close().catch(() => undefined);
+        if (proxyRuntime) await proxyRuntime.stop().catch(() => undefined);
+        if (machineSshAgent) await machineSshAgent.close().catch(() => undefined);
         removeIfExists(bridgeStateFile());
         removeIfExists(servicesStateFile());
         if (releaseBridgeLock) releaseBridgeLock();

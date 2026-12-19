@@ -3,6 +3,7 @@ import { existsSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { MemoryService, MEMORY_PREAMBLE, memoryScopeInputFromSessionMetadata } from './service';
+import { GitMemoryJournal } from './gitJournal';
 import { resolveMemoryScope, type MemoryScopeInput } from './scope';
 import { MemoryStore } from './store';
 import { SYSTEM_SOURCE } from './model';
@@ -387,6 +388,41 @@ describe('MemoryService', () => {
         });
         persisted.flush();
         expect(existsSync(pendingPath)).toBe(false);
+    });
+
+    it('keeps the pending spool when Git commit fails and replays it later', () => {
+        const repoPath = tempRepo();
+        new GitMemoryJournal({ repoPath }).ensureRepository();
+        const pendingPath = join(mkdtempSync(join(tmpdir(), 'happy-memory-pending-fail-')), 'pending.jsonl');
+        const store = new MemoryStore({ now: () => 1_000 });
+        const session = store.reflectEntity({ baseType: 'session', key: 'pending-fail', type: 'Session' });
+        store.assert({
+            subjectId: session,
+            predicateName: 'core/note',
+            value: { kind: 'text', text: 'unsaved fact' },
+            source: { kind: 'agent', id: session },
+            scope: 'global',
+        });
+        const brokenGit = new GitMemoryJournal({
+            repoPath,
+            gitBin: existsSync('/usr/bin/false') ? '/usr/bin/false' : '/bin/false',
+        });
+        const service = new MemoryService({
+            store,
+            git: brokenGit,
+            pendingPath,
+            now: () => 1_000,
+        });
+        expect(() => service.flush()).toThrow();
+        expect(existsSync(pendingPath)).toBe(true);
+        expect(readFileSync(pendingPath, 'utf8')).toContain('unsaved fact');
+        expect(service.lastFlushErrorMessage).toBeTruthy();
+        expect(service.pendingSpoolEntries).toBe(store.journalEntries().length);
+
+        const recovered = MemoryService.open({ repoPath, pendingPath, now: () => 2_000 });
+        expect(recovered.graph().assertions.some((assertion) => assertion.value === 'unsaved fact')).toBe(true);
+        expect(existsSync(pendingPath)).toBe(false);
+        expect(recovered.pendingFlush).toBe(false);
     });
 
     it('flattens newlines in recalled labels and values so facts stay data lines', () => {

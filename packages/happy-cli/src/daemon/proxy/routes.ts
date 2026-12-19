@@ -7,8 +7,8 @@
  * machine-local fact: the relay has no business choosing one, and two machines may expose the
  * same route on different ports or not at all.
  *
- * The file is `$HAPPY_HOME_DIR/proxy-routes.json` and is read at daemon startup; changing it means
- * restarting the daemon, which is deliberate — a listener that quietly moved under a running
+ * The file is `$HAPPY_HOME_DIR/proxy-routes.json` and is read at local-services startup; changing it means
+ * restarting services, which is deliberate — a listener that quietly moved under a running
  * agent would turn a working route into a refused connection with no event between them.
  */
 import { existsSync, readFileSync } from 'node:fs';

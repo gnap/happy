@@ -121,6 +121,8 @@ function installMacServices(): void {
                 <string>${xmlEscape(process.env.HAPPY_PROJECT_ROOT ?? projectPath())}</string>
                 <key>PATH</key>
                 <string>${xmlEscape(launchdPath)}</string>
+                ${process.env.HAPPY_RELAY_URL ? `<key>HAPPY_RELAY_URL</key>
+                <string>${xmlEscape(process.env.HAPPY_RELAY_URL)}</string>` : ''}
             </dict>
             <key>RunAtLoad</key>
             <true/>
@@ -184,6 +186,7 @@ function installLinuxServices(): void {
             `HOME=${os.homedir()}`,
             `HAPPY_HOME_DIR=${homeDir}`,
             `HAPPY_PROJECT_ROOT=${process.env.HAPPY_PROJECT_ROOT ?? projectPath()}`,
+            ...(process.env.HAPPY_RELAY_URL ? [`HAPPY_RELAY_URL=${process.env.HAPPY_RELAY_URL}`] : []),
             `PATH=${process.env.PATH ?? '/usr/local/bin:/usr/bin:/bin'}`,
             '',
         ];

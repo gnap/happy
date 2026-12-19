@@ -18,6 +18,11 @@ import { getHappyCliLaunchSpec, spawnHappyCLI } from '@/utils/spawnHappyCLI';
 import { readBridgeState, stopBridge, waitForBridgeState } from '@/bridge/control';
 import { BRIDGE_PROTOCOL_VERSION } from '@/bridge/types';
 import { readServicesState } from '@/services/control';
+import {
+  getServicesProxyRoutes,
+  replaceServicesProxyRoutes,
+  setServicesProxyRoute,
+} from '@/services/controlClient';
 import { writeDaemonState, DaemonLocallyPersistedState, readDaemonState, acquireDaemonLock, releaseDaemonLock, readSettings, validateProfileForAgent, getProfileEnvironmentVariables, SandboxConfigSchema, PersistedSession, PendingSpawnSpec, migrateLegacySessionState } from '@/persistence';
 
 import { cleanupDaemonState, checkIfDaemonRunningAndCleanupStaleState } from './controlClient';
@@ -28,7 +33,7 @@ import { SessionStateSink, type MirroredSessionState } from './sessionStateSink'
 import { SessionExpectedStatusReconciler } from './sessionExpectedStatus';
 import { listSessionMirrors, removeSessionMirror, writeSessionMirror, type SessionMirrorRecord } from './sessionMirrorPersistence';
 import { loadSessionCreateRecord, removeSessionCreateRecord } from '@/api/sessionCreateRecord';
-import { closeSync, mkdirSync, openSync, readFileSync, readSync, statSync, writeFileSync } from 'fs';
+import { closeSync, existsSync, mkdirSync, openSync, readFileSync, readSync, statSync, writeFileSync } from 'fs';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { basename, dirname, extname, join, resolve } from 'path';
 import { projectPath } from '@/projectPath';
@@ -47,7 +52,6 @@ import { foldLifecycleSpecs, LifecycleLog, type LifecycleSpec } from './lifecycl
 import { replayToServer } from './lifecycleServerReplay';
 import { ACCOUNT_PROOF_WINDOW_MS } from './accountProof';
 import nacl from 'tweetnacl';
-import { startMachineSshAgent, writeMachineSshPublicKeyFile, type MachineSshAgentHandle } from '@/sshAgent/agent';
 import type { UpdateSessionBody } from '@slopus/happy-wire';
 import { versionStateOf } from './versionState';
 import { sessionTagOf, serverSessionIdForWebhook, persistedSessionForAddress } from './sessionTag';
@@ -72,7 +76,6 @@ import { startLanDiscovery, type LanDiscoveryHandle } from './lanDiscovery';
 import { ENDPOINT_PROTOCOL_VERSION, startEndpointPublisher, type EndpointPublisherHandle, type LanEndpoint } from './lanEndpoints';
 import { startRelayClient, type RelayClientHandle } from './relay/relayClient';
 import { createProfileVaultClient, vaultIdOf, type ProfileVaultClient, type VaultProfile } from './profileVault';
-import { startLocalProxy, type LocalProxyHandle } from './proxy/httpProxy';
 import { loadLocalRoutes } from './proxy/routes';
 import type { ProxyRoute } from './proxy/transport';
 import { directoryRows, type DirectorySession } from './relay/directory';
@@ -485,28 +488,9 @@ export async function startDaemon(): Promise<void> {
     const { credentials, machineId } = await authAndSetupMachineIfNeeded();
     logger.debug('[DAEMON RUN] Auth and machine setup complete');
 
-    // Per-machine Git SSH identity: derived from the machine key, exposed only through a local
-    // user-only agent socket. Sessions get SSH_AUTH_SOCK; no private key file lands in ~/.ssh.
-    let machineSshAgent: MachineSshAgentHandle | null = null;
-    if (credentials.encryption.type === 'dataKey') {
-      try {
-        machineSshAgent = await startMachineSshAgent({
-          socketPath: join(configuration.happyHomeDir, 'ssh-agent.sock'),
-          machineKey: credentials.encryption.machineKey,
-        });
-        const publicKeyPath = join(configuration.happyHomeDir, 'ssh-agent.pub');
-        writeMachineSshPublicKeyFile(publicKeyPath, machineSshAgent.identity);
-        logger.debug(
-          `[ssh-agent] listening at ${machineSshAgent.socketPath}`
-          + ` hostname=${machineSshAgent.identity.hostname}`
-          + ` fingerprint=${machineSshAgent.identity.fingerprint}`
-          + ` publicKey=${publicKeyPath}`
-        );
-      } catch (error) {
-        logger.warn('[ssh-agent] failed to start:', error);
-        machineSshAgent = null;
-      }
-    }
+    // Machine SSH identity is served by the independent local services process; sessions get
+    // its stable socket path while it exists, and daemon restarts do not invalidate it.
+    const sshAgentSocketPath = join(configuration.happyHomeDir, 'ssh-agent.sock');
 
     // The bridge is this machine's companion: present whenever the daemon is, independent of its
     // restarts. Start one only when nothing is already serving.
@@ -1681,12 +1665,8 @@ export async function startDaemon(): Promise<void> {
     const sessionScopeMode = resolveSessionScopeMode();
     logger.info(`[DAEMON RUN] Session spawn backend: ${sessionScopeMode.enabled ? `systemd scope (${sessionScopeMode.slice})` : `direct (${sessionScopeMode.reason})`}`);
 
-    /** Route per session token, filled by the session when it resolves its profile. */
+    /** Mirror of session proxy routes, forwarded to the local services proxy process. */
     const proxyRoutes = new Map<string, ProxyRoute>();
-    /** The loopback HTTP proxy sessions are pointed at; started below, beside the control server. */
-    let localProxy: LocalProxyHandle | null = null;
-    /** One fixed-port listener per named relay route, from the machine's own configuration. */
-    const routeProxies: LocalProxyHandle[] = [];
 
     // Spawn a new session (sessionId reserved for future --resume functionality)
     const spawnSessionOnce = async (options: SpawnSessionOptions): Promise<SpawnSessionResult> => {
@@ -1848,21 +1828,24 @@ export async function startDaemon(): Promise<void> {
 
         // One loopback proxy URL per session process, minted even when no profile names a hop
         // yet: a profile can switch to one on a later message, and the process must already know
-        // where its proxy is by then. The token is the only thing that ties a request back to
-        // this session, and the daemon learns the route from the session itself.
-        if (localProxy) {
+        // where its proxy is by then. The proxy itself lives in local services so daemon restarts
+        // do not close the port; the token ties a request back to this session.
+        const proxyPort = readServicesState()?.modules.proxy?.port;
+        if (proxyPort) {
           const token = randomBytes(16).toString('hex');
-          extraEnv.HAPPY_LOCAL_PROXY_URL = `http://${token}@127.0.0.1:${localProxy.port}`;
+          extraEnv.HAPPY_LOCAL_PROXY_URL = `http://${token}@127.0.0.1:${proxyPort}`;
           // Only a profile that opts in uses the relay; otherwise the daemon dials the hop from
           // this machine, which is what a profile naming a reachable hop always did.
           const viaRelay = options.proxyViaRelay ?? localProfileViaRelay ?? false;
           extraEnv.HAPPY_PROXY_VIA_RELAY = viaRelay ? '1' : '0';
+        } else {
+          logger.warn('[DAEMON RUN] Local services proxy is not running; sessions will have no HTTP proxy URL');
         }
 
-        // The daemon-owned machine SSH agent. Set after profile env so a profile cannot redirect
+        // Local services' machine SSH agent. Set after profile env so a profile cannot redirect
         // sessions to a different agent socket. Everything else follows the user's SSH config.
-        if (machineSshAgent) {
-          extraEnv.SSH_AUTH_SOCK = machineSshAgent.socketPath;
+        if (existsSync(sshAgentSocketPath)) {
+          extraEnv.SSH_AUTH_SOCK = sshAgentSocketPath;
         }
 
         // Minted here rather than in the child, so the session has a name before its process
@@ -3891,41 +3874,35 @@ export async function startDaemon(): Promise<void> {
       }
     };
 
-    // Starts before the control server that can spawn a session, because the proxy URL has to be
-    // in that session's environment from its very first moment. A profile can name a hop on a
-    // later message too, and the process must already have the URL by then.
-    try {
-      localProxy = await startLocalProxy({
-        getRoute: (token) => proxyRoutes.get(token) ?? null,
-        relay: () => relayClient,
-      });
-      logger.debug(`[DAEMON RUN] Session proxy listening on 127.0.0.1:${localProxy.port}`);
-    } catch (error) {
-      // Not fatal: a session whose profile names a hop refuses its requests instead of dialling
-      // the hop directly, which is the safe half of the feature and no worse than no proxy.
-      logger.warn('[DAEMON RUN] Session proxy not started; SOCKS5 profiles will be refused', { error: String(error) });
-    }
-
-    // Named routes, on the fixed ports this machine assigned them. These belong to no session:
-    // any process that points at the port uses the route, and a route that fails to start is
-    // reported and skipped rather than taking the others down.
-    for (const route of localRouteConfig) {
-      try {
-        routeProxies.push(await startLocalProxy({
-          fixedRoute: {
-            relayRoute: route.name,
-            viaRelay: true,
-            label: `route:${route.name}`,
-            ...(route.only ? { only: route.only } : {}),
-          },
-          port: route.port,
-          relay: () => relayClient,
-        }));
-        logger.debug(`[DAEMON RUN] Route "${route.name}" listening on 127.0.0.1:${route.port}`);
-      } catch (error) {
-        logger.warn(`[DAEMON RUN] Route "${route.name}" not started on port ${route.port}`, { error: String(error) });
+    // Proxy route mirror sync with local services: seed from services after a daemon restart,
+    // and push the mirror back after a services restart so live sessions keep their routes.
+    let lastProxyServicesPid: number | null | undefined;
+    let proxyRouteSyncTimer: ReturnType<typeof setInterval> | null = null;
+    const syncProxyRoutesWithServices = async (): Promise<void> => {
+      const state = readServicesState();
+      if (!state?.modules.proxy) return;
+      if (lastProxyServicesPid === state.pid) return;
+      lastProxyServicesPid = state.pid;
+      const remote = await getServicesProxyRoutes();
+      if (remote) {
+        for (const [token, route] of Object.entries(remote)) {
+          if (!proxyRoutes.has(token)) proxyRoutes.set(token, route);
+        }
+        if (proxyRoutes.size > MAX_PROXY_ROUTES) {
+          for (const token of [...proxyRoutes.keys()].slice(0, proxyRoutes.size - MAX_PROXY_ROUTES)) {
+            proxyRoutes.delete(token);
+          }
+        }
       }
-    }
+      const pushed = await replaceServicesProxyRoutes(Object.fromEntries(proxyRoutes));
+      if (!pushed) {
+        logger.debug('[DAEMON RUN] Could not sync proxy routes to local services');
+        lastProxyServicesPid = undefined;
+      }
+    };
+    void syncProxyRoutesWithServices();
+    proxyRouteSyncTimer = setInterval(() => { void syncProxyRoutesWithServices(); }, 5_000);
+    proxyRouteSyncTimer.unref?.();
 
     /**
      * Memory is served by the merged local services process (`happy services serve`). The daemon
@@ -4099,22 +4076,29 @@ export async function startDaemon(): Promise<void> {
       onProxyConfig: (token, config) => {
         if (!config) {
           proxyRoutes.delete(token);
+          void setServicesProxyRoute(token, null).then((ok) => {
+            if (!ok) logger.debug('[DAEMON RUN] Could not clear proxy route in local services');
+          });
           return;
         }
         // Sessions re-register on every message, so recency is liveness: the eviction order
         // below only ever discards routes whose session has stopped reporting.
-        proxyRoutes.delete(token);
-        proxyRoutes.set(token, {
+        const route: ProxyRoute = {
           // Absent when the profile names no hop: the relay dials the target itself.
           ...(config.socks5 ? { socks5: config.socks5 } : {}),
           viaRelay: config.viaRelay,
           ...(config.only && config.only.length > 0 ? { only: config.only } : {}),
           ...(config.label ? { label: config.label } : {}),
-        });
+        };
+        proxyRoutes.delete(token);
+        proxyRoutes.set(token, route);
         if (proxyRoutes.size > MAX_PROXY_ROUTES) {
           const oldest = proxyRoutes.keys().next().value;
           if (oldest !== undefined) proxyRoutes.delete(oldest);
         }
+        void setServicesProxyRoute(token, route).then((ok) => {
+          if (!ok) logger.debug('[DAEMON RUN] Could not set proxy route in local services');
+        });
       },
     });
 
@@ -5364,6 +5348,9 @@ export async function startDaemon(): Promise<void> {
               relayUrl: configuration.relayUrl,
               machineKey: credentials.encryption.machineKey,
               lanPort: started.port,
+              // The local services proxy owns the egress lanes now; the daemon control lane
+              // carries directory/App routes only, avoiding slot/replace conflicts.
+              egressLanes: 0,
               // What the relay's directory says about this machine, so an App can list this
               // machine's sessions without asking it, or holding a connection to it. Narrowed to
               // the directory's own fields on this side: see `sessionDirectory`.
@@ -6089,17 +6076,13 @@ export async function startDaemon(): Promise<void> {
       // Withdraw the advertisement before the listener goes away, so peers do not keep a
       // stale record pointing at a closed port.
       endpointPublisher?.stop();
-      await localProxy?.stop().catch(() => undefined);
-      localProxy = null;
-      await Promise.all(routeProxies.map((proxy) => proxy.stop().catch(() => undefined)));
-      routeProxies.length = 0;
+      if (proxyRouteSyncTimer) clearInterval(proxyRouteSyncTimer);
+      proxyRouteSyncTimer = null;
       relayClient?.stop();
       await federationService?.stop().catch(() => undefined);
       federationService = null;
       await lanDiscovery?.stop().catch(() => undefined);
       await lanServer?.stop().catch(() => undefined);
-      await machineSshAgent?.close().catch(() => undefined);
-      machineSshAgent = null;
       sidecarHub?.stop();
       sidecarHub = null;
       await cleanupDaemonState();

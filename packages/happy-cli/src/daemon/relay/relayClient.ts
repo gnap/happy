@@ -41,6 +41,13 @@ export type RelayClientOptions = {
   onVaultUpdated?: () => void;
   minBackoffMs?: number;
   maxBackoffMs?: number;
+  /** Number of egress lanes this client opens (defaults to HAPPY_RELAY_EGRESS_LANES / 2). */
+  egressLanes?: number;
+  /**
+   * Egress-only client: no control connection, no directory/App routes; only egress lanes.
+   * Used by the local services proxy process so it never replaces the daemon's control lane.
+   */
+  egressOnly?: boolean;
 };
 
 export type RelayClientHandle = {
@@ -166,6 +173,7 @@ export function startRelayClient(options: RelayClientOptions): RelayClientHandle
   const identity = deriveRelayIdentity(options.machineKey);
   const minBackoff = options.minBackoffMs ?? 1_000;
   const maxBackoff = options.maxBackoffMs ?? 60_000;
+  const laneCount = options.egressLanes ?? EGRESS_LANES;
   const control = options.relayUrl.replace(/\/+$/, '').replace(/^http/, 'ws') + '/daemon';
   let stopped = false;
   let connected = false;
@@ -439,8 +447,8 @@ export function startRelayClient(options: RelayClientOptions): RelayClientHandle
         // request no longer queues another stream's open behind itself.
         if (Array.isArray(features) && features.includes('egress-pool') && !egressPool) {
           egressPool = true;
-          logger.debug(`[relay] egress pool armed: ${EGRESS_LANES} lane(s) beside the control connection`);
-          for (let slot = 0; slot < EGRESS_LANES; slot++) connectEgressLane(slot);
+          logger.debug(`[relay] egress pool armed: ${laneCount} lane(s) beside the control connection`);
+          for (let slot = 0; slot < laneCount; slot++) connectEgressLane(slot);
         }
         if (directoryTimer === null) {
           directoryTimer = setInterval(publishDirectory, DIRECTORY_PUBLISH_INTERVAL_MS);
@@ -579,7 +587,7 @@ export function startRelayClient(options: RelayClientOptions): RelayClientHandle
       } else if (msg.t === 'ok') {
         lane.ready = true;
         lane.backoff = minBackoff;
-        logger.debug(`[relay] egress lane#${slot} registered (pool=${EGRESS_LANES})`);
+        logger.debug(`[relay] egress lane#${slot} registered (pool=${laneCount})`);
         const features: unknown = (msg as { features?: unknown }).features;
         if (Array.isArray(features) && features.includes('ping') && lane.ping === null) {
           lane.ping = setInterval(() => {
@@ -619,7 +627,13 @@ export function startRelayClient(options: RelayClientOptions): RelayClientHandle
     ws.onerror = () => { /* onclose follows */ };
   };
 
-  connect();
+  if (options.egressOnly) {
+    // No control registration: open the egress lanes directly under our own slots. The daemon
+    // opens zero egress lanes, so these do not replace its control connection or data lanes.
+    for (let slot = 0; slot < laneCount; slot++) connectEgressLane(slot);
+  } else {
+    connect();
+  }
 
   return {
     identity,

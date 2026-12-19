@@ -14,5 +14,14 @@ export type HappyServicesState = {
         memory: {
             socketPath: string;
         };
+        sshAgent?: {
+            socketPath: string;
+            publicKeyPath: string;
+            fingerprint: string;
+        };
+        proxy?: {
+            port: number;
+            namedRoutes: string[];
+        };
     };
 };
