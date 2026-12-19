@@ -44,6 +44,8 @@ export const MEMORY_PREAMBLE = [
     'Use memory_context to read the current scoped facts, memory_search to look up an entity or fact,',
     'memory_remember to record a durable fact with evidence, and memory_retract to retract a wrong fact.',
     'Prefer recording facts about the repository, worktree, and project entities you are working on.',
+    'Facts default to the current session scope; pass the repository or worktree scope from Current memory scope',
+    'to memory_remember when the fact should be shared across sessions and machines.',
 ].join('\n');
 
 export type MemoryContextOptions = {

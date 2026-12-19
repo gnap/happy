@@ -324,13 +324,13 @@ export function createHappyPlatformTools(options: HappyPlatformToolsOptions): An
     const memoryRememberTool = memory
         ? textTool(
             'memory_remember',
-            'Record a durable fact in shared project memory. subjectId is an entity id from memory_context/memory_search; predicate is a predicate name (core/note or team/foo) or id; value is a string/number/boolean, entity link, or typed object; evidence explains why it is true. Prefer repository/worktree entities for shared facts; pass scope to choose a visible scope. For a new predicate pass valueType (and cardinality, default one).',
+            'Record a durable fact in shared project memory. subjectId is an entity id from memory_context/memory_search; predicate is a predicate name (core/note or team/foo) or id; value is a string/number/boolean, entity link, or typed object; evidence explains why it is true. Prefer repository/worktree entities and pass the repository/worktree scope from Current memory scope for facts meant to be shared; the default scope is session-local. For a new predicate pass valueType (and cardinality, default one).',
             Type.Object({
                 subjectId: Type.String({ description: 'Entity id the fact is about' }),
                 predicate: Type.String({ description: 'Predicate name or id' }),
                 value: Type.Any({ description: 'Fact value: string, number, boolean, entity link or typed value object' }),
                 evidence: Type.Optional(Type.String({ description: 'Why this fact is true' })),
-                scope: Type.Optional(Type.String({ description: 'Scope id; defaults to nearest' })),
+                scope: Type.Optional(Type.String({ description: 'Scope id; defaults to the session scope; pass a shared scope for cross-session facts' })),
                 valueType: Type.Optional(Type.Union([
                     Type.Literal('text'),
                     Type.Literal('number'),

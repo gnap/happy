@@ -429,8 +429,9 @@ export async function startHappyServer(getSession: GetSessionClient, options?: S
                 'Record a durable fact in shared project memory. subjectId is an entity id from memory_context '
                 + 'or memory_search; predicate is a predicate name (for example core/note or team/plan) or id; '
                 + 'value is a string/number/boolean, an entity link, or a typed {kind,...} value; evidence explains '
-                + 'why it is true. Prefer repository/worktree entities for facts meant to be shared; pass scope '
-                + 'to choose a visible scope. For a new predicate pass valueType (and cardinality, default one).',
+                + 'why it is true. Prefer repository/worktree entities and pass the repository/worktree scope '
+                + 'from Current memory scope for facts meant to be shared; the default scope is session-local. '
+                + 'For a new predicate pass valueType (and cardinality, default one).',
             title: 'Remember Memory Fact',
             annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
             inputSchema: {
@@ -438,7 +439,7 @@ export async function startHappyServer(getSession: GetSessionClient, options?: S
                 predicate: z.string().describe('Predicate name (non-namespaced ids allowed for built-ins) or id'),
                 value: z.any().describe('Fact value: string, number, boolean, entity link or typed value object'),
                 evidence: z.string().optional().describe('Why this fact is true (message, file, command, URL, note)'),
-                scope: z.string().optional().describe('Scope id (session/repository/worktree/...); defaults to nearest'),
+                scope: z.string().optional().describe('Scope id (repository/worktree/...); defaults to the session scope; pass a shared scope for cross-session facts'),
                 valueType: z.enum(['text', 'number', 'boolean', 'timestamp', 'json', 'entity']).optional().describe('Value type when defining a new predicate'),
                 cardinality: z.enum(['one', 'many']).optional().describe('Cardinality when defining a new predicate (default one)'),
                 description: z.string().optional().describe('Description when defining a new predicate'),
