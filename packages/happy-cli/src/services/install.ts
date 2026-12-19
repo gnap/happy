@@ -57,8 +57,16 @@ function resolveDaemonIdentity(happyHomeDir: string): { user: string; group: str
     }
     const user = process.env.HAPPY_DAEMON_USER
         ?? execFileSync('id', ['-un', String(uid)], { encoding: 'utf8' }).trim();
-    const group = process.env.HAPPY_DAEMON_GROUP
-        ?? execFileSync('id', ['-gn', String(gid)], { encoding: 'utf8' }).trim();
+    let group = process.env.HAPPY_DAEMON_GROUP;
+    if (!group && process.platform === 'darwin') {
+        // macOS `id -gn <gid>` treats the numeric gid as a user name; look the group up
+        // through the directory service instead.
+        try {
+            const out = execFileSync('dscacheutil', ['-q', 'group', '-a', 'gid', String(gid)], { encoding: 'utf8' });
+            group = /^name:\s*(.+)$/m.exec(out)?.[1]?.trim() || undefined;
+        } catch { /* fall through to id */ }
+    }
+    group = group ?? execFileSync('id', ['-gn', String(gid)], { encoding: 'utf8' }).trim();
     return { user, group, uid };
 }
 
