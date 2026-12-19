@@ -825,6 +825,12 @@ export const ca: TranslationStructure = {
     },
 
     settingsAccount: {
+        memory: "Memòria",
+        memoryGitRemote: "Repositori Git remot de memòria",
+        memoryGitRemoteNotSet: "No configurat",
+        memoryGitRemotePromptMessage: "URL SSH de Git utilitzada per sincronitzar la memòria del projecte entre màquines. Deixa-ho buit per netejar-ho.",
+        memoryGitRemotePlaceholder: "git@ssh.bitbucket.org:workspace/repo.git",
+        memoryGitRemoteFooter: "Es guarda a la configuració del compte i es comparteix amb les màquines aparellades.",
         // Account settings screen
         accountInformation: 'Informació del compte',
         status: 'Estat',

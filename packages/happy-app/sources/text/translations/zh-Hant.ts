@@ -826,6 +826,12 @@ export const zhHant: TranslationStructure = {
     },
 
     settingsAccount: {
+        memory: "記憶",
+        memoryGitRemote: "記憶 Git 遠端倉庫",
+        memoryGitRemoteNotSet: "未設定",
+        memoryGitRemotePromptMessage: "用於跨機器同步專案記憶的 Git SSH 網址。留空以清除。",
+        memoryGitRemotePlaceholder: "git@ssh.bitbucket.org:workspace/repo.git",
+        memoryGitRemoteFooter: "儲存在帳號設定中，並同步給已配對的機器。",
         // Account settings screen
         accountInformation: '帳戶資訊',
         status: '狀態',

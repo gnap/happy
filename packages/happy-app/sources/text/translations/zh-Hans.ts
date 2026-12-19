@@ -827,6 +827,12 @@ export const zhHans: TranslationStructure = {
     },
 
     settingsAccount: {
+        memory: "记忆",
+        memoryGitRemote: "记忆 Git 远程仓库",
+        memoryGitRemoteNotSet: "未配置",
+        memoryGitRemotePromptMessage: "用于跨机器同步项目记忆的 Git SSH 地址。留空以清除。",
+        memoryGitRemotePlaceholder: "git@ssh.bitbucket.org:workspace/repo.git",
+        memoryGitRemoteFooter: "保存在账号设置中，并同步给已配对的机器。",
         // Account settings screen
         accountInformation: '账户信息',
         status: '状态',

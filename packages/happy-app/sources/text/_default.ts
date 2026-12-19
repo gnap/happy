@@ -820,6 +820,12 @@ export const en = {
 
     settingsAccount: {
         // Account settings screen
+        memory: 'Memory',
+        memoryGitRemote: 'Memory Git Remote',
+        memoryGitRemoteNotSet: 'Not configured',
+        memoryGitRemotePromptMessage: 'Git SSH URL used to sync project memory across machines. Leave empty to clear.',
+        memoryGitRemotePlaceholder: 'git@ssh.bitbucket.org:workspace/repo.git',
+        memoryGitRemoteFooter: 'Stored in your account settings and shared with paired machines.',
         accountInformation: 'Account Information',
         status: 'Status',
         statusActive: 'Active',

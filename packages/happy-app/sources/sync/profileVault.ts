@@ -33,6 +33,8 @@ export type VaultPayload = {
     profiles: VaultProfile[];
     /** Daemon tag -> vault public key the wraps were built for; lets republish be idempotent. */
     machineKeys?: Record<string, string>;
+    /** Account-level Git remote for memory sync; absent in older snapshots. */
+    memoryGitRemote?: string | null;
     publishedAt: number;
 };
 
@@ -166,6 +168,7 @@ export function profileSnapshot(profiles: readonly AIBackendProfile[]): VaultPro
 
 export type BuildVaultSnapshotOptions = {
     profiles: readonly AIBackendProfile[];
+    memoryGitRemote?: string | null;
     settingsVersion: number;
     accountSigningSecret: Uint8Array;
     accountBoxPublicKey: Uint8Array;
@@ -210,6 +213,7 @@ export async function buildVaultSnapshot(
         sourceSettingsVersion: options.settingsVersion,
         profiles,
         machineKeys,
+        memoryGitRemote: normalizeMemoryGitRemote(options.memoryGitRemote),
         publishedAt: now,
     };
     const dek = crypto.randomBytes(32);
@@ -252,6 +256,10 @@ export async function buildVaultSnapshot(
     };
 }
 
+export function normalizeMemoryGitRemote(value: unknown): string | null {
+    return typeof value === 'string' && value.trim().length > 0 ? value.trim() : null;
+}
+
 function canonicalVaultProfiles(profiles: readonly VaultProfile[]): string {
     return JSON.stringify([...profiles].sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0)));
 }
@@ -292,12 +300,14 @@ export function decideVaultConflict(input: {
  * the snapshot without a daemon key.
  */
 export function vaultSnapshotMatchesLocal(input: {
-    payload: Pick<VaultPayload, 'profiles' | 'machineKeys'>;
+    payload: Pick<VaultPayload, 'profiles' | 'machineKeys' | 'memoryGitRemote'>;
     envelope: Pick<VaultEnvelope, 'wraps'>;
     profiles: readonly VaultProfile[];
     machineKeys: Record<string, string>;
+    memoryGitRemote?: string | null;
 }): boolean {
     if (!vaultProfilesEqual(input.payload.profiles, input.profiles)) return false;
+    if (normalizeMemoryGitRemote(input.payload.memoryGitRemote) !== normalizeMemoryGitRemote(input.memoryGitRemote)) return false;
     const remoteKeys = input.payload.machineKeys ?? {};
     if (Object.keys(remoteKeys).length !== Object.keys(input.machineKeys).length) return false;
     if (!Object.entries(input.machineKeys).every(([tag, key]) => remoteKeys[tag] === key)) return false;
@@ -321,12 +331,14 @@ export function vaultSnapshotMatchesLocal(input: {
  * the relay snapshot are left in place until profiles actually change.
  */
 export function vaultSnapshotCoversLocal(input: {
-    payload: Pick<VaultPayload, 'profiles' | 'machineKeys'>;
+    payload: Pick<VaultPayload, 'profiles' | 'machineKeys' | 'memoryGitRemote'>;
     envelope: Pick<VaultEnvelope, 'wraps'>;
     profiles: readonly VaultProfile[];
     machineKeys: Record<string, string>;
+    memoryGitRemote?: string | null;
 }): boolean {
     if (!vaultProfilesEqual(input.payload.profiles, input.profiles)) return false;
+    if (normalizeMemoryGitRemote(input.payload.memoryGitRemote) !== normalizeMemoryGitRemote(input.memoryGitRemote)) return false;
     if (!input.envelope.wraps.some((wrap) => wrap.kind === 'account')) return false;
     const remoteKeys = input.payload.machineKeys ?? {};
     const localEntries = Object.entries(input.machineKeys);

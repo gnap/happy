@@ -835,6 +835,12 @@ export const ru: TranslationStructure = {
     },
 
     settingsAccount: {
+        memory: "Память",
+        memoryGitRemote: "Git-remote памяти",
+        memoryGitRemoteNotSet: "Не настроено",
+        memoryGitRemotePromptMessage: "Git SSH URL для синхронизации памяти проекта между машинами. Оставьте пустым, чтобы очистить.",
+        memoryGitRemotePlaceholder: "git@ssh.bitbucket.org:workspace/repo.git",
+        memoryGitRemoteFooter: "Хранится в настройках аккаунта и передаётся связанным машинам.",
         // Account settings screen
         accountInformation: 'Информация об аккаунте',
         status: 'Статус',

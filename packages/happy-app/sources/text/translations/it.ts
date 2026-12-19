@@ -958,6 +958,12 @@ export const it: TranslationStructure = {
     },
 
     settingsAccount: {
+        memory: "Memoria",
+        memoryGitRemote: "Repository Git remoto della memoria",
+        memoryGitRemoteNotSet: "Non configurato",
+        memoryGitRemotePromptMessage: "URL SSH Git usato per sincronizzare la memoria del progetto tra macchine. Lascia vuoto per rimuoverlo.",
+        memoryGitRemotePlaceholder: "git@ssh.bitbucket.org:workspace/repo.git",
+        memoryGitRemoteFooter: "Salvato nelle impostazioni dell'account e condiviso con le macchine associate.",
         // Account settings screen
         accountInformation: 'Informazioni account',
         status: 'Stato',

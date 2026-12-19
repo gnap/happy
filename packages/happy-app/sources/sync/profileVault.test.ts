@@ -244,19 +244,24 @@ describe('App profile vault publishing', () => {
         const machine = machineRecipient('tag-a', crypto);
         const built = await buildVaultSnapshot({
             profiles: [profile],
+            memoryGitRemote: 'git@ssh.bitbucket.org:gnap/mymemory.git',
             settingsVersion: 3,
             accountSigningSecret: accountSignSeed,
             accountBoxPublicKey: accountBox.publicKey,
             machines: [machine.recipient],
             expectedVersion: 0,
         }, crypto);
+        expect(built.payload.memoryGitRemote).toBe('git@ssh.bitbucket.org:gnap/mymemory.git');
         const local = {
             payload: built.payload,
             envelope: built.snapshot.envelope,
             profiles: built.payload.profiles,
             machineKeys: built.payload.machineKeys!,
+            memoryGitRemote: 'git@ssh.bitbucket.org:gnap/mymemory.git',
         };
         expect(vaultSnapshotMatchesLocal(local)).toBe(true);
+        expect(vaultSnapshotMatchesLocal({ ...local, memoryGitRemote: null })).toBe(false);
+        expect(vaultSnapshotMatchesLocal({ ...local, memoryGitRemote: '  git@ssh.bitbucket.org:gnap/mymemory.git  ' })).toBe(true);
         expect(vaultSnapshotMatchesLocal({
             ...local,
             profiles: [{ ...built.payload.profiles[0], environmentVariables: { ANTHROPIC_MODEL: 'changed' } }],

@@ -30,6 +30,7 @@ export default React.memo(() => {
     const [showSecret, setShowSecret] = useState(false);
     const [copiedRecently, setCopiedRecently] = useState(false);
     const [analyticsOptOut, setAnalyticsOptOut] = useSettingMutable('analyticsOptOut');
+    const [memoryGitRemote, setMemoryGitRemote] = useSettingMutable('memoryGitRemote');
     const { connectAccount, isLoading: isConnecting } = useConnectAccount();
     const profile = useProfile();
 
@@ -88,6 +89,21 @@ export default React.memo(() => {
         } catch (error) {
             Modal.alert(t('common.error'), t('settingsAccount.secretKeyCopyFailed'));
         }
+    };
+
+    const handleEditMemoryGitRemote = async () => {
+        const value = await Modal.prompt(
+            t('settingsAccount.memoryGitRemote'),
+            t('settingsAccount.memoryGitRemotePromptMessage'),
+            {
+                defaultValue: memoryGitRemote ?? '',
+                placeholder: t('settingsAccount.memoryGitRemotePlaceholder'),
+                confirmText: t('common.save'),
+            },
+        );
+        if (value === null) return;
+        const trimmed = value.trim();
+        setMemoryGitRemote(trimmed.length > 0 ? trimmed : null);
     };
 
     const handleLogout = async () => {
@@ -215,6 +231,20 @@ export default React.memo(() => {
                         </ItemGroup>
                     );
                 })()}
+
+                {/* Memory Section */}
+                <ItemGroup
+                    title={t('settingsAccount.memory')}
+                    footer={t('settingsAccount.memoryGitRemoteFooter')}
+                >
+                    <Item
+                        testID="settings-account-memory-remote"
+                        title={t('settingsAccount.memoryGitRemote')}
+                        subtitle={memoryGitRemote ?? t('settingsAccount.memoryGitRemoteNotSet')}
+                        icon={<Ionicons name="git-network-outline" size={29} color="#5856D6" />}
+                        onPress={handleEditMemoryGitRemote}
+                    />
+                </ItemGroup>
 
                 {/* Backup Section */}
                 <ItemGroup
