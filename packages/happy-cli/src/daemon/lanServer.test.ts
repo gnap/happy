@@ -56,7 +56,7 @@ function signed(path: string, init: { token?: string; body?: unknown } = {}) {
     const queryPath = isFile || isDiff || isFolder || isPreview
         ? (isPreview ? bodyPath : new URLSearchParams(path.split('?')[1]).get('path') ?? '')
         : '';
-    const operation = isFile
+    let operation = isFile
         ? 'file'
         : isFolder
             ? 'folder'
@@ -81,7 +81,7 @@ function signed(path: string, init: { token?: string; body?: unknown } = {}) {
                                                 : 'control';
     // A spawn has no session: the proof names the directory, which is the part of the request
     // that decides what happens on disk.
-    const target = isSpawn
+    let target = isSpawn
         ? (init.body && typeof (init.body as { directory?: unknown }).directory === 'string'
             ? String((init.body as { directory: string }).directory)
             : '-')
@@ -90,6 +90,26 @@ function signed(path: string, init: { token?: string; body?: unknown } = {}) {
             : isToolContent
                 ? path.split('/tool-content/')[1] ? `${sessionId}:${path.split('/tool-content/')[1]}` : '-'
                 : sessionId;
+    if (path === '/v0/memory/assertions') {
+        const subjectId = init.body && typeof (init.body as { subjectId?: unknown }).subjectId === 'string'
+            ? String((init.body as { subjectId: string }).subjectId).trim()
+            : '';
+        operation = 'memory-assert';
+        target = subjectId || '-';
+    } else if (path === '/v0/memory/retract') {
+        const assertionId = init.body && typeof (init.body as { assertionId?: unknown }).assertionId === 'string'
+            ? String((init.body as { assertionId: string }).assertionId).trim()
+            : '';
+        operation = 'memory-retract';
+        target = assertionId || '-';
+    } else if (path === '/v0/memory/entities') {
+        const body = init.body && typeof init.body === 'object' ? init.body as { key?: unknown; type?: unknown; name?: unknown } : {};
+        const key = typeof body.key === 'string' ? body.key.trim() : '';
+        const type = typeof body.type === 'string' ? body.type.trim() : '';
+        const name = typeof body.name === 'string' ? body.name.trim() : '';
+        operation = 'memory-entity';
+        target = key || (type && name ? `${type}:${name}` : '-');
+    }
     const message = accountProofMessage({ operation, target, nonce, at, bodyDigest: '' });
     return {
         method: isToolContent || isFile || isFolder || isListing || isDiff ? 'GET' : 'POST',
@@ -1786,5 +1806,98 @@ describe('v0 memory routes', () => {
         const token = await getToken();
         expect((await fetch(url('/v0/memory/graph'), authorized(token))).status).toBe(404);
         expect((await fetch(url('/v0/memory/entities/session%3Aabc'), authorized(token))).status).toBe(404);
+    });
+
+    it('authors v0 memory writes with the token and account proof and returns the service shape', async () => {
+        const writes: unknown[] = [];
+        const entities: unknown[] = [];
+        memoryHandler = {
+            graph: () => graph,
+            entityDetail: (id) => (id === 'session:abc' ? detail : undefined),
+            request: async (body) => {
+                writes.push(body);
+                return body.request && typeof body.request === 'object' && (body.request as { op?: string }).op === 'retract'
+                    ? { ok: true, retracted: true }
+                    : { ok: true, assertion: { id: 'assertion-1', subjectId: 'session:abc' } };
+            },
+            createEntity: async (body) => {
+                entities.push(body);
+                return { ok: true, entity: { id: 'entity-1', types: [body.type], name: body.name } };
+            },
+        };
+        await start();
+        const token = await getToken();
+        const longValue = 'x'.repeat(5_000);
+        const assertionBody = {
+            sessionId: 'sess-1',
+            subjectId: 'session:abc',
+            predicate: 'core/note',
+            value: longValue,
+            evidence: 'lan write',
+            source: { kind: 'user', id: 'lan-tester' },
+        };
+
+        expect((await fetch(url('/v0/memory/assertions'), {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify(assertionBody),
+        })).status).toBe(401);
+        expect((await fetch(url('/v0/memory/assertions'), {
+            method: 'POST',
+            headers: { ...authorized(token).headers, 'content-type': 'application/json' },
+            body: JSON.stringify(assertionBody),
+        })).status).toBe(403);
+
+        const assertionResponse = await fetch(url('/v0/memory/assertions'), signed('/v0/memory/assertions', {
+            token,
+            body: assertionBody,
+        }));
+        expect(assertionResponse.status).toBe(200);
+        expect(await assertionResponse.json()).toMatchObject({ ok: true, assertion: { id: 'assertion-1' } });
+        expect(writes[0]).toMatchObject({
+            sessionId: 'sess-1',
+            source: { kind: 'user', id: 'lan-tester' },
+            request: {
+                op: 'remember',
+                subjectId: 'session:abc',
+                predicateName: 'core/note',
+                value: { kind: 'text', text: longValue },
+            },
+        });
+
+        const entityResponse = await fetch(url('/v0/memory/entities'), signed('/v0/memory/entities', {
+            token,
+            body: { sessionId: 'sess-1', key: 'lan-note', type: 'Note', name: 'LAN Note' },
+        }));
+        expect(entityResponse.status).toBe(200);
+        expect(await entityResponse.json()).toMatchObject({ ok: true, entity: { id: 'entity-1', name: 'LAN Note' } });
+        expect(entities[0]).toMatchObject({ sessionId: 'sess-1', key: 'lan-note', type: 'Note', name: 'LAN Note' });
+
+        const retractResponse = await fetch(url('/v0/memory/retract'), signed('/v0/memory/retract', {
+            token,
+            body: { sessionId: 'sess-1', assertionId: 'assertion-1', evidence: 'done' },
+        }));
+        expect(retractResponse.status).toBe(200);
+        expect(await retractResponse.json()).toEqual({ ok: true, retracted: true });
+
+        const invalidResponse = await fetch(url('/v0/memory/assertions'), signed('/v0/memory/assertions', {
+            token,
+            body: { sessionId: 'sess-1' },
+        }));
+        expect(invalidResponse.status).toBe(400);
+    });
+
+    it('answers 404 for memory writes when this daemon only serves reads', async () => {
+        memoryHandler = {
+            graph: () => graph,
+            entityDetail: (id) => (id === 'session:abc' ? detail : undefined),
+        };
+        await start();
+        const token = await getToken();
+        const response = await fetch(url('/v0/memory/assertions'), signed('/v0/memory/assertions', {
+            token,
+            body: { sessionId: 'sess-1', subjectId: 'session:abc', predicate: 'core/note', value: 'x' },
+        }));
+        expect(response.status).toBe(404);
     });
 });

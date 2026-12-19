@@ -30,6 +30,13 @@ import type { SessionLogEntry } from '@/api/sessionLog';
 import type { SessionLifecycleResult } from './types';
 import type { SessionCondition, SessionDesiredLifecycle, SessionDivergence, SessionPhase } from './sessionStatus';
 import { legacyLifecycleEnabled } from './legacySurface';
+import {
+  handleMemoryV0Assertion,
+  handleMemoryV0Entity,
+  handleMemoryV0Retract,
+  memoryV0ProofTarget,
+  type MemoryV0Memory,
+} from './memoryV0Write';
 
 /** How long an issued bearer token stays valid. Short because it travels over cleartext. */
 const TOKEN_TTL_MS = 90_000;
@@ -487,13 +494,16 @@ export type LanServerOptions = {
     peer: (body: unknown) => Promise<{ status: number; body: unknown }>;
   };
   /**
-   * Read-only v0 project memory surface. `GET /v0/memory/graph` and
-   * `GET /v0/memory/entities/:id` are authenticated with the same bearer token as the LAN API,
-   * and the live socket carries `memory.changed` events with the new decimal revision.
+   * v0 project memory surface. Reads and writes are authenticated like the rest of the LAN API,
+   * and writes additionally require the account proof (operation `memory-assert`,
+   * `memory-retract` or `memory-entity`, target derived from the body). The live socket carries
+   * `memory.changed` events with the new decimal revision.
    */
   memory?: {
     graph: () => unknown | Promise<unknown>;
     entityDetail: (entityId: string) => unknown | undefined | Promise<unknown | undefined>;
+    request?: MemoryV0Memory['request'];
+    createEntity?: MemoryV0Memory['createEntity'];
   };
   /**
    * This machine's lifecycle log: which sessions it has started and archived, in order.
@@ -932,6 +942,50 @@ export async function startLanServer(opts: LanServerOptions): Promise<LanServerH
       return reply.code(404).send({ error: 'memory entity not found' });
     }
     return reply.send(detail);
+  });
+
+  // Additive local v0 writes until upstream defines a write contract. The machine token proves the
+  // caller can reach this machine; the account proof proves the account authorised this write.
+  app.post('/v0/memory/assertions', { bodyLimit: CONTROL_BODY_LIMIT_BYTES }, async (request, reply) => {
+    if (!requireToken(request)) {
+      return reply.code(401).send({ error: 'unauthorized' });
+    }
+    if (!requireAccountProof(request, memoryV0ProofTarget('assertions', request.body))) {
+      return reply.code(403).send({ error: 'account proof required' });
+    }
+    if (!opts.memory?.request) {
+      return reply.code(404).send({ error: 'this daemon does not serve memory writes' });
+    }
+    const result = await handleMemoryV0Assertion(opts.memory as MemoryV0Memory, request.body);
+    return reply.code(result.status).send(result.body);
+  });
+
+  app.post('/v0/memory/retract', { bodyLimit: CONTROL_BODY_LIMIT_BYTES }, async (request, reply) => {
+    if (!requireToken(request)) {
+      return reply.code(401).send({ error: 'unauthorized' });
+    }
+    if (!requireAccountProof(request, memoryV0ProofTarget('retract', request.body))) {
+      return reply.code(403).send({ error: 'account proof required' });
+    }
+    if (!opts.memory?.request) {
+      return reply.code(404).send({ error: 'this daemon does not serve memory writes' });
+    }
+    const result = await handleMemoryV0Retract(opts.memory as MemoryV0Memory, request.body);
+    return reply.code(result.status).send(result.body);
+  });
+
+  app.post('/v0/memory/entities', { bodyLimit: CONTROL_BODY_LIMIT_BYTES }, async (request, reply) => {
+    if (!requireToken(request)) {
+      return reply.code(401).send({ error: 'unauthorized' });
+    }
+    if (!requireAccountProof(request, memoryV0ProofTarget('entities', request.body))) {
+      return reply.code(403).send({ error: 'account proof required' });
+    }
+    if (!opts.memory?.request) {
+      return reply.code(404).send({ error: 'this daemon does not serve memory writes' });
+    }
+    const result = await handleMemoryV0Entity(opts.memory as MemoryV0Memory, request.body);
+    return reply.code(result.status).send(result.body);
   });
 
   app.get('/lan/lifecycle', async (request, reply) => {

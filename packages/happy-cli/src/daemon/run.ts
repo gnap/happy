@@ -59,6 +59,7 @@ import { createSpawnRequestCache } from './spawnRequestCache';
 import { mergeSessionRoster } from './sessionRoster';
 import { memoryScopeInputFromSessionMetadata } from '@/memory/service';
 import type { MemoryScopeInput } from '@/memory/scope';
+import type { MemorySource } from '@/memory/model';
 import { callMemoryService, subscribeMemoryChanges } from '@/memory/serviceClient';
 import { sessionStatusOf, type SessionPhase, type SessionStatusFacts } from './sessionStatus';
 import { decideReconcile, nextReconcileProgress, type ReconcileProgress, type ReconcileSpec } from './lifecycleReconciler';
@@ -4041,6 +4042,47 @@ export async function startDaemon(): Promise<void> {
       logger.debug('[MEMORY] failed to start memory event subscription:', error);
     }
 
+    // Shared by the loopback control server and the authenticated LAN surface: both resolve a
+    // session target to its scope and write through the same resident memory service.
+    const memoryRequestHandlers = {
+      request: async ({ scope, sessionId, sessionTag, request, source }: {
+        scope?: MemoryScopeInput;
+        sessionId?: string;
+        sessionTag?: string;
+        request: unknown;
+        source?: MemorySource;
+      }) => {
+        const scopeInput = memoryDebugScopeInput({ ...(scope ? { scope } : {}), ...(sessionId ? { sessionId } : {}), ...(sessionTag ? { sessionTag } : {}) });
+        if (!scopeInput) throw new Error('memory request scope is unavailable');
+        return await memoryServiceRequest(scopeInput, request, source);
+      },
+      createEntity: async (body: {
+        scope?: MemoryScopeInput;
+        sessionId?: string;
+        sessionTag?: string;
+        key?: string;
+        type: string;
+        name: string;
+        source?: MemorySource;
+      }) => {
+        const scopeInput = memoryDebugScopeInput({
+          ...(body.scope ? { scope: body.scope } : {}),
+          ...(body.sessionId ? { sessionId: body.sessionId } : {}),
+          ...(body.sessionTag ? { sessionTag: body.sessionTag } : {}),
+        });
+        if (!scopeInput) throw new Error('memory entity scope is unavailable');
+        const response = await callMemoryService({
+          type: 'createEntity',
+          scope: scopeInput,
+          ...(body.key ? { key: body.key } : {}),
+          entityType: body.type,
+          name: body.name,
+          ...(body.source ? { source: body.source } : {}),
+        });
+        if (!response) throw new Error('memory service is unavailable');
+        return response;
+      },
+    };
     // Start control server
     const { port: controlPort, stop: stopControlServer } = await startDaemonControlServer({
       getChildren: getCurrentChildren,
@@ -4078,29 +4120,7 @@ export async function startDaemon(): Promise<void> {
           if (response.ok === false) throw new Error(String(response.error ?? 'memory journal failed'));
           return (response.entries ?? []) as unknown[];
         },
-        request: async ({ scope, sessionId, sessionTag, request, source }) => {
-          const scopeInput = memoryDebugScopeInput({ ...(scope ? { scope } : {}), ...(sessionId ? { sessionId } : {}), ...(sessionTag ? { sessionTag } : {}) });
-          if (!scopeInput) throw new Error('memory request scope is unavailable');
-          return await memoryServiceRequest(scopeInput, request, source);
-        },
-        createEntity: async (body) => {
-          const scopeInput = memoryDebugScopeInput({
-            ...(body.scope ? { scope: body.scope } : {}),
-            ...(body.sessionId ? { sessionId: body.sessionId } : {}),
-            ...(body.sessionTag ? { sessionTag: body.sessionTag } : {}),
-          });
-          if (!scopeInput) throw new Error('memory entity scope is unavailable');
-          const response = await callMemoryService({
-            type: 'createEntity',
-            scope: scopeInput,
-            ...(body.key ? { key: body.key } : {}),
-            entityType: body.type,
-            name: body.name,
-            ...(body.source ? { source: body.source } : {}),
-          });
-          if (!response) throw new Error('memory service is unavailable');
-          return response;
-        },
+        ...memoryRequestHandlers,
       },
       onProxyConfig: (token, config) => {
         if (!config) {
@@ -4941,6 +4961,7 @@ export async function startDaemon(): Promise<void> {
                 if (response.ok === false) return undefined;
                 return response.entity;
               },
+              ...memoryRequestHandlers,
             },
             getTombstones,
             // Starting a session is a machine operation; the server's RPC is one route to it, not
