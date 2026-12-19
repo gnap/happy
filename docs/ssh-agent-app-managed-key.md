@@ -4,7 +4,7 @@
 - App 与 CLI 从机器 `machineKey` 通过 HMAC-SHA256(`happy-machine-ssh-key-v1\n`) 确定性派生
   固定 Ed25519 key；公钥为标准 OpenSSH `ssh-ed25519 <base64> <固定 hostname>`（App 侧
   `sources/sync/gitProviders/machineKeys.ts`，CLI 侧 `src/sshAgent/identity.ts`）。
-- App 的 Git Providers → SSH Keys 页面可按机器添加/删除该公钥到 GitHub/Bitbucket。
+- App 的 Git Providers → SSH Keys 页面可按机器添加/删除该公钥到 GitHub/Bitbucket；机器详情页（`/machine/[id]`）提供 GitHub/Bitbucket 两个授权开关。
 - CLI daemon 启动本机用户专属 agent socket `$HAPPY_HOME_DIR/ssh-agent.sock`，实现
   `REQUEST_IDENTITIES` / `SIGN_REQUEST`；会话只注入 `SSH_AUTH_SOCK`，sandbox 只放行该 socket；
   同时写出 `$HAPPY_HOME_DIR/ssh-agent.pub`（固定 hostname comment 的标准公钥文件）。不注入

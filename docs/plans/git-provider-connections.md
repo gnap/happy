@@ -10,6 +10,7 @@
 - Relay KV：`packages/happy-relay/src/kv.ts`、`relay.ts`（`/kv/:vaultId/:key` + `kv-updated` hub nudge）、`main.ts`（`RELAY_KV_DIR`）。
 - App 文档层：`sources/sync/relayKv.ts`、`sources/sync/accountDocuments.ts`、`sources/sync/persistence.ts`、`sources/hooks/useAccountDocument.ts`、`relayHub.ts`/`sync.ts` nudge 接线。
 - Provider 与 UI：`sources/sync/gitProviders/{types,github,bitbucket,store,sshKeys}.ts`、`sources/app/(app)/settings/git-providers.tsx`、`settings/git-provider-keys.tsx`；设置页旧 server GitHub 连接入口已移除。
+- 机器级授权：`/machine/[id]` 新增 Git authorization 两组开关，按该机器派生公钥对应到 GitHub/Bitbucket 用户 SSH key（添加/撤销，复用 `addProviderSshKey` / `deleteProviderSshKey`）；`sources/hooks/useMachineGitAuthorizations.ts` + `sources/components/MachineGitAuthorization.tsx`。
 - GitHub Device Flow 需要构建时配置 `EXPO_PUBLIC_GITHUB_OAUTH_CLIENT_ID`；未配置时 UI 提供手动 GitHub token 连接。
 关联：`docs/ssh-agent-app-managed-key.md`（设备 SSH key 与离线签名/登记）。
 

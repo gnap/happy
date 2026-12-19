@@ -972,6 +972,10 @@ export const en = {
     },
 
     machine: {
+        gitAuthorization: 'Git authorization',
+        gitAuthorizationHint: 'Choose which connected Git providers trust this machine’s SSH key. Only the public key is uploaded.',
+        gitAuthorizationNoKey: 'This machine’s SSH key is not available on this device.',
+        gitAuthorizationKeyPending: 'Preparing this machine’s SSH key…',
         federation: 'Daemon links',
         federationUnavailable: 'This machine did not answer its federation status.',
         linkDaemon: 'Link',

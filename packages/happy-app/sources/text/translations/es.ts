@@ -978,6 +978,10 @@ export const es: TranslationStructure = {
     },
 
     machine: {
+        gitAuthorization: 'Autorización de Git',
+        gitAuthorizationHint: 'Elige qué proveedores de Git conectados confían en la clave SSH de esta máquina. Solo se sube la clave pública.',
+        gitAuthorizationNoKey: 'La clave SSH de esta máquina no está disponible en este dispositivo.',
+        gitAuthorizationKeyPending: 'Preparando la clave SSH de esta máquina…',
         federation: 'Daemon links',
         federationUnavailable: 'This machine did not answer its federation status.',
         linkDaemon: 'Link',

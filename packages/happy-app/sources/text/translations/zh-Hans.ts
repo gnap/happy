@@ -980,6 +980,10 @@ export const zhHans: TranslationStructure = {
     },
 
     machine: {
+        gitAuthorization: 'Git 授权',
+        gitAuthorizationHint: '选择哪些已连接的 Git 服务信任此机器的 SSH 密钥。仅上传公钥。',
+        gitAuthorizationNoKey: '此机器密钥在当前设备上不可用。',
+        gitAuthorizationKeyPending: '正在准备此机器的 SSH 密钥…',
         federation: 'Daemon links',
         federationUnavailable: 'This machine did not answer its federation status.',
         linkDaemon: 'Link',

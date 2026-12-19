@@ -979,6 +979,10 @@ export const zhHant: TranslationStructure = {
     },
 
     machine: {
+        gitAuthorization: 'Git 授權',
+        gitAuthorizationHint: '選擇哪些已連接的 Git 服務信任此機器的 SSH 金鑰。僅上傳公開金鑰。',
+        gitAuthorizationNoKey: '此機器的 SSH 金鑰在目前裝置上無法使用。',
+        gitAuthorizationKeyPending: '正在準備此機器的 SSH 金鑰…',
         federation: 'Daemon links',
         federationUnavailable: 'This machine did not answer its federation status.',
         linkDaemon: 'Link',

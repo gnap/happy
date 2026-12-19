@@ -1114,6 +1114,10 @@ export const ja: TranslationStructure = {
     },
 
     machine: {
+        gitAuthorization: 'Git 認証',
+        gitAuthorizationHint: 'このマシンの SSH キーを信頼する接続済み Git プロバイダーを選択します。アップロードされるのは公開キーのみです。',
+        gitAuthorizationNoKey: 'このマシンの SSH キーはこのデバイスでは利用できません。',
+        gitAuthorizationKeyPending: 'このマシンの SSH キーを準備中…',
         federation: 'Daemon links',
         federationUnavailable: 'This machine did not answer its federation status.',
         linkDaemon: 'Link',

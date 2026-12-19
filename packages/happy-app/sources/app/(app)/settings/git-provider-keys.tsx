@@ -23,19 +23,9 @@ import {
     parseSshPublicKey,
     type ManagedSshKey,
 } from '@/sync/gitProviders/sshKeys';
-import { GitProviderApiError, type GitProviderId } from '@/sync/gitProviders/types';
+import type { GitProviderId } from '@/sync/gitProviders/types';
+import { gitProviderErrorMessage } from '@/utils/gitProviderErrors';
 
-function providerErrorMessage(error: unknown): string {
-    if (error instanceof GitProviderApiError) {
-        if (error.status === 401 || error.status === 403) return t('gitProviders.authFailed');
-        if (error.status === 422 || /already|duplicate|exists/i.test(error.message)) {
-            return t('gitProviders.duplicateKey');
-        }
-        return `${t('gitProviders.requestFailed')} (${error.status})`;
-    }
-    if (error instanceof Error) return error.message;
-    return t('gitProviders.requestFailed');
-}
 
 export default React.memo(function GitProviderKeysScreen() {
     const params = useLocalSearchParams<{ provider?: string }>();
@@ -92,7 +82,7 @@ export default React.memo(function GitProviderKeysScreen() {
                 if (!cancelled) setKeys(list);
             })
             .catch((error) => {
-                if (!cancelled) setLoadError(providerErrorMessage(error));
+                if (!cancelled) setLoadError(gitProviderErrorMessage(error));
             })
             .finally(() => {
                 if (!cancelled) setLoading(false);
@@ -138,7 +128,7 @@ export default React.memo(function GitProviderKeysScreen() {
             ]);
             Modal.alert(t('common.success'), t('gitProviders.sshKeyAdded'));
         } catch (error) {
-            Modal.alert(t('common.error'), providerErrorMessage(error));
+            Modal.alert(t('common.error'), gitProviderErrorMessage(error));
         } finally {
             setBusy(false);
         }
@@ -157,7 +147,7 @@ export default React.memo(function GitProviderKeysScreen() {
                 added,
             ]);
         } catch (error) {
-            Modal.alert(t('common.error'), providerErrorMessage(error));
+            Modal.alert(t('common.error'), gitProviderErrorMessage(error));
         } finally {
             setBusy(false);
         }
@@ -176,7 +166,7 @@ export default React.memo(function GitProviderKeysScreen() {
             await deleteProviderSshKey(connection, remote.remoteKeyId);
             setKeys((current) => current.filter((entry) => entry.remoteKeyId !== remote.remoteKeyId));
         } catch (error) {
-            Modal.alert(t('common.error'), providerErrorMessage(error));
+            Modal.alert(t('common.error'), gitProviderErrorMessage(error));
         } finally {
             setBusy(false);
         }
@@ -195,7 +185,7 @@ export default React.memo(function GitProviderKeysScreen() {
             await deleteProviderSshKey(connection, key.remoteKeyId);
             setKeys((current) => current.filter((entry) => entry.remoteKeyId !== key.remoteKeyId));
         } catch (error) {
-            Modal.alert(t('common.error'), providerErrorMessage(error));
+            Modal.alert(t('common.error'), gitProviderErrorMessage(error));
         } finally {
             setBusy(false);
         }

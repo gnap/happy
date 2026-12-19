@@ -1111,6 +1111,10 @@ export const it: TranslationStructure = {
     },
 
     machine: {
+        gitAuthorization: 'Autorizzazione Git',
+        gitAuthorizationHint: 'Scegli quali provider Git connessi considerano attendibile la chiave SSH di questa macchina. Viene caricata solo la chiave pubblica.',
+        gitAuthorizationNoKey: 'La chiave SSH di questa macchina non è disponibile su questo dispositivo.',
+        gitAuthorizationKeyPending: 'Preparazione della chiave SSH di questa macchina…',
         federation: 'Daemon links',
         federationUnavailable: 'This machine did not answer its federation status.',
         linkDaemon: 'Link',

@@ -17,7 +17,8 @@ import {
     startGitHubDeviceFlow,
 } from '@/sync/gitProviders/github';
 import { connectBitbucketToken } from '@/sync/gitProviders/bitbucket';
-import { GitProviderApiError, type GitProviderId } from '@/sync/gitProviders/types';
+import type { GitProviderId } from '@/sync/gitProviders/types';
+import { gitProviderErrorMessage } from '@/utils/gitProviderErrors';
 
 type DeviceFlowState = {
     readonly deviceCode: string;
@@ -27,17 +28,6 @@ type DeviceFlowState = {
     readonly expiresAt: number;
 };
 
-function providerErrorMessage(error: unknown): string {
-    if (error instanceof GitProviderApiError) {
-        if (error.status === 401 || error.status === 403) return t('gitProviders.authFailed');
-        if (error.status === 422 || /already|duplicate|exists/i.test(error.message)) {
-            return t('gitProviders.duplicateKey');
-        }
-        return `${t('gitProviders.requestFailed')} (${error.status})`;
-    }
-    if (error instanceof Error) return error.message;
-    return t('gitProviders.requestFailed');
-}
 
 function syncFooter(entry: { error: string | null; pending: unknown }, invalid: boolean): string | undefined {
     if (invalid) return t('gitProviders.invalidDocument');
@@ -117,7 +107,7 @@ export default React.memo(function GitProvidersScreen() {
             } catch (error) {
                 if (cancelled) return;
                 polling = false;
-                stopWithError(providerErrorMessage(error));
+                stopWithError(gitProviderErrorMessage(error));
             }
         };
 
@@ -144,7 +134,7 @@ export default React.memo(function GitProvidersScreen() {
                 expiresAt: Date.now() + started.expiresIn * 1000,
             });
         } catch (error) {
-            Modal.alert(t('common.error'), providerErrorMessage(error));
+            Modal.alert(t('common.error'), gitProviderErrorMessage(error));
         } finally {
             setGithubBusy(false);
         }
@@ -166,7 +156,7 @@ export default React.memo(function GitProvidersScreen() {
             const connection = await connectGitHubToken({ token: token.trim() });
             await github.saveConnection(connection);
         } catch (error) {
-            Modal.alert(t('common.error'), providerErrorMessage(error));
+            Modal.alert(t('common.error'), gitProviderErrorMessage(error));
         } finally {
             setGithubBusy(false);
         }
@@ -201,7 +191,7 @@ export default React.memo(function GitProvidersScreen() {
             });
             await bitbucket.saveConnection(connection);
         } catch (error) {
-            Modal.alert(t('common.error'), providerErrorMessage(error));
+            Modal.alert(t('common.error'), gitProviderErrorMessage(error));
         } finally {
             setBitbucketBusy(false);
         }
@@ -220,7 +210,7 @@ export default React.memo(function GitProvidersScreen() {
         try {
             await save(null);
         } catch (error) {
-            Modal.alert(t('common.error'), providerErrorMessage(error));
+            Modal.alert(t('common.error'), gitProviderErrorMessage(error));
         } finally {
             if (provider === 'github') setGithubBusy(false);
             else setBitbucketBusy(false);

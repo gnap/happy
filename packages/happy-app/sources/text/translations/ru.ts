@@ -976,6 +976,10 @@ export const ru: TranslationStructure = {
     },
 
     machine: {
+        gitAuthorization: 'Авторизация Git',
+        gitAuthorizationHint: 'Выберите, какие подключённые Git-провайдеры доверяют SSH-ключу этой машины. Загружается только открытый ключ.',
+        gitAuthorizationNoKey: 'SSH-ключ этой машины недоступен на этом устройстве.',
+        gitAuthorizationKeyPending: 'Подготовка SSH-ключа этой машины…',
         federation: 'Daemon links',
         federationUnavailable: 'This machine did not answer its federation status.',
         linkDaemon: 'Link',

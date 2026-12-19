@@ -2,6 +2,7 @@ import React, { useEffect, useState, useMemo, useCallback, useRef } from 'react'
 import { View, Text, ScrollView, ActivityIndicator, RefreshControl, Platform, Pressable, TextInput } from 'react-native';
 import { useLocalSearchParams, useRouter, Stack } from 'expo-router';
 import { Item } from '@/components/Item';
+import { MachineGitAuthorization } from '@/components/MachineGitAuthorization';
 import { ItemGroup } from '@/components/ItemGroup';
 import { ItemList } from '@/components/ItemList';
 import { Typography } from '@/constants/Typography';
@@ -642,6 +643,14 @@ export default function MachineDetailScreen() {
                             subtitle={String(machine.daemonStateVersion)}
                         />
                 </ItemGroup>
+
+                {/* Git provider SSH key authorization */}
+                <MachineGitAuthorization
+                    machineId={machineId!}
+                    host={metadata?.host}
+                    displayName={metadata?.displayName}
+                    onOpenProviders={() => router.push('/settings/git-providers' as any)}
+                />
 
                 {/* Daemon links */}
                 <ItemGroup title={t('machine.federation')}>
