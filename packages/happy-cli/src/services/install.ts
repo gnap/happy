@@ -183,8 +183,8 @@ function installMacServices(): void {
                 <string>${xmlEscape(process.env.HAPPY_PROJECT_ROOT ?? projectPath())}</string>
                 <key>PATH</key>
                 <string>${xmlEscape(launchdPath)}</string>
-                ${process.env.HAPPY_RELAY_URL ? `<key>HAPPY_RELAY_URL</key>
-                <string>${xmlEscape(process.env.HAPPY_RELAY_URL)}</string>` : ''}
+                ${relayUrl ? `<key>HAPPY_RELAY_URL</key>
+                <string>${xmlEscape(relayUrl)}</string>` : ''}
             </dict>
             <key>RunAtLoad</key>
             <true/>
