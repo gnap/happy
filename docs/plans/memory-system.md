@@ -119,7 +119,7 @@
 - [x] **V4. 实体 ID 与 predicate 约定**：反射实体 `<baseType>:<baseId>`、内置 `core:<name>`、
       agent 创建实体 24 位 opaque ID；predicate entity 不出现在 graph.entities；“reflected vs agent”
       和 `core/*` predicate 的 cardinality/valueType 对齐。
-- [ ] **V5. 写入契约**（本地调试写入已通过 daemon RPC/MCP/`happy memory` 提供；v0 HTTP 写接口仍待上游/产品拍板）：确认上游 v0 memory 是否/如何定义写接口；桌面端当前只观察到读取侧，
+- [ ] **V5. 写入契约**（本地 loopback 控制面已提供附加扩展 `POST /v0/memory/assertions`、`POST /v0/memory/entities`、`POST /v0/memory/retract`，以及 daemon RPC/MCP/`happy memory` 写入；LAN 鉴权/上游正式写契约仍待拍板）：确认上游 v0 memory 是否/如何定义写接口；桌面端当前只观察到读取侧，
       我们附加的 `POST /v0/memory/assertions`、实体创建、retract 的路径/鉴权/返回形状需拍板。
 
 ### B. Scope 与实体关系
