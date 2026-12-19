@@ -101,7 +101,9 @@ export async function runHappyServices(): Promise<void> {
                 pendingPath: memoryPendingFile(),
                 remote: {
                     name: 'origin',
-                    branch: process.env.HAPPY_MEMORY_REMOTE_BRANCH?.trim() || 'main',
+                    ...(process.env.HAPPY_MEMORY_REMOTE_BRANCH?.trim()
+                        ? { branch: process.env.HAPPY_MEMORY_REMOTE_BRANCH.trim() }
+                        : {}),
                 },
                 ...(machineKey
                     ? {

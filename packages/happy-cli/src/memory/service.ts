@@ -349,7 +349,12 @@ export class MemoryService {
         this.now = options.now;
         this.pendingPath = options.pendingPath;
         this.remote = options.remote
-            ? { name: options.remote.name ?? 'origin', branch: options.remote.branch ?? 'main' }
+            ? {
+                name: options.remote.name ?? 'origin',
+                branch: options.remote.branch
+                    ?? options.git?.configValue('happy.remoteBranch')
+                    ?? 'main',
+            }
             : undefined;
         this.knownHead = options.git?.headCommit(this.ref);
         this.lastFlushedRevision = this.store.revision;

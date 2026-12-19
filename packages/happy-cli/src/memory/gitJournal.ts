@@ -273,6 +273,14 @@ export class GitMemoryJournal {
         return snapshot ? MemoryStore.fromSnapshot(snapshot, options) : undefined;
     }
 
+    /** Read a Git config value (for example `happy.remoteBranch`) from the memory repo. */
+    configValue(key: string): string | undefined {
+        const result = this.git(['config', '--get', key]);
+        if (result.status !== 0) return undefined;
+        const value = result.stdout.trim();
+        return value.length > 0 ? value : undefined;
+    }
+
     /** Resolve the configured URL for a Git remote, if the repo has one. */
     remoteUrl(remote = 'origin'): string | undefined {
         const result = this.git(['remote', 'get-url', remote]);
