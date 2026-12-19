@@ -125,7 +125,41 @@ describe('resolveMemoryScope', () => {
         }));
         expect(one.repositoryIdentity).toEqual({ key: 'project:project-42', source: 'project-id' });
         expect(two.repositoryId).toBe(one.repositoryId);
-        expect(two.worktreeId).not.toBe(one.worktreeId);
+        // A stable repository identity normalizes the same branch across different checkout paths.
+        expect(two.worktreeId).toBe(one.worktreeId);
+    });
+
+    it('normalizes the same branch across machine checkout paths only for stable repository identities', () => {
+        const localRemote = resolveMemoryScope(baseInput({
+            sessionKey: 'a',
+            workspacePath: '/machine-one/checkout',
+            gitRoot: '/machine-one/checkout',
+            branchName: 'main',
+        }));
+        const otherMachine = resolveMemoryScope(baseInput({
+            sessionKey: 'b',
+            workspacePath: '/machine-two/other',
+            gitRoot: '/machine-two/other',
+            branchName: 'main',
+        }));
+        expect(otherMachine.repositoryId).toBe(localRemote.repositoryId);
+        expect(otherMachine.worktreeId).toBe(localRemote.worktreeId);
+
+        const noRemoteOne = resolveMemoryScope(baseInput({
+            sessionKey: 'c',
+            gitRemote: undefined,
+            workspacePath: '/machine-one/checkout',
+            gitRoot: '/machine-one/checkout',
+            branchName: 'main',
+        }));
+        const noRemoteTwo = resolveMemoryScope(baseInput({
+            sessionKey: 'd',
+            gitRemote: undefined,
+            workspacePath: '/machine-two/other',
+            gitRoot: '/machine-two/other',
+            branchName: 'main',
+        }));
+        expect(noRemoteTwo.worktreeId).not.toBe(noRemoteOne.worktreeId);
     });
 
     it('falls back to canonical workspace paths for non-git projects', () => {

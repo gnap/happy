@@ -208,8 +208,9 @@ function relation(subjectId: string, predicateName: string, value: MemoryValue):
  *
  * Identity precedence:
  * - repository: catalog `projectId` > normalized Git remote > normalized Git root > workspace path;
- * - worktree: repository + normalized checkout root + branch (same checkout shares, other
- *   worktrees/branches only share the repository scope);
+ * - worktree: repository + branch when the repository has a stable cross-machine identity
+ *   (`projectId` or normalized Git remote), otherwise repository + normalized checkout root +
+ *   branch; same branch shares across checkout paths/machines, different branches stay separate;
  * - session: caller-provided stable `sessionKey` (uid preferred over tag);
  * - user/computer: optional identity keys.
  */
@@ -237,13 +238,24 @@ export function resolveMemoryScope(input: MemoryScopeInput): MemoryScope {
 
     let worktreeId: string | undefined;
     let worktreeKey: string | undefined;
-    if (repositoryIdentity && checkoutRoot) {
-        worktreeKey = `${repositoryIdentity.key}|${checkoutRoot}|${branch}`;
+    const stableRepository = repositoryIdentity?.source === 'project-id'
+        || repositoryIdentity?.source === 'git-remote';
+    const worktreeIdentity = repositoryIdentity
+        ? stableRepository && branch
+            ? `branch:${branch}`
+            : checkoutRoot
+                ? `${checkoutRoot}|${branch}`
+                : branch
+                    ? `branch:${branch}`
+                    : undefined
+        : undefined;
+    if (repositoryIdentity && worktreeIdentity) {
+        worktreeKey = `${repositoryIdentity.key}|${worktreeIdentity}`;
         const worktree = reflect(
             'worktree',
             worktreeKey,
             'Worktree',
-            branch || basename(checkoutRoot),
+            branch || (checkoutRoot ? basename(checkoutRoot) : undefined),
         );
         worktreeId = worktree.id;
         entities.push(worktree);
