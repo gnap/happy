@@ -10,7 +10,8 @@ import { callMemoryService } from './serviceClient';
 import type { MemoryRpcRequest } from './daemon';
 import type { MemoryCardinality, MemoryValue, MemoryValueType } from './model';
 import { emptyMemoryState } from './journal';
-import { renderMemoryPreamble, memoryScopeInputFromSessionMetadata } from './service';
+import { renderMemoryPreamble } from './service';
+import { memoryScopeInputForSession, type MemorySessionInput } from './sessionScope';
 import { resolveMemoryScope, type MemoryScopeInput } from './scope';
 
 export type MemoryToolBridge = {
@@ -59,25 +60,7 @@ export function createMemoryServiceBridge(
     };
 }
 
-export type MemorySessionInput = {
-    sessionUid?: string | null;
-    sessionTag?: string | null;
-    sessionName?: string | null;
-    workspacePath?: string | null;
-    projectPath?: string | null;
-    projectId?: string | null;
-    projectName?: string | null;
-    branchName?: string | null;
-    isWorktree?: boolean;
-    machineId?: string | null;
-    host?: string | null;
-    userId?: string | null;
-    userName?: string | null;
-};
-
-export function memoryScopeInputForSession(input: MemorySessionInput): MemoryScopeInput {
-    return memoryScopeInputFromSessionMetadata(input);
-}
+export { memoryScopeInputForSession, type MemorySessionInput };
 
 /**
  * Canonical memory instructions for a session's system/developer prompt.
@@ -86,7 +69,7 @@ export function memoryScopeInputForSession(input: MemorySessionInput): MemorySco
  * memory tools. That keeps prompt size bounded and avoids a service round trip during startup.
  */
 export function memoryInstructionsForSession(input: MemorySessionInput): string {
-    const scope = resolveMemoryScope(memoryScopeInputFromSessionMetadata(input));
+    const scope = resolveMemoryScope(memoryScopeInputForSession(input));
     return renderMemoryPreamble(scope, emptyMemoryState());
 }
 

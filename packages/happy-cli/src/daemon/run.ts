@@ -57,7 +57,7 @@ import { versionStateOf } from './versionState';
 import { sessionTagOf, serverSessionIdForWebhook, persistedSessionForAddress } from './sessionTag';
 import { createSpawnRequestCache } from './spawnRequestCache';
 import { mergeSessionRoster } from './sessionRoster';
-import { memoryScopeInputFromSessionMetadata } from '@/memory/service';
+import { memoryScopeInputForSession } from '@/memory/sessionScope';
 import type { MemoryScopeInput } from '@/memory/scope';
 import type { MemorySource } from '@/memory/model';
 import { callMemoryService, subscribeMemoryChanges } from '@/memory/serviceClient';
@@ -3951,7 +3951,7 @@ export async function startDaemon(): Promise<void> {
       const tag = resolved.tag ?? address.sessionTag ?? stored?.sessionTag ?? tracked?.sessionTag;
       const sessionUid = metadata?.sessionUid ?? resolved.uid ?? sessionUidOfTag(tag);
       const addressSessionId = address.sessionId ?? undefined;
-      return memoryScopeInputFromSessionMetadata({
+      return memoryScopeInputForSession({
         // An internal child agent is not the main session: it gets the repository/worktree scope
         // from its workspace, without inheriting the main session's session anchor.
         ...(options.omitSession ? {} : {

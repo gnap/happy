@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { detectLocalGitContext, memoryScopeInputForDirectory } from './localScope';
+import { memoryScopeInputForSession } from './sessionScope';
 import { resolveMemoryScope } from './scope';
 
 function git(cwd: string, args: string[]): void {
@@ -75,5 +76,33 @@ describe('local memory scope detection', () => {
         const scope = resolveMemoryScope(input);
         expect(scope.repositoryIdentity).toEqual({ key: 'project:project-1', source: 'project-id' });
         expect(scope.scopes.map((entry) => entry.level)).toEqual(['worktree', 'repository', 'global']);
+    });
+
+    it('resolves session metadata to the same remote-scoped anchors as CLI detection', () => {
+        const repo = realpathSync(makeRepo());
+        const worktree = join(mkdtempSync(join(tmpdir(), 'happy-memory-wt-session-')), 'checkout');
+        git(repo, ['worktree', 'add', '-b', 'feature/x', worktree]);
+
+        const cli = resolveMemoryScope(memoryScopeInputForDirectory(worktree, {
+            sessionKey: 'session-1',
+            machineId: 'machine-1',
+        }, { hostname: 'dev-host' }));
+        const session = resolveMemoryScope(memoryScopeInputForSession({
+            sessionUid: 'session-1',
+            workspacePath: worktree,
+            projectPath: repo,
+            branchName: 'feature/x',
+            isWorktree: true,
+            machineId: 'machine-1',
+            host: 'dev-host',
+        }));
+
+        expect(session.repositoryIdentity).toEqual({
+            key: 'remote:github.com/gnap/happy',
+            source: 'git-remote',
+        });
+        expect(session.repositoryId).toBe(cli.repositoryId);
+        expect(session.worktreeId).toBe(cli.worktreeId);
+        expect(session.scopes.map((entry) => entry.key)).toEqual(cli.scopes.map((entry) => entry.key));
     });
 });
