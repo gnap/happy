@@ -3,7 +3,10 @@
 状态：**本地实现完成，进入自动化验证与真实 harness 联调阶段（2026-12-19）。**
 
 - 已完成并自动化验证：Phase 0–3、Phase 5 的读取/Gen UI/调试面，以及 Phase 4 的本地 journal 合并与离线恢复。
-- 代码与单测已完成、待真实 harness 端到端验证：V10–V14。
+- 真实 harness 联调：V10、V11、V14（claude-code 子 agent）已于 2026-12-19 实跑通过；
+  V12（Codex）缺 OpenAI/Codex 凭据、V13（Antigravity）缺 `agy` 二进制，待具备环境后补跑。
+  V11 实跑发现并修复：Claude SDK hooks 里的 `SessionStart: undefined` 会让 SDK initialize
+  抛错，导致 `systemPrompt`（含 App append prompt 与 memory preamble）未发送。
 - 暂缓：V9 以及 Phase 4 的远程 Git 同步/跨机器 worktree 归一化（等待新仓库后再调试）。
 - 待拍板：V5 的 v0 HTTP 写契约；目前本地写入口为 daemon RPC / MCP / `happy memory` 调试控制面。
 完整研究、外部对比和设计推导见 `docs/memory-repo-design.md`；本文是实现顺序、兼容契约和待验证清单的入口。
@@ -132,16 +135,19 @@
 - [ ] **V9. 跨机器 Git 同步**：本地 journal 确定性合并、冲突检测、stale flush 恢复已完成；Git remote 推送/拉取与跨机器 ref 同步暂缓（等待新仓库），FTS 已关闭。
 
 ### C. 各 Harness 注入
-- [ ] **V10. Happy Harness**（实现+单测完成，待 live harness）：在 `AgentModule.beforeStart.instructions` 注入 preamble/context 后，
-      模型可见 memory tools；工具调用可读写；不破坏现有 system prompt 和会话恢复。
-- [ ] **V11. Claude Code**（实现+单测完成，待 live harness）：App `appendSystemPrompt` 与 daemon memory preamble 正确组合，
+- [x] **V10. Happy Harness**（2026-12-19 live 验证）：在 `AgentModule.beforeStart.instructions` 注入 preamble/context 后，
+      模型可见 memory tools；实跑 `memory_context` → `memory_remember` → `memory_context` 写入并召回成功，未破坏会话。
+- [x] **V11. Claude Code**（2026-12-19 live 验证）：App `appendSystemPrompt` 与 daemon memory preamble 正确组合，
       local (`--append-system-prompt`) 与 remote SDK 路径都生效；Happy MCP memory tools 可见且可用。
-- [ ] **V12. Codex**（实现+单测完成，含 resume/reconnect 保留 instructions，待 live harness）：`developerInstructions` 在 startThread 和 resumeThread 都包含 memory preamble；
+      live 实跑确认 system prompt 包含 Happy memory preamble，`mcp__happy__memory_context` /
+      `mcp__happy__memory_remember` 写入并召回成功；同步修复了 SDK hooks 中 `undefined`
+      hook 使 initialize 失败、systemPrompt 未下发的问题（`claudeSession.hooks.test.ts`）。
+- [ ] **V12. Codex**（实现+单测完成，待 live harness；当前环境无 OpenAI/Codex 凭据，DeepSeek endpoint 只支持 chat 而 Codex profile 使用 responses wire API）：`developerInstructions` 在 startThread 和 resumeThread 都包含 memory preamble；
       `mcpServers` 下 memory tools 可用；profile/managed `CODEX_HOME` 场景不丢配置。
-- [ ] **V13. Antigravity (`agy acp`)**（实现+单测完成，含 ACP 重启重新注入 preamble，待 live harness）：确认 ACP 是否有 instruction/system prompt 字段可用；
+- [ ] **V13. Antigravity (`agy acp`)**（实现+单测完成，含 ACP 重启重新注入 preamble，待 live harness；当前机器未安装 `agy`）：确认 ACP 是否有 instruction/system prompt 字段可用；
       若无，验证首轮 preamble + `session/new` MCP memory tools 的实际效果，扫清隔离 Antigravity lane。
-- [ ] **V14. 外部子 harness**（实现+单测完成，子 agent 去 session 锚点/子上下文隔离，待 live harness）：`create_agent` 启动 claude-code/codex-cli/antigravity/opencode 时，
-      子会话能读取/写入正确 repository/worktree scope，不错误继承主会话的 session 锚点。
+- [x] **V14. 外部子 harness**（2026-12-19 live 验证 claude-code；其余外部 harness 共用同一子 scope 传递，未单独实跑）：`create_agent` 启动 claude-code 子会话时，
+      子会话通过 MCP bridge 调用 `memory_context` / `memory_remember`，写入来源为 child agent id、scope 为 worktree（无 session 锚点）。
 
 ### D. 写入、权限与安全
 - [x] **V15. 归因与证据**：`memory_remember`/`memory_retract` 的 source/evidence/session 归因正确；
