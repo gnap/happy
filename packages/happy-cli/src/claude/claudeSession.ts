@@ -705,7 +705,10 @@ export class ClaudeSession {
         hooks: {
             // SessionStart hook: forwarded inline when sandbox is enabled (can't
             // use --settings + sandbox together). Mirrors session_hook_forwarder.cjs.
-            SessionStart: opts.sandboxConfig?.enabled ? [{
+            // Keep the key absent when disabled: the SDK reads `.length` on every hook
+            // entry, so an own `SessionStart: undefined` aborts initialize before
+            // systemPrompt is sent.
+            ...(opts.sandboxConfig?.enabled ? { SessionStart: [{
                 hooks: [async (input) => {
                     if (input.hook_event_name !== 'SessionStart') return { continue: false };
                     const body = JSON.stringify({
@@ -723,7 +726,7 @@ export class ClaudeSession {
                     }).catch(() => {}); // silently ignore — don't break Claude
                     return { continue: false };
                 }],
-            }] : undefined,
+            }] } : {}),
             // Stop hook: collect pending crons so the launcher can schedule wakeups
             // and keep the session alive across turns.
             Stop: [{
