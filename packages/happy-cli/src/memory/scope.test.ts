@@ -102,6 +102,9 @@ describe('resolveMemoryScope', () => {
         expect(normalizeGitRemote('https://user:pass@github.com/gnap/happy.git/')).toBe('github.com/gnap/happy');
         expect(normalizeGitRemote('ssh://git@github.com/gnap/happy')).toBe('github.com/gnap/happy');
 
+        expect(normalizeGitRemote('git@ssh.bitbucket.org:gnap/mymemory.git')).toBe('bitbucket.org/gnap/mymemory');
+        expect(normalizeGitRemote('ssh://git@ssh.bitbucket.org:22/gnap/mymemory.git')).toBe('bitbucket.org/gnap/mymemory');
+        expect(normalizeGitRemote('git@ssh.github.com:gnap/happy.git')).toBe('github.com/gnap/happy');
         const scp = resolveMemoryScope(baseInput({ sessionKey: 'a', gitRemote: 'git@github.com:gnap/happy.git' }));
         const https = resolveMemoryScope(baseInput({ sessionKey: 'b', gitRemote: 'https://github.com/gnap/happy.git' }));
         expect(scp.repositoryIdentity).toEqual({ key: 'remote:github.com/gnap/happy', source: 'git-remote' });

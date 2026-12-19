@@ -159,7 +159,13 @@ export function normalizeGitRemote(value: string | null | undefined): string | u
     }
     const cleaned = path?.replace(/^\/+/, '').replace(/\/+$/, '');
     if (!host || !cleaned) return undefined;
-    return `${host}/${cleaned}`;
+    // Provider SSH host aliases point at the same repository as the canonical host.
+    const canonicalHost = host === 'ssh.bitbucket.org'
+        ? 'bitbucket.org'
+        : host === 'ssh.github.com'
+            ? 'github.com'
+            : host;
+    return `${canonicalHost}/${cleaned}`;
 }
 
 function resolveRepositoryIdentity(input: MemoryScopeInput, pathResolver: (path: string) => string): MemoryRepositoryIdentity | undefined {
