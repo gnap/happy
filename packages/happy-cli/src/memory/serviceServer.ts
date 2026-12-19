@@ -60,23 +60,40 @@ export async function startMemoryServiceServer(
     const syncIntervalMs = options.syncIntervalMs ?? 30_000;
     let scheduleSyncSoon = (): void => {};
     if (syncIntervalMs > 0) {
-        const runSync = async (): Promise<void> => {
-            const before = service.revision;
-            try {
-                await service.syncRemote();
-            } catch (error) {
-                logger.warn('[memory-service] remote sync failed:', error);
-            } finally {
-                if (service.revision !== before) broadcast();
-            }
-        };
+        let syncInFlight = false;
+        let syncRequested = false;
+        let runSync = async (): Promise<void> => {};
         scheduleSyncSoon = (): void => {
+            if (syncInFlight) {
+                syncRequested = true;
+                return;
+            }
             if (syncSoonTimer) clearTimeout(syncSoonTimer);
             syncSoonTimer = setTimeout(() => {
                 syncSoonTimer = null;
                 void runSync();
             }, 500);
             syncSoonTimer.unref?.();
+        };
+        runSync = async (): Promise<void> => {
+            if (syncInFlight) {
+                syncRequested = true;
+                return;
+            }
+            syncInFlight = true;
+            const before = service.revision;
+            try {
+                await service.syncRemote();
+            } catch (error) {
+                logger.warn('[memory-service] remote sync failed:', error);
+            } finally {
+                syncInFlight = false;
+                if (service.revision !== before) broadcast();
+                if (syncRequested) {
+                    syncRequested = false;
+                    scheduleSyncSoon();
+                }
+            }
         };
         void runSync();
         syncTimer = setInterval(() => { void runSync(); }, syncIntervalMs);

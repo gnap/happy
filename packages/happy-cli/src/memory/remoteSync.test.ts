@@ -5,6 +5,8 @@ import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { GitMemoryJournal, DEFAULT_MEMORY_REF } from './gitJournal';
 import { MemoryService } from './service';
+import { startMemoryServiceServer } from './serviceServer';
+import { callMemoryService } from './serviceClient';
 import type { MemoryScopeInput } from './scope';
 import type { MemoryJournalEntry } from './journal';
 
@@ -197,6 +199,47 @@ describe('memory remote sync', () => {
         await serviceA.syncRemote();
         const textsA = assertionTexts(serviceA.repository.journalEntries());
         expect(textsA).toEqual(expect.arrayContaining(['diverged from A', 'diverged from B']));
+    });
+
+    it('pushes shortly after a socket write without waiting for the periodic timer', async () => {
+        const root = mkdtempSync(join(tmpdir(), 'happy-memory-remote-'));
+        const remote = makeRemote(root, true);
+        const repo = makeMemoryRepo(root, 'auto', remote);
+        const service = MemoryService.open({ repoPath: repo, remote: remoteOptions });
+        const scope = service.prepareScope(sessionInput('session-auto'));
+        const socketPath = join(root, 'memory.sock');
+        const server = await startMemoryServiceServer(service, { socketPath, syncIntervalMs: 30_000 });
+        try {
+            const reply = await callMemoryService({
+                type: 'request',
+                scope: sessionInput('session-auto'),
+                request: {
+                    op: 'remember',
+                    subjectId: scope.repositoryId!,
+                    predicateName: 'core/note',
+                    value: { kind: 'text', text: 'auto pushed fact' },
+                    evidence: 'auto sync test',
+                    scope: scope.repositoryId,
+                },
+            }, 5_000, socketPath);
+            expect(reply?.ok).toBe(true);
+            const deadline = Date.now() + 5_000;
+            let found = false;
+            while (Date.now() < deadline) {
+                const head = spawnSync('git', ['-C', remote, 'rev-parse', '--verify', '--quiet', 'refs/heads/main'], { encoding: 'utf8' }).stdout.trim();
+                if (head) {
+                    const show = spawnSync('git', ['-C', remote, 'show', `${head}:journal.jsonl`], { encoding: 'utf8' });
+                    if (show.status === 0 && show.stdout.includes('auto pushed fact')) {
+                        found = true;
+                        break;
+                    }
+                }
+                await new Promise((resolve) => setTimeout(resolve, 100));
+            }
+            expect(found).toBe(true);
+        } finally {
+            await server.close();
+        }
     });
 
     it('keeps local writes while the remote is unreachable and syncs once restored', async () => {
