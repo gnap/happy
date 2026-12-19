@@ -1,10 +1,11 @@
 # 守护进程与本地服务生命周期规划
 
-状态：**实施中（2026-12-19）。** 已落地 Phase 0（sidecar 重启不杀会话、daemon 会话
-stdio 解耦、bridge protocol 版本判断）、Phase 1/2 核心（合并 `happy services serve`、
-`memory.sock`、会话直连 scope、pending spool、OS 单元安装/启停入口与重启测试）；已在本机以
-`gui/501` LaunchAgent 形式部署；machine SSH agent 也已并入 local services，daemon 重启不再
-使会话的 `SSH_AUTH_SOCK` 失效。LaunchDaemon root 安装路径已支持，待需要跨登出常驻时再执行。
+状态：**Phase 0–3 已实现（2026-12-19）。** 已落地 sidecar 重启隔离、daemon 会话 stdio
+解耦、bridge protocol 版本判断、合并 `happy services serve`（bridge + memory + SSH agent +
+session HTTP proxy / named routes）、`memory.sock` 会话直连、pending spool、OS 单元安装/启停
+与重启测试；已在本机以 `gui/501` LaunchAgent 形式部署。后续部署需重新执行
+`happy services install` 更新 unit（含 `HAPPY_RELAY_URL`）；LaunchDaemon root 安装路径已支持，
+待需要跨登出常驻时再执行。
 
 已拍板：
 1. **bridge / memory 合并为一个本地服务进程**（`happy services serve`），使用独立 OS 服务单元

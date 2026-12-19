@@ -117,6 +117,9 @@ happy services stop
   local services; the session proxy port is persisted in `~/.happy/services/proxy.port` so
   restarts keep existing session proxy URLs valid. Local services uses an egress-only relay client
   for proxy tunnels and does not replace the daemon's relay control connection.
+  First deployment of the proxy migration: sessions spawned by the previous daemon still carry
+  the old daemon's ephemeral proxy port; restart those sessions once to pick up the services proxy
+  URL. Future daemon/services restarts keep the persisted services port.
 - When bridge is hosted by services, use `happy services stop/restart`; `happy bridge stop`
   refuses to kill the merged process.
 - `happy daemon install` installs both the daemon unit and the local services unit; run
