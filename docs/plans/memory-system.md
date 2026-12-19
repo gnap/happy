@@ -1,6 +1,11 @@
 # Memory system — implementation plan
 
-状态：**调研完成，进入方案定稿与逐项验证阶段（2026-12-18）；尚未实现。**
+状态：**本地实现完成，进入自动化验证与真实 harness 联调阶段（2026-12-19）。**
+
+- 已完成并自动化验证：Phase 0–3、Phase 5 的读取/Gen UI/调试面，以及 Phase 4 的本地 journal 合并与离线恢复。
+- 代码与单测已完成、待真实 harness 端到端验证：V10–V14。
+- 暂缓：V9 以及 Phase 4 的远程 Git 同步/跨机器 worktree 归一化（等待新仓库后再调试）。
+- 待拍板：V5 的 v0 HTTP 写契约；目前本地写入口为 daemon RPC / MCP / `happy memory` 调试控制面。
 完整研究、外部对比和设计推导见 `docs/memory-repo-design.md`；本文是实现顺序、兼容契约和待验证清单的入口。
 
 ## 1. 目标
@@ -105,51 +110,50 @@
 ## 5. 待验证的点（逐项确认）
 
 ### A. v0 读取契约与实体语义
-- [ ] **V1. graph 形状**：`GET /v0/memory/graph` 的 `revision`、`entities`、`predicates`、
+- [x] **V1. graph 形状**：`GET /v0/memory/graph` 的 `revision`、`entities`、`predicates`、
       `assertions`、`truncated` 能被 `happyAgentMemoryGraphRead` 原样解析，字段缺省/未知字段行为一致。
-- [ ] **V2. entity detail**：`GET /v0/memory/entities/:id` 的 `entity/assertions/incoming/ui`
+- [x] **V2. entity detail**：`GET /v0/memory/entities/:id` 的 `entity/assertions/incoming/ui`
       与 desktop reader 一致；predicate ID 查询、retracted 历史、incoming live-only 行为确认。
-- [ ] **V3. 事件与修订**：`memory.changed` 的 `payload.revision` 是十进制字符串；
+- [x] **V3. 事件与修订**：`memory.changed` 的 `payload.revision` 是十进制字符串；
       新 revision 触发防抖重读，重连/丢状态触发全量读；旧 revision 不触发无谓读。
-- [ ] **V4. 实体 ID 与 predicate 约定**：反射实体 `<baseType>:<baseId>`、内置 `core:<name>`、
+- [x] **V4. 实体 ID 与 predicate 约定**：反射实体 `<baseType>:<baseId>`、内置 `core:<name>`、
       agent 创建实体 24 位 opaque ID；predicate entity 不出现在 graph.entities；“reflected vs agent”
       和 `core/*` predicate 的 cardinality/valueType 对齐。
-- [ ] **V5. 写入契约**：确认上游 v0 memory 是否/如何定义写接口；桌面端当前只观察到读取侧，
+- [ ] **V5. 写入契约**（本地调试写入已通过 daemon RPC/MCP/`happy memory` 提供；v0 HTTP 写接口仍待上游/产品拍板）：确认上游 v0 memory 是否/如何定义写接口；桌面端当前只观察到读取侧，
       我们附加的 `POST /v0/memory/assertions`、实体创建、retract 的路径/鉴权/返回形状需拍板。
 
 ### B. Scope 与实体关系
-- [ ] **V6. repository 身份**：同一项目在不同目录/机器映射到同一 repository entity；
+- [x] **V6. repository 身份**：同一项目在不同目录/机器映射到同一 repository entity；
       确定使用 catalog project id、git root/remote 还是组合键，并定义无 git 仓库时的 fallback。
-- [ ] **V7. worktree 身份**：同一 worktree 目录共享、同仓库不同 worktree 的关系、分支 overlay、
+- [x] **V7.**（本地 realpath/worktree 身份已完成；跨机器归一化待新仓库后处理） worktree 身份**：同一 worktree 目录共享、同仓库不同 worktree 的关系、分支 overlay、
       realpath/symlink/大小写/移动后的稳定性；确认 worktree 用独立实体还是派生关系。
-- [ ] **V8. 查询与隔离**：从 session → repository/worktree/lineage 的检索结果符合预期；
+- [x] **V8. 查询与隔离**：从 session → repository/worktree/lineage 的检索结果符合预期；
       不跨仓库泄露；`cardinality: one` 冲突按 scope 优先/时间规则处理；retracted/disabled 不注入。
-- [ ] **V9. 跨机器 Git 同步**：多 daemon/多机器写同一 scope 的 ref/合并/冲突策略；
-      离线写入恢复；确认是否需要 SQLite FTS/索引。
+- [ ] **V9. 跨机器 Git 同步**：本地 journal 确定性合并、冲突检测、stale flush 恢复已完成；Git remote 推送/拉取与跨机器 ref 同步暂缓（等待新仓库），FTS 已关闭。
 
 ### C. 各 Harness 注入
-- [ ] **V10. Happy Harness**：在 `AgentModule.beforeStart.instructions` 注入 preamble/context 后，
+- [ ] **V10. Happy Harness**（实现+单测完成，待 live harness）：在 `AgentModule.beforeStart.instructions` 注入 preamble/context 后，
       模型可见 memory tools；工具调用可读写；不破坏现有 system prompt 和会话恢复。
-- [ ] **V11. Claude Code**：App `appendSystemPrompt` 与 daemon memory preamble 正确组合，
+- [ ] **V11. Claude Code**（实现+单测完成，待 live harness）：App `appendSystemPrompt` 与 daemon memory preamble 正确组合，
       local (`--append-system-prompt`) 与 remote SDK 路径都生效；Happy MCP memory tools 可见且可用。
-- [ ] **V12. Codex**：`developerInstructions` 在 startThread 和 resumeThread 都包含 memory preamble；
+- [ ] **V12. Codex**（实现+单测完成，含 resume/reconnect 保留 instructions，待 live harness）：`developerInstructions` 在 startThread 和 resumeThread 都包含 memory preamble；
       `mcpServers` 下 memory tools 可用；profile/managed `CODEX_HOME` 场景不丢配置。
-- [ ] **V13. Antigravity (`agy acp`)**：确认 ACP 是否有 instruction/system prompt 字段可用；
+- [ ] **V13. Antigravity (`agy acp`)**（实现+单测完成，含 ACP 重启重新注入 preamble，待 live harness）：确认 ACP 是否有 instruction/system prompt 字段可用；
       若无，验证首轮 preamble + `session/new` MCP memory tools 的实际效果，扫清隔离 Antigravity lane。
-- [ ] **V14. 外部子 harness**：`create_agent` 启动 claude-code/codex-cli/antigravity/opencode 时，
+- [ ] **V14. 外部子 harness**（实现+单测完成，子 agent 去 session 锚点/子上下文隔离，待 live harness）：`create_agent` 启动 claude-code/codex-cli/antigravity/opencode 时，
       子会话能读取/写入正确 repository/worktree scope，不错误继承主会话的 session 锚点。
 
 ### D. 写入、权限与安全
-- [ ] **V15. 归因与证据**：`memory_remember`/`memory_retract` 的 source/evidence/session 归因正确；
+- [x] **V15. 归因与证据**：`memory_remember`/`memory_retract` 的 source/evidence/session 归因正确；
       `cardinality: one` 自动 retract、重复提交/幂等、失败回滚和审计记录。
-- [ ] **V16. 权限与安全边界**：写入工具是否默认只读/需权限、会话级 allowlist 是否适用；
+- [ ] **V16.**（本地权限、MCP annotations、prompt injection 归一化、0600/0700 存储权限已完成；远程 E2E 加密边界随 Git 同步暂缓） 权限与安全边界**：写入工具是否默认只读/需权限、会话级 allowlist 是否适用；
       记忆内容作为 data 注入（防 prompt injection），不把记忆断言当系统指令执行；
       确认 E2E/本地存储的隐私与密钥边界。
 
 ### E. 迁移与兼容
-- [ ] **V17. v0 客户端复用**：未来 CLI/App 使用新 v0 API 时，现有 `happyAgentMemoryStore` /
+- [x] **V17.**（已用 apps/happy-desktop 的真实 happyAgentMemoryRead 与 Gen UI parser 做往返测试） v0 客户端复用**：未来 CLI/App 使用新 v0 API 时，现有 `happyAgentMemoryStore` /
       `happyAgentMemoryGraphRead` 读取我们的适配器无需改 payload；scope/entity 映射不丢数据。
-- [ ] **V18. Gen UI**：`ui: null` 是否足够第一阶段；若不够，确认 predicate `ui` 元数据到
+- [x] **V18.**（predicate ui 元数据与 Gen UI render document 已完成并经 desktop parser 验证） Gen UI**：`ui: null` 是否足够第一阶段；若不够，确认 predicate `ui` 元数据到
       Gen UI render document 的最小兼容实现。
 
 ## 6. 当前建议的推进顺序
