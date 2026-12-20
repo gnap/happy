@@ -22,6 +22,11 @@ import {
     githubTokenNeedsRefresh,
     refreshGitHubConnection,
 } from './github';
+import {
+    newRefreshLeaseId,
+    refreshGitHubConnectionCoordinated,
+    refreshIdForToken,
+} from './refreshLease';
 
 export type DecodedGitProviderDocument =
     | { readonly kind: 'empty' }
@@ -112,13 +117,12 @@ export function buildGitProviderDocument(
  * so concurrent callers (for example two mounted hooks reading the same document) must share one
  * request rather than replay a rotated token.
  */
-const refreshFlights = new Map<string, Promise<GitHubConnection>>();
+const refreshFlights = new Map<string, Promise<GitHubConnection | null>>();
 
 function refreshConnectionOnce(
     connection: GitHubConnection,
-    clientId: string,
-    save: (connection: GitHubConnection) => Promise<unknown>,
-): Promise<GitHubConnection> {
+    run: () => Promise<GitHubConnection | null>,
+): Promise<GitHubConnection | null> {
     const key = `${connection.userId}:${connection.refreshToken ?? ''}`;
     const existing = refreshFlights.get(key);
     if (existing) return existing;
@@ -126,10 +130,7 @@ function refreshConnectionOnce(
         const oldest = refreshFlights.keys().next().value;
         if (oldest !== undefined) refreshFlights.delete(oldest);
     }
-    const flight = refreshGitHubConnection({ connection, clientId }).then(async (next) => {
-        await save(next);
-        return next;
-    });
+    const flight = run();
     refreshFlights.set(key, flight);
     flight.catch(() => {
         if (refreshFlights.get(key) === flight) refreshFlights.delete(key);
@@ -149,6 +150,14 @@ export function useGitProviderConnection(provider: GitProviderId) {
     connectionRef.current = connection;
     const saveRef = React.useRef(document.save);
     saveRef.current = document.save;
+    const contextRef = React.useRef(document.context);
+    contextRef.current = document.context;
+    const relayUrlRef = React.useRef(document.relayUrl);
+    relayUrlRef.current = document.relayUrl;
+    const refreshDocumentRef = React.useRef(document.refresh);
+    refreshDocumentRef.current = document.refresh;
+    const getEntryRef = React.useRef(document.getEntry);
+    getEntryRef.current = document.getEntry;
     const saveConnection = React.useCallback(async (next: GitProviderConnection | null) => {
         return await document.save(buildGitProviderDocument(next));
     }, [document.save]);
@@ -169,9 +178,45 @@ export function useGitProviderConnection(provider: GitProviderId) {
             // caller surface the original provider error.
             return current;
         }
-        const next = await refreshConnectionOnce(current, clientId!, (refreshed) =>
-            saveRef.current(buildGitProviderDocument(refreshed)));
-        connectionRef.current = next;
+        const next = await refreshConnectionOnce(current, async () => {
+            const save = async (refreshed: GitHubConnection) => {
+                await saveRef.current(buildGitProviderDocument(refreshed));
+            };
+            const context = contextRef.current;
+            const relayUrl = relayUrlRef.current;
+            if (context && relayUrl) {
+                const refreshId = await refreshIdForToken(current.refreshToken!, context.accountSigningSecret);
+                return await refreshGitHubConnectionCoordinated({
+                    connection: current,
+                    clientId: clientId!,
+                    vaultId: context.vaultId,
+                    accountSigningSecret: context.accountSigningSecret,
+                    relayUrl,
+                    refreshId,
+                    leaseId: newRefreshLeaseId(),
+                    refreshDocument: () => refreshDocumentRef.current(),
+                    getLatestConnection: () => {
+                        const entry = getEntryRef.current();
+                        const decoded = decodeGitProviderDocument('github', entry.payload);
+                        if (decoded.kind === 'ok' && decoded.connection?.provider === 'github') {
+                            return decoded.connection;
+                        }
+                        if (entry.loaded) return null;
+                        const latest = connectionRef.current;
+                        return latest?.provider === 'github' ? latest : null;
+                    },
+                    save,
+                });
+            }
+            const refreshed = await refreshGitHubConnection({
+                connection: current,
+                clientId: clientId!,
+                force: true,
+            });
+            await save(refreshed);
+            return refreshed;
+        });
+        if (next) connectionRef.current = next;
         return next;
     }, []);
 

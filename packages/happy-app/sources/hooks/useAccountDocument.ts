@@ -36,6 +36,8 @@ export type UseAccountDocumentOptions = {
 export type UseAccountDocumentResult = {
     context: AccountDocumentContext | null;
     entry: AccountDocumentEntry;
+    relayUrl: string | null;
+    getEntry: () => AccountDocumentEntry;
     refresh: () => Promise<void>;
     save: (payload: unknown) => Promise<AccountDocumentEntry | null>;
 };
@@ -137,5 +139,5 @@ export function useAccountDocument(
         });
     }, [context, relayUrl]);
 
-    return { context, entry, refresh, save };
+    return { context, entry, relayUrl, getEntry: getSnapshot, refresh, save };
 }
