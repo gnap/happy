@@ -1,5 +1,7 @@
 # Cursor Agent 子 Agent 能力：MCP 方案与通讯机制
 
+**Status: implemented (spawn_subagent MCP path); Cursor is outside current support scope. Archived 2026-12-20 as historical design.**
+
 ## 背景与目标
 
 - **现状**：cursor-agent 可能不原生支持 subagent；Happy CLI 侧 session protocol 与 App 已支持 `subagent` 与 `start`/`stop` 生命周期。

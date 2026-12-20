@@ -51,3 +51,4 @@ work**. Status banners are at the top of each file.
 - `cross-daemon-message-bridge.md` — relay federation v1; implemented.
 - `daemon-services-lifecycle.md` — merged local services lifecycle plan; Phase 0–3 implemented.
 - `session-protocol-impl.md` — session protocol implementation checklist; implemented.
+- `cursor-subagent-mcp-design.md` — Cursor subagent MCP design; implemented via `spawn_subagent`; Cursor is outside current support scope.
