@@ -231,6 +231,10 @@
   user SSH key；`useMachineGitAuthorizations` 单测与 dev-loop fixture 已验证。
 - **本机 Git/SSH**：GitHub `git@github.com:gnap/happy.git` 认证为 `gnap`；Bitbucket
   `git@ssh.bitbucket.org:gnap/mymemory.git` 认证并可读 `main`。
+- **GitHub token 续期**：Device Flow 返回的 `refresh_token` / `expires_in` / `refresh_token_expires_in`
+  已写入 encrypted connection document；access token 临近过期（60s skew）或 API 返回 401 时自动用
+  device-flow refresh（无 client_secret）续期并回写新 token（single-flight，避免单次 refresh token 重放）；
+  旧连接缺少 `refresh_token` 时需重新授权一次以启用自动续期。
 
 ### 后续可选（不在当前范围）
 - Provider API 边界实测：GitHub 删除 key 的精确 scope / `X-OAuth-Scopes` / 重复 key 422 文案；

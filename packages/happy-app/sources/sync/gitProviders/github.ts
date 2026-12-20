@@ -38,7 +38,14 @@ export type GitHubDeviceCode = {
 };
 
 export type GitHubDevicePoll =
-    | { readonly kind: 'token'; readonly token: string; readonly scopes: readonly string[] }
+    | {
+        readonly kind: 'token';
+        readonly token: string;
+        readonly scopes: readonly string[];
+        readonly refreshToken?: string;
+        readonly expiresIn?: number;
+        readonly refreshTokenExpiresIn?: number;
+    }
     | { readonly kind: 'pending'; readonly interval?: number }
     | { readonly kind: 'slow-down'; readonly interval: number }
     | { readonly kind: 'expired' }
@@ -139,6 +146,15 @@ export async function pollGitHubDeviceToken(options: {
             scopes: typeof data.scope === 'string'
                 ? data.scope.split(/[,\s]+/).filter(Boolean)
                 : [],
+            ...(typeof data.refresh_token === 'string' && data.refresh_token.length > 0
+                ? { refreshToken: data.refresh_token }
+                : {}),
+            ...(typeof data.expires_in === 'number' && Number.isFinite(data.expires_in)
+                ? { expiresIn: data.expires_in }
+                : {}),
+            ...(typeof data.refresh_token_expires_in === 'number' && Number.isFinite(data.refresh_token_expires_in)
+                ? { refreshTokenExpiresIn: data.refresh_token_expires_in }
+                : {}),
         };
     }
     switch (data.error) {
@@ -192,6 +208,9 @@ export async function fetchGitHubViewer(options: {
 
 export async function connectGitHubToken(options: {
     token: string;
+    refreshToken?: string;
+    expiresIn?: number;
+    refreshTokenExpiresIn?: number;
     fetch?: GitHubFetch;
     now?: number;
 }): Promise<GitHubConnection> {
@@ -203,8 +222,120 @@ export async function connectGitHubToken(options: {
         userId: viewer.id,
         avatarUrl: viewer.avatarUrl ?? null,
         token: options.token,
+        ...(options.refreshToken ? { refreshToken: options.refreshToken } : {}),
+        ...(options.expiresIn !== undefined ? { tokenExpiresAt: now + options.expiresIn * 1000 } : {}),
+        ...(options.refreshTokenExpiresIn !== undefined
+            ? { refreshTokenExpiresAt: now + options.refreshTokenExpiresIn * 1000 }
+            : {}),
         scopes: viewer.scopes,
         connectedAt: now,
+        lastVerifiedAt: now,
+    };
+}
+
+export type GitHubRefreshedToken = {
+    readonly token: string;
+    readonly scopes?: readonly string[];
+    readonly refreshToken?: string;
+    readonly expiresIn?: number;
+    readonly refreshTokenExpiresIn?: number;
+};
+
+/** Refresh a Device Flow access token without a client secret (allowed for device-flow tokens). */
+export async function refreshGitHubToken(options: {
+    clientId: string;
+    refreshToken: string;
+    fetch?: GitHubFetch;
+}): Promise<GitHubRefreshedToken> {
+    const fetcher = options.fetch ?? fetch;
+    const response = await fetcher(GITHUB_ACCESS_TOKEN_URL, {
+        method: 'POST',
+        headers: { Accept: 'application/json', 'Content-Type': 'application/x-www-form-urlencoded' },
+        body: formBody({
+            client_id: options.clientId,
+            grant_type: 'refresh_token',
+            refresh_token: options.refreshToken,
+        }),
+    });
+    const data = await response.json().catch(() => ({})) as JsonRecord;
+    if (!response.ok || (typeof data.error === 'string' && data.error.length > 0) || typeof data.access_token !== 'string') {
+        const detail = typeof data.error_description === 'string'
+            ? data.error_description
+            : typeof data.error === 'string' ? data.error : 'Could not refresh GitHub sign-in';
+        throw new GitProviderApiError(
+            detail,
+            response.ok && typeof data.error === 'string' ? 401 : response.status,
+            'github',
+            JSON.stringify(data),
+        );
+    }
+    return {
+        token: data.access_token,
+        ...(typeof data.scope === 'string'
+            ? { scopes: data.scope.split(/[,\s]+/).filter(Boolean) }
+            : {}),
+        ...(typeof data.refresh_token === 'string' && data.refresh_token.length > 0
+            ? { refreshToken: data.refresh_token }
+            : {}),
+        ...(typeof data.expires_in === 'number' && Number.isFinite(data.expires_in)
+            ? { expiresIn: data.expires_in }
+            : {}),
+        ...(typeof data.refresh_token_expires_in === 'number' && Number.isFinite(data.refresh_token_expires_in)
+            ? { refreshTokenExpiresIn: data.refresh_token_expires_in }
+            : {}),
+    };
+}
+
+export function canRefreshGitHubConnection(connection: GitHubConnection): boolean {
+    return typeof connection.refreshToken === 'string' && connection.refreshToken.length > 0;
+}
+
+export function githubTokenNeedsRefresh(
+    connection: GitHubConnection,
+    now: number = Date.now(),
+    skewMs = 60_000,
+): boolean {
+    return connection.tokenExpiresAt !== undefined && now >= connection.tokenExpiresAt - skewMs;
+}
+
+/** Refresh a GitHub connection when its access token is near expiry (or `force` is set). */
+export async function refreshGitHubConnection(options: {
+    connection: GitHubConnection;
+    clientId: string | null | undefined;
+    fetch?: GitHubFetch;
+    now?: number;
+    force?: boolean;
+}): Promise<GitHubConnection> {
+    const now = options.now ?? Date.now();
+    if (!options.force && !githubTokenNeedsRefresh(options.connection, now)) {
+        return options.connection;
+    }
+    if (!options.clientId || !options.connection.refreshToken) {
+        if (options.force) {
+            throw new GitProviderApiError('GitHub sign-in expired. Authorize GitHub again.', 401, 'github');
+        }
+        return options.connection;
+    }
+    const refreshed = await refreshGitHubToken({
+        clientId: options.clientId,
+        refreshToken: options.connection.refreshToken,
+        fetch: options.fetch,
+    });
+    const tokenExpiresAt = refreshed.expiresIn !== undefined ? now + refreshed.expiresIn * 1000 : undefined;
+    const refreshTokenExpiresAt = refreshed.refreshTokenExpiresIn !== undefined
+        ? now + refreshed.refreshTokenExpiresIn * 1000
+        : undefined;
+    return {
+        provider: 'github',
+        login: options.connection.login,
+        userId: options.connection.userId,
+        avatarUrl: options.connection.avatarUrl ?? null,
+        token: refreshed.token,
+        refreshToken: refreshed.refreshToken,
+        tokenExpiresAt,
+        refreshTokenExpiresAt,
+        scopes: refreshed.scopes && refreshed.scopes.length > 0 ? refreshed.scopes : options.connection.scopes,
+        connectedAt: options.connection.connectedAt,
         lastVerifiedAt: now,
     };
 }

@@ -1,10 +1,15 @@
 import { describe, expect, it, vi } from 'vitest';
 import {
     addGitHubSshKey,
+    canRefreshGitHubConnection,
     connectGitHubToken,
     deleteGitHubSshKey,
+    GITHUB_ACCESS_TOKEN_URL,
+    githubTokenNeedsRefresh,
     listGitHubSshKeys,
     pollGitHubDeviceToken,
+    refreshGitHubConnection,
+    refreshGitHubToken,
     startGitHubDeviceFlow,
 } from './github';
 import {
@@ -44,6 +49,93 @@ describe('GitHub provider API', () => {
             .toEqual({ kind: 'slow-down', interval: 10 });
         expect(await pollGitHubDeviceToken({ clientId: 'cid', deviceCode: 'device-1', fetch }))
             .toEqual({ kind: 'token', token: 'gho_test', scopes: ['read:user', 'admin:public_key'] });
+    });
+
+    it('keeps refresh token and expiry metadata from a device-flow token', async () => {
+        const fetch = vi.fn().mockResolvedValue(jsonResponse({
+            access_token: 'ghu_test',
+            refresh_token: 'ghr_test',
+            expires_in: 28800,
+            refresh_token_expires_in: 15897600,
+            scope: 'read:user,admin:public_key',
+        }));
+        expect(await pollGitHubDeviceToken({ clientId: 'cid', deviceCode: 'device-1', fetch })).toEqual({
+            kind: 'token',
+            token: 'ghu_test',
+            scopes: ['read:user', 'admin:public_key'],
+            refreshToken: 'ghr_test',
+            expiresIn: 28800,
+            refreshTokenExpiresIn: 15897600,
+        });
+        const connection = await connectGitHubToken({
+            token: 'ghu_test',
+            refreshToken: 'ghr_test',
+            expiresIn: 28800,
+            refreshTokenExpiresIn: 15897600,
+            fetch: vi.fn().mockResolvedValue(jsonResponse(
+                { id: 42, login: 'octocat', name: 'Octo', avatar_url: null },
+                { headers: { 'x-oauth-scopes': 'read:user,admin:public_key' } },
+            )),
+            now: 1_000,
+        });
+        expect(connection).toMatchObject({
+            token: 'ghu_test',
+            refreshToken: 'ghr_test',
+            tokenExpiresAt: 1_000 + 28800 * 1000,
+            refreshTokenExpiresAt: 1_000 + 15897600 * 1000,
+        });
+        expect(canRefreshGitHubConnection(connection)).toBe(true);
+        expect(githubTokenNeedsRefresh(connection, 1_000 + 28800 * 1000 - 60_001)).toBe(false);
+        expect(githubTokenNeedsRefresh(connection, 1_000 + 28800 * 1000 - 59_999)).toBe(true);
+    });
+
+    it('refreshes an expiring GitHub connection without a client secret', async () => {
+        const fetch = vi.fn().mockResolvedValueOnce(jsonResponse({
+            access_token: 'ghu_new',
+            refresh_token: 'ghr_new',
+            expires_in: 28800,
+            refresh_token_expires_in: 15897600,
+            scope: 'read:user,admin:public_key',
+        }));
+        const refreshed = await refreshGitHubConnection({
+            connection: {
+                provider: 'github',
+                login: 'octocat',
+                userId: 42,
+                token: 'ghu_old',
+                refreshToken: 'ghr_old',
+                tokenExpiresAt: 10_000,
+                scopes: ['read:user'],
+                connectedAt: 1,
+                lastVerifiedAt: 1,
+            },
+            clientId: 'cid',
+            now: 100_000,
+            fetch,
+        });
+        expect(fetch.mock.calls[0]?.[0]).toBe(GITHUB_ACCESS_TOKEN_URL);
+        const body = String(fetch.mock.calls[0]?.[1]?.body);
+        expect(body).toContain('grant_type=refresh_token');
+        expect(body).toContain('refresh_token=ghr_old');
+        expect(body).not.toContain('client_secret');
+        expect(refreshed).toMatchObject({
+            token: 'ghu_new',
+            refreshToken: 'ghr_new',
+            tokenExpiresAt: 100_000 + 28800 * 1000,
+            refreshTokenExpiresAt: 100_000 + 15897600 * 1000,
+            scopes: ['read:user', 'admin:public_key'],
+            connectedAt: 1,
+            lastVerifiedAt: 100_000,
+        });
+    });
+
+    it('maps a bad refresh token to an auth failure', async () => {
+        const fetch = vi.fn().mockResolvedValue(jsonResponse({
+            error: 'bad_refresh_token',
+            error_description: 'The refresh token is invalid.',
+        }));
+        await expect(refreshGitHubToken({ clientId: 'cid', refreshToken: 'ghr_bad', fetch }))
+            .rejects.toMatchObject({ status: 401, message: 'The refresh token is invalid.' });
     });
 
     it('connects using /user and keeps the reported scopes', async () => {

@@ -39,6 +39,8 @@ type ProviderEntry = {
     error: unknown;
 };
 
+type WithProviderConnection = <T>(run: (connection: GitProviderConnection) => Promise<T>) => Promise<T>;
+
 const INITIAL_ENTRY: ProviderEntry = {
     checked: false,
     loading: false,
@@ -87,6 +89,14 @@ export function useMachineGitAuthorizations(options: {
         bitbucket: bitbucketConnection,
     });
     connectionsRef.current = { github: githubConnection, bitbucket: bitbucketConnection };
+    const withConnectionRef = React.useRef<Record<GitProviderId, WithProviderConnection>>({
+        github: githubState.withConnection,
+        bitbucket: bitbucketState.withConnection,
+    });
+    withConnectionRef.current = {
+        github: githubState.withConnection,
+        bitbucket: bitbucketState.withConnection,
+    };
     const machineKeyRef = React.useRef<MachineSshKey | null>(machineKey);
     machineKeyRef.current = machineKey;
     const entriesRef = React.useRef(entries);
@@ -154,7 +164,7 @@ export function useMachineGitAuthorizations(options: {
         }
         setProviderEntry(provider, { loading: true, error: null });
         try {
-            const keys = await listProviderSshKeys(connection);
+            const keys = await withConnectionRef.current[provider]((activeConnection) => listProviderSshKeys(activeConnection));
             if (seq !== loadSeqRef.current[provider]) return;
             const remote = findProviderKeyForPublicKey(keys, key.publicKey);
             setProviderEntry(provider, {
@@ -204,10 +214,10 @@ export function useMachineGitAuthorizations(options: {
         setProviderEntry(provider, { busy: true, error: null });
         try {
             if (authorized) {
-                const added = await addProviderSshKey(connection, {
+                const added = await withConnectionRef.current[provider]((activeConnection) => addProviderSshKey(activeConnection, {
                     key: key.publicKey,
                     label: key.hostname,
-                });
+                }));
                 setProviderEntry(provider, {
                     checked: true,
                     busy: false,
@@ -218,7 +228,8 @@ export function useMachineGitAuthorizations(options: {
             } else {
                 const remoteKeyId = entriesRef.current[provider].remoteKeyId;
                 if (remoteKeyId) {
-                    await deleteProviderSshKey(connection, remoteKeyId);
+                    await withConnectionRef.current[provider]((activeConnection) =>
+                        deleteProviderSshKey(activeConnection, remoteKeyId));
                 }
                 setProviderEntry(provider, {
                     checked: true,
