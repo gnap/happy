@@ -33,6 +33,7 @@ export default React.memo(function GitProviderKeysScreen() {
     const { theme } = useUnistyles();
     const providerState = useGitProviderConnection(provider);
     const connection = providerState.connection;
+    const withConnection = providerState.withConnection;
 
     const machines = useAllMachines();
     const [keys, setKeys] = useState<ManagedSshKey[]>([]);
@@ -77,7 +78,7 @@ export default React.memo(function GitProviderKeysScreen() {
         }
         setLoading(true);
         setLoadError(null);
-        listProviderSshKeys(connection)
+        withConnection((activeConnection) => listProviderSshKeys(activeConnection))
             .then((list) => {
                 if (!cancelled) setKeys(list);
             })
@@ -88,7 +89,7 @@ export default React.memo(function GitProviderKeysScreen() {
                 if (!cancelled) setLoading(false);
             });
         return () => { cancelled = true; };
-    }, [connection]);
+    }, [connection, withConnection]);
 
     async function handleAddKey() {
         if (!connection) return;
@@ -118,10 +119,10 @@ export default React.memo(function GitProviderKeysScreen() {
         }
         setBusy(true);
         try {
-            const added = await addProviderSshKey(connection, {
+            const added = await withConnection((activeConnection) => addProviderSshKey(activeConnection, {
                 key: publicKey,
                 label: label.trim() || 'Happy',
-            });
+            }));
             setKeys((current) => [
                 ...current.filter((key) => key.remoteKeyId !== added.remoteKeyId),
                 added,
@@ -138,10 +139,10 @@ export default React.memo(function GitProviderKeysScreen() {
         if (!connection || busy) return;
         setBusy(true);
         try {
-            const added = await addProviderSshKey(connection, {
+            const added = await withConnection((activeConnection) => addProviderSshKey(activeConnection, {
                 key: machineKey.publicKey,
                 label: machineKey.hostname,
-            });
+            }));
             setKeys((current) => [
                 ...current.filter((key) => key.remoteKeyId !== added.remoteKeyId),
                 added,
@@ -163,7 +164,7 @@ export default React.memo(function GitProviderKeysScreen() {
         if (!confirmed) return;
         setBusy(true);
         try {
-            await deleteProviderSshKey(connection, remote.remoteKeyId);
+            await withConnection((activeConnection) => deleteProviderSshKey(activeConnection, remote.remoteKeyId));
             setKeys((current) => current.filter((entry) => entry.remoteKeyId !== remote.remoteKeyId));
         } catch (error) {
             Modal.alert(t('common.error'), gitProviderErrorMessage(error));
@@ -182,7 +183,7 @@ export default React.memo(function GitProviderKeysScreen() {
         if (!confirmed) return;
         setBusy(true);
         try {
-            await deleteProviderSshKey(connection, key.remoteKeyId);
+            await withConnection((activeConnection) => deleteProviderSshKey(activeConnection, key.remoteKeyId));
             setKeys((current) => current.filter((entry) => entry.remoteKeyId !== key.remoteKeyId));
         } catch (error) {
             Modal.alert(t('common.error'), gitProviderErrorMessage(error));

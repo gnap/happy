@@ -82,7 +82,14 @@ export default React.memo(function GitProvidersScreen() {
                 });
                 if (cancelled) return;
                 if (result.kind === 'token') {
-                    const connection = await connectGitHubToken({ token: result.token });
+                    const connection = await connectGitHubToken({
+                        token: result.token,
+                        ...(result.refreshToken ? { refreshToken: result.refreshToken } : {}),
+                        ...(result.expiresIn !== undefined ? { expiresIn: result.expiresIn } : {}),
+                        ...(result.refreshTokenExpiresIn !== undefined
+                            ? { refreshTokenExpiresIn: result.refreshTokenExpiresIn }
+                            : {}),
+                    });
                     if (cancelled) return;
                     await saveGitHubRef.current(connection);
                     if (cancelled) return;

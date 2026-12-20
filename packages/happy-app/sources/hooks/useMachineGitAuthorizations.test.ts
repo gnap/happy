@@ -51,6 +51,12 @@ vi.mock('@/sync/gitProviders/store', () => ({
         connection: env.connections[provider],
         entry: { loaded: true },
         save: vi.fn(),
+        ensureConnection: async () => env.connections[provider],
+        withConnection: async (run: (connection: any) => Promise<unknown>) => {
+            const connection = env.connections[provider];
+            if (!connection) throw new Error('Not connected');
+            return await run(connection);
+        },
     }),
 }));
 

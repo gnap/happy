@@ -9,12 +9,19 @@ import { useAccountDocument } from '@/hooks/useAccountDocument';
 import {
     GIT_PROVIDER_DOC_SCHEMA_VERSION,
     GIT_PROVIDER_LOGICAL_KEY,
+    GitProviderApiError,
     type BitbucketConnection,
     type GitHubConnection,
     type GitProviderConnection,
     type GitProviderDocument,
     type GitProviderId,
 } from './types';
+import {
+    canRefreshGitHubConnection,
+    githubDeviceFlowClientId,
+    githubTokenNeedsRefresh,
+    refreshGitHubConnection,
+} from './github';
 
 export type DecodedGitProviderDocument =
     | { readonly kind: 'empty' }
@@ -35,6 +42,9 @@ function validGitHubConnection(value: unknown): value is GitHubConnection {
         typeof value.login === 'string' && value.login.length > 0
         && typeof value.userId === 'number' && Number.isFinite(value.userId)
         && typeof value.token === 'string' && value.token.length > 0
+        && (value.refreshToken === undefined || (typeof value.refreshToken === 'string' && value.refreshToken.length > 0))
+        && (value.tokenExpiresAt === undefined || validTimestamp(value.tokenExpiresAt))
+        && (value.refreshTokenExpiresAt === undefined || validTimestamp(value.refreshTokenExpiresAt))
         && Array.isArray(value.scopes) && value.scopes.every((scope) => typeof scope === 'string')
         && validTimestamp(value.connectedAt)
         && validTimestamp(value.lastVerifiedAt)
@@ -97,6 +107,36 @@ export function buildGitProviderDocument(
     return { schemaVersion: GIT_PROVIDER_DOC_SCHEMA_VERSION, connection };
 }
 
+/**
+ * Successful refreshes keyed by the spent refresh token. GitHub refresh tokens are single-use,
+ * so concurrent callers (for example two mounted hooks reading the same document) must share one
+ * request rather than replay a rotated token.
+ */
+const refreshFlights = new Map<string, Promise<GitHubConnection>>();
+
+function refreshConnectionOnce(
+    connection: GitHubConnection,
+    clientId: string,
+    save: (connection: GitHubConnection) => Promise<unknown>,
+): Promise<GitHubConnection> {
+    const key = `${connection.userId}:${connection.refreshToken ?? ''}`;
+    const existing = refreshFlights.get(key);
+    if (existing) return existing;
+    if (refreshFlights.size >= 32) {
+        const oldest = refreshFlights.keys().next().value;
+        if (oldest !== undefined) refreshFlights.delete(oldest);
+    }
+    const flight = refreshGitHubConnection({ connection, clientId }).then(async (next) => {
+        await save(next);
+        return next;
+    });
+    refreshFlights.set(key, flight);
+    flight.catch(() => {
+        if (refreshFlights.get(key) === flight) refreshFlights.delete(key);
+    });
+    return flight;
+}
+
 export function useGitProviderConnection(provider: GitProviderId) {
     const document = useAccountDocument(GIT_PROVIDER_LOGICAL_KEY[provider]);
     const decoded = React.useMemo<DecodedGitProviderDocument>(() => {
@@ -105,14 +145,68 @@ export function useGitProviderConnection(provider: GitProviderId) {
     }, [provider, document.entry.loaded, document.entry.payload]);
 
     const connection = decoded.kind === 'ok' ? decoded.connection : null;
+    const connectionRef = React.useRef<GitProviderConnection | null>(connection);
+    connectionRef.current = connection;
+    const saveRef = React.useRef(document.save);
+    saveRef.current = document.save;
     const saveConnection = React.useCallback(async (next: GitProviderConnection | null) => {
         return await document.save(buildGitProviderDocument(next));
     }, [document.save]);
+
+    const ensureConnection = React.useCallback(async (options: { force?: boolean } = {}): Promise<GitProviderConnection | null> => {
+        const current = connectionRef.current;
+        if (!current) return null;
+        if (current.provider !== 'github') return current;
+        const clientId = githubDeviceFlowClientId();
+        const canRefresh = canRefreshGitHubConnection(current) && !!clientId;
+        if (!options.force) {
+            if (!githubTokenNeedsRefresh(current)) return current;
+            if (!canRefresh) {
+                throw new GitProviderApiError('GitHub sign-in expired. Authorize GitHub again.', 401, 'github');
+            }
+        } else if (!canRefresh) {
+            // A forced refresh after a 401 cannot help a manual/non-refreshable token; let the
+            // caller surface the original provider error.
+            return current;
+        }
+        const next = await refreshConnectionOnce(current, clientId!, (refreshed) =>
+            saveRef.current(buildGitProviderDocument(refreshed)));
+        connectionRef.current = next;
+        return next;
+    }, []);
+
+    const withConnection = React.useCallback(<T,>(run: (connection: GitProviderConnection) => Promise<T>): Promise<T> => {
+        const initial = connectionRef.current;
+        if (!initial) {
+            return Promise.reject(new GitProviderApiError('Not connected', 401, provider));
+        }
+        return (async () => {
+            const fresh = await ensureConnection();
+            if (!fresh) throw new GitProviderApiError('Not connected', 401, provider);
+            try {
+                return await run(fresh);
+            } catch (error) {
+                if (
+                    fresh.provider === 'github'
+                    && error instanceof GitProviderApiError
+                    && error.status === 401
+                    && canRefreshGitHubConnection(fresh)
+                    && githubDeviceFlowClientId()
+                ) {
+                    const refreshed = await ensureConnection({ force: true });
+                    if (refreshed) return await run(refreshed);
+                }
+                throw error;
+            }
+        })();
+    }, [ensureConnection, provider]);
 
     return {
         ...document,
         decoding: decoded,
         connection,
         saveConnection,
+        ensureConnection,
+        withConnection,
     };
 }

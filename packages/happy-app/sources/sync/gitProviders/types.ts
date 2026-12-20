@@ -8,6 +8,11 @@ export type GitHubConnection = {
     readonly userId: number;
     readonly avatarUrl?: string | null;
     readonly token: string;
+    /** Refresh token returned by GitHub when expiring user tokens are enabled. */
+    readonly refreshToken?: string;
+    /** Access-token expiry (epoch ms); absent for non-expiring tokens. */
+    readonly tokenExpiresAt?: number;
+    readonly refreshTokenExpiresAt?: number;
     readonly scopes: readonly string[];
     readonly connectedAt: number;
     readonly lastVerifiedAt: number;
