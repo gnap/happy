@@ -9,6 +9,7 @@ export interface AppConfig {
     elevenLabsAgentIdDev?: string;
     elevenLabsAgentIdProd?: string;
     serverUrl?: string;
+    githubOAuthClientId?: string;
 }
 
 /**
@@ -95,6 +96,10 @@ export function loadAppConfig(): AppConfig {
     if (process.env.EXPO_PUBLIC_SERVER_URL && config.serverUrl !== process.env.EXPO_PUBLIC_SERVER_URL) {
         console.log('[loadAppConfig] Override serverUrl from EXPO_PUBLIC_SERVER_URL');
         config.serverUrl = process.env.EXPO_PUBLIC_SERVER_URL;
+    }
+    if (process.env.EXPO_PUBLIC_GITHUB_OAUTH_CLIENT_ID && config.githubOAuthClientId !== process.env.EXPO_PUBLIC_GITHUB_OAUTH_CLIENT_ID) {
+        console.log('[loadAppConfig] Override githubOAuthClientId from EXPO_PUBLIC_GITHUB_OAUTH_CLIENT_ID');
+        config.githubOAuthClientId = process.env.EXPO_PUBLIC_GITHUB_OAUTH_CLIENT_ID;
     }
 
     return config as AppConfig;
