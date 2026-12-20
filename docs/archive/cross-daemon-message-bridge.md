@@ -1,6 +1,6 @@
 # 跨 daemon 的会话消息桥（relay 中转）— 调研与设计
 
-**状态：v1 已实现（2026-12-09）。** 现有 bridge 是单机总线（`docs/plans/claude-codex-message-bridge.md`），
+**状态：v1 已实现（2026-12-09）。** 现有 bridge 是单机总线（`docs/archive/claude-codex-message-bridge.md`），
 本文把它联邦到多台 daemon，并保持 `list_peers` / `send_to_peer` 的语义透明。
 
 实现落点：`packages/happy-cli/src/federation/`（identity、protocol、trust store、service、bridge RPC）、
@@ -57,7 +57,7 @@ deliver/event，可测试注入），unlink 时清理窗口。测试：`src/brid
   turn 生命周期（`bridge/server.ts:199-240,363-395`、`bridge/protocol.ts:33-50`）。
 - 回复：`reply_to=<msgId>`，bridge 从本地消息库找出原消息的 `fromPeerId` 并路由；不需要成对 link。
 - 消息库是本地 JSONL（`bridge/store.ts`），状态 `accepted → injected → running → replied/failed`。
-- 总线范围被明确限定为**同一台主机**（`docs/plans/claude-codex-message-bridge.md:184,272`）。
+- 总线范围被明确限定为**同一台主机**（`docs/archive/claude-codex-message-bridge.md:184,272`）。
 
 ### 1.2 daemon 身份、relay 与 LAN 鉴权
 

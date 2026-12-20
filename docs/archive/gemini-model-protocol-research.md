@@ -164,7 +164,7 @@ method. With `GEMINI_API_KEY` (LLMCenter key) and
 `session/new` worked, the session advertised the Gemini 4 model/effort options,
 and `set_config_option(model=gemini-4-neon, thought_level=high)` + `prompt`
 returned `OK`. No Google sign-in was needed. The implementation plan is in
-[`plans/antigravity-harness.md`](plans/antigravity-harness.md).
+[`archive/antigravity-harness.md`](archive/antigravity-harness.md).
 
 ## Recommendation
 

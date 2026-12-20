@@ -17,7 +17,7 @@ Summary:
   against pre-migration native screens instead of the unified new iOS +
   Desktop design language. The new-session screen, the phone chat header and
   the phone rows are corrected; Batch A1–A4 are implemented and recorded in
-  [`plans/batch-a-page-surfaces.md`](plans/batch-a-page-surfaces.md);
+  [`archive/batch-a-page-surfaces.md`](archive/batch-a-page-surfaces.md);
 - the turn model now derives thinking from event frames instead of a boolean
   presence flag; the CLI emits the same frames. Turn-end settlement,
   steering and background-task origins are recorded in
@@ -326,7 +326,7 @@ absorbed, what is adapted, and what is deliberately different. Then implement
 page by page with web geometry assertions and an iOS flow for the native paths.
 
 Status 2026-12-07: **A is complete** and recorded in
-[`plans/batch-a-page-surfaces.md`](plans/batch-a-page-surfaces.md). The phone
+[`archive/batch-a-page-surfaces.md`](archive/batch-a-page-surfaces.md). The phone
 home now has the project/flat filter and the archived-session divider; the
 composer reads `Default · Medium` and carries the adaptive permission entry;
 Session Info has the compact Usage group and the native clear bar with its
@@ -343,7 +343,7 @@ required or a compact menu remains the product choice; then implement the
 agreed surface.
 
 The review and implementation are in
-[`plans/batch-b-attachments.md`](plans/batch-b-attachments.md). Status
+[`archive/batch-b-attachments.md`](archive/batch-b-attachments.md). Status
 2026-12-07: **B is implemented** — the compact Photos/Files menu keeps its
 shape, a native Camera row sits between them, and the composer's attach
 control shows a selection count. Sent non-image attachments render in the
@@ -354,7 +354,7 @@ remains an explicit product decision.
 ### Batch C — Visual foundations
 
 The review is in
-[`plans/batch-c-visual-foundations.md`](plans/batch-c-visual-foundations.md).
+[`archive/batch-c-visual-foundations.md`](archive/batch-c-visual-foundations.md).
 Status 2026-12-07: **Batch C is implemented** (C1a/C1b/C2/C3; C4 recorded).
 The phone header, the glass menus, the composer and the home compose button
 use the platform material:
