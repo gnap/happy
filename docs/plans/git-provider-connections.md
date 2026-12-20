@@ -1,6 +1,6 @@
 # Git provider connections (App-first)
 
-状态：**Phase 1（App 连接 + 加密文档副本 + Relay KV）与 Phase 2 账户级 SSH 公钥管理已实现并通过单测/隔离 UI 测试；GitHub/Bitbucket 两个账号已在 App 认证成功；机器详情页授权开关已完成（2026-12-19）；线上 Relay KV 路由已验证在线。剩余仅为边界验证、双设备联调与可选扩展。**
+状态：**已收尾（2026-12-20）。Phase 1（App 连接 + 加密文档副本 + Relay KV）、Phase 2 账户级 SSH 公钥管理与机器详情页 GitHub/Bitbucket 授权开关均已实现并验证；GitHub/Bitbucket 两个账号已在 App 认证成功，线上 Relay KV 路由已验证在线。剩余项列入“后续可选”，不在当前范围。**
 验证进展（2026-12-19）：
 - 用户已在 App 侧认证 GitHub/Bitbucket 两个账号，基础连接与 SSH key 管理已可用，不需要重新授权；本机 Git/SSH 实测通过：GitHub `git@github.com:gnap/happy.git` 认证为 `gnap`，Bitbucket `git@ssh.bitbucket.org:gnap/mymemory.git` 认证并可读 `main`。
 - 线上 relay 已支持 `/kv/:vaultId/:key`：无 proof 返回 401，合法账户签名的只读请求对不存在的 key 返回 `404 {"error":"no-key"}`，说明 KV 路由与 proof 校验已部署；durable volume 与磁盘丢失恢复策略尚未从外部确认。
@@ -207,63 +207,43 @@
 - 可选：repo-scoped deploy keys（GitHub repo keys / Bitbucket deploy-keys）作为 Phase 2b，
   需选 workspace/repo、明确 repo admin 权限；优先作为 least-privilege 模式。
 
-### Phase 3 — 与设备 key / SSH agent 对接（后续）
-- daemon 生成 device-bound SSH key（见 `docs/ssh-agent-app-managed-key.md`）后，把 public key +
-  fingerprint + device label 通过已认证通道交给 App；
-- App 调 provider API 注册为账户 key 或 repo deploy key，保存 mapping；
-- 撤销/轮换时 App 删除 provider key 并通知 daemon 清本地 key；
-- 期间 App 离线不影响 daemon 用本机 key 做 Git 签名；App 只负责登记/撤销控制面。
+### Phase 3 — 与设备 key / SSH agent 对接（基础闭环已完成，后续扩展未做）
+- 已落地：App/CLI 从 machineKey 确定性派生固定 Ed25519 设备 key；CLI 通过
+  `$HAPPY_HOME_DIR/ssh-agent.sock` 离线签名；App 机器详情页可按机器勾选 GitHub/Bitbucket，
+  注册/撤销该机器的账户级 user SSH key（不导出/不上传私钥）。
+- 后续扩展：repo deploy key mapping、审计记录、轮换与多设备并发控制。
 
-## 5. 待验证清单
+## 5. 验证结果与后续可选
 
-### Provider API
-- [ ] GitHub Device Flow 是否允许 `admin:public_key`（或足够 `write:public_key` + 删除权限）以及
-      删除 key 的确切 scope；`X-OAuth-Scopes` 行为；重复 key 的 422 文案/幂等策略。（待真实 token 实测）
-- [ ] Bitbucket Cloud 用 Atlassian API token + scopes 调用 SSH-key 端点的实际认证方式
-      （Basic `email:token` vs Bearer）与 `read/write/delete:ssh-key:bitbucket` 是否足够；
-      获取当前用户 account id/UUID、workspace/repo 列表的端点。（待真实 token 实测）
-- [ ] Bitbucket repo deploy-key 的最小权限/scope、权限错误形状；GitHub deploy key 的单仓库限制。
-- [ ] Token 过期/撤销/用户改密码后的失效行为与重新连接流程。
+### 已完成验证
+- **Relay KV**：`/kv/:vaultId/:key` GET/HEAD/ETag、PUT CAS + account proof、DELETE/tombstone、
+  hub nudge、多账户隔离、原子落盘与损坏 fail-closed，均由 `packages/happy-relay/src/kv.test.ts`
+  与 `vault.test.ts` 覆盖；线上路由已在线，已验证无 proof 返回 401、合法 proof 读不存在 key
+  返回 `404 {"error":"no-key"}`。
+- **App 文档层**：本地 replica、离线 pending mutation、409 conflict rebase/merge、tombstone、
+  多账户内存隔离与跨账户本地副本隔离均有单测（`accountDocuments.test.ts`）；扩展性由独立
+  GitHub/Bitbucket document key/opaque key 验证。
+- **Provider 连接与 SSH key**：GitHub Device Flow（浏览器跳转、轮询、slow_down/过期/拒绝）与
+  Bitbucket API token 连接 UI、账户级 user key 列表/添加/删除/fingerprint、重复 key/401/403/
+  非法 key 错误映射、token 与公钥仅存加密 account document 均已完成单测/隔离 UI 测试；用户已在
+  App 认证 GitHub/Bitbucket 两个账号。
+- **机器级授权**：机器详情页 GitHub/Bitbucket 两组开关按 machineKey 派生公钥添加/撤销账户级
+  user SSH key；`useMachineGitAuthorizations` 单测与 dev-loop fixture 已验证。
+- **本机 Git/SSH**：GitHub `git@github.com:gnap/happy.git` 认证为 `gnap`；Bitbucket
+  `git@ssh.bitbucket.org:gnap/mymemory.git` 认证并可读 `main`。
 
-### App 实现与跨 App 同步（Relay KV + local replica）
-- [x] relay KV route：`/kv/:vaultId/:key` GET/HEAD/ETag、PUT CAS + account proof、
-      DELETE/tombstone；proof 绑定 vaultId+key+version；hub nudge 不带账号/key 标识。
-      （`packages/happy-relay/src/kv.test.ts` 覆盖读写/ETag/409/tombstone/重启持久化/隔离/坏 proof；hub nudge 由 relay 广播并由 App 订阅）
-- [x] Relay KV 持久化：密文/version/tombstone 原子落盘，relay 重启/升级后 version 不倒退、
-      读回一致；文件损坏 fail-closed（`KvStore` temp+rename、0600、损坏抛错）。
-- [ ] 部署 durable volume、单实例/共享存储约束及磁盘丢失恢复策略：代码默认 `RELAY_KV_DIR=/opt/happy-relay/kv`；
-      2026-12-19 线上已验证 `/kv` 路由与 proof 校验在线（合法 proof 读不存在 key 返回 `404 no-key`），durable volume 与磁盘丢失恢复策略仍需确认。
-- [x] 多账户隔离：账户 A 无法读写/删除/枚举账户 B 的 `(vaultId,key)`（即使猜到路径）；
-      vaultId 必须由 accountPublicKey 校验；App 本地 replica 按 `(vaultId, opaqueKey)` 分开存储，
-      切换账户立即清空内存视图（`accountDocuments.test.ts` 验证跨账户隔离）。
-- [ ] Server KV 可选镜像（尚未实现，v1 不依赖）。
-- [x] App 本地 replica：启动先用本地副本、后台从 relay 校验签名/解密更新；断网写入 pending
-      mutation，恢复后 flush；409 conflict merge/retry；删除/tombstone（`accountDocuments.test.ts`
-      覆盖本地恢复、离线 pending、409 rebase/merge、tombstone）。
-- [ ] 跨 App 真机/双设备联调：App A 连接 GitHub 后 App B（同账号不同设备）从 relay 获取独立 key
-      并显示已连接；校验 relay 只见密文、opaque key 不暴露 feature 名称、日志无 token/明文。
-      （nudge 订阅、刷新与密文存储已实现并有单测；线上 Relay 已在线，仍待双设备联调）
-- [ ] Server 可选副本：relay 写入成功后异步镜像到 `/v1/kv`；server 副本落后时读取只按内部
-      document version 比较，不覆盖 relay/App 更新；server 离线/旧版本时 Relay/App 正常工作；
-      `kv-batch-update` 仅刷新提示，不触发版本反转。
-- [x] 扩展性：GitHub/Bitbucket 各自独立 document key/version/opaque key；通用 `useAccountDocument`
-      可直接用于未来加密功能；未知 schema 不会被 UI 当作有效连接读取。
-- [ ] iOS/Android/macOS/Tauri 的 Keychain/SecureStore/OS keychain 适配（当前本地副本为加密 envelope
-      存 MMKV，plaintext 只在内存；token 输入用 secure-text；未额外写 Keychain 缓存）；web 端边界仍待明确。
-- [x] Device Flow 的浏览器跳转、轮询调度、slow_down/过期/拒绝处理（UI 代码已实现）；
-- [ ] App 后台/被杀恢复、深链、token 刷新/过期真实联调。
-- [x] Token 与 public key 列表的安全存储（只存账户加密文档 envelope、不写日志）、断开连接写入
-      `connection: null` 清理 token 与 UI 状态。
-- [x] 重复 key、401/403、请求失败与非法 SSH key 的本地化错误文案与重试入口已实现。
-
-### 安全/范围
-- [x] 账户级 user key 管理（GitHub `/user/keys`、Bitbucket `/2.0/users/{id}/ssh-keys`）已实现列表/添加/删除
-      与 fingerprint 计算；
-- [x] 机器详情页按机器勾选 GitHub/Bitbucket 授权已实现（添加/撤销机器派生公钥；`useMachineGitAuthorizations` + `MachineGitAuthorization`，单测 + dev-loop fixture 已验证）；
-- [ ] repo deploy key 与 least-privilege 默认策略（首版未做 repo-scoped）。
-- [ ] 是否支持多个 provider 账号/workspace（先单账号，后续扩展）；
-- [ ] Bitbucket OAuth broker 是否需要作为后续 server 能力（当前不做）；
-- [ ] 与后续 SSH agent/device key 的映射、撤销、审计与多设备并发。
+### 后续可选（不在当前范围）
+- Provider API 边界实测：GitHub 删除 key 的精确 scope / `X-OAuth-Scopes` / 重复 key 422 文案；
+  Bitbucket token Basic vs Bearer、scope 组合与 workspace/repo 列表端点；token 过期/撤销/重连。
+- Repo-scoped deploy key / least-privilege（GitHub repo keys / Bitbucket deploy-keys）及对应
+  repo/admin scopes；默认策略待定。
+- Relay KV durable volume、单实例/共享存储与磁盘丢失恢复策略确认。
+- 跨 App 真机/双设备联调（Relay KV 同步、日志无 token/明文、opaque key 不暴露 feature 名）。
+- Server KV 可选镜像与 server 副本（v1 不依赖）。
+- iOS/Android/macOS/Tauri Keychain/SecureStore 适配、web 边界，以及 App 后台/被杀恢复、深链、
+  token 刷新真机联调。
+- 多 provider 账号/workspace、Bitbucket OAuth broker。
+- Device key 的 repo deploy key 映射、审计、轮换、多设备并发。
 
 ## 6. 明确不做（本计划首版）
 - 不改 happy-server，不依赖现有 `/v1/connect/github/*` 的 token 或扩展其 scopes；
