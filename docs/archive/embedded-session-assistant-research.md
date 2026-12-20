@@ -1,5 +1,7 @@
 # Per-Machine Embedded Session Assistant — Research Handoff
 
+**Status: research handoff; superseded by bridge/federation/A2A capabilities. Archived 2026-12-20.**
+
 **Purpose**: Handoff document from OpenClaw/Happy integration analysis. This captures the research and design for a "per-machine embedded assistant" that can query other sessions, summarize progress, and start new sessions. **Intended for Happy’s agent or maintainers to continue the research and implementation.**
 
 ---

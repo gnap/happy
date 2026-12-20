@@ -160,7 +160,7 @@ Status: closed / superseded (2026-12-16). The evaluation in
 `happy-cli` per-session harness (two session identities/transcripts/stop semantics); the chosen
 path is Happy Agent as an independent `rig` runtime/machine that the App consumes through the
 Happy protocol. The rig metadata/catalog/composer/questions/attachments/spawn work from that
-route is tracked in `happy-agent-harness.md` and `happy-agent-direct.md`; no legacy-harness
+route is tracked in `happy-agent-harness.md` and `docs/archive/happy-agent-direct.md`; no legacy-harness
 prototype is planned here.
 
 ## Phase 4 — Sub-agent read-only chat (desktop / new iOS comparison)

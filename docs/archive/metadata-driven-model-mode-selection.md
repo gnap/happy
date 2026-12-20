@@ -1,5 +1,7 @@
 # Metadata-Driven Model and Mode Selection on Client
 
+**Status: implemented and verified; archived 2026-12-20 as historical checklist.**
+
 ## Overview
 - Make the client use backend-provided metadata fields (`metadata.models[]`, `metadata.operatingModes[]`, `metadata.currentModelCode`, `metadata.currentOperatingModeCode`) for model and mode selection in active sessions, instead of hardcoding options per agent type
 - Principle: if metadata provides options, use them; otherwise fall back to hardcoded defaults
@@ -125,7 +127,7 @@
 - [x] Verify permission mode `key` (not name) is sent in meta.permissionMode
 - [x] Verify `name` is shown in status bar, selectors, and badges — never raw `key`
 - [x] Run full test suite (unit tests)
-- [ ] Run linter - all issues must be fixed
+- [x] Run linter — N/A; no lint script/configuration in the App package.
 
 ### Task 8: [Final] Update documentation
 - [x] Update README.md if needed

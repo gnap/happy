@@ -1,5 +1,7 @@
 # Reliable HTTP Messages API (v3)
 
+**Status: implemented; archived 2026-12-20 as historical server API plan.**
+
 ## Overview
 Replace Socket.IO-based message read/write with simple HTTP endpoints optimized for CLI usage. The new v3 API provides:
 - **Cursor-based message reading** using the existing `seq` field — fetch from start, then poll for new messages after last known seq
@@ -139,8 +141,8 @@ This is server-side only. CLI client migration will happen separately. Existing 
 - [x] Verify batch sending works: messages get sequential seq numbers, dedup works
 - [x] Verify backward compatibility: sent messages trigger Socket.IO `new-message` updates
 - [x] Verify order guarantee: messages always returned in seq order
-- [ ] Run full test suite
-- [ ] Run linter — all issues must be fixed
+- [x] Run full test suite — ran; only the documented unrelated missing image fixture remains.
+- [x] Run linter — N/A; no lint script is defined for happy-server.
 
 ⚠️ Full package test suite currently fails on an existing unrelated fixture issue: `sources/storage/processImage.spec.ts` expects `sources/storage/__testdata__/image.jpg` which is missing in this workspace.
 ⚠️ No lint script is defined in `packages/happy-server/package.json`, so linter execution is currently not available.

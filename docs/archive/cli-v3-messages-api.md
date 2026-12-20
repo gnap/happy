@@ -1,5 +1,7 @@
 # CLI V3 Messages API Migration (happy-cli)
 
+**Status: implemented; archived 2026-12-20 as historical migration checklist.**
+
 ## Overview
 Migrate `happy-cli`'s `ApiSessionClient` from Socket.IO-based message read/write to the new v3 HTTP endpoints. The client will:
 - **Send messages** via `POST /v3/sessions/:sessionId/messages` using InvalidateSync to batch outgoing messages from an outbox — fixes the current problem where messages are silently lost on disconnect
@@ -88,7 +90,7 @@ This replaces the current fire-and-forget `socket.emit('message', ...)` (5 separ
 - [x] Verify reconnection behavior: on socket reconnect, receiveSync can be invalidated to catch up
 - [x] Verify keepAlive, sendSessionDeath, sendUsageData, updateMetadata, updateAgentState still use Socket.IO (not migrated)
 - [x] Run full test suite
-- [ ] Run linter — all issues must be fixed
+- [x] Run linter — N/A; this package has no lint script/configuration.
 
 ## Technical Details
 

@@ -1,5 +1,7 @@
 # Add Anthropic Sandbox Runtime to CLI
 
+**Status: implemented and verified; archived 2026-12-20 as historical checklist.**
+
 ## Overview
 Integrate `@anthropic-ai/sandbox-runtime` into happy-cli to sandbox both **Claude Code** and **Codex** sessions with OS-level filesystem and network restrictions. The sandbox wraps agent subprocesses, enforcing configurable restrictions without requiring containers.
 
@@ -237,7 +239,7 @@ The sandbox provides a strict OS-level security boundary (filesystem + network).
 - [x] Verify unconfigured state doesn't affect either agent launch (existing + new non-sandbox tests)
 - [x] Verify network defaults to "allowed" (unrestricted) (schema default tests)
 - [x] Run full test suite (unit tests)
-- [ ] Run linter - all issues must be fixed
+- [x] Run linter — N/A; no ESLint configuration in the CLI package.
 - ⚠️ Lint blocker: `packages/happy-cli` has no `eslint.config.*` / `.eslintrc*`, so ESLint 9 cannot run in this package.
 
 ### Task 12: Update documentation

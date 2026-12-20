@@ -1,5 +1,7 @@
 # Portable Single-Binary Distribution
 
+**Status: not pursued; happy-server distribution/deployment is outside current scope. Archived 2026-12-20.**
+
 ## Overview
 Create a portable, self-contained distribution of happy-server as a single Bun-compiled binary. It runs without Redis (already has in-memory event bus), uses PGlite for embedded PostgreSQL, and local filesystem for file storage. CLI provides `happy-server migrate` and `happy-server serve` commands.
 
