@@ -29,6 +29,14 @@ import { connect as connectTcp, type Socket as TcpSocket } from 'node:net';
 import { parseSocks5Url, socks5Connect, type Socks5Endpoint } from './socks5';
 import { isVaultEnvelope, VaultStore, VAULT_ID_RE, vaultIdOf, verifyVaultProof, verifyVaultReadProof } from './vault';
 import { isKvEnvelope, KvStore, KV_KEY_RE, KV_VAULT_RE, verifyKvProof, verifyKvReadProof } from './kv';
+import {
+    REFRESH_ID_RE,
+    RefreshLeaseStore,
+    refreshLeaseAcquireMessage,
+    refreshLeaseReleaseMessage,
+    verifyRefreshLeaseProof,
+    type RefreshLeaseProvider,
+} from './refreshLease';
 
 export const REGISTER_CONTEXT = 'happy-relay-v1.register.';
 
@@ -70,6 +78,8 @@ export type RelayOptions = {
      * Defaults to false (strict); set only while older vault-aware clients are still rolling out.
      */
     allowUnsignedVaultReads?: boolean;
+    /** How long an App holds a provider refresh lease before another App may take over. */
+    refreshLeaseTtlMs?: number;
 };
 
 export type RelayHandle = { port: number; stop: () => void; daemonCount: () => number };
@@ -414,6 +424,7 @@ export function startRelay(options: RelayOptions): RelayHandle {
     const daemons = new Map<string, Daemon>();
     const vaults = new VaultStore(options.vaultDir);
     const kvs = new KvStore(options.kvDir);
+    const refreshLeases = new RefreshLeaseStore(options.refreshLeaseTtlMs);
     /**
      * Route name -> hop. Parsed once at startup: a route that cannot be parsed is refused here,
      * loudly, rather than turning every request through it into a runtime failure.
@@ -660,6 +671,57 @@ export function startRelay(options: RelayOptions): RelayHandle {
                     }
                 }
                 return json(200, { version: stored.version });
+            }
+            if (url.pathname === '/oauth/refresh/lease' || url.pathname === '/oauth/refresh/release') {
+                if (limited(ip)) return json(429, { error: 'rate' });
+                if (req.method !== 'POST') return json(405, { error: 'method' });
+                let body: any;
+                try {
+                    body = await req.json();
+                } catch {
+                    return json(400, { error: 'bad-json' });
+                }
+                const vaultId = typeof body?.vaultId === 'string' ? body.vaultId : '';
+                const provider = typeof body?.provider === 'string' ? body.provider : '';
+                const refreshId = typeof body?.refreshId === 'string' ? body.refreshId : '';
+                const leaseId = typeof body?.leaseId === 'string' ? body.leaseId : '';
+                if (
+                    !KV_VAULT_RE.test(vaultId)
+                    || (provider !== 'github' && provider !== 'bitbucket')
+                    || !REFRESH_ID_RE.test(refreshId)
+                    || !REFRESH_ID_RE.test(leaseId)
+                ) {
+                    return json(400, { error: 'bad-request' });
+                }
+                const accountPub = req.headers.get('x-happy-account-pub');
+                const accountAt = Number(req.headers.get('x-happy-account-at'));
+                const accountSig = req.headers.get('x-happy-account-sig');
+                const now = Date.now();
+                let authorized = false;
+                if (accountPub && accountSig && Number.isFinite(accountAt)) {
+                    try {
+                        const pub = Buffer.from(accountPub, 'base64');
+                        const message = url.pathname.endsWith('/acquire') || url.pathname === '/oauth/refresh/lease'
+                            ? refreshLeaseAcquireMessage({ vaultId, provider: provider as RefreshLeaseProvider, refreshId, leaseId, at: accountAt })
+                            : refreshLeaseReleaseMessage({ vaultId, provider: provider as RefreshLeaseProvider, refreshId, leaseId, at: accountAt });
+                        authorized = vaultIdOf(pub) === vaultId && verifyRefreshLeaseProof({
+                            message,
+                            publicKey: pub,
+                            signature: Buffer.from(accountSig, 'base64'),
+                            at: accountAt,
+                            now,
+                        });
+                    } catch { /* malformed auth headers are unauthorized */ }
+                }
+                if (!authorized) return json(401, { error: 'unauthorized' });
+                const target = { vaultId, provider: provider as RefreshLeaseProvider, refreshId, leaseId };
+                if (url.pathname === '/oauth/refresh/lease') {
+                    const result = refreshLeases.acquire(target, now);
+                    if (!result.granted) return json(409, { error: 'lease-held', expiresAt: result.expiresAt });
+                    return json(200, { leaseId, expiresAt: result.expiresAt });
+                }
+                const released = refreshLeases.release(target, now);
+                return json(200, { released });
             }
             const kvMatch = url.pathname.match(/^\/kv\/([^/]+)\/([^/]+)$/);
             if (kvMatch) {
