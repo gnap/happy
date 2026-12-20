@@ -44,3 +44,10 @@ work**. Status banners are at the top of each file.
 - `generic-acp-runner.md` — generic ACP runner implementation checklist; code lives in the ACP backend, generic ACP is outside current support scope.
 - `embedded-session-assistant-research.md` — early per-machine assistant research; superseded by bridge/federation/A2A capabilities.
 - `portable-binary.md` — happy-server single-binary packaging; not pursued and outside current server scope.
+- `antigravity-harness.md` — Antigravity ACP harness phases 1–3; implemented and live-verified.
+- `batch-a-page-surfaces.md`, `batch-b-attachments.md`, `batch-c-visual-foundations.md` — App page-surface/attachment/visual batches; completed historical checklists.
+- `chat-grouping.md` — project/chat grouping phases; implemented and verified.
+- `claude-codex-message-bridge.md` — single-host session bridge v3 bus design; implemented.
+- `cross-daemon-message-bridge.md` — relay federation v1; implemented.
+- `daemon-services-lifecycle.md` — merged local services lifecycle plan; Phase 0–3 implemented.
+- `session-protocol-impl.md` — session protocol implementation checklist; implemented.
