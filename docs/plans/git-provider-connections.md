@@ -239,7 +239,8 @@
   绑定 `vaultId + provider + refreshId`（`refreshId` 是 refresh token 的 HMAC，relay 不见 token），单实例
   30s 租约保证同一时刻只有一个 App 刷新；持有者抢到租约后重读 KV 文档确认 `refreshId` 仍最新，再刷新并写回
   新 token / 新 `refreshId`，最后释放租约；其他 App 等待 KV 更新。Relay 旧版本无该路由时回退客户端
-  直接刷新；relay 测试 44 passed，App 单测 1353 passed。
+  直接刷新；relay 测试 44 passed，App 单测 1353 passed。线上 relay 已于 2026-12-20 部署新路由
+  （`/oauth/refresh/lease` 无 body 返回 400、合法 body 未认证返回 401）。
 
 ### 后续可选（不在当前范围）
 - Provider API 边界实测：GitHub 删除 key 的精确 scope / `X-OAuth-Scopes` / 重复 key 422 文案；
