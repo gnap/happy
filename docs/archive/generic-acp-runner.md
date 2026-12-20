@@ -1,5 +1,7 @@
 # Generic ACP Runner
 
+**Status: implementation landed in `agent/acp`; generic ACP is outside current support scope. Archived 2026-12-20 as historical implementation checklist.**
+
 ## Overview
 
 Create a clean, generic ACP agent runner that starts any ACP-compatible CLI from a command + args and communicates via ACP protocol. The runner maps ACP events to the new session protocol (envelopes) through a stateful handler class. No vendor-specific hacks. No credentials/env/API key resolution. No session restarts. No conversation history. Just: command in, session protocol out.

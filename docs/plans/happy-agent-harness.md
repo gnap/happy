@@ -766,7 +766,7 @@ RN App 没有。**可以移植，但不是把 Swift 搬进 RN，而是移植 wir
 - 官方 iOS 是**直连 Happy Agent `/v0`** 的客户端；我们的 App 现在走 legacy Happy sync。
   先不搬 transport，只搬 rig metadata → UI/消息的逻辑，能修大部分“映射过来的会话”问题；
   直连 `/v0` 是另一条架构线（tasks/workspaces/artifacts/live questions 才需要）。
-- 直连的体验路径已经单独落地，见 `docs/plans/happy-agent-direct.md`：Tauri Rust 桥持有
+- 直连的体验路径已经单独落地，见 `docs/archive/happy-agent-direct.md`：Tauri Rust 桥持有
   Unix socket/token，`/dev/agent-direct` 读取 desktop bootstrap、agent bootstrap 与 run 历史，
   可显式发送。它**不进入** App 的 channel 机制；多 channel 接入延后。
 
@@ -817,7 +817,7 @@ RN App 没有。**可以移植，但不是把 Swift 搬进 RN，而是移植 wir
   - **Service tier 与 activity**：`getRigServiceTiers`/选择写入会话与消息 meta；`activity`
     （subagents/processes/workflows/tasks）映射到 activity badge/rail。`isRigAbortEnabled` 控 stop，
     model/reasoning/permission 选择器按 capability 门控。
-  - **直连体验**：Tauri `/dev/agent-direct` 原型在 `docs/plans/happy-agent-direct.md`，不进入 channel。
+  - **直连体验**：Tauri `/dev/agent-direct` 原型在 `docs/archive/happy-agent-direct.md`，不进入 channel。
 - 仍剩：发送路径消费 `capabilities.steering`（`isRigSteeringEnabled` 目前仅单测）；
   `happy-agent-direct.md` 的 SSE/问答/artifacts/tasks/workspaces 下一步；对真实 rig 会话的
   spawn/通信端到端验证。

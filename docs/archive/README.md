@@ -33,3 +33,14 @@ work**. Status banners are at the top of each file.
 - `native-channel-port.md`, `native-performance-migration.md`, `mac-distribution.md`,
   `batch-d-native-migration.md` — full details of the native research; consolidated plan is
   `docs/plans/native-migration.md`.
+
+## Implemented / closed historical plans
+
+- `cli-v3-messages-api.md` — CLI v3 HTTP messages migration; implemented, archived after checklist cleanup.
+- `reliable-http-messages-api.md` — server v3 cursor/batch messages API; implemented, archived as historical reference.
+- `metadata-driven-model-mode-selection.md` — metadata-driven model/mode selection; implemented and verified.
+- `sandbox-runtime.md` — Anthropic sandbox runtime integration; implemented and verified.
+- `happy-agent-direct.md` — removed `/v0` direct Agent path; superseded by the in-process happy-agent harness.
+- `generic-acp-runner.md` — generic ACP runner implementation checklist; code lives in the ACP backend, generic ACP is outside current support scope.
+- `embedded-session-assistant-research.md` — early per-machine assistant research; superseded by bridge/federation/A2A capabilities.
+- `portable-binary.md` — happy-server single-binary packaging; not pursued and outside current server scope.
