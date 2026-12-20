@@ -21,10 +21,40 @@ export const GITHUB_CONNECTION_SCOPES = ['read:user', 'admin:public_key'] as con
  * inlines it into the bundle. Without it the UI falls back to a manually entered token.
  */
 export function githubDeviceFlowClientId(): string | null {
-    const configured = process.env.EXPO_PUBLIC_GITHUB_OAUTH_CLIENT_ID;
+    const fromEnv = typeof process !== 'undefined' ? process.env?.EXPO_PUBLIC_GITHUB_OAUTH_CLIENT_ID : undefined;
+    let configured: unknown = typeof fromEnv === 'string' ? fromEnv : undefined;
+    if (typeof configured !== 'string' || configured.trim().length === 0) {
+        // Expo builds carry the public client id in extra.app as well; prefer it when Metro did
+        // not inline the EXPO_PUBLIC variable in an embedded/testflight bundle.
+        try {
+            const appConfig = require('@/config') as { config?: { githubOAuthClientId?: unknown } };
+            configured = appConfig.config?.githubOAuthClientId;
+        } catch { /* fall through */ }
+    }
     if (typeof configured !== 'string') return null;
     const trimmed = configured.trim();
     return trimmed.length > 0 ? trimmed : null;
+}
+
+/** Bound every provider HTTP request so a blocked network never leaves the UI spinning forever. */
+async function requestWithTimeout(
+    fetcher: GitHubFetch,
+    input: RequestInfo | URL,
+    init: RequestInit = {},
+    timeoutMs = 15_000,
+): Promise<Response> {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), timeoutMs);
+    try {
+        return await fetcher(input, { ...init, signal: controller.signal });
+    } catch (error) {
+        if (controller.signal.aborted) {
+            throw new GitProviderApiError('GitHub request timed out', 408, 'github');
+        }
+        throw error;
+    } finally {
+        clearTimeout(timer);
+    }
 }
 
 export type GitHubFetch = typeof fetch;
@@ -99,7 +129,7 @@ export async function startGitHubDeviceFlow(options: {
     fetch?: GitHubFetch;
 }): Promise<GitHubDeviceCode> {
     const fetcher = options.fetch ?? fetch;
-    const response = await fetcher(GITHUB_DEVICE_CODE_URL, {
+    const response = await requestWithTimeout(fetcher, GITHUB_DEVICE_CODE_URL, {
         method: 'POST',
         headers: { Accept: 'application/json', 'Content-Type': 'application/x-www-form-urlencoded' },
         body: formBody({
@@ -128,7 +158,7 @@ export async function pollGitHubDeviceToken(options: {
     fetch?: GitHubFetch;
 }): Promise<GitHubDevicePoll> {
     const fetcher = options.fetch ?? fetch;
-    const response = await fetcher(GITHUB_ACCESS_TOKEN_URL, {
+    const response = await requestWithTimeout(fetcher, GITHUB_ACCESS_TOKEN_URL, {
         method: 'POST',
         headers: { Accept: 'application/json', 'Content-Type': 'application/x-www-form-urlencoded' },
         body: formBody({
@@ -190,7 +220,7 @@ export async function fetchGitHubViewer(options: {
     fetch?: GitHubFetch;
 }): Promise<GitHubViewer> {
     const fetcher = options.fetch ?? fetch;
-    const response = await fetcher(`${GITHUB_API_BASE}/user`, { headers: headers(options.token) });
+    const response = await requestWithTimeout(fetcher, `${GITHUB_API_BASE}/user`, { headers: headers(options.token) });
     if (!response.ok) throw await errorFrom(response, 'github', 'Could not read GitHub account');
     const data = await response.json() as JsonRecord;
     if (typeof data.id !== 'number' || typeof data.login !== 'string') {
@@ -248,7 +278,7 @@ export async function refreshGitHubToken(options: {
     fetch?: GitHubFetch;
 }): Promise<GitHubRefreshedToken> {
     const fetcher = options.fetch ?? fetch;
-    const response = await fetcher(GITHUB_ACCESS_TOKEN_URL, {
+    const response = await requestWithTimeout(fetcher, GITHUB_ACCESS_TOKEN_URL, {
         method: 'POST',
         headers: { Accept: 'application/json', 'Content-Type': 'application/x-www-form-urlencoded' },
         body: formBody({
@@ -345,7 +375,7 @@ export async function listGitHubSshKeys(options: {
     fetch?: GitHubFetch;
 }): Promise<GitHubSshKey[]> {
     const fetcher = options.fetch ?? fetch;
-    const response = await fetcher(`${GITHUB_API_BASE}/user/keys`, { headers: headers(options.token) });
+    const response = await requestWithTimeout(fetcher, `${GITHUB_API_BASE}/user/keys`, { headers: headers(options.token) });
     if (!response.ok) throw await errorFrom(response, 'github', 'Could not list GitHub SSH keys');
     const data = await response.json();
     if (!Array.isArray(data)) throw new GitProviderApiError('GitHub returned invalid SSH keys', response.status, 'github');
@@ -366,7 +396,7 @@ export async function addGitHubSshKey(options: {
     fetch?: GitHubFetch;
 }): Promise<GitHubSshKey> {
     const fetcher = options.fetch ?? fetch;
-    const response = await fetcher(`${GITHUB_API_BASE}/user/keys`, {
+    const response = await requestWithTimeout(fetcher, `${GITHUB_API_BASE}/user/keys`, {
         method: 'POST',
         headers: { ...headers(options.token), 'Content-Type': 'application/json' },
         body: JSON.stringify({ title: options.title, key: options.key }),
@@ -391,7 +421,7 @@ export async function deleteGitHubSshKey(options: {
     fetch?: GitHubFetch;
 }): Promise<void> {
     const fetcher = options.fetch ?? fetch;
-    const response = await fetcher(`${GITHUB_API_BASE}/user/keys/${options.id}`, {
+    const response = await requestWithTimeout(fetcher, `${GITHUB_API_BASE}/user/keys/${options.id}`, {
         method: 'DELETE',
         headers: headers(options.token),
     });
