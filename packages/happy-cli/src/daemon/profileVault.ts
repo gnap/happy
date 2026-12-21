@@ -42,6 +42,8 @@ export type VaultPayload = {
     profiles: VaultProfile[];
     /** Optional bindings used by the App to avoid republishing identical snapshots. */
     machineKeys?: Record<string, string>;
+    /** Account-level memory sync remote URL (newer snapshots only). */
+    memoryGitRemote?: string | null;
     publishedAt: number;
 };
 
@@ -244,7 +246,10 @@ export function decryptVaultSnapshot(snapshot: VaultSnapshot, options: ProfileVa
         || payload.schema !== 1
         || payload.vaultId !== options.vaultId
         || payload.version !== envelope.version
-        || !Array.isArray(payload.profiles)) {
+        || !Array.isArray(payload.profiles)
+        || (payload.memoryGitRemote !== undefined
+            && payload.memoryGitRemote !== null
+            && typeof payload.memoryGitRemote !== 'string')) {
         throw new ProfileVaultError('bad-payload', 'vault payload is malformed or bound to another version');
     }
     return {

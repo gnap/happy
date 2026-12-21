@@ -132,6 +132,15 @@ export async function restartDaemonSession(sessionId: string): Promise<{ success
   return result;
 }
 
+/**
+ * Call one of the daemon's loopback memory debug endpoints (`/memory/status`, `/memory/graph`,
+ * `/memory/entity`, `/memory/journal`, `/memory/request`). Used by `happy memory ...`; failures
+ * come back as `{ error }` like other control calls.
+ */
+export async function postDaemonMemoryControl(path: string, body?: unknown): Promise<any> {
+  return await daemonPost(path, body);
+}
+
 export async function getDaemonA2aMessageUri(sessionId: string): Promise<string | null> {
   const state = await readDaemonState();
   if (!state?.httpPort || !state?.pid) {

@@ -110,6 +110,67 @@ describe('mapCodexMcpMessageToSessionEnvelopes', () => {
         expect(subagent).not.toBe('parent-call-1');
     });
 
+    it('resolves a child thread key to the canonical subagent id already known', () => {
+        const canonical = createId();
+        const startedSubagents = new Set<string>();
+        const activeSubagents = new Set<string>();
+        const result = mapCodexMcpMessageToSessionEnvelopes(
+            {
+                type: 'agent_message',
+                message: 'SUBAGENT-OK',
+                subagent: 'child-thread',
+                thread_id: 'child-thread',
+                threadId: 'child-thread',
+            },
+            {
+                currentTurnId: 'turn-1',
+                startedSubagents,
+                activeSubagents,
+                providerSubagentToSessionSubagent: new Map([['child-thread', canonical]]),
+            }
+        );
+
+        expect(result.envelopes).toHaveLength(2);
+        expect(result.envelopes[0]).toMatchObject({
+            subagent: canonical,
+            turn: 'turn-1',
+            ev: { t: 'start' },
+        });
+        expect(result.envelopes[1]).toMatchObject({
+            subagent: canonical,
+            turn: 'turn-1',
+            ev: { t: 'text', text: 'SUBAGENT-OK' },
+        });
+        expect(Array.from(result.activeSubagents)).toEqual([canonical]);
+    });
+
+    it('keeps attribution fields out of mapped exec tool args', () => {
+        const canonical = createId();
+        const result = mapCodexMcpMessageToSessionEnvelopes(
+            {
+                type: 'exec_command_begin',
+                call_id: 'child-thread:exec-1',
+                callId: 'child-thread:exec-1',
+                subagent: 'child-thread',
+                thread_id: 'child-thread',
+                threadId: 'child-thread',
+                command: 'echo hi',
+                cwd: '/tmp',
+            },
+            {
+                currentTurnId: 'turn-1',
+                providerSubagentToSessionSubagent: new Map([['child-thread', canonical]]),
+            }
+        );
+
+        const start = result.envelopes.find((envelope) => envelope.ev.t === 'tool-call-start');
+        expect(start?.subagent).toBe(canonical);
+        expect(start?.ev.t).toBe('tool-call-start');
+        if (start?.ev.t === 'tool-call-start') {
+            expect(start.ev.args).toEqual({ command: 'echo hi', cwd: '/tmp' });
+        }
+    });
+
     it('emits stop for active subagents before turn-end', () => {
         const subagent = createId();
         const activeSubagents = new Set<string>([subagent]);

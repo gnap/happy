@@ -49,6 +49,9 @@ export type DirectorySession = Pick<
   // stopped if it did. Small, and exactly what a directory reader needs to draw a stuck row.
   | 'desiredLifecycle'
   | 'divergence'
+  // Whether the session requires the user's desktop session, and whether one is available now.
+  // Small, and what lets a directory-only reader draw the requirement instead of losing it.
+  | 'desktop'
 >;
 
 /**
@@ -77,6 +80,7 @@ export function directoryRows(summaries: readonly LanSessionSummary[]): Director
       ...(summary.reason === undefined ? {} : { reason: summary.reason }),
       ...(summary.desiredLifecycle === undefined ? {} : { desiredLifecycle: summary.desiredLifecycle }),
       ...(summary.divergence === undefined ? {} : { divergence: summary.divergence }),
+      ...(summary.desktop === undefined ? {} : { desktop: summary.desktop }),
     });
   }
   return rows;

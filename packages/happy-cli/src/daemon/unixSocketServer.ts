@@ -7,7 +7,7 @@ import { homedir } from 'node:os';
 import { logger } from '@/ui/logger';
 
 export interface DaemonSocketMessage {
-    type: 'hello' | 'heartbeat' | 'goodbye' | 'session-event' | 'lan-delivered' | 'profile-request' | 'profile-response' | 'rpc-result';
+    type: 'hello' | 'heartbeat' | 'goodbye' | 'session-event' | 'lan-delivered' | 'profile-request' | 'profile-response' | 'memory-request' | 'memory-response' | 'rpc-result';
     sessionId?: string;
     pid?: number;
     sessionTag?: string;
@@ -33,6 +33,8 @@ export interface DaemonSocketMessage {
     delivered?: boolean;
     /** For `profile-request` / `profile-response`: one request/answer pair over the session socket. */
     requestId?: string;
+    /** For `memory-request`: the operation payload handled by the daemon's memory service. */
+    request?: unknown;
     /** For `rpc` / `rpc-result`: one forwarded session RPC and its encrypted result. */
     rpcId?: string;
     result?: unknown;
@@ -95,6 +97,11 @@ export function startUnixSocketServer(callbacks: {
     onLanDelivery: LanDeliveryHandler;
     /** Resolve a profile-vault request for a registered session; answer travels back on the socket. */
     onProfileRequest?: (
+        address: { sessionId: string | null; sessionTag: string | null },
+        request: DaemonSocketMessage,
+    ) => Promise<Record<string, unknown>> | Record<string, unknown>;
+    /** Execute a memory-service request for a registered session; the answer travels back. */
+    onMemoryRequest?: (
         address: { sessionId: string | null; sessionTag: string | null },
         request: DaemonSocketMessage,
     ) => Promise<Record<string, unknown>> | Record<string, unknown>;
@@ -251,6 +258,25 @@ export function startUnixSocketServer(callbacks: {
                             }
                             void Promise.resolve(callbacks.onProfileRequest({ sessionId: state.sessionId, sessionTag: state.sessionTag }, msg))
                                 .then((body) => reply(body && typeof body === 'object' ? body : { ok: false, error: 'invalid profile response' }))
+                                .catch((error) => reply({ ok: false, error: error instanceof Error ? error.message : String(error) }));
+                            break;
+                        }
+                        case 'memory-request': {
+                            if ((!state.sessionId && !state.sessionTag) || typeof msg.requestId !== 'string') break;
+                            const reply = (body: Record<string, unknown>) => {
+                                if (!socket.destroyed && socket.writable) {
+                                    socket.write(`${JSON.stringify({ type: 'memory-response', requestId: msg.requestId, ...body })}\n`);
+                                }
+                            };
+                            if (!callbacks.onMemoryRequest) {
+                                reply({ ok: false, error: 'memory service is not available' });
+                                break;
+                            }
+                            void Promise.resolve(callbacks.onMemoryRequest(
+                                { sessionId: state.sessionId, sessionTag: state.sessionTag },
+                                msg,
+                            ))
+                                .then((body) => reply(body && typeof body === 'object' ? body : { ok: false, error: 'invalid memory response' }))
                                 .catch((error) => reply({ ok: false, error: error instanceof Error ? error.message : String(error) }));
                             break;
                         }

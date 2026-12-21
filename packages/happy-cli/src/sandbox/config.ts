@@ -74,6 +74,22 @@ function getSharedAgentStatePaths(sessionPath: string): string[] {
     ];
 }
 
+/**
+ * The one Unix socket a sandboxed session may reach: the daemon's machine SSH agent.
+ *
+ * The path comes from SSH_AUTH_SOCK, but only when it is exactly Happy's agent socket under the
+ * same happy home; an inherited or profile-provided agent socket is not allowed to widen the
+ * sandbox. Everything else (including ~/.ssh, still denyRead) stays closed.
+ */
+function getSshAgentSocketPaths(sessionPath: string): string[] {
+    const socketPath = process.env.SSH_AUTH_SOCK;
+    if (!socketPath) return [];
+    const happyHome = process.env.HAPPY_HOME_DIR || '~/.happy';
+    const expected = join(expandPath(happyHome, sessionPath), 'ssh-agent.sock');
+    const resolved = resolve(socketPath);
+    return resolved === expected ? [resolved] : [];
+}
+
 function uniquePaths(paths: string[]): string[] {
     return [...new Set(paths)];
 }
@@ -86,6 +102,7 @@ export function buildSandboxRuntimeConfig(
     const sharedAgentStatePaths = getSharedAgentStatePaths(sessionPath);
 
     const platformTempPaths = getPlatformTempPaths();
+    const sshAgentSocketPaths = getSshAgentSocketPaths(sessionPath);
     const allowWrite = (() => {
         switch (sandboxConfig.sessionIsolation) {
             case 'strict':
@@ -113,21 +130,21 @@ export function buildSandboxRuntimeConfig(
                     allowedDomains: [] as string[],
                     deniedDomains: [] as string[],
                     allowLocalBinding: sandboxConfig.allowLocalBinding,
-                    allowUnixSockets: [] as string[],
+                    allowUnixSockets: sshAgentSocketPaths,
                 };
             case 'allowed':
                 return {
                     allowedDomains: undefined as unknown as string[],
                     deniedDomains: [] as string[],
                     allowLocalBinding: sandboxConfig.allowLocalBinding,
-                    allowUnixSockets: [] as string[],
+                    allowUnixSockets: sshAgentSocketPaths,
                 };
             case 'custom':
                 return {
                     allowedDomains: sandboxConfig.allowedDomains,
                     deniedDomains: sandboxConfig.deniedDomains,
                     allowLocalBinding: sandboxConfig.allowLocalBinding,
-                    allowUnixSockets: [] as string[],
+                    allowUnixSockets: sshAgentSocketPaths,
                 };
         }
     })();

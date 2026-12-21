@@ -1,0 +1,284 @@
+import { describe, expect, it } from 'vitest';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { spawn, spawnSync } from 'node:child_process';
+import { createServer as createHttpServer } from 'node:http';
+import { connect } from 'node:net';
+import { fileURLToPath } from 'node:url';
+import { callMemoryService } from '@/memory/serviceClient';
+import { sendServicesControl } from '@/services/controlClient';
+import type { HappyServicesState } from './types';
+
+const cliPath = fileURLToPath(new URL('../../dist/index.mjs', import.meta.url));
+
+function isPidAlive(pid: number): boolean {
+    try { process.kill(pid, 0); return true; } catch { return false; }
+}
+
+async function waitForFile(path: string, timeoutMs = 8_000): Promise<string> {
+    const deadline = Date.now() + timeoutMs;
+    while (Date.now() < deadline) {
+        try {
+            // eslint-disable-next-line @typescript-eslint/no-require-imports
+            const foo = await import('node:fs');
+            if (foo.existsSync(path)) return foo.readFileSync(path, 'utf8');
+        } catch {
+            // retry
+        }
+        await new Promise((resolve) => setTimeout(resolve, 50));
+    }
+    throw new Error(`timed out waiting for ${path}`);
+}
+
+describe('merged local services process', () => {
+    it('starts bridge + memory in one process, writes state and exits cleanly', async () => {
+        const home = mkdtempSync(join(tmpdir(), 'happy-services-start-'));
+        const { DANGEROUSLY_LOG_TO_SERVER_FOR_AI_AUTO_DEBUGGING: _remote, ...env } = process.env;
+        const child = spawn(process.execPath, [cliPath, 'services', 'serve'], {
+            env: { ...env, HAPPY_HOME_DIR: home },
+            stdio: 'ignore',
+        });
+        try {
+            const statePath = join(home, 'services', 'state.json');
+            const raw = await waitForFile(statePath);
+            const state = JSON.parse(raw) as HappyServicesState;
+            expect(state).toMatchObject({
+                pid: child.pid,
+                protocol: 1,
+                modules: {
+                    bridge: { protocol: 1 },
+                    memory: { socketPath: join(home, 'memory.sock') },
+                },
+            });
+            expect(state.modules.bridge?.port).toBeGreaterThan(0);
+            expect(state.modules.proxy?.port).toBeGreaterThan(0);
+
+            const proxyControlSocket = join(home, 'services', 'services.sock');
+            const setRoute = await sendServicesControl({
+                type: 'setProxyRoute',
+                token: 'token-a',
+                route: { viaRelay: false, label: 'test' },
+            }, 2_000, proxyControlSocket);
+            expect(setRoute).toEqual({ ok: true });
+            const fetchedRoutes = await sendServicesControl({ type: 'getProxyRoutes' }, 2_000, proxyControlSocket);
+            expect(fetchedRoutes).toMatchObject({
+                ok: true,
+                routes: { 'token-a': { viaRelay: false, label: 'test' } },
+            });
+
+            const status = await callMemoryService(
+                { type: 'status' },
+                2_000,
+                join(home, 'memory.sock'),
+            );
+            expect(status).toMatchObject({ ok: true, revision: 0 });
+            const bridgeStatus = await fetch(`http://127.0.0.1:${state.modules.bridge?.port}/health`);
+            expect(bridgeStatus.status).toBe(200);
+
+            const scopeOut = spawnSync(process.execPath, [cliPath, 'memory', 'scope', '--cwd', home, '--session', 'cli-service', '--remote', 'git@github.com:gnap/happy.git', '--json'], {
+                encoding: 'utf8',
+                env: { ...env, HAPPY_HOME_DIR: home },
+            });
+            expect(scopeOut.status).toBe(0);
+            const repositoryId = JSON.parse(scopeOut.stdout).repositoryId as string;
+            const remembered = spawnSync(process.execPath, [
+                cliPath, 'memory', 'remember', repositoryId, 'core/note', 'service cli fact',
+                '--cwd', home, '--session', 'cli-service', '--remote', 'git@github.com:gnap/happy.git', '--json',
+            ], { encoding: 'utf8', env: { ...env, HAPPY_HOME_DIR: home } });
+            expect(remembered.status).toBe(0);
+            expect(JSON.parse(remembered.stdout)).toMatchObject({ ok: true });
+            const cliStatus = spawnSync(process.execPath, [cliPath, 'memory', 'status', '--json'], {
+                encoding: 'utf8',
+                env: { ...env, HAPPY_HOME_DIR: home },
+            });
+            expect(cliStatus.status).toBe(0);
+            expect(JSON.parse(cliStatus.stdout)).toMatchObject({ mode: 'services', pendingFlush: false });
+
+            child.kill('SIGTERM');
+            const exitCode = await new Promise<number | null>((resolve) => child.once('exit', (code) => resolve(code)));
+            expect(exitCode).toBe(0);
+        } finally {
+            if (child.exitCode === null) child.kill('SIGKILL');
+            rmSync(home, { recursive: true, force: true });
+        }
+    }, 20_000);
+
+    it('starts, restarts and stops detached services in an isolated home', async () => {
+        const home = mkdtempSync(join(tmpdir(), 'happy-services-cli-'));
+        const { DANGEROUSLY_LOG_TO_SERVER_FOR_AI_AUTO_DEBUGGING: _remote, ...env } = process.env;
+        const run = (...args: string[]) => spawnSync(process.execPath, [cliPath, 'services', ...args], {
+            encoding: 'utf8',
+            env: { ...env, HAPPY_HOME_DIR: home },
+        });
+        let pid: number | undefined;
+        try {
+            const started = run('start');
+            expect(started.status).toBe(0);
+            const statePath = join(home, 'services', 'state.json');
+            const first = JSON.parse(await waitForFile(statePath)) as HappyServicesState;
+            pid = first.pid;
+            const memorySocket = join(home, 'memory.sock');
+            const memoryScope = {
+                sessionKey: 'service-restart-session',
+                workspacePath: '/repos/happy',
+                gitRoot: '/repos/happy',
+                gitRemote: 'git@github.com:gnap/happy.git',
+                branchName: 'main',
+                projectName: 'happy',
+                computerId: 'machine-1',
+            };
+            const statusBefore = await callMemoryService({ type: 'status', scope: memoryScope }, 2_000, memorySocket);
+            expect(statusBefore).toMatchObject({ ok: true });
+            const repositoryId = (statusBefore!.scope as Record<string, string>).repositoryId;
+            const remembered = await callMemoryService({
+                type: 'request',
+                scope: memoryScope,
+                source: { kind: 'user', id: 'test' },
+                request: {
+                    op: 'remember',
+                    subjectId: repositoryId,
+                    predicateName: 'core/note',
+                    value: { kind: 'text', text: 'survives restart' },
+                },
+            }, 2_000, memorySocket);
+            expect(remembered).toMatchObject({ ok: true });
+
+            const restarted = run('restart');
+            expect(restarted.status).toBe(0);
+            const second = JSON.parse(await waitForFile(statePath)) as HappyServicesState;
+            expect(second.pid).not.toBe(first.pid);
+            expect(second.modules.proxy?.port).toBe(first.modules.proxy?.port);
+            pid = second.pid;
+            const contextAfter = await callMemoryService({
+                type: 'request',
+                scope: memoryScope,
+                request: { op: 'context' },
+            }, 2_000, memorySocket);
+            expect(contextAfter).toMatchObject({ ok: true });
+            expect((contextAfter!.facts as Array<{ value: string }>).map((fact) => fact.value)).toContain('survives restart');
+
+            const stopped = run('stop');
+            expect(stopped.status).toBe(0);
+            expect(isPidAlive(second.pid)).toBe(false);
+            pid = undefined;
+        } finally {
+            if (pid) {
+                try { process.kill(pid, 'SIGKILL'); } catch { /* gone */ }
+            }
+            rmSync(home, { recursive: true, force: true });
+        }
+    }, 20_000);
+
+    it('starts the machine SSH agent inside services and exposes a stable socket', async () => {
+        const home = mkdtempSync(join(tmpdir(), 'happy-services-ssh-'));
+        writeFileSync(join(home, 'access.key'), JSON.stringify({
+            token: 'test-token',
+            encryption: {
+                publicKey: Buffer.alloc(32, 3).toString('base64'),
+                machineKey: Buffer.alloc(32, 7).toString('base64'),
+            },
+        }), { mode: 0o600 });
+        const { DANGEROUSLY_LOG_TO_SERVER_FOR_AI_AUTO_DEBUGGING: _remote, ...env } = process.env;
+        const child = spawn(process.execPath, [cliPath, 'services', 'serve'], {
+            env: { ...env, HAPPY_HOME_DIR: home },
+            stdio: 'ignore',
+        });
+        try {
+            const raw = await waitForFile(join(home, 'services', 'state.json'));
+            const state = JSON.parse(raw) as HappyServicesState;
+            expect(state.modules.sshAgent).toMatchObject({
+                socketPath: join(home, 'ssh-agent.sock'),
+                publicKeyPath: join(home, 'ssh-agent.pub'),
+                fingerprint: expect.stringMatching(/^SHA256:/),
+            });
+            expect(existsSync(join(home, 'ssh-agent.sock'))).toBe(true);
+            expect(readFileSync(join(home, 'ssh-agent.pub'), 'utf8')).toMatch(/^ssh-ed25519 /);
+            child.kill('SIGTERM');
+            await new Promise<void>((resolve) => child.once('exit', () => resolve()));
+            expect(existsSync(join(home, 'ssh-agent.sock'))).toBe(false);
+        } finally {
+            if (child.exitCode === null) child.kill('SIGKILL');
+            rmSync(home, { recursive: true, force: true });
+        }
+    }, 20_000);
+
+    it('serves routed session HTTP proxy requests through the merged service', async () => {
+        const home = mkdtempSync(join(tmpdir(), 'happy-services-proxy-'));
+        const target = createHttpServer((_req, res) => {
+            res.writeHead(200, { 'Content-Type': 'text/plain' });
+            res.end('PROXY_OK');
+        });
+        await new Promise<void>((resolve) => target.listen(0, '127.0.0.1', resolve));
+        const targetPort = (target.address() as { port: number }).port;
+        const { DANGEROUSLY_LOG_TO_SERVER_FOR_AI_AUTO_DEBUGGING: _remote, ...env } = process.env;
+        const child = spawn(process.execPath, [cliPath, 'services', 'serve'], {
+            env: { ...env, HAPPY_HOME_DIR: home },
+            stdio: 'ignore',
+        });
+        try {
+            const state = JSON.parse(await waitForFile(join(home, 'services', 'state.json'))) as HappyServicesState;
+            const proxyPort = state.modules.proxy?.port;
+            expect(proxyPort).toBeGreaterThan(0);
+            const socketPath = join(home, 'services', 'services.sock');
+            expect(await sendServicesControl({
+                type: 'setProxyRoute',
+                token: 'token-proxy',
+                route: { viaRelay: false, only: ['api.example'] },
+            }, 2_000, socketPath)).toEqual({ ok: true });
+
+            const rawResponse = await new Promise<string>((resolve, reject) => {
+                const socket = connect(proxyPort!, '127.0.0.1');
+                let data = '';
+                socket.setEncoding('utf8');
+                socket.on('connect', () => {
+                    socket.write(
+                        `GET http://127.0.0.1:${targetPort}/ HTTP/1.1\r\n`
+                        + `Host: 127.0.0.1:${targetPort}\r\n`
+                        + `Proxy-Authorization: Basic ${Buffer.from('token-proxy:').toString('base64')}\r\n`
+                        + 'Connection: close\r\n\r\n',
+                    );
+                });
+                socket.on('data', (chunk: string) => { data += chunk; });
+                socket.on('end', () => resolve(data));
+                socket.on('error', reject);
+            });
+            expect(rawResponse).toContain('200 OK');
+            expect(rawResponse).toContain('PROXY_OK');
+
+            child.kill('SIGTERM');
+            await new Promise<void>((resolve) => child.once('exit', () => resolve()));
+        } finally {
+            if (child.exitCode === null) child.kill('SIGKILL');
+            await new Promise<void>((resolve) => target.close(() => resolve()));
+            rmSync(home, { recursive: true, force: true });
+        }
+    }, 20_000);
+
+    it('keeps other modules alive when one module fails to start', async () => {
+        const home = mkdtempSync(join(tmpdir(), 'happy-services-isolation-'));
+        mkdirSync(join(home, 'bridge'), { recursive: true });
+        // A live foreign holder of the bridge lock simulates a bridge module startup failure.
+        writeFileSync(join(home, 'bridge', 'bridge.lock'), String(process.pid), { mode: 0o600 });
+        const { DANGEROUSLY_LOG_TO_SERVER_FOR_AI_AUTO_DEBUGGING: _remote, ...env } = process.env;
+        const child = spawn(process.execPath, [cliPath, 'services', 'serve'], {
+            env: { ...env, HAPPY_HOME_DIR: home },
+            stdio: 'ignore',
+        });
+        try {
+            const raw = await waitForFile(join(home, 'services', 'state.json'));
+            const state = JSON.parse(raw) as HappyServicesState;
+            expect(state.modules.bridge).toBeUndefined();
+            expect(state.moduleErrors?.bridge).toContain('already running');
+            expect(state.modules.memory).toBeDefined();
+            expect(state.modules.proxy?.port).toBeGreaterThan(0);
+            const status = await callMemoryService({ type: 'status' }, 2_000, join(home, 'memory.sock'));
+            expect(status).toMatchObject({ ok: true });
+            child.kill('SIGTERM');
+            await new Promise<void>((resolve) => child.once('exit', () => resolve()));
+        } finally {
+            if (child.exitCode === null) child.kill('SIGKILL');
+            rmSync(home, { recursive: true, force: true });
+        }
+    }, 20_000);
+});

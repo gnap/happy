@@ -639,6 +639,16 @@ describe('runHappyAgent integration', () => {
         });
         expect(state.childRequests[0]?.model).toBe('claude-code/sonnet');
 
+        const mainInstructions = state.mainRequests[0]!.context.instructions;
+        const childInstructions = state.childRequests[0]!.context.instructions;
+        expect(mainInstructions).toContain('Happy memory');
+        expect(childInstructions).toContain('Happy memory');
+        const mainScope = mainInstructions.split('\n').find((line) => line.startsWith('Current memory scope:')) ?? '';
+        const childScope = childInstructions.split('\n').find((line) => line.startsWith('Current memory scope:')) ?? '';
+        expect(mainScope).toContain('session:');
+        expect(childScope).not.toContain('session:');
+        expect(childScope).toContain('repository:');
+
         const record = session.subagents.find((item) => item.description === 'Child Run');
         expect(record).toMatchObject({
             agentType: 'Claude Code',

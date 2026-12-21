@@ -28,6 +28,25 @@ import { mkdirSync, writeFileSync } from 'node:fs';
 import { connect as connectTcp, type Socket as TcpSocket } from 'node:net';
 import { parseSocks5Url, socks5Connect, type Socks5Endpoint } from './socks5';
 import { isVaultEnvelope, VaultStore, VAULT_ID_RE, vaultIdOf, verifyVaultProof, verifyVaultReadProof } from './vault';
+import { isKvEnvelope, KvStore, KV_KEY_RE, KV_VAULT_RE, verifyKvProof, verifyKvReadProof } from './kv';
+import {
+    CodexAuthStore,
+    CODEX_AUTH_DOC_ID_RE,
+    CODEX_AUTH_VAULT_RE,
+    codexAuthReadMessage,
+    isCodexAuthEnvelope,
+    verifyCodexAuthProof,
+    verifyCodexAuthReadProof,
+    type CodexAuthProof,
+} from './codexAuth';
+import {
+    REFRESH_ID_RE,
+    RefreshLeaseStore,
+    refreshLeaseAcquireMessage,
+    refreshLeaseReleaseMessage,
+    verifyRefreshLeaseProof,
+    type RefreshLeaseProvider,
+} from './refreshLease';
 
 export const REGISTER_CONTEXT = 'happy-relay-v1.register.';
 
@@ -60,10 +79,21 @@ export type RelayOptions = {
      */
     vaultDir?: string;
     /**
+     * Durable directory for the account-scoped encrypted KV store. Omitted means process-local
+     * storage (tests only); production passes a directory so versions survive relay restarts.
+     */
+    kvDir?: string;
+    /**
+     * Durable directory for Codex login documents. Omitted means process-local storage (tests only).
+     */
+    codexAuthDir?: string;
+    /**
      * Transitional rollout switch: accept unsigned vault reads alongside signed ones.
      * Defaults to false (strict); set only while older vault-aware clients are still rolling out.
      */
     allowUnsignedVaultReads?: boolean;
+    /** How long an App holds a provider refresh lease before another App may take over. */
+    refreshLeaseTtlMs?: number;
 };
 
 export type RelayHandle = { port: number; stop: () => void; daemonCount: () => number };
@@ -184,6 +214,8 @@ type DirectorySession = {
         attempts?: number;
         blocked?: boolean;
     };
+    /** Whether the session needs the user's desktop session, and whether one is available now. */
+    desktop?: { required: boolean; available: boolean };
 };
 
 /**
@@ -218,9 +250,16 @@ function divergence(entry: unknown): DirectorySession['divergence'] {
     return row;
 }
 
+function desktopState(entry: unknown): DirectorySession['desktop'] {
+    if (!entry || typeof entry !== 'object') return undefined;
+    const value = entry as { required?: unknown; available?: unknown };
+    if (typeof value.required !== 'boolean' || typeof value.available !== 'boolean') return undefined;
+    return { required: value.required, available: value.available };
+}
+
 function directorySession(entry: unknown): DirectorySession | null {
     if (!entry || typeof entry !== 'object') return null;
-    const session = entry as { happySessionId?: unknown; tag?: unknown; sessionUid?: unknown; isAlive?: unknown; origin?: unknown; restartingSince?: unknown; phase?: unknown; generation?: unknown; observedGeneration?: unknown; observedAt?: unknown; reason?: unknown; desiredLifecycle?: unknown; divergence?: unknown };
+    const session = entry as { happySessionId?: unknown; tag?: unknown; sessionUid?: unknown; isAlive?: unknown; origin?: unknown; restartingSince?: unknown; phase?: unknown; generation?: unknown; observedGeneration?: unknown; observedAt?: unknown; reason?: unknown; desiredLifecycle?: unknown; divergence?: unknown; desktop?: unknown };
     const row: DirectorySession = { isAlive: session.isAlive === true };
     if (typeof session.happySessionId === 'string') row.happySessionId = session.happySessionId;
     if (typeof session.tag === 'string') row.tag = session.tag;
@@ -237,6 +276,8 @@ function directorySession(entry: unknown): DirectorySession | null {
     if (typeof session.desiredLifecycle === 'string') row.desiredLifecycle = session.desiredLifecycle;
     const narrowed = divergence(session.divergence);
     if (narrowed !== undefined) row.divergence = narrowed;
+    const desktop = desktopState(session.desktop);
+    if (desktop !== undefined) row.desktop = desktop;
     return row;
 }
 
@@ -396,6 +437,38 @@ export function startRelay(options: RelayOptions): RelayHandle {
     const rate = options.ratePerMinute ?? 600;
     const daemons = new Map<string, Daemon>();
     const vaults = new VaultStore(options.vaultDir);
+    const kvs = new KvStore(options.kvDir);
+    const codexAuthDocs = new CodexAuthStore(options.codexAuthDir);
+    const refreshLeases = new RefreshLeaseStore(options.refreshLeaseTtlMs);
+
+    const isRegisteredDaemonTag = (tag: string): boolean => {
+        for (const daemon of daemons.values()) {
+            if (daemon.tag === tag) return true;
+        }
+        return false;
+    };
+
+    /** Verify `x-happy-daemon-pub/at/sig` over `message` for a currently registered daemon. */
+    const verifyDaemonRequest = (req: Request, message: string, now: number): string | null => {
+        const daemonPub = req.headers.get('x-happy-daemon-pub');
+        const daemonAt = Number(req.headers.get('x-happy-daemon-at'));
+        const daemonSig = req.headers.get('x-happy-daemon-sig');
+        if (!daemonPub || !daemonSig || !Number.isFinite(daemonAt)) return null;
+        try {
+            const pub = Buffer.from(daemonPub, 'base64');
+            const tag = tagOfPublicKey(pub);
+            if (!isRegisteredDaemonTag(tag)) return null;
+            const ok = nacl.sign.detached.verify(
+                new TextEncoder().encode(message),
+                Buffer.from(daemonSig, 'base64'),
+                pub,
+            );
+            if (!ok || Math.abs(now - daemonAt) > 60_000) return null;
+            return tag;
+        } catch {
+            return null;
+        }
+    };
     /**
      * Route name -> hop. Parsed once at startup: a route that cannot be parsed is refused here,
      * loudly, rather than turning every request through it into a runtime failure.
@@ -457,7 +530,8 @@ export function startRelay(options: RelayOptions): RelayHandle {
         'access-control-allow-headers':
             'authorization,content-type,x-happy-client-version,x-happy-proof-nonce,x-happy-proof-at,x-happy-proof-signature,'
             + 'x-happy-account-pub,x-happy-account-at,x-happy-account-sig,x-happy-daemon-pub,x-happy-daemon-at,x-happy-daemon-sig',
-        'access-control-allow-methods': 'GET,POST,PUT,OPTIONS',
+        'access-control-allow-methods': 'GET,POST,PUT,DELETE,OPTIONS',
+        'access-control-expose-headers': 'etag',
         'access-control-max-age': '600',
     };
 
@@ -638,6 +712,300 @@ export function startRelay(options: RelayOptions): RelayHandle {
                         client.send(vaultUpdated);
                     } catch {
                         // A dying client is cleaned up by its own close handler.
+                    }
+                }
+                return json(200, { version: stored.version });
+            }
+            const codexAuthMatch = url.pathname.match(/^\/codex-auth\/([^/]+)\/([^/]+)$/);
+            if (codexAuthMatch) {
+                if (limited(ip)) return json(429, { error: 'rate' });
+                const vaultId = codexAuthMatch[1];
+                const docId = codexAuthMatch[2];
+                if (!CODEX_AUTH_VAULT_RE.test(vaultId) || !CODEX_AUTH_DOC_ID_RE.test(docId)) {
+                    return json(404, { error: 'not found' });
+                }
+                if (req.method === 'GET' || req.method === 'HEAD') {
+                    let authorized = false;
+                    let requesterTag: string | null = null;
+                    const accountPub = req.headers.get('x-happy-account-pub');
+                    const accountAt = Number(req.headers.get('x-happy-account-at'));
+                    const accountSig = req.headers.get('x-happy-account-sig');
+                    const now = Date.now();
+                    if (accountPub && accountSig && Number.isFinite(accountAt)) {
+                        try {
+                            const pub = Buffer.from(accountPub, 'base64');
+                            authorized = vaultIdOf(pub) === vaultId && verifyCodexAuthReadProof({
+                                vaultId,
+                                docId,
+                                at: accountAt,
+                                publicKey: pub,
+                                signature: Buffer.from(accountSig, 'base64'),
+                                now,
+                            });
+                        } catch { /* unauthorized */ }
+                    }
+                    if (!authorized) {
+                        requesterTag = verifyDaemonRequest(req, codexAuthReadMessage(vaultId, docId, Number(req.headers.get('x-happy-daemon-at'))), now);
+                        authorized = requesterTag !== null;
+                    }
+                    if (!authorized) return json(401, { error: 'unauthorized' });
+                    let stored;
+                    try {
+                        stored = codexAuthDocs.get(vaultId, docId);
+                    } catch (error) {
+                        console.error(`[codex-auth] get failed: ${error instanceof Error ? error.message : String(error)}`);
+                        return json(500, { error: 'codex-auth-store' });
+                    }
+                    if (!stored) return json(404, { error: 'no-doc' });
+                    if (requesterTag && !stored.envelope.wraps.some((wrap) => wrap.kind === 'daemon' && wrap.recipient === requesterTag)) {
+                        return json(403, { error: 'not-a-recipient' });
+                    }
+                    const etag = `"v${stored.version}"`;
+                    const headers = { 'content-type': 'application/json', 'cache-control': 'no-cache', etag, ...CORS };
+                    if (req.headers.get('if-none-match') === etag) {
+                        return new Response(null, { status: 304, headers });
+                    }
+                    return new Response(
+                        req.method === 'HEAD' ? null : JSON.stringify(stored),
+                        { status: 200, headers },
+                    );
+                }
+                if (req.method !== 'PUT' && req.method !== 'POST') return json(405, { error: 'method' });
+                let body: any;
+                try {
+                    body = await req.json();
+                } catch {
+                    return json(400, { error: 'bad-json' });
+                }
+                const expectedVersion = body?.expectedVersion;
+                if (typeof expectedVersion !== 'number' || !Number.isInteger(expectedVersion) || expectedVersion < 0) {
+                    return json(400, { error: 'bad-expected-version' });
+                }
+                const envelope = body?.envelope;
+                const proof = body?.proof;
+                if (!isCodexAuthEnvelope(envelope)
+                    || envelope.vaultId !== vaultId
+                    || envelope.docId !== docId
+                    || envelope.version !== expectedVersion + 1
+                    || !proof || typeof proof !== 'object'
+                    || typeof proof.publicKey !== 'string'
+                    || typeof proof.signature !== 'string') {
+                    return json(400, { error: 'bad-codex-auth-body' });
+                }
+                const writer = proof as Partial<CodexAuthProof> & { publicKey: string; signature: string };
+                let authorized = false;
+                let storedProof: CodexAuthProof | null = null;
+                try {
+                    const pub = Buffer.from(writer.publicKey, 'base64');
+                    const sig = Buffer.from(writer.signature, 'base64');
+                    if (writer.kind === 'account') {
+                        authorized = vaultIdOf(pub) === vaultId && verifyCodexAuthProof(envelope, pub, sig);
+                        storedProof = { kind: 'account', publicKey: writer.publicKey, signature: writer.signature };
+                    } else if (writer.kind === 'daemon') {
+                        const tag = tagOfPublicKey(pub);
+                        authorized = (typeof writer.tag !== 'string' || writer.tag === tag)
+                            && isRegisteredDaemonTag(tag)
+                            && envelope.wraps.some((wrap) => wrap.kind === 'daemon' && wrap.recipient === tag)
+                            && verifyCodexAuthProof(envelope, pub, sig);
+                        storedProof = {
+                            kind: 'daemon',
+                            tag,
+                            publicKey: writer.publicKey,
+                            signature: writer.signature,
+                        };
+                    }
+                } catch { /* malformed proof is unauthorized */ }
+                if (!authorized || !storedProof) return json(403, { error: 'bad-proof' });
+                let stored;
+                try {
+                    stored = codexAuthDocs.put(vaultId, docId, expectedVersion, envelope, storedProof);
+                } catch (error) {
+                    console.error(`[codex-auth] put failed: ${error instanceof Error ? error.message : String(error)}`);
+                    return json(500, { error: 'codex-auth-store' });
+                }
+                if (!stored) {
+                    const current = codexAuthDocs.get(vaultId, docId);
+                    return json(409, {
+                        error: 'version-mismatch',
+                        version: current?.version ?? 0,
+                        ...(current ? { envelope: current.envelope, proof: current.proof } : {}),
+                    });
+                }
+                return json(200, { version: stored.version });
+            }
+            if (url.pathname === '/oauth/refresh/lease' || url.pathname === '/oauth/refresh/release') {
+                if (limited(ip)) return json(429, { error: 'rate' });
+                if (req.method !== 'POST') return json(405, { error: 'method' });
+                let body: any;
+                try {
+                    body = await req.json();
+                } catch {
+                    return json(400, { error: 'bad-json' });
+                }
+                const vaultId = typeof body?.vaultId === 'string' ? body.vaultId : '';
+                const provider = typeof body?.provider === 'string' ? body.provider : '';
+                const refreshId = typeof body?.refreshId === 'string' ? body.refreshId : '';
+                const leaseId = typeof body?.leaseId === 'string' ? body.leaseId : '';
+                if (
+                    !KV_VAULT_RE.test(vaultId)
+                    || (provider !== 'github' && provider !== 'bitbucket' && provider !== 'codex')
+                    || !REFRESH_ID_RE.test(refreshId)
+                    || !REFRESH_ID_RE.test(leaseId)
+                ) {
+                    return json(400, { error: 'bad-request' });
+                }
+                const accountPub = req.headers.get('x-happy-account-pub');
+                const accountAt = Number(req.headers.get('x-happy-account-at'));
+                const accountSig = req.headers.get('x-happy-account-sig');
+                const now = Date.now();
+                let authorized = false;
+                if (accountPub && accountSig && Number.isFinite(accountAt)) {
+                    try {
+                        const pub = Buffer.from(accountPub, 'base64');
+                        const message = url.pathname.endsWith('/acquire') || url.pathname === '/oauth/refresh/lease'
+                            ? refreshLeaseAcquireMessage({ vaultId, provider: provider as RefreshLeaseProvider, refreshId, leaseId, at: accountAt })
+                            : refreshLeaseReleaseMessage({ vaultId, provider: provider as RefreshLeaseProvider, refreshId, leaseId, at: accountAt });
+                        authorized = vaultIdOf(pub) === vaultId && verifyRefreshLeaseProof({
+                            message,
+                            publicKey: pub,
+                            signature: Buffer.from(accountSig, 'base64'),
+                            at: accountAt,
+                            now,
+                        });
+                    } catch { /* malformed auth headers are unauthorized */ }
+                }
+                // Codex refreshes are coordinated by daemons, which hold the machine key and
+                // never the account signing key. Accept a registered daemon's signature for the
+                // codex provider; the lease id is derived from the account's wrapped DEK, which
+                // only holders of the login document know.
+                if (!authorized && provider === 'codex') {
+                    const daemonPub = req.headers.get('x-happy-daemon-pub');
+                    const daemonAt = Number(req.headers.get('x-happy-daemon-at'));
+                    const daemonSig = req.headers.get('x-happy-daemon-sig');
+                    if (daemonPub && daemonSig && Number.isFinite(daemonAt)) {
+                        try {
+                            const pub = Buffer.from(daemonPub, 'base64');
+                            const message = url.pathname === '/oauth/refresh/lease'
+                                ? refreshLeaseAcquireMessage({ vaultId, provider: provider as RefreshLeaseProvider, refreshId, leaseId, at: daemonAt })
+                                : refreshLeaseReleaseMessage({ vaultId, provider: provider as RefreshLeaseProvider, refreshId, leaseId, at: daemonAt });
+                            authorized = isRegisteredDaemonTag(tagOfPublicKey(pub)) && verifyRefreshLeaseProof({
+                                message,
+                                publicKey: pub,
+                                signature: Buffer.from(daemonSig, 'base64'),
+                                at: daemonAt,
+                                now,
+                            });
+                        } catch { /* malformed daemon auth is unauthorized */ }
+                    }
+                }
+                if (!authorized) return json(401, { error: 'unauthorized' });
+                const target = { vaultId, provider: provider as RefreshLeaseProvider, refreshId, leaseId };
+                if (url.pathname === '/oauth/refresh/lease') {
+                    const result = refreshLeases.acquire(target, now);
+                    if (!result.granted) return json(409, { error: 'lease-held', expiresAt: result.expiresAt });
+                    return json(200, { leaseId, expiresAt: result.expiresAt });
+                }
+                const released = refreshLeases.release(target, now);
+                return json(200, { released });
+            }
+            const kvMatch = url.pathname.match(/^\/kv\/([^/]+)\/([^/]+)$/);
+            if (kvMatch) {
+                if (limited(ip)) return json(429, { error: 'rate' });
+                const vaultId = kvMatch[1];
+                const key = kvMatch[2];
+                if (!KV_VAULT_RE.test(vaultId) || !KV_KEY_RE.test(key)) return json(404, { error: 'not found' });
+                if (req.method === 'GET' || req.method === 'HEAD') {
+                    const accountPub = req.headers.get('x-happy-account-pub');
+                    const accountAt = Number(req.headers.get('x-happy-account-at'));
+                    const accountSig = req.headers.get('x-happy-account-sig');
+                    let authorized = false;
+                    if (accountPub && accountSig && Number.isFinite(accountAt)) {
+                        try {
+                            const pub = Buffer.from(accountPub, 'base64');
+                            if (vaultIdOf(pub) === vaultId && verifyKvReadProof({
+                                vaultId,
+                                key,
+                                at: accountAt,
+                                publicKey: pub,
+                                signature: Buffer.from(accountSig, 'base64'),
+                            })) {
+                                authorized = true;
+                            }
+                        } catch { /* malformed auth headers are just unauthorized */ }
+                    }
+                    if (!authorized) return json(401, { error: 'unauthorized' });
+                    let stored;
+                    try {
+                        stored = kvs.get(vaultId, key);
+                    } catch (error) {
+                        console.error(`[kv] ${error instanceof Error ? error.message : String(error)}`);
+                        return json(500, { error: 'kv-store' });
+                    }
+                    if (!stored) return json(404, { error: 'no-key' });
+                    const etag = `"v${stored.version}"`;
+                    const headers = { 'content-type': 'application/json', 'cache-control': 'no-cache', etag, ...CORS };
+                    if (req.headers.get('if-none-match') === etag) {
+                        return new Response(null, { status: 304, headers });
+                    }
+                    return new Response(
+                        req.method === 'HEAD' ? null : JSON.stringify(stored),
+                        { status: 200, headers },
+                    );
+                }
+                if (req.method !== 'PUT' && req.method !== 'POST' && req.method !== 'DELETE') {
+                    return json(405, { error: 'method' });
+                }
+                let body: any;
+                try {
+                    body = await req.json();
+                } catch {
+                    return json(400, { error: 'bad-json' });
+                }
+                const expectedVersion = body?.expectedVersion;
+                if (typeof expectedVersion !== 'number' || !Number.isInteger(expectedVersion) || expectedVersion < 0) {
+                    return json(400, { error: 'bad-expected-version' });
+                }
+                if (typeof body?.accountPublicKey !== 'string' || typeof body?.proof !== 'string' || !isKvEnvelope(body?.envelope)) {
+                    return json(400, { error: 'bad-kv-body' });
+                }
+                let accountPublicKey: Uint8Array;
+                let signature: Uint8Array;
+                try {
+                    accountPublicKey = Buffer.from(body.accountPublicKey, 'base64');
+                    signature = Buffer.from(body.proof, 'base64');
+                } catch {
+                    return json(400, { error: 'bad-base64' });
+                }
+                if (vaultIdOf(accountPublicKey) !== vaultId) return json(403, { error: 'vault-id-mismatch' });
+                const envelope = body.envelope;
+                if (envelope.vaultId !== vaultId || envelope.key !== key) return json(400, { error: 'kv-key-mismatch' });
+                if (envelope.version !== expectedVersion + 1) return json(400, { error: 'bad-version' });
+                if (req.method === 'DELETE' && envelope.deleted !== true) return json(400, { error: 'delete-needs-tombstone' });
+                if (!verifyKvProof(envelope, accountPublicKey, signature)) {
+                    return json(403, { error: 'bad-proof' });
+                }
+                let stored;
+                try {
+                    stored = kvs.put(vaultId, key, expectedVersion, envelope, body.proof);
+                } catch (error) {
+                    console.error(`[kv] put failed: ${error instanceof Error ? error.message : String(error)}`);
+                    return json(500, { error: 'kv-store' });
+                }
+                if (!stored) {
+                    const current = kvs.get(vaultId, key);
+                    return json(409, {
+                        error: 'version-mismatch',
+                        version: current?.version ?? 0,
+                        envelope: current?.envelope ?? null,
+                        ...(current ? { proof: current.proof } : {}),
+                    });
+                }
+                const kvUpdated = JSON.stringify({ t: 'kv-updated' });
+                for (const client of hubClients) {
+                    try {
+                        client.send(kvUpdated);
+                    } catch {
+                        // A dying client is cleaned up by its close handler.
                     }
                 }
                 return json(200, { version: stored.version });

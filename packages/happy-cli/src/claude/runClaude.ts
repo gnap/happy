@@ -4,6 +4,7 @@ import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 
 import { ApiClient } from '@/api/api';
+import { readSessionKey } from '@/api/sessionKeyPersistence';
 import { reconcileSubagentRecords } from '@/api/subagents';
 import { logger } from '@/ui/logger';
 import { loop } from '@/claude/loop';
@@ -24,6 +25,7 @@ import { notifyDaemonSessionStarted, notifyDaemonSessionEnding } from '@/daemon/
 import { startUnixSocketClient, reportLanDelivery } from '@/daemon/unixSocketClient';
 import { initialMachineMetadata } from '@/daemon/run';
 import { startHappyServer } from '@/claude/utils/startHappyServer';
+import { composeMemoryInstructions, createMemoryServiceBridge, memoryInstructionsForSession, memoryScopeInputForSession } from '@/memory/tools';
 import { BridgeSessionAdapter } from '@/bridge/adapter';
 import { createBridgeTurnDeduper } from '@/bridge/dedupe';
 import { formatBridgeTurnText } from '@/bridge/protocol';
@@ -32,7 +34,7 @@ import { startHookServer } from '@/claude/utils/startHookServer';
 import { generateHookSettingsFile, cleanupHookSettingsFile } from '@/claude/utils/generateHookSettings';
 import { registerKillSessionHandler } from './registerKillSessionHandler';
 import { projectPath } from '../projectPath';
-import { detectWorktree } from '../utils/createSessionMetadata';
+import { detectWorktree, requiresDesktopFromEnv } from '../utils/createSessionMetadata';
 import { resolveSessionUid } from '@/api/sessionUid';
 import { startOfflineReconnection, connectionState } from '@/utils/serverConnectionErrors';
 import { createOfflineSessionStub } from '@/utils/offlineSessionStub';
@@ -62,15 +64,24 @@ export type JsRuntime = 'node' | 'bun'
 
 const CLAUDE_SESSION_KEY_FILE = 'claude-session-key';
 
-function getClaudeSessionKeyPaths(sessionTag: string): string[] {
-    return [
-        join(configuration.happyHomeDir, `${CLAUDE_SESSION_KEY_FILE}-${sessionTag}`),
-        join(configuration.happyHomeDir, CLAUDE_SESSION_KEY_FILE),
-    ];
+function claudeSessionKeyPath(sessionTag: string): string {
+    return join(configuration.happyHomeDir, `${CLAUDE_SESSION_KEY_FILE}-${sessionTag}`);
 }
 
-function readClaudeSessionEncryptionKey(sessionTag: string): Uint8Array | undefined {
-    for (const keyPath of getClaudeSessionKeyPaths(sessionTag)) {
+function readClaudeSessionEncryptionKey(sessionTag: string, allowLegacyGlobal: boolean): Uint8Array | undefined {
+    // Canonical storage is tag-keyed (`session-key-<hash>`), minted by the daemon before a spawn
+    // so the App receives the same key the child encrypts with. The unkeyed global file was a
+    // single-session leftover: reading it for a fresh tag made every new session reuse whichever
+    // key happened to be there last. Only an explicit resume may fall back to it.
+    const persisted = readSessionKey(sessionTag);
+    if (persisted) {
+        return persisted;
+    }
+    const keyPaths = [claudeSessionKeyPath(sessionTag)];
+    if (allowLegacyGlobal) {
+        keyPaths.push(join(configuration.happyHomeDir, CLAUDE_SESSION_KEY_FILE));
+    }
+    for (const keyPath of keyPaths) {
         try {
             if (!existsSync(keyPath)) continue;
             const raw = readFileSync(keyPath, 'utf8').trim();
@@ -84,13 +95,11 @@ function readClaudeSessionEncryptionKey(sessionTag: string): Uint8Array | undefi
 }
 
 function writeClaudeSessionEncryptionKey(sessionTag: string, key: Uint8Array): void {
-    const encodedKey = Buffer.from(key).toString('base64');
-    for (const keyPath of getClaudeSessionKeyPaths(sessionTag)) {
-        try {
-            writeFileSync(keyPath, encodedKey, 'utf8');
-        } catch (error) {
-            logger.debug('[CLAUDE] Failed to persist session encryption key', { keyPath, error });
-        }
+    const keyPath = claudeSessionKeyPath(sessionTag);
+    try {
+        writeFileSync(keyPath, Buffer.from(key).toString('base64'), 'utf8');
+    } catch (error) {
+        logger.debug('[CLAUDE] Failed to persist session encryption key', { keyPath, error });
     }
 }
 
@@ -136,7 +145,7 @@ export async function runClaude(credentials: Credentials, options: StartOptions 
 
     // Create session service
     const api = await ApiClient.create(credentials);
-    const existingEncryptionKey = readClaudeSessionEncryptionKey(sessionTag);
+    const existingEncryptionKey = readClaudeSessionEncryptionKey(sessionTag, Boolean(options.resumeSessionTag?.trim()));
 
     // Create a new session
     let state: AgentState = {};
@@ -189,6 +198,7 @@ export async function runClaude(credentials: Credentials, options: StartOptions 
         flavor: 'claude',
         sandbox: sandboxConfig?.enabled ? sandboxConfig : null,
         dangerouslySkipPermissions,
+        requiresDesktop: requiresDesktopFromEnv(),
         ...(initialProfileId ? { profileId: initialProfileId } : {}),
         ...(worktree ? {
             projectPath: worktree.projectPath,
@@ -514,6 +524,16 @@ export async function runClaude(credentials: Credentials, options: StartOptions 
         isA2AInboxTurnActive: () => isA2AInboxTurnActiveFn(),
         describeInboxMcpScope: () => describeInboxMcpScopeFn(),
         workspacePath: workingDirectory,
+        memory: createMemoryServiceBridge(() => memoryScopeInputForSession({
+            sessionUid: metadata.sessionUid,
+            sessionTag,
+            workspacePath: workingDirectory,
+            projectPath: metadata.projectPath,
+            branchName: metadata.branchName,
+            isWorktree: metadata.isWorktree,
+            machineId: metadata.machineId,
+            host: metadata.host,
+        })),
         bridge: {
             peerId: sessionTag,
             getToken: () => bridgeAdapter?.token ?? null,
@@ -622,7 +642,17 @@ export async function runClaude(credentials: Credentials, options: StartOptions 
     let currentFallbackModel: string | undefined = undefined; // Track current fallback model
     let currentEffort: EffortLevel = options.effort ?? 'medium';
     let currentCustomSystemPrompt: string | undefined = undefined; // Track current custom system prompt
-    let currentAppendSystemPrompt: string | undefined = undefined; // Track current append system prompt
+    const memoryInstructions = memoryInstructionsForSession({
+        sessionUid: metadata.sessionUid,
+        sessionTag,
+        workspacePath: workingDirectory,
+        projectPath: metadata.projectPath,
+        branchName: metadata.branchName,
+        isWorktree: metadata.isWorktree,
+        machineId: metadata.machineId,
+        host: metadata.host,
+    });
+    let currentAppendSystemPrompt: string | undefined = composeMemoryInstructions(undefined, memoryInstructions); // Track current append system prompt
     let currentAllowedTools: string[] | undefined = undefined; // Track current allowed tools
     let currentDisallowedTools: string[] | undefined = undefined; // Track current disallowed tools
     let currentProfileId: string | null | undefined = initialProfileId; // Track current env profile id for change detection
@@ -812,7 +842,8 @@ export async function runClaude(credentials: Credentials, options: StartOptions 
         // Resolve append system prompt - use message.meta.appendSystemPrompt if provided, otherwise use current
         let messageAppendSystemPrompt = currentAppendSystemPrompt;
         if (message.meta?.hasOwnProperty('appendSystemPrompt')) {
-            messageAppendSystemPrompt = message.meta.appendSystemPrompt || undefined; // null becomes undefined
+            const baseAppendSystemPrompt = message.meta.appendSystemPrompt || undefined; // null becomes undefined
+            messageAppendSystemPrompt = composeMemoryInstructions(baseAppendSystemPrompt, memoryInstructions);
             currentAppendSystemPrompt = messageAppendSystemPrompt;
             logger.debug(`[loop] Append system prompt updated from user message: ${messageAppendSystemPrompt ? 'set' : 'reset to none'}`);
         } else {
@@ -1264,7 +1295,7 @@ export async function runClaude(credentials: Credentials, options: StartOptions 
         initialSessionId: initialClaudeSessionId,
         messageQueue,
         api,
-        allowedTools: happyServer.toolNames.map(toolName => `mcp__happy__${toolName}`),
+        allowedTools: happyServer.autoAllowedToolNames.map(toolName => `mcp__happy__${toolName}`),
         onModeChange: (newMode) => {
             session.sendSessionEvent({ type: 'switch', mode: newMode });
             session.updateAgentState((currentState) => ({

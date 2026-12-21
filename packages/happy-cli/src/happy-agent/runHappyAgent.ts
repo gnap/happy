@@ -29,6 +29,7 @@ import { initialMachineMetadata } from '@/daemon/run';
 import { listDaemonProfiles, reportLanDelivery, resolveDaemonProfile, startUnixSocketClient } from '@/daemon/unixSocketClient';
 import { registerKillSessionHandler } from '@/claude/registerKillSessionHandler';
 import { startHappyServer } from '@/claude/utils/startHappyServer';
+import { createMemoryServiceBridge, memoryInstructionsForSession, memoryScopeInputForSession } from '@/memory/tools';
 import { BridgeSessionAdapter } from '@/bridge/adapter';
 import { formatBridgeTurnText } from '@/bridge/protocol';
 import type { BridgeInboundTurn } from '@/bridge/types';
@@ -154,12 +155,22 @@ async function readMainAgentId(file: string): Promise<string | undefined> {
 export async function runHappyAgent(opts: RunHappyAgentOptions): Promise<void> {
     const verbose = opts.verbose === true;
     const sessionTag = opts.resumeSessionTag?.trim() || randomUUID();
+    const codexAuthRuntimeOptions = (() => {
+        const encryption = opts.credentials.encryption;
+        if (encryption.type !== 'dataKey' || !encryption.signPublicKey) return {};
+        return {
+            machineKey: encryption.machineKey,
+            accountSigningPublicKey: encryption.signPublicKey,
+            relayUrl: configuration.relayUrl ?? process.env.HAPPY_RELAY_URL ?? null,
+        };
+    })();
 
     // The provider is resolved before the session so a missing App profile fails with a clear
     // message instead of leaving a session that cannot answer.
     let runtime = await resolveHappyHarnessRuntime(process.env, {
         happyHomeDir: configuration.happyHomeDir,
         sessionKey: sessionTag,
+        ...codexAuthRuntimeOptions,
     });
     logger.debug(`[happy-agent] provider=${runtime.kind} model=${runtime.model}`);
 
@@ -462,6 +473,33 @@ export async function runHappyAgent(opts: RunHappyAgentOptions): Promise<void> {
     const callPermissionModes = new Map<string, AgentPermissionMode>();
     const sessionAllowlist = new HappyToolSessionAllowlist();
 
+    const memoryInstructions = memoryInstructionsForSession({
+        sessionUid: metadata.sessionUid,
+        sessionTag,
+        workspacePath: metadata.path,
+        projectPath: metadata.projectPath,
+        branchName: metadata.branchName,
+        isWorktree: metadata.isWorktree,
+        machineId: metadata.machineId,
+        host: metadata.host,
+    });
+    const systemInstructions = [SYSTEM_PROMPT, memoryInstructions]
+        .filter((part) => typeof part === 'string' && part.length > 0)
+        .join('\n\n');
+    // Internal child agents created by create_agent are not the main session: they get the
+    // repository/worktree scope from their workspace instead of the main session's session anchor.
+    const childMemoryInstructions = memoryInstructionsForSession({
+        workspacePath: metadata.path,
+        projectPath: metadata.projectPath,
+        branchName: metadata.branchName,
+        isWorktree: metadata.isWorktree,
+        machineId: metadata.machineId,
+        host: metadata.host,
+    });
+    const childSystemInstructions = [SYSTEM_PROMPT, childMemoryInstructions]
+        .filter((part) => typeof part === 'string' && part.length > 0)
+        .join('\n\n');
+
     const routeForAgent = (agentId: string): { target: HappyHarnessSessionMapper; child: ChildAgentEntry | undefined; main: boolean } | undefined => {
         if (mainAgentId !== undefined && agentId === mainAgentId) {
             return { target: mapper, child: undefined, main: true };
@@ -473,7 +511,7 @@ export async function runHappyAgent(opts: RunHappyAgentOptions): Promise<void> {
     const harnessModule: AgentModule = {
         name: 'happy-harness',
         beforeStart: () => ({
-            instructions: () => SYSTEM_PROMPT,
+            instructions: (_hookCtx, scope) => scope.agent.id === mainAgentId ? systemInstructions : childSystemInstructions,
             tools: () => happyTools.map((tool) => tool.name === 'create_agent'
                 ? { ...tool, description: createAgentDescription() }
                 : tool),
@@ -641,6 +679,7 @@ export async function runHappyAgent(opts: RunHappyAgentOptions): Promise<void> {
                 profileRuntime = await resolveHappyHarnessRuntime(profileEnv, {
                     happyHomeDir: configuration.happyHomeDir,
                     sessionKey: `${sessionTag}-profile-${profileHash}`,
+                    ...codexAuthRuntimeOptions,
                 });
             }
             let providerId: string;
@@ -948,6 +987,17 @@ export async function runHappyAgent(opts: RunHappyAgentOptions): Promise<void> {
         },
         getWorkspacePath: () => process.cwd(),
         isInboxTurnActive: () => inboxScheduler?.isActive() === true,
+        memory: createMemoryServiceBridge(() => memoryScopeInputForSession({
+            sessionUid: metadata.sessionUid,
+            sessionTag,
+            workspacePath: metadata.path,
+            projectPath: metadata.projectPath,
+            branchName: metadata.branchName,
+            isWorktree: metadata.isWorktree,
+            machineId: metadata.machineId,
+            host: metadata.host,
+        })),
+        getMainAgentId: () => mainAgentId,
         requestPermission: async (callId, toolName, input) => {
             if (!permissionHandler) throw new Error('Permission handler is not ready');
             return await permissionHandler.requestPermission(callId, toolName, input);
@@ -1053,6 +1103,7 @@ export async function runHappyAgent(opts: RunHappyAgentOptions): Promise<void> {
                 askPermission: askForeignPermission,
                 happyHomeDir: configuration.happyHomeDir,
                 sessionKey: sessionTag,
+                ...codexAuthRuntimeOptions,
             }, process.env, currentProfileSignature);
             if (switched.changed) {
                 runtime = switched.runtime;
@@ -1126,6 +1177,16 @@ export async function runHappyAgent(opts: RunHappyAgentOptions): Promise<void> {
         useDaemonA2ARoute: opts.startedBy === 'daemon',
         onA2aMessage: (message) => userMessageHandler?.(message),
         workspacePath: process.cwd(),
+        memory: createMemoryServiceBridge(() => memoryScopeInputForSession({
+            sessionUid: metadata.sessionUid,
+            sessionTag,
+            workspacePath: metadata.path,
+            projectPath: metadata.projectPath,
+            branchName: metadata.branchName,
+            isWorktree: metadata.isWorktree,
+            machineId: metadata.machineId,
+            host: metadata.host,
+        })),
         bridge: {
             peerId: sessionTag,
             getToken: () => bridgeAdapter?.token ?? null,

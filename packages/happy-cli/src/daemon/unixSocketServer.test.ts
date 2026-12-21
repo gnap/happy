@@ -29,6 +29,7 @@ describe('unix socket server: two processes claiming one session id', () => {
   async function start(
     onProfileRequest?: (address: { sessionId: string | null; sessionTag: string | null }, request: any) => any,
     onSessionHello?: (socket: Socket, msg: any) => void,
+    onMemoryRequest?: (address: { sessionId: string | null; sessionTag: string | null }, request: any) => any,
   ) {
     const { startUnixSocketServer } = await import('./unixSocketServer');
     const server = startUnixSocketServer({
@@ -37,6 +38,7 @@ describe('unix socket server: two processes claiming one session id', () => {
       onSessionEvent: () => {},
       onLanDelivery: () => {},
       ...(onProfileRequest ? { onProfileRequest } : {}),
+      ...(onMemoryRequest ? { onMemoryRequest } : {}),
     });
     stop = server.stop;
     await wait(50);
@@ -156,6 +158,31 @@ describe('unix socket server: two processes claiming one session id', () => {
       const result = await server.requestSessionRpc('sess-client', 'readFile', 'CIPHER');
       expect(calls).toEqual([{ method: 'readFile', params: 'CIPHER' }]);
       expect(result).toEqual({ ok: true, result: 'ANSWER:readFile:CIPHER' });
+    } finally {
+      stopClient();
+    }
+  });
+
+  it('round-trips a memory request through the real unix socket client', async () => {
+    const seen: unknown[] = [];
+    const server = await start(undefined, undefined, async (address, request) => {
+      seen.push({ address, request: request.request });
+      return { ok: true, text: 'memory context' };
+    });
+    const { startUnixSocketClient, requestDaemonMemory } = await import('./unixSocketClient');
+    const stopClient = startUnixSocketClient(
+      { sessionId: 'sess-memory', sessionTag: 'tag-memory', pid: 4321, metadata: { path: '/tmp' } },
+    );
+    try {
+      await wait(150);
+      expect(await requestDaemonMemory({ op: 'context', focus: 'x' })).toEqual({
+        ok: true,
+        text: 'memory context',
+      });
+      expect(seen).toEqual([{
+        address: { sessionId: 'sess-memory', sessionTag: 'tag-memory' },
+        request: { op: 'context', focus: 'x' },
+      }]);
     } finally {
       stopClient();
     }

@@ -17,8 +17,10 @@ const READ_TOOLS = new Set([
     'list_peers',
     'send_to_peer',
     'agent_status',
+    'memory_context',
+    'memory_search',
 ]);
-const WRITE_TOOLS = new Set(['write_file', 'edit_file']);
+const WRITE_TOOLS = new Set(['write_file', 'edit_file', 'memory_remember', 'memory_retract']);
 
 export function happyToolAccess(toolName: string): HappyToolAccess {
     if (READ_TOOLS.has(toolName)) return 'read';

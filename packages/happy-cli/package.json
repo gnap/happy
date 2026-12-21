@@ -137,7 +137,8 @@
     "tar": "^7.5.2",
     "tmp": "^0.2.5",
     "tweetnacl": "^1.0.3",
-    "zod": "3.25.76"
+    "zod": "3.25.76",
+    "https-proxy-agent": "^7.0.6"
   },
   "devDependencies": {
     "@eslint/compat": "^1",

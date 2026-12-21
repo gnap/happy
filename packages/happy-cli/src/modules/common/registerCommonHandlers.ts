@@ -200,6 +200,18 @@ export type SpawnSessionResult =
         sessionUid?: string;
         generation: number;
         phase: 'Scheduling' | 'Starting';
+        /** Basic row facts, so a reader can create the session without asking for a roster. */
+        directory?: string;
+        agent?: string;
+        machineId?: string;
+        createdAt?: number;
+        homeDir?: string;
+        projectPath?: string;
+        branchName?: string;
+        isWorktree?: boolean;
+        profileId?: string;
+        /** The session content key wrapped to the account, when the machine minted it. */
+        dataEncryptionKey?: string;
     }
     | { type: 'requestToApproveDirectoryCreation'; directory: string }
     | { type: 'error'; errorMessage: string };

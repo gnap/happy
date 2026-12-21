@@ -14,6 +14,17 @@ import type { RestartSessionResult } from './types';
 import { extractA2aText, extractA2aTitle } from '@/a2a/parse';
 import { sendA2aMessage } from './sendA2aMessage';
 import { legacyLifecycleEnabled } from './legacySurface';
+import type { MemoryScopeInput } from '@/memory/scope';
+import type { MemorySource } from '@/memory/model';
+import {
+  MEMORY_V0_UNAVAILABLE as memoryUnavailable,
+  handleMemoryV0Assertion,
+  handleMemoryV0Entity,
+  handleMemoryV0Retract,
+  memoryV0Body as memoryBody,
+  parseMemoryV0Source as parseMemorySource,
+  parseMemoryV0Target as parseMemoryTarget,
+} from './memoryV0Write';
 
 export function startDaemonControlServer({
   getChildren,
@@ -29,6 +40,7 @@ export function startDaemonControlServer({
   onHappySessionWebhook,
   onSessionEnding,
   onProxyConfig,
+  memory,
 }: {
   getChildren: () => TrackedSession[];
   getRecentlyExited: () => TrackedSession[];
@@ -53,6 +65,33 @@ export function startDaemonControlServer({
    * egress and dials the targets itself. The daemon never learns the route any other way.
    */
   onProxyConfig: (token: string, config: { socks5?: string; viaRelay: boolean; only?: string[]; label?: string } | null) => void;
+  /**
+   * Local memory debugging surface over the daemon's loopback control server. All calls run in
+   * the daemon's single resident MemoryService so debug writes share the same journal and events
+   * as session requests.
+   */
+  memory?: {
+    status: (target?: { scope?: MemoryScopeInput; sessionId?: string; sessionTag?: string }) => Record<string, unknown> | Promise<Record<string, unknown>>;
+    graph: (options?: { truncated?: boolean }) => unknown | Promise<unknown>;
+    entity: (entityId: string) => unknown | undefined | Promise<unknown | undefined>;
+    journal: (options: { limit?: number; offset?: number }) => unknown[] | Promise<unknown[]>;
+    request: (body: {
+      scope?: MemoryScopeInput;
+      sessionId?: string;
+      sessionTag?: string;
+      request: unknown;
+      source?: MemorySource;
+    }) => Promise<Record<string, unknown>>;
+    createEntity?: (body: {
+      scope?: MemoryScopeInput;
+      sessionId?: string;
+      sessionTag?: string;
+      key?: string;
+      type: string;
+      name: string;
+      source?: MemorySource;
+    }) => Promise<Record<string, unknown>>;
+  };
 }): Promise<{ port: number; stop: () => Promise<void> }> {
   return new Promise((resolve) => {
     const app = fastify({
@@ -143,6 +182,142 @@ export function startDaemonControlServer({
         seq: result.seq,
         transport: result.transport,
       };
+    });
+
+    // Local v0 read surface mirroring the LAN routes, for curl/desktop debugging on loopback.
+    app.get('/v0/memory/graph', async (request, reply) => {
+      if (!memory) return reply.code(503).send(memoryUnavailable);
+      try {
+        const query = request.query as { truncated?: string } | undefined;
+        const truncated = query?.truncated === '1' || query?.truncated === 'true';
+        return reply.send(await memory.graph({ truncated }));
+      } catch (error) {
+        reply.code(500);
+        return reply.send({ error: error instanceof Error ? error.message : String(error) });
+      }
+    });
+
+    app.get('/v0/memory/entities/:id', async (request, reply) => {
+      if (!memory) return reply.code(503).send(memoryUnavailable);
+      try {
+        const { id } = request.params as { id: string };
+        const detail = await memory.entity(id);
+        if (detail === undefined) {
+          return reply.code(404).send({ error: 'memory entity not found' });
+        }
+        return reply.send(detail);
+      } catch (error) {
+        reply.code(500);
+        return reply.send({ error: error instanceof Error ? error.message : String(error) });
+      }
+    });
+
+    app.post('/memory/status', async (request, reply) => {
+      if (!memory) return reply.code(503).send(memoryUnavailable);
+      try {
+        const body = memoryBody(request.body);
+        const scope = body.scope && typeof body.scope === 'object' && !Array.isArray(body.scope)
+          ? body.scope as MemoryScopeInput
+          : undefined;
+        const sessionId = typeof body.sessionId === 'string' && body.sessionId.trim() ? body.sessionId.trim() : undefined;
+        const sessionTag = typeof body.sessionTag === 'string' && body.sessionTag.trim() ? body.sessionTag.trim() : undefined;
+        return {
+          ok: true as const,
+          ...(await memory.status({ ...(scope ? { scope } : {}), ...(sessionId ? { sessionId } : {}), ...(sessionTag ? { sessionTag } : {}) })),
+        };
+      } catch (error) {
+        reply.code(500);
+        return { ok: false as const, error: error instanceof Error ? error.message : String(error) };
+      }
+    });
+
+    app.post('/memory/graph', async (request, reply) => {
+      if (!memory) return reply.code(503).send(memoryUnavailable);
+      try {
+        const body = memoryBody(request.body);
+        return { ok: true as const, graph: await memory.graph({ truncated: body.truncated === true }) };
+      } catch (error) {
+        reply.code(500);
+        return { ok: false as const, error: error instanceof Error ? error.message : String(error) };
+      }
+    });
+
+    app.post('/memory/entity', async (request, reply) => {
+      if (!memory) return reply.code(503).send(memoryUnavailable);
+      try {
+        const body = memoryBody(request.body);
+        const entityId = typeof body.entityId === 'string' ? body.entityId.trim() : '';
+        if (!entityId) return reply.code(400).send({ ok: false, error: 'entityId is required' });
+        const detail = await memory.entity(entityId);
+        if (!detail) return { ok: false as const, error: `Memory entity ${entityId} not found` };
+        return { ok: true as const, entity: detail };
+      } catch (error) {
+        reply.code(500);
+        return { ok: false as const, error: error instanceof Error ? error.message : String(error) };
+      }
+    });
+
+    app.post('/memory/journal', async (request, reply) => {
+      if (!memory) return reply.code(503).send(memoryUnavailable);
+      try {
+        const body = memoryBody(request.body);
+        const limit = typeof body.limit === 'number' && Number.isFinite(body.limit)
+          ? Math.max(1, Math.min(10_000, Math.floor(body.limit)))
+          : 50;
+        const offset = typeof body.offset === 'number' && Number.isFinite(body.offset)
+          ? Math.max(0, Math.floor(body.offset))
+          : 0;
+        const entries = await memory.journal({ limit, offset });
+        return { ok: true as const, limit, offset, entries };
+      } catch (error) {
+        reply.code(500);
+        return { ok: false as const, error: error instanceof Error ? error.message : String(error) };
+      }
+    });
+
+    // Additive local v0 write extensions. Same handlers as the LAN routes; see memoryV0Write.ts.
+    app.post('/v0/memory/assertions', async (request, reply) => {
+      if (!memory) return reply.code(503).send(memoryUnavailable);
+      const result = await handleMemoryV0Assertion(memory, request.body);
+      return reply.code(result.status).send(result.body);
+    });
+
+    app.post('/v0/memory/retract', async (request, reply) => {
+      if (!memory) return reply.code(503).send(memoryUnavailable);
+      const result = await handleMemoryV0Retract(memory, request.body);
+      return reply.code(result.status).send(result.body);
+    });
+
+    app.post('/v0/memory/entities', async (request, reply) => {
+      if (!memory) return reply.code(503).send(memoryUnavailable);
+      const result = await handleMemoryV0Entity(memory, request.body);
+      return reply.code(result.status).send(result.body);
+    });
+
+    app.post('/memory/request', async (request, reply) => {
+      if (!memory) return reply.code(503).send(memoryUnavailable);
+      const body = memoryBody(request.body);
+      const target = parseMemoryTarget(body);
+      if (!target) {
+        return reply.code(400).send({ ok: false, error: 'scope, sessionId or sessionTag is required' });
+      }
+      if (!body.request || typeof body.request !== 'object' || Array.isArray(body.request)) {
+        return reply.code(400).send({ ok: false, error: 'request is required' });
+      }
+      const source = parseMemorySource(body.source);
+      if (source === 'invalid') {
+        return reply.code(400).send({ ok: false, error: 'invalid memory source' });
+      }
+      try {
+        return await memory.request({
+          ...target,
+          request: body.request,
+          ...(source ? { source } : {}),
+        });
+      } catch (error) {
+        reply.code(500);
+        return { ok: false as const, error: error instanceof Error ? error.message : String(error) };
+      }
     });
 
     // List all tracked sessions (active + stopped-but-not-archived)
@@ -241,8 +416,19 @@ export function startDaemonControlServer({
             stage: z.string().optional(),
             ref: z.string().optional(),
             tag: z.string().optional(),
+            sessionUid: z.string().optional(),
             generation: z.number().optional(),
             phase: z.string().optional(),
+            directory: z.string().optional(),
+            agent: z.string().optional(),
+            machineId: z.string().optional(),
+            createdAt: z.number().optional(),
+            homeDir: z.string().optional(),
+            projectPath: z.string().optional(),
+            branchName: z.string().optional(),
+            isWorktree: z.boolean().optional(),
+            profileId: z.string().optional(),
+            dataEncryptionKey: z.string().optional(),
             reason: z.string().optional(),
           }),
           409: z.object({
@@ -310,8 +496,19 @@ export function startDaemonControlServer({
             stage: 'starting',
             ref: result.ref,
             tag: result.tag,
+            ...(result.sessionUid ? { sessionUid: result.sessionUid } : {}),
             generation: result.generation,
             phase: result.phase,
+            ...(result.directory ? { directory: result.directory } : {}),
+            ...(result.agent ? { agent: result.agent } : {}),
+            ...(result.machineId ? { machineId: result.machineId } : {}),
+            ...(result.createdAt !== undefined ? { createdAt: result.createdAt } : {}),
+            ...(result.homeDir ? { homeDir: result.homeDir } : {}),
+            ...(result.projectPath ? { projectPath: result.projectPath } : {}),
+            ...(result.branchName ? { branchName: result.branchName } : {}),
+            ...(result.isWorktree !== undefined ? { isWorktree: result.isWorktree } : {}),
+            ...(result.profileId ? { profileId: result.profileId } : {}),
+            ...(result.dataEncryptionKey ? { dataEncryptionKey: result.dataEncryptionKey } : {}),
           };
 
         case 'requestToApproveDirectoryCreation':

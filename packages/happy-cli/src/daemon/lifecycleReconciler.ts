@@ -24,11 +24,21 @@ export type ReconcileSpec = {
     at: number;
     tag?: string;
     sessionId?: string;
+    /** The desktop-session requirement the want states, when one is known. */
+    requiresDesktop?: boolean;
 };
 
 export type ReconcileObservation = {
     phase: SessionPhase;
     observedGeneration: number;
+    /**
+     * Whether a desktop session can currently be started on this machine.
+     *
+     * Only queried for wants that require one. An absent value is treated as available for older
+     * callers/tests that do not model the capability; the daemon always supplies the sidecar's
+     * presence.
+     */
+    desktopAvailable?: boolean;
 };
 
 /**
@@ -47,6 +57,7 @@ export type ReconcileProgress = {
 export type ReconcileDecision =
     | { kind: 'settled' }
     | { kind: 'in-flight'; reason: string }
+    | { kind: 'waiting'; reason: string; nextCheckAt: number }
     | { kind: 'backoff'; reason: string; nextAttemptAt: number }
     | { kind: 'blocked'; reason: string; attempts: number }
     | { kind: 'resume'; reason: string; attempt: number }
@@ -114,6 +125,13 @@ export function decideReconcile(args: {
         return { kind: 'settled' };
     }
 
+    if (spec.requiresDesktop === true && observation.desktopAvailable === false) {
+        // The want is real but this machine cannot realize it right now: no sidecar / no user
+        // logged into the desktop. Waiting keeps the desire alive instead of falling back to a
+        // daemon-domain process or burning the retry ladder; the next check notices a login.
+        return { kind: 'waiting', reason: 'desktop-unavailable', nextCheckAt: now + RECONCILE_IN_FLIGHT_RECHECK_MS };
+    }
+
     if (observation.phase === 'Running') {
         // A process is registered, but at an older generation, and nothing is replacing it: a
         // restart or a spawn would have read as `Restarting`/`Scheduling` above. This is the
@@ -170,6 +188,14 @@ export function nextReconcileProgress(
                 generation: spec.generation,
                 attempts: current?.attempts ?? 0,
                 nextAttemptAt: now + RECONCILE_IN_FLIGHT_RECHECK_MS,
+            };
+        case 'waiting':
+            // Capability absence is not an attempt to retry; the want stays pending and is checked
+            // again shortly, without a blocked verdict that would outlive the login.
+            return {
+                generation: spec.generation,
+                attempts: current?.attempts ?? 0,
+                nextAttemptAt: decision.nextCheckAt,
             };
         case 'backoff':
             return current ?? {

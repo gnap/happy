@@ -21,7 +21,14 @@ import {
     type SidecarFrame,
 } from './sidecar';
 
-export type SpawnRequest = { requestId: string; sessionId: string; cwd: string; argv: string[] };
+export type SpawnRequest = {
+    requestId: string;
+    sessionId: string;
+    cwd: string;
+    argv: string[];
+    /** Extra environment for the spawned session (for example the machine SSH agent socket). */
+    env?: Record<string, string>;
+};
 
 export type SidecarHubOptions = {
     socketPath: string;

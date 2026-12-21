@@ -427,6 +427,7 @@ describe('relay', () => {
                 attempts: 5,
                 blocked: true,
             },
+            desktop: { required: true, available: true },
         }];
         d.ws.send(JSON.stringify({ t: 'sessions', sessions }));
 
@@ -463,6 +464,7 @@ describe('relay', () => {
                     attempts: 5,
                     blocked: true,
                 },
+                desktop: { required: true, available: true },
             }],
             reachable: null,
         });

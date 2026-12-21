@@ -414,10 +414,15 @@ describe('runAcp', () => {
     // Let the interrupted sendPrompt unwind; the queued steering prompt then becomes a turn.
     mocks.backendState.releasePrompt?.();
     await vi.waitFor(() => {
-      expect(mocks.backendState.prompts.map((prompt) => prompt.prompt)).toEqual([
-        'First prompt',
-        'Steering prompt',
-      ]);
+      const prompts = mocks.backendState.prompts.map((prompt) => prompt.prompt);
+      expect(prompts).toHaveLength(2);
+      // Antigravity has no generic system-prompt field; the first turn carries the memory
+      // preamble. Steering cancelled and restarted the ACP session, so the new session gets
+      // its own preamble with the steering prompt.
+      expect(prompts[0]).toContain('Happy memory');
+      expect(prompts[0]).toContain('First prompt');
+      expect(prompts[1]).toContain('Happy memory');
+      expect(prompts[1]).toContain('Steering prompt');
       const statuses = mocks.mockSession.sendSessionProtocolMessage.mock.calls
         .map((call: any[]) => call[0]?.ev)
         .filter((ev: any) => ev?.t === 'turn-end')
