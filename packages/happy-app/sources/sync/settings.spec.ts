@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { settingsParse, applySettings, settingsDefaults, getProfileEnvironmentVariables, type Settings, AIBackendProfileSchema } from './settings';
+import { settingsParse, applySettings, settingsDefaults, getProfileEnvironmentVariables, codexAuthReferencePlaceholder, type Settings, AIBackendProfileSchema } from './settings';
 import { getBuiltInProfile } from './profileUtils';
 
 describe('settings', () => {
@@ -904,6 +904,71 @@ describe('getProfileEnvironmentVariables', () => {
             CODEX_BASE_URL: 'https://llm.example/v1',
             CODEX_API_KEY: 'sk-test',
             CODEX_MODEL: 'gpt-6.1-terra',
+        });
+    });
+
+    it('sends only the account reference for a shared Codex login', () => {
+        const profile = AIBackendProfileSchema.parse({
+            id: 'codex-profile',
+            name: 'Codex',
+            environmentVariables: [],
+            compatibility: { claude: false, codex: true, cursor: false, gemini: false },
+            codexConfig: {
+                auth: {
+                    accountId: 'acct-1',
+                    savedAt: 1234,
+                    email: 'me@example.com',
+                    planType: 'pro',
+                    authJson: codexAuthReferencePlaceholder('acct-1'),
+                },
+                model: 'gpt-6.1-terra',
+            },
+            isBuiltIn: false,
+            createdAt: 0,
+            updatedAt: 0,
+            version: '1.0.0',
+        });
+        expect(getProfileEnvironmentVariables(profile)).toEqual({
+            CODEX_AUTH_ACCOUNT_ID: 'acct-1',
+            CODEX_MODEL: 'gpt-6.1-terra',
+        });
+    });
+
+    it('keeps reading a legacy inline Codex login until it is migrated', () => {
+        const authJson = JSON.stringify({ tokens: { access_token: 'a', refresh_token: 'r', account_id: 'acct-1' } });
+        const profile = AIBackendProfileSchema.parse({
+            id: 'codex-profile',
+            name: 'Codex',
+            environmentVariables: [],
+            compatibility: { claude: false, codex: true, cursor: false, gemini: false },
+            codexConfig: { auth: { authJson, savedAt: 1234 } },
+            isBuiltIn: false,
+            createdAt: 0,
+            updatedAt: 0,
+            version: '1.0.0',
+        });
+        expect(getProfileEnvironmentVariables(profile)).toEqual({
+            CODEX_AUTH_JSON: Buffer.from(authJson, 'utf8').toString('base64'),
+            CODEX_AUTH_SAVED_AT: '1234',
+        });
+    });
+
+    it('does not treat a legacy profile with an accountId beside its snapshot as migrated', () => {
+        const authJson = JSON.stringify({ tokens: { access_token: 'a', refresh_token: 'r', account_id: 'acct-1' } });
+        const profile = AIBackendProfileSchema.parse({
+            id: 'codex-profile',
+            name: 'Codex',
+            environmentVariables: [],
+            compatibility: { claude: false, codex: true, cursor: false, gemini: false },
+            codexConfig: { auth: { authJson, savedAt: 1234, accountId: 'acct-1' } },
+            isBuiltIn: false,
+            createdAt: 0,
+            updatedAt: 0,
+            version: '1.0.0',
+        });
+        expect(getProfileEnvironmentVariables(profile)).toEqual({
+            CODEX_AUTH_JSON: Buffer.from(authJson, 'utf8').toString('base64'),
+            CODEX_AUTH_SAVED_AT: '1234',
         });
     });
 

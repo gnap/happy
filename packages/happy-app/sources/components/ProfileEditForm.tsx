@@ -13,6 +13,7 @@ import {
 } from '@/sync/profileUtils';
 import { EnvironmentVariablesList } from '@/components/EnvironmentVariablesList';
 import { useAllMachines } from '@/sync/storage';
+import { sync } from '@/sync/sync';
 import { collectProxyRoutes, DIRECT_ROUTE } from '@/sync/proxyRoutes';
 import { nativeMenuAnchor, showNativeMenuOrFallback, type NativeMenuItem } from '@/utils/nativeMenu';
 import { isRunningInTauri } from '@/utils/platform';
@@ -41,30 +42,6 @@ import {
  * convenience, never a verification — the profile stores the file and Codex decides whether it is
  * still good.
  */
-function claimsOfCodexAuth(authJson: string): { accountId?: string; email?: string; planType?: string } {
-    try {
-        const tokens = JSON.parse(authJson)?.tokens as { account_id?: unknown; access_token?: unknown } | undefined;
-        const claims: { accountId?: string; email?: string; planType?: string } = {};
-        if (typeof tokens?.account_id === 'string' && tokens.account_id) claims.accountId = tokens.account_id;
-        if (typeof tokens?.access_token !== 'string') return claims;
-        const encoded = tokens.access_token.split('.')[1];
-        if (!encoded) return claims;
-        const normalized = encoded.replace(/-/g, '+').replace(/_/g, '/');
-        const padded = normalized + '='.repeat((4 - (normalized.length % 4)) % 4);
-        const payload = JSON.parse(atob(padded)) as {
-            email?: unknown;
-            'https://api.openai.com/auth'?: { chatgpt_account_id?: unknown; chatgpt_plan_type?: unknown };
-        };
-        if (typeof payload.email === 'string') claims.email = payload.email;
-        const auth = payload['https://api.openai.com/auth'];
-        if (typeof auth?.chatgpt_account_id === 'string') claims.accountId ??= auth.chatgpt_account_id;
-        if (typeof auth?.chatgpt_plan_type === 'string') claims.planType = auth.chatgpt_plan_type;
-        return claims;
-    } catch {
-        return {};
-    }
-}
-
 export interface ProfileEditFormProps {
     profile: AIBackendProfile;
     onSave: (profile: AIBackendProfile) => void;
@@ -199,11 +176,11 @@ export function ProfileEditForm({
             await codexLoginOpenWindow(started.url, started.proxyUrl, started.code);
             const result = await codexLoginFinish();
             if (codexLoginCancelled.current) return;
-            setCodexAuth({
-                authJson: result.authJson,
-                savedAt: result.savedAt,
-                ...claimsOfCodexAuth(result.authJson),
-            });
+            // The login token belongs to the account document, not this profile: publish it
+            // (wrapped to every verified machine) and keep only the non-secret reference.
+            const reference = await sync.publishCodexLogin(result.authJson, result.savedAt);
+            if (codexLoginCancelled.current) return;
+            setCodexAuth(reference);
             setCodexLogin({ phase: 'idle' });
         } catch (error) {
             if (codexLoginCancelled.current) {

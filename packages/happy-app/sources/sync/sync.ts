@@ -26,7 +26,7 @@ import { isRunningOnMac, isRunningInTauri } from '@/utils/platform';
 import { NormalizedMessage, normalizeRawMessage, RawRecord } from './typesRaw';
 import { asSubagentRootMessages, subagentIdOfContent } from './subagentStream';
 import type { MessageMeta } from './typesMessageMeta';
-import { applySettings, Settings, settingsDefaults, settingsParse, SUPPORTED_SCHEMA_VERSION } from './settings';
+import { applySettings, codexAuthReferencePlaceholder, isCodexAuthReference, isCodexAuthReferencePlaceholder, Settings, settingsDefaults, settingsParse, SUPPORTED_SCHEMA_VERSION, type AIBackendProfile } from './settings';
 import { Profile, profileParse } from './profile';
 import { loadPendingSettings, savePendingSettings, loadWrappedMachineKeys, saveWrappedMachineKeys, loadProfileVaultRecipients, saveProfileVaultRecipients, loadLanWindows, saveLanWindows, type PersistedLanWindow } from './persistence';
 import { decideSessionDelete, type SessionActionOutcome } from './sessionDelete';
@@ -99,6 +99,17 @@ import {
     verifyVaultSnapshotProof,
 } from './profileVault';
 import { notifyRelayKvNudge } from './accountDocuments';
+import {
+    buildCodexAuthDocumentForLogin,
+    codexAuthClaimsFromJson,
+    codexAuthDocIdOf,
+    decryptCodexAuthPayload,
+    ensureCodexAuthDocumentWraps,
+    fetchCodexAuthDocument,
+    publishCodexAuthDocument,
+    type CodexAuthMachineRecipient,
+    type CodexAuthReference,
+} from './codexAuthDocument';
 import {
     pruneProfileVaultRecipients,
     rememberProfileVaultRecipient,
@@ -9238,6 +9249,209 @@ class Sync {
         return removedRecipients.length > 0;
     }
 
+    /** Verified machine vault recipients used for profile vault and Codex login wraps. */
+    private collectVaultMachineRecipients(): CodexAuthMachineRecipient[] {
+        return [...this.profileVaultRecipients.values()]
+            .map((entry) => ({
+                tag: entry.tag,
+                machineKey: this.getMachineKey(entry.machineId),
+                vaultPublicKey: entry.vaultPublicKey,
+                proof: entry.proof,
+            }))
+            .filter((entry): entry is CodexAuthMachineRecipient => entry.machineKey !== null)
+            .sort((a, b) => a.tag.localeCompare(b.tag));
+    }
+
+    /**
+     * Publish a fresh Codex login as an account document and return the non-secret profile
+     * reference that belongs in settings. The token never enters profiles, the vault or messages.
+     */
+    publishCodexLogin = async (authJson: string, savedAt: number): Promise<CodexAuthReference> => {
+        if (!this.credentials?.secret || !this.encryption) {
+            throw new Error('Not signed in');
+        }
+        const claims = codexAuthClaimsFromJson(authJson);
+        if (!claims.parsed || !claims.accountId) {
+            throw new Error('The Codex sign-in did not contain an account id');
+        }
+        const state = storage.getState();
+        const relayUrl = relayOriginFrom(state.relayEndpoints);
+        const accountSigningSecret = decodeBase64(this.credentials.secret, 'base64url');
+        const accountSign = sodium.crypto_sign_seed_keypair(accountSigningSecret);
+        const vaultId = await vaultIdForPublicKey(accountSign.publicKey);
+        for (const entry of Object.values(state.relayDirectory)) {
+            if (entry.vaultKey?.publicKey && entry.vaultKey.proof) {
+                this.rememberProfileVaultRecipient({
+                    machineId: entry.machineId,
+                    tag: entry.tag,
+                    vaultPublicKey: entry.vaultKey.publicKey,
+                    proof: entry.vaultKey.proof,
+                });
+            }
+        }
+        const machines = this.collectVaultMachineRecipients();
+        const docId = await codexAuthDocIdOf(claims.accountId);
+        for (let attempt = 0; attempt < 3; attempt += 1) {
+            const current = await fetchCodexAuthDocument({
+                relayUrl,
+                vaultId,
+                docId,
+                accountSigningSecret,
+            });
+            const expectedVersion = current?.version ?? 0;
+            const built = await buildCodexAuthDocumentForLogin({
+                authJson,
+                savedAt,
+                vaultId,
+                expectedVersion,
+                accountSigningSecret,
+                accountBoxPublicKey: this.encryption.accountBoxPublicKey,
+                machines,
+            });
+            const result = await publishCodexAuthDocument({
+                relayUrl,
+                accountSigningSecret,
+                expectedVersion,
+                envelope: built.document.envelope,
+            });
+            if (result.kind === 'published') {
+                log.log(`🔐 codex login published v${result.version} account=${claims.accountId.slice(0, 8)} machines=${machines.length}`);
+                return built.reference;
+            }
+            if (result.kind === 'conflict') continue;
+            throw new Error(`Codex login publish failed (${result.status}${result.error ? ` ${result.error}` : ''})`);
+        }
+        throw new Error('Codex login publish could not be completed');
+    };
+
+    /**
+     * Migrate profiles that still carry an inline authJson snapshot into account document
+     * references. Returns the updated profile list when any profile changed, or null when there
+     * is nothing to migrate (or publishing was not possible for a profile).
+     */
+    private async migrateLegacyCodexAuthProfiles(
+        profiles: readonly AIBackendProfile[],
+        machines: readonly CodexAuthMachineRecipient[],
+        relayUrl: string,
+        accountSigningSecret: Uint8Array,
+        vaultId: string,
+    ): Promise<AIBackendProfile[] | null> {
+        if (!this.encryption) return null;
+        let changed = false;
+        const updated: AIBackendProfile[] = [];
+        for (const profile of profiles) {
+            const legacy = profile.codexConfig?.auth;
+            if (!legacy?.authJson || isCodexAuthReferencePlaceholder(legacy.authJson)) {
+                updated.push(profile);
+                continue;
+            }
+            try {
+                const claims = codexAuthClaimsFromJson(legacy.authJson);
+                if (!claims.parsed || !claims.accountId) {
+                    updated.push(profile);
+                    continue;
+                }
+                const docId = await codexAuthDocIdOf(claims.accountId);
+                let reference: CodexAuthReference | null = null;
+                for (let attempt = 0; attempt < 3 && !reference; attempt += 1) {
+                    const current = await fetchCodexAuthDocument({
+                        relayUrl,
+                        vaultId,
+                        docId,
+                        accountSigningSecret,
+                    });
+                    if (current) {
+                        const payload = await decryptCodexAuthPayload({
+                            document: current,
+                            openAccountBox: (bundle) => this.encryption!.decryptAccountBox(bundle),
+                        });
+                        if (payload && payload.accountId === claims.accountId && payload.savedAt >= legacy.savedAt) {
+                            reference = {
+                                accountId: claims.accountId,
+                                savedAt: payload.savedAt,
+                                ...(payload.email ?? claims.email ? { email: payload.email ?? claims.email } : {}),
+                                ...(payload.planType ?? claims.planType ? { planType: payload.planType ?? claims.planType } : {}),
+                                authJson: codexAuthReferencePlaceholder(claims.accountId),
+                            };
+                            break;
+                        }
+                    }
+                    const expectedVersion = current?.version ?? 0;
+                    const built = await buildCodexAuthDocumentForLogin({
+                        authJson: legacy.authJson,
+                        savedAt: legacy.savedAt,
+                        vaultId,
+                        expectedVersion,
+                        accountSigningSecret,
+                        accountBoxPublicKey: this.encryption.accountBoxPublicKey,
+                        machines,
+                    });
+                    const result = await publishCodexAuthDocument({
+                        relayUrl,
+                        accountSigningSecret,
+                        expectedVersion,
+                        envelope: built.document.envelope,
+                    });
+                    if (result.kind === 'published') {
+                        reference = built.reference;
+                        break;
+                    }
+                    if (result.kind === 'conflict') continue;
+                    throw new Error(`status ${result.status}${result.error ? ` ${result.error}` : ''}`);
+                }
+                if (!reference) throw new Error('conflict retries exhausted');
+                updated.push({
+                    ...profile,
+                    codexConfig: {
+                        ...profile.codexConfig,
+                        auth: reference,
+                    },
+                });
+                changed = true;
+                log.log(`🔐 codex login migrated profile=${profile.id} account=${reference.accountId.slice(0, 8)}`);
+            } catch (error) {
+                log.log(`🔐 codex login migration skipped profile=${profile.id}: ${String(error)}`);
+                updated.push(profile);
+            }
+        }
+        return changed ? updated : null;
+    }
+
+    /** Keep the Codex login document's daemon wraps in step with the verified machines. */
+    private async ensureCodexAuthWrapsForProfiles(
+        profiles: readonly AIBackendProfile[],
+        machines: readonly CodexAuthMachineRecipient[],
+        relayUrl: string,
+        accountSigningSecret: Uint8Array,
+        vaultId: string,
+    ): Promise<void> {
+        if (!this.encryption) return;
+        const accountIds = new Set<string>();
+        for (const profile of profiles) {
+            const auth = profile.codexConfig?.auth;
+            if (isCodexAuthReference(auth)) accountIds.add(auth.accountId);
+        }
+        for (const accountId of accountIds) {
+            try {
+                const docId = await codexAuthDocIdOf(accountId);
+                const result = await ensureCodexAuthDocumentWraps({
+                    relayUrl,
+                    vaultId,
+                    docId,
+                    accountSigningSecret,
+                    accountBoxPublicKey: this.encryption.accountBoxPublicKey,
+                    machines,
+                    openAccountBox: (bundle) => this.encryption!.decryptAccountBox(bundle),
+                });
+                if (result === 'updated') {
+                    log.log(`🔐 codex login wraps updated account=${accountId.slice(0, 8)} machines=${machines.length}`);
+                }
+            } catch (error) {
+                log.log(`🔐 codex login wrap sync failed account=${accountId.slice(0, 8)}: ${String(error)}`);
+            }
+        }
+    }
+
     /**
      * Debounce a vault publication after settings, machines, or relay keys move.
      *
@@ -9262,7 +9476,7 @@ class Sync {
         this.profileVaultPublishInFlight = true;
         try {
             const state = storage.getState();
-            const profiles = state.settings.profiles ?? [];
+            let profiles = state.settings.profiles ?? [];
             const memoryGitRemote = normalizeMemoryGitRemote(state.settings.memoryGitRemote);
             const accountSigningSecret = decodeBase64(this.credentials.secret, 'base64url');
             const accountSign = sodium.crypto_sign_seed_keypair(accountSigningSecret);
@@ -9278,15 +9492,27 @@ class Sync {
                     });
                 }
             }
-            const machines = [...this.profileVaultRecipients.values()]
-                .map((entry) => ({
-                    tag: entry.tag,
-                    machineKey: this.getMachineKey(entry.machineId),
-                    vaultPublicKey: entry.vaultPublicKey,
-                    proof: entry.proof,
-                }))
-                .filter((entry): entry is { tag: string; machineKey: Uint8Array; vaultPublicKey: string; proof: string } => entry.machineKey !== null)
-                .sort((a, b) => a.tag.localeCompare(b.tag));
+            const machines = this.collectVaultMachineRecipients();
+            if (relayUrl) {
+                const migrated = await this.migrateLegacyCodexAuthProfiles(
+                    profiles,
+                    machines,
+                    relayUrl,
+                    accountSigningSecret,
+                    vaultId,
+                );
+                if (migrated) {
+                    this.applySettings({ profiles: migrated });
+                    return;
+                }
+                await this.ensureCodexAuthWrapsForProfiles(
+                    profiles,
+                    machines,
+                    relayUrl,
+                    accountSigningSecret,
+                    vaultId,
+                );
+            }
             const localProfiles = profileSnapshot(profiles);
             const signature = JSON.stringify({
                 relayUrl,

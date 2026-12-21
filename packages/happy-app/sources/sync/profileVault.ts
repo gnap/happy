@@ -8,7 +8,7 @@
  * once for the account, encrypts the snapshot, and signs the envelope with the account signing key.
  */
 import type { AIBackendProfile } from './settings';
-import { getProfileEnvironmentVariables } from './settings';
+import { codexAuthReferenceAccountIdFromPlaceholder, getProfileEnvironmentVariables } from './settings';
 import { decodeBase64, encodeBase64 } from '@/encryption/base64';
 import { encodeHex } from '@/encryption/hex';
 
@@ -260,8 +260,52 @@ export function normalizeMemoryGitRemote(value: unknown): string | null {
     return typeof value === 'string' && value.trim().length > 0 ? value.trim() : null;
 }
 
+/**
+ * Compare profiles independently of the Codex reference wire form.
+ *
+ * A pre-migration App build cannot read `CODEX_AUTH_ACCOUNT_ID` from a profile reference and sends
+ * its non-secret placeholder through `CODEX_AUTH_JSON` instead. Both forms name the same account
+ * and are accepted by the CLI, so the vault comparison must treat them as equal or two running App
+ * builds would bounce between equal-version snapshots and spin in conflict handling.
+ */
+function normalizeVaultEnvironment(environmentVariables: Record<string, string>): Record<string, string> {
+    const normalized: Record<string, string> = { ...environmentVariables };
+    const encodedPlaceholder = normalized.CODEX_AUTH_JSON;
+    if (encodedPlaceholder) {
+        try {
+            const placeholder = new TextDecoder().decode(decodeBase64(encodedPlaceholder, 'base64'));
+            const accountId = codexAuthReferenceAccountIdFromPlaceholder(placeholder);
+            if (accountId) {
+                delete normalized.CODEX_AUTH_JSON;
+                delete normalized.CODEX_AUTH_SAVED_AT;
+                normalized.CODEX_AUTH_ACCOUNT_ID = accountId;
+            }
+        } catch {
+            // Not a base64 placeholder; leave the legacy value untouched for comparison.
+        }
+    }
+    return Object.fromEntries(Object.entries(normalized).sort(([a], [b]) => a.localeCompare(b)));
+}
+
+function canonicalVaultProfile(profile: VaultProfile): Record<string, unknown> {
+    return {
+        id: profile.id,
+        name: profile.name,
+        ...(profile.compatibility
+            ? { compatibility: Object.fromEntries(Object.entries(profile.compatibility).sort(([a], [b]) => a.localeCompare(b))) }
+            : {}),
+        environmentVariables: normalizeVaultEnvironment(profile.environmentVariables),
+        ...(profile.proxyRoute !== undefined ? { proxyRoute: profile.proxyRoute } : {}),
+        ...(profile.proxyViaRelay !== undefined ? { proxyViaRelay: profile.proxyViaRelay } : {}),
+    };
+}
+
 function canonicalVaultProfiles(profiles: readonly VaultProfile[]): string {
-    return JSON.stringify([...profiles].sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0)));
+    return JSON.stringify(
+        [...profiles]
+            .sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0))
+            .map(canonicalVaultProfile),
+    );
 }
 
 export function vaultProfilesEqual(a: readonly VaultProfile[], b: readonly VaultProfile[]): boolean {
