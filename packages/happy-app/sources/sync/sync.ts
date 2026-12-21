@@ -60,7 +60,7 @@ import { channelAvailability } from './channels/resolve';
 import { candidateInputsFor, orderedCandidates } from './channels/candidates';
 import { attemptFromStatus, carryOperation, type CarryOutcome, type HealthRecorder } from './channels/execute';
 import { dropDeletedDaemonSessionRows, preferDaemonSessionAnswer } from './daemonSessionList';
-import { fetchToolContent, fetchSessionListing, fetchSessionDiff, fetchPreviewGrant, previewUrlFor, spawnSessionAt, type LanSpawnVerdict, type SessionListing } from './lan/client';
+import { fetchToolContent, fetchSessionListing, fetchSessionDiff, fetchPreviewGrant, fetchMachine, machineRpcAt, updateMachineMetadataAt, previewUrlFor, spawnSessionAt, type LanMachineMetadataUpdateResult, type LanSpawnVerdict, type SessionListing } from './lan/client';
 import { downloadSessionFileFromDaemon, downloadSessionFolderFromDaemon } from './lan/fileDownload';
 import { getGitStatusFiles as getGitStatusFilesViaRpc, parseGitStatusFiles, type GitStatusFiles } from './gitStatusFiles';
 import { getToolCallFullContent as getToolCallFullContentFromServer, machineSpawnNewSession, sessionBash, type GetToolCallFullContentResponse, type SpawnSessionOptions, type SpawnSessionResult } from './ops';
@@ -6138,6 +6138,113 @@ class Sync {
     /** Machines whose version has been asked for, so a burst of reads does not ask repeatedly. */
     private daemonVersionChecks = new Set<string>();
 
+    /** Machine key bootstraps in flight, and when each machine was last tried. */
+    private machineIdentityInFlight = new Set<string>();
+    private machineIdentityLastAttempt = new Map<string, number>();
+
+    /**
+     * Learns a machine's key and record over its own LAN endpoint.
+     *
+     * The machine key is the transport credential every daemon channel authenticates with, and
+     * the server is normally the one that hands it out wrapped to the account key. A device that
+     * has the account key but never got that record from the server — a fresh restore, or one
+     * whose server has not answered since it started — can only learn it from the daemon itself:
+     * mDNS names the machine and its address, and `/lan/machine` returns the same wrapped key
+     * plus the encrypted machine records for an account-signed request. Without this, a sighted
+     * machine is unreachable over every channel because the App cannot even open a LAN handshake.
+     */
+    private async ensureMachineIdentityFromLan(machineId: string): Promise<boolean> {
+        if (this.getMachineKey(machineId)) {
+            return true;
+        }
+        if (this.machineIdentityInFlight.has(machineId)) {
+            return false;
+        }
+        const now = Date.now();
+        if (now - (this.machineIdentityLastAttempt.get(machineId) ?? 0) < 10_000) {
+            return false;
+        }
+        this.machineIdentityLastAttempt.set(machineId, now);
+        this.machineIdentityInFlight.add(machineId);
+        try {
+            const state = storage.getState();
+            const addresses = [
+                state.lanSightings[machineId]?.baseUrl,
+                ...(state.lanEndpoints[machineId]?.baseUrls ?? []),
+            ].filter((value): value is string => typeof value === 'string' && value.length > 0);
+            for (const baseUrl of [...new Set(addresses)]) {
+                try {
+                    // A proof is one-shot; a failed address must not spend the next one's nonce.
+                    const proof = await accountProofHeaders({ operation: 'machine', target: machineId });
+                    if (!proof) {
+                        return false;
+                    }
+                    const info = await fetchMachine(baseUrl, proof);
+                    if (info.machineId !== machineId || typeof info.dataEncryptionKey !== 'string') {
+                        continue;
+                    }
+                    const key = await this.encryption.decryptEncryptionKey(info.dataEncryptionKey);
+                    if (!key) {
+                        continue;
+                    }
+                    this.machineDataKeys.set(machineId, key);
+                    saveWrappedMachineKeys({ ...loadWrappedMachineKeys(), [machineId]: info.dataEncryptionKey });
+                    await this.encryption.initializeMachines(new Map([[machineId, key]]));
+                    const machineEncryption = this.encryption.getMachineEncryption(machineId);
+                    const previous = storage.getState().machines[machineId];
+                    const at = Date.now();
+                    const machine: Machine = {
+                        id: machineId,
+                        seq: previous?.seq ?? 0,
+                        createdAt: previous?.createdAt ?? at,
+                        updatedAt: at,
+                        active: previous?.active ?? false,
+                        activeAt: previous?.activeAt ?? at,
+                        metadata: previous?.metadata ?? null,
+                        metadataVersion: previous?.metadataVersion ?? 0,
+                        daemonState: previous?.daemonState ?? null,
+                        daemonStateVersion: previous?.daemonStateVersion ?? 0,
+                    };
+                    if (machineEncryption && typeof info.metadata === 'string') {
+                        try {
+                            const metadata = await machineEncryption.decryptMetadata(info.metadataVersion ?? 0, info.metadata);
+                            if (metadata) {
+                                machine.metadata = metadata;
+                                machine.metadataVersion = info.metadataVersion ?? 0;
+                            }
+                        } catch {
+                            // The key is already useful; a metadata parse failure leaves the row bare.
+                        }
+                    }
+                    if (machineEncryption && typeof info.daemonState === 'string') {
+                        try {
+                            machine.daemonState = await machineEncryption.decryptDaemonState(
+                                info.daemonStateVersion ?? 0,
+                                info.daemonState,
+                            );
+                            machine.daemonStateVersion = info.daemonStateVersion ?? 0;
+                        } catch {
+                            // Same: keep the row and the key even when daemon state cannot be opened.
+                        }
+                    }
+                    storage.getState().applyRelayEndpoint(machineId, parseRelayEndpoint(machineId, machine.daemonState));
+                    storage.getState().applyLanEndpoint(machineId, parseLanEndpoints(machineId, machine.daemonState));
+                    storage.getState().applyMachines([machine]);
+                    this.machineIdentityLastAttempt.delete(machineId);
+                    log.log(`🖥️ machine ${machineId.slice(0, 8)}: learned its key over the LAN`);
+                    void this.deriveRelayRoutes();
+                    this.reconcileDaemonSockets();
+                    return true;
+                } catch {
+                    // Another address, or the next sighting, may answer.
+                }
+            }
+            return false;
+        } finally {
+            this.machineIdentityInFlight.delete(machineId);
+        }
+    }
+
     /** Live listeners for one sub-agent's envelopes, keyed by session + sub-agent id. */
     private subagentMessageListeners = new Map<string, Set<(message: NormalizedMessage) => void>>();
 
@@ -7447,6 +7554,100 @@ class Sync {
         return outcome;
     }
 
+
+    /**
+     * A machine-scoped RPC over whichever channel carries it, with the server as a peer.
+     *
+     * The parameters are encrypted once with the machine key; the daemon's handler manager opens
+     * them with the same key, runs the registered handler and answers encrypted, exactly as the
+     * server's `rpc-call` forwards the same bytes. A machine that refuses ends the carry (the
+     * server would be asking the same machine by another road); silence moves to the next channel.
+     */
+    async machineRpc<R, A>(machineId: string, method: string, params: A): Promise<R> {
+        const machineEncryption = this.encryption.getMachineEncryption(machineId);
+        if (!machineEncryption) {
+            throw new Error(`Machine encryption not found for ${machineId}`);
+        }
+        const encryptedParams = await machineEncryption.encryptRaw(params);
+        const outcome = await this.carryChannelAction<R>(null, {
+            machineId,
+            operation: 'machineRpc',
+            proof: { operation: 'machine-rpc', target: machineId },
+            run: async (baseUrl, token, proof) => {
+                const answer = await machineRpcAt(baseUrl, token, method, encryptedParams, proof ?? undefined);
+                return await machineEncryption.decryptRaw(answer) as R;
+            },
+            onServer: async () => await apiSocket.machineRPC<R, A>(machineId, method, params),
+        });
+        if (outcome.kind === 'done') {
+            return outcome.value;
+        }
+        if (outcome.kind === 'refused') {
+            throw new Error(outcome.body
+                ? `The machine refused this action (${outcome.status ?? 'refused'}): ${outcome.body}`
+                : 'The machine refused this action. It needs the account to authorise it.');
+        }
+        if (outcome.kind === 'bad-request') {
+            throw new Error(outcome.body
+                ? `The machine rejected this request (${outcome.status}): ${outcome.body}`
+                : 'The machine rejected this request.');
+        }
+        if (outcome.kind === 'unreachable') {
+            const detail = outcome.error instanceof Error ? outcome.error.message : undefined;
+            throw new Error(detail ? `RPC call failed: ${detail}` : 'The machine did not answer the request');
+        }
+        throw new Error('RPC method not available');
+    }
+
+    /**
+     * Updates a machine's metadata over whichever channel carries it, with the server as a peer.
+     *
+     * The caller encrypts the metadata with the machine key once; the daemon opens it, forwards it
+     * to the server when that socket is up, or queues it locally for replay on the next connect.
+     * The answer keeps the server's ack shape, so the caller's optimistic-concurrency retry works
+     * on every channel.
+     */
+    async machineUpdateMetadata(
+        machineId: string,
+        encryptedMetadata: string,
+        expectedVersion: number,
+    ): Promise<LanMachineMetadataUpdateResult> {
+        const outcome = await this.carryChannelAction<LanMachineMetadataUpdateResult>(null, {
+            machineId,
+            operation: 'machineMetadata',
+            proof: { operation: 'machine-metadata', target: machineId },
+            run: (baseUrl, token, proof) => updateMachineMetadataAt(
+                baseUrl,
+                token,
+                encryptedMetadata,
+                expectedVersion,
+                proof ?? undefined,
+            ),
+            onServer: async () => await apiSocket.emitWithAck('machine-update-metadata', {
+                machineId,
+                metadata: encryptedMetadata,
+                expectedVersion,
+            }) as LanMachineMetadataUpdateResult,
+        });
+        if (outcome.kind === 'done') {
+            return outcome.value;
+        }
+        if (outcome.kind === 'refused') {
+            throw new Error(outcome.body
+                ? `The machine refused this action (${outcome.status ?? 'refused'}): ${outcome.body}`
+                : 'The machine refused this action. It needs the account to authorise it.');
+        }
+        if (outcome.kind === 'bad-request') {
+            throw new Error(outcome.body
+                ? `The machine rejected this request (${outcome.status}): ${outcome.body}`
+                : 'The machine rejected this request.');
+        }
+        if (outcome.kind === 'unreachable') {
+            const detail = outcome.error instanceof Error ? outcome.error.message : undefined;
+            throw new Error(detail ? `Machine metadata update failed: ${detail}` : 'The machine did not answer the request');
+        }
+        throw new Error('Failed to update machine metadata');
+    }
 
     /**
      * Starts a session on a machine, over whichever channel carries it.
@@ -9366,6 +9567,14 @@ class Sync {
     private reconcileDaemonSockets(): void {
         const state = storage.getState();
         const routes = this.daemonRoutesEnabled();
+        // A machine sighted on this network but missing its key can bootstrap it from the daemon's
+        // own record. This runs before anything asks for a socket: until the key exists, none of
+        // the daemon channels can even open their handshake.
+        for (const [machineId, sighting] of Object.entries(state.lanSightings)) {
+            if (!this.getMachineKey(machineId) && sighting.baseUrl) {
+                void this.ensureMachineIdentityFromLan(machineId);
+            }
+        }
         const targets = new Map<string, DaemonTarget>();
         const add = (machineId: string, route: DaemonRoute, baseUrl: string) => {
             const machineKey = this.getMachineKey(machineId);

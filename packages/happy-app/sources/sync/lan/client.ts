@@ -441,6 +441,108 @@ export type LanSessionList = {
     tombstones?: Array<{ sessionId: string; tag?: string; sessionUid?: string; at: number }>;
 };
 
+/**
+ * The machine record over the daemon's own channel.
+ *
+ * For a device that has the account key but not the machine key yet — a fresh restore, or one
+ * whose server has not answered since it started: a bearer token cannot be minted without the
+ * machine key, so this route is authorised by the account's signature instead, and the answer is
+ * encrypted to the account box key.
+ */
+export type LanMachineInfo = {
+    v: number;
+    machineId: string;
+    accountFingerprint?: string;
+    dataEncryptionKey?: string;
+    metadata?: string;
+    metadataVersion?: number;
+    daemonState?: string | null;
+    daemonStateVersion?: number;
+};
+
+/** Fetches the machine record with the account proof headers; no machine-key token. */
+export async function fetchMachine(baseUrl: string, proof: Record<string, string>): Promise<LanMachineInfo> {
+    const response = await request(`${baseUrl}/lan/machine`, { headers: proof });
+    if (!response.ok) {
+        return throwAnswer(response, 'machine request failed');
+    }
+    return (await response.json()) as LanMachineInfo;
+}
+
+export type LanMachineMetadataUpdateResult =
+    | { result: 'success'; version: number; metadata: string }
+    | { result: 'version-mismatch'; version: number; metadata: string }
+    | { result: 'error'; message: string };
+
+/**
+ * Updates the machine's metadata over the daemon's LAN route.
+ *
+ * `metadata` is already encrypted with the machine key. The daemon forwards it to the server when
+ * the server socket is up, or queues it locally when it is not; the answer keeps the server's ack
+ * shape so the caller's optimistic-concurrency retry loop is the same on every channel.
+ */
+export async function updateMachineMetadataAt(
+    baseUrl: string,
+    token: string,
+    metadata: string,
+    expectedVersion: number,
+    proof?: Record<string, string>,
+): Promise<LanMachineMetadataUpdateResult> {
+    const response = await request(`${baseUrl}/lan/machine/metadata`, {
+        method: 'POST',
+        token,
+        headers: { 'content-type': 'application/json', ...(proof ?? {}) },
+        body: JSON.stringify({ metadata, expectedVersion }),
+    });
+    if (!response.ok) {
+        return throwAnswer(response, 'machine metadata update failed');
+    }
+    const body = (await response.json()) as { result?: unknown; version?: unknown; metadata?: unknown; message?: unknown };
+    if (body.result === 'success' || body.result === 'version-mismatch') {
+        if (typeof body.version !== 'number' || typeof body.metadata !== 'string') {
+            throw new LanRequestError('machine metadata answer is incomplete', 502);
+        }
+        return { result: body.result, version: body.version, metadata: body.metadata };
+    }
+    if (body.result === 'error') {
+        return {
+            result: 'error',
+            message: typeof body.message === 'string' ? body.message : 'machine metadata update failed',
+        };
+    }
+    throw new LanRequestError('machine metadata answer is invalid', 502);
+}
+
+/**
+ * One machine-scoped RPC over the daemon's LAN route.
+ *
+ * `params` is already encrypted by the caller with the machine key; the daemon opens it with the
+ * same key, runs its handler and returns the encrypted answer, exactly as the server's `rpc-call`
+ * forwards it. The route requires the machine token and the account proof.
+ */
+export async function machineRpcAt(
+    baseUrl: string,
+    token: string,
+    method: string,
+    params: string,
+    proof?: Record<string, string>,
+): Promise<string> {
+    const response = await request(`${baseUrl}/lan/rpc`, {
+        method: 'POST',
+        token,
+        headers: { 'content-type': 'application/json', ...(proof ?? {}) },
+        body: JSON.stringify({ method, params }),
+    });
+    if (!response.ok) {
+        return throwAnswer(response, 'rpc failed');
+    }
+    const body = (await response.json()) as { result?: unknown };
+    if (typeof body.result !== 'string') {
+        throw new LanRequestError('rpc returned no result', 502);
+    }
+    return body.result;
+}
+
 export async function fetchSessions(baseUrl: string, token: string): Promise<LanSessionList> {
     const response = await request(`${baseUrl}/lan/sessions`, { token });
     if (!response.ok) {

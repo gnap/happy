@@ -314,8 +314,8 @@ export async function machineSpawnNewSession(options: SpawnSessionOptions): Prom
  * Stop the daemon on a specific machine
  */
 export async function machineStopDaemon(machineId: string): Promise<{ message: string }> {
-    requireChannelFor('stop');
-    const result = await apiSocket.machineRPC<{ message: string }, {}>(
+    requireChannelFor('machineRpc');
+    const result = await sync.machineRpc<{ message: string }, {}>(
         machineId,
         'stop-daemon',
         {}
@@ -337,7 +337,7 @@ export async function machineBash(
     exitCode: number;
 }> {
     try {
-        const result = await apiSocket.machineRPC<{
+        const result = await sync.machineRpc<{
             success: boolean;
             stdout: string;
             stderr: string;
@@ -382,16 +382,11 @@ export async function machineUpdateMetadata(
     while (retryCount < maxRetries) {
         const encryptedMetadata = await machineEncryption.encryptRaw(currentMetadata);
 
-        const result = await apiSocket.emitWithAck<{
-            result: 'success' | 'version-mismatch' | 'error';
-            version?: number;
-            metadata?: string;
-            message?: string;
-        }>('machine-update-metadata', {
+        const result = await sync.machineUpdateMetadata(
             machineId,
-            metadata: encryptedMetadata,
-            expectedVersion: currentVersion
-        });
+            encryptedMetadata,
+            currentVersion,
+        );
 
         if (result.result === 'success') {
             return {
