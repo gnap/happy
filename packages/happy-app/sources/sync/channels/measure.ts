@@ -71,6 +71,12 @@ const DAEMON_OPERATIONS: ReadonlySet<ChannelOperation> = new Set([
     'spawn',
     // Request/response session RPCs are forwarded to the live session over the daemon socket.
     'rpc',
+    // Machine-scoped RPCs (bash, stop-daemon, …) run on the daemon's own handler table; with the
+    // machine key from the server or `/lan/machine`, the App can ask them over the LAN too.
+    'machineRpc',
+    // Machine metadata updates are forwarded by the daemon to the server when it is up and
+    // queued locally for replay when it is not, so the App's own channel can carry them too.
+    'machineMetadata',
     // Links are installed by the machine and verified by its account proof; the server has no
     // concept of them.
     'federation',
@@ -92,6 +98,8 @@ const SERVER_OPERATIONS: ReadonlySet<ChannelOperation> = new Set([
     'stop',
     'exec',
     'rpc',
+    'machineRpc',
+    'machineMetadata',
 ]);
 
 /** A connection this App is holding to a machine, on any route. */

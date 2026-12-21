@@ -20,6 +20,7 @@ import {
     verifyVaultSnapshotProof,
     vaultSnapshotCoversLocal,
     vaultSnapshotMatchesLocal,
+    vaultProfilesEqual,
     vaultSigningMessage,
     type VaultCrypto,
     type VaultMachineRecipient,
@@ -209,6 +210,31 @@ describe('App profile vault publishing', () => {
         };
         await expect(decryptVaultSnapshotForAccount(wrongVault, { accountBoxSecretKey: accountBox.secretKey }, crypto))
             .rejects.toThrow(/malformed|bound/);
+    });
+
+    it('treats a legacy placeholder env and the account-id env as the same vault profile', () => {
+        const canonical = {
+            id: 'codex-profile',
+            name: 'Codex',
+            environmentVariables: { CODEX_AUTH_ACCOUNT_ID: 'acct-1', CODEX_MODEL_ASTRA: 'gpt-6.3-astra' },
+        };
+        const placeholder = Buffer.from(JSON.stringify({
+            happyCodexAuthReference: { accountId: 'acct-1' },
+        }), 'utf8').toString('base64');
+        const legacy = {
+            id: 'codex-profile',
+            name: 'Codex',
+            environmentVariables: {
+                CODEX_MODEL_ASTRA: 'gpt-6.3-astra',
+                CODEX_AUTH_JSON: placeholder,
+                CODEX_AUTH_SAVED_AT: '1234',
+            },
+        };
+        expect(vaultProfilesEqual([canonical], [legacy])).toBe(true);
+        expect(vaultProfilesEqual([canonical], [{
+            ...legacy,
+            environmentVariables: { ...legacy.environmentVariables, CODEX_AUTH_JSON: Buffer.from('{"tokens":{}}').toString('base64') },
+        }])).toBe(false);
     });
 
     it('decides when an equal-version conflicting vault may be republished', () => {

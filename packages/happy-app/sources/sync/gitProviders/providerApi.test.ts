@@ -1,10 +1,15 @@
 import { describe, expect, it, vi } from 'vitest';
+const { mockTauriFetch } = vi.hoisted(() => ({ mockTauriFetch: vi.fn() }));
+vi.mock('@tauri-apps/plugin-http', () => ({ fetch: mockTauriFetch }));
 import {
     addGitHubSshKey,
     canRefreshGitHubConnection,
     connectGitHubToken,
+    DEFAULT_GITHUB_OAUTH_CLIENT_ID,
     deleteGitHubSshKey,
     GITHUB_ACCESS_TOKEN_URL,
+    GITHUB_DEVICE_CODE_URL,
+    githubDeviceFlowClientId,
     githubTokenNeedsRefresh,
     listGitHubSshKeys,
     pollGitHubDeviceToken,
@@ -209,5 +214,62 @@ describe('Bitbucket provider API', () => {
         await deleteBitbucketSshKey({ email: 'a@example.com', token: 't', accountId: 'acc', id: 'k1', fetch });
         expect(fetch.mock.calls[3]?.[0]).toContain('/2.0/users/acc/ssh-keys/k1');
         expect(fetch.mock.calls[3]?.[1]?.method).toBe('DELETE');
+    });
+});
+
+describe('GitHub device flow client id', () => {
+    it('falls back to the built-in public client id when env and app config are absent', () => {
+        const previous = process.env.EXPO_PUBLIC_GITHUB_OAUTH_CLIENT_ID;
+        delete process.env.EXPO_PUBLIC_GITHUB_OAUTH_CLIENT_ID;
+        try {
+            expect(githubDeviceFlowClientId()).toBe(DEFAULT_GITHUB_OAUTH_CLIENT_ID);
+            process.env.EXPO_PUBLIC_GITHUB_OAUTH_CLIENT_ID = 'custom-client';
+            expect(githubDeviceFlowClientId()).toBe('custom-client');
+        } finally {
+            if (previous === undefined) delete process.env.EXPO_PUBLIC_GITHUB_OAUTH_CLIENT_ID;
+            else process.env.EXPO_PUBLIC_GITHUB_OAUTH_CLIENT_ID = previous;
+        }
+    });
+});
+
+describe('GitHub OAuth fetch transport', () => {
+    it('routes github.com/login requests through the Tauri HTTP plugin inside the Tauri WebView', async () => {
+        mockTauriFetch.mockReset();
+        mockTauriFetch.mockResolvedValue(jsonResponse({
+            device_code: 'device-tauri',
+            user_code: 'TAUR-I123',
+            verification_uri: 'https://github.com/login/device',
+            expires_in: 900,
+            interval: 5,
+        }));
+        vi.stubGlobal('window', { __TAURI_INTERNALS__: {} });
+        try {
+            const started = await startGitHubDeviceFlow({ clientId: 'cid' });
+            expect(started.deviceCode).toBe('device-tauri');
+            expect(mockTauriFetch).toHaveBeenCalledTimes(1);
+            expect(mockTauriFetch.mock.calls[0]?.[0]).toBe(GITHUB_DEVICE_CODE_URL);
+        } finally {
+            vi.unstubAllGlobals();
+        }
+    });
+
+    it('keeps using the global fetch outside Tauri', async () => {
+        mockTauriFetch.mockReset();
+        const globalFetch = vi.fn().mockResolvedValue(jsonResponse({
+            device_code: 'device-web',
+            user_code: 'WEBC-1234',
+            verification_uri: 'https://github.com/login/device',
+            expires_in: 900,
+            interval: 5,
+        }));
+        vi.stubGlobal('fetch', globalFetch);
+        try {
+            const started = await startGitHubDeviceFlow({ clientId: 'cid' });
+            expect(started.deviceCode).toBe('device-web');
+            expect(mockTauriFetch).not.toHaveBeenCalled();
+            expect(globalFetch).toHaveBeenCalledTimes(1);
+        } finally {
+            vi.unstubAllGlobals();
+        }
     });
 });

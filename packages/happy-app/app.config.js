@@ -198,7 +198,7 @@ export default {
                 revenueCatAppleKey: process.env.EXPO_PUBLIC_REVENUE_CAT_APPLE,
                 revenueCatGoogleKey: process.env.EXPO_PUBLIC_REVENUE_CAT_GOOGLE,
                 revenueCatStripeKey: process.env.EXPO_PUBLIC_REVENUE_CAT_STRIPE,
-                githubOAuthClientId: process.env.EXPO_PUBLIC_GITHUB_OAUTH_CLIENT_ID
+                githubOAuthClientId: process.env.EXPO_PUBLIC_GITHUB_OAUTH_CLIENT_ID || 'Ov23li30WA2TO7gPzF21'
             }
         },
         owner: "gnapans-team"

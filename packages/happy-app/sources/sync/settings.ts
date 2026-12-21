@@ -73,12 +73,52 @@ const TogetherAIConfigSchema = z.object({
 
 /** The `auth.json` a ChatGPT sign-in produced, kept so sessions can use the login headlessly. */
 const CodexAuthSchema = z.object({
-    authJson: z.string().min(1),
+    /** Legacy inline login snapshot; profiles are migrated to an account reference on load. */
+    authJson: z.string().min(1).optional(),
+    /** Reference to the account-scoped Codex login document. */
+    accountId: z.string().min(1).optional(),
     savedAt: z.number(),
-    accountId: z.string().optional(),
     email: z.string().optional(),
     planType: z.string().optional(),
 });
+
+/**
+ * Older App builds require `codexConfig.auth.authJson` to parse settings; a missing field makes
+ * those builds fall back to defaults and overwrite the account. A migrated reference therefore
+ * carries this non-secret placeholder in `authJson`, keeping older builds' profile list intact.
+ * New readers use `accountId`; the CLI also recognises the placeholder if an older App sends it
+ * through `CODEX_AUTH_JSON`.
+ */
+export const CODEX_AUTH_REFERENCE_PLACEHOLDER_KEY = 'happyCodexAuthReference';
+
+export function codexAuthReferencePlaceholder(accountId: string): string {
+    return JSON.stringify({ [CODEX_AUTH_REFERENCE_PLACEHOLDER_KEY]: { accountId } });
+}
+
+/** Read the account id back from a reference placeholder, or undefined for any other JSON. */
+export function codexAuthReferenceAccountIdFromPlaceholder(authJson: string | undefined | null): string | undefined {
+    if (!authJson) return undefined;
+    try {
+        const parsed = JSON.parse(authJson) as Record<string, unknown>;
+        const reference = parsed?.[CODEX_AUTH_REFERENCE_PLACEHOLDER_KEY];
+        const accountId = reference && typeof reference === 'object'
+            ? (reference as Record<string, unknown>).accountId
+            : undefined;
+        return typeof accountId === 'string' && accountId ? accountId : undefined;
+    } catch {
+        return undefined;
+    }
+}
+
+/** Whether an inline `authJson` is a reference placeholder rather than a real login snapshot. */
+export function isCodexAuthReferencePlaceholder(authJson: string | undefined | null): boolean {
+    return codexAuthReferenceAccountIdFromPlaceholder(authJson) !== undefined;
+}
+
+/** Whether a profile's Codex auth is the account reference, not a legacy inline login. */
+export function isCodexAuthReference(auth: { accountId?: string; authJson?: string } | undefined): auth is { accountId: string; authJson?: string } {
+    return !!auth?.accountId && (!auth.authJson || isCodexAuthReferencePlaceholder(auth.authJson));
+}
 
 /**
  * A Codex credential, written the way a person thinks about it: either an endpoint (URL, key,
@@ -344,9 +384,13 @@ export function getProfileEnvironmentVariables(profile: AIBackendProfile): Recor
     // Codex endpoint. Generic names on the wire: the CLI reads them to write the session's
     // managed `$CODEX_HOME/config.toml`, and the key is what that config's provider points at.
     if (profile.codexConfig) {
-        // A login is the whole credential and travels base64; an endpoint/key beside it would
-        // take Codex off the login, so only one of the two is ever sent.
-        if (profile.codexConfig.auth?.authJson) {
+        // A login is the whole credential. A shared login travels as its account id only; the
+        // token itself stays in the account document / local machine store and never enters
+        // profile settings, the vault, or message metadata. Legacy inline snapshots are kept for
+        // pre-migration profiles until the migration publishes their document.
+        if (isCodexAuthReference(profile.codexConfig.auth)) {
+            envVars.CODEX_AUTH_ACCOUNT_ID = profile.codexConfig.auth.accountId;
+        } else if (profile.codexConfig.auth?.authJson) {
             const raw = profile.codexConfig.auth.authJson;
             const bytes = new Uint8Array(raw.length);
             for (let i = 0; i < raw.length; i++) bytes[i] = raw.charCodeAt(i) & 0xff;

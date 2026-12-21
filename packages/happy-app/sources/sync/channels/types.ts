@@ -109,6 +109,10 @@ export type ChannelOperation =
     | 'exec'
     /** A request/response session RPC (bash, files, ripgrep, communication, switch). */
     | 'rpc'
+    /** A machine-scoped RPC: bash, stop the daemon, and the rest of the machine handler table. */
+    | 'machineRpc'
+    /** Update a machine's metadata (rename, …), with the server's CAS version check. */
+    | 'machineMetadata'
     /** Install/read a cross-daemon link; only the machine's own channels can carry it. */
     | 'federation';
 
