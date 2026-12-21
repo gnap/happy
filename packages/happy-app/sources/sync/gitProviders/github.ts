@@ -17,9 +17,13 @@ export const GITHUB_CONNECTION_SCOPES = ['read:user', 'admin:public_key'] as con
 /**
  * Public OAuth App client id used for Device Flow (no client secret).
  *
- * Configure `EXPO_PUBLIC_GITHUB_OAUTH_CLIENT_ID` at build time; the env access is literal so Expo
- * inlines it into the bundle. Without it the UI falls back to a manually entered token.
+ * This is an identifier, not a secret: it ships in every App bundle and is sent to GitHub in the
+ * device-flow request. The built-in default keeps dev (Metro/Tauri) and release/OTA builds working
+ * without per-environment env vars; `EXPO_PUBLIC_GITHUB_OAUTH_CLIENT_ID` and
+ * `extra.app.githubOAuthClientId` still override it for other deployments.
  */
+export const DEFAULT_GITHUB_OAUTH_CLIENT_ID = 'Ov23li30WA2TO7gPzF21';
+
 export function githubDeviceFlowClientId(): string | null {
     const fromEnv = typeof process !== 'undefined' ? process.env?.EXPO_PUBLIC_GITHUB_OAUTH_CLIENT_ID : undefined;
     let configured: unknown = typeof fromEnv === 'string' ? fromEnv : undefined;
@@ -31,7 +35,9 @@ export function githubDeviceFlowClientId(): string | null {
             configured = appConfig.config?.githubOAuthClientId;
         } catch { /* fall through */ }
     }
-    if (typeof configured !== 'string') return null;
+    if (typeof configured !== 'string' || configured.trim().length === 0) {
+        return DEFAULT_GITHUB_OAUTH_CLIENT_ID;
+    }
     const trimmed = configured.trim();
     return trimmed.length > 0 ? trimmed : null;
 }
@@ -58,6 +64,27 @@ async function requestWithTimeout(
 }
 
 export type GitHubFetch = typeof fetch;
+
+function isTauriRuntime(): boolean {
+    return typeof window !== 'undefined'
+        && (window as unknown as { __TAURI_INTERNALS__?: unknown }).__TAURI_INTERNALS__ !== undefined;
+}
+
+/**
+ * Default fetch for the github.com/login endpoints (device flow + token exchange + refresh).
+ *
+ * Those endpoints do not send CORS headers, so a plain fetch from the Tauri WebView is blocked
+ * and surfaces as `TypeError: Load failed`. Tauri's HTTP plugin performs the request from Rust
+ * instead (capability allows https://**); native RN fetch has no CORS and node/tests use plain
+ * fetch. api.github.com supports CORS and keeps using the regular fetch.
+ */
+const fetchGitHubOAuth: GitHubFetch = async (input, init) => {
+    if (isTauriRuntime()) {
+        const { fetch: tauriFetch } = await import('@tauri-apps/plugin-http');
+        return tauriFetch(input, init);
+    }
+    return fetch(input, init);
+};
 
 export type GitHubDeviceCode = {
     readonly deviceCode: string;
@@ -128,7 +155,7 @@ export async function startGitHubDeviceFlow(options: {
     scopes?: readonly string[];
     fetch?: GitHubFetch;
 }): Promise<GitHubDeviceCode> {
-    const fetcher = options.fetch ?? fetch;
+    const fetcher = options.fetch ?? fetchGitHubOAuth;
     const response = await requestWithTimeout(fetcher, GITHUB_DEVICE_CODE_URL, {
         method: 'POST',
         headers: { Accept: 'application/json', 'Content-Type': 'application/x-www-form-urlencoded' },
@@ -157,7 +184,7 @@ export async function pollGitHubDeviceToken(options: {
     deviceCode: string;
     fetch?: GitHubFetch;
 }): Promise<GitHubDevicePoll> {
-    const fetcher = options.fetch ?? fetch;
+    const fetcher = options.fetch ?? fetchGitHubOAuth;
     const response = await requestWithTimeout(fetcher, GITHUB_ACCESS_TOKEN_URL, {
         method: 'POST',
         headers: { Accept: 'application/json', 'Content-Type': 'application/x-www-form-urlencoded' },
@@ -277,7 +304,7 @@ export async function refreshGitHubToken(options: {
     refreshToken: string;
     fetch?: GitHubFetch;
 }): Promise<GitHubRefreshedToken> {
-    const fetcher = options.fetch ?? fetch;
+    const fetcher = options.fetch ?? fetchGitHubOAuth;
     const response = await requestWithTimeout(fetcher, GITHUB_ACCESS_TOKEN_URL, {
         method: 'POST',
         headers: { Accept: 'application/json', 'Content-Type': 'application/x-www-form-urlencoded' },

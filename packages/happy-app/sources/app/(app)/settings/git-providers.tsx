@@ -1,7 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { useRouter } from 'expo-router';
 import * as Clipboard from 'expo-clipboard';
-import * as WebBrowser from 'expo-web-browser';
 import { Ionicons } from '@expo/vector-icons';
 import { useUnistyles } from 'react-native-unistyles';
 import { Item } from '@/components/Item';
@@ -19,6 +18,7 @@ import {
 import { connectBitbucketToken } from '@/sync/gitProviders/bitbucket';
 import type { GitProviderId } from '@/sync/gitProviders/types';
 import { gitProviderErrorMessage } from '@/utils/gitProviderErrors';
+import { openExternalUrl } from '@/utils/openExternalUrl';
 
 type DeviceFlowState = {
     readonly deviceCode: string;
@@ -275,7 +275,7 @@ export default React.memo(function GitProvidersScreen() {
                             title={t('gitProviders.openGitHub')}
                             subtitle={t('gitProviders.waitingForAuthorization')}
                             icon={<Ionicons name="open-outline" size={29} color="#007AFF" />}
-                            onPress={() => { void WebBrowser.openBrowserAsync(flow.verificationUri); }}
+                            onPress={() => { void openExternalUrl(flow.verificationUri); }}
                         />
                         <Item
                             testID="git-provider-github-device-cancel"
