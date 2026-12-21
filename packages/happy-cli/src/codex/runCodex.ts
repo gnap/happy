@@ -642,7 +642,11 @@ export async function runCodex(opts: {
     };
     const canonicalSubagentId = (agentThreadId: string): string => {
         const existing = codexSubagentIds.get(agentThreadId);
-        if (existing !== undefined) return existing;
+        if (existing !== undefined) {
+            // Keep the mapper's provider map seeded even after a root turn boundary cleared it.
+            codexProviderSubagentToSessionSubagent.set(agentThreadId, existing);
+            return existing;
+        }
         const created = createId();
         codexSubagentIds.set(agentThreadId, created);
         codexProviderSubagentToSessionSubagent.set(agentThreadId, created);
@@ -668,6 +672,8 @@ export async function runCodex(opts: {
         started: boolean;
         stopped: boolean;
     }>();
+    let codexStartedSubagents = new Set<string>();
+    let codexActiveSubagents = new Set<string>();
     let publishedActivityJson = '';
     const emitBackgroundTasks = (): void => {
         const tasks = activityTasksFor(backgroundTerminals.values());
@@ -705,6 +711,10 @@ export async function runCodex(opts: {
     const announceSubagent = (track: NonNullable<ReturnType<typeof codexSubagents.get>>): void => {
         // Metadata first: the client mirrors the registry's values beside this log entry.
         writeSubagent(track);
+        // Keep the mapper's per-turn sets in step with the direct lifecycle envelopes so a
+        // collaborator message does not emit a second start or get stopped twice.
+        codexStartedSubagents.add(track.id);
+        codexActiveSubagents.add(track.id);
         if (track.started) return;
         track.started = true;
         track.turnId = ensureSubagentTurn();
@@ -717,6 +727,8 @@ export async function runCodex(opts: {
     };
     const settleSubagent = (track: NonNullable<ReturnType<typeof codexSubagents.get>>): void => {
         writeSubagent(track);
+        codexStartedSubagents.delete(track.id);
+        codexActiveSubagents.delete(track.id);
         if (!track.started || track.stopped) return;
         track.stopped = true;
         const turn = currentTurnId ?? track.turnId ?? ensureSubagentTurn();
@@ -727,10 +739,35 @@ export async function runCodex(opts: {
         }));
     };
     /**
+     * A child thread can emit items before the parent's subAgentActivity announcement reaches
+     * us; make sure there is a canonical track and stream id for it either way.
+     */
+    const ensureChildThreadTrack = (agentThreadId: string): NonNullable<ReturnType<typeof codexSubagents.get>> => {
+        const id = canonicalSubagentId(agentThreadId);
+        codexProviderSubagentToSessionSubagent.set(agentThreadId, id);
+        let track = codexSubagents.get(id);
+        if (!track) {
+            track = {
+                id,
+                providerKey: agentThreadId,
+                description: agentDescription(undefined, `Sub-agent ${id.slice(0, 8)}`),
+                status: 'running',
+                startedAt: Date.now(),
+                started: false,
+                stopped: false,
+            };
+            codexSubagents.set(id, track);
+        }
+        return track;
+    };
+    /**
      * The mapper clears its provider map at every turn-start. Existing collaborator tracks
      * outlive that boundary, so put their provider keys back before their next message.
      */
     const reseedSubagentProviderKeys = (): void => {
+        for (const [providerThreadId, sessionId] of codexSubagentIds) {
+            codexProviderSubagentToSessionSubagent.set(providerThreadId, sessionId);
+        }
         for (const track of codexSubagents.values()) {
             if (track.providerKey !== undefined) {
                 codexProviderSubagentToSessionSubagent.set(track.providerKey, track.id);
@@ -913,9 +950,6 @@ export async function runCodex(opts: {
         ...state,
         subagents: reconcileSubagentRecords(state.subagents),
     }));
-    let codexStartedSubagents = new Set<string>();
-    let codexActiveSubagents = new Set<string>();
-
     const sendReady = () => {
         session.sendSessionEvent({ type: 'ready' });
         try {
@@ -1353,6 +1387,24 @@ export async function runCodex(opts: {
     client.setEventHandler((raw) => {
         const msg = raw as any;
         logger.debug(`[Codex] event: ${JSON.stringify(msg)}`);
+
+        // A collaborator thread's items arrive on the same app-server connection with their own
+        // threadId. The mapper and the App's sub-agent stream address them by the session's
+        // canonical sub-agent id, so stamp the provider thread id as the provider key here.
+        const rootThreadId = client.threadId;
+        const eventThreadId = typeof msg.thread_id === 'string' && msg.thread_id.length > 0
+            ? msg.thread_id
+            : (typeof msg.threadId === 'string' && msg.threadId.length > 0 ? msg.threadId : undefined);
+        const childThreadId = eventThreadId && rootThreadId && eventThreadId !== rootThreadId
+            ? eventThreadId
+            : undefined;
+        if (childThreadId) {
+            const track = ensureChildThreadTrack(childThreadId);
+            if (!track.stopped && !track.started) {
+                announceSubagent(track);
+            }
+            msg.subagent = childThreadId;
+        }
 
         // Add messages to the ink UI buffer based on message type
         if (msg.type === 'agent_message') {

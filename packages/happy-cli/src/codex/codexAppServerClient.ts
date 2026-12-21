@@ -309,6 +309,26 @@ export class CodexAppServerClient {
         return typeof status === 'string' && status.length > 0 ? status : null;
     }
 
+    private extractThreadId(params: any): string | null {
+        return stringOrNull(params?.threadId)
+            ?? stringOrNull(params?.thread_id)
+            ?? stringOrNull(params?.thread?.id);
+    }
+
+    /**
+     * Codex runs collaborator subagent threads over the same app-server connection and emits
+     * full thread/turn notifications for them. Only notifications that name this root thread
+     * (or predate it) may drive the root turn state: a child going idle while its parent is
+     * waiting would otherwise resolve the parent turn and clear thinking / subagent state.
+     */
+    private isRootThreadNotification(params: any): boolean {
+        const threadId = this.extractThreadId(params);
+        if (!threadId || !this._threadId) {
+            return true;
+        }
+        return threadId === this._threadId;
+    }
+
     private shouldHandleRawNotification(method: string): boolean {
         const isRawNotification = method === 'thread/started'
             || method === 'thread/goal/updated'
@@ -376,6 +396,22 @@ export class CodexAppServerClient {
     private handleRawNotification(method: string, params: any): boolean {
         if (!this.shouldHandleRawNotification(method)) {
             return false;
+        }
+
+        // Notifications that describe the root thread's lifecycle. Child collaborator threads
+        // emit their own turn/status/token/settings notifications; they belong to the child,
+        // not to the session's main turn.
+        const rootLifecycle = method === 'turn/started'
+            || method === 'turn/completed'
+            || method === 'thread/status/changed'
+            || method === 'thread/tokenUsage/updated'
+            || method === 'thread/settings/updated'
+            || method === 'thread/compacted'
+            || method === 'thread/goal/updated'
+            || method === 'thread/goal/cleared'
+            || method === 'error';
+        if (rootLifecycle && !this.isRootThreadNotification(params)) {
+            return true;
         }
 
         if (method === 'turn/started') {
@@ -513,6 +549,9 @@ export class CodexAppServerClient {
         if (method === 'item/completed' && (item.type === 'contextCompaction' || item.type === 'compaction')) {
             // The protocol says `thread/compacted` is deprecated in favour of this item; accept
             // both so the `/compact` control turn can wait for whichever this Codex emits.
+            if (!this.isRootThreadNotification(params)) {
+                return true;
+            }
             const threadId = stringOrNull(params?.threadId) ?? this._threadId ?? undefined;
             const turnId = stringOrNull(params?.turnId) ?? undefined;
             this.eventHandler?.({
@@ -525,13 +564,16 @@ export class CodexAppServerClient {
 
         if (method === 'item/started' && item.type === 'commandExecution') {
             const itemId = typeof item.id === 'string' ? item.id : '';
+            const threadId = this.extractThreadId(params) ?? this._threadId;
+            const threadFields = threadId ? { thread_id: threadId, threadId } : {};
             // Scoped the same way as the approval request for this item, so
             // the app can attach the permission card to the tool call.
-            const callId = itemId ? formatScopedItemKey(stringOrNull(params?.threadId) ?? this._threadId, itemId) : '';
+            const callId = itemId ? formatScopedItemKey(threadId, itemId) : '';
             this.eventHandler?.({
                 type: 'exec_command_begin',
                 call_id: callId,
                 callId,
+                ...threadFields,
                 command: item.command,
                 cwd: item.cwd,
                 description: item.command,
@@ -541,11 +583,14 @@ export class CodexAppServerClient {
 
         if (method === 'item/completed' && item.type === 'commandExecution') {
             const itemId = typeof item.id === 'string' ? item.id : '';
-            const callId = itemId ? formatScopedItemKey(stringOrNull(params?.threadId) ?? this._threadId, itemId) : '';
+            const threadId = this.extractThreadId(params) ?? this._threadId;
+            const threadFields = threadId ? { thread_id: threadId, threadId } : {};
+            const callId = itemId ? formatScopedItemKey(threadId, itemId) : '';
             this.eventHandler?.({
                 type: 'exec_command_end',
                 call_id: callId,
                 callId,
+                ...threadFields,
                 output: item.aggregatedOutput ?? '',
                 exit_code: item.exitCode ?? null,
                 duration_ms: item.durationMs ?? null,
@@ -558,7 +603,8 @@ export class CodexAppServerClient {
 
         if (item.type === 'fileChange') {
             const itemId = typeof item.id === 'string' ? item.id : '';
-            const threadId = stringOrNull(params?.threadId) ?? this._threadId;
+            const threadId = this.extractThreadId(params) ?? this._threadId;
+            const threadFields = threadId ? { thread_id: threadId, threadId } : {};
             const itemKey = itemId ? formatScopedItemKey(threadId, itemId) : '';
             const changes = normalizeRawFileChangeList(item.changes);
 
@@ -571,6 +617,7 @@ export class CodexAppServerClient {
                     type: 'patch_apply_begin',
                     call_id: itemKey,
                     callId: itemKey,
+                    ...threadFields,
                     changes: changes ?? {},
                 });
                 return true;
@@ -581,6 +628,7 @@ export class CodexAppServerClient {
                     type: 'patch_apply_end',
                     call_id: itemKey,
                     callId: itemKey,
+                    ...threadFields,
                     status: item.status,
                 });
 
@@ -630,7 +678,7 @@ export class CodexAppServerClient {
         if (item.type === 'subAgentActivity') {
             if (method === 'item/started' || method === 'item/completed') {
                 const itemId = typeof item.id === 'string' ? item.id : '';
-                const threadId = stringOrNull(params?.threadId);
+                const threadId = this.extractThreadId(params) ?? this._threadId;
                 const itemKey = itemId ? formatScopedItemKey(threadId, itemId) : '';
                 const signature = [
                     String(item.kind ?? ''),
@@ -652,6 +700,7 @@ export class CodexAppServerClient {
                     type: 'subagent_activity',
                     item_id: item.id,
                     kind: item.kind,
+                    ...(threadId ? { thread_id: threadId, threadId } : {}),
                     agent_thread_id: item.agentThreadId,
                     agentThreadId: item.agentThreadId,
                     agent_path: item.agentPath,
@@ -665,16 +714,21 @@ export class CodexAppServerClient {
 
         if (method === 'item/completed' && item.type === 'agentMessage') {
             const text = typeof item.text === 'string' ? item.text : '';
+            const threadId = this.extractThreadId(params) ?? this._threadId;
+            const threadFields = threadId ? { thread_id: threadId, threadId } : {};
             if (text.length > 0) {
                 this.eventHandler?.({
                     type: 'agent_message',
                     message: text,
                     item_id: item.id,
                     phase: item.phase,
+                    ...threadFields,
                 });
             }
 
-            if (item.phase === 'final_answer' && this.pendingTurnCompletion) {
+            if (item.phase === 'final_answer'
+                && this.pendingTurnCompletion
+                && this.isRootThreadNotification(params)) {
                 this.emitRawTurnCompletion(
                     this.extractTurnId(params),
                     'completed',

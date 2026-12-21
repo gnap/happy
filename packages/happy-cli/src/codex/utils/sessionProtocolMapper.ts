@@ -373,7 +373,17 @@ function mapCodexMcpMessageToSessionEnvelopesRaw(message: Record<string, unknown
 
     if (type === 'exec_command_begin' || type === 'exec_approval_request') {
         const call = pickCallId(message);
-        const { call_id: _callIdSnake, callId: _callIdCamel, type: _type, ...args } = message;
+        const {
+            call_id: _callIdSnake,
+            callId: _callIdCamel,
+            type: _type,
+            subagent: _subagent,
+            parent_call_id: _parentCallIdSnake,
+            parentCallId: _parentCallIdCamel,
+            thread_id: _threadIdSnake,
+            threadId: _threadIdCamel,
+            ...args
+        } = message;
 
         const command = summarizeCommand((args as Record<string, unknown>).command);
         const description = typeof (args as Record<string, unknown>).description === 'string'
