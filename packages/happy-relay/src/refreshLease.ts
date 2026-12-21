@@ -13,7 +13,7 @@ export const REFRESH_LEASE_RELEASE_PREFIX = 'happy-refresh-lease-v1.release';
 export const REFRESH_LEASE_WINDOW_MS = 60_000;
 export const REFRESH_LEASE_DEFAULT_TTL_MS = 30_000;
 export const REFRESH_ID_RE = /^[a-zA-Z0-9_-]{16,128}$/;
-export const REFRESH_LEASE_PROVIDERS = ['github', 'bitbucket'] as const;
+export const REFRESH_LEASE_PROVIDERS = ['github', 'bitbucket', 'codex'] as const;
 
 export type RefreshLeaseProvider = (typeof REFRESH_LEASE_PROVIDERS)[number];
 

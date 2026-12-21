@@ -73,6 +73,10 @@ export interface HappyProfileSwitchContext {
     /** Filesystem context for profile credentials that need a managed home (Codex login). */
     happyHomeDir?: string;
     sessionKey?: string;
+    /** Machine credentials for a shared Codex login reference. */
+    machineKey?: Uint8Array;
+    accountSigningPublicKey?: Uint8Array;
+    relayUrl?: string | null;
 }
 
 export type HappyProfileSwitchResult =
@@ -113,6 +117,9 @@ export async function switchHappyHarnessProfile(
         const runtime = await resolveHappyHarnessRuntime(env, {
             ...(context.happyHomeDir !== undefined ? { happyHomeDir: context.happyHomeDir } : {}),
             ...(context.sessionKey !== undefined ? { sessionKey: context.sessionKey } : {}),
+            ...(context.machineKey !== undefined ? { machineKey: context.machineKey } : {}),
+            ...(context.accountSigningPublicKey !== undefined ? { accountSigningPublicKey: context.accountSigningPublicKey } : {}),
+            ...(context.relayUrl !== undefined ? { relayUrl: context.relayUrl } : {}),
         });
         registerHappyProvider(context.providers, runtime, true);
         const refreshedHarnesses = createForeignHarnesses(

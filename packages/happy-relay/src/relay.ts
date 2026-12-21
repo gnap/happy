@@ -30,6 +30,16 @@ import { parseSocks5Url, socks5Connect, type Socks5Endpoint } from './socks5';
 import { isVaultEnvelope, VaultStore, VAULT_ID_RE, vaultIdOf, verifyVaultProof, verifyVaultReadProof } from './vault';
 import { isKvEnvelope, KvStore, KV_KEY_RE, KV_VAULT_RE, verifyKvProof, verifyKvReadProof } from './kv';
 import {
+    CodexAuthStore,
+    CODEX_AUTH_DOC_ID_RE,
+    CODEX_AUTH_VAULT_RE,
+    codexAuthReadMessage,
+    isCodexAuthEnvelope,
+    verifyCodexAuthProof,
+    verifyCodexAuthReadProof,
+    type CodexAuthProof,
+} from './codexAuth';
+import {
     REFRESH_ID_RE,
     RefreshLeaseStore,
     refreshLeaseAcquireMessage,
@@ -73,6 +83,10 @@ export type RelayOptions = {
      * storage (tests only); production passes a directory so versions survive relay restarts.
      */
     kvDir?: string;
+    /**
+     * Durable directory for Codex login documents. Omitted means process-local storage (tests only).
+     */
+    codexAuthDir?: string;
     /**
      * Transitional rollout switch: accept unsigned vault reads alongside signed ones.
      * Defaults to false (strict); set only while older vault-aware clients are still rolling out.
@@ -424,7 +438,37 @@ export function startRelay(options: RelayOptions): RelayHandle {
     const daemons = new Map<string, Daemon>();
     const vaults = new VaultStore(options.vaultDir);
     const kvs = new KvStore(options.kvDir);
+    const codexAuthDocs = new CodexAuthStore(options.codexAuthDir);
     const refreshLeases = new RefreshLeaseStore(options.refreshLeaseTtlMs);
+
+    const isRegisteredDaemonTag = (tag: string): boolean => {
+        for (const daemon of daemons.values()) {
+            if (daemon.tag === tag) return true;
+        }
+        return false;
+    };
+
+    /** Verify `x-happy-daemon-pub/at/sig` over `message` for a currently registered daemon. */
+    const verifyDaemonRequest = (req: Request, message: string, now: number): string | null => {
+        const daemonPub = req.headers.get('x-happy-daemon-pub');
+        const daemonAt = Number(req.headers.get('x-happy-daemon-at'));
+        const daemonSig = req.headers.get('x-happy-daemon-sig');
+        if (!daemonPub || !daemonSig || !Number.isFinite(daemonAt)) return null;
+        try {
+            const pub = Buffer.from(daemonPub, 'base64');
+            const tag = tagOfPublicKey(pub);
+            if (!isRegisteredDaemonTag(tag)) return null;
+            const ok = nacl.sign.detached.verify(
+                new TextEncoder().encode(message),
+                Buffer.from(daemonSig, 'base64'),
+                pub,
+            );
+            if (!ok || Math.abs(now - daemonAt) > 60_000) return null;
+            return tag;
+        } catch {
+            return null;
+        }
+    };
     /**
      * Route name -> hop. Parsed once at startup: a route that cannot be parsed is refused here,
      * loudly, rather than turning every request through it into a runtime failure.
@@ -672,6 +716,123 @@ export function startRelay(options: RelayOptions): RelayHandle {
                 }
                 return json(200, { version: stored.version });
             }
+            const codexAuthMatch = url.pathname.match(/^\/codex-auth\/([^/]+)\/([^/]+)$/);
+            if (codexAuthMatch) {
+                if (limited(ip)) return json(429, { error: 'rate' });
+                const vaultId = codexAuthMatch[1];
+                const docId = codexAuthMatch[2];
+                if (!CODEX_AUTH_VAULT_RE.test(vaultId) || !CODEX_AUTH_DOC_ID_RE.test(docId)) {
+                    return json(404, { error: 'not found' });
+                }
+                if (req.method === 'GET' || req.method === 'HEAD') {
+                    let authorized = false;
+                    let requesterTag: string | null = null;
+                    const accountPub = req.headers.get('x-happy-account-pub');
+                    const accountAt = Number(req.headers.get('x-happy-account-at'));
+                    const accountSig = req.headers.get('x-happy-account-sig');
+                    const now = Date.now();
+                    if (accountPub && accountSig && Number.isFinite(accountAt)) {
+                        try {
+                            const pub = Buffer.from(accountPub, 'base64');
+                            authorized = vaultIdOf(pub) === vaultId && verifyCodexAuthReadProof({
+                                vaultId,
+                                docId,
+                                at: accountAt,
+                                publicKey: pub,
+                                signature: Buffer.from(accountSig, 'base64'),
+                                now,
+                            });
+                        } catch { /* unauthorized */ }
+                    }
+                    if (!authorized) {
+                        requesterTag = verifyDaemonRequest(req, codexAuthReadMessage(vaultId, docId, Number(req.headers.get('x-happy-daemon-at'))), now);
+                        authorized = requesterTag !== null;
+                    }
+                    if (!authorized) return json(401, { error: 'unauthorized' });
+                    let stored;
+                    try {
+                        stored = codexAuthDocs.get(vaultId, docId);
+                    } catch (error) {
+                        console.error(`[codex-auth] get failed: ${error instanceof Error ? error.message : String(error)}`);
+                        return json(500, { error: 'codex-auth-store' });
+                    }
+                    if (!stored) return json(404, { error: 'no-doc' });
+                    if (requesterTag && !stored.envelope.wraps.some((wrap) => wrap.kind === 'daemon' && wrap.recipient === requesterTag)) {
+                        return json(403, { error: 'not-a-recipient' });
+                    }
+                    const etag = `"v${stored.version}"`;
+                    const headers = { 'content-type': 'application/json', 'cache-control': 'no-cache', etag, ...CORS };
+                    if (req.headers.get('if-none-match') === etag) {
+                        return new Response(null, { status: 304, headers });
+                    }
+                    return new Response(
+                        req.method === 'HEAD' ? null : JSON.stringify(stored),
+                        { status: 200, headers },
+                    );
+                }
+                if (req.method !== 'PUT' && req.method !== 'POST') return json(405, { error: 'method' });
+                let body: any;
+                try {
+                    body = await req.json();
+                } catch {
+                    return json(400, { error: 'bad-json' });
+                }
+                const expectedVersion = body?.expectedVersion;
+                if (typeof expectedVersion !== 'number' || !Number.isInteger(expectedVersion) || expectedVersion < 0) {
+                    return json(400, { error: 'bad-expected-version' });
+                }
+                const envelope = body?.envelope;
+                const proof = body?.proof;
+                if (!isCodexAuthEnvelope(envelope)
+                    || envelope.vaultId !== vaultId
+                    || envelope.docId !== docId
+                    || envelope.version !== expectedVersion + 1
+                    || !proof || typeof proof !== 'object'
+                    || typeof proof.publicKey !== 'string'
+                    || typeof proof.signature !== 'string') {
+                    return json(400, { error: 'bad-codex-auth-body' });
+                }
+                const writer = proof as Partial<CodexAuthProof> & { publicKey: string; signature: string };
+                let authorized = false;
+                let storedProof: CodexAuthProof | null = null;
+                try {
+                    const pub = Buffer.from(writer.publicKey, 'base64');
+                    const sig = Buffer.from(writer.signature, 'base64');
+                    if (writer.kind === 'account') {
+                        authorized = vaultIdOf(pub) === vaultId && verifyCodexAuthProof(envelope, pub, sig);
+                        storedProof = { kind: 'account', publicKey: writer.publicKey, signature: writer.signature };
+                    } else if (writer.kind === 'daemon') {
+                        const tag = tagOfPublicKey(pub);
+                        authorized = (typeof writer.tag !== 'string' || writer.tag === tag)
+                            && isRegisteredDaemonTag(tag)
+                            && envelope.wraps.some((wrap) => wrap.kind === 'daemon' && wrap.recipient === tag)
+                            && verifyCodexAuthProof(envelope, pub, sig);
+                        storedProof = {
+                            kind: 'daemon',
+                            tag,
+                            publicKey: writer.publicKey,
+                            signature: writer.signature,
+                        };
+                    }
+                } catch { /* malformed proof is unauthorized */ }
+                if (!authorized || !storedProof) return json(403, { error: 'bad-proof' });
+                let stored;
+                try {
+                    stored = codexAuthDocs.put(vaultId, docId, expectedVersion, envelope, storedProof);
+                } catch (error) {
+                    console.error(`[codex-auth] put failed: ${error instanceof Error ? error.message : String(error)}`);
+                    return json(500, { error: 'codex-auth-store' });
+                }
+                if (!stored) {
+                    const current = codexAuthDocs.get(vaultId, docId);
+                    return json(409, {
+                        error: 'version-mismatch',
+                        version: current?.version ?? 0,
+                        ...(current ? { envelope: current.envelope, proof: current.proof } : {}),
+                    });
+                }
+                return json(200, { version: stored.version });
+            }
             if (url.pathname === '/oauth/refresh/lease' || url.pathname === '/oauth/refresh/release') {
                 if (limited(ip)) return json(429, { error: 'rate' });
                 if (req.method !== 'POST') return json(405, { error: 'method' });
@@ -687,7 +848,7 @@ export function startRelay(options: RelayOptions): RelayHandle {
                 const leaseId = typeof body?.leaseId === 'string' ? body.leaseId : '';
                 if (
                     !KV_VAULT_RE.test(vaultId)
-                    || (provider !== 'github' && provider !== 'bitbucket')
+                    || (provider !== 'github' && provider !== 'bitbucket' && provider !== 'codex')
                     || !REFRESH_ID_RE.test(refreshId)
                     || !REFRESH_ID_RE.test(leaseId)
                 ) {
@@ -712,6 +873,30 @@ export function startRelay(options: RelayOptions): RelayHandle {
                             now,
                         });
                     } catch { /* malformed auth headers are unauthorized */ }
+                }
+                // Codex refreshes are coordinated by daemons, which hold the machine key and
+                // never the account signing key. Accept a registered daemon's signature for the
+                // codex provider; the lease id is derived from the account's wrapped DEK, which
+                // only holders of the login document know.
+                if (!authorized && provider === 'codex') {
+                    const daemonPub = req.headers.get('x-happy-daemon-pub');
+                    const daemonAt = Number(req.headers.get('x-happy-daemon-at'));
+                    const daemonSig = req.headers.get('x-happy-daemon-sig');
+                    if (daemonPub && daemonSig && Number.isFinite(daemonAt)) {
+                        try {
+                            const pub = Buffer.from(daemonPub, 'base64');
+                            const message = url.pathname === '/oauth/refresh/lease'
+                                ? refreshLeaseAcquireMessage({ vaultId, provider: provider as RefreshLeaseProvider, refreshId, leaseId, at: daemonAt })
+                                : refreshLeaseReleaseMessage({ vaultId, provider: provider as RefreshLeaseProvider, refreshId, leaseId, at: daemonAt });
+                            authorized = isRegisteredDaemonTag(tagOfPublicKey(pub)) && verifyRefreshLeaseProof({
+                                message,
+                                publicKey: pub,
+                                signature: Buffer.from(daemonSig, 'base64'),
+                                at: daemonAt,
+                                now,
+                            });
+                        } catch { /* malformed daemon auth is unauthorized */ }
+                    }
                 }
                 if (!authorized) return json(401, { error: 'unauthorized' });
                 const target = { vaultId, provider: provider as RefreshLeaseProvider, refreshId, leaseId };

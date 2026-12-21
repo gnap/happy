@@ -9,7 +9,9 @@ import {
     profileCodexAuthHomeDir,
     readProfileCodexConfig,
     writeProfileCodexHome,
+    type ProfileCodexConfig,
 } from './profileCodexHome';
+import { CodexAuthError, ensureFreshCodexAuth } from './codexAuthStore';
 import { codexModelOptions, currentTierCode, resolveCodexModel } from './modelTiers';
 import { configuration } from '@/configuration';
 import { CodexPermissionHandler } from './utils/permissionHandler';
@@ -155,24 +157,51 @@ export async function runCodex(opts: {
     // Set backend for offline warnings (before any API calls)
     connectionState.setBackend('Codex');
 
+    // The profile's route (or relay switch) has to be in this process's environment before the
+    // first shared-login refresh or the app-server is spawned: both inherit here.
+    applyNetworkProxyPolicy({}, { label: sessionTag });
+    await networkProxySettled();
+
+    /** Ensure the shared Codex login for a profile reference is fresh before using it. */
+    const ensureProfileCodexAuth = async (profile: ProfileCodexConfig | null): Promise<void> => {
+        const accountId = profile?.authAccountId;
+        if (!accountId) return;
+        const encryption = opts.credentials.encryption;
+        if (encryption.type !== 'dataKey' || !encryption.signPublicKey) {
+            throw new CodexAuthError('unsupported-credentials', 'This Happy account uses legacy credentials that cannot read shared Codex logins; sign in again');
+        }
+        await ensureFreshCodexAuth({
+            accountId,
+            happyHomeDir: configuration.happyHomeDir,
+            relayUrl: configuration.relayUrl ?? process.env.HAPPY_RELAY_URL ?? null,
+            machineKey: encryption.machineKey,
+            accountSigningPublicKey: encryption.signPublicKey,
+        });
+    };
+
     // A profile states its Codex endpoint as data; Codex reads a config file. Materialise the
     // home here, under Happy's own directory, so the person never manages CODEX_HOME by hand.
     // `CODEX_API_KEY` stays in the process environment: the config only names it.
     const profileCodex = readProfileCodexConfig(process.env);
     if (profileCodex) {
         const previousHome = process.env.CODEX_HOME;
-        if (profileCodex.auth) {
+        if (profileCodex.auth || profileCodex.authAccountId) {
             // The auth file is the whole credential. A key or endpoint left beside it would put
             // Codex back on the profile provider and never read the login.
             delete process.env.CODEX_API_KEY;
             delete process.env.CODEX_BASE_URL;
         }
+        if (profileCodex.authAccountId) {
+            delete process.env.CODEX_AUTH_JSON;
+            delete process.env.CODEX_AUTH_SAVED_AT;
+        }
+        await ensureProfileCodexAuth(profileCodex);
         const home = writeProfileCodexHome(configuration.happyHomeDir, sessionTag, {
             ...profileCodex,
             // A profile may name a tier (“sol”) rather than a version; the file Codex reads
             // needs the concrete model either way. An auth file names no provider and carries no
             // model — the turn sends one when a person chose it.
-            ...(!profileCodex.auth && profileCodex.model ? { model: resolveCodexModel(profileCodex.model) } : {}),
+            ...(!profileCodex.auth && !profileCodex.authAccountId && profileCodex.model ? { model: resolveCodexModel(profileCodex.model) } : {}),
         });
         // A session that predates the stable home kept its thread rollout under the account home
         // it happened to run in. Adopt it before the app-server starts; without this, the first
@@ -187,20 +216,16 @@ export async function runCodex(opts: {
             if (authStore !== home) adoptCodexHomeContents(home, authStore);
         }
         process.env.CODEX_HOME = home;
-        logger.info(profileCodex.auth
+        logger.info(profileCodex.auth || profileCodex.authAccountId
             ? `[codex] ChatGPT login — auth at ${home}${previousHome && previousHome !== home ? ` (replaces CODEX_HOME=${previousHome})` : ''}`
             : `[codex] profile endpoint ${profileCodex.baseUrl ?? '(default)'} — config at ${home}${previousHome && previousHome !== home ? ` (replaces CODEX_HOME=${previousHome})` : ''}`);
     }
-
-    // The profile's route (or relay switch) has to be in this process's environment before the
-    // app-server is spawned: the app-server is what calls the model, and it inherits here.
-    applyNetworkProxyPolicy({}, { label: sessionTag });
 
     // A profile can also arrive with a user message (the App sends it every time). Codex reads its
     // provider at process start, so a change means rewriting the managed home and reconnecting the
     // app-server. The signature is over the endpoint itself: a profile edit that changes nothing
     // Codex consumes must not restart it.
-    const CODEX_PROFILE_KEYS = ['CODEX_BASE_URL', 'CODEX_API_KEY', 'CODEX_MODEL', 'CODEX_AUTH_JSON', 'CODEX_AUTH_SAVED_AT'] as const;
+    const CODEX_PROFILE_KEYS = ['CODEX_BASE_URL', 'CODEX_API_KEY', 'CODEX_MODEL', 'CODEX_AUTH_JSON', 'CODEX_AUTH_SAVED_AT', 'CODEX_AUTH_ACCOUNT_ID'] as const;
     const profileEnvSignature = (env: Record<string, string | undefined>, viaRelay?: boolean): string =>
         [
             ...CODEX_PROFILE_KEYS.map((key) => `${key}=${env[key] ?? ''}`),
@@ -231,14 +256,19 @@ export async function runCodex(opts: {
         if (Object.keys(env).length === 0) return;
         const next = readProfileCodexConfig(process.env);
         if (!next) return;
-        if (next.auth) {
+        if (next.auth || next.authAccountId) {
             delete process.env.CODEX_API_KEY;
             delete process.env.CODEX_BASE_URL;
         }
+        if (next.authAccountId) {
+            delete process.env.CODEX_AUTH_JSON;
+            delete process.env.CODEX_AUTH_SAVED_AT;
+        }
+        await ensureProfileCodexAuth(next);
         const previousHome = process.env.CODEX_HOME;
         const home = writeProfileCodexHome(configuration.happyHomeDir, sessionTag, {
             ...next,
-            ...(!next.auth && next.model ? { model: resolveCodexModel(next.model) } : {}),
+            ...(!next.auth && !next.authAccountId && next.model ? { model: resolveCodexModel(next.model) } : {}),
         });
         // The home is stable now, but a session that started before that was true may still be
         // switching away from an account home. Carry its thread and installed plugins over before
@@ -247,7 +277,7 @@ export async function runCodex(opts: {
             adoptCodexHomeContents(home, previousHome);
         }
         process.env.CODEX_HOME = home;
-        logger.info(next.auth
+        logger.info(next.auth || next.authAccountId
             ? `[codex] ChatGPT login applied — auth at ${home}`
             : `[codex] profile endpoint changed — config at ${home}`);
     };
@@ -1925,6 +1955,9 @@ export async function runCodex(opts: {
                 // environment this call re-asserts.
                 reassertNetworkProxy();
                 await networkProxySettled();
+                // Refresh a shared Codex login before the app-server reaches its own refresh
+                // window; Codex reloads the updated auth file before attempting a refresh.
+                await ensureProfileCodexAuth(readProfileCodexConfig(process.env));
                 if (bridgeTurn) {
                     bridgeAdapter?.turnStarted(bridgeTurn.msgId, client.threadId ?? undefined);
                 }
@@ -1974,6 +2007,10 @@ export async function runCodex(opts: {
                     // Abort cancels the current task/inference but keeps the Codex session alive.
                     // Do not clear session state here; the next user message should continue on the
                     // existing session if possible.
+                } else if (error instanceof CodexAuthError) {
+                    const message = `Codex login error: ${error.message}`;
+                    messageBuffer.addMessage(message, 'status');
+                    session.sendSessionEvent({ type: 'message', message });
                 } else {
                     messageBuffer.addMessage('Process exited unexpectedly', 'status');
                     session.sendSessionEvent({ type: 'message', message: 'Process exited unexpectedly' });

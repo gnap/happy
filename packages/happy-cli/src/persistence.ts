@@ -45,9 +45,9 @@ const TogetherAIConfigSchema = z.object({
 
 /** The `auth.json` a ChatGPT sign-in produced, kept so sessions can log in without the browser. */
 const CodexAuthSchema = z.object({
-    authJson: z.string().min(1),
+    authJson: z.string().min(1).optional(),
+    accountId: z.string().min(1).optional(),
     savedAt: z.number(),
-    accountId: z.string().optional(),
     email: z.string().optional(),
     planType: z.string().optional(),
 });
@@ -62,6 +62,23 @@ const CodexConfigSchema = z.object({
     model: z.string().optional(),
     auth: CodexAuthSchema.optional(),
 });
+
+const CODEX_AUTH_REFERENCE_PLACEHOLDER_KEY = 'happyCodexAuthReference';
+
+function isCodexAuthReferencePlaceholder(authJson: string | undefined): boolean {
+  if (!authJson) return false;
+  try {
+    const parsed = JSON.parse(authJson) as Record<string, unknown>;
+    const reference = parsed?.[CODEX_AUTH_REFERENCE_PLACEHOLDER_KEY];
+    return !!reference && typeof reference === 'object';
+  } catch {
+    return false;
+  }
+}
+
+function isCodexAuthAccountReference(auth: z.infer<typeof CodexAuthSchema> | undefined): auth is z.infer<typeof CodexAuthSchema> & { accountId: string } {
+  return !!auth?.accountId && (!auth.authJson || isCodexAuthReferencePlaceholder(auth.authJson));
+}
 
 /** The Antigravity unified OAuth token file a Google sign-in produced. */
 const AgyAuthSchema = z.object({
@@ -263,9 +280,11 @@ export function getProfileEnvironmentVariables(profile: AIBackendProfile): Recor
   // Codex endpoint: `runCodex` turns these into a managed CODEX_HOME/config.toml. Generic names
   // on purpose — the same variables mean the same thing to any Codex session, wherever it runs.
   if (profile.codexConfig) {
-    // A login is the whole credential; it travels base64 so an environment record carries it
-    // unchanged. An endpoint/key beside it would take Codex off the login, so they are not sent.
-    if (profile.codexConfig.auth?.authJson) {
+    // A shared login travels as its account id only; the token stays in the account document /
+    // local machine store. Legacy inline snapshots remain readable during the rollout.
+    if (isCodexAuthAccountReference(profile.codexConfig.auth)) {
+      envVars.CODEX_AUTH_ACCOUNT_ID = profile.codexConfig.auth.accountId;
+    } else if (profile.codexConfig.auth?.authJson) {
       envVars.CODEX_AUTH_JSON = Buffer.from(profile.codexConfig.auth.authJson, 'utf8').toString('base64');
       envVars.CODEX_AUTH_SAVED_AT = String(profile.codexConfig.auth.savedAt);
     } else {

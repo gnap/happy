@@ -155,12 +155,22 @@ async function readMainAgentId(file: string): Promise<string | undefined> {
 export async function runHappyAgent(opts: RunHappyAgentOptions): Promise<void> {
     const verbose = opts.verbose === true;
     const sessionTag = opts.resumeSessionTag?.trim() || randomUUID();
+    const codexAuthRuntimeOptions = (() => {
+        const encryption = opts.credentials.encryption;
+        if (encryption.type !== 'dataKey' || !encryption.signPublicKey) return {};
+        return {
+            machineKey: encryption.machineKey,
+            accountSigningPublicKey: encryption.signPublicKey,
+            relayUrl: configuration.relayUrl ?? process.env.HAPPY_RELAY_URL ?? null,
+        };
+    })();
 
     // The provider is resolved before the session so a missing App profile fails with a clear
     // message instead of leaving a session that cannot answer.
     let runtime = await resolveHappyHarnessRuntime(process.env, {
         happyHomeDir: configuration.happyHomeDir,
         sessionKey: sessionTag,
+        ...codexAuthRuntimeOptions,
     });
     logger.debug(`[happy-agent] provider=${runtime.kind} model=${runtime.model}`);
 
@@ -669,6 +679,7 @@ export async function runHappyAgent(opts: RunHappyAgentOptions): Promise<void> {
                 profileRuntime = await resolveHappyHarnessRuntime(profileEnv, {
                     happyHomeDir: configuration.happyHomeDir,
                     sessionKey: `${sessionTag}-profile-${profileHash}`,
+                    ...codexAuthRuntimeOptions,
                 });
             }
             let providerId: string;
@@ -1092,6 +1103,7 @@ export async function runHappyAgent(opts: RunHappyAgentOptions): Promise<void> {
                 askPermission: askForeignPermission,
                 happyHomeDir: configuration.happyHomeDir,
                 sessionKey: sessionTag,
+                ...codexAuthRuntimeOptions,
             }, process.env, currentProfileSignature);
             if (switched.changed) {
                 runtime = switched.runtime;

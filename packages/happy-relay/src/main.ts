@@ -12,6 +12,7 @@ const keyFile = process.env.RELAY_KEY;
 const routesFile = process.env.RELAY_ROUTES_FILE ?? '/opt/happy-relay/routes.json';
 const vaultDir = process.env.RELAY_VAULT_DIR ?? '/opt/happy-relay/vaults';
 const kvDir = process.env.RELAY_KV_DIR ?? '/opt/happy-relay/kv';
+const codexAuthDir = process.env.RELAY_CODEX_AUTH_DIR ?? '/opt/happy-relay/codex-auth';
 const allowUnsignedVaultReads = process.env.RELAY_VAULT_ALLOW_UNSIGNED_READS === '1';
 let routes: Record<string, string | null> = {};
 if (existsSync(routesFile)) {
@@ -37,6 +38,7 @@ const handle = startRelay({
     routes,
     vaultDir,
     kvDir,
+    codexAuthDir,
     allowUnsignedVaultReads,
 });
 console.log(`happy-relay listening on :${handle.port}${certFile ? ' (tls)' : ''} routes=${Object.keys(routes).length}`);

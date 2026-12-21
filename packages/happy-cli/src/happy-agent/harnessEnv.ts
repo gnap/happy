@@ -19,6 +19,7 @@ import {
 import type { AgentModel } from '@slopus/happy-agent-base';
 
 import { readProfileCodexConfig, writeProfileCodexHome } from '@/codex/profileCodexHome';
+import { ensureFreshCodexAuth } from '@/codex/codexAuthStore';
 import {
     CLAUDE_MODEL_OPTIONS,
     DEFAULT_GROK_MODEL,
@@ -72,6 +73,10 @@ export interface HappyHarnessRuntimeConfig {
 export interface HappyHarnessRuntimeOptions {
     readonly happyHomeDir?: string;
     readonly sessionKey?: string;
+    /** Machine credentials for a profile's shared Codex login reference. */
+    readonly machineKey?: Uint8Array;
+    readonly accountSigningPublicKey?: Uint8Array;
+    readonly relayUrl?: string | null;
 }
 
 function nonEmpty(value: string | undefined): string | undefined {
@@ -118,9 +123,18 @@ async function loadCodexProfileCredential(
     options: HappyHarnessRuntimeOptions | undefined,
 ): Promise<CodexCredential | null> {
     const config = readProfileCodexConfig(env);
-    if (config?.auth) {
+    if (config?.auth || config?.authAccountId) {
         if (!options?.happyHomeDir || !options.sessionKey) {
             return null;
+        }
+        if (config.authAccountId && options.machineKey && options.accountSigningPublicKey) {
+            await ensureFreshCodexAuth({
+                accountId: config.authAccountId,
+                happyHomeDir: options.happyHomeDir,
+                relayUrl: options.relayUrl ?? null,
+                machineKey: options.machineKey,
+                accountSigningPublicKey: options.accountSigningPublicKey,
+            });
         }
         const home = writeProfileCodexHome(options.happyHomeDir, options.sessionKey, config);
         return await loadCodexCredential({ env: { ...env, CODEX_HOME: home } });
