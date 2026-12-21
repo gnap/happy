@@ -5,6 +5,8 @@
 
 import { io, Socket } from 'socket.io-client';
 import os from 'os';
+import { existsSync, mkdirSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { logger } from '@/ui/logger';
 import { configuration, serverHttpsAgent } from '@/configuration';
 import { projectPath } from '@/projectPath';
@@ -20,6 +22,46 @@ import { legacyLifecycleEnabled } from '../daemon/legacySurface';
 
 /** How long a best-effort daemon-state write may take before the caller moves on. */
 const DAEMON_STATE_WRITE_TIMEOUT_MS = 2000;
+/** How long an App's LAN metadata update waits for the server before queueing locally. */
+const MACHINE_METADATA_WRITE_TIMEOUT_MS = 5000;
+
+export type MachineMetadataUpdateAnswer =
+    | { result: 'success'; version: number; metadata: string }
+    | { result: 'version-mismatch'; version: number; metadata: string }
+    | { result: 'error'; message: string };
+
+function pendingMachineMetadataPath(): string {
+    return join(configuration.happyHomeDir, 'machine-metadata-pending.json');
+}
+
+function readPendingMachineMetadata(): MachineMetadata | null {
+    try {
+        const path = pendingMachineMetadataPath();
+        if (!existsSync(path)) return null;
+        const parsed = JSON.parse(readFileSync(path, 'utf8')) as unknown;
+        return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed as MachineMetadata : null;
+    } catch {
+        return null;
+    }
+}
+
+function writePendingMachineMetadata(metadata: MachineMetadata): void {
+    try {
+        mkdirSync(configuration.happyHomeDir, { recursive: true });
+        writeFileSync(pendingMachineMetadataPath(), JSON.stringify(metadata), { mode: 0o600 });
+    } catch (error) {
+        logger.debug('[API MACHINE] Failed to persist pending machine metadata:', error);
+    }
+}
+
+function clearPendingMachineMetadataFile(): void {
+    try {
+        const path = pendingMachineMetadataPath();
+        if (existsSync(path)) unlinkSync(path);
+    } catch {
+        /* best effort */
+    }
+}
 
 function getLocalMachineMetadata(): MachineMetadata {
     // The routes this machine serves are part of what it is, as far as an App is concerned: they
@@ -432,9 +474,136 @@ export class ApiMachineClient {
         });
     }
 
+    /**
+     * Ask the server to advance the machine metadata, bounded in time.
+     *
+     * Null means the server did not answer before the bound — the caller then applies the edit
+     * locally and queues it for replay instead of leaving the App waiting on a dead socket.
+     */
+    private async emitServerMetadataUpdate(
+        metadata: string,
+        expectedVersion: number,
+    ): Promise<MachineMetadataUpdateAnswer | null> {
+        const ack = this.socket.emitWithAck('machine-update-metadata', {
+            machineId: this.machine.id,
+            metadata,
+            expectedVersion,
+        }) as Promise<MachineMetadataUpdateAnswer>;
+        ack.catch(() => undefined);
+        const timeout = new Promise<null>((resolve) => {
+            setTimeout(() => resolve(null), MACHINE_METADATA_WRITE_TIMEOUT_MS).unref?.();
+        });
+        return await Promise.race([ack, timeout]);
+    }
+
+    /**
+     * Apply a machine metadata update that arrived over the LAN.
+     *
+     * With the server socket up, the edit is forwarded unchanged (same ciphertext and same CAS
+     * check), so the server remains the version authority and other clients see the usual update.
+     * With the server unreachable, the daemon accepts the edit locally when its version matches,
+     * bumps its local version and queues the metadata on disk; `flushPendingMachineMetadata`
+     * replays it against the server's current version on the next connect.
+     */
+    async updateMachineMetadataFromLan(params: { metadata: string; expectedVersion: number }): Promise<MachineMetadataUpdateAnswer> {
+        let decoded: MachineMetadata;
+        try {
+            decoded = decrypt(this.machine.encryptionKey, this.machine.encryptionVariant, decodeBase64(params.metadata)) as MachineMetadata;
+        } catch {
+            return { result: 'error', message: 'metadata is not encrypted for this machine' };
+        }
+        if (!decoded) {
+            return { result: 'error', message: 'metadata is not encrypted for this machine' };
+        }
+        if (typeof decoded !== 'object' || Array.isArray(decoded)) {
+            return { result: 'error', message: 'invalid machine metadata' };
+        }
+        if (this.socket?.connected) {
+            try {
+                const answer = await this.emitServerMetadataUpdate(params.metadata, params.expectedVersion);
+                if (answer) {
+                    if (answer.result === 'success') {
+                        this.machine.metadata = decoded;
+                        this.machine.metadataVersion = answer.version;
+                        clearPendingMachineMetadataFile();
+                    } else if (answer.result === 'version-mismatch') {
+                        this.machine.metadata = decrypt(this.machine.encryptionKey, this.machine.encryptionVariant, decodeBase64(answer.metadata)) as MachineMetadata;
+                        this.machine.metadataVersion = answer.version;
+                    }
+                    return answer;
+                }
+            } catch (error) {
+                logger.debug('[API MACHINE] Server metadata update failed; queueing locally:', error);
+            }
+        }
+        if (params.expectedVersion !== this.machine.metadataVersion) {
+            return {
+                result: 'version-mismatch',
+                version: this.machine.metadataVersion,
+                metadata: encodeBase64(encrypt(this.machine.encryptionKey, this.machine.encryptionVariant, this.machine.metadata)),
+            };
+        }
+        const version = params.expectedVersion + 1;
+        this.machine.metadata = decoded;
+        this.machine.metadataVersion = version;
+        writePendingMachineMetadata(decoded);
+        logger.debug('[API MACHINE] Machine metadata update queued locally (server unreachable)');
+        return { result: 'success', version, metadata: params.metadata };
+    }
+
+    /**
+     * Replay a metadata edit accepted while the server was unreachable.
+     *
+     * Merges the pending fields over the server's current metadata (keeping static daemon facts
+     * fresh via `buildSyncedMachineMetadata`) and retries with `backoff` on version conflicts, so
+     * an edit made on the LAN is not lost to another device's concurrent update.
+     */
+    private async flushPendingMachineMetadata(): Promise<void> {
+        const pending = readPendingMachineMetadata();
+        if (!pending) return;
+        const localMetadata = getLocalMachineMetadata();
+        await backoff(async () => {
+            const base = (this.machine.metadata ?? {}) as MachineMetadata;
+            const merged = buildSyncedMachineMetadata({ ...base, ...pending }, localMetadata);
+            const answer = await this.socket.emitWithAck('machine-update-metadata', {
+                machineId: this.machine.id,
+                metadata: encodeBase64(encrypt(this.machine.encryptionKey, this.machine.encryptionVariant, merged)),
+                expectedVersion: this.machine.metadataVersion,
+            }) as MachineMetadataUpdateAnswer;
+            if (answer.result === 'success') {
+                this.machine.metadata = merged;
+                this.machine.metadataVersion = answer.version;
+                clearPendingMachineMetadataFile();
+                logger.debug('[API MACHINE] Pending machine metadata flushed');
+                return;
+            }
+            if (answer.result === 'version-mismatch') {
+                this.machine.metadata = decrypt(this.machine.encryptionKey, this.machine.encryptionVariant, decodeBase64(answer.metadata)) as MachineMetadata;
+                this.machine.metadataVersion = answer.version;
+                throw new Error('Pending machine metadata version mismatch');
+            }
+            throw new Error(answer.message || 'Pending machine metadata update failed');
+        });
+    }
+
     /** Whether the machine socket is currently connected. */
     isSocketConnected(): boolean {
         return this.socket.connected;
+    }
+
+    /**
+     * Runs one machine-scoped RPC on the daemon's own channel.
+     *
+     * The same handler table, framing and machine-key encryption the server's `rpc-call` path
+     * uses: `params` arrives encrypted by the caller with the machine key, the handler decrypts
+     * it and the encrypted answer goes back. The LAN route only replaces the transport, not the
+     * protocol.
+     */
+    async handleRpc(method: string, params: string): Promise<string> {
+        return await this.rpcHandlerManager.handleRequest({
+            method: `${this.machine.id}:${method}`,
+            params,
+        });
     }
 
     /**
@@ -557,7 +726,13 @@ export class ApiMachineClient {
 
             // metadataVersion 0 means registration fell back to offline mode: our copy is the
             // local metadata, not the server's, which may still name a previous CLI version.
-            if (this.machine.metadataVersion === 0 || shouldSyncMachineMetadata(this.machine.metadata, localMetadata)) {
+            if (readPendingMachineMetadata()) {
+                // A rename accepted over the LAN while the server was unreachable takes precedence;
+                // its flush also refreshes the static fields on the way through.
+                this.flushPendingMachineMetadata().catch((error) => {
+                    logger.debug('[API MACHINE] Failed to flush pending machine metadata on connect:', error);
+                });
+            } else if (this.machine.metadataVersion === 0 || shouldSyncMachineMetadata(this.machine.metadata, localMetadata)) {
                 logger.debug('[API MACHINE] Local machine metadata changed, syncing static metadata');
                 this.updateMachineMetadata((metadata) => buildSyncedMachineMetadata(metadata, localMetadata)).catch((error) => {
                     logger.debug('[API MACHINE] Failed to sync machine metadata on connect:', error);

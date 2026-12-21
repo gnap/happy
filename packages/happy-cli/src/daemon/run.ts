@@ -6,7 +6,7 @@ import * as tmp from 'tmp';
 
 import { ApiClient } from '@/api/api';
 import { TrackedSession, type SessionLifecycleResult, type RestartSessionResult, type RestartProfileAsk } from './types';
-import { MachineMetadata, DaemonState, Metadata } from '@/api/types';
+import { MachineMetadata, DaemonState, Metadata, Machine } from '@/api/types';
 import { SpawnSessionOptions, SpawnSessionResult } from '@/modules/common/registerCommonHandlers';
 import { appendResumeAfterSeqCliArgs } from '@/utils/resumeAfterSeq';
 import { logger } from '@/ui/logger';
@@ -72,7 +72,7 @@ import { validatePath } from '@/modules/common/pathSecurity';
 import { c as createTar } from 'tar';
 import { run as runRipgrep } from '@/modules/ripgrep/index';
 import { collapseSessionLogEntries, hasSessionLog, listSessionSubagents, readSessionLogLastEntryAt, readSessionLogPage, readSessionLogRange } from '@/api/sessionLog';
-import { decodeBase64, encodeBase64, libsodiumEncryptForPublicKey } from '@/api/encryption';
+import { decodeBase64, encodeBase64, encrypt, libsodiumEncryptForPublicKey } from '@/api/encryption';
 import { startLanDiscovery, type LanDiscoveryHandle } from './lanDiscovery';
 import { ENDPOINT_PROTOCOL_VERSION, startEndpointPublisher, type EndpointPublisherHandle, type LanEndpoint } from './lanEndpoints';
 import { startRelayClient, type RelayClientHandle } from './relay/relayClient';
@@ -4504,6 +4504,9 @@ export async function startDaemon(): Promise<void> {
     let lanDiscovery: LanDiscoveryHandle | null = null;
     let endpointPublisher: EndpointPublisherHandle | null = null;
     let relayEndpoint: LanEndpoint | null = null;
+    // The LAN machine route answers while a client bootstraps without the server. The daemon's
+    // machine record is created later in startup; until then the route says "not ready" (503).
+    let currentMachine: Machine | null = null;
     // The endpoint publisher needs the machine socket, but that client is created later in
     // startup (it depends on a network round trip). Referencing `apiMachine` directly here
     // would hit the temporal dead zone the moment the first tick ran; this indirection is
@@ -4889,10 +4892,36 @@ export async function startDaemon(): Promise<void> {
         });
         federationService = federation;
 
+        const machineKey = credentials.encryption.machineKey;
+        const wrappedMachineKeyBytes = libsodiumEncryptForPublicKey(machineKey, accountPublicKey);
+        const wrappedMachineKeyBlob = new Uint8Array(wrappedMachineKeyBytes.length + 1);
+        wrappedMachineKeyBlob[0] = 0; // version byte, matching api.ts and /lan/history
+        wrappedMachineKeyBlob.set(wrappedMachineKeyBytes, 1);
+        const wrappedMachineDataKey = encodeBase64(wrappedMachineKeyBlob);
+
         const started = await startLanServer({
-            secret: credentials.encryption.machineKey,
+            secret: machineKey,
             machineId,
             accountFingerprint,
+            getMachine: () => {
+              const machine = currentMachine;
+              if (!machine) {
+                return null;
+              }
+              return {
+                dataEncryptionKey: wrappedMachineDataKey,
+                ...(machine.metadata
+                  ? {
+                      metadata: encodeBase64(encrypt(machineKey, 'dataKey', machine.metadata)),
+                      metadataVersion: machine.metadataVersion,
+                    }
+                  : { metadataVersion: machine.metadataVersion }),
+                daemonState: machine.daemonState
+                  ? encodeBase64(encrypt(machineKey, 'dataKey', machine.daemonState))
+                  : null,
+                daemonStateVersion: machine.daemonStateVersion,
+              };
+            },
             port: configuration.lanPort,
             getSnapshot: () => {
               // The mirror is keyed by the address readers use, which for a local-first session
@@ -5036,6 +5065,24 @@ export async function startDaemon(): Promise<void> {
                 return { ok: false, error: 'no live session by that id on this machine', reason: 'absent' };
               }
               return requestSessionRpc(target, method, params);
+            },
+            onMachineRpc: async ({ method, params }) => {
+              const client = apiMachineRef;
+              if (!client) {
+                return { ok: false, error: 'machine is not ready' };
+              }
+              try {
+                return { ok: true, result: await client.handleRpc(method, params) };
+              } catch (error) {
+                return { ok: false, error: error instanceof Error ? error.message : String(error) };
+              }
+            },
+            onMachineMetadataUpdate: async (request) => {
+              const client = apiMachineRef;
+              if (!client) {
+                return { result: 'error', message: 'machine is not ready' };
+              }
+              return await client.updateMachineMetadataFromLan(request);
             },
             // The daemon is the only party that knows both what it is running and what is on disk,
             // and the two differ whenever the bundle was rebuilt under it. Read per request, since
@@ -5826,6 +5873,7 @@ export async function startDaemon(): Promise<void> {
       metadata: initialMachineMetadata,
       daemonState: initialDaemonState
     });
+    currentMachine = machine;
     logger.debug(`[DAEMON RUN] Machine registered: ${machine.id}`);
 
     // Create realtime machine session.

@@ -288,12 +288,42 @@ export type LanSessionListing = {
   filesTruncated?: boolean;
 };
 
+/**
+ * What this daemon can say about itself to an App that has not talked to the server yet.
+ *
+ * The machine key is wrapped to the account box public key exactly like a session key, and the
+ * machine's metadata/daemonState are encrypted with that machine key — the same records the server
+ * stores. A device holding the account secret can open the key, then the records, without the
+ * server; the machine-scoped operations that need the key stop depending on the server handing it
+ * out.
+ */
+export type LanMachineInfo = {
+  dataEncryptionKey?: string;
+  metadata?: string;
+  metadataVersion: number;
+  daemonState?: string | null;
+  daemonStateVersion: number;
+};
+
+export type LanMachineMetadataUpdateResult =
+  | { result: 'success'; version: number; metadata: string }
+  | { result: 'version-mismatch'; version: number; metadata: string }
+  | { result: 'error'; message: string };
+
 export type LanServerOptions = {
   /** The machine key: a 32-byte symmetric secret shared with the App via the machine record. */
   secret: Uint8Array;
   machineId: string;
   /** Stable non-secret fingerprint of the account, so a client can filter before probing. */
   accountFingerprint: string;
+  /**
+   * The machine's own record for a client bootstrapping without the server.
+   *
+   * Returned by an account-proof-only route (no bearer token: the caller does not have the machine
+   * key yet). The wrapped key and encrypted records are useless to anyone without the account
+   * secret, and the proof is what keeps a LAN peer from even asking.
+   */
+  getMachine?: () => LanMachineInfo | null;
   getSessions: () => LanSessionSummary[];
   /** Sessions this machine has archived, so a reader can apply deletions from the same state. */
   getTombstones?: () => Array<{ sessionId: string; tag?: string; at: number }>;
@@ -461,6 +491,22 @@ export type LanServerOptions = {
     method: string;
     params: string;
   }) => Promise<{ ok: boolean; result?: unknown; error?: string; reason?: 'absent' | 'timeout' | 'error' }>;
+  /**
+   * A machine-scoped RPC forwarded to the daemon's handler table (bash, stop-daemon, …).
+   *
+   * `params` is ciphertext the daemon's handler manager opens with the machine key and the answer
+   * is the same encrypted envelope the server's `rpc-call` path returns — the route carries it
+   * unchanged, so a machine-scoped call works off the server with the protocol unchanged.
+   */
+  onMachineRpc?: (request: { method: string; params: string }) => Promise<{ ok: boolean; result?: unknown; error?: string }>;
+  /**
+   * A machine metadata update from an App's own channel.
+   *
+   * The ciphertext is encrypted with the machine key; the daemon forwards it to the server when
+   * that socket is up and otherwise queues it locally, so renaming a machine works while the
+   * server is unreachable. The answer matches the server's `machine-update-metadata` ack shape.
+   */
+  onMachineMetadataUpdate?: (request: { metadata: string; expectedVersion: number }) => Promise<LanMachineMetadataUpdateResult>;
   /**
    * Checking that a side-effecting request was made by the account, not merely by a device holding
    * the machine key.
@@ -825,6 +871,72 @@ export async function startLanServer(opts: LanServerOptions): Promise<LanServerH
       // Which build this machine is running, and whether the one on disk is a different one.
       versions: opts.versionState?.(),
     });
+  });
+
+  /**
+   * The machine's record, for a client that has the account key but not the machine key yet.
+   *
+   * Deliberately no bearer token: a LAN token is minted from the machine key, so requiring one
+   * here would mean only clients that already hold the key could ask for it — which is the
+   * dependency this route removes. Authorisation is the account's own signature instead (it has
+   * the account signing key, the daemon verifies against the public key it paired with), and the
+   * answer is encrypted to the account's box key, so a passive listener on the LAN learns nothing.
+   */
+  app.get('/lan/machine', async (request, reply) => {
+    if (!opts.getMachine) {
+      return reply.code(404).send({ error: 'this daemon does not describe its machine' });
+    }
+    if (!requireAccountProof(request, { operation: 'machine', target: opts.machineId })) {
+      return reply.code(403).send({ error: 'account proof required' });
+    }
+    const machine = opts.getMachine();
+    if (!machine) {
+      return reply.code(503).send({ error: 'machine is not ready' });
+    }
+    return reply.send({
+      v: LAN_PROTOCOL_VERSION,
+      machineId: opts.machineId,
+      accountFingerprint: opts.accountFingerprint,
+      ...machine,
+    });
+  });
+
+  /**
+   * Update this machine's metadata from the App's own channel (rename, etc.).
+   *
+   * Same trust boundary as control/restart: the machine token plus the account's proof of the
+   * action. The metadata travels encrypted with the machine key, exactly as it does to the
+   * server, and the answer keeps the server's ack shape so the App's optimistic-concurrency
+   * retry loop works down either channel.
+   */
+  app.post('/lan/machine/metadata', { bodyLimit: CONTROL_BODY_LIMIT_BYTES }, async (request, reply) => {
+    if (!requireToken(request)) {
+      return reply.code(401).send({ error: 'unauthorized' });
+    }
+    if (!opts.onMachineMetadataUpdate) {
+      return reply.code(404).send({ error: 'this daemon does not update machine metadata' });
+    }
+    if (!requireAccountProof(request, { operation: 'machine-metadata', target: opts.machineId })) {
+      return reply.code(403).send({ error: 'account proof required' });
+    }
+    const body = request.body as { metadata?: unknown; expectedVersion?: unknown } | null;
+    if (
+      typeof body?.metadata !== 'string'
+      || typeof body?.expectedVersion !== 'number'
+      || !Number.isInteger(body.expectedVersion)
+      || body.expectedVersion < 0
+    ) {
+      return reply.code(400).send({ error: 'metadata ciphertext and expectedVersion are required' });
+    }
+    const answer = await opts.onMachineMetadataUpdate({
+      metadata: body.metadata,
+      expectedVersion: body.expectedVersion,
+    });
+    logger.debug(
+      `[lan] machine metadata from=${clientAddress(request)} result=${answer.result}`
+      + `${'version' in answer ? ` version=${answer.version}` : ''}`,
+    );
+    return reply.send({ v: LAN_PROTOCOL_VERSION, ...answer });
   });
 
   /**
@@ -1591,6 +1703,46 @@ export async function startLanServer(opts: LanServerOptions): Promise<LanServerH
       return reply.code(status).send({ error: answer.error ?? 'session rpc failed', reason: answer.reason ?? 'error' });
     }
     logger.debug(`[lan] rpc ${method} ${sessionId} from=${clientAddress(request)} ok=true`);
+    return reply.send({ v: LAN_PROTOCOL_VERSION, ...(answer.result !== undefined ? { result: answer.result } : {}) });
+  });
+
+  /**
+   * Machine-scoped request/response RPCs the App used to reach only through the server's
+   * `rpc-call` (bash, stop-daemon, …).
+   *
+   * Same trust boundary as the session RPC route: the machine token plus the account's proof of
+   * the action. The caller encrypts the parameters with the machine key; the daemon's handler
+   * manager decrypts them with the same key, runs the registered handler, and returns its
+   * encrypted answer, which the App opens with the machine key — exactly the envelope the server
+   * forwards on `rpc-call`, so the handlers and the caller agree without a separate protocol.
+   */
+  app.post('/lan/rpc', { bodyLimit: CONTROL_BODY_LIMIT_BYTES }, async (request, reply) => {
+    if (!requireToken(request)) {
+      return reply.code(401).send({ error: 'unauthorized' });
+    }
+    if (!opts.onMachineRpc) {
+      return reply.code(404).send({ error: 'this daemon does not forward machine rpcs' });
+    }
+    if (!requireAccountProof(request, { operation: 'machine-rpc', target: opts.machineId })) {
+      return reply.code(403).send({ error: 'account proof required' });
+    }
+    const body = request.body as { method?: unknown; params?: unknown } | null;
+    const method = typeof body?.method === 'string' ? body.method : null;
+    // Plain method name only: the handler table's keys are `<machineId>:<method>`, and the
+    // daemon prefixes this itself; a colon here could name another scope.
+    if (method === null || method.trim().length === 0 || method.length > 128 || method.includes(':')) {
+      logger.debug(`[lan] rpc refused: method=${String(body?.method)}`);
+      return reply.code(400).send({ error: 'that is not an rpc name' });
+    }
+    if (typeof body?.params !== 'string') {
+      return reply.code(400).send({ error: 'params must be the ciphertext the machine can open' });
+    }
+    const answer = await opts.onMachineRpc({ method, params: body.params });
+    if (!answer.ok) {
+      logger.debug(`[lan] rpc ${method} failed error=${answer.error ?? 'error'}`);
+      return reply.code(502).send({ error: answer.error ?? 'machine rpc failed' });
+    }
+    logger.debug(`[lan] rpc ${method} from=${clientAddress(request)} ok=true`);
     return reply.send({ v: LAN_PROTOCOL_VERSION, ...(answer.result !== undefined ? { result: answer.result } : {}) });
   });
 

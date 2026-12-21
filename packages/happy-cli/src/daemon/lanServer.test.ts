@@ -46,6 +46,9 @@ function signed(path: string, init: { token?: string; body?: unknown } = {}) {
     const isDiff = /\/sessions\/[^/?]+\/diff(?:\?|$)/.test(path);
     const isSpawn = path === '/lan/spawn';
     const isRpc = path.endsWith('/rpc');
+    const isMachine = path === '/lan/machine';
+    const isMachineMetadata = path === '/lan/machine/metadata';
+    const isMachineRpc = path === '/lan/rpc';
     const sessionId = path.split('/sessions/')[1]?.split(/[/?]/)[0] ?? '-';
     // A file's (and a diff's) target is the session and the path it names, which is what the
     // route checks; the path travels in the query string, not the URL path. A preview names its
@@ -68,28 +71,36 @@ function signed(path: string, init: { token?: string; body?: unknown } = {}) {
                         ? 'listing'
                         : isToolContent
                             ? 'tool-content'
-                            : isSpawn
-                                ? 'spawn'
-                                : path.endsWith('/delete')
-                                    ? 'delete'
-                                    : path.endsWith('/archive')
-                                        ? 'archive'
-                                        : path.endsWith('/restart')
-                                            ? 'restart'
-                                            : isRpc
-                                                ? 'rpc'
-                                                : 'control';
+                            : isMachine
+                                ? 'machine'
+                                : isSpawn
+                                    ? 'spawn'
+                                    : path.endsWith('/delete')
+                                        ? 'delete'
+                                        : path.endsWith('/archive')
+                                            ? 'archive'
+                                            : path.endsWith('/restart')
+                                                ? 'restart'
+                                                : isMachineMetadata
+                                                    ? 'machine-metadata'
+                                                    : isMachineRpc
+                                                        ? 'machine-rpc'
+                                                        : isRpc
+                                                            ? 'rpc'
+                                                            : 'control';
     // A spawn has no session: the proof names the directory, which is the part of the request
     // that decides what happens on disk.
-    let target = isSpawn
-        ? (init.body && typeof (init.body as { directory?: unknown }).directory === 'string'
-            ? String((init.body as { directory: string }).directory)
-            : '-')
-        : isFile || isDiff || isFolder || isPreview
-            ? `${sessionId}:${queryPath}`
-            : isToolContent
-                ? path.split('/tool-content/')[1] ? `${sessionId}:${path.split('/tool-content/')[1]}` : '-'
-                : sessionId;
+    let target = isMachine || isMachineMetadata || isMachineRpc
+        ? 'machine-1'
+        : isSpawn
+            ? (init.body && typeof (init.body as { directory?: unknown }).directory === 'string'
+                ? String((init.body as { directory: string }).directory)
+                : '-')
+            : isFile || isDiff || isFolder || isPreview
+                ? `${sessionId}:${queryPath}`
+                : isToolContent
+                    ? path.split('/tool-content/')[1] ? `${sessionId}:${path.split('/tool-content/')[1]}` : '-'
+                    : sessionId;
     if (path === '/v0/memory/assertions') {
         const subjectId = init.body && typeof (init.body as { subjectId?: unknown }).subjectId === 'string'
             ? String((init.body as { subjectId: string }).subjectId).trim()
@@ -112,7 +123,7 @@ function signed(path: string, init: { token?: string; body?: unknown } = {}) {
     }
     const message = accountProofMessage({ operation, target, nonce, at, bodyDigest: '' });
     return {
-        method: isToolContent || isFile || isFolder || isListing || isDiff ? 'GET' : 'POST',
+        method: isToolContent || isFile || isFolder || isListing || isDiff || isMachine ? 'GET' : 'POST',
         ...(init.body === undefined ? {} : { body: JSON.stringify(init.body) }),
         headers: {
             ...(init.token ? { authorization: `Bearer ${init.token}` } : {}),
@@ -208,6 +219,12 @@ let server: LanServerHandle | null = null;
 /** What a socket reader should be handed on connect; mutable so one test can set it. */
 let snapshot: Array<{ event: 'update' | 'ephemeral'; payload: unknown }> = [];
 let memoryHandler: LanServerOptions['memory'];
+/** The machine record served by `/lan/machine`; unset by default, like a daemon from before the route. */
+let machineInfo: LanServerOptions['getMachine'];
+/** Machine metadata updates from an App's own channel; unset by default. */
+let machineMetadataHandler: LanServerOptions['onMachineMetadataUpdate'];
+/** Forwarded machine-scoped RPCs; unset by default, like a daemon from before the route. */
+let machineRpcHandler: LanServerOptions['onMachineRpc'];
 
 async function start(limits?: Parameters<typeof startLanServer>[0]['limits']) {
     server = await startLanServer({
@@ -215,6 +232,9 @@ async function start(limits?: Parameters<typeof startLanServer>[0]['limits']) {
         machineId: 'machine-1',
         accountFingerprint: 'acct-fingerprint',
         getSessions: () => SESSIONS,
+        ...(machineInfo ? { getMachine: machineInfo } : {}),
+        ...(machineMetadataHandler ? { onMachineMetadataUpdate: machineMetadataHandler } : {}),
+        ...(machineRpcHandler ? { onMachineRpc: machineRpcHandler } : {}),
         ...(memoryHandler ? { memory: memoryHandler } : {}),
         getHistory: (address, query) => {
             lastQuery = query;
@@ -331,6 +351,9 @@ afterEach(async () => {
     sessionDiffHandler = undefined;
     proofNonces = new Set();
     memoryHandler = undefined;
+    machineInfo = undefined;
+    machineMetadataHandler = undefined;
+    machineRpcHandler = undefined;
 });
 
 describe('lanServer read-only API', () => {
@@ -1899,5 +1922,147 @@ describe('v0 memory routes', () => {
             body: { sessionId: 'sess-1', subjectId: 'session:abc', predicate: 'core/note', value: 'x' },
         }));
         expect(response.status).toBe(404);
+    });
+});
+
+describe('lanServer machine bootstrap route', () => {
+    it('serves the wrapped machine key and encrypted records to an account proof without a bearer token', async () => {
+        machineInfo = () => ({
+            dataEncryptionKey: 'WRAPPED-MACHINE-KEY',
+            metadata: 'ENC-METADATA',
+            metadataVersion: 3,
+            daemonState: 'ENC-DAEMON-STATE',
+            daemonStateVersion: 2,
+        });
+        await start();
+        const answer = await fetch(url('/lan/machine'), signed('/lan/machine'));
+        expect(answer.status).toBe(200);
+        expect(await answer.json()).toMatchObject({
+            v: LAN_PROTOCOL_VERSION,
+            machineId: 'machine-1',
+            accountFingerprint: 'acct-fingerprint',
+            dataEncryptionKey: 'WRAPPED-MACHINE-KEY',
+            metadata: 'ENC-METADATA',
+            metadataVersion: 3,
+            daemonState: 'ENC-DAEMON-STATE',
+            daemonStateVersion: 2,
+        });
+    });
+
+    it('refuses the machine record without the account proof', async () => {
+        machineInfo = () => ({ dataEncryptionKey: 'WRAPPED-MACHINE-KEY', metadataVersion: 0, daemonState: null, daemonStateVersion: 0 });
+        await start();
+        expect((await fetch(url('/lan/machine'))).status).toBe(403);
+    });
+
+    it('is absent on a daemon that does not expose its machine record', async () => {
+        await start();
+        expect((await fetch(url('/lan/machine'), signed('/lan/machine'))).status).toBe(404);
+    });
+});
+
+describe('lanServer machine rpc route', () => {
+    it('forwards a token+account-proof machine rpc and returns its encrypted result', async () => {
+        const calls: Array<{ method: string; params: string }> = [];
+        machineRpcHandler = async (request) => {
+            calls.push(request);
+            return { ok: true, result: 'CIPHER-RESULT' };
+        };
+        await start();
+        const token = await getToken();
+        const res = await fetch(url('/lan/rpc'), signed('/lan/rpc', { token, body: { method: 'bash', params: 'CIPHER-PARAMS' } }));
+        expect(res.status).toBe(200);
+        expect(await res.json()).toMatchObject({ v: LAN_PROTOCOL_VERSION, result: 'CIPHER-RESULT' });
+        expect(calls).toEqual([{ method: 'bash', params: 'CIPHER-PARAMS' }]);
+    });
+
+    it('requires the machine token and the account proof', async () => {
+        machineRpcHandler = async () => ({ ok: true, result: 'CIPHER-RESULT' });
+        await start();
+        const token = await getToken();
+        const body = { method: 'bash', params: 'CIPHER-PARAMS' };
+        expect((await fetch(url('/lan/rpc'), signed('/lan/rpc', { body }))).status).toBe(401);
+        expect((await fetch(url('/lan/rpc'), {
+            method: 'POST',
+            headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' },
+            body: JSON.stringify(body),
+        })).status).toBe(403);
+    });
+
+    it('refuses a method name that could address another scope or is malformed', async () => {
+        machineRpcHandler = async () => ({ ok: true, result: 'CIPHER-RESULT' });
+        await start();
+        const token = await getToken();
+        for (const method of ['machine-1:bash', '', 'x'.repeat(129)]) {
+            const res = await fetch(url('/lan/rpc'), signed('/lan/rpc', { token, body: { method, params: 'C' } }));
+            expect(res.status).toBe(400);
+        }
+        const missing = await fetch(url('/lan/rpc'), signed('/lan/rpc', { token, body: { method: 'bash' } }));
+        expect(missing.status).toBe(400);
+    });
+
+    it('is absent on a daemon that does not forward machine rpcs', async () => {
+        await start();
+        const token = await getToken();
+        const res = await fetch(url('/lan/rpc'), signed('/lan/rpc', { token, body: { method: 'bash', params: 'C' } }));
+        expect(res.status).toBe(404);
+    });
+});
+
+describe('lanServer machine metadata route', () => {
+    it('forwards the encrypted metadata and expected version and returns the server-shaped ack', async () => {
+        const calls: Array<{ metadata: string; expectedVersion: number }> = [];
+        machineMetadataHandler = async (request) => {
+            calls.push(request);
+            return { result: 'success', version: request.expectedVersion + 1, metadata: request.metadata };
+        };
+        await start();
+        const token = await getToken();
+        const res = await fetch(url('/lan/machine/metadata'), signed('/lan/machine/metadata', {
+            token,
+            body: { metadata: 'CIPHER-METADATA', expectedVersion: 4 },
+        }));
+        expect(res.status).toBe(200);
+        expect(await res.json()).toMatchObject({
+            v: LAN_PROTOCOL_VERSION,
+            result: 'success',
+            version: 5,
+            metadata: 'CIPHER-METADATA',
+        });
+        expect(calls).toEqual([{ metadata: 'CIPHER-METADATA', expectedVersion: 4 }]);
+    });
+
+    it('requires the machine token and the account proof', async () => {
+        machineMetadataHandler = async (request) => ({ result: 'success', version: request.expectedVersion + 1, metadata: request.metadata });
+        await start();
+        const token = await getToken();
+        const body = { metadata: 'CIPHER-METADATA', expectedVersion: 1 };
+        expect((await fetch(url('/lan/machine/metadata'), signed('/lan/machine/metadata', { body }))).status).toBe(401);
+        expect((await fetch(url('/lan/machine/metadata'), {
+            method: 'POST',
+            headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' },
+            body: JSON.stringify(body),
+        })).status).toBe(403);
+    });
+
+    it('rejects a malformed body and is absent without a handler', async () => {
+        await start();
+        const token = await getToken();
+        // No handler wired: 404 comes first, matching every other optional route.
+        expect((await fetch(url('/lan/machine/metadata'), signed('/lan/machine/metadata', { token, body: { metadata: 'C', expectedVersion: 0 } }))).status).toBe(404);
+
+        machineMetadataHandler = async (request) => ({ result: 'success', version: request.expectedVersion + 1, metadata: request.metadata });
+        await server?.stop();
+        await start();
+        const freshToken = await getToken();
+        for (const body of [
+            { metadata: 'C' },
+            { metadata: 1, expectedVersion: 0 },
+            { metadata: 'C', expectedVersion: -1 },
+            { metadata: 'C', expectedVersion: 1.5 },
+        ]) {
+            const res = await fetch(url('/lan/machine/metadata'), signed('/lan/machine/metadata', { token: freshToken, body }));
+            expect(res.status).toBe(400);
+        }
     });
 });
