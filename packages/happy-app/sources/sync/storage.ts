@@ -65,7 +65,7 @@ import { LocalSettings, applyLocalSettings } from "./localSettings";
 import { Purchases, customerInfoToPurchases } from "./purchases";
 import { Profile } from "./profile";
 import { UserProfile, RelationshipUpdatedEvent } from "./friendTypes";
-import { loadSettings, loadLocalSettings, saveLocalSettings, saveSettings, loadPurchases, savePurchases, loadProfile, saveProfile, loadSessionDrafts, saveSessionDrafts, loadSessionPermissionModes, saveSessionPermissionModes, loadSessionModelModes, saveSessionModelModes, loadSessionMaxModes, saveSessionMaxModes, loadSessionServiceTiers, saveSessionServiceTiers, loadSessionProfileIds, saveSessionProfileIds, loadSessionSandboxIsolations, saveSessionSandboxIsolations, loadRelayEndpoints, saveRelayEndpoints, loadDeletedSessions, saveDeletedSessions, loadDeletedSessionUids, saveDeletedSessionUids, loadUnreadSessions, saveUnreadSessions } from "./persistence";
+import { loadSettings, loadLocalSettings, saveLocalSettings, saveSettings, loadPurchases, savePurchases, loadProfile, saveProfile, loadSessionDrafts, saveSessionDrafts, loadSessionPermissionModes, saveSessionPermissionModes, loadSessionModelModes, saveSessionModelModes, loadSessionMaxModes, saveSessionMaxModes, loadSessionServiceTiers, saveSessionServiceTiers, loadSessionProfileIds, saveSessionProfileIds, loadSessionSandboxIsolations, saveSessionSandboxIsolations, loadRelayEndpoints, saveRelayEndpoints, loadRelayRoutes, saveRelayRoutes, loadDeletedSessions, saveDeletedSessions, loadDeletedSessionUids, saveDeletedSessionUids, loadUnreadSessions, saveUnreadSessions } from "./persistence";
 import type { PermissionModeKey } from '@/components/PermissionModeSelector';
 import type { CustomerInfo } from './revenueCat/types';
 import React from "react";
@@ -198,6 +198,12 @@ interface StorageState {
      * still known when the server is down at the next cold start.
      */
     relayEndpoints: Record<string, RelayEndpoint>;
+    /**
+     * Named egress routes the relay offers to any recognized account. Global, not per account:
+     * the profile route picker unions these with what the known machines publish.
+     */
+    relayRoutes: string[];
+    setRelayRoutes: (routes: string[]) => void;
     /**
      * Where each machine said it can be reached on the local network, from the metadata it publishes.
      *
@@ -1090,6 +1096,7 @@ export const storage = create<StorageState>()((set, get) => {
         // (the derived session list lives in `sessionListViewDataLive`, not here)
         lanSightings: {},
         relayEndpoints: loadRelayEndpoints(),
+        relayRoutes: loadRelayRoutes(),
         lanEndpoints: {},
         candidateHealth: {},
         relayDirectory: {},
@@ -2345,6 +2352,14 @@ export const storage = create<StorageState>()((set, get) => {
         setRelayHubConnected: (connected) => set((state) => (
             state.relayHubConnected === connected ? state : { ...state, relayHubConnected: connected }
         )),
+        setRelayRoutes: (routes) => set((state) => {
+            const next = [...new Set(routes.map((name) => name.trim()).filter(Boolean))].sort();
+            if (next.length === state.relayRoutes.length && next.every((name, index) => name === state.relayRoutes[index])) {
+                return state;
+            }
+            saveRelayRoutes(next);
+            return { ...state, relayRoutes: next };
+        }),
         applyRelayEndpoint: (machineId, endpoint) => set((state) => reduceRelayEndpoint(state, machineId, endpoint) ?? state),
         applyLanEndpoint: (machineId, endpoint) => set((state) => reduceLanEndpoint(state, machineId, endpoint) ?? state),
         candidateSucceeded: (machineId, route, baseUrl) => set((state) => {
@@ -3297,6 +3312,11 @@ export function useRelayUnknownTags(): string[] {
 /** Whether the App's one relay connection is up. */
 export function useRelayHubConnected(): boolean {
     return storage((state) => state.relayHubConnected);
+}
+
+/** Named egress routes the relay offers to any recognized account. */
+export function useRelayRoutes(): string[] {
+    return storage(useShallow((state) => state.relayRoutes));
 }
 
 /** Public relay routes per machine id; presence means the machine published one. */

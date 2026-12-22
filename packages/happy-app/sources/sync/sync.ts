@@ -51,6 +51,7 @@ import { decryptLanEntries } from './lan/history';
 import { SessionReadScheduler } from './sessionReadScheduler';
 import { openLanSocket, type LanSocketHandle } from './lan/socket';
 import { RelayHub, relayHubUrl, type HubMachine, type SocketLike } from './lan/relayHub';
+import { fetchRelayRoutes } from './relayRoutes';
 import type { RelayDirectoryEntry } from './lan/relayDirectory';
 import { normalizeChannelPriority, pickChannel } from './lan/channelOrder';
 import { federationKeysFor } from './lan/federationKeys';
@@ -1287,6 +1288,7 @@ class Sync {
                     // relay's origin; the hub must follow it rather than stay on the built-in
                     // default it connected to while no machine had said anything.
                     this.ensureRelayHub();
+                    void this.refreshRelayRoutes();
                 }
                 if (state.localSettings.channelPriority !== previous.localSettings.channelPriority) {
                     // The relay being switched on or off is the hub's lifetime, not just a filter.
@@ -9074,6 +9076,8 @@ class Sync {
     private relayHubWatch: (() => void) | null = null;
     /** The relay address the current hub was opened for, so a new one is a new connection. */
     private relayHubEndpoint: string | null = null;
+    /** One route-list read at a time; the triggers below are bursty (endpoints, hub, editor). */
+    private relayRoutesRefreshInFlight: Promise<void> | null = null;
     /** Each machine's relay tag — the relay's name for it — derived from its key. */
     private machineTags = new Map<string, string>();
     /** Profile-vault publication: debounced so settings/machine bursts produce one snapshot. */
@@ -9646,10 +9650,45 @@ class Sync {
         this.scheduleProfileVaultPublish(0);
     };
 
+    /**
+     * Read the relay's named egress routes for this account.
+     *
+     * Global across accounts, authenticated with the account signing key. Cached in storage so a
+     * cold start with the relay unreachable still offers the routes it learned before.
+     */
+    refreshRelayRoutes = async (): Promise<void> => {
+        if (!this.credentials?.secret) {
+            return;
+        }
+        if (this.relayRoutesRefreshInFlight) {
+            return this.relayRoutesRefreshInFlight;
+        }
+        const task = (async () => {
+            try {
+                const relayUrl = relayOriginFrom(storage.getState().relayEndpoints);
+                const accountSigningSecret = decodeBase64(this.credentials.secret, 'base64url');
+                const routes = await fetchRelayRoutes({ relayUrl, accountSigningSecret });
+                storage.getState().setRelayRoutes(routes);
+                log.log(`🧭 relay routes: ${routes.join(', ') || '(none)'}`);
+            } catch (error) {
+                log.log(`🧭 relay routes fetch failed: ${String(error)}`);
+            }
+        })();
+        this.relayRoutesRefreshInFlight = task;
+        try {
+            await task;
+        } finally {
+            if (this.relayRoutesRefreshInFlight === task) {
+                this.relayRoutesRefreshInFlight = null;
+            }
+        }
+    };
+
     async deriveRelayRoutes(): Promise<void> {
         // Derived regardless of whether the channel is switched on: the routes are what the daemons
         // published, and switching a channel on later must not need a new read to build them.
         const relayUrl = relayOriginFrom(storage.getState().relayEndpoints);
+        void this.refreshRelayRoutes();
         // The hub is the relay *connection*: it comes up whether or not this device can name a
         // machine yet, because the relay naming them is the point — and a cold start learns both
         // halves independently.
@@ -9755,6 +9794,9 @@ class Sync {
         });
         const statusWatch = hub.onStatus((connected) => {
             storage.getState().setRelayHubConnected(connected);
+            if (connected) {
+                void this.refreshRelayRoutes();
+            }
         });
         const vaultWatch = hub.onVaultUpdated(() => {
             // Any publisher can move a snapshot — including an older App that omitted daemon
