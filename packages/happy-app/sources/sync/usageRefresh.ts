@@ -182,8 +182,13 @@ export function providerEntriesFromDocument(
     if (!document) return [];
     const entries: ProviderUsageEntry[] = [];
     for (const profile of profiles) {
-        const entry = document.profiles[profile.profileId]?.entry;
+        const record = document.profiles[profile.profileId];
+        const entry = record?.entry;
         if (!entry) continue;
+        // A document record is a reading of one credential/profile snapshot. After the profile's
+        // auth, route or endpoint changes, keep the old reading hidden until the new signature
+        // has been refreshed instead of showing another account's plan.
+        if (record.signature !== providerProfileSignature([profile])) continue;
         if (entry.profileId && entry.profileId !== profile.profileId) continue;
         if (entry.harness !== profile.harness) continue;
         entries.push(entry);
