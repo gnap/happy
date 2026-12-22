@@ -19,6 +19,8 @@ import { isBun, isNode } from '@/utils/runtime';
 import { RpcHandlerManager } from './rpc/RpcHandlerManager';
 import type { SessionLifecycleResult, RestartSessionResult, RestartProfileAsk } from '../daemon/types';
 import { legacyLifecycleEnabled } from '../daemon/legacySurface';
+import type { ProviderUsageRequest, ProviderUsageResponse } from '@/usage/providerUsage';
+import type { UsageActivityRequest, UsageActivityResponse } from '@/usage/usageActivity';
 
 /** How long a best-effort daemon-state write may take before the caller moves on. */
 const DAEMON_STATE_WRITE_TIMEOUT_MS = 2000;
@@ -186,6 +188,8 @@ type MachineRpcHandlers = {
     /** Stop a session and keep it, marked archived. */
     archiveSession: (sessionId: string) => SessionLifecycleResult;
     restartSession: (sessionId: string, sandboxConfig?: any, requiresDesktop?: boolean, expectGeneration?: number, mode?: 'wait' | 'accept', profile?: RestartProfileAsk) => Promise<RestartSessionResult>;
+    getProviderUsage: (request: ProviderUsageRequest) => Promise<ProviderUsageResponse>;
+    getUsageActivity: (request: UsageActivityRequest) => Promise<UsageActivityResponse>;
     requestShutdown: () => void;
 }
 
@@ -216,6 +220,8 @@ export class ApiMachineClient {
         deleteSession,
         archiveSession,
         restartSession,
+        getProviderUsage,
+        getUsageActivity,
         requestShutdown
     }: MachineRpcHandlers) {
         // Register spawn session handler
@@ -435,6 +441,16 @@ export class ApiMachineClient {
                 logger.debug(`[API MACHINE] restartSession: ${sessionId} — error:`, err);
             });
             return { success: true, accepted: true, stage: 'scheduled', ref: sessionId, phase: 'Restarting' };
+        });
+
+        // Register provider plan-usage handler. The caller sends only authenticated harness
+        // profiles; secrets stay inside the encrypted machine RPC and are never logged here.
+        this.rpcHandlerManager.registerHandler('getProviderUsage', async (params: any) => {
+            return await getProviderUsage(params as ProviderUsageRequest);
+        });
+
+        this.rpcHandlerManager.registerHandler('getUsageActivity', async (params: any) => {
+            return await getUsageActivity(params as UsageActivityRequest);
         });
 
         // Register stop daemon handler

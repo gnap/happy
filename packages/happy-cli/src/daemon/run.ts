@@ -79,6 +79,8 @@ import { ENDPOINT_PROTOCOL_VERSION, startEndpointPublisher, type EndpointPublish
 import { startRelayClient, type RelayClientHandle } from './relay/relayClient';
 import { fetchRelayRoutes } from './relay/routesApi';
 import { createProfileVaultClient, vaultIdOf, type ProfileVaultClient, type VaultProfile } from './profileVault';
+import { getProviderUsage } from '@/usage/providerUsage';
+import { getUsageActivity } from '@/usage/usageActivity';
 import { loadLocalRoutes, reconcileLocalRoutes } from './proxy/routes';
 import type { ProxyRoute } from './proxy/transport';
 import { directoryRows, type DirectorySession } from './relay/directory';
@@ -5993,6 +5995,25 @@ export async function startDaemon(): Promise<void> {
       deleteSession,
       archiveSession,
       restartSession,
+      getProviderUsage: async (request) => {
+        const encryption = credentials.encryption;
+        return await getProviderUsage(request, {
+          happyHomeDir: configuration.happyHomeDir,
+          relayUrl: configuration.relayUrl ?? process.env.HAPPY_RELAY_URL ?? null,
+          ...(encryption.type === 'dataKey'
+            ? {
+                machineKey: encryption.machineKey,
+                accountSigningPublicKey: encryption.signPublicKey,
+              }
+            : {}),
+        });
+      },
+      getUsageActivity: async (request) => {
+        return await getUsageActivity(request, {
+          token: credentials.token,
+          serverUrl: configuration.serverUrl,
+        });
+      },
       requestShutdown: () => requestShutdown('happy-app')
     });
 
