@@ -523,13 +523,16 @@ export function startRelay(options: RelayOptions): RelayHandle {
      * `x-happy-client-version` rides every LAN request for observation only, and the relay answers
      * the preflight itself: omitting it here fails the whole relayed channel on desktop even when
      * the daemon behind it would allow the header. A header that is never required must still be
-     * allowed.
+     * allowed. `if-none-match` is the directory revalidation: the App sends it once it holds an
+     * etag, and a preflight that does not name it turns every revalidation into `Load failed` —
+     * the client then runs on a directory it can never refresh.
      */
     const CORS = {
         'access-control-allow-origin': '*',
         'access-control-allow-headers':
             'authorization,content-type,x-happy-client-version,x-happy-proof-nonce,x-happy-proof-at,x-happy-proof-signature,'
-            + 'x-happy-account-pub,x-happy-account-at,x-happy-account-sig,x-happy-daemon-pub,x-happy-daemon-at,x-happy-daemon-sig',
+            + 'x-happy-account-pub,x-happy-account-at,x-happy-account-sig,x-happy-daemon-pub,x-happy-daemon-at,x-happy-daemon-sig,'
+            + 'if-none-match',
         'access-control-allow-methods': 'GET,POST,PUT,DELETE,OPTIONS',
         'access-control-expose-headers': 'etag',
         'access-control-max-age': '600',

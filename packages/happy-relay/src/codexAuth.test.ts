@@ -218,7 +218,7 @@ describe('relay codex auth documents', () => {
     });
 
     it('authorizes codex refresh leases with daemon proof', async () => {
-        const server = relay(25);
+        const server = relay();
         const port = server.port;
         const account = nacl.sign.keyPair();
         const daemon = nacl.sign.keyPair();
