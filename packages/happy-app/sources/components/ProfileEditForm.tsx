@@ -12,7 +12,7 @@ import {
     type ProfileAgentChoice,
 } from '@/sync/profileUtils';
 import { EnvironmentVariablesList } from '@/components/EnvironmentVariablesList';
-import { useAllMachines } from '@/sync/storage';
+import { useAllMachines, useRelayRoutes } from '@/sync/storage';
 import { sync } from '@/sync/sync';
 import { collectProxyRoutes, DIRECT_ROUTE } from '@/sync/proxyRoutes';
 import { nativeMenuAnchor, showNativeMenuOrFallback, type NativeMenuItem } from '@/utils/nativeMenu';
@@ -116,14 +116,18 @@ export function ProfileEditForm({
     // A route the relay defines and the machine serves on a fixed port. The name is the whole
     // profile-side contract.
     const [proxyRoute, setProxyRoute] = React.useState(profile.proxyRoute ?? '');
-    // The names the known machines publish. The profile is account-level, so this is a union:
-    // which of them a given session can actually use is decided on that machine, and refused
-    // there rather than approximated here.
+    // The names the relay offers to this account, unioned with what the known machines publish.
+    // The profile is account-level, so which of them a given session can actually use is decided
+    // on that machine, and refused there rather than approximated here.
     const machines = useAllMachines();
+    const relayRoutes = useRelayRoutes();
     const knownRoutes = React.useMemo(
-        () => collectProxyRoutes(machines, profile.proxyRoute),
-        [machines, profile.proxyRoute],
+        () => collectProxyRoutes(machines, profile.proxyRoute, relayRoutes),
+        [machines, profile.proxyRoute, relayRoutes],
     );
+    React.useEffect(() => {
+        void sync.refreshRelayRoutes();
+    }, []);
     // The list stays collapsed until asked for: it is a choice, not a menu to read every time.
     const [routePickerOpen, setRoutePickerOpen] = React.useState(false);
 

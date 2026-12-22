@@ -246,6 +246,29 @@ export function saveRelayEndpoints(endpoints: Record<string, RelayEndpoint>) {
     mmkv.set('relay-endpoints', JSON.stringify(endpoints));
 }
 
+/**
+ * Route names the relay offers, cached so the profile route picker can show them at a cold start
+ * before (or without) a fresh relay round trip.
+ */
+export function loadRelayRoutes(): string[] {
+    const raw = mmkv.getString('relay-routes');
+    if (raw) {
+        try {
+            const parsed = JSON.parse(raw) as unknown;
+            if (Array.isArray(parsed)) {
+                return parsed.filter((name): name is string => typeof name === 'string' && name.trim().length > 0);
+            }
+        } catch (e) {
+            console.error('Failed to parse relay routes', e);
+        }
+    }
+    return [];
+}
+
+export function saveRelayRoutes(routes: string[]) {
+    mmkv.set('relay-routes', JSON.stringify(routes));
+}
+
 
 export function loadNewSessionDraft(): NewSessionDraft | null {
     const raw = mmkv.getString(NEW_SESSION_DRAFT_KEY);
