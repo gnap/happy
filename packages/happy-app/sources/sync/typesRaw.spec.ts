@@ -1613,6 +1613,30 @@ describe('Zod Transform - WOLOG Content Normalization', () => {
             });
         });
 
+        it('attaches context-only usage carried on a session envelope', () => {
+            const normalized = normalizeRawMessage('db-env-usage-ctx', null, 1, {
+                role: 'session',
+                content: {
+                    id: 'env-usage-ctx',
+                    time: 1,
+                    role: 'agent',
+                    turn: 'turn-1',
+                    usage: {
+                        context_size: 14692,
+                        context_window_tokens: 1048576,
+                    },
+                    ev: { t: 'text', text: 'tick' }
+                }
+            } as any);
+
+            expect(normalized?.role).toBe('agent');
+            expect(normalized?.usage).toMatchObject({
+                input_tokens: 0,
+                contextSize: 14692,
+                context_window_tokens: 1048576,
+            });
+        });
+
         it('normalizes a safeguard fallback envelope to an event row', () => {
             const normalized = normalizeRawMessage('db-safeguard-1', null, 1, {
                 role: 'session',

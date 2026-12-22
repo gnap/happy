@@ -851,7 +851,15 @@ function toEnvelopeUsage(raw: z.infer<typeof sessionUsagePayloadSchema>): UsageD
     const inputTokens = raw.input_tokens ?? raw.inputTokens;
     const cacheCreation = raw.cache_creation_input_tokens ?? raw.cacheCreationInputTokens;
     const cacheRead = raw.cache_read_input_tokens ?? raw.cacheReadInputTokens;
-    if (inputTokens === undefined && cacheCreation === undefined && cacheRead === undefined) {
+    const contextSize = raw.contextSize ?? raw.context_size;
+    const contextWindowTokens = raw.context_window_tokens ?? raw.contextWindowTokens;
+    if (
+        inputTokens === undefined
+        && cacheCreation === undefined
+        && cacheRead === undefined
+        && contextSize === undefined
+        && contextWindowTokens === undefined
+    ) {
         return undefined;
     }
     const outputTokens = raw.output_tokens ?? raw.outputTokens;
@@ -863,8 +871,8 @@ function toEnvelopeUsage(raw: z.infer<typeof sessionUsagePayloadSchema>): UsageD
         ...(typeof outputTokens === 'number' && outputTokens > 0 ? { output_tokens: outputTokens } : {}),
         cache_creation_input_tokens: cacheCreation,
         cache_read_input_tokens: cacheRead,
-        contextSize: raw.contextSize ?? raw.context_size,
-        context_window_tokens: raw.context_window_tokens ?? raw.contextWindowTokens,
+        contextSize,
+        context_window_tokens: contextWindowTokens,
         cache_creation: raw.cache_creation,
         ...(raw.model ? { model: raw.model } : {}),
         ...((raw.model_key ?? raw.modelKey) ? { model_key: raw.model_key ?? raw.modelKey } : {}),
