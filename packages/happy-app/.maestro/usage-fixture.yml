@@ -1,0 +1,46 @@
+appId: ${APP_ID}
+---
+# Opens the new Settings › Usage fixture on the dev-loop simulator.
+- stopApp
+- launchApp:
+    stopApp: true
+- extendedWaitUntil:
+    visible:
+      id: "home-account-pill"
+    timeout: 120000
+- tapOn:
+    id: "home-settings"
+- waitForAnimationToEnd
+- scrollUntilVisible:
+    element:
+      id: "settings-developer-tools"
+    direction: DOWN
+    timeout: 30000
+- tapOn:
+    id: "settings-developer-tools"
+- waitForAnimationToEnd
+- scrollUntilVisible:
+    element:
+      id: "dev-usage"
+    direction: DOWN
+    timeout: 30000
+- tapOn:
+    id: "dev-usage"
+- extendedWaitUntil:
+    visible:
+      id: "usage-screen"
+    timeout: 30000
+- assertVisible:
+    id: "usage-activity-card"
+- assertVisible:
+    id: "usage-account-codex-work"
+- scrollUntilVisible:
+    element:
+      id: "usage-account-claude-anthropic"
+    direction: DOWN
+    timeout: 30000
+- assertVisible:
+    id: "usage-account-claude-anthropic"
+- assertVisible:
+    id: "usage-account-agy-personal"
+- takeScreenshot: "usage-page"

@@ -526,10 +526,12 @@ export async function machineRpcAt(
     method: string,
     params: string,
     proof?: Record<string, string>,
+    timeoutMs?: number,
 ): Promise<string> {
     const response = await request(`${baseUrl}/lan/rpc`, {
         method: 'POST',
         token,
+        timeoutMs,
         headers: { 'content-type': 'application/json', ...(proof ?? {}) },
         body: JSON.stringify({ method, params }),
     });

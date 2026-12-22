@@ -1,7 +1,10 @@
-import { AuthCredentials } from '@/auth/tokenStorage';
+import type { AuthCredentials } from '@/auth/tokenStorage';
 import { backoff } from '@/utils/time';
 import { getServerUrl } from './serverConfig';
 import { fetchWithTimeout } from '@/utils/fetchWithTimeout';
+import { SNAPSHOT_KEYS } from './usageSnapshotKeys';
+
+export { SNAPSHOT_KEYS };
 
 export interface UsageDataPoint {
     timestamp: number;
@@ -100,26 +103,6 @@ export interface UsageKeyDisplay {
     labelKey: string;
     source: UsageSource;
 }
-
-/**
- * Cursor quota fields are snapshots of current billing-cycle state, not incremental counters.
- * Summing them across multiple data points (e.g. multiple session starts per day) gives
- * inflated values. Use max instead so the displayed value approximates the latest reading.
- */
-export const SNAPSHOT_KEYS = new Set([
-    // new CLI key names (wip source)
-    'plan_requests_used',
-    'plan_requests_remaining',
-    'plan_requests_limit',
-    'on_demand_cents',
-    'on_demand_limit',
-    'on_demand_remaining',
-    // legacy CLI key names (installed binary)
-    'plan_used',
-    'plan_limit',
-    'on_demand_used_cents',
-    'on_demand_limit_cents',
-]);
 
 /**
  * Precomputed aggregate keys sent alongside their components (e.g. tokens.total =

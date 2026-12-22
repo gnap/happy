@@ -7576,7 +7576,12 @@ class Sync {
      * server's `rpc-call` forwards the same bytes. A machine that refuses ends the carry (the
      * server would be asking the same machine by another road); silence moves to the next channel.
      */
-    async machineRpc<R, A>(machineId: string, method: string, params: A): Promise<R> {
+    async machineRpc<R, A>(
+        machineId: string,
+        method: string,
+        params: A,
+        options?: { timeoutMs?: number },
+    ): Promise<R> {
         const machineEncryption = this.encryption.getMachineEncryption(machineId);
         if (!machineEncryption) {
             throw new Error(`Machine encryption not found for ${machineId}`);
@@ -7587,7 +7592,14 @@ class Sync {
             operation: 'machineRpc',
             proof: { operation: 'machine-rpc', target: machineId },
             run: async (baseUrl, token, proof) => {
-                const answer = await machineRpcAt(baseUrl, token, method, encryptedParams, proof ?? undefined);
+                const answer = await machineRpcAt(
+                    baseUrl,
+                    token,
+                    method,
+                    encryptedParams,
+                    proof ?? undefined,
+                    options?.timeoutMs,
+                );
                 return await machineEncryption.decryptRaw(answer) as R;
             },
             onServer: async () => await apiSocket.machineRPC<R, A>(machineId, method, params),

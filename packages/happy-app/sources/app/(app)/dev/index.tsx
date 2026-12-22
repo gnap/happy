@@ -355,6 +355,13 @@ export default function DevScreen() {
                     testID="dev-composer-stop"
                 />
                 <Item
+                    title="Usage Page"
+                    subtitle="Annual activity grid, provider accounts and plan windows"
+                    icon={<Ionicons name="stats-chart-outline" size={28} color="#007AFF" />}
+                    onPress={() => router.push('/dev/usage')}
+                    testID="dev-usage"
+                />
+                <Item
                     title="Select Text"
                     subtitle="Read-only selectable text card"
                     icon={<Ionicons name="text-outline" size={28} color="#007AFF" />}
