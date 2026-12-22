@@ -75,14 +75,33 @@ export function authenticatedProviderProfiles(profiles: readonly AIBackendProfil
                 harness: 'codex',
                 environmentVariables: getProfileEnvironmentVariables(profile),
             });
-        } else if (profile.agyConfig?.auth && (agent === 'agy' || agent === 'gemini' || agent === undefined)) {
-            result.push({
-                profileId: profile.id,
-                harness: 'agy',
-                environmentVariables: getProfileEnvironmentVariables(profile),
-            });
-        } else if (agent === 'claude' || agent === undefined) {
-            const environmentVariables = getProfileEnvironmentVariables(profile);
+            continue;
+        }
+        const environmentVariables = getProfileEnvironmentVariables(profile);
+        if (
+            profile.agyConfig?.auth
+                ? (agent === 'agy' || agent === 'gemini' || agent === undefined)
+                : (agent === 'agy' || agent === 'gemini')
+        ) {
+            const usesApiCredentials = Boolean(
+                profile.agyConfig?.apiKey?.trim()
+                || profile.agyConfig?.baseUrl?.trim()
+                || environmentVariables.GEMINI_API_KEY?.trim()
+                || environmentVariables.GOOGLE_GEMINI_BASE_URL?.trim()
+                || environmentVariables.AGY_ADC_AUTH?.trim(),
+            );
+            // An Agy subscription is either a packaged Google login in the profile or the
+            // machine's native Antigravity login (an Agy profile with only a route, no API key).
+            if (profile.agyConfig?.auth || !usesApiCredentials) {
+                result.push({
+                    profileId: profile.id,
+                    harness: 'agy',
+                    environmentVariables,
+                });
+            }
+            continue;
+        }
+        if (agent === 'claude' || agent === undefined) {
             const oauthToken = environmentVariables.CLAUDE_CODE_OAUTH_TOKEN?.trim();
             const usesApiCredentials = Boolean(
                 profile.anthropicConfig?.authToken?.trim()

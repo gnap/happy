@@ -37,14 +37,22 @@ describe('authenticatedProviderProfiles', () => {
                 compatibility: { claude: false, codex: false, cursor: false, gemini: false, agy: true },
                 agyConfig: { apiKey: 'gemini-key' },
             }),
+            profile({
+                id: 'agy-local',
+                compatibility: { claude: false, codex: false, cursor: false, gemini: false, agy: true },
+                environmentVariables: [{ name: 'HAPPY_PROXY_ROUTE', value: 'Relay Direct' }],
+                proxyRoute: 'Relay Direct',
+            }),
         ];
         const selected = authenticatedProviderProfiles(profiles);
         expect(selected.map((entry) => [entry.profileId, entry.harness])).toEqual([
             ['codex-login', 'codex'],
             ['agy-login', 'agy'],
+            ['agy-local', 'agy'],
         ]);
         expect(selected[0]!.environmentVariables.CODEX_AUTH_ACCOUNT_ID).toBe('acct-1');
         expect(selected[1]!.environmentVariables.AGY_AUTH_JSON).toBeTruthy();
+        expect(selected[2]!.environmentVariables.HAPPY_PROXY_ROUTE).toBe('Relay Direct');
     });
 
     it('merges repeated provider readings from two machines by freshness', () => {
