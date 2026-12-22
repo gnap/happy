@@ -823,26 +823,39 @@ async function fetchAgyProviderUsage(
     const sourceEnv = context.env ?? process.env;
     const expanded = expandedProfileEnv(profile.environmentVariables, sourceEnv);
     const auth = readProfileAgyAuth({ ...sourceEnv, ...expanded } as Record<string, string | undefined>);
-    if (!auth) return null;
-
-    const geminiDir = writeProfileAgyAuth(
-        context.happyHomeDir,
-        safeSessionKey('agy', profile.profileId),
-        auth,
+    const usesApiCredentials = Boolean(
+        (expanded.GEMINI_API_KEY ?? '').trim()
+        || (expanded.GOOGLE_GEMINI_BASE_URL ?? '').trim()
+        || (expanded.AGY_ADC_AUTH ?? '').trim(),
     );
+    if (!auth && usesApiCredentials) return null;
+
     // Follow the profile's route: the account probe leaves from the same egress the profile
     // chose. The relay hop can take tens of seconds, hence the dedicated Agy timeout.
     const childEnv = buildProviderChildEnv(expanded, baseProcessEnv(), context.happyHomeDir);
     delete childEnv.GEMINI_API_KEY;
     delete childEnv.GOOGLE_GEMINI_BASE_URL;
     delete childEnv.AGY_ADC_AUTH;
-    childEnv.AGY_CLI_FORCE_FILE_TOKEN_STORAGE = '1';
 
-    const result = await runAgyUsage(
-        resolveAntigravityPath(),
-        [`--gemini_dir=${geminiDir}`, 'usage', '--output-format', 'json'],
-        childEnv,
-    );
+    let args: string[];
+    if (auth) {
+        const geminiDir = writeProfileAgyAuth(
+            context.happyHomeDir,
+            safeSessionKey('agy', profile.profileId),
+            auth,
+        );
+        childEnv.AGY_CLI_FORCE_FILE_TOKEN_STORAGE = '1';
+        args = [`--gemini_dir=${geminiDir}`, 'usage', '--output-format', 'json'];
+    } else {
+        // A profile without a packaged login uses the machine's native Antigravity login, the
+        // same path an Agy session takes when it runs without --gemini_dir.
+        delete childEnv.AGY_CLI_FORCE_FILE_TOKEN_STORAGE;
+        delete childEnv.AGY_AUTH_JSON;
+        delete childEnv.AGY_AUTH_SAVED_AT;
+        args = ['usage', '--output-format', 'json'];
+    }
+
+    const result = await runAgyUsage(resolveAntigravityPath(), args, childEnv);
     if (result.code !== 0) {
         logger.debug(`[provider-usage] agy usage failed code=${result.code ?? 'null'}: ${result.stderr.trim().slice(-500)}`);
         return null;
@@ -873,7 +886,7 @@ async function fetchAgyProviderUsage(
         logger.debug('[provider-usage] agy usage response had no windows');
         return null;
     }
-    const metadata = agyTokenMetadata(auth.tokenJson);
+    const metadata = auth ? agyTokenMetadata(auth.tokenJson) : {};
 
     return {
         providerId: `agy:${profile.profileId}`,
