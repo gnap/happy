@@ -29,7 +29,7 @@ import { buildUsageOverview, type UsageOverviewModel } from '@/components/usage/
 const REFRESH_INTERVAL_MS = 60_000;
 const NOW_TICK_MS = 30_000;
 const HISTORY_DAYS = 365;
-const PROVIDER_RPC_TIMEOUT_MS = 45_000;
+const PROVIDER_RPC_TIMEOUT_MS = 65_000;
 const ACTIVITY_RPC_TIMEOUT_MS = 25_000;
 const UNSUPPORTED_MACHINE_COOLDOWN_MS = 10 * 60_000;
 const FAILED_MACHINE_COOLDOWN_MS = 30_000;
