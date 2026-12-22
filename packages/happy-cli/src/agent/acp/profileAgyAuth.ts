@@ -71,12 +71,49 @@ export function profileAgyGeminiDir(happyHomeDir: string, sessionKey: string): s
     return join(happyHomeDir, 'agy', safe, 'gemini');
 }
 
+/** Whether two unified token files describe the same Google login. */
+function sameAgyLogin(current: string, incoming: string): boolean {
+    try {
+        const readIdentity = (raw: string): { email?: string; refresh?: string } | null => {
+            const parsed = JSON.parse(raw) as {
+                id_token_email?: unknown;
+                email?: unknown;
+                token?: { refresh_token?: unknown };
+            };
+            const email = typeof parsed.id_token_email === 'string'
+                ? parsed.id_token_email
+                : typeof parsed.email === 'string'
+                    ? parsed.email
+                    : undefined;
+            const refresh = typeof parsed.token?.refresh_token === 'string' && parsed.token.refresh_token.length > 0
+                ? parsed.token.refresh_token
+                : undefined;
+            if (!email && !refresh) return null;
+            return { ...(email ? { email } : {}), ...(refresh ? { refresh } : {}) };
+        };
+        const a = readIdentity(current);
+        const b = readIdentity(incoming);
+        if (!a || !b) return false;
+        if (a.email && b.email && a.email !== b.email) return false;
+        if (a.refresh && b.refresh) return a.refresh === b.refresh;
+        if (a.email && b.email) return a.email === b.email;
+        return false;
+    } catch {
+        return false;
+    }
+}
+
 /**
  * Writes the login into the session's Gemini directory and returns the path to pass as
- * `--gemini_dir`. Antigravity refreshes the token file itself; `savedAt` only lets a newer
- * profile sign-in replace a stale file.
+ * `--gemini_dir`. Antigravity refreshes the token file itself; a fresh file from the same
+ * account is kept so that refresh is not thrown away, while a different account (or an
+ * unusable file) is replaced even if its mtime is newer.
  */
-export function writeProfileAgyAuth(happyHomeDir: string, sessionKey: string, auth: ProfileAgyAuth): string {
+export function writeProfileAgyAuth(
+    happyHomeDir: string,
+    sessionKey: string,
+    auth: ProfileAgyAuth,
+): string {
     const geminiDir = profileAgyGeminiDir(happyHomeDir, sessionKey);
     const cliDir = join(geminiDir, 'antigravity-cli');
     mkdirSync(cliDir, { recursive: true, mode: 0o700 });
@@ -87,7 +124,7 @@ export function writeProfileAgyAuth(happyHomeDir: string, sessionKey: string, au
         if (existsSync(tokenPath)) {
             const current = readFileSync(tokenPath, 'utf8');
             const fresh = statSync(tokenPath).mtimeMs >= auth.savedAt - 2_000;
-            if (isUsableAgyAuth(current) && fresh) {
+            if (isUsableAgyAuth(current) && fresh && sameAgyLogin(current, auth.tokenJson)) {
                 shouldWrite = false;
             }
         }

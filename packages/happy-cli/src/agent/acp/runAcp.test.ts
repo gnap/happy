@@ -15,7 +15,8 @@ const mocks = vi.hoisted(() => {
     getPresence: vi.fn(() => ({ thinking: false, thinkingAt: 0, startedAt: 0 })),
     sendSessionProtocolMessage: vi.fn(),
     sendSessionEvent: vi.fn(),
-    updateMetadata: vi.fn(),
+    updateMetadata: vi.fn((..._args: any[]) => Promise.resolve()),
+    updateSubagent: vi.fn(),
     sendSessionDeath: vi.fn(),
     flush: vi.fn(async () => {}),
     close: vi.fn(async () => {}),
@@ -1205,6 +1206,73 @@ describe('runAcp', () => {
     } finally {
       if (previous === undefined) delete process.env.HAPPY_LOCAL_FIRST;
       else process.env.HAPPY_LOCAL_FIRST = previous;
+    }
+  });
+
+  it('applies a profile carried by user messages and restarts the ACP backend only when it changes', async () => {
+    const savedEnv = {
+      GEMINI_API_KEY: process.env.GEMINI_API_KEY,
+      GOOGLE_GEMINI_BASE_URL: process.env.GOOGLE_GEMINI_BASE_URL,
+      AGY_CLI_FORCE_FILE_TOKEN_STORAGE: process.env.AGY_CLI_FORCE_FILE_TOKEN_STORAGE,
+    };
+    delete process.env.GEMINI_API_KEY;
+    delete process.env.GOOGLE_GEMINI_BASE_URL;
+    delete process.env.AGY_CLI_FORCE_FILE_TOKEN_STORAGE;
+
+    try {
+      const runPromise = runAcp({
+        credentials: { token: 'token', encryption: { type: 'legacy', secret: new Uint8Array(32) } },
+        agentName: 'agy',
+        command: 'agy',
+        args: ['acp'],
+      });
+
+      await vi.waitFor(() => {
+        expect(mocks.getUserMessageHandler()).toBeTypeOf('function');
+      });
+      expect(mocks.backendState.startSessionCalls).toBe(1);
+
+      mocks.getUserMessageHandler()!({
+        role: 'user',
+        content: { type: 'text', text: 'First prompt' },
+        meta: { profileId: 'profile-a', environmentVariables: { GEMINI_API_KEY: 'key-a' } },
+      });
+      await vi.waitFor(() => {
+        expect(mocks.backendState.prompts).toHaveLength(1);
+      });
+      expect(process.env.GEMINI_API_KEY).toBe('key-a');
+      expect(mocks.backendState.startSessionCalls).toBe(2);
+
+      // The App repeats the active profile on every message; the unchanged profile must not
+      // replace the backend again.
+      mocks.getUserMessageHandler()!({
+        role: 'user',
+        content: { type: 'text', text: 'Second prompt' },
+        meta: { profileId: 'profile-a', environmentVariables: { GEMINI_API_KEY: 'key-a' } },
+      });
+      await vi.waitFor(() => {
+        expect(mocks.backendState.prompts).toHaveLength(2);
+      });
+      expect(mocks.backendState.startSessionCalls).toBe(2);
+
+      mocks.getUserMessageHandler()!({
+        role: 'user',
+        content: { type: 'text', text: 'Third prompt' },
+        meta: { profileId: 'profile-b', environmentVariables: { GEMINI_API_KEY: 'key-b' } },
+      });
+      await vi.waitFor(() => {
+        expect(mocks.backendState.prompts).toHaveLength(3);
+      });
+      expect(process.env.GEMINI_API_KEY).toBe('key-b');
+      expect(mocks.backendState.startSessionCalls).toBe(3);
+
+      await mocks.getKillHandler()!();
+      await runPromise;
+    } finally {
+      for (const [key, value] of Object.entries(savedEnv)) {
+        if (value === undefined) delete process.env[key];
+        else process.env[key] = value;
+      }
     }
   });
 });

@@ -344,6 +344,7 @@ export function startToolCall(
     toolName: displayName,
     kind: toolKindStr,
     description: descriptionStr,
+    status: typeof update.status === 'string' ? update.status : undefined,
     args: args as Record<string, unknown>,
     callId: toolCallId,
   });
@@ -495,6 +496,15 @@ export function handleToolCallUpdate(
       startToolCall(toolCallId, toolKind, update, ctx, 'tool_call_update');
     } else {
       logger.debug(`[AcpBackend] Tool call ${toolCallId} already tracked, status: ${status}`);
+      // A provider can announce a call before it is runnable (Antigravity emits tool_call with
+      // status in_progress, then immediately pending while it asks for permission, then
+      // in_progress again once approved). Report the status transition so listeners can tell a
+      // blocked call from one that is actually executing.
+      ctx.emit({
+        type: 'event',
+        name: 'tool-status',
+        payload: { callId: toolCallId, status },
+      });
     }
   } else if (status === 'completed') {
     // cursor-agent ACP sends result in rawOutput; fall back to content for other agents

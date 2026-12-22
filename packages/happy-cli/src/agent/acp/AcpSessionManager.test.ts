@@ -397,3 +397,245 @@ describe('AcpSessionManager id consistency', () => {
     expect(isCuid(secondStart.turn!)).toBe(true);
   });
 });
+
+describe('AcpSessionManager usage updates', () => {
+  it('attaches usage to the next envelope and to turn-end', () => {
+    const mapper = new AcpSessionManager({ agentName: 'agy' });
+    mapper.startTurn();
+    const first = {
+      used: 12618,
+      size: 1048576,
+      inputTokens: 12276,
+      outputTokens: 342,
+      cacheReadTokens: 0,
+      cacheWriteTokens: 0,
+      thoughtTokens: 249,
+      totalTokens: 12618,
+    };
+
+    expect(mapper.mapMessage({ type: 'event', name: 'usage_update', payload: first })).toHaveLength(0);
+    mapper.mapMessage({ type: 'model-output', textDelta: 'hello' });
+    const flushed = mapper.flushText();
+    expect(flushed).toHaveLength(1);
+    expect(flushed[0].usage).toEqual({
+      input_tokens: 12276,
+      output_tokens: 342,
+      cache_read_input_tokens: 0,
+      cache_creation_input_tokens: 0,
+      context_size: 12618,
+      context_window_tokens: 1048576,
+    });
+
+    const final = {
+      ...first,
+      used: 14692,
+      inputTokens: 30385,
+      outputTokens: 600,
+      cacheReadTokens: 11740,
+      totalTokens: 42725,
+    };
+    mapper.mapMessage({ type: 'event', name: 'usage_update', payload: final });
+    const ended = mapper.endTurn('completed');
+    const turnEnd = ended.find((envelope) => envelope.ev.t === 'turn-end');
+    expect(turnEnd).toBeDefined();
+    if (turnEnd?.ev.t === 'turn-end') {
+      expect(turnEnd.ev.usage).toEqual({
+        input_tokens: 30385,
+        output_tokens: 600,
+        cache_read_input_tokens: 11740,
+        cache_creation_input_tokens: 0,
+        context_size: 14692,
+        context_window_tokens: 1048576,
+      });
+    }
+  });
+
+  it('resets turn usage when a new turn starts', () => {
+    const mapper = new AcpSessionManager({ agentName: 'agy' });
+    mapper.startTurn();
+    mapper.mapMessage({
+      type: 'event',
+      name: 'usage_update',
+      payload: { used: 10, size: 100, inputTokens: 5, outputTokens: 2 },
+    });
+    mapper.endTurn('completed');
+    mapper.startTurn();
+    const ended = mapper.endTurn('completed');
+    const turnEnd = ended.find((envelope) => envelope.ev.t === 'turn-end');
+    expect(turnEnd?.ev.t).toBe('turn-end');
+    if (turnEnd?.ev.t === 'turn-end') {
+      expect(turnEnd.ev.usage).toBeUndefined();
+    }
+  });
+});
+
+describe('AcpSessionManager Antigravity sub-agents', () => {
+  const conversationId = '90b22caa-a5ca-43ec-a6b6-b7aaad72c42a';
+
+  it('maps invoke_subagent to a Task with a canonical subagent stream id', () => {
+    const updates: Array<{ id: string; taskCall?: string; status: string; description: string }> = [];
+    const mapper = new AcpSessionManager({
+      agentName: 'agy',
+      onSubagent: (record) => updates.push(record),
+    });
+    const turn = mapper.startTurn()[0];
+
+    const invoke = mapper.mapMessage({
+      type: 'tool-call',
+      callId: 'call_10926906972789751361',
+      toolName: 'Run invoke_subagent',
+      kind: 'other',
+      status: 'in_progress',
+      args: {
+        Model: 'inherit',
+        Prompt: 'Count directory entries',
+        Role: 'Directory Entry Counter',
+        TypeName: 'research',
+      },
+    });
+
+    expect(invoke.map((envelope) => envelope.ev.t)).toEqual(['tool-call-start', 'start']);
+    const taskStart = invoke[0];
+    const subagentStart = invoke[1];
+    expect(taskStart.turn).toBe(turn.turn);
+    if (taskStart.ev.t !== 'tool-call-start') throw new Error('expected Task tool call');
+    expect(taskStart.ev.name).toBe('Task');
+    expect(taskStart.ev.title).toBe('Directory Entry Counter');
+    expect(taskStart.ev.args).toMatchObject({
+      description: 'Directory Entry Counter',
+      prompt: 'Count directory entries',
+      subagent_type: 'research',
+    });
+    expect(taskStart.ev.args).not.toHaveProperty('model');
+    expect(isCuid(taskStart.ev.call)).toBe(true);
+    expect(subagentStart.subagent).toBe(taskStart.ev.call);
+    expect(subagentStart.taskCall).toBe(taskStart.ev.call);
+    expect(subagentStart.ev).toEqual({ t: 'start', title: 'Directory Entry Counter' });
+    expect(updates).toEqual([expect.objectContaining({
+      id: taskStart.ev.call,
+      taskCall: taskStart.ev.call,
+      description: 'Directory Entry Counter',
+      agentType: 'research',
+      prompt: 'Count directory entries',
+      status: 'running',
+    })]);
+
+    // The spawn notification itself completes while the child runs; keep the Task card open.
+    const spawnResult = mapper.mapMessage({
+      type: 'tool-result',
+      callId: 'call_10926906972789751361',
+      toolName: 'other',
+      result: undefined,
+    });
+    expect(spawnResult).toHaveLength(0);
+
+    const childCallId = `${conversationId}:call_16830249674281354758`;
+    const childStart = mapper.mapMessage({
+      type: 'tool-call',
+      callId: childCallId,
+      toolName: 'ls -1Ap /Users/gnap/Projects/MyAgents',
+      kind: 'execute',
+      status: 'pending',
+      args: {
+        CommandLine: 'ls -1Ap /Users/gnap/Projects/MyAgents',
+        WaitMsBeforeAsync: 5000,
+        toolSummary: 'List directory entries including hidden',
+      },
+    });
+    expect(childStart).toHaveLength(1);
+    expect(childStart[0].subagent).toBe(taskStart.ev.call);
+    expect(childStart[0].taskCall).toBe(taskStart.ev.call);
+    if (childStart[0].ev.t !== 'tool-call-start') throw new Error('expected child tool call');
+    expect(childStart[0].ev.name).toBe('CursorBash');
+    expect(childStart[0].ev.title).toBe('List directory entries including hidden');
+    expect(childStart[0].ev.args).toMatchObject({
+      command: 'ls -1Ap /Users/gnap/Projects/MyAgents',
+      description: 'List directory entries including hidden',
+    });
+
+    const childEnd = mapper.mapMessage({
+      type: 'tool-result',
+      callId: childCallId,
+      toolName: 'execute',
+      result: { output: 'AGENTS.md\npackages\n', exit_code: 0 },
+    });
+    expect(childEnd).toHaveLength(1);
+    expect(childEnd[0].subagent).toBe(taskStart.ev.call);
+    if (childEnd[0].ev.t !== 'tool-call-end') throw new Error('expected child tool end');
+    expect(childEnd[0].ev.call).toBe(childStart[0].ev.call);
+    expect(childEnd[0].ev.result).toBe('AGENTS.md\npackages');
+
+    const ended = mapper.endTurn('completed');
+    expect(ended.map((envelope) => envelope.ev.t)).toEqual(['stop', 'tool-call-end', 'turn-end']);
+    expect(ended[0].subagent).toBe(taskStart.ev.call);
+    expect(ended[0].taskCall).toBe(taskStart.ev.call);
+    if (ended[1].ev.t !== 'tool-call-end') throw new Error('expected Task tool end');
+    expect(ended[1].ev.call).toBe(taskStart.ev.call);
+    expect(updates.at(-1)?.status).toBe('completed');
+  });
+
+  it('marks a failed spawn as failed and closes its Task card', () => {
+    const updates: Array<{ status: string }> = [];
+    const mapper = new AcpSessionManager({
+      agentName: 'antigravity',
+      onSubagent: (record) => updates.push(record),
+    });
+    mapper.startTurn();
+    const invoke = mapper.mapMessage({
+      type: 'tool-call',
+      callId: 'call_spawn',
+      toolName: 'Run invoke_subagent',
+      kind: 'other',
+      status: 'in_progress',
+      args: { Prompt: 'Work', Role: 'Helper', TypeName: 'research' },
+    });
+    const taskStart = invoke.find((envelope) => envelope.ev.t === 'tool-call-start');
+    if (!taskStart || taskStart.ev.t !== 'tool-call-start') throw new Error('expected Task tool call');
+
+    const failed = mapper.mapMessage({
+      type: 'tool-result',
+      callId: 'call_spawn',
+      toolName: 'other',
+      result: { error: 'spawn failed', status: 'failed' },
+    });
+    expect(failed.map((envelope) => envelope.ev.t)).toEqual(['stop', 'tool-call-end']);
+    expect(failed[0].subagent).toBe(taskStart.ev.call);
+    if (failed[1].ev.t !== 'tool-call-end') throw new Error('expected Task tool end');
+    expect(failed[1].ev.call).toBe(taskStart.ev.call);
+    expect(updates.at(-1)?.status).toBe('failed');
+
+    const ended = mapper.endTurn('completed');
+    expect(ended.map((envelope) => envelope.ev.t)).toEqual(['turn-end']);
+  });
+
+  it('keeps the same call id between an Antigravity command and its result', () => {
+    const mapper = new AcpSessionManager({ agentName: 'agy' });
+    mapper.startTurn();
+    const start = mapper.mapMessage({
+      type: 'tool-call',
+      callId: 'call_5682364176516018965',
+      toolName: 'sleep 8; echo BG_DONE',
+      kind: 'execute',
+      status: 'in_progress',
+      args: {
+        CommandLine: 'sleep 8; echo BG_DONE',
+        WaitMsBeforeAsync: 1000,
+        NotificationTimeoutSeconds: 30,
+        toolSummary: 'Background sleep echo test',
+      },
+    })[0];
+    const end = mapper.mapMessage({
+      type: 'tool-result',
+      callId: 'call_5682364176516018965',
+      toolName: 'execute',
+      result: { output: 'Duration: 8s\nBG_DONE\n', exit_code: 0 },
+    })[0];
+
+    if (start.ev.t !== 'tool-call-start' || end.ev.t !== 'tool-call-end') {
+      throw new Error('expected matched command events');
+    }
+    expect(start.ev.name).toBe('CursorBash');
+    expect(end.ev.call).toBe(start.ev.call);
+    expect(end.ev.result).toBe('Duration: 8s\nBG_DONE');
+  });
+});

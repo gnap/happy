@@ -9,11 +9,13 @@ import { AcpBackend, type AcpPermissionHandler } from './AcpBackend';
 import { AcpCursorBackend } from './AcpCursorBackend';
 import { DefaultTransport } from '@/agent/transport';
 import { AcpSessionManager } from './AcpSessionManager';
+import { AntigravityBackgroundTasks } from './antigravityTasks';
+import { reconcileSubagentRecords } from '@/api/subagents';
 import type { SessionEnvelope } from '@slopus/happy-wire';
 import { logger } from '@/ui/logger';
 import { MessageQueue2 } from '@/utils/MessageQueue2';
 import { hashObject } from '@/utils/deterministicJson';
-import { Credentials, readSettings, writeSessionPidFile, removeSessionPidFile } from '@/persistence';
+import { Credentials, readSettings, writeSessionPidFile, removeSessionPidFile, getProfileEnvironmentVariables } from '@/persistence';
 import { initialMachineMetadata } from '@/daemon/run';
 import { createSessionMetadata } from '@/utils/createSessionMetadata';
 import { setupOfflineReconnection } from '@/utils/setupOfflineReconnection';
@@ -24,7 +26,20 @@ import { startHappyServer } from '@/claude/utils/startHappyServer';
 import { createMemoryServiceBridge, memoryInstructionsForSession, memoryScopeInputForSession } from '@/memory/tools';
 import { projectPath } from '@/projectPath';
 import { configuration } from '@/configuration';
-import { applyNetworkProxyPolicy, networkProxySettled, resetNetworkProxyPolicy } from '@/utils/networkProxy';
+import {
+  applyNetworkProxyPolicy,
+  networkProxySettled,
+  profileEnvChanged,
+  reassertNetworkProxy,
+  resetNetworkProxyPolicy,
+  stripNetworkProxyKeys,
+} from '@/utils/networkProxy';
+import {
+  applyProfileEnvToProcess,
+  initialProfileIdFromEnv,
+  isProfileManagedEnvKey,
+  mergeProfileIntoEnv,
+} from '@/utils/profileEnv';
 import { readProfileAgyAuth, writeProfileAgyAuth } from './profileAgyAuth';
 import { BasePermissionHandler, type PermissionResult } from '@/utils/BasePermissionHandler';
 import { connectionState } from '@/utils/serverConnectionErrors';
@@ -284,6 +299,11 @@ type AcpSwitchMode = {
   permissionMode?: string;
   model?: string | null;
   effort?: string | null;
+  /** Profile fields only when this message states them. */
+  profileId?: string | null;
+  profileIdProvided?: boolean;
+  profileEnvironmentVariables?: Record<string, string>;
+  profileProxyViaRelay?: boolean;
 };
 
 type AcpSelectableOption = {
@@ -610,6 +630,27 @@ export async function runAcp(opts: RunAcpOptions): Promise<void> {
   const sessionTag = opts.resumeSessionTag?.trim() || randomUUID();
   connectionState.setBackend(opts.agentName);
 
+  // The environment the daemon gave this process is the baseline a cleared profile returns to,
+  // and the snapshot the first message is compared against (the App resends the active profile).
+  const spawnProfileEnv: Record<string, string> = {};
+  for (const [key, value] of Object.entries(process.env)) {
+    if (value !== undefined && isProfileManagedEnvKey(key)) {
+      spawnProfileEnv[key] = value;
+    }
+  }
+  for (const key of (process.env.HAPPY_PROFILE_ENV_KEYS ?? '').split(',')) {
+    const name = key.trim();
+    const value = name ? process.env[name] : undefined;
+    if (name && value !== undefined) {
+      spawnProfileEnv[name] = value;
+    }
+  }
+  let currentProfileId: string | null = initialProfileIdFromEnv() ?? null;
+  let currentProfileEnv: Record<string, string> = { ...spawnProfileEnv };
+  let currentViaRelay: boolean | null = process.env.HAPPY_PROXY_VIA_RELAY === undefined
+    ? null
+    : process.env.HAPPY_PROXY_VIA_RELAY === '1';
+
   // A profile's route has to be in this process's environment before the agent is spawned: the
   // agent inherits it, and a profile that selected a route must not dial the model directly.
   applyNetworkProxyPolicy({}, { label: sessionTag });
@@ -618,8 +659,13 @@ export async function runAcp(opts: RunAcpOptions): Promise<void> {
   // A profile's Antigravity Google login travels as the unified token JSON. Materialise it into
   // a per-session Gemini directory and point `agy acp` at it; the profile credential is the whole
   // login, so any inherited Gemini API key is removed so ACP does not prefer it.
+  const baseBackendArgs = opts.args ?? [];
   let agyBackendArgs: string[] | undefined;
-  if (opts.agentName === 'agy' || opts.agentName === 'antigravity') {
+  const configureAntigravityAuth = (): boolean => {
+    if (opts.agentName !== 'agy' && opts.agentName !== 'antigravity') {
+      return false;
+    }
+    const previousArgs = agyBackendArgs;
     const agyAuth = readProfileAgyAuth(process.env);
     if (agyAuth) {
       const geminiDir = writeProfileAgyAuth(configuration.happyHomeDir, sessionTag, agyAuth);
@@ -627,10 +673,15 @@ export async function runAcp(opts: RunAcpOptions): Promise<void> {
       delete process.env.GOOGLE_GEMINI_BASE_URL;
       delete process.env.AGY_ADC_AUTH;
       process.env.AGY_CLI_FORCE_FILE_TOKEN_STORAGE = '1';
-      agyBackendArgs = [`--gemini_dir=${geminiDir}`, ...(opts.args ?? [])];
+      agyBackendArgs = [`--gemini_dir=${geminiDir}`, ...baseBackendArgs];
       logger.info(`[${opts.agentName}] Google login — gemini dir at ${geminiDir}`);
+    } else {
+      delete process.env.AGY_CLI_FORCE_FILE_TOKEN_STORAGE;
+      agyBackendArgs = undefined;
     }
-  }
+    return JSON.stringify(previousArgs) !== JSON.stringify(agyBackendArgs);
+  };
+  configureAntigravityAuth();
 
   const api = await ApiClient.create(opts.credentials);
   const settings = await readSettings();
@@ -721,6 +772,8 @@ export async function runAcp(opts: RunAcpOptions): Promise<void> {
 
   let session: ApiSessionClient;
   let permissionHandler: GenericAcpPermissionHandler;
+  /** Re-seeds Antigravity activity state after local-first adoption (see below). */
+  let resetAntigravityState: ((target: ApiSessionClient) => void) | null = null;
   // Forward reference so onSessionSwap can re-register the callback on the new session.
   let userMessageHandler: ((message: UserMessage) => void) | null = null;
   /**
@@ -780,6 +833,7 @@ export async function runAcp(opts: RunAcpOptions): Promise<void> {
       }
       reportSessionToDaemon(newSession.sessionId);
       startLanSocket();
+      resetAntigravityState?.(newSession);
       if (reportToDaemonInterval === null) {
         reportToDaemonInterval = setInterval(() => reportSessionToDaemon(session.sessionId), 60_000);
       }
@@ -792,8 +846,61 @@ export async function runAcp(opts: RunAcpOptions): Promise<void> {
     reportToDaemonInterval = setInterval(() => reportSessionToDaemon(session.sessionId), 60_000);
   }
 
+  const isAntigravity = opts.agentName === 'agy' || opts.agentName === 'antigravity';
+  const publishSubagent = (record: import('./AcpSessionManager').AcpSubagentSnapshot) => {
+    session.updateSubagent({
+      id: record.id,
+      ...(record.taskCall !== undefined ? { taskCall: record.taskCall } : {}),
+      ...(record.agentType !== undefined ? { agentType: record.agentType } : {}),
+      ...(record.prompt !== undefined ? { prompt: record.prompt } : {}),
+      ...(record.startModel !== undefined ? { startModel: record.startModel } : {}),
+      ...(record.model !== undefined ? { model: record.model } : {}),
+      description: record.description,
+      status: record.status,
+      startedAt: record.startedAt,
+      updatedAt: record.updatedAt,
+    });
+  };
+
   permissionHandler = new GenericAcpPermissionHandler(session, opts.agentName, () => currentPermissionMode);
-  const sessionManager = new AcpSessionManager();
+  const sessionManager = new AcpSessionManager({
+    agentName: opts.agentName,
+    onSubagent: publishSubagent,
+  });
+  const antigravityBackgroundTasks = isAntigravity
+    ? new AntigravityBackgroundTasks((tasks) => {
+        session.updateAgentState((state) => ({ ...state, backgroundTasks: tasks }));
+      })
+    : null;
+
+  if (isAntigravity) {
+    // A fresh process owns neither the previous process's background commands nor its running
+    // sub-agents. Settled sub-agent history is kept; still-running records become interrupted.
+    // The same reset runs again after local-first adoption because the real client's server state
+    // replaces the pending row's state; active local work is republished after the reset.
+    resetAntigravityState = (target) => {
+      target.updateAgentState((state) => ({
+        ...state,
+        backgroundTasks: antigravityBackgroundTasks?.tasks() ?? [],
+        subagents: reconcileSubagentRecords(state.subagents),
+      }));
+      for (const record of sessionManager.activeSubagentRecords()) {
+        target.updateSubagent({
+          id: record.id,
+          ...(record.taskCall !== undefined ? { taskCall: record.taskCall } : {}),
+          ...(record.agentType !== undefined ? { agentType: record.agentType } : {}),
+          ...(record.prompt !== undefined ? { prompt: record.prompt } : {}),
+          ...(record.startModel !== undefined ? { startModel: record.startModel } : {}),
+          ...(record.model !== undefined ? { model: record.model } : {}),
+          description: record.description,
+          status: record.status,
+          startedAt: record.startedAt,
+          updatedAt: record.updatedAt,
+        });
+      }
+    };
+    resetAntigravityState(session);
+  }
   const messageQueue = new MessageQueue2<AcpSwitchMode>((mode) => hashObject(mode));
   let currentPermissionMode: string | undefined = initialPermissionMode;
   let currentModel: string | null | undefined = initialModel ?? undefined;
@@ -844,19 +951,21 @@ export async function runAcp(opts: RunAcpOptions): Promise<void> {
     }
   }
 
-  const backendOptions = {
-    agentName: opts.agentName,
-    cwd: process.cwd(),
-    command: opts.command!,
-    args: agyBackendArgs ?? opts.args ?? [],
-    mcpServers,
-    permissionHandler,
-    transportHandler: defaultTransport,
-    verbose,
+  const backendFactory = () => {
+    const backendOptions = {
+      agentName: opts.agentName,
+      cwd: process.cwd(),
+      command: opts.command!,
+      args: agyBackendArgs ?? opts.args ?? [],
+      mcpServers,
+      permissionHandler,
+      transportHandler: defaultTransport,
+      verbose,
+    };
+    return opts.agentName === 'cursor'
+      ? new AcpCursorBackend(backendOptions)
+      : new AcpBackend(backendOptions);
   };
-  const backendFactory = () => opts.agentName === 'cursor'
-    ? new AcpCursorBackend(backendOptions)
-    : new AcpBackend(backendOptions);
 
   let backend = opts.backend ?? backendFactory();
 
@@ -1090,6 +1199,19 @@ export async function runAcp(opts: RunAcpOptions): Promise<void> {
       logAcp('muted', `Outgoing raw backend message from ${opts.agentName}: ${formatUnknownForConsole(msg, ACP_RAW_PREVIEW_CHARS)}`);
     }
 
+    if (antigravityBackgroundTasks) {
+      if (msg.type === 'tool-call') {
+        antigravityBackgroundTasks.noteToolCall(msg.callId, msg.args, msg.status);
+      } else if (msg.type === 'tool-result') {
+        antigravityBackgroundTasks.noteToolResult(msg.callId);
+      } else if (msg.type === 'event' && msg.name === 'tool-status') {
+        const payload = msg.payload as { callId?: unknown; status?: unknown } | null | undefined;
+        if (payload && typeof payload.callId === 'string' && typeof payload.status === 'string') {
+          antigravityBackgroundTasks.noteStatus(payload.callId, payload.status);
+        }
+      }
+    }
+
     if (msg.type === 'event' && msg.name === 'available_commands') {
       const commands = msg.payload as { name: string; description?: string }[];
       const commandNames = commands.map((c) => c.name);
@@ -1235,7 +1357,7 @@ export async function runAcp(opts: RunAcpOptions): Promise<void> {
       }
     }
 
-    if (msg.type === 'tool-call' || msg.type === 'model-output') {
+    if (msg.type === 'tool-call' || msg.type === 'model-output' || (msg.type === 'event' && msg.name === 'tool-status')) {
       // Any activity from the agent extends the turn deadline so long-running
       // sub-tasks (e.g. Task sub-agents) don't hit the static TURN_TIMEOUT_MS.
       extendTurnTimeout();
@@ -1274,6 +1396,110 @@ export async function runAcp(opts: RunAcpOptions): Promise<void> {
 
   backend.onMessage(onBackendMessage);
 
+  /**
+   * Applies a profile change carried by a user message.
+   *
+   * The ACP agent inherits its environment and command arguments when it spawns, so a profile
+   * that changes credentials, endpoint, proxy or the managed Antigravity login can only take
+   * effect on a fresh backend process. A profile that resolves to the same environment (the App
+   * repeats the active profile on every message) does not restart anything.
+   */
+  const applyProfileChangeIfNeeded = async (mode: AcpSwitchMode): Promise<void> => {
+    const profileIdProvided = mode.profileIdProvided === true;
+    const relayProvided = typeof mode.profileProxyViaRelay === 'boolean';
+    if (!profileIdProvided && mode.profileEnvironmentVariables === undefined && !relayProvided) {
+      reassertNetworkProxy();
+      return;
+    }
+
+    const messageProfileId = profileIdProvided ? (mode.profileId ?? null) : undefined;
+    let targetProfileId = profileIdProvided ? messageProfileId! : currentProfileId;
+    let targetEnv: Record<string, string> | undefined = mode.profileEnvironmentVariables;
+    if (profileIdProvided && targetProfileId !== null && (!targetEnv || Object.keys(targetEnv).length === 0)) {
+      try {
+        const currentSettings = await readSettings();
+        const profile = currentSettings.profiles.find((candidate) => candidate.id === targetProfileId);
+        if (profile) {
+          targetEnv = getProfileEnvironmentVariables(profile);
+        }
+      } catch (error) {
+        logger.debug(`[${opts.agentName}] Failed to resolve profile env from local settings:`, error);
+      }
+    }
+
+    const nextViaRelay = relayProvided ? mode.profileProxyViaRelay! : currentViaRelay;
+    const envBefore = currentProfileEnv;
+    let envChanged = false;
+    let viaRelayChanged = relayProvided && nextViaRelay !== currentViaRelay;
+    let applyTargetEnv: Record<string, string> | undefined;
+    let useSpawnBaseline = false;
+
+    if (profileIdProvided && targetProfileId === null) {
+      applyTargetEnv = spawnProfileEnv;
+      envChanged = profileEnvChanged(envBefore, spawnProfileEnv);
+      useSpawnBaseline = true;
+    } else if (targetEnv !== undefined) {
+      // Merged against the current environment, so dropping a key from the profile also drops it
+      // from the child (profileEnvChanged compares what the agent can actually see).
+      applyTargetEnv = mergeProfileIntoEnv(
+        stripNetworkProxyKeys(envBefore),
+        targetEnv,
+        process.env,
+      );
+      envChanged = profileEnvChanged(envBefore, applyTargetEnv);
+    }
+
+    if (envChanged || viaRelayChanged) {
+      if (useSpawnBaseline) {
+        await resetNetworkProxyPolicy();
+        applyProfileEnvToProcess(spawnProfileEnv);
+        currentProfileEnv = { ...spawnProfileEnv };
+      } else if (applyTargetEnv !== undefined) {
+        const policy = applyNetworkProxyPolicy(applyTargetEnv, {
+          viaRelay: nextViaRelay ?? undefined,
+          label: session.sessionId,
+        });
+        await policy.settled;
+        applyProfileEnvToProcess(policy.env);
+        currentProfileEnv = mergeProfileIntoEnv(
+          stripNetworkProxyKeys(currentProfileEnv),
+          policy.env,
+          process.env,
+        );
+      }
+      currentViaRelay = nextViaRelay;
+    }
+
+    if (profileIdProvided && messageProfileId !== currentProfileId) {
+      currentProfileId = messageProfileId ?? null;
+      session.updateMetadata((currentMetadata) => ({
+        ...currentMetadata,
+        profileId: currentProfileId,
+      })).catch((error) => logger.debug(`[${opts.agentName}] Failed to persist profileId to session metadata`, error));
+    }
+
+    if (envChanged || viaRelayChanged) {
+      configureAntigravityAuth();
+      if (!opts.backend) {
+        logger.debug(`[${opts.agentName}] Profile changed (${currentProfileId ?? 'none'}), restarting ACP backend`);
+        antigravityBackgroundTasks?.clear();
+        try {
+          backend.offMessage?.(onBackendMessage);
+          await backend.dispose();
+        } catch (error) {
+          logger.debug(`[${opts.agentName}] Failed to dispose backend for profile change:`, error);
+        }
+        backend = backendFactory();
+        backend.onMessage(onBackendMessage);
+        const restarted = await backend.startSession();
+        acpSessionId = restarted.sessionId;
+        memoryPreambleSent = false;
+        logger.debug(`[${opts.agentName}] Backend restarted for profile change (new session: ${acpSessionId})`);
+      }
+    }
+    reassertNetworkProxy();
+  };
+
   userMessageHandler = (message) => {
     if (!getUserMessageText(message)) {
       const keys = message?.content && typeof message.content === 'object' ? Object.keys(message.content).join(',') : 'n/a';
@@ -1297,10 +1523,25 @@ export async function runAcp(opts: RunAcpOptions): Promise<void> {
       logger.debug(`[${opts.agentName}] Requested ACP effort: ${currentEffort ?? 'null'}`);
     }
 
-    const mode = {
+    const metaProfileIdProvided = message.meta !== undefined
+      && Object.prototype.hasOwnProperty.call(message.meta, 'profileId');
+    const metaProfileId = metaProfileIdProvided
+      ? ((message.meta as { profileId?: string | null }).profileId ?? null)
+      : undefined;
+    const metaProfileEnv = message.meta?.environmentVariables
+      && Object.keys(message.meta.environmentVariables).length > 0
+      ? message.meta.environmentVariables
+      : undefined;
+    const metaProxyViaRelay = typeof message.meta?.proxyViaRelay === 'boolean'
+      ? message.meta.proxyViaRelay
+      : undefined;
+    const mode: AcpSwitchMode = {
       permissionMode: currentPermissionMode,
       model: currentModel,
       effort: currentEffort,
+      ...(metaProfileIdProvided ? { profileId: metaProfileId ?? null, profileIdProvided: true } : {}),
+      ...(metaProfileEnv ? { profileEnvironmentVariables: metaProfileEnv } : {}),
+      ...(metaProxyViaRelay !== undefined ? { profileProxyViaRelay: metaProxyViaRelay } : {}),
     };
     const isA2A = (message.meta as { origin?: string } | undefined)?.origin === 'a2a';
     if (isA2A) {
@@ -1411,6 +1652,17 @@ export async function runAcp(opts: RunAcpOptions): Promise<void> {
         throw new Error('ACP session is not started');
       }
 
+      try {
+        await applyProfileChangeIfNeeded(batch.mode);
+      } catch (error) {
+        logAcp('error', `Profile change failed for ${opts.agentName}: ${error instanceof Error ? error.message : String(error)}`);
+        sendEnvelopes(sessionManager.startTurn());
+        sendEnvelopes(sessionManager.endTurn('failed'));
+        await session.flush().catch(() => {});
+        session.sendSessionEvent({ type: 'ready' });
+        continue;
+      }
+
       logAcp('incoming', `Incoming prompt: ${formatUnknownForConsole(batch.message, ACP_EVENT_PREVIEW_CHARS)}`);
       logger.debug(`[${opts.agentName}] Sending turn-start and starting backend`);
       sendEnvelopes(sessionManager.startTurn());
@@ -1468,6 +1720,7 @@ export async function runAcp(opts: RunAcpOptions): Promise<void> {
           // agent stopped due to cancellation; dispose old backend and restart for next message
           backendStopped = false;
           // A cancelled turn is not a failed one: the App draws the stop state from this status.
+          antigravityBackgroundTasks?.clear();
           sendEnvelopes(sessionManager.endTurn('cancelled'));
           await session.flush().catch(() => {});
           try {
@@ -1484,6 +1737,7 @@ export async function runAcp(opts: RunAcpOptions): Promise<void> {
           logAcp('muted', `Backend restarted after cancellation (new session: ${acpSessionId})`);
           continue;
         }
+        antigravityBackgroundTasks?.clear();
         sendEnvelopes(sessionManager.endTurn('failed'));
         await session.flush();
         session.sendSessionEvent({ type: 'ready' });
@@ -1500,6 +1754,7 @@ export async function runAcp(opts: RunAcpOptions): Promise<void> {
     }
     clearInterval(textFlushInterval);
     reconnectionHandle?.cancel();
+    antigravityBackgroundTasks?.clear();
     clearPendingTurn(new Error('ACP runner shutting down'));
 
     try {

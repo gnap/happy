@@ -698,6 +698,23 @@ export type AgentState = {
    * the id that is displayed rather than by a second, provider-specific key.
    */
   subagents?: SubagentState[]
+  /**
+   * Background work that is not an addressable sub-agent (shell commands, monitors, wakeups).
+   * Matches the App's `AgentStateSchema.backgroundTasks`.
+   */
+  backgroundTasks?: Array<{
+    id: string
+    type: string
+    status: string
+    description: string
+    command?: string
+    agentType?: string
+    server?: string
+    tool?: string
+    name?: string
+    deadlineAt?: number
+    startedAt?: number
+  }>
   /** Latest known status of the session's /goal condition (mirrored from goal_status attachments), so a client can query it without replaying the event stream. */
   activeGoal?: {
     condition: string

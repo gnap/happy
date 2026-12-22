@@ -54,6 +54,8 @@ export interface ToolCallMessage {
   kind?: string;
   /** Human-readable description for display (e.g. the command string or file path). */
   description?: string;
+  /** ACP tool status when the call started (pending / in_progress). */
+  status?: string;
   args: Record<string, unknown>;
   callId: ToolCallId;
 }
