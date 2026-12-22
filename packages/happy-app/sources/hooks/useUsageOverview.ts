@@ -3,11 +3,12 @@
  * mounted.
  *
  * Channel ownership: the server owns Activity data and each daemon owns harness plan readings.
- * The App asks reachable machines over the existing machine RPC (LAN/relay first, server as one
- * channel among them, never the only road); `getUsageActivity` lets a daemon read the server data
- * on the App's behalf, with a direct server query kept only as a fallback when no machine can
- * carry it. The daemon coalesces/caches probes per profile, so this hook is only a visible-screen
- * trigger and machine heartbeat/store churn cannot restart polling.
+ * The shared snapshot lives in Relay KV account documents, coordinated with a single-writer lease
+ * (the same pattern as rotating profile refresh tokens). The lease holder queries one preferred
+ * daemon at a time — the profile's recorded owner first, then failover — writes the snapshot
+ * through the KV CAS, and releases; other devices read KV and wait for its `kv-updated` nudge
+ * instead of probing the same harnesses. Relay-disabled or old-relay devices fall back to the
+ * local single-daemon path and keep the snapshot in their local account-document replica.
  */
 import * as React from 'react';
 import { AppState } from 'react-native';
@@ -18,12 +19,34 @@ import { queryUsage, type UsageDataPoint } from '@/sync/apiUsage';
 import type { UsageActivityRequest, UsageActivityResponse } from '@/sync/usageActivity';
 import {
     authenticatedProviderProfiles,
-    mergeProviderUsageEntries,
     providerProfileSignature,
     type ProviderUsageEntry,
     type ProviderUsageRequest,
     type ProviderUsageResponse,
 } from '@/sync/providerUsage';
+import {
+    USAGE_ACTIVITY_DOCUMENT_LOGICAL_KEY,
+    PROVIDER_USAGE_DOCUMENT_LOGICAL_KEY,
+    acquireUsageLease,
+    activityNeedsRefresh,
+    buildUsageActivityDocument,
+    failedUsageActivityDocument,
+    mergeProviderUsageDocuments,
+    mergeUsageActivityDocuments,
+    newUsageLeaseId,
+    parseProviderUsageDocument,
+    parseUsageActivityDocument,
+    preferredActivityCandidates,
+    providerEntriesFromDocument,
+    providerUsageNeedsRefresh,
+    queryProviderUsageByOwner,
+    rebuildProviderUsageDocument,
+    releaseUsageLease,
+    usageMachineCandidates,
+    usageRefreshLeaseId,
+    type ProviderUsageFetchResult,
+} from '@/sync/usageRefresh';
+import { useAccountDocument } from '@/hooks/useAccountDocument';
 import { buildUsageOverview, type UsageOverviewModel } from '@/components/usage/usageModel';
 
 const REFRESH_INTERVAL_MS = 60_000;
@@ -33,6 +56,11 @@ const PROVIDER_RPC_TIMEOUT_MS = 65_000;
 const ACTIVITY_RPC_TIMEOUT_MS = 25_000;
 const UNSUPPORTED_MACHINE_COOLDOWN_MS = 10 * 60_000;
 const FAILED_MACHINE_COOLDOWN_MS = 30_000;
+/** Longer than the relay's 75s usage lease; a stale holder blocks waiting writers for one lease. */
+const USAGE_LEASE_WAIT_DEADLINE_MS = 80_000;
+const USAGE_LEASE_POLL_MS = 500;
+const USAGE_LEASE_RENEW_MS = 25_000;
+const USAGE_DOC_REFRESH_WAIT_MS = 5_000;
 
 function historyWindow(nowMs: number): { startTime: number; endTime: number } {
     const start = new Date(nowMs);
@@ -74,11 +102,21 @@ function isUnsupportedMachine(message: string): boolean {
         || lower.includes('status=404');
 }
 
-function presenceRank(presence: string | undefined): number {
-    if (presence === 'lan') return 0;
-    if (presence === 'relay') return 1;
-    if (presence === 'server') return 2;
-    return 3;
+function sleep(ms: number): Promise<void> {
+    return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+function setCooldown(
+    cooldowns: React.MutableRefObject<Map<string, number>>,
+    machineId: string,
+    message: string,
+): void {
+    cooldowns.current.set(
+        machineId,
+        Date.now() + (isUnsupportedMachine(message)
+            ? UNSUPPORTED_MACHINE_COOLDOWN_MS
+            : FAILED_MACHINE_COOLDOWN_MS),
+    );
 }
 
 export function useUsageOverview(): {
@@ -99,28 +137,59 @@ export function useUsageOverview(): {
         [providerProfiles],
     );
     const reachableMachineKey = React.useMemo(
-        () => machines
-            .filter((machine) => (presence[machine.id] ?? 'offline') !== 'offline')
+        () => usageMachineCandidates(machines, presence)
             .map((machine) => machine.id)
             .sort()
             .join(','),
         [machines, presence],
     );
 
-    const [providerEntries, setProviderEntries] = React.useState<ProviderUsageEntry[]>([]);
+    const providerDocument = useAccountDocument(PROVIDER_USAGE_DOCUMENT_LOGICAL_KEY, {
+        merge: mergeProviderUsageDocuments,
+    });
+    const activityDocument = useAccountDocument(USAGE_ACTIVITY_DOCUMENT_LOGICAL_KEY, {
+        merge: mergeUsageActivityDocuments,
+    });
+
+    const parsedProviderDocument = React.useMemo(
+        () => parseProviderUsageDocument(providerDocument.entry.payload),
+        [providerDocument.entry.payload],
+    );
+    const providerEntries = React.useMemo(
+        () => providerEntriesFromDocument(parsedProviderDocument, providerProfiles),
+        [parsedProviderDocument, providerProfiles],
+    );
+    const parsedActivityDocument = React.useMemo(
+        () => parseUsageActivityDocument(activityDocument.entry.payload),
+        [activityDocument.entry.payload],
+    );
+    const usagePoints = parsedActivityDocument?.points ?? [];
+
     const [providerLoading, setProviderLoading] = React.useState(true);
-    const [usagePoints, setUsagePoints] = React.useState<UsageDataPoint[]>([]);
     const [activityLoading, setActivityLoading] = React.useState(true);
     const [now, setNow] = React.useState(() => Date.now());
 
     const mountedRef = React.useRef(true);
+    const credentialsRef = React.useRef(auth.credentials);
+    credentialsRef.current = auth.credentials;
     const providerProfilesRef = React.useRef(providerProfiles);
+    providerProfilesRef.current = providerProfiles;
     const machinesRef = React.useRef(machines);
+    machinesRef.current = machines;
     const presenceRef = React.useRef(presence);
+    presenceRef.current = presence;
+    const providerDocumentRef = React.useRef(providerDocument);
+    providerDocumentRef.current = providerDocument;
+    const activityDocumentRef = React.useRef(activityDocument);
+    activityDocumentRef.current = activityDocument;
     const providerInFlightRef = React.useRef(false);
     const providerPendingRefreshRef = React.useRef(false);
+    const activityInFlightRef = React.useRef(false);
+    const activityPendingRefreshRef = React.useRef(false);
     const providerCooldownRef = React.useRef<Map<string, number>>(new Map());
     const activityCooldownRef = React.useRef<Map<string, number>>(new Map());
+    const providerContextKey = providerDocument.context?.vaultId ?? '';
+    const activityContextKey = activityDocument.context?.vaultId ?? '';
 
     React.useEffect(() => {
         mountedRef.current = true;
@@ -128,16 +197,6 @@ export function useUsageOverview(): {
             mountedRef.current = false;
         };
     }, []);
-
-    React.useEffect(() => {
-        providerProfilesRef.current = providerProfiles;
-    }, [providerProfiles]);
-    React.useEffect(() => {
-        machinesRef.current = machines;
-    }, [machines]);
-    React.useEffect(() => {
-        presenceRef.current = presence;
-    }, [presence]);
 
     React.useEffect(() => {
         const timer = setInterval(() => setNow(Date.now()), NOW_TICK_MS);
@@ -149,62 +208,169 @@ export function useUsageOverview(): {
             providerPendingRefreshRef.current = true;
             return;
         }
-        const profiles = providerProfilesRef.current;
-        if (profiles.length === 0) {
-            if (mountedRef.current) {
-                setProviderEntries([]);
-                setProviderLoading(false);
-            }
+        if (!credentialsRef.current) {
+            if (mountedRef.current) setProviderLoading(false);
             return;
         }
+        const profiles = providerProfilesRef.current;
+        if (profiles.length === 0) {
+            if (mountedRef.current) setProviderLoading(false);
+            return;
+        }
+        const doc = providerDocumentRef.current;
+        if (!doc.entry.loaded || !doc.context) return;
 
         providerInFlightRef.current = true;
         try {
-            const startedAt = Date.now();
-            const candidates = machinesRef.current.filter((machine) => {
-                if ((presenceRef.current[machine.id] ?? 'offline') === 'offline') return false;
-                const cooldownUntil = providerCooldownRef.current.get(machine.id) ?? 0;
-                return cooldownUntil <= startedAt;
-            });
+            const parsed = parseProviderUsageDocument(doc.getEntry().payload);
+            let stale = providerUsageNeedsRefresh(parsed, profiles, Date.now());
+            if (stale.length === 0) {
+                if (mountedRef.current) setProviderLoading(false);
+                return;
+            }
 
-            let incoming: ProviderUsageEntry[] = [];
-            await Promise.all(candidates.map(async (machine) => {
-                try {
-                    const value = await sync.machineRpc<ProviderUsageResponse | { error?: unknown }, ProviderUsageRequest>(
-                        machine.id,
-                        'getProviderUsage',
-                        { profiles },
-                        { timeoutMs: PROVIDER_RPC_TIMEOUT_MS },
-                    );
-                    if (isProviderUsageResponse(value)) {
-                        providerCooldownRef.current.delete(machine.id);
-                        incoming = incoming.concat(value.providers);
+            const candidates = usageMachineCandidates(machinesRef.current, presenceRef.current);
+            const hasUsableCandidate = candidates.some((candidate) =>
+                (providerCooldownRef.current.get(candidate.id) ?? 0) <= Date.now());
+            if (!hasUsableCandidate) {
+                if (mountedRef.current) setProviderLoading(false);
+                return;
+            }
+
+            const context = doc.context;
+            const relayUrl = doc.relayUrl;
+            let activeLease: {
+                id: string;
+                refreshId: string;
+                renew: ReturnType<typeof setInterval>;
+            } | null = null;
+            let fallback = !relayUrl;
+
+            if (relayUrl) {
+                const refreshId = await usageRefreshLeaseId({
+                    accountSigningSecret: context.accountSigningSecret,
+                    descriptor: `providers:${providerProfileSignature(profiles)}`,
+                });
+                const candidateLeaseId = newUsageLeaseId();
+                const deadline = Date.now() + USAGE_LEASE_WAIT_DEADLINE_MS;
+                let nextDocumentRefreshAt = 0;
+                while (true) {
+                    const lease = await acquireUsageLease({
+                        relayUrl,
+                        vaultId: context.vaultId,
+                        accountSigningSecret: context.accountSigningSecret,
+                        refreshId,
+                        leaseId: candidateLeaseId,
+                    });
+                    if (lease.kind === 'granted') {
+                        const leaseKeepalive = setInterval(() => {
+                            void acquireUsageLease({
+                                relayUrl,
+                                vaultId: context.vaultId,
+                                accountSigningSecret: context.accountSigningSecret,
+                                refreshId,
+                                leaseId: candidateLeaseId,
+                            }).catch(() => undefined);
+                        }, USAGE_LEASE_RENEW_MS);
+                        activeLease = { id: candidateLeaseId, refreshId, renew: leaseKeepalive };
+                        break;
+                    }
+                    if (lease.kind === 'held') {
+                        const at = Date.now();
+                        if (at >= deadline) break;
+                        if (at >= nextDocumentRefreshAt) {
+                            await doc.refresh();
+                            nextDocumentRefreshAt = at + USAGE_DOC_REFRESH_WAIT_MS;
+                            const fresh = parseProviderUsageDocument(doc.getEntry().payload);
+                            if (providerUsageNeedsRefresh(fresh, providerProfilesRef.current, Date.now()).length === 0) {
+                                if (mountedRef.current) setProviderLoading(false);
+                                return;
+                            }
+                        }
+                        await sleep(USAGE_LEASE_POLL_MS);
+                        continue;
+                    }
+                    fallback = true;
+                    break;
+                }
+                if (!activeLease && !fallback) {
+                    // Another device holds the refresh lease for its full lifetime; wait for the
+                    // next trigger rather than duplicating its probe.
+                    if (mountedRef.current) setProviderLoading(false);
+                    return;
+                }
+            }
+
+            try {
+                if (activeLease) {
+                    await doc.refresh();
+                    const latestParsed = parseProviderUsageDocument(doc.getEntry().payload);
+                    stale = providerUsageNeedsRefresh(latestParsed, providerProfilesRef.current, Date.now());
+                    if (stale.length === 0) {
+                        if (mountedRef.current) setProviderLoading(false);
                         return;
                     }
-                    const message = rpcErrorText(value);
-                    providerCooldownRef.current.set(
-                        machine.id,
-                        Date.now() + (isUnsupportedMachine(message)
-                            ? UNSUPPORTED_MACHINE_COOLDOWN_MS
-                            : FAILED_MACHINE_COOLDOWN_MS),
-                    );
-                } catch (error) {
-                    const message = error instanceof Error ? error.message : String(error);
-                    providerCooldownRef.current.set(
-                        machine.id,
-                        Date.now() + (isUnsupportedMachine(message)
-                            ? UNSUPPORTED_MACHINE_COOLDOWN_MS
-                            : FAILED_MACHINE_COOLDOWN_MS),
-                    );
                 }
-            }));
 
-            if (!mountedRef.current) return;
-            if (incoming.length > 0) {
-                // The daemon omits failed accounts; merge successful machines so two machines
-                // sharing one profile never produce two rows. A newer complete reading replaces
-                // the same provider id while older machines remain available as a fallback.
-                setProviderEntries((previous) => mergeProviderUsageEntries(previous, incoming));
+                const previous = parseProviderUsageDocument(doc.getEntry().payload);
+                const ownerByProfileId: Record<string, string | undefined> = {};
+                for (const profile of providerProfilesRef.current) {
+                    ownerByProfileId[profile.profileId] = previous?.profiles[profile.profileId]?.ownerMachineId;
+                }
+
+                const result = await queryProviderUsageByOwner({
+                    profiles: stale,
+                    ownerByProfileId,
+                    candidates,
+                    isOnCooldown: (machineId, at) =>
+                        (providerCooldownRef.current.get(machineId) ?? 0) > at,
+                    call: async (machineId, requestProfiles): Promise<ProviderUsageFetchResult> => {
+                        try {
+                            const value = await sync.machineRpc<
+                                ProviderUsageResponse | { error?: unknown },
+                                ProviderUsageRequest
+                            >(
+                                machineId,
+                                'getProviderUsage',
+                                { profiles: requestProfiles },
+                                { timeoutMs: PROVIDER_RPC_TIMEOUT_MS },
+                            );
+                            if (isProviderUsageResponse(value)) {
+                                providerCooldownRef.current.delete(machineId);
+                                return { kind: 'ok', providers: value.providers };
+                            }
+                            const message = rpcErrorText(value);
+                            setCooldown(providerCooldownRef, machineId, message);
+                            return { kind: 'error', message };
+                        } catch (error) {
+                            const message = error instanceof Error ? error.message : String(error);
+                            setCooldown(providerCooldownRef, machineId, message);
+                            return { kind: 'error', message };
+                        }
+                    },
+                });
+
+                const attemptedAt = Date.now();
+                const nextDocument = rebuildProviderUsageDocument({
+                    previous,
+                    profiles: providerProfilesRef.current,
+                    staleProfileIds: new Set(stale.map((profile) => profile.profileId)),
+                    served: result.served,
+                    attemptedAt,
+                });
+                await doc.save(nextDocument);
+                if (mountedRef.current) setProviderLoading(false);
+            } finally {
+                if (activeLease) {
+                    clearInterval(activeLease.renew);
+                    await releaseUsageLease({
+                        relayUrl: relayUrl!,
+                        vaultId: context.vaultId,
+                        accountSigningSecret: context.accountSigningSecret,
+                        refreshId: activeLease.refreshId,
+                        leaseId: activeLease.id,
+                    }).catch(() => false);
+                }
             }
         } finally {
             providerInFlightRef.current = false;
@@ -213,6 +379,194 @@ export function useUsageOverview(): {
                 providerPendingRefreshRef.current = false;
                 if (mountedRef.current) {
                     setTimeout(() => void loadProviders(), 0);
+                }
+            }
+        }
+    }, []);
+
+    const loadActivity = React.useCallback(async () => {
+        if (activityInFlightRef.current) {
+            activityPendingRefreshRef.current = true;
+            return;
+        }
+        if (!credentialsRef.current) {
+            if (mountedRef.current) setActivityLoading(false);
+            return;
+        }
+        const doc = activityDocumentRef.current;
+        if (!doc.entry.loaded || !doc.context) return;
+
+        activityInFlightRef.current = true;
+        try {
+            const requestWindow = historyWindow(Date.now());
+            const request: UsageActivityRequest = { ...requestWindow, groupBy: 'day' };
+            const windowKey = `${request.startTime}:${request.endTime}:${request.groupBy}`;
+            const parsed = parseUsageActivityDocument(doc.getEntry().payload);
+            if (!activityNeedsRefresh(parsed, windowKey, Date.now())) {
+                if (mountedRef.current) setActivityLoading(false);
+                return;
+            }
+
+            const context = doc.context;
+            const relayUrl = doc.relayUrl;
+            let activeLease: {
+                id: string;
+                refreshId: string;
+                renew: ReturnType<typeof setInterval>;
+            } | null = null;
+            let fallback = !relayUrl;
+
+            if (relayUrl) {
+                const refreshId = await usageRefreshLeaseId({
+                    accountSigningSecret: context.accountSigningSecret,
+                    descriptor: `activity:${windowKey}`,
+                });
+                const candidateLeaseId = newUsageLeaseId();
+                const deadline = Date.now() + USAGE_LEASE_WAIT_DEADLINE_MS;
+                let nextDocumentRefreshAt = 0;
+                while (true) {
+                    const lease = await acquireUsageLease({
+                        relayUrl,
+                        vaultId: context.vaultId,
+                        accountSigningSecret: context.accountSigningSecret,
+                        refreshId,
+                        leaseId: candidateLeaseId,
+                    });
+                    if (lease.kind === 'granted') {
+                        const leaseKeepalive = setInterval(() => {
+                            void acquireUsageLease({
+                                relayUrl,
+                                vaultId: context.vaultId,
+                                accountSigningSecret: context.accountSigningSecret,
+                                refreshId,
+                                leaseId: candidateLeaseId,
+                            }).catch(() => undefined);
+                        }, USAGE_LEASE_RENEW_MS);
+                        activeLease = { id: candidateLeaseId, refreshId, renew: leaseKeepalive };
+                        break;
+                    }
+                    if (lease.kind === 'held') {
+                        const at = Date.now();
+                        if (at >= deadline) break;
+                        if (at >= nextDocumentRefreshAt) {
+                            await doc.refresh();
+                            nextDocumentRefreshAt = at + USAGE_DOC_REFRESH_WAIT_MS;
+                            const fresh = parseUsageActivityDocument(doc.getEntry().payload);
+                            if (!activityNeedsRefresh(fresh, windowKey, Date.now())) {
+                                if (mountedRef.current) setActivityLoading(false);
+                                return;
+                            }
+                        }
+                        await sleep(USAGE_LEASE_POLL_MS);
+                        continue;
+                    }
+                    fallback = true;
+                    break;
+                }
+                if (!activeLease && !fallback) {
+                    if (mountedRef.current) setActivityLoading(false);
+                    return;
+                }
+            }
+
+            try {
+                if (activeLease) {
+                    await doc.refresh();
+                    const fresh = parseUsageActivityDocument(doc.getEntry().payload);
+                    if (!activityNeedsRefresh(fresh, windowKey, Date.now())) {
+                        if (mountedRef.current) setActivityLoading(false);
+                        return;
+                    }
+                }
+
+                const previous = parseUsageActivityDocument(doc.getEntry().payload);
+                const candidates = preferredActivityCandidates(
+                    usageMachineCandidates(machinesRef.current, presenceRef.current),
+                    previous?.ownerMachineId,
+                );
+                let points: UsageDataPoint[] | null = null;
+                let ownerMachineId: string | undefined;
+                let source: 'daemon' | 'server' | undefined;
+
+                for (const machine of candidates) {
+                    const cooldownUntil = activityCooldownRef.current.get(machine.id) ?? 0;
+                    if (cooldownUntil > Date.now()) continue;
+                    try {
+                        const value = await sync.machineRpc<
+                            UsageActivityResponse | { error?: unknown },
+                            UsageActivityRequest
+                        >(
+                            machine.id,
+                            'getUsageActivity',
+                            request,
+                            { timeoutMs: ACTIVITY_RPC_TIMEOUT_MS },
+                        );
+                        if (isUsageActivityResponse(value)) {
+                            activityCooldownRef.current.delete(machine.id);
+                            points = value.usage;
+                            ownerMachineId = machine.id;
+                            source = 'daemon';
+                            break;
+                        }
+                        const message = rpcErrorText(value);
+                        setCooldown(activityCooldownRef, machine.id, message);
+                    } catch (error) {
+                        const message = error instanceof Error ? error.message : String(error);
+                        setCooldown(activityCooldownRef, machine.id, message);
+                    }
+                }
+
+                if (points === null) {
+                    const credentials = credentialsRef.current;
+                    if (credentials) {
+                        try {
+                            const response = await queryUsage(credentials, request);
+                            if (Array.isArray(response.usage)) {
+                                points = response.usage;
+                                source = 'server';
+                                ownerMachineId = undefined;
+                            }
+                        } catch {
+                            // Keep the previous snapshot on the screen.
+                        }
+                    }
+                }
+
+                const at = Date.now();
+                const nextDocument = points !== null
+                    ? buildUsageActivityDocument({
+                        windowKey,
+                        points,
+                        refreshedAt: at,
+                        ...(source ? { source } : {}),
+                        ...(ownerMachineId ? { ownerMachineId } : {}),
+                    })
+                    : failedUsageActivityDocument({
+                        previous,
+                        windowKey,
+                        attemptedAt: at,
+                    });
+                await doc.save(nextDocument);
+                if (mountedRef.current) setActivityLoading(false);
+            } finally {
+                if (activeLease) {
+                    clearInterval(activeLease.renew);
+                    await releaseUsageLease({
+                        relayUrl: relayUrl!,
+                        vaultId: context.vaultId,
+                        accountSigningSecret: context.accountSigningSecret,
+                        refreshId: activeLease.refreshId,
+                        leaseId: activeLease.id,
+                    }).catch(() => false);
+                }
+            }
+        } finally {
+            activityInFlightRef.current = false;
+            if (mountedRef.current) setActivityLoading(false);
+            if (activityPendingRefreshRef.current) {
+                activityPendingRefreshRef.current = false;
+                if (mountedRef.current) {
+                    setTimeout(() => void loadActivity(), 0);
                 }
             }
         }
@@ -228,99 +582,31 @@ export function useUsageOverview(): {
             clearInterval(timer);
             subscription.remove();
         };
-    }, [loadProviders, profileKey, reachableMachineKey]);
+    }, [
+        loadProviders,
+        profileKey,
+        reachableMachineKey,
+        providerDocument.entry.loaded,
+        providerContextKey,
+    ]);
 
     React.useEffect(() => {
-        const credentials = auth.credentials;
-        if (!credentials) {
-            setUsagePoints([]);
-            setActivityLoading(false);
-            return;
-        }
-        let cancelled = false;
-        let inFlight = false;
-
-        const load = async () => {
-            if (inFlight) return;
-            inFlight = true;
-            try {
-                const { startTime, endTime } = historyWindow(Date.now());
-                const request: UsageActivityRequest = { startTime, endTime, groupBy: 'day' };
-                let points: UsageDataPoint[] | null = null;
-
-                const candidates = machinesRef.current
-                    .filter((machine) => (presenceRef.current[machine.id] ?? 'offline') !== 'offline')
-                    .sort((left, right) => {
-                        const byPresence = presenceRank(presenceRef.current[left.id])
-                            - presenceRank(presenceRef.current[right.id]);
-                        return byPresence !== 0 ? byPresence : left.id.localeCompare(right.id);
-                    });
-
-                // Prefer a daemon over LAN/relay (machineRpc itself carries across its channels);
-                // only one machine has to answer because Activity is account-wide.
-                for (const machine of candidates) {
-                    const cooldownUntil = activityCooldownRef.current.get(machine.id) ?? 0;
-                    if (cooldownUntil > Date.now()) continue;
-                    try {
-                        const value = await sync.machineRpc<UsageActivityResponse | { error?: unknown }, UsageActivityRequest>(
-                            machine.id,
-                            'getUsageActivity',
-                            request,
-                            { timeoutMs: ACTIVITY_RPC_TIMEOUT_MS },
-                        );
-                        if (isUsageActivityResponse(value)) {
-                            activityCooldownRef.current.delete(machine.id);
-                            points = value.usage;
-                            break;
-                        }
-                        const message = rpcErrorText(value);
-                        activityCooldownRef.current.set(
-                            machine.id,
-                            Date.now() + (isUnsupportedMachine(message)
-                                ? UNSUPPORTED_MACHINE_COOLDOWN_MS
-                                : FAILED_MACHINE_COOLDOWN_MS),
-                        );
-                    } catch (error) {
-                        const message = error instanceof Error ? error.message : String(error);
-                        activityCooldownRef.current.set(
-                            machine.id,
-                            Date.now() + (isUnsupportedMachine(message)
-                                ? UNSUPPORTED_MACHINE_COOLDOWN_MS
-                                : FAILED_MACHINE_COOLDOWN_MS),
-                        );
-                    }
-                }
-
-                // Direct server query only when no daemon carried the request (for example a
-                // device with no daemon at all). Server remains the data source, not the only road.
-                if (points === null) {
-                    try {
-                        const response = await queryUsage(credentials, request);
-                        if (Array.isArray(response.usage)) points = response.usage;
-                    } catch {
-                        // Keep the last points on the screen.
-                    }
-                }
-
-                if (cancelled) return;
-                if (points !== null) setUsagePoints(points);
-                setActivityLoading(false);
-            } finally {
-                inFlight = false;
-            }
-        };
-
-        void load();
-        const timer = setInterval(() => void load(), REFRESH_INTERVAL_MS);
+        void loadActivity();
+        const timer = setInterval(() => void loadActivity(), REFRESH_INTERVAL_MS);
         const subscription = AppState.addEventListener('change', (state) => {
-            if (state === 'active') void load();
+            if (state === 'active') void loadActivity();
         });
         return () => {
-            cancelled = true;
             clearInterval(timer);
             subscription.remove();
         };
-    }, [auth.credentials]);
+    }, [
+        loadActivity,
+        reachableMachineKey,
+        activityDocument.entry.loaded,
+        activityContextKey,
+        auth.credentials,
+    ]);
 
     const overview = React.useMemo(
         () => buildUsageOverview({
