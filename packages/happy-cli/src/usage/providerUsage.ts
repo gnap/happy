@@ -1049,6 +1049,9 @@ export async function getProviderUsage(
     context: ProviderUsageContext,
 ): Promise<ProviderUsageResponse> {
     const profiles = normalizeProfileList(request);
+    if (profiles.length > 0) {
+        logger.debug(`[provider-usage] request ${profiles.map((p) => `${p.harness}:${p.profileId.slice(0, 8)}`).join(',')}`);
+    }
     const providers: (ProviderUsageEntry | null)[] = new Array(profiles.length).fill(null);
     let next = 0;
     const workers = Array.from({ length: Math.min(4, profiles.length) }, async () => {
@@ -1063,7 +1066,11 @@ export async function getProviderUsage(
         }
     });
     await Promise.all(workers);
-    return { providers: providers.filter((entry): entry is ProviderUsageEntry => entry !== null) };
+    const ready = providers.filter((entry): entry is ProviderUsageEntry => entry !== null);
+    if (profiles.length > 0) {
+        logger.debug(`[provider-usage] served ${ready.map((entry) => `${entry.harness}:${(entry.profileId ?? '').slice(0, 8)}`).join(',') || '(none)'}`);
+    }
+    return { providers: ready };
 }
 
 // Exported for unit tests of the pure normalizers (no harness processes needed).
