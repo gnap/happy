@@ -144,6 +144,7 @@ export const SessionView = React.memo((props: { id: string }) => {
     const {
         visibleTabs: checkoutTabsVisible,
         requestArchive: requestArchiveTab,
+        archiveMenu: archiveCheckoutTabMenu,
     } = useArchiveCheckoutTab(sessionId, checkoutTabs, openSessionInPlace);
     // The placeholder stands in only until the real tab lands; a tab outside the checkout's
     // baseline is that row, even before the hook has caught up with it.
@@ -421,6 +422,7 @@ export const SessionView = React.memo((props: { id: string }) => {
                             adding={showPendingSibling}
                         />
                     )}
+                    {archiveCheckoutTabMenu}
                     {/* Voice status bar below header - not on tablet (shown in sidebar) */}
                     {!isTablet && realtimeStatus !== 'disconnected' && (
                         <VoiceAssistantStatusBar variant="full" />

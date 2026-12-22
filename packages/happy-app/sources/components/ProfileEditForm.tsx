@@ -12,10 +12,15 @@ import {
     type ProfileAgentChoice,
 } from '@/sync/profileUtils';
 import { EnvironmentVariablesList } from '@/components/EnvironmentVariablesList';
+import {
+    ContextActionMenu,
+    contextActionAnchor,
+    type ContextActionAnchor,
+    type ContextActionItem,
+} from '@/components/ContextActionMenu';
 import { useAllMachines, useRelayRoutes } from '@/sync/storage';
 import { sync } from '@/sync/sync';
 import { collectProxyRoutes, DIRECT_ROUTE } from '@/sync/proxyRoutes';
-import { nativeMenuAnchor, showNativeMenuOrFallback, type NativeMenuItem } from '@/utils/nativeMenu';
 import { isRunningInTauri } from '@/utils/platform';
 import {
     codexLoginCancel,
@@ -77,7 +82,6 @@ export function ProfileEditForm({
      * first agent and are narrowed when saved.
      */
     const [agent, setAgent] = React.useState<ProfileAgentChoice>(() => agentChoiceOf(profile));
-    const [agentPickerOpen, setAgentPickerOpen] = React.useState(false);
     const agentOptions = React.useMemo(() => ([
         { value: 'claude' as const, label: t('sessionInfo.aiProviderName.claude') },
         { value: 'codex' as const, label: t('sessionInfo.aiProviderName.codex') },
@@ -101,7 +105,6 @@ export function ProfileEditForm({
     const [agyAuthMethod, setAgyAuthMethod] = React.useState<'apiKey' | 'google'>(
         profile.agyConfig?.auth ? 'google' : 'apiKey',
     );
-    const [agyAuthMethodOpen, setAgyAuthMethodOpen] = React.useState(false);
     const [agyLogin, setAgyLogin] = React.useState<{
         phase: 'idle' | 'starting' | 'waiting' | 'error';
         message?: string;
@@ -129,7 +132,6 @@ export function ProfileEditForm({
         void sync.refreshRelayRoutes();
     }, []);
     // The list stays collapsed until asked for: it is a choice, not a menu to read every time.
-    const [routePickerOpen, setRoutePickerOpen] = React.useState(false);
 
     // A ChatGPT login is the alternative to an endpoint: one credential file instead of a URL and
     // key. The sign-in runs in the desktop app because only it can put the provider's page and the
@@ -138,7 +140,6 @@ export function ProfileEditForm({
     const [codexAuthMethod, setCodexAuthMethod] = React.useState<'apiKey' | 'chatgpt'>(
         profile.codexConfig?.auth ? 'chatgpt' : 'apiKey',
     );
-    const [codexAuthMethodOpen, setCodexAuthMethodOpen] = React.useState(false);
     const [codexLogin, setCodexLogin] = React.useState<{
         phase: 'idle' | 'starting' | 'waiting' | 'error';
         code?: string;
@@ -147,8 +148,9 @@ export function ProfileEditForm({
     const codexLoginCancelled = React.useRef(false);
     const canSignInToCodex = Platform.OS === 'web' && isRunningInTauri();
 
-    const openChoiceMenu = React.useCallback((event: unknown, items: NativeMenuItem[], fallback: () => void) => {
-        showNativeMenuOrFallback(items, nativeMenuAnchor(event), fallback);
+    const [choiceMenu, setChoiceMenu] = React.useState<{ anchor?: ContextActionAnchor; items: ContextActionItem[] } | null>(null);
+    const openChoiceMenu = React.useCallback((event: unknown, items: ContextActionItem[]) => {
+        setChoiceMenu({ anchor: contextActionAnchor(event), items });
     }, []);
 
     const cancelCodexLogin = React.useCallback(async () => {
@@ -379,44 +381,18 @@ export function ProfileEditForm({
                                         checked: option.value === agent,
                                         onSelect: () => setAgent(option.value),
                                     })),
-                                    () => setAgentPickerOpen((open) => !open),
                                 )}
                             >
                                 <Text style={formStyles.routeFieldText}>
                                     {selectedAgentLabel}
                                 </Text>
                                 <Ionicons
-                                    name={agentPickerOpen ? 'chevron-up' : 'chevron-down'}
+                                    name="chevron-down"
                                     size={18}
                                     color={theme.colors.textSecondary}
                                 />
                             </Pressable>
-                            {agentPickerOpen && (
-                                <View style={formStyles.routeList}>
-                                    {agentOptions.map((option) => {
-                                        const selected = option.value === agent;
-                                        return (
-                                            <Pressable
-                                                key={option.value}
-                                                testID={`profile-agent-${option.value}`}
-                                                style={[formStyles.routeOption, selected && formStyles.routeOptionActive]}
-                                                onPress={() => {
-                                                    setAgent(option.value);
-                                                    setAgentPickerOpen(false);
-                                                }}
-                                            >
-                                                <Text style={formStyles.routeOptionText}>
-                                                    {option.label}
-                                                </Text>
-                                                {selected && (
-                                                    <Ionicons name="checkmark" size={18} color={theme.colors.button.primary.tint} />
-                                                )}
-                                            </Pressable>
-                                        );
-                                    })}
-                                </View>
-                            )}
-                        </View>
+                                                    </View>
                     </View>
                 )}
 
@@ -446,7 +422,6 @@ export function ProfileEditForm({
                                         checked: codexAuthMethod === method,
                                         onSelect: () => setCodexAuthMethod(method),
                                     })),
-                                    () => setCodexAuthMethodOpen((open) => !open),
                                 )}
                             >
                                 <Text style={formStyles.routeFieldText}>
@@ -455,38 +430,12 @@ export function ProfileEditForm({
                                         : t('profiles.codexAuthMethodApiKey')}
                                 </Text>
                                 <Ionicons
-                                    name={codexAuthMethodOpen ? 'chevron-up' : 'chevron-down'}
+                                    name="chevron-down"
                                     size={18}
                                     color={theme.colors.textSecondary}
                                 />
                             </Pressable>
-                            {codexAuthMethodOpen && (
-                                <View style={formStyles.routeList}>
-                                    {(['apiKey', 'chatgpt'] as const).map((method) => {
-                                        const selected = codexAuthMethod === method;
-                                        return (
-                                            <Pressable
-                                                key={method}
-                                                style={[formStyles.routeOption, selected && formStyles.routeOptionActive]}
-                                                onPress={() => {
-                                                    setCodexAuthMethod(method);
-                                                    setCodexAuthMethodOpen(false);
-                                                }}
-                                            >
-                                                <Text style={formStyles.routeOptionText}>
-                                                    {method === 'chatgpt'
-                                                        ? t('profiles.codexAuthMethodChatGPT')
-                                                        : t('profiles.codexAuthMethodApiKey')}
-                                                </Text>
-                                                {selected && (
-                                                    <Ionicons name="checkmark" size={18} color={theme.colors.button.primary.tint} />
-                                                )}
-                                            </Pressable>
-                                        );
-                                    })}
-                                </View>
-                            )}
-                        </View>
+                                                    </View>
 
                         {codexAuthMethod === 'chatgpt' ? (
                             canSignInToCodex ? (
@@ -615,7 +564,6 @@ export function ProfileEditForm({
                                         checked: agyAuthMethod === method,
                                         onSelect: () => setAgyAuthMethod(method),
                                     })),
-                                    () => setAgyAuthMethodOpen((open) => !open),
                                 )}
                             >
                                 <Text style={formStyles.routeFieldText}>
@@ -624,38 +572,12 @@ export function ProfileEditForm({
                                         : t('profiles.agyAuthMethodApiKey')}
                                 </Text>
                                 <Ionicons
-                                    name={agyAuthMethodOpen ? 'chevron-up' : 'chevron-down'}
+                                    name="chevron-down"
                                     size={18}
                                     color={theme.colors.textSecondary}
                                 />
                             </Pressable>
-                            {agyAuthMethodOpen && (
-                                <View style={formStyles.routeList}>
-                                    {(['apiKey', 'google'] as const).map((method) => {
-                                        const selected = agyAuthMethod === method;
-                                        return (
-                                            <Pressable
-                                                key={method}
-                                                style={[formStyles.routeOption, selected && formStyles.routeOptionActive]}
-                                                onPress={() => {
-                                                    setAgyAuthMethod(method);
-                                                    setAgyAuthMethodOpen(false);
-                                                }}
-                                            >
-                                                <Text style={formStyles.routeOptionText}>
-                                                    {method === 'google'
-                                                        ? t('profiles.agyAuthMethodGoogle')
-                                                        : t('profiles.agyAuthMethodApiKey')}
-                                                </Text>
-                                                {selected && (
-                                                    <Ionicons name="checkmark" size={18} color={theme.colors.button.primary.tint} />
-                                                )}
-                                            </Pressable>
-                                        );
-                                    })}
-                                </View>
-                            )}
-                        </View>
+                                                    </View>
 
                         {agyAuthMethod === 'google' ? (
                             canSignInToAgy ? (
@@ -788,7 +710,6 @@ export function ProfileEditForm({
                                         checked: current === route,
                                         onSelect: () => setProxyRoute(route),
                                     })),
-                                    () => setRoutePickerOpen((open) => !open),
                                 );
                             }}
                         >
@@ -796,37 +717,12 @@ export function ProfileEditForm({
                                 {proxyRoute.trim() || t('profiles.proxyRouteNone')}
                             </Text>
                             <Ionicons
-                                name={routePickerOpen ? 'chevron-up' : 'chevron-down'}
+                                name="chevron-down"
                                 size={18}
                                 color={theme.colors.textSecondary}
                             />
                         </Pressable>
-                        {routePickerOpen && (
-                            <View style={formStyles.routeList}>
-                                {[DIRECT_ROUTE, ...knownRoutes.filter((name) => name !== DIRECT_ROUTE)].map((route) => {
-                                    const current = proxyRoute.trim() || DIRECT_ROUTE;
-                                    const selected = current === route;
-                                    return (
-                                        <Pressable
-                                            key={route}
-                                            style={[formStyles.routeOption, selected && formStyles.routeOptionActive]}
-                                            onPress={() => {
-                                                setProxyRoute(route);
-                                                setRoutePickerOpen(false);
-                                            }}
-                                        >
-                                            <Text style={formStyles.routeOptionText}>
-                                                {route === DIRECT_ROUTE ? t('profiles.proxyRouteNone') : route}
-                                            </Text>
-                                            {selected && (
-                                                <Ionicons name="checkmark" size={18} color={theme.colors.button.primary.tint} />
-                                            )}
-                                        </Pressable>
-                                    );
-                                })}
-                            </View>
-                        )}
-                    </View>
+                                            </View>
                 ) : (
                     // Nothing published yet — a newer relay route or a machine that has not
                     // reported in. Accept the name as typed; the session refuses it if unknown.
@@ -853,6 +749,13 @@ export function ProfileEditForm({
                     </Pressable>
                 </View>
             </View>
+            <ContextActionMenu
+                visible={choiceMenu !== null}
+                anchor={choiceMenu?.anchor}
+                items={choiceMenu?.items ?? []}
+                onClose={() => setChoiceMenu(null)}
+                testID="profile-choice-menu"
+            />
         </ScrollView>
     );
 }

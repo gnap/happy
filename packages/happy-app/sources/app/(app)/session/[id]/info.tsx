@@ -34,7 +34,12 @@ import { HappyError } from '@/utils/errors';
 import { getCachedLastSeq, subscribeToCachedLastSeq } from '@/sync/cache/messageCache';
 import type { SessionChannel } from '@/sync/lan/types';
 import { getBitmapSegments } from '@/sync/cacheSegment';
-import { nativeMenuAnchor, showNativeMenuOrFallback, type NativeMenuItem } from '@/utils/nativeMenu';
+import {
+    ContextActionMenu,
+    contextActionAnchor,
+    type ContextActionAnchor,
+    type ContextActionItem,
+} from '@/components/ContextActionMenu';
 
 function formatCompactTokens(value: number): string {
     if (value >= 1_000_000) return `${(value / 1_000_000).toFixed(2)}M`;
@@ -225,12 +230,20 @@ function SessionInfoContent({ session }: { session: Session }) {
         session.permissionMode,
         session.metadata?.currentOperatingModeCode,
     ]);
+    const [actionMenu, setActionMenu] = useState<{
+        anchor?: ContextActionAnchor;
+        items: ContextActionItem[];
+        testID: string;
+    } | null>(null);
+    const openActionMenu = useCallback((event: unknown, items: ContextActionItem[], testID: string) => {
+        setActionMenu({ anchor: contextActionAnchor(event), items, testID });
+    }, []);
     const handleChooseProfile = useCallback((event?: unknown) => {
         const apply = (profileId: string | null) => {
             storage.getState().updateSessionProfileId(session.id, profileId);
             sync.applySettings({ lastUsedProfile: profileId });
         };
-        const items: NativeMenuItem[] = [
+        const items: ContextActionItem[] = [
             ...availableProfiles.map((profile) => ({
                 id: `profile-${profile.id}`,
                 label: profile.name,
@@ -245,83 +258,47 @@ function SessionInfoContent({ session }: { session: Session }) {
                 onSelect: () => apply(null),
             },
         ];
-        showNativeMenuOrFallback(items, nativeMenuAnchor(event), () => {
-            Modal.alert(t('agentInput.profile.title'), undefined, [
-                ...availableProfiles.map((profile) => ({
-                    text: profile.name,
-                    onPress: () => apply(profile.id),
-                })),
-                {
-                    text: t('agentInput.profile.none'),
-                    onPress: () => apply(null),
-                },
-                { text: t('common.cancel'), style: 'cancel' as const },
-            ]);
-        });
-    }, [availableProfiles, currentProfile?.id, session.id, session.profileId]);
+        openActionMenu(event, items, 'info-profile-menu');
+    }, [availableProfiles, currentProfile?.id, openActionMenu, session.id, session.profileId]);
     const handleChoosePermissionMode = useCallback((event?: unknown) => {
         const choose = (key: typeof availablePermissionModes[number]['key']) => {
             storage.getState().updateSessionPermissionMode(session.id, key);
         };
-        const items: NativeMenuItem[] = availablePermissionModes.map((mode) => ({
+        const items: ContextActionItem[] = availablePermissionModes.map((mode) => ({
             id: `permission-${mode.key}`,
             label: mode.name,
+            subtitle: mode.description ?? undefined,
             checked: currentPermissionMode?.key === mode.key,
             onSelect: () => choose(mode.key),
         }));
-        showNativeMenuOrFallback(items, nativeMenuAnchor(event), () => {
-            Modal.alert(t('agentInput.permissionMode.title'), undefined, [
-                ...availablePermissionModes.map((mode) => ({
-                    text: mode.name,
-                    onPress: () => choose(mode.key),
-                })),
-                { text: t('common.cancel'), style: 'cancel' as const },
-            ]);
-        });
-    }, [availablePermissionModes, currentPermissionMode?.key, session.id]);
+        openActionMenu(event, items, 'info-permission-menu');
+    }, [availablePermissionModes, currentPermissionMode?.key, openActionMenu, session.id]);
     const currentSandboxIsolation = (session.sandboxIsolation ?? 'off') as SandboxIsolationLevel;
     const handleChooseSandboxIsolation = useCallback((event?: unknown) => {
         const choose = (level: SandboxIsolationLevel) => {
             storage.getState().updateSessionSandboxIsolation(session.id, level);
         };
-        const items: NativeMenuItem[] = (Object.entries(SANDBOX_ISOLATION_LABELS) as [SandboxIsolationLevel, string][]).map(([level, label]) => ({
+        const items: ContextActionItem[] = (Object.entries(SANDBOX_ISOLATION_LABELS) as [SandboxIsolationLevel, string][]).map(([level, label]) => ({
             id: `sandbox-${level}`,
             label,
             checked: level === currentSandboxIsolation,
             onSelect: () => choose(level),
         }));
-        showNativeMenuOrFallback(items, nativeMenuAnchor(event), () => {
-            Modal.alert(t('sandbox.isolationTitle'), undefined, [
-                ...(Object.entries(SANDBOX_ISOLATION_LABELS) as [SandboxIsolationLevel, string][]).map(([level, label]) => ({
-                    text: label,
-                    onPress: () => choose(level),
-                })),
-                { text: t('common.cancel'), style: 'cancel' as const },
-            ]);
-        });
-    }, [currentSandboxIsolation, session.id]);
+        openActionMenu(event, items, 'info-sandbox-menu');
+    }, [currentSandboxIsolation, openActionMenu, session.id]);
     const handleChooseChannel = useCallback((event?: unknown) => {
         const current = channel.pinned ? channel.channel : null;
         const choose = (value: SessionChannel | null) => {
             sync.setSessionChannel(session.id, value);
         };
-        const items: NativeMenuItem[] = [
+        const items: ContextActionItem[] = [
             { id: 'channel-auto', label: t('sessionInfo.channelAuto'), checked: current === null, onSelect: () => choose(null) },
             { id: 'channel-lan', label: t('status.lan'), checked: current === 'lan', onSelect: () => choose('lan') },
             { id: 'channel-relay', label: t('sessionInfo.channelRelay'), checked: current === 'relay', onSelect: () => choose('relay') },
             { id: 'channel-server', label: t('sessionInfo.channelServer'), checked: current === 'server', onSelect: () => choose('server') },
         ];
-        showNativeMenuOrFallback(items, nativeMenuAnchor(event), () => {
-            const mark = (value: SessionChannel | null, label: string) => (current === value ? `✓ ${label}` : label);
-            Modal.alert(t('sessionInfo.connectionStatus'), undefined, [
-                { text: mark(null, t('sessionInfo.channelAuto')), onPress: () => choose(null) },
-                { text: mark('lan', t('status.lan')), onPress: () => choose('lan') },
-                { text: mark('relay', t('sessionInfo.channelRelay')), onPress: () => choose('relay') },
-                { text: mark('server', t('sessionInfo.channelServer')), onPress: () => choose('server') },
-                { text: t('common.cancel'), style: 'cancel' },
-            ]);
-        });
-    }, [channel.pinned, channel.channel, session.id]);
+        openActionMenu(event, items, 'info-channel-menu');
+    }, [channel.pinned, channel.channel, openActionMenu, session.id]);
     const { cachedBitmap, oldestSeq, newestSeq } = useSessionMessages(session.id);
     
     // Check if CLI version is outdated
@@ -543,20 +520,13 @@ function SessionInfoContent({ session }: { session: Session }) {
      * facts a bug report needs.
      */
     const handleOpenHeaderActions = useCallback((event?: unknown) => {
-        const items: NativeMenuItem[] = [
+        const items: ContextActionItem[] = [
             { id: 'rebuild-cache', label: t('sessionInfo.rebuildMessageCache'), onSelect: handleRebuildMessageCache },
             { id: 'copy-metadata', label: t('sessionInfo.copyMetadata'), onSelect: () => { void handleCopyMetadata(); } },
             { id: 'copy-session-id', label: t('sessionInfo.happySessionId'), onSelect: () => { void handleCopySessionId(); } },
         ];
-        showNativeMenuOrFallback(items, nativeMenuAnchor(event), () => {
-            Modal.alert(t('sessionInfo.quickActions'), undefined, [
-                { text: t('sessionInfo.rebuildMessageCache'), onPress: handleRebuildMessageCache },
-                { text: t('sessionInfo.copyMetadata'), onPress: handleCopyMetadata },
-                { text: t('sessionInfo.happySessionId'), onPress: handleCopySessionId },
-                { text: t('common.cancel'), style: 'cancel' as const },
-            ]);
-        });
-    }, [handleRebuildMessageCache, handleCopyMetadata, handleCopySessionId]);
+        openActionMenu(event, items, 'info-quick-actions-menu');
+    }, [handleRebuildMessageCache, handleCopyMetadata, handleCopySessionId, openActionMenu]);
 
     const formatDate = useCallback((timestamp: number) => {
         return new Date(timestamp).toLocaleString();
@@ -1137,6 +1107,13 @@ function SessionInfoContent({ session }: { session: Session }) {
                     </ItemGroup>
                 )}
             </ItemList>
+            <ContextActionMenu
+                visible={actionMenu !== null}
+                anchor={actionMenu?.anchor}
+                items={actionMenu?.items ?? []}
+                onClose={() => setActionMenu(null)}
+                testID={actionMenu?.testID}
+            />
         </>
     );
 }

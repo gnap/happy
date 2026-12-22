@@ -14,7 +14,6 @@ import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { machineSpawnNewSession, sessionArchive } from '@/sync/ops';
 import { resolveAbsolutePath } from '@/utils/pathUtils';
 import { storage } from '@/sync/storage';
-import { Modal } from '@/modal';
 import { t } from '@/text';
 import { formatMessageTime } from '@/sync/messageDividers';
 import { sessionLastTurnEndAt } from '@/sync/sessionActivity';
@@ -25,6 +24,8 @@ import { useHappyAction } from '@/hooks/useHappyAction';
 import { HappyError } from '@/utils/errors';
 import { ShimmerText } from './ShimmerText';
 import { SessionRowDot } from './SessionRowDot';
+import { contextActionAnchor, type ContextActionAnchor } from './ContextActionMenu';
+import { SessionActionMenu } from './SessionActionMenu';
 
 const stylesheet = StyleSheet.create((theme, runtime) => ({
     container: {
@@ -334,20 +335,10 @@ const CompactSessionRow = React.memo(({ session, selected, showBorder, carded }:
         }
     });
 
-    const handleArchive = React.useCallback(() => {
-        Modal.alert(
-            t('sessionInfo.archiveSession'),
-            t('sessionInfo.archiveSessionConfirm'),
-            [
-                { text: t('common.cancel'), style: 'cancel' },
-                {
-                    text: t('sessionInfo.archiveSession'),
-                    style: 'default',
-                    onPress: performArchive
-                }
-            ]
-        );
-    }, [performArchive]);
+    const [actionMenu, setActionMenu] = React.useState<{ anchor?: ContextActionAnchor } | null>(null);
+    const handleLongPress = React.useCallback((event?: unknown) => {
+        setActionMenu({ anchor: contextActionAnchor(event) });
+    }, []);
 
     const itemContent = (
         <Pressable
@@ -358,7 +349,7 @@ const CompactSessionRow = React.memo(({ session, selected, showBorder, carded }:
                 selected && styles.sessionRowSelected
             ]}
             onPress={() => navigateToSession(session.id)}
-            onLongPress={handleArchive}
+            onLongPress={handleLongPress}
             delayLongPress={400}
         >
             <View style={styles.sessionContent}>
@@ -444,5 +435,17 @@ const CompactSessionRow = React.memo(({ session, selected, showBorder, carded }:
         </Pressable>
     );
 
-    return itemContent;
+    return (
+        <>
+            {itemContent}
+            <SessionActionMenu
+                visible={actionMenu !== null}
+                anchor={actionMenu?.anchor}
+                archived={false}
+                onArchive={performArchive}
+                onDelete={() => {}}
+                onClose={() => setActionMenu(null)}
+            />
+        </>
+    );
 });

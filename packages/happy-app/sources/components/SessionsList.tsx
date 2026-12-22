@@ -34,11 +34,12 @@ import { useHappyAction } from '@/hooks/useHappyAction';
 import { sessionArchive, sessionDelete } from '@/sync/ops';
 import { sync } from '@/sync/sync';
 import { HappyError } from '@/utils/errors';
-import { Modal } from '@/modal';
 import { SessionRowStatusIndicators } from './SessionRowStatusIndicators';
 import { SessionRowDot } from './SessionRowDot';
 import { ShimmerText } from './ShimmerText';
 import { foldSidebarSessions } from '@/utils/projectHomeList';
+import { contextActionAnchor, type ContextActionAnchor } from './ContextActionMenu';
+import { SessionActionMenu } from './SessionActionMenu';
 
 const stylesheet = StyleSheet.create((theme) => ({
     container: {
@@ -805,35 +806,10 @@ const SessionItem = React.memo(({ session, selected, carded, sidebar }: {
      * archived. This keeps the destructive action behind the recoverable one, as the native
      * client does.
      */
-    const handleLongPress = React.useCallback(() => {
-        if (archived) {
-            Modal.alert(
-                t('sessionInfo.deleteSession'),
-                t('sessionInfo.deleteSessionWarning'),
-                [
-                    { text: t('common.cancel'), style: 'cancel' },
-                    {
-                        text: t('sessionInfo.deleteSession'),
-                        style: 'destructive',
-                        onPress: performDelete,
-                    },
-                ],
-            );
-            return;
-        }
-        Modal.alert(
-            t('sessionInfo.archiveSession'),
-            t('sessionInfo.archiveSessionConfirm'),
-            [
-                { text: t('common.cancel'), style: 'cancel' },
-                {
-                    text: t('sessionInfo.archiveSession'),
-                    style: 'default',
-                    onPress: performArchive,
-                },
-            ],
-        );
-    }, [archived, performArchive, performDelete]);
+    const [actionMenu, setActionMenu] = React.useState<{ anchor?: ContextActionAnchor } | null>(null);
+    const handleLongPress = React.useCallback((event?: unknown) => {
+        setActionMenu({ anchor: contextActionAnchor(event) });
+    }, []);
 
     const avatarId = React.useMemo(() => {
         return getSessionAvatarId(session);
@@ -954,6 +930,14 @@ const SessionItem = React.memo(({ session, selected, carded, sidebar }: {
     return (
         <View testID={`session-card-${session.id}`} style={containerStyles}>
             {itemContent}
+            <SessionActionMenu
+                visible={actionMenu !== null}
+                anchor={actionMenu?.anchor}
+                archived={archived}
+                onArchive={performArchive}
+                onDelete={performDelete}
+                onClose={() => setActionMenu(null)}
+            />
         </View>
     );
 });

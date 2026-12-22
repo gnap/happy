@@ -12,11 +12,16 @@ import { AIBackendProfile } from '@/sync/settings';
 import { compatibilityForAgent, getBuiltInProfile, DEFAULT_PROFILES } from '@/sync/profileUtils';
 import { ProfileEditForm } from '@/components/ProfileEditForm';
 import { ProfileVaultConflictNotice } from '@/components/ProfileVaultConflictNotice';
+import {
+    ContextActionMenu,
+    contextActionAnchor,
+    type ContextActionAnchor,
+    type ContextActionItem,
+} from '@/components/ContextActionMenu';
 import { Item } from '@/components/Item';
 import { ItemGroup } from '@/components/ItemGroup';
 import { ItemList } from '@/components/ItemList';
 import { randomUUID } from 'expo-crypto';
-import { nativeMenuAnchor, showNativeMenuOrFallback, type NativeMenuItem } from '@/utils/nativeMenu';
 
 interface ProfileDisplay {
     id: string;
@@ -37,6 +42,7 @@ function ProfileManager({ onProfileSelect, selectedProfileId }: ProfileManagerPr
     const [lastUsedProfile, setLastUsedProfile] = useSettingMutable('lastUsedProfile');
     const [editingProfile, setEditingProfile] = React.useState<AIBackendProfile | null>(null);
     const [showAddForm, setShowAddForm] = React.useState(false);
+    const [actionMenu, setActionMenu] = React.useState<{ profile: AIBackendProfile; anchor?: ContextActionAnchor } | null>(null);
     const safeArea = useSafeAreaInsets();
 
     // Seed built-in profiles on first load
@@ -111,32 +117,31 @@ function ProfileManager({ onProfileSelect, selectedProfileId }: ProfileManagerPr
     };
 
     const handleLongPressProfile = (profile: AIBackendProfile, event?: unknown) => {
-        const items: NativeMenuItem[] = [
-            { id: 'copy', label: t('profiles.copyProfile'), onSelect: () => handleCloneProfile(profile) },
-            { id: 'edit', label: t('profiles.editProfile'), onSelect: () => handleEditProfile(profile) },
-            { separator: true },
-            {
-                id: 'delete',
-                label: t('profiles.deleteProfile'),
-                onSelect: () => { void handleDeleteProfile(profile); },
-            },
-        ];
-        showNativeMenuOrFallback(items, nativeMenuAnchor(event), () => {
-            Modal.alert(
-                profile.name,
-                undefined,
-                [
-                    { text: t('profiles.copyProfile'), onPress: () => handleCloneProfile(profile) },
-                    { text: t('profiles.editProfile'), onPress: () => handleEditProfile(profile) },
-                    {
-                        text: t('profiles.deleteProfile'), style: 'destructive',
-                        onPress: () => handleDeleteProfile(profile),
-                    },
-                    { text: t('common.cancel'), style: 'cancel' },
-                ]
-            );
-        });
+        setActionMenu({ profile, anchor: contextActionAnchor(event) });
     };
+
+    const profileActions = (profile: AIBackendProfile): ContextActionItem[] => [
+        {
+            id: 'copy',
+            label: t('profiles.copyProfile'),
+            icon: <Ionicons name="copy-outline" size={21} color={theme.colors.text} />,
+            onSelect: () => handleCloneProfile(profile),
+        },
+        {
+            id: 'edit',
+            label: t('profiles.editProfile'),
+            icon: <Ionicons name="pencil-outline" size={21} color={theme.colors.text} />,
+            onSelect: () => handleEditProfile(profile),
+        },
+        { separator: true },
+        {
+            id: 'delete',
+            label: t('profiles.deleteProfile'),
+            icon: <Ionicons name="trash-outline" size={21} color={theme.colors.textDestructive} />,
+            destructive: true,
+            onSelect: () => { void handleDeleteProfile(profile); },
+        },
+    ];
 
     const handleSelectProfile = (profileId: string | null) => {
         const profile = profileId ? profiles.find(p => p.id === profileId) || null : null;
@@ -259,6 +264,14 @@ function ProfileManager({ onProfileSelect, selectedProfileId }: ProfileManagerPr
                     </View>
                 </KeyboardAvoidingView>
             )}
+
+            <ContextActionMenu
+                visible={actionMenu !== null}
+                anchor={actionMenu?.anchor}
+                items={actionMenu ? profileActions(actionMenu.profile) : []}
+                onClose={() => setActionMenu(null)}
+                testID="profile-action-menu"
+            />
         </View>
     );
 }
