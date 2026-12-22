@@ -90,6 +90,24 @@ describe('providerUsage normalizers', () => {
         expect(__providerUsageTest.clampPercent(140)).toBe(100);
         expect(__providerUsageTest.clampPercent(12.345)).toBe(12.3);
     });
+
+    it('scopes probe cache keys to the current account identity', () => {
+        const profile = { profileId: 'profile-a', harness: 'codex' as const, environmentVariables: { TOKEN: 'same' } };
+        const first = __providerUsageTest.providerUsageCacheKey(profile, {
+            happyHomeDir: '/tmp/happy-home',
+            accountSigningPublicKey: new Uint8Array([1, 2, 3]),
+        });
+        const same = __providerUsageTest.providerUsageCacheKey(profile, {
+            happyHomeDir: '/tmp/happy-home',
+            accountSigningPublicKey: new Uint8Array([1, 2, 3]),
+        });
+        const otherAccount = __providerUsageTest.providerUsageCacheKey(profile, {
+            happyHomeDir: '/tmp/happy-home',
+            accountSigningPublicKey: new Uint8Array([4, 5, 6]),
+        });
+        expect(first).toBe(same);
+        expect(first).not.toBe(otherAccount);
+    });
 });
 
 

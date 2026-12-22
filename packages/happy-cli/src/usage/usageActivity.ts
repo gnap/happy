@@ -1,12 +1,16 @@
 /**
  * Account usage activity, fetched by the daemon for the App over the machine RPC channel.
  *
+ * The cache is scoped to the daemon's current account credential: a machine relinked to another
+ * account must not be served the previous account's last answer, even inside the short TTL.
+ *
  * The server remains the owner of the usage database, but the App does not have to reach the
  * server directly: it asks a reachable daemon over LAN/relay (or the server-carried machine RPC
  * as the last channel), and the daemon performs one cached, coalesced query with its own
  * credentials. When the server cannot be reached, the last successful answer is served briefly
  * so a flaky server link does not blank the Activity grid.
  */
+import { createHash } from 'node:crypto';
 
 export type UsageActivity = {
     timestamp: number;
@@ -63,8 +67,10 @@ function normalizeRequest(request: UsageActivityRequest | null | undefined): Usa
 }
 
 function cacheKey(request: UsageActivityRequest, context: UsageActivityContext): string {
+    const account = createHash('sha256').update(context.token).digest('hex').slice(0, 32);
     return [
         context.serverUrl,
+        account,
         request.sessionId ?? '',
         request.startTime ?? '',
         request.endTime ?? '',

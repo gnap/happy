@@ -232,7 +232,11 @@ function providerUsageCacheKey(profile: ProviderUsageProfile, context: ProviderU
         .update(JSON.stringify({ harness: profile.harness, profileId: profile.profileId, env: entries }))
         .digest('hex')
         .slice(0, 32);
-    return `${context.happyHomeDir}\0${profile.harness}\0${profile.profileId}\0${digest}`;
+    const account = context.accountSigningPublicKey ?? context.machineKey;
+    const accountKey = account
+        ? createHash('sha256').update(account).digest('hex').slice(0, 32)
+        : '';
+    return `${context.happyHomeDir}\0${accountKey}\0${profile.harness}\0${profile.profileId}\0${digest}`;
 }
 
 /**
@@ -1134,4 +1138,5 @@ export const __providerUsageTest = {
     agyTokenMetadata,
     buildProviderChildEnv,
     claudeWindows,
+    providerUsageCacheKey,
 };
