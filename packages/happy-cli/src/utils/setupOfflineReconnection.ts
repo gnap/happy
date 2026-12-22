@@ -160,9 +160,16 @@ export function setupOfflineReconnection(opts: SetupOfflineReconnectionOptions):
 
                 const localMetadata = stub.getMetadata();
                 const localAgentState = stub.getAgentState();
+                // The local-first stub starts from freshly built default metadata and knows nothing
+                // about the conversation's stored operating mode, model, or sandbox. Keep the
+                // server's fields as the base and overlay what this process changed locally, so
+                // adopting the server id does not erase a stored permission mode (yolo) on restart.
+                const mergedMetadata = localMetadata
+                    ? { ...(fresh.metadata ?? {}), ...localMetadata }
+                    : fresh.metadata;
                 const adoptedSession = {
                     ...fresh,
-                    ...(localMetadata ? { metadata: localMetadata } : {}),
+                    ...(mergedMetadata ? { metadata: mergedMetadata } : {}),
                     ...(localAgentState ? { agentState: localAgentState } : {}),
                 };
                 const realSession = api.sessionSyncClient(adoptedSession, true, sessionClientOpts);

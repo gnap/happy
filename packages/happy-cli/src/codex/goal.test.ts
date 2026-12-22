@@ -1,9 +1,11 @@
 import { describe, expect, it } from 'vitest';
 import {
+    codexGoalSetStatus,
     codexGoalToActiveGoal,
     parseCodexGoalCommand,
     readCodexGoal,
     readCodexGoalTurnMeta,
+    shouldClearGoalBeforeSet,
 } from './goal';
 
 describe('parseCodexGoalCommand', () => {
@@ -57,5 +59,21 @@ describe('codexGoalToActiveGoal', () => {
             status: 'active',
             tokensUsed: 0,
         });
+    });
+});
+
+
+describe('goal set transition', () => {
+    const complete = { objective: 'old', status: 'complete' as const, tokenBudget: null, tokensUsed: 1 };
+    it('activates a newly set goal and replaces a finished one', () => {
+        const command = parseCodexGoalCommand('/goal new objective')!;
+        expect(codexGoalSetStatus(command)).toBe('active');
+        expect(shouldClearGoalBeforeSet(command, complete)).toBe(true);
+        expect(shouldClearGoalBeforeSet(command, { ...complete, status: 'active' })).toBe(false);
+        expect(shouldClearGoalBeforeSet(parseCodexGoalCommand('/goal resume')!, complete)).toBe(false);
+    });
+    it('pauses and resumes explicitly', () => {
+        expect(codexGoalSetStatus(parseCodexGoalCommand('/goal pause')!)).toBe('paused');
+        expect(codexGoalSetStatus(parseCodexGoalCommand('/goal resume')!)).toBe('active');
     });
 });
