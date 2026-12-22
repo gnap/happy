@@ -43,6 +43,7 @@ import {
 import {
     REFRESH_ID_RE,
     RefreshLeaseStore,
+    USAGE_REFRESH_LEASE_TTL_MS,
     refreshLeaseAcquireMessage,
     refreshLeaseReleaseMessage,
     verifyRefreshLeaseProof,
@@ -885,7 +886,7 @@ export function startRelay(options: RelayOptions): RelayHandle {
                 const leaseId = typeof body?.leaseId === 'string' ? body.leaseId : '';
                 if (
                     !KV_VAULT_RE.test(vaultId)
-                    || (provider !== 'github' && provider !== 'bitbucket' && provider !== 'codex')
+                    || (provider !== 'github' && provider !== 'bitbucket' && provider !== 'codex' && provider !== 'usage')
                     || !REFRESH_ID_RE.test(refreshId)
                     || !REFRESH_ID_RE.test(leaseId)
                 ) {
@@ -938,7 +939,11 @@ export function startRelay(options: RelayOptions): RelayHandle {
                 if (!authorized) return json(401, { error: 'unauthorized' });
                 const target = { vaultId, provider: provider as RefreshLeaseProvider, refreshId, leaseId };
                 if (url.pathname === '/oauth/refresh/lease') {
-                    const result = refreshLeases.acquire(target, now);
+                    const result = refreshLeases.acquire(
+                        target,
+                        now,
+                        provider === 'usage' ? USAGE_REFRESH_LEASE_TTL_MS : undefined,
+                    );
                     if (!result.granted) return json(409, { error: 'lease-held', expiresAt: result.expiresAt });
                     return json(200, { leaseId, expiresAt: result.expiresAt });
                 }

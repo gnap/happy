@@ -12,8 +12,10 @@ export const REFRESH_LEASE_ACQUIRE_PREFIX = 'happy-refresh-lease-v1.acquire';
 export const REFRESH_LEASE_RELEASE_PREFIX = 'happy-refresh-lease-v1.release';
 export const REFRESH_LEASE_WINDOW_MS = 60_000;
 export const REFRESH_LEASE_DEFAULT_TTL_MS = 30_000;
+/** Usage probes can traverse a profile's model route, so they need a longer writer lease. */
+export const USAGE_REFRESH_LEASE_TTL_MS = 75_000;
 export const REFRESH_ID_RE = /^[a-zA-Z0-9_-]{16,128}$/;
-export const REFRESH_LEASE_PROVIDERS = ['github', 'bitbucket', 'codex'] as const;
+export const REFRESH_LEASE_PROVIDERS = ['github', 'bitbucket', 'codex', 'usage'] as const;
 
 export type RefreshLeaseProvider = (typeof REFRESH_LEASE_PROVIDERS)[number];
 
@@ -105,7 +107,11 @@ export class RefreshLeaseStore {
         }
     }
 
-    acquire(lease: RefreshLeaseKey & { leaseId: string }, now: number = Date.now()): {
+    acquire(
+        lease: RefreshLeaseKey & { leaseId: string },
+        now: number = Date.now(),
+        ttlMs: number = this.ttlMs,
+    ): {
         granted: boolean;
         expiresAt: number;
     } {
@@ -115,7 +121,7 @@ export class RefreshLeaseStore {
         if (current && current.leaseId !== lease.leaseId) {
             return { granted: false, expiresAt: current.expiresAt };
         }
-        const expiresAt = now + this.ttlMs;
+        const expiresAt = now + ttlMs;
         this.leases.set(key, { ...lease, expiresAt });
         return { granted: true, expiresAt };
     }
