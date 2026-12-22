@@ -27,6 +27,7 @@ import { createHash, randomBytes } from 'node:crypto';
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { connect as connectTcp, type Socket as TcpSocket } from 'node:net';
 import { parseSocks5Url, socks5Connect, type Socks5Endpoint } from './socks5';
+import { routesReadMessage, verifyRoutesReadProof } from './routes';
 import { isVaultEnvelope, VaultStore, VAULT_ID_RE, vaultIdOf, verifyVaultProof, verifyVaultReadProof } from './vault';
 import { isKvEnvelope, KvStore, KV_KEY_RE, KV_VAULT_RE, verifyKvProof, verifyKvReadProof } from './kv';
 import {
@@ -588,6 +589,39 @@ export function startRelay(options: RelayOptions): RelayHandle {
                     return new Response(null, { status: 304, headers });
                 }
                 return new Response(req.method === 'HEAD' ? null : snapshot.body, { status: 200, headers });
+            }
+            if (url.pathname === '/routes') {
+                if (limited(ip)) return json(429, { error: 'rate' });
+                if (req.method !== 'GET' && req.method !== 'HEAD') return json(405, { error: 'method' });
+                const now = Date.now();
+                let authorized = false;
+                const accountPub = req.headers.get('x-happy-account-pub');
+                const accountAt = Number(req.headers.get('x-happy-account-at'));
+                const accountSig = req.headers.get('x-happy-account-sig');
+                if (accountPub && accountSig && Number.isFinite(accountAt)) {
+                    try {
+                        authorized = verifyRoutesReadProof({
+                            at: accountAt,
+                            publicKey: Buffer.from(accountPub, 'base64'),
+                            signature: Buffer.from(accountSig, 'base64'),
+                            now,
+                        });
+                    } catch {
+                        authorized = false;
+                    }
+                }
+                if (!authorized) {
+                    const daemonAt = Number(req.headers.get('x-happy-daemon-at'));
+                    if (Number.isFinite(daemonAt)) {
+                        authorized = verifyDaemonRequest(req, routesReadMessage(daemonAt), now) !== null;
+                    }
+                }
+                if (!authorized) return json(401, { error: 'unauthorized' });
+                const names = [...routes.keys()].sort();
+                return new Response(req.method === 'HEAD' ? null : JSON.stringify({ routes: names }), {
+                    status: 200,
+                    headers: { 'content-type': 'application/json', ...CORS },
+                });
             }
             const vaultMatch = url.pathname.match(/^\/vault\/([^/]+)$/);
             if (vaultMatch) {

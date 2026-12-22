@@ -2,6 +2,7 @@ import { createConnection } from 'node:net';
 import { servicesControlSocketPath } from './paths';
 import type { ServicesControlRequest, ServicesControlResponse } from './controlProtocol';
 import type { ProxyRoute } from '@/daemon/proxy/transport';
+import type { LocalRoute } from '@/daemon/proxy/routes';
 
 export async function sendServicesControl(
     request: ServicesControlRequest,
@@ -53,4 +54,9 @@ export async function replaceServicesProxyRoutes(routes: Record<string, ProxyRou
 export async function getServicesProxyRoutes(): Promise<Record<string, ProxyRoute> | null> {
     const response = await sendServicesControl({ type: 'getProxyRoutes' });
     return response?.ok === true && response.routes ? response.routes : null;
+}
+
+export async function replaceServicesNamedRoutes(routes: LocalRoute[]): Promise<string[] | null> {
+    const response = await sendServicesControl({ type: 'replaceNamedRoutes', routes }, 8_000);
+    return response?.ok === true && Array.isArray(response.namedRoutes) ? response.namedRoutes : null;
 }

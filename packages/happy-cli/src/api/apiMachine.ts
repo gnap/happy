@@ -109,10 +109,16 @@ function sameNames(a: string[] | undefined, b: string[] | undefined): boolean {
 }
 
 export function buildSyncedMachineMetadata(current: MachineMetadata | null, local: MachineMetadata): MachineMetadata {
-    return {
+    const merged: MachineMetadata = {
         ...(current ?? {}),
         ...local,
     };
+    // The route list is owned by this machine: when it now serves none, the old names must go
+    // rather than survive through the spread above and keep offering routes that are gone.
+    if (local.proxyRoutes === undefined) {
+        delete merged.proxyRoutes;
+    }
+    return merged;
 }
 
 interface ServerToDaemonEvents {
@@ -472,6 +478,29 @@ export class ApiMachineClient {
                 throw new Error('Metadata version mismatch'); // Triggers retry
             }
         });
+    }
+
+    /**
+     * Refresh this machine's static metadata, including the named routes it serves.
+     *
+     * Bounded and offline-safe: `updateMachineMetadataFromLan` sends with a timeout when the
+     * socket is up and queues locally when it is not, so a route refresh can never leave the
+     * daemon retrying a dead server forever. Change detection happens first, so a route list that
+     * did not move costs nothing.
+     */
+    async syncStaticMachineMetadata(): Promise<void> {
+        const localMetadata = getLocalMachineMetadata();
+        if (this.machine.metadata && !shouldSyncMachineMetadata(this.machine.metadata, localMetadata)) {
+            return;
+        }
+        const merged = buildSyncedMachineMetadata(this.machine.metadata, localMetadata);
+        const answer = await this.updateMachineMetadataFromLan({
+            metadata: encodeBase64(encrypt(this.machine.encryptionKey, this.machine.encryptionVariant, merged)),
+            expectedVersion: this.machine.metadataVersion,
+        });
+        if (answer.result !== 'success') {
+            logger.debug('[API MACHINE] Static metadata sync did not apply:', answer);
+        }
     }
 
     /**

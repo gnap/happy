@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { existsSync, mkdtempSync, rmSync } from 'node:fs';
+import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 
@@ -91,6 +91,19 @@ describe('ApiMachineClient.updateMachineMetadataFromLan', () => {
         expect(decrypt(machineKey, 'dataKey', decodeBase64(answer.metadata))).toEqual(baseMetadata);
         expect(machine.metadataVersion).toBe(2);
         expect(machine.metadata).toEqual(baseMetadata);
+    });
+
+    it('syncs served route names into metadata and clears them when none remain', async () => {
+        writeFileSync(join(home, 'proxy-routes.json'), JSON.stringify({ 'route-a': 57316 }));
+        const { client, machine } = clientWith(0);
+        machine.metadata = { ...baseMetadata, proxyRoutes: ['stale'] };
+
+        await client.syncStaticMachineMetadata();
+        expect(machine.metadata?.proxyRoutes).toEqual(['route-a']);
+
+        rmSync(join(home, 'proxy-routes.json'));
+        await client.syncStaticMachineMetadata();
+        expect(machine.metadata?.proxyRoutes).toBeUndefined();
     });
 
     it('refuses metadata encrypted for another key', async () => {
