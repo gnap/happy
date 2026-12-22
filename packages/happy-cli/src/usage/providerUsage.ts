@@ -16,7 +16,7 @@
 import { createHash } from 'node:crypto';
 import https from 'node:https';
 import { execSync } from 'node:child_process';
-import { existsSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { createInterface, type Interface as ReadlineInterface } from 'node:readline';
@@ -26,7 +26,7 @@ import { expandEnvironmentVariables } from '@/utils/expandEnvVars';
 import { logger } from '@/ui/logger';
 import { readProfileCodexConfig, writeProfileCodexHome } from '@/codex/profileCodexHome';
 import { ensureFreshCodexAuth } from '@/codex/codexAuthStore';
-import { readProfileAgyAuth, writeProfileAgyAuth } from '@/agent/acp/profileAgyAuth';
+import { profileAgyGeminiDir, readProfileAgyAuth, writeProfileAgyAuth } from '@/agent/acp/profileAgyAuth';
 import { resolveAntigravityPath } from '@/agent/acp/acpAgentConfig';
 import { loadLocalRoutes } from '@/daemon/proxy/routes';
 import { configuration } from '@/configuration';
@@ -837,36 +837,72 @@ async function fetchAgyProviderUsage(
     delete childEnv.GOOGLE_GEMINI_BASE_URL;
     delete childEnv.AGY_ADC_AUTH;
 
-    let args: string[];
+    const attempts: Array<{ args: string[]; env: Record<string, string> }> = [];
+    let tokenJsonForMetadata: string | undefined = auth?.tokenJson;
     if (auth) {
         const geminiDir = writeProfileAgyAuth(
             context.happyHomeDir,
             safeSessionKey('agy', profile.profileId),
             auth,
         );
-        childEnv.AGY_CLI_FORCE_FILE_TOKEN_STORAGE = '1';
-        args = [`--gemini_dir=${geminiDir}`, 'usage', '--output-format', 'json'];
+        attempts.push({
+            args: [`--gemini_dir=${geminiDir}`, 'usage', '--output-format', 'json'],
+            env: { ...childEnv, AGY_CLI_FORCE_FILE_TOKEN_STORAGE: '1' },
+        });
     } else {
         // A profile without a packaged login uses the machine's native Antigravity login, the
-        // same path an Agy session takes when it runs without --gemini_dir.
-        delete childEnv.AGY_CLI_FORCE_FILE_TOKEN_STORAGE;
-        delete childEnv.AGY_AUTH_JSON;
-        delete childEnv.AGY_AUTH_SAVED_AT;
-        args = ['usage', '--output-format', 'json'];
+        // same path an Agy session takes when it runs without --gemini_dir. A daemon started by
+        // launchd may not see the desktop keyring, so also try the per-profile managed Gemini
+        // directory left by an earlier login (and prefer it when it holds a token file).
+        const savedGeminiDir = profileAgyGeminiDir(
+            context.happyHomeDir,
+            safeSessionKey('agy', profile.profileId),
+        );
+        const savedTokenFile = join(savedGeminiDir, 'antigravity-cli', 'antigravity-oauth-token-unified');
+        if (existsSync(savedTokenFile)) {
+            try {
+                tokenJsonForMetadata = readFileSync(savedTokenFile, 'utf8');
+            } catch {
+                // A missing/unreadable token file just leaves metadata empty.
+            }
+            attempts.push({
+                args: [`--gemini_dir=${savedGeminiDir}`, 'usage', '--output-format', 'json'],
+                env: { ...childEnv, AGY_CLI_FORCE_FILE_TOKEN_STORAGE: '1' },
+            });
+        }
+        const localEnv = { ...childEnv };
+        delete localEnv.AGY_CLI_FORCE_FILE_TOKEN_STORAGE;
+        delete localEnv.AGY_AUTH_JSON;
+        delete localEnv.AGY_AUTH_SAVED_AT;
+        attempts.push({
+            args: ['usage', '--output-format', 'json'],
+            env: localEnv,
+        });
     }
 
-    const result = await runAgyUsage(resolveAntigravityPath(), args, childEnv);
-    if (result.code !== 0) {
-        logger.debug(`[provider-usage] agy usage failed code=${result.code ?? 'null'}: ${result.stderr.trim().slice(-500)}`);
-        return null;
+    let parsed: Record<string, unknown> | null = null;
+    let lastFailure: string | null = null;
+    for (const attempt of attempts) {
+        let result: { code: number | null; stdout: string; stderr: string };
+        try {
+            result = await runAgyUsage(resolveAntigravityPath(), attempt.args, attempt.env);
+        } catch (error) {
+            lastFailure = error instanceof Error ? error.message : String(error);
+            continue;
+        }
+        if (result.code !== 0) {
+            lastFailure = `code=${result.code ?? 'null'}: ${result.stderr.trim().slice(-300)}`;
+            continue;
+        }
+        const candidate = parseAgyUsageJson(result.stdout);
+        if (candidate && candidate.status === 'SUCCESS') {
+            parsed = candidate;
+            break;
+        }
+        lastFailure = candidate ? `status=${String(candidate.status)}` : 'no JSON';
     }
-    const parsed = parseAgyUsageJson(result.stdout);
     if (!parsed) {
-        logger.debug('[provider-usage] agy usage returned no JSON');
-        return null;
-    }
-    if (parsed.status !== 'SUCCESS') {
-        logger.debug(`[provider-usage] agy usage returned status=${String(parsed.status)}`);
+        logger.debug(`[provider-usage] agy usage failed: ${lastFailure ?? 'no usable response'}`);
         return null;
     }
     const command = parsed.command && typeof parsed.command === 'object'
@@ -886,7 +922,7 @@ async function fetchAgyProviderUsage(
         logger.debug('[provider-usage] agy usage response had no windows');
         return null;
     }
-    const metadata = auth ? agyTokenMetadata(auth.tokenJson) : {};
+    const metadata = tokenJsonForMetadata ? agyTokenMetadata(tokenJsonForMetadata) : {};
 
     return {
         providerId: `agy:${profile.profileId}`,
