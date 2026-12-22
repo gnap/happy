@@ -110,8 +110,8 @@ interface WorktreeTabStripProps {
     /** Identifies the checkout, so the strip resumes where it was last scrolled. */
     checkoutId: string;
     onSelect: (sessionId: string) => void;
-    /** Long press on a tab: archived chat action (the page confirms and navigates). */
-    onTabLongPress?: (sessionId: string) => void;
+    /** Long press on a tab: archived chat action (the page shows the action menu and navigates). */
+    onTabLongPress?: (sessionId: string, event?: unknown) => void;
     /** Short press on `+`: start a sibling chat with this chat's configuration. */
     onAdd?: () => void;
     /** Long press on `+`: open the full new-chat composer. */
@@ -150,10 +150,10 @@ export const WorktreeTabStrip = React.memo(({
             onSelect(sessionId);
         }
     }, [onSelect, selectedSessionId]);
-    const handleTabLongPress = React.useCallback((sessionId: string) => {
+    const handleTabLongPress = React.useCallback((sessionId: string, event?: unknown) => {
         if (!onTabLongPress) return;
         longPressedTab.current = sessionId;
-        onTabLongPress(sessionId);
+        onTabLongPress(sessionId, event);
     }, [onTabLongPress]);
     const handleTabPressOut = React.useCallback((sessionId: string) => {
         if (longPressedTab.current !== sessionId) return;
@@ -271,7 +271,7 @@ export const WorktreeTabStrip = React.memo(({
                                     <Pressable
                                         testID={`worktree-tab-${chat.session.id}`}
                                         onPress={() => handleTabPress(chat.session.id)}
-                                        onLongPress={onTabLongPress ? () => handleTabLongPress(chat.session.id) : undefined}
+                                        onLongPress={onTabLongPress ? (event) => handleTabLongPress(chat.session.id, event) : undefined}
                                         onPressOut={() => handleTabPressOut(chat.session.id)}
                                         delayLongPress={400}
                                         accessibilityRole="tab"

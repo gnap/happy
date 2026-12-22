@@ -15,8 +15,6 @@ import { KeyboardAvoidingView, useKeyboardState } from 'react-native-keyboard-co
 import { useHeaderHeight } from '@/utils/responsive';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Modal } from '@/modal';
-import { isRunningInTauri } from '@/utils/platform';
-import { showNativeMenu, type NativeMenuItem } from '@/utils/nativeMenu';
 import { sync } from '@/sync/sync';
 import { SessionTypeSelector } from '@/components/SessionTypeSelector';
 import { createWorktree } from '@/utils/createWorktree';
@@ -552,27 +550,9 @@ function NewSessionWizard() {
      * choices; the alert names all of them.
      */
     const handleAgentRowPress = React.useCallback((anchor?: TargetMenuAnchor) => {
-        if (isRunningInTauri()) {
-            const items: NativeMenuItem[] = agentOptions.map((option) => ({
-                id: `agent-${option.value}`,
-                label: option.label,
-                checked: option.value === agentType,
-                onSelect: () => setAgentType(option.value),
-            }));
-            void showNativeMenu(
-                items,
-                anchor ? { x: anchor.x, y: anchor.y + anchor.height + 4 } : undefined,
-            );
-            return;
-        }
-        Modal.alert(t('profiles.profileAgent'), undefined, [
-            ...agentOptions.map((option) => ({
-                text: option.label,
-                onPress: () => setAgentType(option.value),
-            })),
-            { text: t('common.cancel'), style: 'cancel' as const },
-        ]);
-    }, [agentOptions, agentType]);
+        if (!anchor) return;
+        setTargetMenu({ kind: 'agent', anchor });
+    }, []);
 
     /** Leave the dialog; a deep link with no history still lands on home. */
     const closeNewSession = React.useCallback(() => {
@@ -685,7 +665,7 @@ function NewSessionWizard() {
         );
     });
     /** The machine/folder/sandbox row whose in-place target menu is open. */
-    const [targetMenu, setTargetMenu] = React.useState<{ kind: 'machine' | 'path' | 'sandbox'; anchor: TargetMenuAnchor } | null>(null);
+    const [targetMenu, setTargetMenu] = React.useState<{ kind: 'machine' | 'path' | 'sandbox' | 'agent' | 'worktree'; anchor: TargetMenuAnchor } | null>(null);
     const [sessionPrompt, setSessionPrompt] = React.useState(() => {
         return tempSessionData?.prompt || prompt || persistedDraft?.input || '';
     });
@@ -1247,33 +1227,9 @@ function NewSessionWizard() {
     }, []);
 
     const handleWorktreeClick = React.useCallback((anchor?: TargetMenuAnchor) => {
-        if (isRunningInTauri()) {
-            const items: NativeMenuItem[] = [
-                {
-                    id: 'worktree-none',
-                    label: t('newSession.noWorktree'),
-                    checked: sessionType === 'simple',
-                    onSelect: () => setSessionType('simple'),
-                },
-                {
-                    id: 'worktree-create',
-                    label: t('newSession.sessionType.worktree'),
-                    checked: sessionType === 'worktree',
-                    onSelect: () => setSessionType('worktree'),
-                },
-            ];
-            void showNativeMenu(
-                items,
-                anchor ? { x: anchor.x, y: anchor.y + anchor.height + 4 } : undefined,
-            );
-            return;
-        }
-        Modal.alert(t('newSession.sessionType.title'), undefined, [
-            { text: t('newSession.noWorktree'), onPress: () => setSessionType('simple') },
-            { text: t('newSession.sessionType.worktree'), onPress: () => setSessionType('worktree') },
-            { text: t('common.cancel'), style: 'cancel' },
-        ]);
-    }, [sessionType]);
+        if (!anchor) return;
+        setTargetMenu({ kind: 'worktree', anchor });
+    }, []);
     const CUSTOM_PATH_KEY = '__custom_path__';
     const handleTargetMenuSelect = React.useCallback((key: string) => {
         if (!targetMenu) return;
@@ -1288,6 +1244,14 @@ function NewSessionWizard() {
         }
         if (targetMenu.kind === 'sandbox') {
             setSandboxIsolation(key as 'off' | 'strict' | 'workspace' | 'custom');
+            return;
+        }
+        if (targetMenu.kind === 'agent') {
+            setAgentType(key as typeof agentType);
+            return;
+        }
+        if (targetMenu.kind === 'worktree') {
+            setSessionType(key === 'worktree' ? 'worktree' : 'simple');
             return;
         }
         if (key === CUSTOM_PATH_KEY) {
@@ -1665,7 +1629,18 @@ function NewSessionWizard() {
                     title: option.label,
                     checked: option.key === sandboxIsolation,
                 }))
-                : [];
+                : targetMenu?.kind === 'agent'
+                    ? agentOptions.map((option) => ({
+                        key: option.value,
+                        title: option.label,
+                        checked: option.value === agentType,
+                    }))
+                    : targetMenu?.kind === 'worktree'
+                        ? [
+                            { key: 'simple', title: t('newSession.noWorktree'), checked: sessionType === 'simple' },
+                            { key: 'worktree', title: t('newSession.sessionType.worktree'), checked: sessionType === 'worktree' },
+                        ]
+                        : [];
 
     // ========================================================================
     // CONTROL A: Simpler AgentInput-driven layout (flag OFF)
@@ -1750,7 +1725,11 @@ function NewSessionWizard() {
                         ? t('newSession.selectMachine')
                         : targetMenu?.kind === 'sandbox'
                             ? t('sandbox.isolationTitle')
-                            : t('newSession.selectDirectory')}
+                            : targetMenu?.kind === 'agent'
+                                ? t('profiles.profileAgent')
+                                : targetMenu?.kind === 'worktree'
+                                    ? t('newSession.sessionType.title')
+                                    : t('newSession.selectDirectory')}
                     items={targetMenuItems}
                     onSelect={handleTargetMenuSelect}
                     onClose={() => setTargetMenu(null)}

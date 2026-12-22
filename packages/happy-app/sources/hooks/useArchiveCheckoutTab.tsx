@@ -1,6 +1,8 @@
 import * as React from 'react';
 import { useRouter } from 'expo-router';
-import { Modal } from '@/modal';
+import { Ionicons } from '@expo/vector-icons';
+import { useUnistyles } from 'react-native-unistyles';
+import { ContextActionMenu, contextActionAnchor, type ContextActionAnchor } from '@/components/ContextActionMenu';
 import { t } from '@/text';
 import { useHappyAction } from '@/hooks/useHappyAction';
 import { sessionArchive } from '@/sync/ops';
@@ -21,7 +23,9 @@ export function useArchiveCheckoutTab(
     openSession: (sessionId: string) => void,
 ) {
     const router = useRouter();
+    const { theme } = useUnistyles();
     const [locallyArchived, setLocallyArchived] = React.useState<ReadonlySet<string>>(() => new Set());
+    const [actionMenu, setActionMenu] = React.useState<{ targetId: string; anchor?: ContextActionAnchor } | null>(null);
     const visibleTabs = React.useMemo(
         () => tabs.filter((chat) => !locallyArchived.has(chat.session.id)),
         [tabs, locallyArchived],
@@ -61,22 +65,28 @@ export function useArchiveCheckoutTab(
         }
     });
 
-    const requestArchive = React.useCallback((targetId: string) => {
+    const requestArchive = React.useCallback((targetId: string, event?: unknown) => {
         const target = visibleTabs.find((chat) => chat.session.id === targetId)?.session;
         if (!target) return;
-        Modal.alert(
-            t('sessionInfo.archiveSession'),
-            t('sessionInfo.archiveSessionConfirm'),
-            [
-                { text: t('common.cancel'), style: 'cancel' },
-                {
-                    text: t('sessionInfo.archiveSession'),
-                    style: 'default',
-                    onPress: () => performArchive(targetId),
-                },
-            ],
-        );
-    }, [performArchive, visibleTabs]);
+        setActionMenu({ targetId, anchor: contextActionAnchor(event) });
+    }, [visibleTabs]);
 
-    return { visibleTabs, requestArchive };
+    const archiveMenu = (
+        <ContextActionMenu
+            visible={actionMenu !== null}
+            anchor={actionMenu?.anchor}
+            items={[{
+                id: 'archive',
+                label: t('sessionInfo.archiveSession'),
+                icon: <Ionicons name="archive-outline" size={21} color={theme.colors.text} />,
+                onSelect: () => {
+                    if (actionMenu) performArchive(actionMenu.targetId);
+                },
+            }]}
+            onClose={() => setActionMenu(null)}
+            testID="checkout-tab-action-menu"
+        />
+    );
+
+    return { visibleTabs, requestArchive, archiveMenu };
 }

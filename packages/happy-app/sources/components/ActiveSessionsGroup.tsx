@@ -15,7 +15,6 @@ import { MACHINE_PRESENCE_COLORS } from '@/sync/machinePresence';
 import { StyleSheet } from 'react-native-unistyles';
 import { machineSpawnNewSession, sessionArchive } from '@/sync/ops';
 import { storage } from '@/sync/storage';
-import { Modal } from '@/modal';
 import { CompactGitStatus } from './CompactGitStatus';
 import { ProjectGitStatus } from './ProjectGitStatus';
 import { t } from '@/text';
@@ -28,6 +27,8 @@ import { HappyError } from '@/utils/errors';
 import { SessionRowStatusIndicators } from './SessionRowStatusIndicators';
 import { SessionRowDot } from './SessionRowDot';
 import { ShimmerText } from './ShimmerText';
+import { contextActionAnchor, type ContextActionAnchor } from './ContextActionMenu';
+import { SessionActionMenu } from './SessionActionMenu';
 
 const stylesheet = StyleSheet.create((theme, runtime) => ({
     container: {
@@ -486,20 +487,10 @@ const CompactSessionRow = React.memo(({ session, selected, showBorder, carded, s
         }
     });
 
-    const handleArchive = React.useCallback(() => {
-        Modal.alert(
-            t('sessionInfo.archiveSession'),
-            t('sessionInfo.archiveSessionConfirm'),
-            [
-                { text: t('common.cancel'), style: 'cancel' },
-                {
-                    text: t('sessionInfo.archiveSession'),
-                    style: 'default',
-                    onPress: performArchive
-                }
-            ]
-        );
-    }, [performArchive]);
+    const [actionMenu, setActionMenu] = React.useState<{ anchor?: ContextActionAnchor } | null>(null);
+    const handleLongPress = React.useCallback((event?: unknown) => {
+        setActionMenu({ anchor: contextActionAnchor(event) });
+    }, []);
 
     const avatarId = React.useMemo(() => {
         return getSessionAvatarId(session);
@@ -517,7 +508,7 @@ const CompactSessionRow = React.memo(({ session, selected, showBorder, carded, s
             ]}
             testID={`session-row-${session.id}`}
             onPress={() => navigateToSession(session.id)}
-            onLongPress={handleArchive}
+            onLongPress={handleLongPress}
             delayLongPress={400}
         >
             <View style={[styles.avatarContainer, sidebar && styles.avatarContainerSidebar]}>
@@ -599,5 +590,17 @@ const CompactSessionRow = React.memo(({ session, selected, showBorder, carded, s
         </Pressable>
     );
 
-    return itemContent;
+    return (
+        <>
+            {itemContent}
+            <SessionActionMenu
+                visible={actionMenu !== null}
+                anchor={actionMenu?.anchor}
+                archived={false}
+                onArchive={performArchive}
+                onDelete={() => {}}
+                onClose={() => setActionMenu(null)}
+            />
+        </>
+    );
 });
