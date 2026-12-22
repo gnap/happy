@@ -1,0 +1,152 @@
+/**
+ * Provider plan-usage types shared with the daemon's `getProviderUsage` machine RPC.
+ *
+ * Only authenticated harness accounts are queried here: an API-key profile has no subscription
+ * plan window, so it is not sent to a daemon at all. The daemon returns only readings that could
+ * be shown; failures are omitted there rather than rendered as account errors.
+ */
+import { getProfileEnvironmentVariables, effectiveProfileAgent, type AIBackendProfile } from './settings';
+
+export type ProviderHarness = 'codex' | 'agy' | 'claude';
+
+export type ProviderUsageWindowKind = 'session' | 'week' | 'month' | 'other';
+
+export type ProviderUsageWindow = {
+    id: string;
+    kind: ProviderUsageWindowKind;
+    label?: string;
+    scope?: string;
+    usedPercent: number;
+    resetsAt?: number;
+    windowDurationMins?: number;
+    capturedAt?: number;
+};
+
+export type ProviderUsageCredits = {
+    hasCredits: boolean;
+    unlimited: boolean;
+    balance?: string | null;
+};
+
+export type ProviderDailyUsage = {
+    date: string;
+    tokens: number;
+};
+
+export type ProviderUsageEntry = {
+    providerId: string;
+    profileId?: string;
+    harness: ProviderHarness;
+    accountName?: string;
+    planName?: string;
+    windows: ProviderUsageWindow[];
+    credits?: ProviderUsageCredits;
+    dailyUsage?: ProviderDailyUsage[];
+    refreshedAt: number;
+};
+
+export type ProviderUsageProfile = {
+    profileId: string;
+    harness: ProviderHarness;
+    environmentVariables: Record<string, string>;
+};
+
+export type ProviderUsageRequest = {
+    profiles: ProviderUsageProfile[];
+};
+
+export type ProviderUsageResponse = {
+    providers: ProviderUsageEntry[];
+};
+
+/**
+ * The profiles whose harness and credential are both known to be an authenticated account.
+ *
+ * Built-in profiles and API-key/endpoint profiles carry no `auth` block, so they are skipped.
+ */
+export function authenticatedProviderProfiles(profiles: readonly AIBackendProfile[] | undefined): ProviderUsageProfile[] {
+    if (!profiles || profiles.length === 0) return [];
+    const result: ProviderUsageProfile[] = [];
+    for (const profile of profiles) {
+        const agent = effectiveProfileAgent(profile);
+        if (profile.codexConfig?.auth && (agent === 'codex' || agent === undefined)) {
+            result.push({
+                profileId: profile.id,
+                harness: 'codex',
+                environmentVariables: getProfileEnvironmentVariables(profile),
+            });
+        } else if (profile.agyConfig?.auth && (agent === 'agy' || agent === 'gemini' || agent === undefined)) {
+            result.push({
+                profileId: profile.id,
+                harness: 'agy',
+                environmentVariables: getProfileEnvironmentVariables(profile),
+            });
+        } else if (agent === 'claude' || agent === undefined) {
+            const environmentVariables = getProfileEnvironmentVariables(profile);
+            const oauthToken = environmentVariables.CLAUDE_CODE_OAUTH_TOKEN?.trim();
+            const usesApiCredentials = Boolean(
+                profile.anthropicConfig?.authToken?.trim()
+                || profile.anthropicConfig?.baseUrl?.trim()
+                || environmentVariables.ANTHROPIC_AUTH_TOKEN?.trim()
+                || environmentVariables.ANTHROPIC_API_KEY?.trim()
+                || environmentVariables.ANTHROPIC_BASE_URL?.trim(),
+            );
+            // A Claude subscription is either an explicit setup/OAuth token or the machine's
+            // native Claude Code login (the built-in profile with no API endpoint/credential).
+            if (oauthToken || !usesApiCredentials) {
+                result.push({
+                    profileId: profile.id,
+                    harness: 'claude',
+                    environmentVariables,
+                });
+            }
+        }
+    }
+    return result;
+}
+
+
+function hashProviderValue(input: string): string {
+    let first = 0x811c9dc5;
+    let second = 0x9e3779b9;
+    for (let i = 0; i < input.length; i++) {
+        const code = input.charCodeAt(i);
+        first ^= code;
+        first = Math.imul(first, 0x01000193);
+        second ^= code;
+        second = Math.imul(second, 0x85ebca6b);
+    }
+    return `${(first >>> 0).toString(36)}${(second >>> 0).toString(36)}`;
+}
+
+/**
+ * A stable key for the profiles and credential material sent to a daemon. Effects use this rather
+ * than the profiles array identity so unrelated machine/store updates cannot restart polling.
+ */
+export function providerProfileSignature(profiles: readonly ProviderUsageProfile[]): string {
+    if (profiles.length === 0) return '';
+    return profiles
+        .map((profile) => {
+            const env = Object.entries(profile.environmentVariables)
+                .sort(([left], [right]) => left.localeCompare(right));
+            return `${profile.profileId}:${profile.harness}:${hashProviderValue(JSON.stringify(env))}`;
+        })
+        .join('|');
+}
+
+export function mergeProviderUsageEntries(
+    previous: readonly ProviderUsageEntry[],
+    incoming: readonly ProviderUsageEntry[],
+): ProviderUsageEntry[] {
+    const byId = new Map<string, ProviderUsageEntry>();
+    for (const entry of previous) {
+        byId.set(entry.providerId, entry);
+    }
+    for (const entry of incoming) {
+        const held = byId.get(entry.providerId);
+        if (!held || entry.refreshedAt >= held.refreshedAt) {
+            byId.set(entry.providerId, entry);
+        }
+    }
+    return [...byId.values()];
+}

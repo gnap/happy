@@ -1784,3 +1784,82 @@ test('the in-app test page keeps its layout', async ({ context, page }) => {
 
     await screenshot(page, 'dev-tests');
 });
+
+test('the usage page follows the new activity and account layout', async ({ context, page }) => {
+    await page.setViewportSize({ width: 1400, height: 1000 });
+    await seedIsolatedAuth(context);
+    await page.goto('/dev/usage');
+
+    await expect(page.getByTestId('usage-screen')).toBeVisible({ timeout: 60_000 });
+    const activityCard = page.getByTestId('usage-activity-card');
+    await expect(activityCard).toBeVisible();
+    const activityBox = await activityCard.boundingBox();
+    expect(activityBox).not.toBeNull();
+    expect(Math.round(activityBox!.width)).toBeLessThanOrEqual(880);
+    expect(Math.round(activityBox!.width)).toBeGreaterThan(500);
+    const activityStyle = await activityCard.evaluate((element) => {
+        const style = getComputedStyle(element);
+        return { borderRadius: style.borderRadius };
+    });
+    expect(activityStyle.borderRadius).toBe('26px');
+
+    // The grid opens on today; tapping a day shows the date and its token count.
+    const today = page.getByTestId('usage-activity-cell-2026-12-22');
+    await expect(today).toBeVisible({ timeout: 30_000 });
+    await today.click();
+    const callout = page.getByTestId('usage-activity-callout');
+    await expect(callout).toBeVisible();
+    await expect(callout).toContainText('2026');
+    await expect(callout).toContainText('tokens');
+
+    // Activity leads, then Codex, Claude and Antigravity; each account has its plan and windows.
+    const codex = page.getByTestId('usage-account-codex-work');
+    const claude = page.getByTestId('usage-account-claude-anthropic');
+    const antigravity = page.getByTestId('usage-account-agy-personal');
+    await expect(codex).toBeVisible();
+    await expect(claude).toBeVisible();
+    await expect(antigravity).toBeVisible();
+    await expect(codex).toContainText('Codex Work');
+    await expect(codex).toContainText('Pro Max');
+    await expect(codex).toContainText('Week');
+    await expect(codex).toContainText('60% left');
+    await expect(codex).toContainText('resets');
+    await expect(claude).toContainText('Claude Work');
+    await expect(claude).toContainText('Max');
+    await expect(claude).toContainText('Fable');
+    await expect(claude).toContainText('72% left');
+    await expect(antigravity).toContainText('Antigravity Personal');
+    await expect(antigravity).toContainText('88% left');
+    await expect(page.getByTestId('usage-strip-codex-work')).toBeVisible();
+
+    const activitySectionBox = await page.getByTestId('usage-activity-section').boundingBox();
+    const codexSectionBox = await page.getByTestId('usage-vendor-codex').boundingBox();
+    const claudeSectionBox = await page.getByTestId('usage-vendor-claude').boundingBox();
+    const agySectionBox = await page.getByTestId('usage-vendor-agy').boundingBox();
+    expect(activitySectionBox).not.toBeNull();
+    expect(codexSectionBox).not.toBeNull();
+    expect(claudeSectionBox).not.toBeNull();
+    expect(agySectionBox).not.toBeNull();
+    expect(activitySectionBox!.y).toBeLessThan(codexSectionBox!.y);
+    expect(codexSectionBox!.y).toBeLessThan(claudeSectionBox!.y);
+    expect(claudeSectionBox!.y).toBeLessThan(agySectionBox!.y);
+
+    const accountName = page.getByText('Codex Work', { exact: true });
+    const accountNameStyle = await accountName.evaluate((element) => {
+        const style = getComputedStyle(element);
+        return { fontSize: style.fontSize, fontFamily: style.fontFamily };
+    });
+    expect(accountNameStyle.fontSize).toBe('15px');
+    expect(accountNameStyle.fontFamily).toContain('Figtree-SemiBold');
+
+    await screenshot(page, 'usage-page');
+});
+
+test('the settings usage route settles into its empty state', async ({ context, page }) => {
+    await seedIsolatedAuth(context);
+    await page.goto('/settings/usage');
+    await expect(page.getByTestId('usage-screen')).toBeVisible({ timeout: 60_000 });
+    await expect(page.getByTestId('usage-empty')).toBeVisible({ timeout: 30_000 });
+    await expect(page.getByText('No usage yet', { exact: true })).toBeVisible();
+    await screenshot(page, 'usage-settings-empty');
+});
