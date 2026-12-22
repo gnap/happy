@@ -103,16 +103,21 @@ export function authenticatedProviderProfiles(profiles: readonly AIBackendProfil
         }
         if (agent === 'claude' || agent === undefined) {
             const oauthToken = environmentVariables.CLAUDE_CODE_OAUTH_TOKEN?.trim();
+            const customBaseUrl = Boolean(
+                profile.anthropicConfig?.baseUrl?.trim()
+                || environmentVariables.ANTHROPIC_BASE_URL?.trim(),
+            );
             const usesApiCredentials = Boolean(
                 profile.anthropicConfig?.authToken?.trim()
-                || profile.anthropicConfig?.baseUrl?.trim()
+                || customBaseUrl
                 || environmentVariables.ANTHROPIC_AUTH_TOKEN?.trim()
-                || environmentVariables.ANTHROPIC_API_KEY?.trim()
-                || environmentVariables.ANTHROPIC_BASE_URL?.trim(),
+                || environmentVariables.ANTHROPIC_API_KEY?.trim(),
             );
             // A Claude subscription is either an explicit setup/OAuth token or the machine's
             // native Claude Code login (the built-in profile with no API endpoint/credential).
-            if (oauthToken || !usesApiCredentials) {
+            // The daemon only probes the official subscription endpoint, so an OAuth token paired
+            // with a custom endpoint is not a probeable subscription (same rule as the CLI).
+            if ((oauthToken && !customBaseUrl) || !usesApiCredentials) {
                 result.push({
                     profileId: profile.id,
                     harness: 'claude',

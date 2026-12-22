@@ -221,6 +221,11 @@ describe('provider usage document', () => {
         expect(parseProviderUsageDocument(base)).toEqual(base);
         expect(parseProviderUsageDocument({ schema: 2 })).toBeNull();
         expect(providerEntriesFromDocument(base, [p1]).map((item) => item.providerId)).toEqual(['codex:p1']);
+        const changed = {
+            ...p1,
+            environmentVariables: { ...p1.environmentVariables, PROFILE: 'changed' },
+        };
+        expect(providerEntriesFromDocument(base, [changed])).toEqual([]);
 
         const newer: ProviderUsageDocument = {
             schema: 1,

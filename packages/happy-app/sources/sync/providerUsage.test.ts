@@ -114,6 +114,14 @@ describe('Claude profile selection', () => {
                 compatibility: { claude: true, codex: false, cursor: false, gemini: false },
                 anthropicConfig: { baseUrl: 'https://api.anthropic.com', authToken: 'key' },
             }),
+            profile({
+                id: 'claude-oauth-custom',
+                compatibility: { claude: true, codex: false, cursor: false, gemini: false },
+                environmentVariables: [
+                    { name: 'CLAUDE_CODE_OAUTH_TOKEN', value: 'oauth-token' },
+                    { name: 'ANTHROPIC_BASE_URL', value: 'https://proxy.example' },
+                ],
+            }),
         ]);
         expect(selected.filter((entry) => entry.harness === 'claude').map((entry) => entry.profileId))
             .toEqual(['anthropic', 'claude-oauth']);
