@@ -96,6 +96,8 @@ export type ProviderUsageContext = {
 
 const MAX_PROFILES = 16;
 const PROBE_TIMEOUT_MS = 30_000;
+/** The account probe may traverse the profile's model route; a relay hop can take tens of seconds. */
+const AGY_PROBE_TIMEOUT_MS = 45_000;
 
 /**
  * One daemon-owned reading per authenticated profile. The App's usage screen is a trigger, not a
@@ -791,8 +793,8 @@ async function runAgyUsage(
             } catch {
                 // Already gone.
             }
-            reject(new Error(`agy usage timed out after ${PROBE_TIMEOUT_MS}ms`));
-        }, PROBE_TIMEOUT_MS);
+            reject(new Error(`agy usage timed out after ${AGY_PROBE_TIMEOUT_MS}ms`));
+        }, AGY_PROBE_TIMEOUT_MS);
         child.stdout?.on('data', (chunk: Buffer) => {
             if (stdout.length < 2 * 1024 * 1024) stdout += chunk.toString();
         });
@@ -828,14 +830,9 @@ async function fetchAgyProviderUsage(
         safeSessionKey('agy', profile.profileId),
         auth,
     );
-    // The usage command reads Google's account endpoint, not the profile's model endpoint. A
-    // named model route can have no working egress for Google (it may hang for tens of seconds),
-    // so keep this probe direct; the session itself still uses the profile's route.
-    const childEnv = buildProviderChildEnv(
-        { ...expanded, HAPPY_PROXY_ROUTE: 'direct' },
-        baseProcessEnv(),
-        context.happyHomeDir,
-    );
+    // Follow the profile's route: the account probe leaves from the same egress the profile
+    // chose. The relay hop can take tens of seconds, hence the dedicated Agy timeout.
+    const childEnv = buildProviderChildEnv(expanded, baseProcessEnv(), context.happyHomeDir);
     delete childEnv.GEMINI_API_KEY;
     delete childEnv.GOOGLE_GEMINI_BASE_URL;
     delete childEnv.AGY_ADC_AUTH;
