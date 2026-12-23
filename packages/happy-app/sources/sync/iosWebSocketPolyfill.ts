@@ -53,6 +53,33 @@ function decodeBase64(base64: string): Uint8Array {
     return bytes;
 }
 
+function webSocketPathname(url: string): string | null {
+    try {
+        if (typeof URL === 'function') {
+            return new URL(url).pathname;
+        }
+    } catch {
+        // Fall through to the small parser below.
+    }
+    const match = /^[a-zA-Z][a-zA-Z0-9+.-]*:\/\/[^/?#]*(\/[^?#]*)?/.exec(url);
+    return match ? (match[1] ?? '/') : null;
+}
+
+/**
+ * Metro's dev server owns WebSockets on /hot (Fast Refresh) and /message
+ * (dev commands). Those must stay on React Native's own WebSocket: wrapping
+ * them in URLSession breaks Fast Refresh, and Expo's bundle-splitting code
+ * reloads the app in a loop whenever the HMR socket is unavailable.
+ */
+export function isDevServerWebSocketUrl(url: string): boolean {
+    const pathname = webSocketPathname(url);
+    if (!pathname) {
+        return false;
+    }
+    const normalized = pathname.length > 1 ? pathname.replace(/\/+$/, '') : pathname;
+    return normalized === '/hot' || normalized === '/message';
+}
+
 /**
  * Browser-WebSocket-compatible wrapper over the local HappyIosNetwork module
  * (URLSessionWebSocketTask). Installed globally only when the setting was
@@ -286,15 +313,49 @@ export class IosBackedWebSocket {
     }
 }
 
-/** Install the native-backed WebSocket constructor for the current app launch. */
+type NativeWebSocketConstructor = new (
+    url: string,
+    protocols?: string | string[],
+) => WebSocket;
+
+let installedWebSocketConstructor: unknown = null;
+
+/**
+ * Install the native-backed WebSocket constructor for the current app launch.
+ * The dev server's HMR/message sockets are deliberately delegated to the
+ * original React Native constructor so development tooling is unaffected.
+ */
 export function installIosWebSocketGlobal(): boolean {
     const native = getHappyIosNetworkNativeModule();
     if (!native || typeof globalThis === 'undefined') {
         return false;
     }
     ensureNativeListener(native);
+
     const g = globalThis as any;
-    g.WebSocket = IosBackedWebSocket;
-    g.MozWebSocket = IosBackedWebSocket;
+    if (installedWebSocketConstructor !== null && g.WebSocket === installedWebSocketConstructor) {
+        return true;
+    }
+
+    const OriginalWebSocket = typeof g.WebSocket === 'function'
+        ? (g.WebSocket as NativeWebSocketConstructor)
+        : null;
+
+    class HappyIosWebSocket extends IosBackedWebSocket {
+        constructor(
+            url: string,
+            protocols?: string | string[],
+            options?: { headers?: Record<string, string> },
+        ) {
+            if (OriginalWebSocket && isDevServerWebSocketUrl(url)) {
+                return new OriginalWebSocket(url, protocols) as unknown as HappyIosWebSocket;
+            }
+            super(url, protocols, options);
+        }
+    }
+
+    installedWebSocketConstructor = HappyIosWebSocket;
+    g.WebSocket = HappyIosWebSocket;
+    g.MozWebSocket = HappyIosWebSocket;
     return true;
 }

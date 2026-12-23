@@ -32,7 +32,11 @@ vi.mock('./iosNativeModule', () => ({
     getHappyIosNetworkNativeModule: () => hoisted.native,
 }));
 
-import { IosBackedWebSocket } from './iosWebSocketPolyfill';
+import {
+    IosBackedWebSocket,
+    installIosWebSocketGlobal,
+    isDevServerWebSocketUrl,
+} from './iosWebSocketPolyfill';
 import {
     configureIosNativeNetworkAtStartup,
     isIosNativeNetworkingApplied,
@@ -66,6 +70,39 @@ describe('iOS native WebSocket bridge', () => {
         expect(hoisted.native.configure).toHaveBeenCalledWith(true);
         expect(isIosNativeNetworkingApplied()).toBe(true);
         expect(getIosNativeNetworkTimeoutMultiplier()).toBe(2);
+    });
+
+    it('recognizes Metro dev-server WebSocket endpoints', () => {
+        expect(isDevServerWebSocketUrl('ws://192.168.7.225:8081/hot')).toBe(true);
+        expect(isDevServerWebSocketUrl('ws://192.168.7.225:8081/hot?bundleEntry=index')).toBe(true);
+        expect(isDevServerWebSocketUrl('wss://localhost:8081/hot/')).toBe(true);
+        expect(isDevServerWebSocketUrl('ws://192.168.7.225:8081/message')).toBe(true);
+        expect(isDevServerWebSocketUrl('wss://api.example.test/v1/updates')).toBe(false);
+        expect(isDevServerWebSocketUrl('ws://192.168.7.164:55673/lan/socket')).toBe(false);
+        expect(isDevServerWebSocketUrl('ws://localhost:8081/message/events')).toBe(false);
+    });
+
+    it('keeps HMR/message on the original WebSocket and uses native for app sockets', async () => {
+        const OriginalWebSocket = vi.fn(function (this: any, url: string, protocols?: string | string[]) {
+            this.url = url;
+            this.protocols = protocols;
+        });
+        vi.stubGlobal('WebSocket', OriginalWebSocket);
+        vi.stubGlobal('MozWebSocket', OriginalWebSocket);
+        expect(installIosWebSocketGlobal()).toBe(true);
+
+        const Constructor = globalThis.WebSocket as any;
+        const hmr = new Constructor('ws://192.168.7.225:8081/hot');
+        expect(OriginalWebSocket).toHaveBeenCalledWith('ws://192.168.7.225:8081/hot', undefined);
+        expect(hmr.url).toBe('ws://192.168.7.225:8081/hot');
+        expect(hoisted.native.connectWebSocket).not.toHaveBeenCalled();
+
+        const appSocket = new Constructor('wss://api.example.test/v1/updates');
+        expect(appSocket).toBeInstanceOf(IosBackedWebSocket);
+        await Promise.resolve();
+        await Promise.resolve();
+        expect(hoisted.native.connectWebSocket).toHaveBeenCalledTimes(1);
+        expect(hoisted.native.connectWebSocket.mock.calls[0][1]).toBe('wss://api.example.test/v1/updates');
     });
 
     it('adapts the browser WebSocket surface to native open/message/send/close events', async () => {
