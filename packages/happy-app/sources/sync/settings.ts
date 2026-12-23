@@ -137,11 +137,43 @@ const CodexConfigSchema = z.object({
 
 /** The Antigravity unified OAuth token file a Google sign-in produced. */
 const AgyAuthSchema = z.object({
+    /** Legacy inline token file; profiles migrate to an account reference on save/vault publish. */
     tokenJson: z.string().min(1),
+    /** Reference to the account-scoped Antigravity login document. */
+    accountId: z.string().min(1).optional(),
     savedAt: z.number(),
     email: z.string().optional(),
     tier: z.string().optional(),
 });
+
+export const AGY_AUTH_REFERENCE_PLACEHOLDER_KEY = 'happyAgyAuthReference';
+
+export function agyAuthReferencePlaceholder(accountId: string): string {
+    return JSON.stringify({ [AGY_AUTH_REFERENCE_PLACEHOLDER_KEY]: { accountId } });
+}
+
+export function agyAuthReferenceAccountIdFromPlaceholder(tokenJson: string | undefined | null): string | undefined {
+    if (!tokenJson) return undefined;
+    try {
+        const parsed = JSON.parse(tokenJson) as Record<string, unknown>;
+        const reference = parsed?.[AGY_AUTH_REFERENCE_PLACEHOLDER_KEY];
+        const accountId = reference && typeof reference === 'object'
+            ? (reference as Record<string, unknown>).accountId
+            : undefined;
+        return typeof accountId === 'string' && accountId ? accountId : undefined;
+    } catch {
+        return undefined;
+    }
+}
+
+export function isAgyAuthReferencePlaceholder(tokenJson: string | undefined | null): boolean {
+    return agyAuthReferenceAccountIdFromPlaceholder(tokenJson) !== undefined;
+}
+
+/** Whether a profile's Antigravity auth is the account reference, not a legacy inline token. */
+export function isAgyAuthReference(auth: { accountId?: string; tokenJson?: string } | undefined): auth is { accountId: string; tokenJson?: string } {
+    return !!auth?.accountId && (!auth.tokenJson || isAgyAuthReferencePlaceholder(auth.tokenJson));
+}
 
 /**
  * Antigravity's credential. Antigravity is an ACP harness, not an env-configured one: the
@@ -403,15 +435,23 @@ export function getProfileEnvironmentVariables(profile: AIBackendProfile): Recor
         if (profile.codexConfig.model) envVars.CODEX_MODEL = profile.codexConfig.model;
     }
 
-    // Antigravity credential. A Google login travels base64 and drives the managed Gemini dir;
-    // an API key/endpoint is passed through the variables the CLI already reads.
+    // Antigravity credential. A Google login travels as an account reference; the token itself
+    // stays in the account-scoped login document. Legacy inline token snapshots remain readable
+    // during rollout. An API key/endpoint is passed through the variables the CLI already reads.
     if (profile.agyConfig) {
-        if (profile.agyConfig.auth?.tokenJson) {
+        if (isAgyAuthReference(profile.agyConfig.auth)) {
+            envVars.AGY_AUTH_ACCOUNT_ID = profile.agyConfig.auth.accountId;
+            delete envVars.AGY_AUTH_JSON;
+            delete envVars.AGY_AUTH_SAVED_AT;
+            delete envVars.GEMINI_API_KEY;
+            delete envVars.GOOGLE_GEMINI_BASE_URL;
+        } else if (profile.agyConfig.auth?.tokenJson) {
             const raw = profile.agyConfig.auth.tokenJson;
             const bytes = new Uint8Array(raw.length);
             for (let i = 0; i < raw.length; i++) bytes[i] = raw.charCodeAt(i) & 0xff;
             envVars.AGY_AUTH_JSON = encodeBase64(bytes);
             envVars.AGY_AUTH_SAVED_AT = String(profile.agyConfig.auth.savedAt);
+            delete envVars.AGY_AUTH_ACCOUNT_ID;
             delete envVars.GEMINI_API_KEY;
             delete envVars.GOOGLE_GEMINI_BASE_URL;
         } else {

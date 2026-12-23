@@ -18,6 +18,7 @@ import {
     vaultReadHeaders,
     vaultReadMessage,
     verifyVaultSnapshotProof,
+    vaultProfilesNeedAuthEnvCanonicalization,
     vaultSnapshotCoversLocal,
     vaultSnapshotMatchesLocal,
     vaultProfilesEqual,
@@ -235,6 +236,34 @@ describe('App profile vault publishing', () => {
             ...legacy,
             environmentVariables: { ...legacy.environmentVariables, CODEX_AUTH_JSON: Buffer.from('{"tokens":{}}').toString('base64') },
         }])).toBe(false);
+    });
+
+    it('republishes a remote Agy placeholder env once the local profile uses the account id', () => {
+        const canonical = {
+            id: 'agy-profile',
+            name: 'Antigravity',
+            environmentVariables: { AGY_AUTH_ACCOUNT_ID: 'user@example.test', HAPPY_PROXY_ROUTE: 'Relay Direct' },
+        };
+        const placeholder = Buffer.from(JSON.stringify({
+            happyAgyAuthReference: { accountId: 'user@example.test' },
+        }), 'utf8').toString('base64');
+        const legacy = {
+            id: 'agy-profile',
+            name: 'Antigravity',
+            environmentVariables: {
+                AGY_AUTH_JSON: placeholder,
+                AGY_AUTH_SAVED_AT: '1234',
+                HAPPY_PROXY_ROUTE: 'Relay Direct',
+            },
+        };
+        expect(vaultProfilesEqual([canonical], [legacy])).toBe(true);
+        expect(vaultProfilesNeedAuthEnvCanonicalization([legacy], [canonical])).toBe(true);
+        expect(vaultProfilesNeedAuthEnvCanonicalization([canonical], [canonical])).toBe(false);
+        expect(vaultProfilesNeedAuthEnvCanonicalization([legacy], [legacy])).toBe(false);
+        expect(vaultProfilesNeedAuthEnvCanonicalization(
+            [{ ...legacy, name: 'Other' }],
+            [canonical],
+        )).toBe(false);
     });
 
     it('decides when an equal-version conflicting vault may be republished', () => {

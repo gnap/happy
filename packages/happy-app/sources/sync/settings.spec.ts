@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { settingsParse, applySettings, settingsDefaults, getProfileEnvironmentVariables, codexAuthReferencePlaceholder, type Settings, AIBackendProfileSchema } from './settings';
+import { settingsParse, applySettings, settingsDefaults, getProfileEnvironmentVariables, codexAuthReferencePlaceholder, agyAuthReferencePlaceholder, type Settings, AIBackendProfileSchema } from './settings';
 import { getBuiltInProfile } from './profileUtils';
 
 describe('settings', () => {
@@ -992,6 +992,32 @@ describe('getProfileEnvironmentVariables', () => {
         expect(getProfileEnvironmentVariables(profile)).toEqual({
             AGY_AUTH_JSON: Buffer.from(tokenJson, 'utf8').toString('base64'),
             AGY_AUTH_SAVED_AT: '1234',
+        });
+    });
+
+    it('carries an Antigravity account reference without the token', () => {
+        const profile = AIBackendProfileSchema.parse({
+            id: 'agy-profile',
+            name: 'Antigravity',
+            environmentVariables: [],
+            compatibility: { claude: false, codex: false, cursor: false, gemini: false, agy: true },
+            agyConfig: {
+                auth: {
+                    accountId: 'me@example.com',
+                    tokenJson: agyAuthReferencePlaceholder('me@example.com'),
+                    savedAt: 1234,
+                    email: 'me@example.com',
+                    tier: 'Pro',
+                },
+            },
+            isBuiltIn: false,
+            createdAt: 0,
+            updatedAt: 0,
+            version: '1.0.0',
+        });
+
+        expect(getProfileEnvironmentVariables(profile)).toEqual({
+            AGY_AUTH_ACCOUNT_ID: 'me@example.com',
         });
     });
 

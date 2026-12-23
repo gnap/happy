@@ -18,7 +18,7 @@ import {
     type ContextActionAnchor,
     type ContextActionItem,
 } from '@/components/ContextActionMenu';
-import { useAllMachines, useRelayRoutes } from '@/sync/storage';
+import { storage, useAllMachines, useRelayRoutes } from '@/sync/storage';
 import { sync } from '@/sync/sync';
 import { collectProxyRoutes, DIRECT_ROUTE } from '@/sync/proxyRoutes';
 import { isRunningInTauri } from '@/utils/platform';
@@ -234,12 +234,27 @@ export function ProfileEditForm({
             await agyLoginOpenWindow(started.url, started.proxyUrl);
             const result = await agyLoginFinish();
             if (agyLoginCancelled.current) return;
-            setAgyAuth({
-                tokenJson: result.tokenJson,
-                savedAt: result.savedAt,
+            // Publish the token to the account document immediately (wrapped to the account and
+            // every verified daemon), then keep only the non-secret reference in the profile.
+            const reference = await sync.publishAgyLogin(result.tokenJson, result.savedAt, {
                 ...(result.email ? { email: result.email } : {}),
                 ...(result.tier ? { tier: result.tier } : {}),
             });
+            if (agyLoginCancelled.current) return;
+            setAgyAuth(reference);
+            // Persist the reference right away for an existing profile: closing the editor
+            // without tapping Save must not lose the sign-in.
+            const storedProfiles = storage.getState().settings.profiles ?? [];
+            const storedIndex = storedProfiles.findIndex((candidate) => candidate.id === profile.id);
+            if (storedIndex >= 0) {
+                const updatedProfiles = [...storedProfiles];
+                updatedProfiles[storedIndex] = {
+                    ...updatedProfiles[storedIndex],
+                    agyConfig: { auth: reference },
+                    updatedAt: Date.now(),
+                };
+                sync.applySettings({ profiles: updatedProfiles });
+            }
             setAgyLogin({ phase: 'idle' });
         } catch (error) {
             if (agyLoginCancelled.current) {
@@ -254,7 +269,7 @@ export function ProfileEditForm({
         } finally {
             await agyLoginCloseWindow().catch(() => {});
         }
-    }, [agyLogin.phase, proxyRoute]);
+    }, [agyLogin.phase, profile.id, proxyRoute]);
 
     const submitAgyCode = React.useCallback(async () => {
         if (!agyCodeInput.trim()) return;
