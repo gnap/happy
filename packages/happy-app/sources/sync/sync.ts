@@ -848,10 +848,15 @@ class Sync {
                 // The server socket is handled below; the daemon's LAN/relay sockets were not
                 // handled at all, which is the minute-wide gap in which pushes stop, sends go into
                 // a dead socket and the delivery timers have nothing to wait for.
+                if (resumedFromBackground) {
+                    // Even a short suspension can tear down the relay socket without a close event.
+                    // Probing the hub on every return reconnects a socket stuck "connecting" instead
+                    // of leaving the blue badge pulsing until the next heartbeat or another lock.
+                    this.relayHub?.probeAfterResume();
+                }
                 if (resumedFromBackground && suspendedFor >= Sync.BACKGROUND_RECOVERY_MIN_MS) {
                     this.recoverFetchesAfterSuspend();
                     this.connections.probeAfterResume();
-                    this.relayHub?.probeAfterResume();
                     // Probe only covers sockets that still have a live entry. iOS can close a LAN
                     // socket during suspension without the App seeing the close, and a connection
                     // the manager no longer holds is never probed — the icon then sits "connecting"

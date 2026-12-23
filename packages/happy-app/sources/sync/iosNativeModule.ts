@@ -32,7 +32,7 @@ export type HappyIosNetworkNativeModule = {
     ): Promise<boolean>;
     sendWebSocketText(id: string, text: string): boolean;
     sendWebSocketBinary(id: string, base64: string): boolean;
-    closeWebSocket(id: string, code: number, reason: string): void;
+    closeWebSocket(id: string, code: number, reason: string): boolean;
     pingWebSocket(id: string): boolean;
     addListener(
         eventName: string,
