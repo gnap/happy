@@ -74,8 +74,13 @@ export interface HappyCliLaunchSpec {
 
 function resolveBunExecutable(): string {
   if (process.env.HAPPY_BUN_PATH) return process.env.HAPPY_BUN_PATH;
-  if (isBun()) return process.execPath;
+  if (isBun() && existsSync(process.execPath)) return process.execPath;
 
+  // A versioned runtime path can disappear while this process is still running: Homebrew pours
+  // bun into `/opt/homebrew/Cellar/bun/<version>` and removes the previous keg on upgrade, while
+  // `process.execPath` keeps pointing at the version this daemon started from. Long-lived
+  // daemons then fail every child spawn with ENOENT. `which bun` resolves through the unversioned
+  // symlink, which the upgrade keeps pointing at the new version.
   try {
     const resolved = process.platform === 'win32'
       ? execFileSync('where', ['bun'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim().split(/\r?\n/)[0]
@@ -168,5 +173,14 @@ export function spawnHappyCLI(args: string[], options: SpawnOptions = {}): Child
   logger.debug(`[SPAWN HAPPY CLI] Spawning: ${fullCommand} in ${directory}`);
 
   const { executable, argv } = buildHappyCliCommand(args);
-  return spawn(executable, argv, options);
+  const child = spawn(executable, argv, options);
+  // A spawn failure is emitted as an `error` event on the child, and a child with no listener
+  // turns that event into an uncaught exception — which kills a daemon that serves every other
+  // session over a single process. A listener that only logs keeps the failure a spawn failure;
+  // callers that read `pid === undefined` already report it as one.
+  // Optional call: lightweight test doubles may return only `{ pid }`.
+  (child as Partial<ChildProcess>).once?.call(child, 'error', (error: unknown) => {
+    logger.warn(`[SPAWN HAPPY CLI] Could not start ${executable}: ${error instanceof Error ? error.message : String(error)}`);
+  });
+  return child;
 }

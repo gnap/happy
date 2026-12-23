@@ -436,6 +436,7 @@ export async function runHappyAgent(opts: RunHappyAgentOptions): Promise<void> {
     let foreignHarnesses = createForeignHarnesses(harnessStateRoot, process.env, askForeignPermission, {
         happyHomeDir: configuration.happyHomeDir,
         sessionKey: sessionTag,
+        ...codexAuthRuntimeOptions,
     });
 
     const providers = new AgentProviders();
@@ -719,6 +720,7 @@ export async function runHappyAgent(opts: RunHappyAgentOptions): Promise<void> {
                         {
                             happyHomeDir: configuration.happyHomeDir,
                             sessionKey: `${sessionTag}-profile-${profileHash}`,
+                            ...codexAuthRuntimeOptions,
                         },
                     )
                     : foreignHarnesses;

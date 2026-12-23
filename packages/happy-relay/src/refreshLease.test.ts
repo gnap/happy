@@ -56,6 +56,13 @@ describe('refresh lease store', () => {
         const afterExpiry = store.acquire({ ...base, leaseId: 'lease-cccccccccccc' }, 1060);
         expect(afterExpiry.granted).toBe(true);
     });
+
+    it('allows an explicit ttl override for long usage probes', () => {
+        const store = new RefreshLeaseStore(50);
+        const base = { vaultId: 'v', provider: 'usage' as const, refreshId: 'refresh-1234567890' };
+        expect(store.acquire({ ...base, leaseId: 'lease-aaaaaaaaaaaa' }, 1000, 500).expiresAt).toBe(1500);
+        expect(store.acquire({ ...base, leaseId: 'lease-bbbbbbbbbbbb' }, 1499).granted).toBe(false);
+    });
 });
 
 describe('relay refresh lease routes', () => {
@@ -146,5 +153,32 @@ describe('relay refresh lease routes', () => {
             body: JSON.stringify({ vaultId: 'bad', provider: 'github', refreshId, leaseId: leaseB }),
         })).status).toBe(400);
         expect((await fetch(`${baseUrl}/oauth/refresh/lease`)).status).toBe(405);
+    });
+
+    it('grants a longer usage lease than the default provider ttl', async () => {
+        const server = relay(40);
+        const account = nacl.sign.keyPair();
+        const vaultId = vaultIdOf(account.publicKey);
+        const baseUrl = `http://127.0.0.1:${server.port}`;
+        const refreshId = 'usage-1234567890';
+        const leaseA = 'lease-aaaaaaaaaaaa';
+        const leaseB = 'lease-bbbbbbbbbbbb';
+        const atA = Date.now();
+        const first = await fetch(`${baseUrl}/oauth/refresh/lease`, {
+            method: 'POST',
+            headers: headers(account, acquireMessage(vaultId, 'usage', refreshId, leaseA, atA), atA),
+            body: JSON.stringify({ vaultId, provider: 'usage', refreshId, leaseId: leaseA }),
+        });
+        expect(first.status).toBe(200);
+        const firstBody = await first.json() as { expiresAt: number };
+        expect(firstBody.expiresAt).toBeGreaterThanOrEqual(atA + 75_000);
+        await new Promise((resolve) => setTimeout(resolve, 60));
+        const atB = Date.now();
+        const second = await fetch(`${baseUrl}/oauth/refresh/lease`, {
+            method: 'POST',
+            headers: headers(account, acquireMessage(vaultId, 'usage', refreshId, leaseB, atB), atB),
+            body: JSON.stringify({ vaultId, provider: 'usage', refreshId, leaseId: leaseB }),
+        });
+        expect(second.status).toBe(409);
     });
 });

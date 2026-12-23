@@ -52,11 +52,23 @@ export async function runHappyServices(): Promise<void> {
     let memoryService: MemoryService | null = null;
     let proxyRuntime: ServicesProxyRuntime | null = null;
     let servicesControlServer: ServicesControlServerHandle | null = null;
+    let publishedState: HappyServicesState | null = null;
 
     let memoryInfo: HappyServicesState['modules']['memory'];
     let bridgeInfo: HappyServicesState['modules']['bridge'];
     const moduleErrors: NonNullable<HappyServicesState['moduleErrors']> = {};
     const errorMessage = (error: unknown) => error instanceof Error ? error.message : String(error);
+    const updatePublishedNamedRoutes = (names: string[]): void => {
+        if (!publishedState?.modules.proxy) return;
+        publishedState = {
+            ...publishedState,
+            modules: {
+                ...publishedState.modules,
+                proxy: { ...publishedState.modules.proxy, namedRoutes: names },
+            },
+        };
+        writeFileAtomic(servicesStateFile(), JSON.stringify(publishedState, null, 2));
+    };
     const startedAt = Date.now();
     try {
         // Modules initialize independently: one broken subsystem must not take the others down.
@@ -208,6 +220,12 @@ export async function runHappyServices(): Promise<void> {
                 socketPath: servicesControlSocketPath(),
                 setProxyRoute: (token, route) => proxyRuntime?.setProxyRoute(token, route),
                 replaceProxyRoutes: (routes) => proxyRuntime?.replaceProxyRoutes(routes),
+                replaceNamedRoutes: async (routes) => {
+                    if (!proxyRuntime) throw new Error('proxy runtime is unavailable');
+                    const names = await proxyRuntime.replaceNamedRoutes(routes);
+                    updatePublishedNamedRoutes(names);
+                    return names;
+                },
                 getProxyRoutes: () => proxyRuntime?.getProxyRoutes() ?? {},
             });
         }
@@ -225,6 +243,7 @@ export async function runHappyServices(): Promise<void> {
             },
             ...(Object.keys(moduleErrors).length > 0 ? { moduleErrors } : {}),
         };
+        publishedState = state;
         writeFileAtomic(servicesStateFile(), JSON.stringify(state, null, 2));
 
         logger.info(

@@ -61,6 +61,20 @@ describe('writeProfileAgyAuth', () => {
         expect(readFileSync(tokenPath, 'utf8')).toContain('two');
     });
 
+    it('replaces a fresh token when the profile belongs to another login', () => {
+        const root = mkdtempSync(join(tmpdir(), 'happy-agy-auth-'));
+        const savedAt = Date.now();
+        const dir = writeProfileAgyAuth(root, 'tag', { tokenJson: tokenJson('one'), savedAt });
+        const tokenPath = join(dir, 'antigravity-cli', 'antigravity-oauth-token-unified');
+        const otherAccount = JSON.stringify({
+            token: { access_token: 'other', token_type: 'Bearer', refresh_token: 'another-refresh' },
+            id_token_email: 'other@example.com',
+            tier_display_name: 'Pro',
+        });
+        writeProfileAgyAuth(root, 'tag', { tokenJson: otherAccount, savedAt: savedAt - 60_000 });
+        expect(readFileSync(tokenPath, 'utf8')).toBe(otherAccount);
+    });
+
     it('replaces an unusable file on disk even when its mtime is fresh', () => {
         const root = mkdtempSync(join(tmpdir(), 'happy-agy-auth-'));
         const dir = writeProfileAgyAuth(root, 'tag', { tokenJson: tokenJson('one'), savedAt: 1_000 });

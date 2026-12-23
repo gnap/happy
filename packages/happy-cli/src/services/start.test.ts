@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { spawn, spawnSync } from 'node:child_process';
 import { createServer as createHttpServer } from 'node:http';
-import { connect } from 'node:net';
+import { connect, createServer } from 'node:net';
 import { fileURLToPath } from 'node:url';
 import { callMemoryService } from '@/memory/serviceClient';
 import { sendServicesControl } from '@/services/controlClient';
@@ -32,6 +32,30 @@ async function waitForFile(path: string, timeoutMs = 8_000): Promise<string> {
 }
 
 describe('merged local services process', () => {
+    async function freePort(): Promise<number> {
+        return await new Promise((resolve, reject) => {
+            const server = createServer();
+            server.once('error', reject);
+            server.listen(0, '127.0.0.1', () => {
+                const address = server.address() as { port: number };
+                server.close(() => resolve(address.port));
+            });
+        });
+    }
+
+    async function canConnect(port: number): Promise<boolean> {
+        return await new Promise((resolve) => {
+            const socket = connect(port, '127.0.0.1');
+            const done = (value: boolean) => {
+                socket.destroy();
+                resolve(value);
+            };
+            socket.once('connect', () => done(true));
+            socket.once('error', () => done(false));
+            setTimeout(() => done(false), 1_000);
+        });
+    }
+
     it('starts bridge + memory in one process, writes state and exits cleanly', async () => {
         const home = mkdtempSync(join(tmpdir(), 'happy-services-start-'));
         const { DANGEROUSLY_LOG_TO_SERVER_FOR_AI_AUTO_DEBUGGING: _remote, ...env } = process.env;
@@ -94,6 +118,44 @@ describe('merged local services process', () => {
             });
             expect(cliStatus.status).toBe(0);
             expect(JSON.parse(cliStatus.stdout)).toMatchObject({ mode: 'services', pendingFlush: false });
+
+            child.kill('SIGTERM');
+            const exitCode = await new Promise<number | null>((resolve) => child.once('exit', (code) => resolve(code)));
+            expect(exitCode).toBe(0);
+        } finally {
+            if (child.exitCode === null) child.kill('SIGKILL');
+            rmSync(home, { recursive: true, force: true });
+        }
+    }, 20_000);
+
+    it('adds and removes named route listeners over the control socket', async () => {
+        const home = mkdtempSync(join(tmpdir(), 'happy-services-routes-'));
+        const { DANGEROUSLY_LOG_TO_SERVER_FOR_AI_AUTO_DEBUGGING: _remote, ...env } = process.env;
+        const child = spawn(process.execPath, [cliPath, 'services', 'serve'], {
+            env: { ...env, HAPPY_HOME_DIR: home },
+            stdio: 'ignore',
+        });
+        try {
+            const statePath = join(home, 'services', 'state.json');
+            const controlSocket = join(home, 'services', 'services.sock');
+            const state = JSON.parse(await waitForFile(statePath)) as HappyServicesState;
+            expect(state.modules.proxy?.namedRoutes).toEqual([]);
+
+            const routePort = await freePort();
+            const applied = await sendServicesControl({
+                type: 'replaceNamedRoutes',
+                routes: [{ name: 'work', port: routePort }],
+            }, 3_000, controlSocket);
+            expect(applied).toEqual({ ok: true, namedRoutes: ['work'] });
+            expect(await canConnect(routePort)).toBe(true);
+            expect(JSON.parse(readFileSync(statePath, 'utf8')).modules.proxy.namedRoutes).toEqual(['work']);
+
+            const cleared = await sendServicesControl({
+                type: 'replaceNamedRoutes',
+                routes: [],
+            }, 3_000, controlSocket);
+            expect(cleared).toEqual({ ok: true, namedRoutes: [] });
+            expect(await canConnect(routePort)).toBe(false);
 
             child.kill('SIGTERM');
             const exitCode = await new Promise<number | null>((resolve) => child.once('exit', (code) => resolve(code)));

@@ -3,7 +3,7 @@ import { dirname, join } from 'node:path';
 import { configuration } from '@/configuration';
 import { logger } from '@/ui/logger';
 import { startLocalProxy, type LocalProxyHandle } from '@/daemon/proxy/httpProxy';
-import { loadLocalRoutes } from '@/daemon/proxy/routes';
+import { loadLocalRoutes, type LocalRoute } from '@/daemon/proxy/routes';
 import type { ProxyRoute } from '@/daemon/proxy/transport';
 import { startRelayClient, type RelayClientHandle } from '@/daemon/relay/relayClient';
 import { serviceProxyPortFile } from './paths';
@@ -31,7 +31,8 @@ export class ServicesProxyRuntime {
     private readonly routes = new Map<string, ProxyRoute>();
     private relay: RelayClientHandle | null = null;
     private proxy: LocalProxyHandle | null = null;
-    private routeProxies: LocalProxyHandle[] = [];
+    private namedRouteHandles = new Map<string, { route: LocalRoute; handle: LocalProxyHandle }>();
+    private namedRoutesQueue: Promise<unknown> = Promise.resolve();
     private proxyPort = 0;
     private namedRoutes: string[] = [];
 
@@ -108,7 +109,58 @@ export class ServicesProxyRuntime {
         logger.debug(`[services][proxy] session proxy listening on 127.0.0.1:${this.proxyPort}`);
 
         const named = loadLocalRoutes(join(configuration.happyHomeDir, 'proxy-routes.json'));
-        for (const route of named) {
+        await this.replaceNamedRoutes(named);
+    }
+
+    /**
+     * Reconcile the fixed-port named route listeners with the route list the daemon fetched.
+     *
+     * Unchanged routes keep their existing listener (and so their port never blinks under a
+     * running session); removed or re-scoped routes are stopped; new ones are started. Serialized
+     * so two overlapping reconciles cannot race to bind the same port.
+     */
+    replaceNamedRoutes(routes: LocalRoute[]): Promise<string[]> {
+        const run = this.namedRoutesQueue
+            .catch(() => undefined)
+            .then(() => this.applyNamedRoutes(routes));
+        this.namedRoutesQueue = run.catch(() => undefined);
+        return run;
+    }
+
+    private async applyNamedRoutes(routes: LocalRoute[]): Promise<string[]> {
+        const desired: LocalRoute[] = [];
+        const seenNames = new Set<string>();
+        const seenPorts = new Set<number>();
+        for (const route of routes) {
+            if (!route || typeof route.name !== 'string') continue;
+            const name = route.name.trim();
+            if (!name || seenNames.has(name)) continue;
+            if (!Number.isInteger(route.port) || route.port < 1 || route.port > 65535 || seenPorts.has(route.port)) continue;
+            let only: string[] | undefined;
+            if (route.only !== undefined) {
+                if (!Array.isArray(route.only)) continue;
+                only = route.only.filter((host): host is string => typeof host === 'string' && host.trim().length > 0).map((host) => host.trim());
+                if (only.length === 0) only = undefined;
+            }
+            seenNames.add(name);
+            seenPorts.add(route.port);
+            desired.push({ name, port: route.port, ...(only ? { only } : {}) });
+        }
+
+        for (const [name, entry] of [...this.namedRouteHandles]) {
+            const match = desired.find((route) => route.name === name);
+            const same = match
+                && match.port === entry.route.port
+                && (match.only?.length ?? 0) === (entry.route.only?.length ?? 0)
+                && (match.only ?? []).every((host, index) => host === entry.route.only?.[index]);
+            if (same) continue;
+            await entry.handle.stop().catch(() => undefined);
+            this.namedRouteHandles.delete(name);
+            logger.debug(`[services][proxy] named route "${name}" stopped`);
+        }
+
+        for (const route of desired) {
+            if (this.namedRouteHandles.has(route.name)) continue;
             try {
                 const handle = await startLocalProxy({
                     fixedRoute: {
@@ -120,19 +172,26 @@ export class ServicesProxyRuntime {
                     port: route.port,
                     relay: () => this.relay,
                 });
-                this.routeProxies.push(handle);
-                this.namedRoutes.push(route.name);
+                this.namedRouteHandles.set(route.name, { route, handle });
                 logger.debug(`[services][proxy] named route "${route.name}" listening on 127.0.0.1:${route.port}`);
             } catch (error) {
                 logger.warn(`[services][proxy] route "${route.name}" not started on port ${route.port}`, { error: String(error) });
             }
         }
+
+        this.namedRoutes = desired
+            .filter((route) => this.namedRouteHandles.has(route.name))
+            .map((route) => route.name);
+        return this.namedRoutes;
     }
 
     async stop(): Promise<void> {
-        for (const handle of this.routeProxies.splice(0)) {
-            await handle.stop().catch(() => undefined);
+        await this.namedRoutesQueue.catch(() => undefined);
+        for (const entry of [...this.namedRouteHandles.values()]) {
+            await entry.handle.stop().catch(() => undefined);
         }
+        this.namedRouteHandles.clear();
+        this.namedRoutes = [];
         if (this.proxy) {
             await this.proxy.stop().catch(() => undefined);
             this.proxy = null;

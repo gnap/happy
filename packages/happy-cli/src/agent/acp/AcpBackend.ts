@@ -34,6 +34,7 @@ import type {
 import { logger } from '@/ui/logger';
 import { delay } from '@/utils/time';
 import { checkAntigravityVersion } from './antigravityVersion';
+import { parseAcpUsageUpdate } from './acpUsage';
 import packageJson from '../../../package.json';
 
 /**
@@ -179,6 +180,7 @@ type ExtendedRequestPermissionRequest = RequestPermissionRequest & {
     input?: Record<string, unknown>;
     arguments?: Record<string, unknown>;
     content?: Record<string, unknown>;
+    rawInput?: Record<string, unknown>;
   };
   kind?: string;
   input?: Record<string, unknown>;
@@ -651,7 +653,7 @@ export class AcpBackend implements AgentBackend {
           // Extract input/arguments from various possible locations FIRST (before checking toolName)
           let input: Record<string, unknown> = {};
           if (toolCall) {
-            input = toolCall.input || toolCall.arguments || toolCall.content || {};
+            input = toolCall.input || toolCall.arguments || toolCall.content || toolCall.rawInput || {};
           } else {
             // If no toolCall, try to extract from params directly
             input = extendedParams.input || extendedParams.arguments || extendedParams.content || {};
@@ -1108,6 +1110,18 @@ export class AcpBackend implements AgentBackend {
       return;
     }
 
+    if (sessionUpdateType === 'usage_update') {
+      const usage = parseAcpUsageUpdate(update);
+      if (usage) {
+        this.emit({
+          type: 'event',
+          name: 'usage_update',
+          payload: usage,
+        });
+      }
+      return;
+    }
+
     if (updateType === 'config_option_update' || updateType === 'config_options_update') {
       const configOptions = (update as { configOptions?: unknown }).configOptions;
       if (Array.isArray(configOptions)) {
@@ -1145,6 +1159,7 @@ export class AcpBackend implements AgentBackend {
       'agent_thought_chunk',
       'tool_call',
       'available_commands_update',
+      'usage_update',
       'config_option_update',
       'config_options_update',
       'current_mode_update',

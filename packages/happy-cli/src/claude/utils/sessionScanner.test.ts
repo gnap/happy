@@ -146,6 +146,130 @@ describe('sessionScanner', () => {
     }
   })
   
+  it('should wait for a complete line before delivering it', async () => {
+    scanner = await createSessionScanner({
+      sessionId: null,
+      workingDirectory: testDir,
+      onMessage: (msg) => collectedMessages.push(msg)
+    })
+
+    const sessionId = 'partial-line-session'
+    const sessionFile = join(projectDir, `${sessionId}.jsonl`)
+    const line = JSON.stringify({
+      type: 'user',
+      uuid: 'partial-uuid-1',
+      message: { role: 'user', content: 'split write' },
+      sessionId
+    })
+
+    await writeFile(sessionFile, line.slice(0, 20))
+    scanner.onNewSession(sessionId)
+    await new Promise(resolve => setTimeout(resolve, 150))
+    expect(collectedMessages).toHaveLength(0)
+
+    await appendFile(sessionFile, line.slice(20) + '\n')
+    await new Promise(resolve => setTimeout(resolve, 250))
+    expect(collectedMessages).toHaveLength(1)
+    expect(collectedMessages[0].type).toBe('user')
+    if (collectedMessages[0].type === 'user') {
+      expect(collectedMessages[0].message.content).toBe('split write')
+    }
+  })
+
+  it('should start over after the file is truncated', async () => {
+    scanner = await createSessionScanner({
+      sessionId: null,
+      workingDirectory: testDir,
+      onMessage: (msg) => collectedMessages.push(msg)
+    })
+
+    const sessionId = 'truncated-session'
+    const sessionFile = join(projectDir, `${sessionId}.jsonl`)
+    const first = JSON.stringify({
+      type: 'user',
+      uuid: 'truncated-uuid-1',
+      message: { role: 'user', content: 'before truncate' },
+      sessionId
+    })
+    await writeFile(sessionFile, first + '\n')
+    scanner.onNewSession(sessionId)
+    await new Promise(resolve => setTimeout(resolve, 150))
+    expect(collectedMessages).toHaveLength(1)
+
+    // Truncate and write a shorter replacement message: offset is now past EOF.
+    const second = JSON.stringify({
+      type: 'user',
+      uuid: 'truncated-uuid-2',
+      message: { role: 'user', content: 'after' },
+      sessionId
+    })
+    await writeFile(sessionFile, second + '\n')
+    await new Promise(resolve => setTimeout(resolve, 250))
+    expect(collectedMessages).toHaveLength(2)
+    expect((collectedMessages[1] as any).uuid).toBe('truncated-uuid-2')
+  })
+
+  it('should start over when the file is replaced (new inode)', async () => {
+    scanner = await createSessionScanner({
+      sessionId: null,
+      workingDirectory: testDir,
+      onMessage: (msg) => collectedMessages.push(msg)
+    })
+
+    const sessionId = 'replaced-session'
+    const sessionFile = join(projectDir, `${sessionId}.jsonl`)
+    const first = JSON.stringify({
+      type: 'user',
+      uuid: 'replaced-uuid-1',
+      message: { role: 'user', content: 'old file' },
+      sessionId
+    })
+    await writeFile(sessionFile, first + '\n')
+    scanner.onNewSession(sessionId)
+    await new Promise(resolve => setTimeout(resolve, 150))
+    expect(collectedMessages).toHaveLength(1)
+
+    // A longer replacement written to a new file, then renamed over the transcript.
+    const replacement = join(projectDir, `${sessionId}.jsonl.tmp`)
+    const second = JSON.stringify({
+      type: 'user',
+      uuid: 'replaced-uuid-2',
+      message: { role: 'user', content: 'new file with a longer body' },
+      sessionId
+    })
+    await writeFile(replacement, second + '\n')
+    const { rename } = await import('node:fs/promises')
+    await rename(replacement, sessionFile)
+    await new Promise(resolve => setTimeout(resolve, 250))
+    expect(collectedMessages).toHaveLength(2)
+    expect((collectedMessages[1] as any).uuid).toBe('replaced-uuid-2')
+  })
+
+  it('should deliver a line larger than a read chunk', async () => {
+    scanner = await createSessionScanner({
+      sessionId: null,
+      workingDirectory: testDir,
+      onMessage: (msg) => collectedMessages.push(msg)
+    })
+
+    const sessionId = 'long-line-session'
+    const sessionFile = join(projectDir, `${sessionId}.jsonl`)
+    const longText = 'x'.repeat(300_000)
+    const line = JSON.stringify({
+      type: 'user',
+      uuid: 'long-uuid-1',
+      message: { role: 'user', content: longText },
+      sessionId
+    })
+    await writeFile(sessionFile, line + '\n')
+    scanner.onNewSession(sessionId)
+    await new Promise(resolve => setTimeout(resolve, 250))
+    expect(collectedMessages).toHaveLength(1)
+    if (collectedMessages[0].type === 'user') {
+      expect(collectedMessages[0].message.content).toBe(longText)
+    }
+  })
+
   it('should not process duplicate assistant messages with same message ID', async () => {
     // Currently broken unclear if we need this or not post migrating to sdk & removeing deduplication
     return;

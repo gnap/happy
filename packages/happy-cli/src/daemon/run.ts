@@ -20,6 +20,7 @@ import { BRIDGE_PROTOCOL_VERSION } from '@/bridge/types';
 import { readServicesState } from '@/services/control';
 import {
   getServicesProxyRoutes,
+  replaceServicesNamedRoutes,
   replaceServicesProxyRoutes,
   setServicesProxyRoute,
 } from '@/services/controlClient';
@@ -40,7 +41,7 @@ import { projectPath } from '@/projectPath';
 import { getTmuxUtilities, isTmuxAvailable, parseTmuxSessionIdentifier, formatTmuxSessionIdentifier } from '@/utils/tmux';
 import { expandEnvironmentVariables } from '@/utils/expandEnvVars';
 import { stripProfileManagedEnv } from '@/utils/profileEnv';
-import { fetchSessionProfileMeta, PROFILE_META_DEADLINE_MS, type SessionProfileMeta } from './fetchSessionProfileMeta';
+import { fetchSessionProfileMeta, recoverProfileWithVault, PROFILE_META_DEADLINE_MS, type SessionProfileMeta } from './fetchSessionProfileMeta';
 import { delay } from '@/utils/time';
 import { startLanServer, accountFingerprintOf, type LanServerHandle, type LanSessionSummary } from './lanServer';
 import { createFederationService, type FederationService } from '@/federation/service';
@@ -76,8 +77,11 @@ import { decodeBase64, encodeBase64, encrypt, libsodiumEncryptForPublicKey } fro
 import { startLanDiscovery, type LanDiscoveryHandle } from './lanDiscovery';
 import { ENDPOINT_PROTOCOL_VERSION, startEndpointPublisher, type EndpointPublisherHandle, type LanEndpoint } from './lanEndpoints';
 import { startRelayClient, type RelayClientHandle } from './relay/relayClient';
+import { fetchRelayRoutes } from './relay/routesApi';
 import { createProfileVaultClient, vaultIdOf, type ProfileVaultClient, type VaultProfile } from './profileVault';
-import { loadLocalRoutes } from './proxy/routes';
+import { getProviderUsage } from '@/usage/providerUsage';
+import { getUsageActivity } from '@/usage/usageActivity';
+import { loadLocalRoutes, reconcileLocalRoutes } from './proxy/routes';
 import type { ProxyRoute } from './proxy/transport';
 import { directoryRows, type DirectorySession } from './relay/directory';
 import { buildSessionScopeUnitName, resolveSessionScopeMode, scopeUnitFromProcCgroup, signalSession, spawnHappyCLIInSessionScope } from './linux/sessionScope';
@@ -1788,7 +1792,7 @@ export async function startDaemon(): Promise<void> {
         // before the first vault refresh lands.
         if (options.agent === 'happy-agent') {
           const initialProfileId = (profileEnv.HAPPY_INITIAL_PROFILE_ID ?? '').trim();
-          const vault = happyAgentVaultProfile(initialProfileId || null);
+          const vault = initialProfileId ? vaultProfileById(initialProfileId) : null;
           if (vault) {
             profileEnv = {
               ...stripProfileManagedEnv(profileEnv),
@@ -3140,7 +3144,7 @@ export async function startDaemon(): Promise<void> {
               fetchSessionProfileMeta(sessionId, machineId, spec.tag),
               delay(PROFILE_META_DEADLINE_MS).then(() => null),
             ]),
-        target.agent,
+        vaultProfileById,
       );
       logger.debug(`[DAEMON RUN] Reconcile: resuming ${key} at generation ${spec.generation}`);
       const requiresDesktop = desktopRequirementOfSpec(spec);
@@ -3341,34 +3345,9 @@ export async function startDaemon(): Promise<void> {
         .catch((error) => logger.debug('[profile-vault] memory remote apply failed:', error))
         .finally(() => { memoryRemoteApplyPending = false; });
     };
-    const happyAgentVaultProfile = (profileId: string | null | undefined): VaultProfile | null => {
-      if (!profileId || !profileVaultClient) return null;
+    const vaultProfileById = (profileId: string): VaultProfile | null => {
+      if (!profileVaultClient) return null;
       return profileVaultClient.profile(profileId);
-    };
-    const recoverProfileWithVault = (
-      profile: SessionProfileMeta | { environmentVariables?: Record<string, string>; proxyViaRelay?: boolean } | null,
-      agent: string | undefined,
-    ): SessionProfileMeta | null => {
-      if (!profile) return null;
-      const profileId = 'profileId' in profile ? profile.profileId ?? null : null;
-      const vault = agent === 'happy-agent' && profileId ? happyAgentVaultProfile(profileId) : null;
-      if (!vault) {
-        return {
-          profileId,
-          environmentVariables: profile.environmentVariables ?? null,
-          proxyViaRelay: profile.proxyViaRelay ?? null,
-        };
-      }
-      return {
-        profileId,
-        // Vault env is raw template form; spawnSession expands it from the daemon environment.
-        environmentVariables: {
-          ...stripProfileManagedEnv(profile.environmentVariables ?? {}),
-          ...vault.environmentVariables,
-          HAPPY_INITIAL_PROFILE_ID: profileId!,
-        },
-        proxyViaRelay: vault.proxyViaRelay ?? profile.proxyViaRelay ?? null,
-      };
     };
     /** Only has to make the envelope's `id` unique; the App does not key on it. */
     let lanEventCounter = 0;
@@ -3856,7 +3835,7 @@ export async function startDaemon(): Promise<void> {
               fetchSessionProfileMeta(sessionId, machineId, sessionTag),
               delay(PROFILE_META_DEADLINE_MS).then(() => null),
             ]),
-        agent,
+        vaultProfileById,
       );
       // RPC-provided sandboxConfig takes priority; falls back to session metadata
       const perSessionSandbox = sandboxConfig ?? found.happySessionMetadataFromLocalWebhook?.sandbox ?? undefined;
@@ -4512,6 +4491,106 @@ export async function startDaemon(): Promise<void> {
     // would hit the temporal dead zone the moment the first tick ran; this indirection is
     // assigned once the client exists.
     let apiMachineRef: ApiMachineClient | null = null;
+
+    // Named relay routes: the relay owns the list, this machine owns the ports. Fetch the list on
+    // startup, whenever the relay connection comes back, and periodically; reconcile
+    // `proxy-routes.json`, ask local services to serve the listeners, and publish the names in
+    // machine metadata so the App's profile picker offers them.
+    const RELAY_ROUTES_REFRESH_MS = 5 * 60_000;
+    const RELAY_ROUTES_RETRY_MS = 30_000;
+    let relayRoutesTimer: ReturnType<typeof setInterval> | null = null;
+    let relayRoutesInFlight = false;
+    let relayRoutesRerun = false;
+    let relayRoutesRerunForce = false;
+    let relayRoutesLastAttemptAt = 0;
+    let relayRoutesLastSuccessAt = 0;
+    let relayRoutesKnown: ReturnType<typeof reconcileLocalRoutes>['routes'] | null = null;
+    let relayRoutesServicesPid: number | null | undefined;
+    let relayRoutesMetadataDirty = false;
+    let relayRoutesServicesSynced = false;
+    const syncRelayRoutes = async (options: { force?: boolean } = {}): Promise<void> => {
+      if (!configuration.relayUrl || credentials.encryption.type !== 'dataKey') return;
+      if (relayRoutesInFlight) {
+        relayRoutesRerun = true;
+        relayRoutesRerunForce = relayRoutesRerunForce || options.force === true;
+        return;
+      }
+      const now = Date.now();
+      const servicesPid = readServicesState()?.pid;
+      const servicesChanged = servicesPid !== undefined && servicesPid !== relayRoutesServicesPid;
+      const needsFetch = options.force
+        || relayRoutesKnown === null
+        || now - relayRoutesLastSuccessAt >= RELAY_ROUTES_REFRESH_MS;
+      const fetchAllowed = options.force
+        || relayRoutesLastAttemptAt === 0
+        || now - relayRoutesLastAttemptAt >= (relayRoutesKnown === null ? RELAY_ROUTES_RETRY_MS : RELAY_ROUTES_REFRESH_MS);
+      const shouldFetch = needsFetch && fetchAllowed;
+      const needsMetadata = relayRoutesMetadataDirty && relayRoutesServicesSynced && apiMachineRef !== null;
+      if (!shouldFetch && !servicesChanged && !needsMetadata) return;
+      relayRoutesInFlight = true;
+      try {
+        let routes = relayRoutesKnown;
+        let routesChanged = false;
+        if (shouldFetch) {
+          relayRoutesLastAttemptAt = Date.now();
+          let names: string[];
+          try {
+            names = await fetchRelayRoutes({
+              relayUrl: configuration.relayUrl,
+              machineKey: credentials.encryption.machineKey,
+            });
+          } catch (error) {
+            logger.debug('[DAEMON RUN] relay routes unavailable:', error);
+            return;
+          }
+          const reconciled = reconcileLocalRoutes(
+            join(configuration.happyHomeDir, 'proxy-routes.json'),
+            names,
+          );
+          routes = reconciled.routes;
+          routesChanged = reconciled.changed;
+          relayRoutesLastSuccessAt = Date.now();
+          relayRoutesKnown = routes;
+          if (routesChanged) {
+            relayRoutesMetadataDirty = true;
+            logger.info(`[DAEMON RUN] relay routes synced: ${routes.map((route) => route.name).join(', ') || '(none)'}`);
+          }
+        }
+        if (routes && (shouldFetch || servicesChanged)) {
+          const applied = await replaceServicesNamedRoutes(routes);
+          if (applied === null) {
+            logger.debug('[DAEMON RUN] Could not sync named routes to local services');
+            relayRoutesServicesPid = null;
+            relayRoutesServicesSynced = false;
+            return;
+          }
+          relayRoutesServicesPid = readServicesState()?.pid ?? null;
+          relayRoutesServicesSynced = true;
+        }
+        if (relayRoutesMetadataDirty && relayRoutesServicesSynced && apiMachineRef) {
+          try {
+            await apiMachineRef.syncStaticMachineMetadata();
+            relayRoutesMetadataDirty = false;
+          } catch (error) {
+            logger.debug('[DAEMON RUN] Could not publish relay routes in machine metadata:', error);
+          }
+        }
+      } catch (error) {
+        logger.debug('[DAEMON RUN] relay routes sync failed:', error);
+      } finally {
+        relayRoutesInFlight = false;
+        if (relayRoutesRerun) {
+          relayRoutesRerun = false;
+          const force = relayRoutesRerunForce;
+          relayRoutesRerunForce = false;
+          void syncRelayRoutes(force ? { force: true } : {});
+        }
+      }
+    };
+    void syncRelayRoutes();
+    relayRoutesTimer = setInterval(() => { void syncRelayRoutes(); }, 30_000);
+    relayRoutesTimer.unref?.();
+
     if (configuration.enableLan) {
       if (credentials.encryption.type !== 'dataKey') {
         // LAN auth is a challenge-response keyed on the machine key, which only dataKey
@@ -5477,7 +5556,10 @@ export async function startDaemon(): Promise<void> {
               // Republish as soon as the relay is (un)available rather than at the next slow tick.
               onStatus: (connected) => {
                 void endpointPublisher?.tick();
-                if (connected) refreshProfileVault?.();
+                if (connected) {
+                  refreshProfileVault?.();
+                  void syncRelayRoutes({ force: true });
+                }
               },
             });
             relayEndpoint = {
@@ -5888,6 +5970,25 @@ export async function startDaemon(): Promise<void> {
       deleteSession,
       archiveSession,
       restartSession,
+      getProviderUsage: async (request) => {
+        const encryption = credentials.encryption;
+        return await getProviderUsage(request, {
+          happyHomeDir: configuration.happyHomeDir,
+          relayUrl: configuration.relayUrl ?? process.env.HAPPY_RELAY_URL ?? null,
+          ...(encryption.type === 'dataKey'
+            ? {
+                machineKey: encryption.machineKey,
+                accountSigningPublicKey: encryption.signPublicKey,
+              }
+            : {}),
+        });
+      },
+      getUsageActivity: async (request) => {
+        return await getUsageActivity(request, {
+          token: credentials.token,
+          serverUrl: configuration.serverUrl,
+        });
+      },
       requestShutdown: () => requestShutdown('happy-app')
     });
 
@@ -6023,7 +6124,7 @@ export async function startDaemon(): Promise<void> {
                 fetchSessionProfileMeta(id, machineId, tag),
                 delay(PROFILE_META_DEADLINE_MS).then(() => null),
               ]),
-              agent,
+              vaultProfileById,
             );
             const spawned = await spawnSession({
               directory,
@@ -6184,6 +6285,8 @@ export async function startDaemon(): Promise<void> {
       endpointPublisher?.stop();
       if (proxyRouteSyncTimer) clearInterval(proxyRouteSyncTimer);
       proxyRouteSyncTimer = null;
+      if (relayRoutesTimer) clearInterval(relayRoutesTimer);
+      relayRoutesTimer = null;
       relayClient?.stop();
       await federationService?.stop().catch(() => undefined);
       federationService = null;

@@ -52,7 +52,7 @@ import { applyNetworkProxyPolicy, networkProxySettled, reassertNetworkProxy, res
 import { initialProfileIdFromEnv } from '@/utils/profileEnv';
 import { createEnvelope } from '@slopus/happy-wire';
 import { mapCodexMcpMessageToSessionEnvelopes, mapCodexProcessorMessageToSessionEnvelopes } from './utils/sessionProtocolMapper';
-import { CODEX_SLASH_COMMANDS, codexGoalToActiveGoal, parseCodexGoalCommand, readCodexGoal, readCodexGoalTurnMeta, type CodexGoalCommand, type CodexGoalView } from './goal';
+import { CODEX_SLASH_COMMANDS, codexGoalSetStatus, codexGoalToActiveGoal, parseCodexGoalCommand, readCodexGoal, readCodexGoalTurnMeta, shouldClearGoalBeforeSet, type CodexGoalCommand, type CodexGoalView } from './goal';
 import { activityTasksFor, agentDescription, isTerminalAgentStatus } from './activityTasks';
 
 type ReadyEventOptions = {
@@ -376,6 +376,7 @@ export async function runCodex(opts: {
     // (assigned later at line ~385 after client setup)
     let permissionHandler: CodexPermissionHandler;
     let restartLanSocket: () => void = () => {};
+    let restoreSessionPreferences: ((nextSession: ApiSessionClient) => void) | null = null;
     const { session: initialSession, reconnectionHandle } = setupOfflineReconnection({
         api,
         sessionTag,
@@ -388,6 +389,9 @@ export async function runCodex(opts: {
         initialLastSeq: opts.resumeAfterSeq,
         onSessionSwap: (newSession) => {
             session = newSession;
+            // A local-first process starts before the server answers, so the stored operating mode
+            // arrives only when this session is adopted; hydrate the runner's preference then.
+            restoreSessionPreferences?.(newSession);
             // Update permission handler with new session to avoid stale reference
             if (permissionHandler) {
                 permissionHandler.updateSession(newSession);
@@ -492,6 +496,24 @@ export async function runCodex(opts: {
         currentModel = storedModelCode;
         logger.debug(`[Codex] Restored model from session metadata: ${currentModel}`);
     }
+    restoreSessionPreferences = (nextSession) => {
+        const metadata = nextSession.getMetadata();
+        if (currentPermissionMode === undefined) {
+            const stored = metadata?.currentOperatingModeCode;
+            if (typeof stored === 'string' && isPermissionMode(stored)) {
+                currentPermissionMode = stored;
+                logger.debug(`[Codex] Restored permission mode after adoption: ${currentPermissionMode}`);
+            }
+        }
+        if (currentModel === undefined) {
+            const stored = metadata?.currentModelCode;
+            if (typeof stored === 'string' && stored.trim().length > 0) {
+                currentModel = stored;
+                logger.debug(`[Codex] Restored model after adoption: ${currentModel}`);
+            }
+        }
+    };
+    restoreSessionPreferences(session);
     /**
      * The profile this session is on, mirrored to metadata.
      *
@@ -546,10 +568,6 @@ export async function runCodex(opts: {
 
     let handleUserMessage: ((message: UserMessage) => void) | null = null;
     handleUserMessage = (message) => {
-        // A local command is ours, not the model's. An A2A turn is never allowed to trigger one.
-        if (message.meta?.origin !== 'a2a' && handleLocalCommand?.(getUserMessageText(message))) {
-            return;
-        }
         const profileEnv = message.meta?.environmentVariables as Record<string, string> | undefined;
         if (profileEnv) {
             pendingProfileEnv = profileEnv;
@@ -611,6 +629,11 @@ export async function runCodex(opts: {
             logger.debug(`[Codex] User message received with no model override, using current: ${currentModel || 'default'}`);
         }
 
+        // Apply the message's profile/permission/model before a local command, so `/goal` and
+        // `/clear` queued from the App carry the same yolo/astra selection as an ordinary turn.
+        if (message.meta?.origin !== 'a2a' && handleLocalCommand?.(getUserMessageText(message))) {
+            return;
+        }
         const enhancedMode: EnhancedMode = {
             permissionMode: messagePermissionMode || 'default',
             model: messageModel,
@@ -1717,7 +1740,16 @@ export async function runCodex(opts: {
             session.sendSessionEvent({ type: 'message', message });
             return;
         }
-        const status = command.action === 'pause' ? 'paused' : command.action === 'resume' ? 'active' : undefined;
+        // Setting an objective over a finished goal otherwise only edits the old goal and keeps
+        // its `complete` status, so Codex never starts a continuation turn. Clear the finished
+        // goal first, then set the new one active.
+        if (shouldClearGoalBeforeSet(command, currentGoal)) {
+            await client.clearGoal({ threadId }).catch((error) => {
+                logger.debug('[Codex] Could not clear the completed goal before setting a new one', error);
+            });
+            mirrorGoal(null);
+        }
+        const status = codexGoalSetStatus(command);
         const response = await client.setGoal({
             threadId,
             objective,

@@ -127,8 +127,34 @@ export async function listDaemonSessionHistory(): Promise<any[]> {
   return result.recentlyExited || [];
 }
 
-export async function restartDaemonSession(sessionId: string): Promise<{ success: boolean; newSessionId?: string; error?: string }> {
-  const result = await daemonPost('/restart-session', { sessionId });
+export type RestartDaemonSessionResult = {
+  success: boolean;
+  newSessionId?: string;
+  error?: string;
+  accepted?: boolean;
+  stage?: string;
+  ref?: string;
+  generation?: number;
+  phase?: string;
+  reason?: string;
+  message?: string;
+};
+
+/**
+ * Restart a session through the local daemon HTTP control server.
+ *
+ * With `accepted: true` the daemon answers as soon as it has taken responsibility instead of
+ * waiting for the old process to die and the replacement to register; the session row then
+ * moves through Restarting to Running. Callers that need the finished outcome can omit it.
+ */
+export async function restartDaemonSession(
+  sessionId: string,
+  options?: { accepted?: boolean },
+): Promise<RestartDaemonSessionResult> {
+  const result = await daemonPost('/restart-session', {
+    sessionId,
+    ...(options?.accepted ? { expect: 'accepted' } : {}),
+  });
   return result;
 }
 

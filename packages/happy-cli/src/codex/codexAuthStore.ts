@@ -12,7 +12,7 @@
  * - a local lock serializes refreshes across the sessions on one machine, and Codex reloads the
  *   updated file before its own proactive refresh window.
  */
-import { createHash, createHmac, randomBytes } from 'node:crypto';
+import { createHmac, randomBytes } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync, openSync, closeSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { request as httpsRequest } from 'node:https';
@@ -20,13 +20,25 @@ import { request as httpRequest } from 'node:http';
 import nacl from 'tweetnacl';
 import { HttpsProxyAgent } from 'https-proxy-agent';
 import { logger } from '@/ui/logger';
-import { deriveRelayIdentity, type RelayIdentity } from '@/daemon/relay/identity';
-import { loadOrCreateVaultKeyPair, type VaultKeyPair } from '@/daemon/profileVault';
+import {
+    AccountAuthError,
+    accountAuthDaemonProof,
+    accountAuthDocIdOf,
+    accountAuthSigningMessage,
+    buildAccountAuthRelayContext,
+    decryptAccountAuthDocument,
+    fetchAccountAuthDocument,
+    sealAccountAuthDocument,
+    writeAccountAuthDocument,
+    type AccountAuthDocument,
+    type AccountAuthEnvelope,
+    type AccountAuthProof,
+    type AccountAuthRelayContext,
+    type AccountAuthWrap,
+} from '@/auth/accountAuthDocument';
 import { codexAuthAccountDir } from './profileCodexHome';
 export { codexAuthAccountDir };
 
-const CODEX_AUTH_SIGNING_PREFIX = 'happy-codex-auth-v1.put';
-const CODEX_AUTH_READ_PREFIX = 'happy-codex-auth-v1.get';
 const REFRESH_LEASE_ACQUIRE_PREFIX = 'happy-refresh-lease-v1.acquire';
 const REFRESH_LEASE_RELEASE_PREFIX = 'happy-refresh-lease-v1.release';
 const REFRESH_ID_CONTEXT = 'happy-codex-refresh-id-v1';
@@ -74,33 +86,10 @@ export type CodexAuthPayload = {
     planType?: string;
 };
 
-export type CodexAuthWrap = {
-    recipient: string;
-    kind: 'daemon' | 'account';
-    box: string;
-};
-
-export type CodexAuthEnvelope = {
-    schema: 1;
-    vaultId: string;
-    docId: string;
-    version: number;
-    keyEpoch: string;
-    nonce: string;
-    ciphertext: string;
-    wraps: CodexAuthWrap[];
-    updatedAt: number;
-};
-
-export type CodexAuthProof =
-    | { kind: 'account'; publicKey: string; signature: string }
-    | { kind: 'daemon'; tag: string; publicKey: string; signature: string };
-
-export type CodexAuthDocument = {
-    version: number;
-    envelope: CodexAuthEnvelope;
-    proof: CodexAuthProof;
-};
+export type CodexAuthWrap = AccountAuthWrap;
+export type CodexAuthEnvelope = AccountAuthEnvelope;
+export type CodexAuthProof = AccountAuthProof;
+export type CodexAuthDocument = AccountAuthDocument;
 
 export type EnsureCodexAuthOptions = {
     accountId: string;
@@ -128,7 +117,7 @@ export type EnsureCodexAuthResult = {
 };
 
 export function codexAuthDocIdOf(accountId: string): string {
-    return createHash('sha256').update(`happy-codex-auth-v1\n${accountId}`).digest('hex');
+    return accountAuthDocIdOf('codex', accountId);
 }
 
 export function codexAuthFilePath(happyHomeDir: string, accountId: string): string {
@@ -136,25 +125,7 @@ export function codexAuthFilePath(happyHomeDir: string, accountId: string): stri
 }
 
 export function codexAuthSigningMessage(envelope: CodexAuthEnvelope): string {
-    const wraps = [...envelope.wraps]
-        .sort((a, b) => (a.recipient < b.recipient ? -1 : a.recipient > b.recipient ? 1 : 0) || (a.kind < b.kind ? -1 : a.kind > b.kind ? 1 : 0))
-        .map((wrap) => `${wrap.recipient}:${wrap.kind}:${wrap.box}`)
-        .join(',');
-    return [
-        CODEX_AUTH_SIGNING_PREFIX,
-        envelope.vaultId,
-        envelope.docId,
-        String(envelope.version),
-        envelope.keyEpoch,
-        envelope.nonce,
-        envelope.ciphertext,
-        wraps,
-        String(envelope.updatedAt),
-    ].join('\n');
-}
-
-function codexAuthReadMessage(vaultId: string, docId: string, at: number): string {
-    return [CODEX_AUTH_READ_PREFIX, vaultId, docId, String(at)].join('\n');
+    return accountAuthSigningMessage('codex', envelope);
 }
 
 function refreshLeaseAcquireMessage(vaultId: string, refreshId: string, leaseId: string, at: number): string {
@@ -167,10 +138,6 @@ function refreshLeaseReleaseMessage(vaultId: string, refreshId: string, leaseId:
 
 function b64(bytes: Uint8Array): string {
     return Buffer.from(bytes).toString('base64');
-}
-
-function unb64(text: string): Uint8Array {
-    return new Uint8Array(Buffer.from(text, 'base64'));
 }
 
 function stringValue(value: unknown): string | undefined {
@@ -262,38 +229,30 @@ function authEmailAndPlan(auth: CodexAuthDotJson): { email?: string; planType?: 
     };
 }
 
-function openBox(bundle: Uint8Array, recipientSecretKey: Uint8Array): Uint8Array | null {
-    if (bundle.length <= 32 + 24) return null;
-    const ephemeralPublicKey = bundle.slice(0, 32);
-    const nonce = bundle.slice(32, 32 + 24);
-    const ciphertext = bundle.slice(32 + 24);
-    const opened = nacl.box.open(ciphertext, nonce, ephemeralPublicKey, recipientSecretKey);
-    return opened ? new Uint8Array(opened) : null;
-}
-
-type RelayContext = {
-    relayUrl: string;
-    vaultId: string;
-    docId: string;
-    machineTag: string;
-    relayIdentity: RelayIdentity;
-    keyPair: VaultKeyPair;
-    accountSigningPublicKey: Uint8Array;
-};
+type RelayContext = AccountAuthRelayContext;
 
 function buildRelayContext(options: Pick<EnsureCodexAuthOptions, 'accountId' | 'happyHomeDir' | 'relayUrl' | 'machineKey' | 'accountSigningPublicKey'>): RelayContext | null {
-    if (!options.relayUrl || !options.relayUrl.trim()) return null;
-    if (options.machineKey.length !== 32 || options.accountSigningPublicKey.length !== 32) return null;
-    const relayIdentity = deriveRelayIdentity(options.machineKey);
-    return {
-        relayUrl: options.relayUrl.trim().replace(/\/+$/, ''),
-        vaultId: createHash('sha256').update(options.accountSigningPublicKey).digest('hex'),
-        docId: codexAuthDocIdOf(options.accountId),
-        machineTag: relayIdentity.tag,
-        relayIdentity,
-        keyPair: loadOrCreateVaultKeyPair(options.happyHomeDir),
+    return buildAccountAuthRelayContext({
+        namespace: 'codex',
+        accountId: options.accountId,
+        happyHomeDir: options.happyHomeDir,
+        relayUrl: options.relayUrl,
+        machineKey: options.machineKey,
         accountSigningPublicKey: options.accountSigningPublicKey,
-    };
+    });
+}
+
+function isCodexAuthPayload(value: unknown): value is CodexAuthPayload {
+    if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
+    const record = value as Record<string, unknown>;
+    if (record.schema !== 1 || typeof record.accountId !== 'string' || !record.auth || typeof record.auth !== 'object') {
+        return false;
+    }
+    try {
+        return parseCodexAuthJson(JSON.stringify(record.auth)) !== null;
+    } catch {
+        return false;
+    }
 }
 
 function decryptCodexAuthDocument(
@@ -301,41 +260,12 @@ function decryptCodexAuthDocument(
     expectedAccountId: string,
     ctx: RelayContext,
 ): { dek: Uint8Array; payload: CodexAuthPayload } {
-    if (doc.envelope.vaultId !== ctx.vaultId || doc.envelope.docId !== ctx.docId) {
-        throw new CodexAuthError('bad-doc', 'Codex login document belongs to another account');
-    }
-    const wrap = doc.envelope.wraps.find((candidate) => candidate.kind === 'daemon' && candidate.recipient === ctx.machineTag);
-    if (!wrap) {
-        throw new CodexAuthError('no-wrap', 'This machine is not a recipient of the Codex login; sign in again or save the profile from the App');
-    }
-    const dek = openBox(unb64(wrap.box), ctx.keyPair.secretKey);
-    if (!dek || dek.length !== 32) {
-        throw new CodexAuthError('unwrap-failed', 'Could not unwrap the Codex login key for this machine');
-    }
-    const nonce = unb64(doc.envelope.nonce);
-    if (nonce.length !== nacl.secretbox.nonceLength) {
-        throw new CodexAuthError('bad-doc', 'Codex login document has an invalid nonce');
-    }
-    const opened = nacl.secretbox.open(unb64(doc.envelope.ciphertext), nonce, dek);
-    if (!opened) {
-        throw new CodexAuthError('decrypt-failed', 'Could not decrypt the Codex login document');
-    }
-    let payload: CodexAuthPayload;
     try {
-        const parsed = JSON.parse(new TextDecoder().decode(opened)) as unknown;
-        if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) throw new Error('not an object');
-        payload = parsed as CodexAuthPayload;
-    } catch {
-        throw new CodexAuthError('bad-payload', 'Codex login document payload is invalid');
+        return decryptAccountAuthDocument<CodexAuthPayload>(doc, expectedAccountId, ctx, isCodexAuthPayload);
+    } catch (error) {
+        if (error instanceof AccountAuthError) throw new CodexAuthError(error.code, error.message);
+        throw error;
     }
-    if (payload.schema !== 1
-        || payload.accountId !== expectedAccountId
-        || !payload.auth
-        || typeof payload.auth !== 'object'
-        || !parseCodexAuthJson(JSON.stringify(payload.auth))) {
-        throw new CodexAuthError('bad-payload', 'Codex login document does not match this account');
-    }
-    return { dek, payload };
 }
 
 function sealCodexAuthDocument(
@@ -344,30 +274,7 @@ function sealCodexAuthDocument(
     dek: Uint8Array,
     now: number,
 ): CodexAuthEnvelope {
-    const nonce = new Uint8Array(randomBytes(nacl.secretbox.nonceLength));
-    const ciphertext = nacl.secretbox(new TextEncoder().encode(JSON.stringify(payload)), nonce, dek);
-    return {
-        schema: 1,
-        vaultId: base.vaultId,
-        docId: base.docId,
-        version: base.version + 1,
-        keyEpoch: base.keyEpoch,
-        nonce: b64(nonce),
-        ciphertext: b64(ciphertext),
-        wraps: base.wraps,
-        updatedAt: now,
-    };
-}
-
-function daemonReadHeaders(ctx: RelayContext, at: number): Record<string, string> {
-    const message = codexAuthReadMessage(ctx.vaultId, ctx.docId, at);
-    const signature = nacl.sign.detached(new TextEncoder().encode(message), ctx.relayIdentity.secretKey);
-    return {
-        accept: 'application/json',
-        'x-happy-daemon-pub': b64(ctx.relayIdentity.publicKey),
-        'x-happy-daemon-at': String(at),
-        'x-happy-daemon-sig': b64(signature),
-    };
+    return sealAccountAuthDocument(base, payload, dek, now);
 }
 
 function daemonLeaseHeaders(ctx: RelayContext, message: string, at: number): Record<string, string> {
@@ -381,64 +288,16 @@ function daemonLeaseHeaders(ctx: RelayContext, message: string, at: number): Rec
 }
 
 function daemonProof(ctx: RelayContext, envelope: CodexAuthEnvelope): CodexAuthProof {
-    const signature = nacl.sign.detached(
-        new TextEncoder().encode(codexAuthSigningMessage(envelope)),
-        ctx.relayIdentity.secretKey,
-    );
-    return {
-        kind: 'daemon',
-        tag: ctx.machineTag,
-        publicKey: b64(ctx.relayIdentity.publicKey),
-        signature: b64(signature),
-    };
-}
-
-function isCodexAuthEnvelope(value: unknown): value is CodexAuthEnvelope {
-    if (!value || typeof value !== 'object') return false;
-    const e = value as Record<string, unknown>;
-    return e.schema === 1
-        && typeof e.vaultId === 'string'
-        && typeof e.docId === 'string'
-        && typeof e.version === 'number'
-        && typeof e.keyEpoch === 'string'
-        && typeof e.nonce === 'string'
-        && typeof e.ciphertext === 'string'
-        && Array.isArray(e.wraps)
-        && typeof e.updatedAt === 'number';
-}
-
-function parseDocument(value: unknown): CodexAuthDocument | null {
-    if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
-    const record = value as Record<string, unknown>;
-    if (typeof record.version !== 'number' || !isCodexAuthEnvelope(record.envelope)) return null;
-    const proof = record.proof;
-    if (!proof || typeof proof !== 'object' || Array.isArray(proof)) return null;
-    const p = proof as Record<string, unknown>;
-    if ((p.kind !== 'account' && p.kind !== 'daemon')
-        || typeof p.publicKey !== 'string'
-        || typeof p.signature !== 'string') return null;
-    return {
-        version: record.version,
-        envelope: record.envelope,
-        proof: proof as CodexAuthProof,
-    };
+    return accountAuthDaemonProof(ctx, envelope);
 }
 
 async function fetchCodexAuthDocument(ctx: RelayContext, fetcher: typeof fetch, now: number): Promise<CodexAuthDocument | null> {
-    const response = await fetcher(`${ctx.relayUrl}/codex-auth/${ctx.vaultId}/${ctx.docId}`, {
-        headers: daemonReadHeaders(ctx, now),
-        signal: AbortSignal.timeout(10_000),
-    });
-    if (response.status === 404) return null;
-    if (response.status === 401 || response.status === 403) {
-        throw new CodexAuthError('unauthorized', `Relay refused the Codex login read (${response.status})`);
+    try {
+        return await fetchAccountAuthDocument(ctx, fetcher, now);
+    } catch (error) {
+        if (error instanceof AccountAuthError) throw new CodexAuthError(error.code, error.message);
+        throw error;
     }
-    if (!response.ok) {
-        throw new CodexAuthError('relay-error', `Relay answered ${response.status} reading the Codex login`);
-    }
-    const doc = parseDocument(await response.json());
-    if (!doc) throw new CodexAuthError('bad-doc', 'Relay returned a malformed Codex login document');
-    return doc;
 }
 
 async function writeCodexAuthDocument(
@@ -448,31 +307,12 @@ async function writeCodexAuthDocument(
     envelope: CodexAuthEnvelope,
     now: number,
 ): Promise<{ ok: true; version: number } | { ok: false; current: CodexAuthDocument | null }> {
-    const response = await fetcher(`${ctx.relayUrl}/codex-auth/${ctx.vaultId}/${ctx.docId}`, {
-        method: 'PUT',
-        headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({
-            expectedVersion,
-            envelope,
-            proof: daemonProof(ctx, envelope),
-        }),
-        signal: AbortSignal.timeout(10_000),
-    });
-    if (response.ok) {
-        const body = await response.json().catch(() => ({})) as { version?: unknown };
-        return { ok: true, version: typeof body.version === 'number' ? body.version : envelope.version };
+    try {
+        return await writeAccountAuthDocument(ctx, fetcher, expectedVersion, envelope, now);
+    } catch (error) {
+        if (error instanceof AccountAuthError) throw new CodexAuthError(error.code, error.message);
+        throw error;
     }
-    if (response.status === 409) {
-        const body = await response.json().catch(() => null) as { version?: unknown; envelope?: unknown; proof?: unknown } | null;
-        const current = body
-            ? parseDocument({ version: body.version, envelope: body.envelope, proof: body.proof })
-            : null;
-        return { ok: false, current };
-    }
-    if (response.status === 401 || response.status === 403) {
-        throw new CodexAuthError('unauthorized', `Relay refused the Codex login write (${response.status})`);
-    }
-    throw new CodexAuthError('relay-error', `Relay answered ${response.status} writing the Codex login`);
 }
 
 type LeaseResult =

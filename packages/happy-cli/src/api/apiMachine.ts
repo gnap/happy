@@ -19,6 +19,8 @@ import { isBun, isNode } from '@/utils/runtime';
 import { RpcHandlerManager } from './rpc/RpcHandlerManager';
 import type { SessionLifecycleResult, RestartSessionResult, RestartProfileAsk } from '../daemon/types';
 import { legacyLifecycleEnabled } from '../daemon/legacySurface';
+import type { ProviderUsageRequest, ProviderUsageResponse } from '@/usage/providerUsage';
+import type { UsageActivityRequest, UsageActivityResponse } from '@/usage/usageActivity';
 
 /** How long a best-effort daemon-state write may take before the caller moves on. */
 const DAEMON_STATE_WRITE_TIMEOUT_MS = 2000;
@@ -109,10 +111,16 @@ function sameNames(a: string[] | undefined, b: string[] | undefined): boolean {
 }
 
 export function buildSyncedMachineMetadata(current: MachineMetadata | null, local: MachineMetadata): MachineMetadata {
-    return {
+    const merged: MachineMetadata = {
         ...(current ?? {}),
         ...local,
     };
+    // The route list is owned by this machine: when it now serves none, the old names must go
+    // rather than survive through the spread above and keep offering routes that are gone.
+    if (local.proxyRoutes === undefined) {
+        delete merged.proxyRoutes;
+    }
+    return merged;
 }
 
 interface ServerToDaemonEvents {
@@ -180,6 +188,8 @@ type MachineRpcHandlers = {
     /** Stop a session and keep it, marked archived. */
     archiveSession: (sessionId: string) => SessionLifecycleResult;
     restartSession: (sessionId: string, sandboxConfig?: any, requiresDesktop?: boolean, expectGeneration?: number, mode?: 'wait' | 'accept', profile?: RestartProfileAsk) => Promise<RestartSessionResult>;
+    getProviderUsage: (request: ProviderUsageRequest) => Promise<ProviderUsageResponse>;
+    getUsageActivity: (request: UsageActivityRequest) => Promise<UsageActivityResponse>;
     requestShutdown: () => void;
 }
 
@@ -210,6 +220,8 @@ export class ApiMachineClient {
         deleteSession,
         archiveSession,
         restartSession,
+        getProviderUsage,
+        getUsageActivity,
         requestShutdown
     }: MachineRpcHandlers) {
         // Register spawn session handler
@@ -431,6 +443,16 @@ export class ApiMachineClient {
             return { success: true, accepted: true, stage: 'scheduled', ref: sessionId, phase: 'Restarting' };
         });
 
+        // Register provider plan-usage handler. The caller sends only authenticated harness
+        // profiles; secrets stay inside the encrypted machine RPC and are never logged here.
+        this.rpcHandlerManager.registerHandler('getProviderUsage', async (params: any) => {
+            return await getProviderUsage(params as ProviderUsageRequest);
+        });
+
+        this.rpcHandlerManager.registerHandler('getUsageActivity', async (params: any) => {
+            return await getUsageActivity(params as UsageActivityRequest);
+        });
+
         // Register stop daemon handler
         this.rpcHandlerManager.registerHandler('stop-daemon', () => {
             logger.debug('[API MACHINE] Received stop-daemon RPC request');
@@ -472,6 +494,29 @@ export class ApiMachineClient {
                 throw new Error('Metadata version mismatch'); // Triggers retry
             }
         });
+    }
+
+    /**
+     * Refresh this machine's static metadata, including the named routes it serves.
+     *
+     * Bounded and offline-safe: `updateMachineMetadataFromLan` sends with a timeout when the
+     * socket is up and queues locally when it is not, so a route refresh can never leave the
+     * daemon retrying a dead server forever. Change detection happens first, so a route list that
+     * did not move costs nothing.
+     */
+    async syncStaticMachineMetadata(): Promise<void> {
+        const localMetadata = getLocalMachineMetadata();
+        if (this.machine.metadata && !shouldSyncMachineMetadata(this.machine.metadata, localMetadata)) {
+            return;
+        }
+        const merged = buildSyncedMachineMetadata(this.machine.metadata, localMetadata);
+        const answer = await this.updateMachineMetadataFromLan({
+            metadata: encodeBase64(encrypt(this.machine.encryptionKey, this.machine.encryptionVariant, merged)),
+            expectedVersion: this.machine.metadataVersion,
+        });
+        if (answer.result !== 'success') {
+            logger.debug('[API MACHINE] Static metadata sync did not apply:', answer);
+        }
     }
 
     /**

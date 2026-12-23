@@ -1,0 +1,284 @@
+import { describe, expect, it } from 'vitest';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { ProviderUsageProbeCache, __providerUsageTest, type ProviderUsageEntry } from './providerUsage';
+
+describe('providerUsage normalizers', () => {
+    it('classifies Codex windows by duration and converts reset seconds to ms', () => {
+        const windows = __providerUsageTest.codexWindows({
+            rateLimitsByLimitId: {
+                codex: {
+                    planType: 'promax',
+                    primary: { usedPercent: 40, resetsAt: 1_798_322_336, windowDurationMins: 10_080 },
+                    secondary: { usedPercent: 12, resetsAt: 1_798_000_000, windowDurationMins: 300 },
+                },
+            },
+        }, 1_700_000_000_000);
+        expect(windows).toMatchObject([
+            {
+                id: 'primary',
+                kind: 'week',
+                usedPercent: 40,
+                resetsAt: 1_798_322_336_000,
+                windowDurationMins: 10_080,
+                capturedAt: 1_700_000_000_000,
+            },
+            {
+                id: 'secondary',
+                kind: 'session',
+                usedPercent: 12,
+                resetsAt: 1_798_000_000_000,
+                windowDurationMins: 300,
+            },
+        ]);
+    });
+
+    it('keeps Codex daily usage buckets valid and sorted', () => {
+        expect(__providerUsageTest.codexDailyUsage({
+            dailyUsageBuckets: [
+                { startDate: '2026-12-02', tokens: 50 },
+                { startDate: 'not-a-date', tokens: 999 },
+                { startDate: '2026-12-01', tokens: 10 },
+                { startDate: '2026-12-03', tokens: -1 },
+            ],
+        })).toEqual([
+            { date: '2026-12-01', tokens: 10 },
+            { date: '2026-12-02', tokens: 50 },
+        ]);
+    });
+
+    it('reads Antigravity remaining fractions as used percent and ISO reset times', () => {
+        const windows = __providerUsageTest.agyWindows({
+            groups: [{
+                name: 'Gemini Models',
+                buckets: [{
+                    id: 'gemini-weekly',
+                    name: 'Weekly Limit Remaining',
+                    window: 'weekly',
+                    remaining_fraction: 0.8781511783599854,
+                    reset_time: '2026-12-29T04:03:09Z',
+                }],
+            }],
+        }, 1_700_000_000_000);
+        expect(windows).toHaveLength(1);
+        expect(windows[0]).toMatchObject({
+            kind: 'week',
+            scope: 'Gemini Models',
+            capturedAt: 1_700_000_000_000,
+            resetsAt: Date.parse('2026-12-29T04:03:09Z'),
+        });
+        expect(windows[0]!.usedPercent).toBeCloseTo(12.2, 1);
+    });
+
+    it('parses one JSON object or a final JSON line from agy output', () => {
+        expect(__providerUsageTest.parseAgyUsageJson('log line\n{"status":"SUCCESS","command":{"data":{}}}\n')?.status).toBe('SUCCESS');
+        expect(__providerUsageTest.parseAgyUsageJson('{"status":"SUCCESS"}')?.status).toBe('SUCCESS');
+        expect(__providerUsageTest.parseAgyUsageJson('not json')).toBeNull();
+    });
+
+    it('extracts non-secret Antigravity account metadata', () => {
+        expect(__providerUsageTest.agyTokenMetadata(JSON.stringify({
+            token: { access_token: 'never-returned' },
+            id_token_email: 'me@example.com',
+            tier_display_name: 'Pro',
+        }))).toEqual({ email: 'me@example.com', planName: 'Pro' });
+    });
+
+    it('clamps percentages', () => {
+        expect(__providerUsageTest.clampPercent(-5)).toBe(0);
+        expect(__providerUsageTest.clampPercent(140)).toBe(100);
+        expect(__providerUsageTest.clampPercent(12.345)).toBe(12.3);
+    });
+
+    it('scopes probe cache keys to the current account identity', () => {
+        const profile = { profileId: 'profile-a', harness: 'codex' as const, environmentVariables: { TOKEN: 'same' } };
+        const first = __providerUsageTest.providerUsageCacheKey(profile, {
+            happyHomeDir: '/tmp/happy-home',
+            accountSigningPublicKey: new Uint8Array([1, 2, 3]),
+        });
+        const same = __providerUsageTest.providerUsageCacheKey(profile, {
+            happyHomeDir: '/tmp/happy-home',
+            accountSigningPublicKey: new Uint8Array([1, 2, 3]),
+        });
+        const otherAccount = __providerUsageTest.providerUsageCacheKey(profile, {
+            happyHomeDir: '/tmp/happy-home',
+            accountSigningPublicKey: new Uint8Array([4, 5, 6]),
+        });
+        expect(first).toBe(same);
+        expect(first).not.toBe(otherAccount);
+    });
+});
+
+
+describe('ProviderUsageProbeCache', () => {
+    const entry = (refreshedAt: number): ProviderUsageEntry => ({
+        providerId: 'codex:profile',
+        profileId: 'profile',
+        harness: 'codex',
+        windows: [],
+        refreshedAt,
+    });
+
+    it('coalesces concurrent probes and serves the cached reading inside the TTL', async () => {
+        let now = 1_000;
+        const cache = new ProviderUsageProbeCache({
+            ttlMs: 50,
+            failureRetryMs: 10,
+            staleMaxAgeMs: 1_000,
+            now: () => now,
+        });
+        let calls = 0;
+        let release!: (entry: ProviderUsageEntry | null) => void;
+        const load = () => {
+            calls += 1;
+            return new Promise<ProviderUsageEntry | null>((resolve) => {
+                release = resolve;
+            });
+        };
+
+        const first = cache.read('same-profile', load);
+        const second = cache.read('same-profile', load);
+        expect(calls).toBe(1);
+        release(entry(1));
+        await expect(first).resolves.toMatchObject({ refreshedAt: 1 });
+        await expect(second).resolves.toMatchObject({ refreshedAt: 1 });
+
+        now += 49;
+        await expect(cache.read('same-profile', load)).resolves.toMatchObject({ refreshedAt: 1 });
+        expect(calls).toBe(1);
+    });
+
+    it('keeps the last good reading while backing off a failed refresh', async () => {
+        let now = 1_000;
+        const cache = new ProviderUsageProbeCache({
+            ttlMs: 50,
+            failureRetryMs: 20,
+            staleMaxAgeMs: 1_000,
+            now: () => now,
+        });
+        let calls = 0;
+        const good = await cache.read('profile', async () => {
+            calls += 1;
+            return entry(1);
+        });
+        expect(good?.refreshedAt).toBe(1);
+
+        now += 51;
+        const stale = await cache.read('profile', async () => {
+            calls += 1;
+            return null;
+        });
+        expect(stale?.refreshedAt).toBe(1);
+        expect(calls).toBe(2);
+
+        now += 19;
+        const stillStale = await cache.read('profile', async () => {
+            calls += 1;
+            return null;
+        });
+        expect(stillStale?.refreshedAt).toBe(1);
+        expect(calls).toBe(2);
+
+        now += 2;
+        const refreshed = await cache.read('profile', async () => {
+            calls += 1;
+            return entry(2);
+        });
+        expect(refreshed?.refreshedAt).toBe(2);
+        expect(calls).toBe(3);
+    });
+
+    it('caches an empty reading briefly instead of probing on every request', async () => {
+        let now = 1_000;
+        const cache = new ProviderUsageProbeCache({
+            ttlMs: 50,
+            failureRetryMs: 20,
+            staleMaxAgeMs: 1_000,
+            now: () => now,
+        });
+        let calls = 0;
+        const load = async () => {
+            calls += 1;
+            return null;
+        };
+        await expect(cache.read('missing', load)).resolves.toBeNull();
+        now += 19;
+        await expect(cache.read('missing', load)).resolves.toBeNull();
+        expect(calls).toBe(1);
+        now += 2;
+        await expect(cache.read('missing', load)).resolves.toBeNull();
+        expect(calls).toBe(2);
+    });
+});
+
+describe('buildProviderChildEnv', () => {
+    it('turns a profile named route into the loopback proxy and removes the route directive', () => {
+        const home = mkdtempSync(join(tmpdir(), 'happy-usage-env-'));
+        try {
+            writeFileSync(join(home, 'proxy-routes.json'), JSON.stringify({ work: 57316 }));
+            const env = __providerUsageTest.buildProviderChildEnv(
+                {
+                    HAPPY_PROXY_ROUTE: 'work',
+                    HAPPY_PROXY_ONLY: 'api.openai.com',
+                    HTTPS_PROXY: 'socks5://should-not-leak:1080',
+                    ALL_PROXY: 'socks5://should-not-leak:1080',
+                },
+                { PATH: '/usr/bin', NO_PROXY: 'example.com' },
+                home,
+            );
+            expect(env.HTTP_PROXY).toBe('http://127.0.0.1:57316');
+            expect(env.HTTPS_PROXY).toBe('http://127.0.0.1:57316');
+            expect(env.ALL_PROXY).toBe('http://127.0.0.1:57316');
+            expect(env.HAPPY_PROXY_ROUTE).toBeUndefined();
+            expect(env.HAPPY_PROXY_ONLY).toBeUndefined();
+            expect(env.NO_PROXY).toContain('example.com');
+            expect(env.NO_PROXY).toContain('127.0.0.1');
+        } finally {
+            rmSync(home, { recursive: true, force: true });
+        }
+    });
+
+    it('fails closed for direct and unknown routes', () => {
+        const env = __providerUsageTest.buildProviderChildEnv(
+            { HAPPY_PROXY_ROUTE: 'direct', HTTPS_PROXY: 'http://proxy:8080', ALL_PROXY: 'socks5://hop:1080' },
+            { PATH: '/usr/bin' },
+            '/nonexistent',
+        );
+        expect(env.HTTPS_PROXY).toBeUndefined();
+        expect(env.ALL_PROXY).toBeUndefined();
+
+        const unknown = __providerUsageTest.buildProviderChildEnv(
+            { HAPPY_PROXY_ROUTE: 'missing', HTTPS_PROXY: 'http://proxy:8080' },
+            { PATH: '/usr/bin' },
+            '/nonexistent',
+        );
+        expect(unknown.HTTPS_PROXY).toBeUndefined();
+        expect(unknown.HAPPY_PROXY_ROUTE).toBeUndefined();
+    });
+});
+
+
+describe('claudeWindows', () => {
+    it('maps five-hour, weekly and Fable weekly windows to the normalized shape', () => {
+        const windows = __providerUsageTest.claudeWindows({
+            providerId: 'claude:p',
+            vendor: 'claude',
+            capturedAt: 1_700_000_000_000,
+            planName: 'Max',
+            exhausted: false,
+            windows: {
+                fiveHour: { usedPercent: 35, resetsAt: 1_700_001_000_000, startsAt: null, durationMs: 5 * 60 * 60 * 1000 },
+                weekly: { usedPercent: 60, resetsAt: 1_700_002_000_000, startsAt: null, durationMs: 7 * 24 * 60 * 60 * 1000 },
+                monthly: null,
+                fableWeekly: { usedPercent: 10, resetsAt: 1_700_003_000_000, startsAt: null, durationMs: 7 * 24 * 60 * 60 * 1000 },
+            },
+            credits: null,
+        }, 1_700_000_000_000);
+        expect(windows).toMatchObject([
+            { id: 'five-hour', kind: 'session', usedPercent: 35, windowDurationMins: 300 },
+            { id: 'weekly', kind: 'week', usedPercent: 60, windowDurationMins: 10080 },
+            { id: 'fable-weekly', kind: 'week', label: 'Fable', usedPercent: 10, windowDurationMins: 10080 },
+        ]);
+    });
+});
