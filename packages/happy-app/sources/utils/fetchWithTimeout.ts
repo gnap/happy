@@ -15,12 +15,14 @@
  * to exist in the React Native runtime, and every other bounded call in this codebase already
  * uses this pattern.
  */
+import { getIosNativeNetworkTimeoutMultiplier } from '@/sync/iosNativeNetworkState';
+
 export const DEFAULT_REQUEST_TIMEOUT_MS = 30_000;
 
 export async function fetchWithTimeout(
     input: string,
     init: RequestInit = {},
-    timeoutMs: number = DEFAULT_REQUEST_TIMEOUT_MS
+    timeoutMs: number = DEFAULT_REQUEST_TIMEOUT_MS * getIosNativeNetworkTimeoutMultiplier()
 ): Promise<Response> {
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), timeoutMs);

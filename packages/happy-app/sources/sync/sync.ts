@@ -23,6 +23,7 @@ import * as Network from 'expo-network';
 import { registerPushToken } from './apiPush';
 import { Platform, AppState, InteractionManager, type AppStateStatus } from 'react-native';
 import { isRunningOnMac, isRunningInTauri } from '@/utils/platform';
+import { getIosNativeNetworkTimeoutMultiplier } from './iosNativeNetworkState';
 import { NormalizedMessage, normalizeRawMessage, RawRecord } from './typesRaw';
 import { asSubagentRootMessages, subagentIdOfContent } from './subagentStream';
 import type { MessageMeta } from './typesMessageMeta';
@@ -295,7 +296,10 @@ class Sync {
         // Tauri's @tauri-apps/plugin-http uses reqwest with no default timeout.
         // Add a 30s deadline to prevent hung connections from stalling the app.
         const controller = new AbortController();
-        const timeoutId = setTimeout(() => controller.abort(), 30_000);
+        const timeoutId = setTimeout(
+            () => controller.abort(),
+            30_000 * getIosNativeNetworkTimeoutMultiplier(),
+        );
         const signal = controller.signal;
         if (init?.signal) {
             init.signal.addEventListener('abort', () => controller.abort(), { once: true });
