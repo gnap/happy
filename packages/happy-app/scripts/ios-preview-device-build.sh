@@ -24,6 +24,10 @@ if [[ ! -d "$IOS_DIR/Happypreview.xcodeproj" ]] || [[ "$RUN_PREBUILD" == "1" ]];
   echo ""
 fi
 
+# RevenueCat 5.55.3 doesn't compile under Swift 6.4 (Xcode 27). Lives in ios/Pods/,
+# so it must be re-applied after every pod install.
+bash "$SCRIPT_DIR/patch-revenuecat-swift64.sh"
+
 # Ensure NoPush entitlements exist for personal team (prebuild does not create it)
 if [[ ! -f "$IOS_DIR/Happypreview/Happypreview-NoPush.entitlements" ]]; then
   mkdir -p "$IOS_DIR/Happypreview"
@@ -45,13 +49,15 @@ else
   DEST_SPEC="name=$DEST"
 fi
 
-# Personal team: use .personal bundle ID (so profile exists) and no-push entitlements
+# Device installs are development-signed, so they must not carry the production
+# aps-environment the preview/TestFlight variant declares — a development
+# provisioning profile cannot match it. Use the no-push entitlements for both.
+CODE_SIGN_ENTITLEMENTS_ARG="CODE_SIGN_ENTITLEMENTS=Happypreview/Happypreview-NoPush.entitlements"
 if [[ "$DEVELOPMENT_TEAM" == "WNNK7EH57R" ]]; then
-  CODE_SIGN_ENTITLEMENTS_ARG="CODE_SIGN_ENTITLEMENTS=Happypreview/Happypreview-NoPush.entitlements"
+  # Free personal team: the plain preview bundle id is not available to it.
   BUNDLE_ID_ARG="PRODUCT_BUNDLE_IDENTIFIER=com.slopus.happy.preview.personal"
 else
-  CODE_SIGN_ENTITLEMENTS_ARG=""
-  BUNDLE_ID_ARG=""
+  BUNDLE_ID_ARG="PRODUCT_BUNDLE_IDENTIFIER=com.slopus.happy.preview"
 fi
 
 echo "Building Happypreview ($BUILD_CONFIG) for device: $DEST (team: $DEVELOPMENT_TEAM)"

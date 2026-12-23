@@ -8,7 +8,7 @@ const name = {
 const bundleId = {
     development: "com.slopus.happy.dev.personal",
     "dev-testflight": "com.slopus.happy.dev.testflight",
-    preview: "com.slopus.happy.preview.testflight",
+    preview: "com.slopus.happy.preview",
     production: "com.ex3ndr.happy"
 }[variant];
 
