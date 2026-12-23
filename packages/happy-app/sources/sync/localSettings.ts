@@ -52,7 +52,7 @@ export const localSettingsDefaults: LocalSettings = {
     lastUsedMaxMode: false,
     channelPriority: ['lan', 'relay', 'server'],
     perfFrameProbe: false,
-    iosNativeNetwork: false,
+    iosNativeNetwork: true,
     activityRailOpen: null,
 };
 Object.freeze(localSettingsDefaults);

@@ -2,18 +2,18 @@ import { describe, expect, it } from 'vitest';
 import { applyLocalSettings, localSettingsDefaults, localSettingsParse } from './localSettings';
 
 describe('localSettings iosNativeNetwork', () => {
-    it('defaults to off', () => {
-        expect(localSettingsDefaults.iosNativeNetwork).toBe(false);
-        expect(localSettingsParse({}).iosNativeNetwork).toBe(false);
+    it('defaults to on', () => {
+        expect(localSettingsDefaults.iosNativeNetwork).toBe(true);
+        expect(localSettingsParse({}).iosNativeNetwork).toBe(true);
     });
 
-    it('round-trips an explicit enabled value', () => {
-        expect(localSettingsParse({ iosNativeNetwork: true }).iosNativeNetwork).toBe(true);
+    it('round-trips an explicit disabled value', () => {
+        expect(localSettingsParse({ iosNativeNetwork: false }).iosNativeNetwork).toBe(false);
     });
 
     it('falls back to the default for an invalid value', () => {
         const parsed = localSettingsParse({ iosNativeNetwork: 'yes' });
-        expect(parsed.iosNativeNetwork).toBe(false);
+        expect(parsed.iosNativeNetwork).toBe(true);
     });
 
     it('updates only the requested delta', () => {
