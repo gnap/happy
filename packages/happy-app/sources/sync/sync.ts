@@ -26,7 +26,7 @@ import { isRunningOnMac, isRunningInTauri } from '@/utils/platform';
 import { NormalizedMessage, normalizeRawMessage, RawRecord } from './typesRaw';
 import { asSubagentRootMessages, subagentIdOfContent } from './subagentStream';
 import type { MessageMeta } from './typesMessageMeta';
-import { applySettings, codexAuthReferencePlaceholder, isCodexAuthReference, isCodexAuthReferencePlaceholder, Settings, settingsDefaults, settingsParse, SUPPORTED_SCHEMA_VERSION, type AIBackendProfile } from './settings';
+import { agyAuthReferencePlaceholder, applySettings, codexAuthReferencePlaceholder, isAgyAuthReference, isAgyAuthReferencePlaceholder, isCodexAuthReference, isCodexAuthReferencePlaceholder, Settings, settingsDefaults, settingsParse, SUPPORTED_SCHEMA_VERSION, type AIBackendProfile } from './settings';
 import { Profile, profileParse } from './profile';
 import { loadPendingSettings, savePendingSettings, loadWrappedMachineKeys, saveWrappedMachineKeys, loadProfileVaultRecipients, saveProfileVaultRecipients, loadLanWindows, saveLanWindows, type PersistedLanWindow } from './persistence';
 import { decideSessionDelete, type SessionActionOutcome } from './sessionDelete';
@@ -111,6 +111,16 @@ import {
     type CodexAuthMachineRecipient,
     type CodexAuthReference,
 } from './codexAuthDocument';
+import {
+    agyAuthClaimsFromJson,
+    agyAuthDocIdOf,
+    buildAgyAuthDocumentForLogin,
+    decryptAgyAuthPayload,
+    ensureAgyAuthDocumentWraps,
+    fetchAgyAuthDocument,
+    publishAgyAuthDocument,
+    type AgyAuthReference,
+} from './agyAuthDocument';
 import {
     pruneProfileVaultRecipients,
     rememberProfileVaultRecipient,
@@ -9433,6 +9443,206 @@ class Sync {
         return changed ? updated : null;
     }
 
+    /**
+     * Publish a fresh Antigravity login as an account document and return the non-secret profile
+     * reference that belongs in settings. The token never enters profiles, the vault or messages.
+     */
+    publishAgyLogin = async (
+        tokenJson: string,
+        savedAt: number,
+        fallback?: { email?: string; tier?: string },
+    ): Promise<AgyAuthReference> => {
+        if (!this.credentials?.secret || !this.encryption) {
+            throw new Error('Not signed in');
+        }
+        const claims = agyAuthClaimsFromJson(tokenJson, fallback);
+        if (!claims.parsed || !claims.accountId) {
+            throw new Error('The Antigravity sign-in did not contain an account email');
+        }
+        const state = storage.getState();
+        const relayUrl = relayOriginFrom(state.relayEndpoints);
+        const accountSigningSecret = decodeBase64(this.credentials.secret, 'base64url');
+        const accountSign = sodium.crypto_sign_seed_keypair(accountSigningSecret);
+        const vaultId = await vaultIdForPublicKey(accountSign.publicKey);
+        for (const entry of Object.values(state.relayDirectory)) {
+            if (entry.vaultKey?.publicKey && entry.vaultKey.proof) {
+                this.rememberProfileVaultRecipient({
+                    machineId: entry.machineId,
+                    tag: entry.tag,
+                    vaultPublicKey: entry.vaultKey.publicKey,
+                    proof: entry.vaultKey.proof,
+                });
+            }
+        }
+        const machines = this.collectVaultMachineRecipients();
+        const docId = await agyAuthDocIdOf(claims.accountId);
+        for (let attempt = 0; attempt < 3; attempt += 1) {
+            const current = await fetchAgyAuthDocument({
+                relayUrl,
+                vaultId,
+                docId,
+                accountSigningSecret,
+            });
+            const expectedVersion = current?.version ?? 0;
+            const built = await buildAgyAuthDocumentForLogin({
+                tokenJson,
+                savedAt,
+                ...(claims.email ? { email: claims.email } : {}),
+                ...(claims.tier ? { tier: claims.tier } : {}),
+                vaultId,
+                expectedVersion,
+                accountSigningSecret,
+                accountBoxPublicKey: this.encryption.accountBoxPublicKey,
+                machines,
+            });
+            const result = await publishAgyAuthDocument({
+                relayUrl,
+                accountSigningSecret,
+                expectedVersion,
+                envelope: built.document.envelope,
+            });
+            if (result.kind === 'published') {
+                log.log(`🔐 agy login published v${result.version} account=${claims.accountId.slice(0, 8)} machines=${machines.length}`);
+                return built.reference;
+            }
+            if (result.kind === 'conflict') continue;
+            throw new Error(`Antigravity login publish failed (${result.status}${result.error ? ` ${result.error}` : ''})`);
+        }
+        throw new Error('Antigravity login publish could not be completed');
+    };
+
+    /**
+     * Migrate profiles that still carry an inline Agy token snapshot into account document
+     * references. Returns the updated profile list when any profile changed, or null otherwise.
+     */
+    private async migrateLegacyAgyAuthProfiles(
+        profiles: readonly AIBackendProfile[],
+        machines: readonly CodexAuthMachineRecipient[],
+        relayUrl: string,
+        accountSigningSecret: Uint8Array,
+        vaultId: string,
+    ): Promise<AIBackendProfile[] | null> {
+        if (!this.encryption) return null;
+        let changed = false;
+        const updated: AIBackendProfile[] = [];
+        for (const profile of profiles) {
+            const legacy = profile.agyConfig?.auth;
+            if (!legacy?.tokenJson || legacy.accountId || isAgyAuthReferencePlaceholder(legacy.tokenJson)) {
+                updated.push(profile);
+                continue;
+            }
+            try {
+                const claims = agyAuthClaimsFromJson(legacy.tokenJson, {
+                    email: legacy.email,
+                    tier: legacy.tier,
+                });
+                if (!claims.parsed || !claims.accountId) {
+                    updated.push(profile);
+                    continue;
+                }
+                const docId = await agyAuthDocIdOf(claims.accountId);
+                let reference: AgyAuthReference | null = null;
+                for (let attempt = 0; attempt < 3 && !reference; attempt += 1) {
+                    const current = await fetchAgyAuthDocument({
+                        relayUrl,
+                        vaultId,
+                        docId,
+                        accountSigningSecret,
+                    });
+                    if (current) {
+                        const payload = await decryptAgyAuthPayload({
+                            document: current,
+                            openAccountBox: (bundle) => this.encryption!.decryptAccountBox(bundle),
+                        });
+                        if (payload && payload.accountId === claims.accountId && payload.savedAt >= legacy.savedAt) {
+                            reference = {
+                                accountId: claims.accountId,
+                                savedAt: payload.savedAt,
+                                ...(payload.email ?? legacy.email ? { email: payload.email ?? legacy.email } : {}),
+                                ...(payload.tier ?? legacy.tier ? { tier: payload.tier ?? legacy.tier } : {}),
+                                tokenJson: agyAuthReferencePlaceholder(claims.accountId),
+                            };
+                            break;
+                        }
+                    }
+                    const expectedVersion = current?.version ?? 0;
+                    const built = await buildAgyAuthDocumentForLogin({
+                        tokenJson: legacy.tokenJson,
+                        savedAt: legacy.savedAt,
+                        ...(legacy.email ? { email: legacy.email } : {}),
+                        ...(legacy.tier ? { tier: legacy.tier } : {}),
+                        vaultId,
+                        expectedVersion,
+                        accountSigningSecret,
+                        accountBoxPublicKey: this.encryption.accountBoxPublicKey,
+                        machines,
+                    });
+                    const result = await publishAgyAuthDocument({
+                        relayUrl,
+                        accountSigningSecret,
+                        expectedVersion,
+                        envelope: built.document.envelope,
+                    });
+                    if (result.kind === 'published') {
+                        reference = built.reference;
+                        break;
+                    }
+                    if (result.kind === 'conflict') continue;
+                    throw new Error(`status ${result.status}${result.error ? ` ${result.error}` : ''}`);
+                }
+                if (!reference) throw new Error('conflict retries exhausted');
+                updated.push({
+                    ...profile,
+                    agyConfig: {
+                        ...profile.agyConfig,
+                        auth: reference,
+                    },
+                });
+                changed = true;
+                log.log(`🔐 agy login migrated profile=${profile.id} account=${reference.accountId.slice(0, 8)}`);
+            } catch (error) {
+                log.log(`🔐 agy login migration skipped profile=${profile.id}: ${String(error)}`);
+                updated.push(profile);
+            }
+        }
+        return changed ? updated : null;
+    }
+
+    /** Keep the Agy login document's daemon wraps in step with the verified machines. */
+    private async ensureAgyAuthWrapsForProfiles(
+        profiles: readonly AIBackendProfile[],
+        machines: readonly CodexAuthMachineRecipient[],
+        relayUrl: string,
+        accountSigningSecret: Uint8Array,
+        vaultId: string,
+    ): Promise<void> {
+        if (!this.encryption) return;
+        const accountIds = new Set<string>();
+        for (const profile of profiles) {
+            const auth = profile.agyConfig?.auth;
+            if (isAgyAuthReference(auth)) accountIds.add(auth.accountId);
+        }
+        for (const accountId of accountIds) {
+            try {
+                const docId = await agyAuthDocIdOf(accountId);
+                const result = await ensureAgyAuthDocumentWraps({
+                    relayUrl,
+                    vaultId,
+                    docId,
+                    accountSigningSecret,
+                    accountBoxPublicKey: this.encryption.accountBoxPublicKey,
+                    machines,
+                    openAccountBox: (bundle) => this.encryption!.decryptAccountBox(bundle),
+                });
+                if (result === 'updated') {
+                    log.log(`🔐 agy login wraps updated account=${accountId.slice(0, 8)} machines=${machines.length}`);
+                }
+            } catch (error) {
+                log.log(`🔐 agy login wrap sync failed account=${accountId.slice(0, 8)}: ${String(error)}`);
+            }
+        }
+    }
+
     /** Keep the Codex login document's daemon wraps in step with the verified machines. */
     private async ensureCodexAuthWrapsForProfiles(
         profiles: readonly AIBackendProfile[],
@@ -9521,7 +9731,25 @@ class Sync {
                     this.applySettings({ profiles: migrated });
                     return;
                 }
+                const migratedAgy = await this.migrateLegacyAgyAuthProfiles(
+                    profiles,
+                    machines,
+                    relayUrl,
+                    accountSigningSecret,
+                    vaultId,
+                );
+                if (migratedAgy) {
+                    this.applySettings({ profiles: migratedAgy });
+                    return;
+                }
                 await this.ensureCodexAuthWrapsForProfiles(
+                    profiles,
+                    machines,
+                    relayUrl,
+                    accountSigningSecret,
+                    vaultId,
+                );
+                await this.ensureAgyAuthWrapsForProfiles(
                     profiles,
                     machines,
                     relayUrl,
