@@ -4,6 +4,7 @@ import { TokenStorage } from '@/auth/tokenStorage';
 import { Encryption } from './encryption/encryption';
 import { isRunningInTauri } from '@/utils/platform';
 import { log } from '@/log';
+import { getIosNativeNetworkTimeoutMultiplier } from './iosNativeNetworkState';
 
 type IoFn = typeof io;
 
@@ -229,8 +230,8 @@ class ApiSocket {
             // fallback had no bound at all: a long-poll request that hangs is another socket held
             // for as long as the server keeps it open, and an unreachable server plus an infinite
             // reconnect loop is how that becomes thousands of them.
-            timeout: 20_000,
-            requestTimeout: 30_000,
+            timeout: 20_000 * getIosNativeNetworkTimeoutMultiplier(),
+            requestTimeout: 30_000 * getIosNativeNetworkTimeoutMultiplier(),
         });
 
         this.setupEventHandlers();
@@ -375,11 +376,12 @@ class ApiSocket {
         };
 
         const timeoutController = new AbortController();
+        const timeoutMs = REQUEST_TIMEOUT_MS * getIosNativeNetworkTimeoutMultiplier();
         let timedOut = false;
         const timeoutId = setTimeout(() => {
             timedOut = true;
             timeoutController.abort();
-        }, REQUEST_TIMEOUT_MS);
+        }, timeoutMs);
 
         const abortListener = () => {
             timeoutController.abort();
@@ -407,7 +409,7 @@ class ApiSocket {
             return await fetch(url, requestInit);
         } catch (error) {
             if (timedOut) {
-                throw new Error(`Request timed out after ${REQUEST_TIMEOUT_MS / 1000}s: ${path}`);
+                throw new Error(`Request timed out after ${timeoutMs / 1000}s: ${path}`);
             }
             throw error;
         } finally {

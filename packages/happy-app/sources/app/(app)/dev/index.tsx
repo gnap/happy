@@ -1,6 +1,6 @@
 import { channelEnabled } from '@/utils/enabledChannels';
 import * as React from 'react';
-import { ActivityIndicator } from 'react-native';
+import { ActivityIndicator, Platform } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import { Item } from '@/components/Item';
 import { ItemGroup } from '@/components/ItemGroup';
@@ -14,6 +14,12 @@ import type { DaemonConnectionState } from '@/sync/lan/daemonConnections';
 import { useDaemonSockets, useLanSightings, useLocalSettingMutable, useRelayDirectory, useRelayHubConnected, useRelayUnknownTags, useSocketStatus } from '@/sync/storage';
 import { Modal } from '@/modal';
 import { sync } from '@/sync/sync';
+import {
+    doesIosNativeNetworkSettingNeedRestart,
+    getIosNativeNetworkDiagnostics,
+    isIosNativeNetworkingApplied,
+    isIosNativeNetworkingAvailable,
+} from '@/sync/iosNativeNetwork';
 import { getServerUrl, setServerUrl, validateServerUrl } from '@/sync/serverConfig';
 import { Switch } from '@/components/Switch';
 import { useUnistyles } from 'react-native-unistyles';
@@ -150,6 +156,13 @@ export default function DevScreen() {
     const router = useRouter();
     const [debugMode, setDebugMode] = useLocalSettingMutable('debugMode');
     const [perfFrameProbe, setPerfFrameProbe] = useLocalSettingMutable('perfFrameProbe');
+    const [iosNativeNetwork, setIosNativeNetwork] = useLocalSettingMutable('iosNativeNetwork');
+    const iosNativeAvailable = isIosNativeNetworkingAvailable();
+    const iosNativeApplied = isIosNativeNetworkingApplied();
+    const iosNativeDiagnostics = React.useMemo(
+        () => getIosNativeNetworkDiagnostics(),
+        [iosNativeNetwork],
+    );
     const [verboseLogging, setVerboseLogging] = React.useState(false);
     // The one LAN socket this device is holding, for the transport line under the LAN block.
     const lanSocket = Object.entries(useDaemonSockets()).find(([key, socket]) => key.endsWith(':lan') && socket.phase === 'live')?.[1];
@@ -613,6 +626,42 @@ export default function DevScreen() {
                     detail={channelPriority.map((c) => c === 'lan' ? 'LAN' : c === 'relay' ? 'Relay' : 'Server').join(' › ')}
                     icon={<Ionicons name="git-branch-outline" size={28} color="#007AFF" />}
                     onPress={() => router.push('/dev/channels')}
+                />
+                <Item
+                    testID="dev-ios-native-network"
+                    title="iOS Native Network"
+                    subtitle={
+                        Platform.OS !== 'ios'
+                            ? 'iOS only'
+                            : !iosNativeAvailable
+                                ? 'Native module not linked'
+                                : iosNativeNetwork
+                                    ? (iosNativeApplied
+                                        ? 'Active: NSURLSession + URLSessionWebSocketTask'
+                                        : 'Enabled; restart Happy to apply')
+                                    : 'Legacy RN network stack'
+                    }
+                    detail={iosNativeDiagnostics?.path
+                        ? `${iosNativeDiagnostics.path.interface}${iosNativeDiagnostics.path.expensive ? ' · expensive' : ''}${iosNativeDiagnostics.path.constrained ? ' · constrained' : ''}`
+                        : undefined}
+                    icon={<Ionicons name="wifi-outline" size={28} color="#007AFF" />}
+                    rightElement={
+                        <Switch
+                            testID="dev-ios-native-network-toggle"
+                            value={iosNativeNetwork}
+                            disabled={Platform.OS !== 'ios' || !iosNativeAvailable}
+                            onValueChange={(value) => {
+                                setIosNativeNetwork(value);
+                                if (doesIosNativeNetworkSettingNeedRestart(value)) {
+                                    Modal.alert(
+                                        'Restart required',
+                                        'iOS native network is applied at app launch. Restart Happy to apply this change.',
+                                    );
+                                }
+                            }}
+                        />
+                    }
+                    showChevron={false}
                 />
                 <ChannelBlock
                     channel="lan"
