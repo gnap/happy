@@ -46,7 +46,7 @@ vi.mock('@/ui/logger', () => ({
 }));
 
 import { encodeBase64, encrypt } from '@/api/encryption';
-import { fetchSessionProfileMeta } from './fetchSessionProfileMeta';
+import { fetchSessionProfileMeta, recoverProfileWithVault } from './fetchSessionProfileMeta';
 
 function entry(id: string, meta: Record<string, unknown>): typeof state.entries[number] {
     return {
@@ -82,6 +82,78 @@ describe('fetchSessionProfileMeta', () => {
         expect(await fetchSessionProfileMeta('session', 'site', 'tag')).toMatchObject({
             profileId: 'profile-last',
             environmentVariables: { ANTHROPIC_AUTH_TOKEN: 'last' },
+        });
+    });
+    it('prefers the current vault profile environment when recovering a session for restart', () => {
+        const lookedUp: string[] = [];
+        const recovered = recoverProfileWithVault(
+            {
+                profileId: 'profile-1',
+                environmentVariables: {
+                    AGY_AUTH_JSON: 'stale-placeholder',
+                    ANTHROPIC_AUTH_TOKEN: 'old-secret',
+                    HAPPY_PROXY_ROUTE: 'Old Route',
+                },
+                proxyViaRelay: false,
+            },
+            (profileId) => {
+                lookedUp.push(profileId);
+                return {
+                    id: 'profile-1',
+                    name: 'Profile One',
+                    environmentVariables: {
+                        AGY_AUTH_ACCOUNT_ID: 'user@example.test',
+                        HAPPY_PROXY_ROUTE: 'Relay Direct',
+                    },
+                    proxyViaRelay: true,
+                };
+            },
+        );
+        expect(lookedUp).toEqual(['profile-1']);
+        expect(recovered).toEqual({
+            profileId: 'profile-1',
+            environmentVariables: {
+                AGY_AUTH_ACCOUNT_ID: 'user@example.test',
+                HAPPY_PROXY_ROUTE: 'Relay Direct',
+                HAPPY_INITIAL_PROFILE_ID: 'profile-1',
+            },
+            proxyViaRelay: true,
+        });
+    });
+
+    it('keeps caller-provided environment when no profile id is present', () => {
+        let lookedUp = false;
+        const recovered = recoverProfileWithVault(
+            {
+                environmentVariables: { AGY_AUTH_ACCOUNT_ID: 'direct@example.test' },
+                proxyViaRelay: false,
+            },
+            () => {
+                lookedUp = true;
+                return null;
+            },
+        );
+        expect(lookedUp).toBe(false);
+        expect(recovered).toEqual({
+            profileId: null,
+            environmentVariables: { AGY_AUTH_ACCOUNT_ID: 'direct@example.test' },
+            proxyViaRelay: false,
+        });
+    });
+
+    it('falls back to the recovered environment when the vault profile is missing', () => {
+        const recovered = recoverProfileWithVault(
+            {
+                profileId: 'deleted-profile',
+                environmentVariables: { ANTHROPIC_AUTH_TOKEN: 'old-secret' },
+                proxyViaRelay: null,
+            },
+            () => null,
+        );
+        expect(recovered).toEqual({
+            profileId: 'deleted-profile',
+            environmentVariables: { ANTHROPIC_AUTH_TOKEN: 'old-secret' },
+            proxyViaRelay: null,
         });
     });
 });

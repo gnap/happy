@@ -41,7 +41,7 @@ import { projectPath } from '@/projectPath';
 import { getTmuxUtilities, isTmuxAvailable, parseTmuxSessionIdentifier, formatTmuxSessionIdentifier } from '@/utils/tmux';
 import { expandEnvironmentVariables } from '@/utils/expandEnvVars';
 import { stripProfileManagedEnv } from '@/utils/profileEnv';
-import { fetchSessionProfileMeta, PROFILE_META_DEADLINE_MS, type SessionProfileMeta } from './fetchSessionProfileMeta';
+import { fetchSessionProfileMeta, recoverProfileWithVault, PROFILE_META_DEADLINE_MS, type SessionProfileMeta } from './fetchSessionProfileMeta';
 import { delay } from '@/utils/time';
 import { startLanServer, accountFingerprintOf, type LanServerHandle, type LanSessionSummary } from './lanServer';
 import { createFederationService, type FederationService } from '@/federation/service';
@@ -1792,7 +1792,7 @@ export async function startDaemon(): Promise<void> {
         // before the first vault refresh lands.
         if (options.agent === 'happy-agent') {
           const initialProfileId = (profileEnv.HAPPY_INITIAL_PROFILE_ID ?? '').trim();
-          const vault = happyAgentVaultProfile(initialProfileId || null);
+          const vault = initialProfileId ? vaultProfileById(initialProfileId) : null;
           if (vault) {
             profileEnv = {
               ...stripProfileManagedEnv(profileEnv),
@@ -3144,7 +3144,7 @@ export async function startDaemon(): Promise<void> {
               fetchSessionProfileMeta(sessionId, machineId, spec.tag),
               delay(PROFILE_META_DEADLINE_MS).then(() => null),
             ]),
-        target.agent,
+        vaultProfileById,
       );
       logger.debug(`[DAEMON RUN] Reconcile: resuming ${key} at generation ${spec.generation}`);
       const requiresDesktop = desktopRequirementOfSpec(spec);
@@ -3345,34 +3345,9 @@ export async function startDaemon(): Promise<void> {
         .catch((error) => logger.debug('[profile-vault] memory remote apply failed:', error))
         .finally(() => { memoryRemoteApplyPending = false; });
     };
-    const happyAgentVaultProfile = (profileId: string | null | undefined): VaultProfile | null => {
-      if (!profileId || !profileVaultClient) return null;
+    const vaultProfileById = (profileId: string): VaultProfile | null => {
+      if (!profileVaultClient) return null;
       return profileVaultClient.profile(profileId);
-    };
-    const recoverProfileWithVault = (
-      profile: SessionProfileMeta | { environmentVariables?: Record<string, string>; proxyViaRelay?: boolean } | null,
-      agent: string | undefined,
-    ): SessionProfileMeta | null => {
-      if (!profile) return null;
-      const profileId = 'profileId' in profile ? profile.profileId ?? null : null;
-      const vault = agent === 'happy-agent' && profileId ? happyAgentVaultProfile(profileId) : null;
-      if (!vault) {
-        return {
-          profileId,
-          environmentVariables: profile.environmentVariables ?? null,
-          proxyViaRelay: profile.proxyViaRelay ?? null,
-        };
-      }
-      return {
-        profileId,
-        // Vault env is raw template form; spawnSession expands it from the daemon environment.
-        environmentVariables: {
-          ...stripProfileManagedEnv(profile.environmentVariables ?? {}),
-          ...vault.environmentVariables,
-          HAPPY_INITIAL_PROFILE_ID: profileId!,
-        },
-        proxyViaRelay: vault.proxyViaRelay ?? profile.proxyViaRelay ?? null,
-      };
     };
     /** Only has to make the envelope's `id` unique; the App does not key on it. */
     let lanEventCounter = 0;
@@ -3860,7 +3835,7 @@ export async function startDaemon(): Promise<void> {
               fetchSessionProfileMeta(sessionId, machineId, sessionTag),
               delay(PROFILE_META_DEADLINE_MS).then(() => null),
             ]),
-        agent,
+        vaultProfileById,
       );
       // RPC-provided sandboxConfig takes priority; falls back to session metadata
       const perSessionSandbox = sandboxConfig ?? found.happySessionMetadataFromLocalWebhook?.sandbox ?? undefined;
@@ -6149,7 +6124,7 @@ export async function startDaemon(): Promise<void> {
                 fetchSessionProfileMeta(id, machineId, tag),
                 delay(PROFILE_META_DEADLINE_MS).then(() => null),
               ]),
-              agent,
+              vaultProfileById,
             );
             const spawned = await spawnSession({
               directory,

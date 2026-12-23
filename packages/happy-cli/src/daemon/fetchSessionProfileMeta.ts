@@ -4,6 +4,8 @@ import { readCredentials } from '@/persistence';
 import { readDaemonSessionKey } from './sendA2aMessage';
 import { readSessionLogPage } from '@/api/sessionLog';
 import { logger } from '@/ui/logger';
+import type { VaultProfile } from './profileVault';
+import { stripProfileManagedEnv } from '@/utils/profileEnv';
 
 /**
  * Result returned to the spawn path. environmentVariables is the resolved env
@@ -18,6 +20,40 @@ export interface SessionProfileMeta {
      * one. Null lets the spawn path keep its default instead of turning "unknown" into "direct".
      */
     proxyViaRelay: boolean | null;
+}
+
+/**
+ * Prefer the current profile from the daemon vault when restarting or respawning a session.
+ *
+ * Recovery from the last user message carries an older environment: profile edits (including
+ * newly published provider login references) happen while the session is idle. The profile id
+ * still names the current profile, so the vault's environment is the authoritative copy. A caller
+ * that supplied an environment directly has no profileId and keeps its own values.
+ */
+export function recoverProfileWithVault(
+    profile: SessionProfileMeta | { environmentVariables?: Record<string, string>; proxyViaRelay?: boolean } | null,
+    lookupVaultProfile: (profileId: string) => VaultProfile | null,
+): SessionProfileMeta | null {
+    if (!profile) return null;
+    const profileId = 'profileId' in profile ? profile.profileId ?? null : null;
+    const vault = profileId ? lookupVaultProfile(profileId) : null;
+    if (!vault) {
+        return {
+            profileId,
+            environmentVariables: profile.environmentVariables ?? null,
+            proxyViaRelay: profile.proxyViaRelay ?? null,
+        };
+    }
+    return {
+        profileId,
+        // Vault env is raw template form; spawnSession expands it from the daemon environment.
+        environmentVariables: {
+            ...stripProfileManagedEnv(profile.environmentVariables ?? {}),
+            ...vault.environmentVariables,
+            HAPPY_INITIAL_PROFILE_ID: profileId!,
+        },
+        proxyViaRelay: vault.proxyViaRelay ?? profile.proxyViaRelay ?? null,
+    };
 }
 
 type RawMessage = {
