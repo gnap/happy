@@ -1,0 +1,12 @@
+{
+    "extends": "@react-native/typescript-config",
+    "compilerOptions": {
+        "baseUrl": ".",
+        "paths": {
+            "@/*": ["../happy-app/sources/*"]
+        },
+        "types": ["jest"]
+    },
+    "include": ["**/*.ts", "**/*.tsx"],
+    "exclude": ["node_modules", "macos/Pods", "macos/build"]
+}

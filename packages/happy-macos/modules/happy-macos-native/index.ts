@@ -1,0 +1,69 @@
+import { requireOptionalNativeModule } from 'expo';
+
+export type NotificationPermission = {
+    status: 'notDetermined' | 'denied' | 'authorized' | 'provisional' | 'unknown';
+    authorized: boolean;
+    soundEnabled: boolean;
+    alertEnabled: boolean;
+    badgeEnabled: boolean;
+};
+
+export type PendingNotification = {
+    identifier: string;
+    title: string;
+    body: string;
+};
+
+export type AudioPermission = 'undetermined' | 'denied' | 'restricted' | 'granted' | 'unknown';
+
+export type HappyMacOSNativeModule = {
+    // NSPasteboard
+    clipboardGetString(): string | null;
+    clipboardSetString(text: string): boolean;
+    clipboardClear(): boolean;
+    clipboardGetChangeCount(): number;
+
+    // UNUserNotificationCenter + AppKit dock badge
+    getNotificationPermission(): Promise<NotificationPermission>;
+    requestNotificationPermission(): Promise<NotificationPermission>;
+    scheduleNotification(
+        title: string,
+        body: string,
+        timeInterval: number,
+        sound: boolean,
+        badge: number,
+    ): Promise<string>;
+    getPendingNotifications(): Promise<PendingNotification[]>;
+    cancelNotification(identifier: string): void;
+    cancelAllNotifications(): void;
+    setDockBadge(count: number): boolean;
+
+    // AVFoundation microphone permission; AVAudioSession does not exist on macOS
+    getAudioPermission(): AudioPermission;
+    requestAudioPermission(): Promise<AudioPermission>;
+    setAudioMode(mode: Record<string, unknown>): boolean;
+
+    // Keychain-backed secure storage
+    secureStoreGet(key: string): Promise<string | null>;
+    secureStoreSet(value: string, key: string): Promise<boolean>;
+    secureStoreDelete(key: string): Promise<boolean>;
+
+    addListener(
+        eventName: 'onNotificationResponse',
+        listener: (event: { identifier: string; actionIdentifier: string }) => void,
+    ): { remove(): void };
+};
+
+let cached: HappyMacOSNativeModule | null | undefined;
+
+export function getHappyMacOSNativeModule(): HappyMacOSNativeModule | null {
+    if (cached !== undefined) {
+        return cached;
+    }
+    try {
+        cached = requireOptionalNativeModule<HappyMacOSNativeModule>('HappyMacOSNative');
+    } catch {
+        cached = null;
+    }
+    return cached;
+}

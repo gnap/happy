@@ -1,5 +1,7 @@
 # Native client migration — consolidated plan
 
+> 2026-12-23 更新：并行落地了正式 macOS target `packages/happy-macos`（SwiftUI/AppKit host + Expo 55 / RN 0.83 / react-native-macos，共享 `happy-app/sources` + 适配层），与现有 Tauri 桌面并列为两个 macOS 目标；主 App 的 iOS/web/Tauri 仍留在 SDK 57 / RN 0.86。下面的 no-go 结论仍适用于用原生 UI 取代 iOS/Tauri 主客户端，详见 `packages/happy-macos/README.md`。
+
 状态：**整合版（2026-12-18），当前决策仍为 no-go now / deferred**。本文把之前的四份调研与决策
 合并为一份可执行的 plan：
 
