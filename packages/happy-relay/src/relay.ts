@@ -31,15 +31,17 @@ import { routesReadMessage, verifyRoutesReadProof } from './routes';
 import { isVaultEnvelope, VaultStore, VAULT_ID_RE, vaultIdOf, verifyVaultProof, verifyVaultReadProof } from './vault';
 import { isKvEnvelope, KvStore, KV_KEY_RE, KV_VAULT_RE, verifyKvProof, verifyKvReadProof } from './kv';
 import {
-    CodexAuthStore,
-    CODEX_AUTH_DOC_ID_RE,
-    CODEX_AUTH_VAULT_RE,
-    codexAuthReadMessage,
-    isCodexAuthEnvelope,
-    verifyCodexAuthProof,
-    verifyCodexAuthReadProof,
-    type CodexAuthProof,
-} from './codexAuth';
+    AccountAuthStore,
+    ACCOUNT_AUTH_DOC_ID_RE,
+    ACCOUNT_AUTH_VAULT_RE,
+    accountAuthReadMessage,
+    isAccountAuthEnvelope,
+    isAccountAuthNamespace,
+    verifyAccountAuthProof,
+    verifyAccountAuthReadProof,
+    type AccountAuthNamespace,
+    type AccountAuthProof,
+} from './accountAuth';
 import {
     REFRESH_ID_RE,
     RefreshLeaseStore,
@@ -86,9 +88,10 @@ export type RelayOptions = {
      */
     kvDir?: string;
     /**
-     * Durable directory for Codex login documents. Omitted means process-local storage (tests only).
+     * Durable directory for account-scoped provider login documents (Codex, Antigravity).
+     * Omitted means process-local storage (tests only).
      */
-    codexAuthDir?: string;
+    accountAuthDir?: string;
     /**
      * Transitional rollout switch: accept unsigned vault reads alongside signed ones.
      * Defaults to false (strict); set only while older vault-aware clients are still rolling out.
@@ -440,7 +443,7 @@ export function startRelay(options: RelayOptions): RelayHandle {
     const daemons = new Map<string, Daemon>();
     const vaults = new VaultStore(options.vaultDir);
     const kvs = new KvStore(options.kvDir);
-    const codexAuthDocs = new CodexAuthStore(options.codexAuthDir);
+    const accountAuthDocs = new AccountAuthStore(options.accountAuthDir);
     const refreshLeases = new RefreshLeaseStore(options.refreshLeaseTtlMs);
 
     const isRegisteredDaemonTag = (tag: string): boolean => {
@@ -754,12 +757,31 @@ export function startRelay(options: RelayOptions): RelayHandle {
                 }
                 return json(200, { version: stored.version });
             }
-            const codexAuthMatch = url.pathname.match(/^\/codex-auth\/([^/]+)\/([^/]+)$/);
-            if (codexAuthMatch) {
+            const accountAuthGenericMatch = url.pathname.match(/^\/account-auth\/([^/]+)\/([^/]+)\/([^/]+)$/);
+            const legacyCodexAuthMatch = accountAuthGenericMatch
+                ? null
+                : url.pathname.match(/^\/codex-auth\/([^/]+)\/([^/]+)$/);
+            let accountAuthNamespace: AccountAuthNamespace | null = null;
+            let accountAuthVaultId = '';
+            let accountAuthDocId = '';
+            if (accountAuthGenericMatch) {
+                if (!isAccountAuthNamespace(accountAuthGenericMatch[1])) {
+                    return json(404, { error: 'not found' });
+                }
+                accountAuthNamespace = accountAuthGenericMatch[1];
+                accountAuthVaultId = accountAuthGenericMatch[2]!;
+                accountAuthDocId = accountAuthGenericMatch[3]!;
+            } else if (legacyCodexAuthMatch) {
+                accountAuthNamespace = 'codex';
+                accountAuthVaultId = legacyCodexAuthMatch[1]!;
+                accountAuthDocId = legacyCodexAuthMatch[2]!;
+            }
+            if (accountAuthNamespace) {
                 if (limited(ip)) return json(429, { error: 'rate' });
-                const vaultId = codexAuthMatch[1];
-                const docId = codexAuthMatch[2];
-                if (!CODEX_AUTH_VAULT_RE.test(vaultId) || !CODEX_AUTH_DOC_ID_RE.test(docId)) {
+                const namespace = accountAuthNamespace;
+                const vaultId = accountAuthVaultId;
+                const docId = accountAuthDocId;
+                if (!ACCOUNT_AUTH_VAULT_RE.test(vaultId) || !ACCOUNT_AUTH_DOC_ID_RE.test(docId)) {
                     return json(404, { error: 'not found' });
                 }
                 if (req.method === 'GET' || req.method === 'HEAD') {
@@ -772,7 +794,8 @@ export function startRelay(options: RelayOptions): RelayHandle {
                     if (accountPub && accountSig && Number.isFinite(accountAt)) {
                         try {
                             const pub = Buffer.from(accountPub, 'base64');
-                            authorized = vaultIdOf(pub) === vaultId && verifyCodexAuthReadProof({
+                            authorized = vaultIdOf(pub) === vaultId && verifyAccountAuthReadProof({
+                                namespace,
                                 vaultId,
                                 docId,
                                 at: accountAt,
@@ -783,16 +806,20 @@ export function startRelay(options: RelayOptions): RelayHandle {
                         } catch { /* unauthorized */ }
                     }
                     if (!authorized) {
-                        requesterTag = verifyDaemonRequest(req, codexAuthReadMessage(vaultId, docId, Number(req.headers.get('x-happy-daemon-at'))), now);
+                        requesterTag = verifyDaemonRequest(
+                            req,
+                            accountAuthReadMessage(namespace, vaultId, docId, Number(req.headers.get('x-happy-daemon-at'))),
+                            now,
+                        );
                         authorized = requesterTag !== null;
                     }
                     if (!authorized) return json(401, { error: 'unauthorized' });
                     let stored;
                     try {
-                        stored = codexAuthDocs.get(vaultId, docId);
+                        stored = accountAuthDocs.get(namespace, vaultId, docId);
                     } catch (error) {
-                        console.error(`[codex-auth] get failed: ${error instanceof Error ? error.message : String(error)}`);
-                        return json(500, { error: 'codex-auth-store' });
+                        console.error(`[account-auth] get failed: ${error instanceof Error ? error.message : String(error)}`);
+                        return json(500, { error: 'account-auth-store' });
                     }
                     if (!stored) return json(404, { error: 'no-doc' });
                     if (requesterTag && !stored.envelope.wraps.some((wrap) => wrap.kind === 'daemon' && wrap.recipient === requesterTag)) {
@@ -821,30 +848,30 @@ export function startRelay(options: RelayOptions): RelayHandle {
                 }
                 const envelope = body?.envelope;
                 const proof = body?.proof;
-                if (!isCodexAuthEnvelope(envelope)
+                if (!isAccountAuthEnvelope(envelope)
                     || envelope.vaultId !== vaultId
                     || envelope.docId !== docId
                     || envelope.version !== expectedVersion + 1
                     || !proof || typeof proof !== 'object'
                     || typeof proof.publicKey !== 'string'
                     || typeof proof.signature !== 'string') {
-                    return json(400, { error: 'bad-codex-auth-body' });
+                    return json(400, { error: 'bad-account-auth-body' });
                 }
-                const writer = proof as Partial<CodexAuthProof> & { publicKey: string; signature: string };
+                const writer = proof as Partial<AccountAuthProof> & { publicKey: string; signature: string };
                 let authorized = false;
-                let storedProof: CodexAuthProof | null = null;
+                let storedProof: AccountAuthProof | null = null;
                 try {
                     const pub = Buffer.from(writer.publicKey, 'base64');
                     const sig = Buffer.from(writer.signature, 'base64');
                     if (writer.kind === 'account') {
-                        authorized = vaultIdOf(pub) === vaultId && verifyCodexAuthProof(envelope, pub, sig);
+                        authorized = vaultIdOf(pub) === vaultId && verifyAccountAuthProof(namespace, envelope, pub, sig);
                         storedProof = { kind: 'account', publicKey: writer.publicKey, signature: writer.signature };
                     } else if (writer.kind === 'daemon') {
                         const tag = tagOfPublicKey(pub);
                         authorized = (typeof writer.tag !== 'string' || writer.tag === tag)
                             && isRegisteredDaemonTag(tag)
                             && envelope.wraps.some((wrap) => wrap.kind === 'daemon' && wrap.recipient === tag)
-                            && verifyCodexAuthProof(envelope, pub, sig);
+                            && verifyAccountAuthProof(namespace, envelope, pub, sig);
                         storedProof = {
                             kind: 'daemon',
                             tag,
@@ -856,13 +883,13 @@ export function startRelay(options: RelayOptions): RelayHandle {
                 if (!authorized || !storedProof) return json(403, { error: 'bad-proof' });
                 let stored;
                 try {
-                    stored = codexAuthDocs.put(vaultId, docId, expectedVersion, envelope, storedProof);
+                    stored = accountAuthDocs.put(namespace, vaultId, docId, expectedVersion, envelope, storedProof);
                 } catch (error) {
-                    console.error(`[codex-auth] put failed: ${error instanceof Error ? error.message : String(error)}`);
-                    return json(500, { error: 'codex-auth-store' });
+                    console.error(`[account-auth] put failed: ${error instanceof Error ? error.message : String(error)}`);
+                    return json(500, { error: 'account-auth-store' });
                 }
                 if (!stored) {
-                    const current = codexAuthDocs.get(vaultId, docId);
+                    const current = accountAuthDocs.get(namespace, vaultId, docId);
                     return json(409, {
                         error: 'version-mismatch',
                         version: current?.version ?? 0,

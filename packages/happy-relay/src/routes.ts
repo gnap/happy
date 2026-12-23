@@ -3,7 +3,7 @@
  *
  * The route list is global — one set of names for every recognized account; what a name stands
  * for (the SOCKS5 hop and its credentials) stays on the relay. Callers prove they are an account
- * with the same Ed25519 read-proof shape the vault/codex-auth reads use, only not bound to a
+ * with the same Ed25519 read-proof shape the vault/account-auth reads use, only not bound to a
  * per-account vault id.
  */
 import nacl from 'tweetnacl';
