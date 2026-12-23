@@ -241,9 +241,16 @@ export class IosBackedWebSocket {
         if (this.closeRequested || this.readyState === READY_STATE_CLOSED) return;
         this.closeRequested = true;
         this.readyState = READY_STATE_CLOSING;
+        let closedByNative = false;
         try {
-            this.native?.closeWebSocket(this.id, code, reason);
+            closedByNative = this.native?.closeWebSocket(this.id, code, reason) ?? false;
         } catch {
+            closedByNative = false;
+        }
+        if (!closedByNative) {
+            // The native entry may already be gone (an OS suspension can drop the task and let its
+            // close event go unseen). Finish locally so callers like RelayHub are not left with a
+            // socket stuck in CLOSING forever.
             this.#finishClose(code, reason, false);
         }
     }

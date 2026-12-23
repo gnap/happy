@@ -160,7 +160,7 @@ public final class HappyIosNetworkModule: Module {
       self.sendWebSocketBinary(id: id, base64: base64)
     }
 
-    Function("closeWebSocket") { (id: String, code: Int, reason: String) -> Void in
+    Function("closeWebSocket") { (id: String, code: Int, reason: String) -> Bool in
       self.closeWebSocket(id: id, code: code, reason: reason)
     }
 
@@ -305,9 +305,11 @@ public final class HappyIosNetworkModule: Module {
           break
         }
         self.receiveWebSocket(id: id, task: task)
-      case .failure:
-        // URLSessionWebSocketDelegate reports the terminal error/close.
-        break
+      case .failure(let error):
+        // Usually the delegate also reports the terminal close; finishWebSocket is idempotent.
+        // If the delegate never fires (e.g. after an OS suspension), without this the native entry
+        // stays alive and JS waits for a close that will never come.
+        self.webSocketCompleted(id: id, error: error)
       }
     }
   }
@@ -317,6 +319,7 @@ public final class HappyIosNetworkModule: Module {
     entry.task.send(.string(text)) { [weak self] error in
       if let error {
         self?.emitError(id: id, message: error.localizedDescription)
+        self?.webSocketCompleted(id: id, error: error)
       }
     }
     return true
@@ -331,6 +334,7 @@ public final class HappyIosNetworkModule: Module {
     entry.task.send(.data(data)) { [weak self] error in
       if let error {
         self?.emitError(id: id, message: error.localizedDescription)
+        self?.webSocketCompleted(id: id, error: error)
       }
     }
     return true
@@ -341,16 +345,18 @@ public final class HappyIosNetworkModule: Module {
     entry.task.sendPing { [weak self] error in
       if let error {
         self?.emitError(id: id, message: error.localizedDescription)
+        self?.webSocketCompleted(id: id, error: error)
       }
     }
     return true
   }
 
-  private func closeWebSocket(id: String, code: Int, reason: String) {
+  @discardableResult
+  private func closeWebSocket(id: String, code: Int, reason: String) -> Bool {
     lock.lock()
     guard let entry = sockets[id], !entry.finished else {
       lock.unlock()
-      return
+      return false
     }
     entry.finished = true
     sockets.removeValue(forKey: id)
@@ -366,6 +372,7 @@ public final class HappyIosNetworkModule: Module {
       "reason": reason,
       "wasClean": code == 1000,
     ])
+    return true
   }
 
   fileprivate func webSocketOpened(id: String, protocolName: String?) {

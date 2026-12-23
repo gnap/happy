@@ -14,7 +14,7 @@ const hoisted = vi.hoisted(() => {
         connectWebSocket: vi.fn(async (_id: string, _url: string, _headers: Record<string, string>, _protocols: string[]) => true),
         sendWebSocketText: vi.fn((_id: string, _text: string) => true),
         sendWebSocketBinary: vi.fn((_id: string, _base64: string) => true),
-        closeWebSocket: vi.fn((_id: string, _code: number, _reason: string) => undefined),
+        closeWebSocket: vi.fn((_id: string, _code: number, _reason: string) => true),
         pingWebSocket: vi.fn((_id: string) => true),
         addListener: vi.fn((_event: string, listener: (event: any) => void) => {
             listeners.push(listener);
@@ -103,6 +103,20 @@ describe('iOS native WebSocket bridge', () => {
         await Promise.resolve();
         expect(hoisted.native.connectWebSocket).toHaveBeenCalledTimes(1);
         expect(hoisted.native.connectWebSocket.mock.calls[0][1]).toBe('wss://api.example.test/v1/updates');
+    });
+
+    it('finishes a close locally when the native socket is already gone', async () => {
+        const ws = new IosBackedWebSocket('wss://example.test/v1/updates');
+        await Promise.resolve();
+        await Promise.resolve();
+        const id = hoisted.native.connectWebSocket.mock.calls[0][0];
+        sendNativeEvent({ id, type: 'open' });
+        const onclose = vi.fn();
+        ws.onclose = onclose;
+        hoisted.native.closeWebSocket.mockReturnValueOnce(false as any);
+        ws.close(1006, 'lost');
+        expect(ws.readyState).toBe(ws.CLOSED);
+        expect(onclose).toHaveBeenCalledWith(expect.objectContaining({ code: 1006, reason: 'lost' }));
     });
 
     it('adapts the browser WebSocket surface to native open/message/send/close events', async () => {

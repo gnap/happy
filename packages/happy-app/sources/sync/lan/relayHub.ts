@@ -342,9 +342,15 @@ export class RelayHub {
     }
 
     connect(): void {
-        if (this.stopped || this.socket) {
+        if (this.stopped) {
             return;
         }
+        if (this.socket && (this.socket.readyState === 0 || this.socket.readyState === 1)) {
+            return;
+        }
+        // A socket stuck in CLOSING/CLOSED is not a connection; replace it rather than refusing to
+        // ever reconnect.
+        this.socket = null;
         let socket: WebSocket;
         try {
             socket = new WebSocket(this.url);
@@ -376,11 +382,18 @@ export class RelayHub {
         }, RELAY_HUB_OPEN_TIMEOUT_MS);
         (openTimer as unknown as { unref?: () => void }).unref?.();
         socket.onopen = () => {
+            if (this.socket !== socket) {
+                try { socket.close(); } catch { /* gone */ }
+                return;
+            }
             opened = true;
             clearTimeout(openTimer);
             this.log('🔁 relay hub connected');
         };
         socket.onmessage = (event) => {
+            if (this.socket !== socket) {
+                return;
+            }
             if (typeof event.data !== 'string') {
                 return;
             }
@@ -460,6 +473,9 @@ export class RelayHub {
         };
         socket.onclose = () => {
             clearTimeout(openTimer);
+            if (this.socket !== socket) {
+                return;
+            }
             this.socket = null;
             if (this.beatTimer) {
                 clearTimeout(this.beatTimer);
@@ -467,20 +483,12 @@ export class RelayHub {
             }
             this.awaitingBeatSince = null;
             this.endDirectoryReads();
-            if (this.connected) {
-                for (const listener of this.statusListeners) {
-                    listener(false);
-                }
-            }
-            this.connected = false;
+            this.markDisconnected();
             this.log('🔁 relay hub closed');
             // Every stream died with it. Reporting that is what turns a relay restart into a
             // reconnect per machine rather than a set of sockets that look alive and deliver
             // nothing.
-            for (const [id, stream] of this.streams) {
-                this.streams.delete(id);
-                stream.fail(1006, 'relay hub closed');
-            }
+            this.failAllStreams(1006, 'relay hub closed');
             // The last directory stays. This socket going away is *this side's* interface — a
             // network change, a relay restart of the hub endpoint — and says nothing about what the
             // relay still holds; the machine's daemon is connected to the relay, not to us. Only a
@@ -491,6 +499,47 @@ export class RelayHub {
         socket.onerror = () => { /* onclose follows */ };
     }
 
+    private markDisconnected(): void {
+        if (this.connected) {
+            for (const listener of this.statusListeners) {
+                listener(false);
+            }
+        }
+        this.connected = false;
+    }
+
+    private failAllStreams(code: number, reason: string): void {
+        for (const [id, stream] of this.streams) {
+            this.streams.delete(id);
+            stream.fail(code, reason);
+        }
+    }
+
+    /** Drop whatever socket we hold and dial again, without waiting out a frozen backoff timer. */
+    private reconnectNow(): void {
+        if (this.stopped) {
+            return;
+        }
+        if (this.reconnectTimer) {
+            clearTimeout(this.reconnectTimer);
+            this.reconnectTimer = null;
+        }
+        const socket = this.socket;
+        this.socket = null;
+        if (socket) {
+            try { socket.close(); } catch { /* gone */ }
+        }
+        if (this.beatTimer) {
+            clearTimeout(this.beatTimer);
+            this.beatTimer = null;
+        }
+        this.awaitingBeatSince = null;
+        this.endDirectoryReads();
+        this.markDisconnected();
+        this.failAllStreams(1006, 'relay hub connection reset');
+        this.connect();
+    }
+
     /**
      * Re-proves the hub after the App comes back from a suspension.
      *
@@ -499,8 +548,15 @@ export class RelayHub {
      * reason, so without this the recovery of each machine waits for the heartbeat timeout.
      */
     probeAfterResume(): void {
+        if (this.stopped) {
+            return;
+        }
         const socket = this.socket;
-        if (!socket || !this.connected) {
+        // A suspended app can wake with no socket, a socket the OS already killed, or a reconnect
+        // timer that never fired. Sitting on "connecting" forever is worse than one fresh attempt;
+        // a healthy connected socket is still probed with a ping below.
+        if (!socket || !this.connected || socket.readyState !== 1) {
+            this.reconnectNow();
             return;
         }
         // The directory may have moved while the App was suspended, and the nudge for it is exactly
@@ -576,14 +632,13 @@ export class RelayHub {
             this.reconnectTimer = null;
         }
         this.endDirectoryReads();
-        try { this.socket?.close(); } catch { /* gone */ }
+        const socket = this.socket;
         this.socket = null;
-        if (this.connected) {
-            for (const listener of this.statusListeners) {
-                listener(false);
-            }
+        if (socket) {
+            try { socket.close(); } catch { /* gone */ }
         }
-        this.connected = false;
+        this.markDisconnected();
+        this.failAllStreams(1006, 'relay hub closed');
     }
 
     /**

@@ -393,6 +393,51 @@ describe('RelayHub', () => {
         expect(hub.machines()).toEqual([]);
     });
 
+    it('reconnects on resume instead of sitting on a dead or disconnected hub', () => {
+        vi.useFakeTimers();
+        try {
+            const { hub, socket } = hubWith();
+            socket.accept();
+            expect(hub.isConnected()).toBe(true);
+
+            // The OS can kill the task while the App is suspended without JS ever seeing a close.
+            socket.readyState = 3;
+            hub.probeAfterResume();
+
+            const fresh = FakeSocket.last!;
+            expect(fresh).not.toBe(socket);
+            expect(hub.isConnected()).toBe(false);
+
+            // A late close callback from the replaced socket must not tear down the new one.
+            socket.onclose?.({ code: 1006 });
+            fresh.accept();
+            expect(hub.isConnected()).toBe(true);
+            expect(FakeSocket.last).toBe(fresh);
+            hub.close();
+        } finally {
+            vi.useRealTimers();
+        }
+    });
+
+    it('forces a reconnect after resume when the hub is already disconnected', () => {
+        vi.useFakeTimers();
+        try {
+            const { hub, socket } = hubWith();
+            socket.accept();
+            socket.close();
+            expect(hub.isConnected()).toBe(false);
+
+            const beforeResume = FakeSocket.last!;
+            hub.probeAfterResume();
+            expect(FakeSocket.last).not.toBe(beforeResume);
+            FakeSocket.last!.accept();
+            expect(hub.isConnected()).toBe(true);
+            hub.close();
+        } finally {
+            vi.useRealTimers();
+        }
+    });
+
     it('tells a stream the relay is not connected, instead of waiting for an answer', async () => {
         // A stream opened before the connection is up has no one to ask: saying so is what stops the
         // caller holding a socket that will never produce a frame.
