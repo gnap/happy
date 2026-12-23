@@ -301,29 +301,46 @@ function normalizeVaultEnvironment(environmentVariables: Record<string, string>)
     return Object.fromEntries(Object.entries(normalized).sort(([a], [b]) => a.localeCompare(b)));
 }
 
-function canonicalVaultProfile(profile: VaultProfile): Record<string, unknown> {
+function canonicalVaultProfile(profile: VaultProfile, normalizeAuthEnv = true): Record<string, unknown> {
     return {
         id: profile.id,
         name: profile.name,
         ...(profile.compatibility
             ? { compatibility: Object.fromEntries(Object.entries(profile.compatibility).sort(([a], [b]) => a.localeCompare(b))) }
             : {}),
-        environmentVariables: normalizeVaultEnvironment(profile.environmentVariables),
+        environmentVariables: normalizeAuthEnv
+            ? normalizeVaultEnvironment(profile.environmentVariables)
+            : Object.fromEntries(Object.entries(profile.environmentVariables).sort(([a], [b]) => a.localeCompare(b))),
         ...(profile.proxyRoute !== undefined ? { proxyRoute: profile.proxyRoute } : {}),
         ...(profile.proxyViaRelay !== undefined ? { proxyViaRelay: profile.proxyViaRelay } : {}),
     };
 }
 
-function canonicalVaultProfiles(profiles: readonly VaultProfile[]): string {
+function canonicalVaultProfiles(profiles: readonly VaultProfile[], normalizeAuthEnv = true): string {
     return JSON.stringify(
         [...profiles]
             .sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0))
-            .map(canonicalVaultProfile),
+            .map((profile) => canonicalVaultProfile(profile, normalizeAuthEnv)),
     );
 }
 
 export function vaultProfilesEqual(a: readonly VaultProfile[], b: readonly VaultProfile[]): boolean {
     return canonicalVaultProfiles(a) === canonicalVaultProfiles(b);
+}
+
+/**
+ * Whether the remote snapshot names the same profiles as local but still uses the legacy
+ * `*_AUTH_JSON` placeholder wire form for a login reference instead of `*_AUTH_ACCOUNT_ID`.
+ *
+ * The two forms compare equal for conflict handling so mixed-version App builds do not bounce
+ * versions forever, but the newer App should republish once to store the canonical env form.
+ */
+export function vaultProfilesNeedAuthEnvCanonicalization(
+    remote: readonly VaultProfile[],
+    local: readonly VaultProfile[],
+): boolean {
+    if (!vaultProfilesEqual(remote, local)) return false;
+    return canonicalVaultProfiles(remote, false) !== canonicalVaultProfiles(local, false);
 }
 
 /**

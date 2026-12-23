@@ -95,6 +95,7 @@ import {
     publishVaultSnapshot,
     setProfileVaultConflict,
     vaultIdForPublicKey,
+    vaultProfilesNeedAuthEnvCanonicalization,
     vaultSnapshotCoversLocal,
     vaultSnapshotMatchesLocal,
     verifyVaultSnapshotProof,
@@ -9795,10 +9796,16 @@ class Sync {
                             memoryGitRemote,
                         };
                         const exactMatch = vaultSnapshotMatchesLocal(coversLocal);
+                        const needsAuthEnvCanonicalization = vaultProfilesNeedAuthEnvCanonicalization(
+                            decrypted.payload.profiles,
+                            localProfiles,
+                        );
                         // A pending removal must shrink the snapshot; a plain coverage match is only
-                        // safe to skip when no daemon was dropped locally.
-                        if (exactMatch
-                            || (!this.profileVaultRemovalPending && vaultSnapshotCoversLocal(coversLocal))) {
+                        // safe to skip when no daemon was dropped locally. A matching snapshot that
+                        // still carries a legacy auth-placeholder env form is republished once.
+                        if (!needsAuthEnvCanonicalization
+                            && (exactMatch
+                                || (!this.profileVaultRemovalPending && vaultSnapshotCoversLocal(coversLocal)))) {
                             if (exactMatch && this.profileVaultRemovalPending) {
                                 this.profileVaultRemovalPending = false;
                                 this.persistProfileVaultRecipients();
