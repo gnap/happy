@@ -714,8 +714,19 @@ import { captureSpawnProxyEnv } from './utils/networkProxy'
 
       try {
         const { restartDaemonSession, spawnDaemonSession } = await import('./daemon/controlClient');
-        let result = await restartDaemonSession(sessionId);
+        let result = await restartDaemonSession(sessionId, { accepted: true });
         if (result.success) {
+          if (result.accepted) {
+            console.log(
+              `Session restart accepted`
+              + `${result.generation !== undefined ? ` (generation ${result.generation})` : ''}`
+              + `${result.phase ? ` — ${result.phase}` : ''}`,
+            );
+            if (result.stage || result.reason) {
+              console.log(`Status: ${[result.stage, result.reason].filter(Boolean).join(' / ')}`);
+            }
+            return;
+          }
           console.log(`Session restarted successfully`);
           if (result.newSessionId && result.newSessionId !== sessionId) {
             console.log(`New session ID: ${result.newSessionId}`);
