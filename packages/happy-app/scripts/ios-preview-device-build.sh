@@ -24,6 +24,10 @@ if [[ ! -d "$IOS_DIR/Happypreview.xcodeproj" ]] || [[ "$RUN_PREBUILD" == "1" ]];
   echo ""
 fi
 
+# RevenueCat 5.55.3 doesn't compile under Swift 6.4 (Xcode 27). Lives in ios/Pods/,
+# so it must be re-applied after every pod install.
+bash "$SCRIPT_DIR/patch-revenuecat-swift64.sh"
+
 # Ensure NoPush entitlements exist for personal team (prebuild does not create it)
 if [[ ! -f "$IOS_DIR/Happypreview/Happypreview-NoPush.entitlements" ]]; then
   mkdir -p "$IOS_DIR/Happypreview"
