@@ -277,61 +277,95 @@ public final class HappyMacOSNativeModule: Module {
     "HappyMacSecureStoreDeleted.\(key)"
   }
 
+  private static func secureStoreFilePath() -> URL? {
+    guard let support = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first else {
+      return nil
+    }
+    let directory = support.appendingPathComponent("HappyMac", isDirectory: true)
+    try? FileManager.default.createDirectory(
+      at: directory,
+      withIntermediateDirectories: true,
+      attributes: [.posixPermissions: 0o700]
+    )
+    return directory.appendingPathComponent("secure-store.json")
+  }
+
+  private static func readSecureStoreFile() -> [String: String] {
+    guard let url = secureStoreFilePath(),
+          let data = try? Data(contentsOf: url),
+          let map = try? JSONSerialization.jsonObject(with: data) as? [String: String] else {
+      return [:]
+    }
+    return map
+  }
+
+  private static func writeSecureStoreFile(_ map: [String: String]) throws {
+    guard let url = secureStoreFilePath() else {
+      throw NSError(domain: NSPOSIXErrorDomain, code: Int(ENOENT), userInfo: nil)
+    }
+    if map.isEmpty {
+      try? FileManager.default.removeItem(at: url)
+      return
+    }
+    let data = try JSONSerialization.data(withJSONObject: map)
+    try data.write(to: url, options: [.atomic])
+    try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
+  }
+
+  private static func writeSecureStoreValue(_ value: String, key: String) throws {
+    var map = readSecureStoreFile()
+    map[key] = value
+    try writeSecureStoreFile(map)
+    UserDefaults.standard.removeObject(forKey: secureStoreDeletedKey(key))
+  }
+
+  private static func deleteSecureStoreValue(key: String) throws {
+    var map = readSecureStoreFile()
+    if map.removeValue(forKey: key) != nil {
+      try writeSecureStoreFile(map)
+    }
+    UserDefaults.standard.set(true, forKey: secureStoreDeletedKey(key))
+  }
+
   private static func secureStoreGet(key: String) throws -> String? {
-    let query = secureStoreQuery(service: secureStoreService, key: key)
-    if let data = try readSecureStoreData(query) {
-      return String(data: data, encoding: .utf8)
+    // The file is the steady-state store. Ad-hoc Debug builds change code signature on every
+    // rebuild, so a keychain ACL prompts again after each build; with the file first, the one-time
+    // keychain migration below is the last time the user is asked.
+    if let value = readSecureStoreFile()[key] {
+      return value
     }
     if UserDefaults.standard.bool(forKey: secureStoreDeletedKey(key)) {
       return nil
     }
 
+    let query = secureStoreQuery(service: secureStoreService, key: key)
+    if let data = try readSecureStoreData(query) {
+      let value = String(data: data, encoding: .utf8)
+      if let value {
+        try? writeSecureStoreValue(value, key: key)
+      }
+      return value
+    }
+
     // Migrate entries created by expo-secure-store before the macOS target used
     // an app-agnostic keychain ACL. The first read may still require the user to
-    // approve keychain access, after which the copy below no longer prompts.
+    // approve keychain access, after which the file copy no longer prompts.
     for service in legacySecureStoreServices {
       let legacyQuery = legacySecureStoreQuery(service: service, key: key)
       if let data = try readSecureStoreData(legacyQuery) {
-        try secureStoreWriteData(data, key: key)
+        let value = String(data: data, encoding: .utf8)
+        if let value {
+          try? writeSecureStoreValue(value, key: key)
+        }
         deleteLegacySecureStoreItems(key: key)
-        return String(data: data, encoding: .utf8)
+        return value
       }
     }
     return nil
   }
 
   private static func secureStoreSet(value: String, key: String) throws {
-    guard let data = value.data(using: .utf8) else {
-      throw NSError(domain: NSOSStatusErrorDomain, code: Int(errSecParam), userInfo: nil)
-    }
-    try secureStoreWriteData(data, key: key)
-  }
-
-  private static func secureStoreWriteData(_ data: Data, key: String) throws {
-    let query = secureStoreQuery(service: secureStoreService, key: key)
-    let updateStatus = SecItemUpdate(query as CFDictionary, [kSecValueData as String: data] as CFDictionary)
-    if updateStatus == errSecSuccess {
-      UserDefaults.standard.removeObject(forKey: secureStoreDeletedKey(key))
-      return
-    }
-    guard updateStatus == errSecItemNotFound else {
-      throw NSError(domain: NSOSStatusErrorDomain, code: Int(updateStatus), userInfo: nil)
-    }
-
-    var access: SecAccess?
-    let accessStatus = SecAccessCreate(secureStoreService as CFString, nil, &access)
-    guard accessStatus == errSecSuccess, let access else {
-      throw NSError(domain: NSOSStatusErrorDomain, code: Int(accessStatus), userInfo: nil)
-    }
-
-    var add = query
-    add[kSecValueData as String] = data
-    add[kSecAttrAccess as String] = access
-    let addStatus = SecItemAdd(add as CFDictionary, nil)
-    guard addStatus == errSecSuccess || addStatus == errSecDuplicateItem else {
-      throw NSError(domain: NSOSStatusErrorDomain, code: Int(addStatus), userInfo: nil)
-    }
-    UserDefaults.standard.removeObject(forKey: secureStoreDeletedKey(key))
+    try writeSecureStoreValue(value, key: key)
   }
 
   private static func deleteLegacySecureStoreItems(key: String) {
@@ -341,13 +375,10 @@ public final class HappyMacOSNativeModule: Module {
   }
 
   private static func secureStoreDelete(key: String) throws {
-    // A logout must not resurrect the legacy item on the next read.
-    UserDefaults.standard.set(true, forKey: secureStoreDeletedKey(key))
+    try deleteSecureStoreValue(key: key)
+    // A logout must not resurrect an old keychain entry on the next read.
     let query = secureStoreQuery(service: secureStoreService, key: key)
-    let status = SecItemDelete(query as CFDictionary)
-    guard status == errSecSuccess || status == errSecItemNotFound else {
-      throw NSError(domain: NSOSStatusErrorDomain, code: Int(status), userInfo: nil)
-    }
+    SecItemDelete(query as CFDictionary)
     deleteLegacySecureStoreItems(key: key)
   }
 

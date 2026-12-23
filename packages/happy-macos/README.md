@@ -53,7 +53,7 @@ HAPPY_MACOS_SNAPSHOT_PATH=/tmp/happy-macos-window.png \
 - `react-native-screens` → lightweight JS scene containers (no native screen controller pod on macOS); `@/utils/platform` reports `isRunningOnMac()` so shared screens use the JS custom header.
 - `expo-clipboard`, `expo-notifications`, `expo-audio` → `HappyMacOSNative` (native AppKit / UserNotifications / AVFoundation calls where implemented).
 - `expo-image` → `HappyMacImage` (native SDWebImage view).
-- `expo-secure-store` → `src/compat/expoSecureStore.ts` uses `HappyMacOSNative` keychain helpers with an app-agnostic ACL (ad-hoc Debug builds change code signature on every rebuild, so legacy item ACLs would keep prompting). Legacy `expo-secure-store` entries are migrated on first read; `@more-tech/react-native-libsodium`, `rn-encryption`, `react-native-unistyles`, `react-native-mmkv` → patched to compile natively for macOS.
+- `expo-secure-store` → `src/compat/expoSecureStore.ts` uses `HappyMacOSNative` and keeps credentials in `~/Library/Application Support/HappyMac/secure-store.json` (0600) after a one-time keychain migration (ad-hoc Debug builds change code signature on every rebuild, so keychain ACLs keep prompting). `@more-tech/react-native-libsodium`, `rn-encryption`, `react-native-unistyles`, `react-native-mmkv` → patched to compile natively for macOS.
 - `expo-font` stays native; shared font assets are downloaded from Metro via the rewritten `/assets/` URL.
 - Voice/LiveKit, RevenueCat, camera/document pickers, sharing, view-shot, Skia drawing, and screen transitions are stubbed and currently unavailable on macOS.
 
@@ -68,5 +68,5 @@ HAPPY_MACOS_SNAPSHOT_PATH=/tmp/happy-macos-window.png \
 - Restored account loads with the shared LAN/relay/server channel priority; session list and session history load over LAN.
 - Chat list renders chronologically (iOS-style `scaleY(-1)` inversion), mouse-wheel direction is correct, jump-to-latest appears after the 24px follow slop and returns to offset 0, and markdown/tables/tool rows render.
 - Composer Enter sends; macOS IME composition no longer leaks pinyin/letters into the controlled value.
-- SecureStore uses `HappyMacOSNative` keychain helpers with a stable ACL and migrates legacy `expo-secure-store` entries on first read.
+- SecureStore migrates legacy keychain entries once into a 0600 file under Application Support and reads the file on later launches.
 - Not yet exercised in this target: notifications/audio end-to-end, image upload/pickers, voice, release/signed build, and any remaining message-rendering edge cases.
