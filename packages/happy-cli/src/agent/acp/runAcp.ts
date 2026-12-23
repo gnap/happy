@@ -40,7 +40,8 @@ import {
   isProfileManagedEnvKey,
   mergeProfileIntoEnv,
 } from '@/utils/profileEnv';
-import { readProfileAgyAuth, writeProfileAgyAuth } from './profileAgyAuth';
+import { readProfileAgyAuth, readProfileAgyAuthAccountId, writeProfileAgyAuth } from './profileAgyAuth';
+import { ensureFreshAgyAuth, materializeAgyAuthForSession } from './agyAuthStore';
 import { BasePermissionHandler, type PermissionResult } from '@/utils/BasePermissionHandler';
 import { connectionState } from '@/utils/serverConnectionErrors';
 import {
@@ -656,32 +657,77 @@ export async function runAcp(opts: RunAcpOptions): Promise<void> {
   applyNetworkProxyPolicy({}, { label: sessionTag });
   await networkProxySettled();
 
-  // A profile's Antigravity Google login travels as the unified token JSON. Materialise it into
-  // a per-session Gemini directory and point `agy acp` at it; the profile credential is the whole
-  // login, so any inherited Gemini API key is removed so ACP does not prefer it.
+  // A profile's Antigravity Google login is referenced by its account document. Materialise the
+  // shared token into a per-session Gemini directory and point `agy acp` at it; the profile
+  // credential is the whole login, so any inherited Gemini API key is removed so ACP does not
+  // prefer it. Legacy inline AGY_AUTH_JSON profiles remain readable during rollout.
+  const agyAuthRuntime = (() => {
+    const encryption = opts.credentials.encryption;
+    const base = {
+      happyHomeDir: configuration.happyHomeDir,
+      relayUrl: configuration.relayUrl ?? process.env.HAPPY_RELAY_URL ?? null,
+    };
+    if (encryption.type === 'dataKey' && encryption.signPublicKey) {
+      return {
+        ...base,
+        machineKey: encryption.machineKey,
+        accountSigningPublicKey: encryption.signPublicKey,
+      };
+    }
+    return base;
+  })();
   const baseBackendArgs = opts.args ?? [];
   let agyBackendArgs: string[] | undefined;
-  const configureAntigravityAuth = (): boolean => {
+  let stopAgyAuthWatch: (() => void) | null = null;
+  const configureAntigravityAuth = async (): Promise<boolean> => {
     if (opts.agentName !== 'agy' && opts.agentName !== 'antigravity') {
       return false;
     }
     const previousArgs = agyBackendArgs;
-    const agyAuth = readProfileAgyAuth(process.env);
-    if (agyAuth) {
-      const geminiDir = writeProfileAgyAuth(configuration.happyHomeDir, sessionTag, agyAuth);
+    const accountId = readProfileAgyAuthAccountId(process.env);
+    if (accountId) {
+      const ensured = await ensureFreshAgyAuth({
+        accountId,
+        ...agyAuthRuntime,
+      });
+      stopAgyAuthWatch?.();
+      const materialized = materializeAgyAuthForSession({
+        sessionKey: sessionTag,
+        accountId,
+        tokenJson: ensured.tokenJson,
+        ...agyAuthRuntime,
+      });
+      stopAgyAuthWatch = materialized.stop;
       delete process.env.GEMINI_API_KEY;
       delete process.env.GOOGLE_GEMINI_BASE_URL;
       delete process.env.AGY_ADC_AUTH;
+      delete process.env.AGY_AUTH_JSON;
+      delete process.env.AGY_AUTH_SAVED_AT;
       process.env.AGY_CLI_FORCE_FILE_TOKEN_STORAGE = '1';
-      agyBackendArgs = [`--gemini_dir=${geminiDir}`, ...baseBackendArgs];
-      logger.info(`[${opts.agentName}] Google login — gemini dir at ${geminiDir}`);
+      agyBackendArgs = [`--gemini_dir=${materialized.geminiDir}`, ...baseBackendArgs];
+      logger.info(`[${opts.agentName}] Google login — gemini dir at ${materialized.geminiDir}`);
     } else {
-      delete process.env.AGY_CLI_FORCE_FILE_TOKEN_STORAGE;
-      agyBackendArgs = undefined;
+      const agyAuth = readProfileAgyAuth(process.env);
+      if (agyAuth) {
+        stopAgyAuthWatch?.();
+        stopAgyAuthWatch = null;
+        const geminiDir = writeProfileAgyAuth(configuration.happyHomeDir, sessionTag, agyAuth);
+        delete process.env.GEMINI_API_KEY;
+        delete process.env.GOOGLE_GEMINI_BASE_URL;
+        delete process.env.AGY_ADC_AUTH;
+        process.env.AGY_CLI_FORCE_FILE_TOKEN_STORAGE = '1';
+        agyBackendArgs = [`--gemini_dir=${geminiDir}`, ...baseBackendArgs];
+        logger.info(`[${opts.agentName}] Google login — gemini dir at ${geminiDir}`);
+      } else {
+        stopAgyAuthWatch?.();
+        stopAgyAuthWatch = null;
+        delete process.env.AGY_CLI_FORCE_FILE_TOKEN_STORAGE;
+        agyBackendArgs = undefined;
+      }
     }
     return JSON.stringify(previousArgs) !== JSON.stringify(agyBackendArgs);
   };
-  configureAntigravityAuth();
+  await configureAntigravityAuth();
 
   const api = await ApiClient.create(opts.credentials);
   const settings = await readSettings();
@@ -1479,7 +1525,7 @@ export async function runAcp(opts: RunAcpOptions): Promise<void> {
     }
 
     if (envChanged || viaRelayChanged) {
-      configureAntigravityAuth();
+      await configureAntigravityAuth();
       if (!opts.backend) {
         logger.debug(`[${opts.agentName}] Profile changed (${currentProfileId ?? 'none'}), restarting ACP backend`);
         antigravityBackgroundTasks?.clear();

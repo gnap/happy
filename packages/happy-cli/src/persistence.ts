@@ -83,10 +83,28 @@ function isCodexAuthAccountReference(auth: z.infer<typeof CodexAuthSchema> | und
 /** The Antigravity unified OAuth token file a Google sign-in produced. */
 const AgyAuthSchema = z.object({
     tokenJson: z.string().min(1),
+    accountId: z.string().min(1).optional(),
     savedAt: z.number(),
     email: z.string().optional(),
     tier: z.string().optional(),
 });
+
+const AGY_AUTH_REFERENCE_PLACEHOLDER_KEY = 'happyAgyAuthReference';
+
+function isAgyAuthReferencePlaceholder(tokenJson: string | undefined): boolean {
+  if (!tokenJson) return false;
+  try {
+    const parsed = JSON.parse(tokenJson) as Record<string, unknown>;
+    const reference = parsed?.[AGY_AUTH_REFERENCE_PLACEHOLDER_KEY];
+    return !!reference && typeof reference === 'object';
+  } catch {
+    return false;
+  }
+}
+
+function isAgyAuthAccountReference(auth: z.infer<typeof AgyAuthSchema> | undefined): auth is z.infer<typeof AgyAuthSchema> & { accountId: string } {
+  return !!auth?.accountId && (!auth.tokenJson || isAgyAuthReferencePlaceholder(auth.tokenJson));
+}
 
 /**
  * Antigravity's credential: an API key/endpoint, or a Google login materialised into a managed
@@ -294,12 +312,20 @@ export function getProfileEnvironmentVariables(profile: AIBackendProfile): Recor
     if (profile.codexConfig.model) envVars.CODEX_MODEL = profile.codexConfig.model;
   }
 
-  // Antigravity credential: a Google login travels base64 and drives the managed Gemini dir;
-  // an API key/endpoint uses the variables Antigravity already reads.
+  // Antigravity credential: a Google login travels as an account reference; legacy inline token
+  // snapshots remain readable during rollout. An API key/endpoint uses the variables Antigravity
+  // already reads.
   if (profile.agyConfig) {
-    if (profile.agyConfig.auth?.tokenJson) {
+    if (isAgyAuthAccountReference(profile.agyConfig.auth)) {
+      envVars.AGY_AUTH_ACCOUNT_ID = profile.agyConfig.auth.accountId;
+      delete envVars.AGY_AUTH_JSON;
+      delete envVars.AGY_AUTH_SAVED_AT;
+      delete envVars.GEMINI_API_KEY;
+      delete envVars.GOOGLE_GEMINI_BASE_URL;
+    } else if (profile.agyConfig.auth?.tokenJson) {
       envVars.AGY_AUTH_JSON = Buffer.from(profile.agyConfig.auth.tokenJson, 'utf8').toString('base64');
       envVars.AGY_AUTH_SAVED_AT = String(profile.agyConfig.auth.savedAt);
+      delete envVars.AGY_AUTH_ACCOUNT_ID;
       delete envVars.GEMINI_API_KEY;
       delete envVars.GOOGLE_GEMINI_BASE_URL;
     } else {

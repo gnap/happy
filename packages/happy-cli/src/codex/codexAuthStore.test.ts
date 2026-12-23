@@ -128,7 +128,7 @@ function fixture(opts: { doc?: CodexAuthEnvelope; leaseHeldOnce?: boolean } = {}
             state.leases.delete(body.refreshId);
             return new Response(JSON.stringify({ released: true }), { status: 200 });
         }
-        if (url.pathname.includes('/codex-auth/')) {
+        if (url.pathname.includes('/account-auth/codex/')) {
             if (!init?.method || init.method === 'GET') {
                 if (!state.doc) return new Response(JSON.stringify({ error: 'no-doc' }), { status: 404 });
                 return new Response(JSON.stringify(state.doc), { status: 200 });
@@ -291,7 +291,7 @@ describe('ensureFreshCodexAuth', () => {
                 leaseRejected = true;
                 return response;
             }
-            if (leaseRejected && (!init?.method || init.method === 'GET') && url.pathname.includes('/codex-auth/')) {
+            if (leaseRejected && (!init?.method || init.method === 'GET') && url.pathname.includes('/account-auth/codex/')) {
                 ctx.relay.doc = { version: 2, envelope: nextEnv, proof: { kind: 'daemon', tag: 'other', publicKey: 'x', signature: 'sig' } };
                 return baseFetch(input, init);
             }

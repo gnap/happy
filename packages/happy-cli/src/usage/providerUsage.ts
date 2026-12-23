@@ -26,7 +26,13 @@ import { expandEnvironmentVariables } from '@/utils/expandEnvVars';
 import { logger } from '@/ui/logger';
 import { readProfileCodexConfig, writeProfileCodexHome } from '@/codex/profileCodexHome';
 import { ensureFreshCodexAuth } from '@/codex/codexAuthStore';
-import { profileAgyGeminiDir, readProfileAgyAuth, writeProfileAgyAuth } from '@/agent/acp/profileAgyAuth';
+import { profileAgyGeminiDir, readProfileAgyAuth, readProfileAgyAuthAccountId, writeProfileAgyAuth } from '@/agent/acp/profileAgyAuth';
+import {
+    ensureFreshAgyAuth,
+    materializeAgyAuthForSession,
+    readAgyAuthAccountToken,
+    syncAgyAuthFileToAccount,
+} from '@/agent/acp/agyAuthStore';
 import { resolveAntigravityPath } from '@/agent/acp/acpAgentConfig';
 import { loadLocalRoutes } from '@/daemon/proxy/routes';
 import { configuration } from '@/configuration';
@@ -826,13 +832,15 @@ async function fetchAgyProviderUsage(
 ): Promise<ProviderUsageEntry | null> {
     const sourceEnv = context.env ?? process.env;
     const expanded = expandedProfileEnv(profile.environmentVariables, sourceEnv);
-    const auth = readProfileAgyAuth({ ...sourceEnv, ...expanded } as Record<string, string | undefined>);
+    const mergedEnv = { ...sourceEnv, ...expanded } as Record<string, string | undefined>;
+    const accountId = readProfileAgyAuthAccountId(mergedEnv);
+    const auth = accountId ? undefined : readProfileAgyAuth(mergedEnv);
     const usesApiCredentials = Boolean(
         (expanded.GEMINI_API_KEY ?? '').trim()
         || (expanded.GOOGLE_GEMINI_BASE_URL ?? '').trim()
         || (expanded.AGY_ADC_AUTH ?? '').trim(),
     );
-    if (!auth && usesApiCredentials) return null;
+    if (!accountId && !auth && usesApiCredentials) return null;
 
     // Follow the profile's route: the account probe leaves from the same egress the profile
     // chose. The relay hop can take tens of seconds, hence the dedicated Agy timeout.
@@ -840,10 +848,52 @@ async function fetchAgyProviderUsage(
     delete childEnv.GEMINI_API_KEY;
     delete childEnv.GOOGLE_GEMINI_BASE_URL;
     delete childEnv.AGY_ADC_AUTH;
+    delete childEnv.AGY_AUTH_JSON;
+    delete childEnv.AGY_AUTH_SAVED_AT;
+    delete childEnv.AGY_AUTH_ACCOUNT_ID;
 
     const attempts: Array<{ args: string[]; env: Record<string, string> }> = [];
     let tokenJsonForMetadata: string | undefined = auth?.tokenJson;
-    if (auth) {
+    let usageGeminiDir: string | null = null;
+    let stopAgyWatch: (() => void) | null = null;
+    if (accountId) {
+        let tokenJson: string | null = null;
+        if (context.relayUrl && context.machineKey && context.accountSigningPublicKey) {
+            try {
+                const ensured = await ensureFreshAgyAuth({
+                    accountId,
+                    happyHomeDir: context.happyHomeDir,
+                    relayUrl: context.relayUrl,
+                    machineKey: context.machineKey,
+                    accountSigningPublicKey: context.accountSigningPublicKey,
+                });
+                tokenJson = ensured.tokenJson;
+            } catch (error) {
+                logger.debug('[provider-usage] agy account login unavailable:', error instanceof Error ? error.message : String(error));
+            }
+        }
+        if (!tokenJson) tokenJson = readAgyAuthAccountToken(context.happyHomeDir, accountId);
+        if (!tokenJson) {
+            logger.debug('[provider-usage] agy account login is missing; sign in again in the profile editor');
+            return null;
+        }
+        tokenJsonForMetadata = tokenJson;
+        const materialized = materializeAgyAuthForSession({
+            happyHomeDir: context.happyHomeDir,
+            sessionKey: safeSessionKey('agy', profile.profileId),
+            accountId,
+            tokenJson,
+            relayUrl: context.relayUrl,
+            machineKey: context.machineKey,
+            accountSigningPublicKey: context.accountSigningPublicKey,
+        });
+        usageGeminiDir = materialized.geminiDir;
+        stopAgyWatch = materialized.stop;
+        attempts.push({
+            args: [`--gemini_dir=${usageGeminiDir}`, 'usage', '--output-format', 'json'],
+            env: { ...childEnv, AGY_CLI_FORCE_FILE_TOKEN_STORAGE: '1' },
+        });
+    } else if (auth) {
         const geminiDir = writeProfileAgyAuth(
             context.happyHomeDir,
             safeSessionKey('agy', profile.profileId),
@@ -886,24 +936,44 @@ async function fetchAgyProviderUsage(
 
     let parsed: Record<string, unknown> | null = null;
     let lastFailure: string | null = null;
-    for (const attempt of attempts) {
-        let result: { code: number | null; stdout: string; stderr: string };
-        try {
-            result = await runAgyUsage(resolveAntigravityPath(), attempt.args, attempt.env);
-        } catch (error) {
-            lastFailure = error instanceof Error ? error.message : String(error);
-            continue;
+    try {
+        for (const attempt of attempts) {
+            let result: { code: number | null; stdout: string; stderr: string };
+            try {
+                result = await runAgyUsage(resolveAntigravityPath(), attempt.args, attempt.env);
+            } catch (error) {
+                lastFailure = error instanceof Error ? error.message : String(error);
+                continue;
+            }
+            if (result.code !== 0) {
+                lastFailure = `code=${result.code ?? 'null'}: ${result.stderr.trim().slice(-300)}`;
+                continue;
+            }
+            const candidate = parseAgyUsageJson(result.stdout);
+            if (candidate && candidate.status === 'SUCCESS') {
+                parsed = candidate;
+                break;
+            }
+            lastFailure = candidate ? `status=${String(candidate.status)}` : 'no JSON';
         }
-        if (result.code !== 0) {
-            lastFailure = `code=${result.code ?? 'null'}: ${result.stderr.trim().slice(-300)}`;
-            continue;
+    } finally {
+        if (accountId && usageGeminiDir) {
+            try {
+                await syncAgyAuthFileToAccount({
+                    happyHomeDir: context.happyHomeDir,
+                    accountId,
+                    geminiDir: usageGeminiDir,
+                    relayUrl: context.relayUrl,
+                    machineKey: context.machineKey,
+                    accountSigningPublicKey: context.accountSigningPublicKey,
+                });
+                const latest = readAgyAuthAccountToken(context.happyHomeDir, accountId);
+                if (latest) tokenJsonForMetadata = latest;
+            } catch (error) {
+                logger.debug('[provider-usage] could not sync refreshed agy login:', error instanceof Error ? error.message : String(error));
+            }
         }
-        const candidate = parseAgyUsageJson(result.stdout);
-        if (candidate && candidate.status === 'SUCCESS') {
-            parsed = candidate;
-            break;
-        }
-        lastFailure = candidate ? `status=${String(candidate.status)}` : 'no JSON';
+        stopAgyWatch?.();
     }
     if (!parsed) {
         logger.debug(`[provider-usage] agy usage failed: ${lastFailure ?? 'no usable response'}`);

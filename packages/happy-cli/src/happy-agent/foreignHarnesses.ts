@@ -13,7 +13,12 @@ import { agentEnvironment, agentPermissionMode, type AgentModel } from '@slopus/
 
 import { resolveAntigravityPath } from '@/agent/acp/acpAgentConfig';
 import { checkAntigravityVersion } from '@/agent/acp/antigravityVersion';
-import { readProfileAgyAuth, writeProfileAgyAuth } from '@/agent/acp/profileAgyAuth';
+import { readProfileAgyAuth, readProfileAgyAuthAccountId, writeProfileAgyAuth } from '@/agent/acp/profileAgyAuth';
+import {
+    ensureFreshAgyAuth,
+    materializeAgyAuthForSession,
+    readAgyAuthAccountToken,
+} from '@/agent/acp/agyAuthStore';
 import { readProfileCodexConfig, writeProfileCodexHome } from '@/codex/profileCodexHome';
 
 export type ForeignPermissionAsker = (
@@ -30,7 +35,7 @@ export interface HappyForeignHarness {
     readonly models: readonly AgentModel[];
     readonly defaultModel: string;
     /** Build a provider with the latest session env; called when a child agent needs it. */
-    createProvider(env: NodeJS.ProcessEnv): BaseProvider;
+    createProvider(env: NodeJS.ProcessEnv): BaseProvider | Promise<BaseProvider>;
 }
 
 function hasEnvFamily(env: NodeJS.ProcessEnv, prefixes: readonly string[]): boolean {
@@ -49,6 +54,10 @@ export type CreateForeignHarnessesOptions = {
     happyHomeDir?: string;
     /** Session/profile key that namespaces managed homes across sessions and profiles. */
     sessionKey?: string;
+    /** Machine credentials for an account-scoped Antigravity login reference. */
+    machineKey?: Uint8Array;
+    accountSigningPublicKey?: Uint8Array;
+    relayUrl?: string | null;
 };
 
 export function createForeignHarnesses(
@@ -86,12 +95,69 @@ export function createForeignHarnesses(
             createProvider: (env) => {
                 if (type === 'antigravity') {
                     // Antigravity's Google login is a unified token file oriented around a Gemini
-                    // dir. A profile can carry it instead of relying on the host's keyring, so
-                    // seed a managed dir per session/profile and point `agy acp` at it.
+                    // dir. A profile can reference an account document instead of relying on the
+                    // host's keyring, so seed a managed dir per session/profile and point
+                    // `agy acp` at it. Legacy inline AGY_AUTH_JSON profiles stay synchronous.
                     const command = resolveAntigravityPath();
                     const version = checkAntigravityVersion(command);
                     if (!version.ok) {
                         throw new Error(version.error ?? `Antigravity CLI is unavailable at ${command}.`);
+                    }
+                    const accountId = readProfileAgyAuthAccountId(env);
+                    const buildProvider = (connectEnv: NodeJS.ProcessEnv, args: string[]) => new AcpProvider({
+                        connect: agent.connect({ command, args, env: connectEnv }),
+                        stateDirectory,
+                        environment: (ctx) => ({
+                            cwd: agentEnvironment(ctx)?.workingDirectory ?? process.cwd(),
+                            permissionMode: agentPermissionMode(ctx),
+                            ...(askPermission === undefined
+                                ? {}
+                                : { askPermission: (question, signal) => askPermission(type, question, signal) }),
+                        }),
+                        profile: agent.profile,
+                    });
+                    if (accountId) {
+                        return (async () => {
+                            const home = options?.happyHomeDir ?? stateRoot;
+                            let tokenJson: string | null = null;
+                            if (options?.relayUrl && options.machineKey && options.accountSigningPublicKey) {
+                                try {
+                                    tokenJson = (await ensureFreshAgyAuth({
+                                        accountId,
+                                        happyHomeDir: home,
+                                        relayUrl: options.relayUrl,
+                                        machineKey: options.machineKey,
+                                        accountSigningPublicKey: options.accountSigningPublicKey,
+                                    })).tokenJson;
+                                } catch {
+                                    // Fall through to the local account cache below.
+                                }
+                            }
+                            if (!tokenJson) tokenJson = readAgyAuthAccountToken(home, accountId);
+                            if (!tokenJson) {
+                                throw new Error('Antigravity account login is unavailable; sign in again in the profile editor.');
+                            }
+                            const key = `${options?.sessionKey ?? 'session'}-${type}`;
+                            const materialized = materializeAgyAuthForSession({
+                                happyHomeDir: home,
+                                sessionKey: key,
+                                accountId,
+                                tokenJson,
+                                relayUrl: options?.relayUrl,
+                                machineKey: options?.machineKey,
+                                accountSigningPublicKey: options?.accountSigningPublicKey,
+                            });
+                            const connectEnv: NodeJS.ProcessEnv = {
+                                ...env,
+                                AGY_CLI_FORCE_FILE_TOKEN_STORAGE: '1',
+                            };
+                            delete connectEnv.GEMINI_API_KEY;
+                            delete connectEnv.GOOGLE_GEMINI_BASE_URL;
+                            delete connectEnv.AGY_ADC_AUTH;
+                            delete connectEnv.AGY_AUTH_JSON;
+                            delete connectEnv.AGY_AUTH_SAVED_AT;
+                            return buildProvider(connectEnv, ['acp', `--gemini_dir=${materialized.geminiDir}`]);
+                        })();
                     }
                     const agyAuth = readProfileAgyAuth(env);
                     let connectEnv: NodeJS.ProcessEnv = env;
@@ -106,18 +172,7 @@ export function createForeignHarnesses(
                         delete connectEnv.AGY_ADC_AUTH;
                         args = [...args, `--gemini_dir=${geminiDir}`];
                     }
-                    return new AcpProvider({
-                        connect: agent.connect({ command, args, env: connectEnv }),
-                        stateDirectory,
-                        environment: (ctx) => ({
-                            cwd: agentEnvironment(ctx)?.workingDirectory ?? process.cwd(),
-                            permissionMode: agentPermissionMode(ctx),
-                            ...(askPermission === undefined
-                                ? {}
-                                : { askPermission: (question, signal) => askPermission(type, question, signal) }),
-                        }),
-                        profile: agent.profile,
-                    });
+                    return buildProvider(connectEnv, args);
                 }
                 // Codex reads its provider and login from CODEX_HOME, not env vars alone. A
                 // profile's login/endpoint therefore needs a managed home per session/profile/harness.

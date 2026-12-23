@@ -24,10 +24,49 @@ export type ProfileAgyAuth = {
 
 const TOKEN_FILE = 'antigravity-oauth-token-unified';
 const SESSION_FILE = 'antigravity-oauth-token-unified-session';
+const AGY_AUTH_REFERENCE_PLACEHOLDER_KEY = 'happyAgyAuthReference';
 
 function nonEmpty(value: string | undefined): string | undefined {
     const trimmed = value?.trim();
     return trimmed ? trimmed : undefined;
+}
+
+export function normalizeAgyAccountId(value: string): string {
+    return value.trim().toLowerCase();
+}
+
+export function agyAuthReferenceAccountIdFromPlaceholder(tokenJson: string | undefined): string | undefined {
+    if (!tokenJson) return undefined;
+    try {
+        const parsed = JSON.parse(tokenJson) as Record<string, unknown>;
+        const reference = parsed?.[AGY_AUTH_REFERENCE_PLACEHOLDER_KEY];
+        const accountId = reference && typeof reference === 'object'
+            ? (reference as Record<string, unknown>).accountId
+            : undefined;
+        return typeof accountId === 'string' && accountId.trim()
+            ? normalizeAgyAccountId(accountId)
+            : undefined;
+    } catch {
+        return undefined;
+    }
+}
+
+/**
+ * The account-scoped reference a profile carries, or undefined for a legacy inline token.
+ *
+ * New Apps send `AGY_AUTH_ACCOUNT_ID`; an older App forwards the non-secret placeholder through
+ * `AGY_AUTH_JSON`, so accept both shapes.
+ */
+export function readProfileAgyAuthAccountId(env: Record<string, string | undefined>): string | undefined {
+    const explicit = nonEmpty(env.AGY_AUTH_ACCOUNT_ID);
+    if (explicit) return normalizeAgyAccountId(explicit);
+    const encoded = nonEmpty(env.AGY_AUTH_JSON);
+    if (!encoded) return undefined;
+    try {
+        return agyAuthReferenceAccountIdFromPlaceholder(Buffer.from(encoded, 'base64').toString('utf8'));
+    } catch {
+        return undefined;
+    }
 }
 
 /** Whether a string looks like an Antigravity unified OAuth token file. */
@@ -69,6 +108,28 @@ export function readProfileAgyAuth(env: Record<string, string | undefined>): Pro
 export function profileAgyGeminiDir(happyHomeDir: string, sessionKey: string): string {
     const safe = sessionKey.replace(/[^A-Za-z0-9._-]/g, '_').slice(0, 64) || 'session';
     return join(happyHomeDir, 'agy', safe, 'gemini');
+}
+
+/** The unified token file inside a managed Gemini directory. */
+export function agyAuthTokenPath(geminiDir: string): string {
+    return join(geminiDir, 'antigravity-cli', TOKEN_FILE);
+}
+
+/** Read a managed Gemini directory's unified token file, or null when absent/unreadable. */
+export function readAgyAuthTokenFile(geminiDir: string): string | null {
+    try {
+        return readFileSync(agyAuthTokenPath(geminiDir), 'utf8');
+    } catch {
+        return null;
+    }
+}
+
+/** Write the token file and the session marker that Agy's file-backed store requires. */
+export function writeAgyAuthTokenFile(geminiDir: string, tokenJson: string): void {
+    const cliDir = join(geminiDir, 'antigravity-cli');
+    mkdirSync(cliDir, { recursive: true, mode: 0o700 });
+    writeFileSync(join(cliDir, TOKEN_FILE), tokenJson, { mode: 0o600 });
+    writeFileSync(join(cliDir, SESSION_FILE), '', { mode: 0o600 });
 }
 
 /** Whether two unified token files describe the same Google login. */

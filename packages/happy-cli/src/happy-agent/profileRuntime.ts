@@ -70,10 +70,10 @@ export interface HappyProfileSwitchContext {
     registeredHarnessIds: Set<string>;
     currentForeignHarnesses: readonly HappyForeignHarness[];
     askPermission?: ForeignPermissionAsker;
-    /** Filesystem context for profile credentials that need a managed home (Codex login). */
+    /** Filesystem context for profile credentials that need a managed home (Codex/Agy login). */
     happyHomeDir?: string;
     sessionKey?: string;
-    /** Machine credentials for a shared Codex login reference. */
+    /** Machine credentials for shared Codex/Antigravity login references. */
     machineKey?: Uint8Array;
     accountSigningPublicKey?: Uint8Array;
     relayUrl?: string | null;
@@ -129,6 +129,9 @@ export async function switchHappyHarnessProfile(
             {
                 ...(context.happyHomeDir !== undefined ? { happyHomeDir: context.happyHomeDir } : {}),
                 ...(context.sessionKey !== undefined ? { sessionKey: context.sessionKey } : {}),
+                ...(context.machineKey !== undefined ? { machineKey: context.machineKey } : {}),
+                ...(context.accountSigningPublicKey !== undefined ? { accountSigningPublicKey: context.accountSigningPublicKey } : {}),
+                ...(context.relayUrl !== undefined ? { relayUrl: context.relayUrl } : {}),
             },
         );
         registerForeignHarnessProviders(
