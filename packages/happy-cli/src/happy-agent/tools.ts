@@ -148,6 +148,10 @@ async function runBash(
             cwd,
             env: process.env,
             stdio: ['ignore', 'pipe', 'pipe'],
+            // Own process group so a timeout can kill the whole pipeline, not just the shell:
+            // killing bash alone leaves grandchildren (e.g. a grep in a pipe) alive and holding
+            // stdout open, so 'close' never fires and the tool call hangs past its timeout.
+            detached: process.platform !== 'win32',
         });
         let stdout = '';
         let stderr = '';
@@ -162,15 +166,38 @@ async function runBash(
             lifetime?.removeEventListener('abort', onAbort);
             resolveResult({ stdout, stderr, exitCode, timedOut, aborted });
         };
+        const killTree = (signal: NodeJS.Signals) => {
+            if (process.platform !== 'win32' && child.pid !== undefined) {
+                try {
+                    process.kill(-child.pid, signal);
+                    return;
+                } catch {
+                    // The group is already gone; fall through to the direct child.
+                }
+            }
+            try {
+                child.kill(signal);
+            } catch {
+                // Already exited.
+            }
+        };
+        const terminate = () => {
+            killTree('SIGTERM');
+            const killTimer = setTimeout(() => {
+                killTree('SIGKILL');
+                // If something escaped the group and still holds the pipes, don't wait forever.
+                const settleTimer = setTimeout(() => finish(null), 1000);
+                settleTimer.unref();
+            }, 1000);
+            killTimer.unref();
+        };
         const onAbort = () => {
             aborted = true;
-            child.kill('SIGTERM');
-            setTimeout(() => child.kill('SIGKILL'), 1000).unref();
+            terminate();
         };
         const timer = setTimeout(() => {
             timedOut = true;
-            child.kill('SIGTERM');
-            setTimeout(() => child.kill('SIGKILL'), 1000).unref();
+            terminate();
         }, timeoutMs);
         timer.unref();
         if (lifetime?.aborted) {

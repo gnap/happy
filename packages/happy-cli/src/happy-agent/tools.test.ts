@@ -117,6 +117,20 @@ describe('Happy harness tools', () => {
         expect(failed.exit_code).toBe(3);
     });
 
+    it('kills a timed-out pipeline instead of hanging on its stdout', async () => {
+        const root = await makeWorkspace();
+        const ctx = ctxFor(root, 'full_access');
+        const tools = createHappyHarnessTools();
+
+        const startedAt = Date.now();
+        const result = await run(toolNamed(tools, 'bash'), ctx, {
+            command: 'sleep 30 | cat',
+            timeout_ms: 1000,
+        }) as { timed_out: boolean };
+        expect(result.timed_out).toBe(true);
+        expect(Date.now() - startedAt).toBeLessThan(5000);
+    });
+
     it('refuses bash and edits in read_only mode', async () => {
         const root = await makeWorkspace();
         const ctx = ctxFor(root, 'read_only');
