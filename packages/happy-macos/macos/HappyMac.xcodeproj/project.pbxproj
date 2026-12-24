@@ -9,6 +9,7 @@
 /* Begin PBXBuildFile section */
 		5142014D2437B4B30078DB4F /* AppDelegate.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5142014C2437B4B30078DB4F /* AppDelegate.swift */; };
 		514201522437B4B40078DB4F /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = 514201512437B4B40078DB4F /* Assets.xcassets */; };
+		A1B2C3D4E5F60718293A4B5C /* Happy.icns in Resources */ = {isa = PBXBuildFile; fileRef = A1B2C3D4E5F60718293A4B5D /* Happy.icns */; };
 		CAB60E458841F8634DFC733A /* PrivacyInfo.xcprivacy in Resources */ = {isa = PBXBuildFile; fileRef = 1D07F94E52CA5C01A64850E5 /* PrivacyInfo.xcprivacy */; };
 		D7C929C5C9956CDDD077967D /* PrivacyInfo.xcprivacy in Resources */ = {isa = PBXBuildFile; fileRef = 1D07F94E52CA5C01A64850E5 /* PrivacyInfo.xcprivacy */; };
 		E415D57C8C64A67FC6756C7F /* ExpoModulesProvider.swift in Sources */ = {isa = PBXBuildFile; fileRef = 30346B5EF483E47AC14B8666 /* ExpoModulesProvider.swift */; };
@@ -24,6 +25,7 @@
 		514201492437B4B30078DB4F /* HappyMac.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = HappyMac.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		5142014C2437B4B30078DB4F /* AppDelegate.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppDelegate.swift; sourceTree = "<group>"; };
 		514201512437B4B40078DB4F /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
+		A1B2C3D4E5F60718293A4B5D /* Happy.icns */ = {isa = PBXFileReference; lastKnownFileType = image.icns; path = Happy.icns; sourceTree = "<group>"; };
 		514201562437B4B40078DB4F /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
 		514201592437B4B40078DB4F /* HappyMac.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = HappyMac.entitlements; sourceTree = "<group>"; };
 		661FEA8A014C05A67F16B5BC /* libPods-HappyMac-macOS.a */ = {isa = PBXFileReference; explicitFileType = archive.ar; includeInIndex = 0; path = "libPods-HappyMac-macOS.a"; sourceTree = BUILT_PRODUCTS_DIR; };
@@ -81,6 +83,7 @@
 			children = (
 				5142014C2437B4B30078DB4F /* AppDelegate.swift */,
 				514201512437B4B40078DB4F /* Assets.xcassets */,
+				A1B2C3D4E5F60718293A4B5D /* Happy.icns */,
 				514201562437B4B40078DB4F /* Info.plist */,
 				514201592437B4B40078DB4F /* HappyMac.entitlements */,
 			);
@@ -219,6 +222,7 @@
 			buildActionMask = 2147483647;
 			files = (
 				514201522437B4B40078DB4F /* Assets.xcassets in Resources */,
+				A1B2C3D4E5F60718293A4B5C /* Happy.icns in Resources */,
 				D7C929C5C9956CDDD077967D /* PrivacyInfo.xcprivacy in Resources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
@@ -238,7 +242,7 @@
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 			shellPath = /bin/sh;
-			shellScript = "export NODE_BINARY=node\n../node_modules/react-native-macos/scripts/react-native-xcode.sh\n";
+			shellScript = "if [ -z \"$NODE_BINARY\" ] && [ -f \"$PROJECT_DIR/.xcode.env\" ]; then . \"$PROJECT_DIR/.xcode.env\"; fi\nif [ -z \"$NODE_BINARY\" ] && [ -f \"$PROJECT_DIR/.xcode.env.local\" ]; then . \"$PROJECT_DIR/.xcode.env.local\"; fi\nif [ -z \"$NODE_BINARY\" ]; then export NODE_BINARY=node; fi\n\"$PROJECT_DIR/../node_modules/react-native-macos/scripts/react-native-xcode.sh\"\n";
 		};
 		1A938104A937498D81B3BD3B /* [CP] Check Pods Manifest.lock */ = {
 			isa = PBXShellScriptBuildPhase;
@@ -278,7 +282,7 @@
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 			shellPath = /bin/sh;
-			shellScript = "export NODE_BINARY=node\n../node_modules/react-native-macos/scripts/react-native-xcode.sh\n";
+			shellScript = "if [ -z \"$NODE_BINARY\" ] && [ -f \"$PROJECT_DIR/.xcode.env\" ]; then . \"$PROJECT_DIR/.xcode.env\"; fi\nif [ -z \"$NODE_BINARY\" ] && [ -f \"$PROJECT_DIR/.xcode.env.local\" ]; then . \"$PROJECT_DIR/.xcode.env.local\"; fi\nif [ -z \"$NODE_BINARY\" ]; then export NODE_BINARY=node; fi\n\"$PROJECT_DIR/../node_modules/react-native-macos/scripts/react-native-xcode.sh\"\n";
 		};
 		CB31F9BF4139909E0DC376BB /* [CP] Copy Pods Resources */ = {
 			isa = PBXShellScriptBuildPhase;
@@ -427,11 +431,11 @@
 			isa = XCBuildConfiguration;
 			baseConfigurationReference = 0FEA861C117E16820BF5E072 /* Pods-HappyMac-macOS.debug.xcconfig */;
 			buildSettings = {
-				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				CLANG_ENABLE_MODULES = YES;
 				CURRENT_PROJECT_VERSION = 1;
 				DEAD_CODE_STRIPPING = NO;
-				INFOPLIST_FILE = "HappyMac-macos/Info.plist";
+				HAPPY_MACOS_DISPLAY_NAME = "Happy Mac";
+				INFOPLIST_FILE = "HappyMac-macOS/Info.plist";
 				LD_RUNPATH_SEARCH_PATHS = "$(inherited) @executable_path/Frameworks";
 				MACOSX_DEPLOYMENT_TARGET = 14.0;
 				OTHER_LDFLAGS = (
@@ -452,10 +456,10 @@
 			isa = XCBuildConfiguration;
 			baseConfigurationReference = 3CDA071E889A7CB3608465C7 /* Pods-HappyMac-macOS.release.xcconfig */;
 			buildSettings = {
-				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				CLANG_ENABLE_MODULES = YES;
 				CURRENT_PROJECT_VERSION = 1;
-				INFOPLIST_FILE = "HappyMac-macos/Info.plist";
+				HAPPY_MACOS_DISPLAY_NAME = Happy;
+				INFOPLIST_FILE = "HappyMac-macOS/Info.plist";
 				LD_RUNPATH_SEARCH_PATHS = "$(inherited) @executable_path/Frameworks";
 				MACOSX_DEPLOYMENT_TARGET = 14.0;
 				OTHER_LDFLAGS = (

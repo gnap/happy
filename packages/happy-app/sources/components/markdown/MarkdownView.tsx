@@ -706,6 +706,7 @@ const style = StyleSheet.create((theme) => ({
         marginVertical: 8,
     },
     optionItem: {
+        alignSelf: 'stretch',
         backgroundColor: theme.colors.surfaceHighest,
         borderRadius: 8,
         paddingHorizontal: 16,
@@ -719,6 +720,7 @@ const style = StyleSheet.create((theme) => ({
     },
     optionText: {
         ...Typography.default(),
+        flexShrink: 1,
         fontSize: 16,
         lineHeight: 24,
         color: theme.colors.text,

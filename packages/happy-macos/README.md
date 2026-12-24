@@ -15,13 +15,33 @@ Run from `packages/happy-macos`:
 npm install
 npm run pods          # applies dependency patches, then pod install (macOS 14+, UTF-8 locale)
 npm run start         # Metro on port 8092 (dedicated to this target)
-npm run build:macos   # Debug build → macos/build/Build/Products/Debug/HappyMac.app
+
+# Debug: Metro-loaded (same split as Tauri dev)
+npm run build:debug   # → macos/build/Build/Products/Debug/HappyMac.app
+
+# Release: bundles Hermes JS + JS assets into the app, packages an installable app/DMG
+npm run build:release # → macos/build/Bundle/Release/Happy.app
+                      #   macos/build/Bundle/Release/Happy-<version>-<arch>.dmg
 ```
 
-Launch the app:
+`build:macos` remains an alias for `build:debug`; `build:macos:debug` and
+`build:macos:release` are explicit aliases too. The Release build runs the
+`react-native-xcode.sh` bundle phase (Hermes `main.jsbundle` + `assets/` under
+`Contents/Resources`), includes the full `Happy.icns`, and writes an installable
+DMG with an `Applications` shortcut. Signing defaults to ad-hoc (`CODE_SIGN_IDENTITY=-`);
+pass a real identity/team via `CODE_SIGN_IDENTITY=... DEVELOPMENT_TEAM=...` when
+distributing it.
+
+Launch the debug app (with Metro running):
 
 ```bash
 open macos/build/Build/Products/Debug/HappyMac.app
+```
+
+Launch the Release app (no Metro needed):
+
+```bash
+open macos/build/Bundle/Release/Happy.app
 ```
 
 For a headless visual check, set `HAPPY_MACOS_SNAPSHOT_PATH` before launching the executable; the app writes a PNG of its window after 8 seconds.

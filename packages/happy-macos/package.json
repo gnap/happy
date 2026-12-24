@@ -5,8 +5,12 @@
   "scripts": {
     "start": "react-native start --port 8092",
     "pods": "npm run apply:patches && cd macos && LANG=en_US.UTF-8 LC_ALL=en_US.UTF-8 RCT_NEW_ARCH_ENABLED=1 pod install",
-    "build:macos": "cd macos && LANG=en_US.UTF-8 LC_ALL=en_US.UTF-8 RCT_NEW_ARCH_ENABLED=1 xcodebuild -workspace HappyMac.xcworkspace -scheme HappyMac-macOS -configuration Debug -destination 'platform=macOS' -derivedDataPath build CODE_SIGN_IDENTITY=- CODE_SIGN_STYLE=Manual DEVELOPMENT_TEAM= build",
-    "apply:patches": "node scripts/apply-patches.mjs"
+    "build:macos": "node scripts/build-macos.mjs debug",
+    "apply:patches": "node scripts/apply-patches.mjs",
+    "build:debug": "node scripts/build-macos.mjs debug",
+    "build:release": "node scripts/build-macos.mjs release",
+    "build:macos:debug": "node scripts/build-macos.mjs debug",
+    "build:macos:release": "node scripts/build-macos.mjs release"
   },
   "dependencies": {
     "@expo/metro": "~55.1.2",

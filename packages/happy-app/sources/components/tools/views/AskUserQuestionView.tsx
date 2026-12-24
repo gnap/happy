@@ -60,6 +60,8 @@ const styles = StyleSheet.create((theme) => ({
     optionButton: {
         flexDirection: 'row',
         alignItems: 'flex-start',
+        alignSelf: 'stretch',
+        width: '100%',
         paddingVertical: 12,
         paddingHorizontal: 12,
         borderRadius: 8,
@@ -108,16 +110,19 @@ const styles = StyleSheet.create((theme) => ({
     },
     optionContent: {
         flex: 1,
+        minWidth: 0,
     },
     optionLabel: {
         fontSize: 14,
         fontWeight: '500',
         color: theme.colors.text,
+        flexShrink: 1,
     },
     optionDescription: {
         fontSize: 13,
         color: theme.colors.textSecondary,
         marginTop: 2,
+        flexShrink: 1,
     },
     actionsContainer: {
         flexDirection: 'row',

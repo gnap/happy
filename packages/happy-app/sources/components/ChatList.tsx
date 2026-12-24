@@ -938,6 +938,35 @@ const ChatListInternal = React.memo((props: {
         }
     }, [props.hasOlderMessages, props.isLoadingOlder, props.sessionId]);
 
+    // On macOS a short loaded window cannot scroll, so `onEndReached` never fires and
+    // the transcript sits half empty until someone finds the Load older button. Pull
+    // one older page when the content underfills the viewport, guarded by the exact
+    // (message count, content height) that triggered it so an empty or failing page
+    // cannot bounce the list through repeated renders.
+    const [listMeasure, setListMeasure] = React.useState({ viewport: 0, content: 0 });
+    const shortWindowAttemptRef = useRef<string | null>(null);
+    useEffect(() => {
+        if (Platform.OS !== 'macos') return;
+        if (!props.hasOlderMessages || props.isLoadingOlder || props.olderPaused || props.olderError) {
+            return;
+        }
+        if (listMeasure.viewport <= 0 || listMeasure.content <= 0) return;
+        if (listMeasure.content > listMeasure.viewport + 48) return;
+        const attempt = `${props.sessionId}:${props.messages.length}:${listMeasure.content}`;
+        if (shortWindowAttemptRef.current === attempt) return;
+        shortWindowAttemptRef.current = attempt;
+        sync.fetchOlderMessages(props.sessionId);
+    }, [
+        props.hasOlderMessages,
+        props.isLoadingOlder,
+        props.olderPaused,
+        props.olderError,
+        props.messages.length,
+        props.sessionId,
+        listMeasure.viewport,
+        listMeasure.content,
+    ]);
+
     /**
      * How long the time stays out after the pull settles.
      *
@@ -1046,6 +1075,14 @@ const ChatListInternal = React.memo((props: {
             renderItem={renderItem}
             onEndReached={handleEndReached}
             onEndReachedThreshold={0.3}
+            onLayout={(event) => {
+                const viewport = Math.round(event.nativeEvent.layout.height);
+                setListMeasure((previous) => previous.viewport === viewport ? previous : { ...previous, viewport });
+            }}
+            onContentSizeChange={(_width, height) => {
+                const content = Math.round(height);
+                setListMeasure((previous) => previous.content === content ? previous : { ...previous, content });
+            }}
             onScroll={handleScroll}
             onScrollBeginDrag={handleScrollBeginDrag}
             onScrollEndDrag={resumeFollowIfAtBottom}
