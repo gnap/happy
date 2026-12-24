@@ -5,8 +5,11 @@ import { useHasSidebar } from '@/utils/responsive';
 import { SidebarView } from './SidebarView';
 import { Slot } from 'expo-router';
 import { Platform, View, useWindowDimensions } from 'react-native';
+import { useWindowChrome } from '@/utils/windowChrome';
 import { useUnistyles } from 'react-native-unistyles';
 import { useSidebar } from './SidebarContext';
+import { TitlebarProvider, useTitlebarHost } from './TitlebarContext';
+import { MacDesktopLayout } from './MacDesktopLayout';
 
 // Shared constant — also imported by ChatHeaderView for the Tauri resize delta.
 /**
@@ -28,8 +31,12 @@ const DesktopLayout = React.memo(() => {
     const sidebar = useSidebar();
     const { theme } = useUnistyles();
     const { width } = useWindowDimensions();
+    const windowChrome = useWindowChrome();
     const isCollapsed = sidebar?.isCollapsed ?? false;
     const sidebarWidth = sidebar?.width ?? DESKTOP_SIDEBAR_WIDTH;
+    const macTitlebarInset = Platform.OS === 'macos' ? windowChrome.titlebarHeight : 0;
+    const titlebarTabsAvailable = Platform.OS === 'macos' && macTitlebarInset > 0;
+    const titlebar = useTitlebarHost(titlebarTabsAvailable);
     // The desktop shell needs room for a rail plus a workable conversation.
     // Narrow browser windows keep the previous flat split.
     const shell = width >= 1000;
@@ -38,45 +45,98 @@ const DesktopLayout = React.memo(() => {
         return <Slot />;
     }
 
+    const titlebarLeftInset = isCollapsed
+        ? Math.max(16, windowChrome.trafficLightRight + 12)
+        : 16;
+    // Keep a tail of empty titlebar to the right of a long tab list so the window can still be
+    // dragged when the sidebar is collapsed and the capsule has grown to its maximum width. When
+    // right-side actions are present they sit in that tail, leaving 56pt of draggable gap.
+    const hasTitlebarActions = titlebarTabsAvailable && titlebar.actions != null;
+    const titlebarRightInset = hasTitlebarActions ? 12 : 96;
+    const titlebarSlot = titlebarTabsAvailable && (titlebar.tabs || titlebar.actions) ? (
+        <View
+            testID="window-titlebar-tabs"
+            pointerEvents="box-none"
+            style={{
+                position: 'absolute',
+                top: 0,
+                left: 0,
+                right: 0,
+                height: macTitlebarInset,
+                flexDirection: 'row',
+                alignItems: 'center',
+                paddingLeft: titlebarLeftInset,
+                paddingRight: titlebarRightInset,
+                zIndex: 200,
+            }}
+        >
+            <View
+                pointerEvents="box-none"
+                style={{
+                    flex: 1,
+                    minWidth: 0,
+                    flexDirection: 'row',
+                    alignItems: 'center',
+                    marginRight: hasTitlebarActions ? 56 : 0,
+                }}
+            >
+                {titlebar.tabs}
+            </View>
+            {titlebar.actions}
+        </View>
+    ) : null;
+
     if (!shell) {
         return (
-            <View style={{ flex: 1, flexDirection: 'row' }}>
+            <TitlebarProvider value={titlebar.value}>
+                <View style={{ flex: 1, flexDirection: 'row' }}>
+                    {!isCollapsed && (
+                        <View style={{ width: sidebarWidth }}>
+                            <SidebarView />
+                        </View>
+                    )}
+                    <View style={{ flex: 1, paddingTop: macTitlebarInset, position: 'relative' }}>
+                        <Slot />
+                        {titlebarSlot}
+                    </View>
+                </View>
+            </TitlebarProvider>
+        );
+    }
+
+    return (
+        <TitlebarProvider value={titlebar.value}>
+            <View style={{ flex: 1, flexDirection: 'row', backgroundColor: theme.colors.surfaceHighest }}>
                 {!isCollapsed && (
                     <View style={{ width: sidebarWidth }}>
                         <SidebarView />
                     </View>
                 )}
-                <View style={{ flex: 1 }}>
-                    <Slot />
+                {/*
+                 * The official desktop's 56pt left rail is a list of Happy Agent
+                 * connections. We don't have that connection model yet, so the
+                 * sidebar starts at the window edge instead of inventing a rail of
+                 * app destinations. The workspace keeps the card inset and radius.
+                 *
+                 * On macOS the hidden titlebar floats over the top of the window; reserve its height
+                 * above the card so the traffic lights never sit on the content. The chat tabs live
+                 * in that strip instead of below the header.
+                 */}
+                <View style={{ flex: 1, position: 'relative' }}>
+                    <View style={{ flex: 1, paddingTop: macTitlebarInset + 8, paddingRight: 8, paddingBottom: 8, paddingLeft: 0 }}>
+                        <View testID="desktop-content-card" style={{
+                            flex: 1,
+                            borderRadius: 10,
+                            overflow: 'hidden',
+                            backgroundColor: theme.colors.surface,
+                        }}>
+                            <Slot />
+                        </View>
+                    </View>
+                    {titlebarSlot}
                 </View>
             </View>
-        );
-    }
-
-    return (
-        <View style={{ flex: 1, flexDirection: 'row', backgroundColor: theme.colors.surfaceHighest }}>
-            {!isCollapsed && (
-                <View style={{ width: sidebarWidth }}>
-                    <SidebarView />
-                </View>
-            )}
-            {/*
-             * The official desktop's 56pt left rail is a list of Happy Agent
-             * connections. We don't have that connection model yet, so the
-             * sidebar starts at the window edge instead of inventing a rail of
-             * app destinations. The workspace keeps the card inset and radius.
-             */}
-            <View style={{ flex: 1, paddingTop: 8, paddingRight: 8, paddingBottom: 8, paddingLeft: 0 }}>
-                <View testID="desktop-content-card" style={{
-                    flex: 1,
-                    borderRadius: 10,
-                    overflow: 'hidden',
-                    backgroundColor: theme.colors.surface,
-                }}>
-                    <Slot />
-                </View>
-            </View>
-        </View>
+        </TitlebarProvider>
     );
 });
 
@@ -139,6 +199,9 @@ const DrawerLayout = React.memo(() => {
 // ─── Root export ─────────────────────────────────────────────────────────────
 
 export const SidebarNavigator = React.memo(() => {
+    if (Platform.OS === 'macos') {
+        return <MacDesktopLayout />;
+    }
     if (Platform.OS === 'web') {
         return <DesktopLayout />;
     }

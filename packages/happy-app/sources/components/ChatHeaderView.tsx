@@ -13,6 +13,7 @@ import { StatusDot } from './StatusDot';
 import { CHANNEL_ICONS } from '@/sync/machinePresence';
 import type { SessionChannel } from '@/sync/lan/types';
 import { t } from '@/text';
+import { useTitlebarInteractiveRect } from '@/hooks/useTitlebarInteractiveRect';
 
 interface ChatHeaderViewProps {
     title: string;
@@ -26,6 +27,8 @@ interface ChatHeaderViewProps {
     avatarId?: string;
     /** Extra controls after the avatar (the activity drawer toggle). */
     rightActions?: React.ReactNode;
+    /** The desktop shell already pins the sidebar toggle to the window titlebar. */
+    hideSidebarToggle?: boolean;
     backgroundColor?: string;
     tintColor?: string;
     /**
@@ -58,6 +61,7 @@ export const ChatHeaderView: React.FC<ChatHeaderViewProps> = ({
     onAvatarPress,
     avatarId,
     rightActions,
+    hideSidebarToggle = false,
     isLive = true,
     flavor,
     channel,
@@ -93,6 +97,12 @@ export const ChatHeaderView: React.FC<ChatHeaderViewProps> = ({
     const [modelWidth, setModelWidth] = React.useState(0);
     /** The right cluster's width, mirrored on the left so the desktop title is column-centred. */
     const [desktopRightWidth, setDesktopRightWidth] = React.useState(0);
+    const desktopTitleRef = React.useRef<View>(null);
+    const desktopRightRef = React.useRef<View>(null);
+    const macTitlebarInteractive = Platform.OS === 'macos';
+    const refreshKey = `${width},${height},${sidebar?.isCollapsed ?? false},${sidebar?.width ?? 0}`;
+    const publishTitleRect = useTitlebarInteractiveRect(macTitlebarInteractive, desktopTitleRef, refreshKey);
+    const publishRightRect = useTitlebarInteractiveRect(macTitlebarInteractive, desktopRightRef, refreshKey);
     /**
      * Below this the model chip would starve the centred title of width. The chip drops out and
      * the selected model stays in the composer's selector; the title keeps the centre.
@@ -209,7 +219,7 @@ export const ChatHeaderView: React.FC<ChatHeaderViewProps> = ({
         );
     }
 
-    const backControl = hasSidebar && sidebar ? (
+    const backControl = hideSidebarToggle ? null : hasSidebar && sidebar ? (
         <Pressable
             onPress={handleSidebarToggle}
             style={styles.backButton}
@@ -241,9 +251,10 @@ export const ChatHeaderView: React.FC<ChatHeaderViewProps> = ({
         <View
             testID="chat-header"
             style={[styles.container, {
-                // The web/Tauri content card already starts below the window chrome; the
-                // browser's safe-area inset here was adding 20px of dead band above the bubble.
-                paddingTop: Platform.OS === 'web'
+                // The web/Tauri card and the macOS content card already start below the window
+                // chrome; the landscape safe-area fallback was adding 20px of dead band above
+                // the bubble on macOS.
+                paddingTop: Platform.OS === 'web' || Platform.OS === 'macos'
                     ? 0
                     : (landscape ? Math.max(insets.top, 20) : insets.top),
                 // The title bubble and the model chip are the chrome; the column's own surface
@@ -253,14 +264,18 @@ export const ChatHeaderView: React.FC<ChatHeaderViewProps> = ({
         >
             <View style={[styles.content, { height: headerHeight }]}>
                 <View style={[styles.desktopLeft, { width: Math.max(36, desktopRightWidth) }]}>
-                    <GlassSurface radius={18} style={styles.desktopActionCircle}>
-                        {backControl}
-                    </GlassSurface>
+                    {backControl ? (
+                        <GlassSurface radius={18} style={styles.desktopActionCircle}>
+                            {backControl}
+                        </GlassSurface>
+                    ) : null}
                 </View>
                 <View style={styles.desktopTitleWrap}>
                     <Pressable
+                        ref={desktopTitleRef}
                         testID="chat-title"
                         onPress={onAvatarPress}
+                        onLayout={publishTitleRect}
                         disabled={!onAvatarPress}
                         accessibilityRole="button"
                         accessibilityLabel={title}
@@ -319,8 +334,12 @@ export const ChatHeaderView: React.FC<ChatHeaderViewProps> = ({
                     </Pressable>
                 </View>
                 <View
+                    ref={desktopRightRef}
                     style={styles.desktopRight}
-                    onLayout={(event) => setDesktopRightWidth(Math.ceil(event.nativeEvent.layout.width))}
+                    onLayout={(event) => {
+                        setDesktopRightWidth(Math.ceil(event.nativeEvent.layout.width));
+                        publishRightRect();
+                    }}
                 >
                     {!compactDesktopHeader && modelLabel ? (
                         <View

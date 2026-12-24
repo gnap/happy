@@ -27,6 +27,13 @@ const stylesheet = StyleSheet.create((theme, runtime) => ({
     },
     glassSurface: {
         width: '100%',
+        // The iOS/desktop material gets its opacity from a blur; macOS resolves the
+        // tonal fallback without blur, so a translucent menu lets the message behind
+        // bleed through the option labels. Use the opaque surface there.
+        ...(Platform.OS === 'macos' ? {
+            backgroundColor: theme.colors.surface,
+            borderColor: theme.colors.modal.border,
+        } : {}),
     },
 }));
 

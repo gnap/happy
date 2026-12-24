@@ -34,7 +34,11 @@ export default function RootLayout() {
                 headerBackTitle: t('common.back'),
                 headerShadowVisible: false,
                 contentStyle: {
-                    backgroundColor: theme.colors.surface,
+                    // On macOS the shell draws its own ground and workspace cards. Keep the
+                    // navigator transparent there so the rounded cards sit on the shell ground
+                    // (including the 8pt gap between conversation and inspector) instead of on a
+                    // second white rectangle.
+                    backgroundColor: Platform.OS === 'macos' ? 'transparent' : theme.colors.surface,
                 },
                 headerStyle: {
                     backgroundColor: theme.colors.header.background,

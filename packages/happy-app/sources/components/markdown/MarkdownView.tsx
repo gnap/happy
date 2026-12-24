@@ -146,6 +146,24 @@ export const MarkdownView = React.memo((props: {
                                 </View>
                             );
                         }
+                        if (Platform.OS === 'macos') {
+                            // macOS EnrichedMarkdownText has no block-math renderer (the
+                            // LatexMathDisplay node is dropped), but its inline RaTeX attachment
+                            // works. Render the display formula as inline math so the text is not
+                            // lost.
+                            const inlineFormula = `$${block.content.replace(/\s*\n\s*/g, ' ').trim()}$`;
+                            return (
+                                <Pressable key={index} onLongPress={() => copyLatex(block.content)}>
+                                    <EnrichedMarkdownText
+                                        flavor="github"
+                                        containerStyle={{ marginVertical: 4 } as any}
+                                        markdown={inlineFormula}
+                                        markdownStyle={{ paragraph: { color: textColor, textAlign: 'center' }, inlineMath: { color: textColor } }}
+                                        md4cFlags={{ latexMath: true }}
+                                    />
+                                </Pressable>
+                            );
+                        }
                         return (
                             <Pressable key={index} onLongPress={() => copyLatex(block.content)}>
                                 <EnrichedMarkdownText

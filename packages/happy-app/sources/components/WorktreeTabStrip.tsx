@@ -1,6 +1,7 @@
 import * as React from 'react';
-import { ActivityIndicator, Pressable, ScrollView, View, type LayoutChangeEvent, type NativeScrollEvent, type NativeSyntheticEvent } from 'react-native';
+import { ActivityIndicator, Platform, Pressable, ScrollView, View, type LayoutChangeEvent, type NativeScrollEvent, type NativeSyntheticEvent } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
+import { LinearGradient } from 'expo-linear-gradient';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { Text } from '@/components/StyledText';
 import { Typography } from '@/constants/Typography';
@@ -13,6 +14,8 @@ import { ShimmerText } from './ShimmerText';
 import type { ProjectChat } from '@/utils/projectHomeList';
 import { getSessionName } from '@/utils/sessionUtils';
 import { sessionIsWorking } from '@/utils/sessionDisplayState';
+import { clearTitlebarInteractiveRects, setTitlebarInteractiveRects } from '@/utils/windowChrome';
+import { useSidebar } from './SidebarContext';
 
 const PILL_HEIGHT = 40;
 const PILL_RADIUS = PILL_HEIGHT / 2;
@@ -48,13 +51,46 @@ const stylesheet = StyleSheet.create((theme) => ({
         alignItems: 'center',
         overflow: 'hidden',
     },
+    scrollFrame: {
+        flex: 1,
+        minWidth: 0,
+        position: 'relative',
+    },
+    desktopScrollFrame: {
+        flex: 1,
+        minWidth: 0,
+        position: 'relative',
+        height: 40,
+    },
     scroll: {
         flex: 1,
+    },
+    desktopScroll: {
+        flex: 1,
+        height: 40,
+    },
+    edgeFade: {
+        position: 'absolute',
+        top: 0,
+        bottom: 0,
+        width: 24,
+    },
+    edgeFadeLeft: {
+        left: 0,
+    },
+    edgeFadeRight: {
+        right: 0,
     },
     tabs: {
         alignItems: 'center',
         paddingHorizontal: 4,
         gap: 2,
+    },
+    desktopTabs: {
+        alignItems: 'stretch',
+        height: 40,
+        paddingHorizontal: 0,
+        gap: 0,
     },
     tab: {
         flexDirection: 'row',
@@ -68,6 +104,9 @@ const stylesheet = StyleSheet.create((theme) => ({
     // Translucent on purpose: an opaque chip would punch a hole in the capsule.
     tabSelected: {
         backgroundColor: theme.dark ? 'rgba(255, 255, 255, 0.14)' : 'rgba(0, 0, 0, 0.07)',
+    },
+    tabHovered: {
+        backgroundColor: theme.dark ? 'rgba(255, 255, 255, 0.08)' : 'rgba(0, 0, 0, 0.04)',
     },
     tabPressed: {
         opacity: 0.55,
@@ -99,8 +138,81 @@ const stylesheet = StyleSheet.create((theme) => ({
         alignItems: 'center',
         justifyContent: 'center',
     },
+    addButtonHovered: {
+        backgroundColor: theme.colors.surfaceRipple,
+    },
     addButtonPressed: {
         opacity: 0.55,
+    },
+    desktopRoot: {
+        width: '100%',
+        height: 40,
+    },
+    desktopRow: {
+        width: '100%',
+        height: 40,
+        flexDirection: 'row',
+        alignItems: 'stretch',
+    },
+    desktopBar: {
+        flex: 1,
+        height: 40,
+        flexDirection: 'row',
+        alignItems: 'stretch',
+        borderRadius: 0,
+        borderWidth: 0,
+        borderColor: 'transparent',
+        backgroundColor: 'transparent',
+    },
+    desktopTab: {
+        position: 'relative',
+        flexDirection: 'row',
+        alignItems: 'center',
+        gap: 6,
+        height: 40,
+        paddingHorizontal: 10,
+        maxWidth: 220,
+    },
+    desktopTabIcon: {
+        width: 16,
+        height: 16,
+        alignItems: 'center',
+        justifyContent: 'center',
+        flexShrink: 0,
+    },
+    desktopTabText: {
+        fontSize: 13,
+        lineHeight: 18,
+        flexShrink: 1,
+        minWidth: 0,
+        color: theme.colors.textSecondary,
+        ...Typography.ui('medium'),
+    },
+    desktopTabTextSelected: {
+        color: theme.colors.text,
+        ...Typography.ui('medium'),
+    },
+    desktopTabHoverText: {
+        color: theme.colors.text,
+    },
+    desktopTabUnderline: {
+        position: 'absolute',
+        left: 0,
+        right: 0,
+        bottom: 0,
+        height: 2,
+        backgroundColor: theme.colors.text,
+    },
+    desktopAddButton: {
+        width: 28,
+        height: 28,
+        borderRadius: 6,
+        alignSelf: 'center',
+        alignItems: 'center',
+        justifyContent: 'center',
+        marginLeft: 4,
+        marginRight: 6,
+        flexShrink: 0,
     },
 }));
 
@@ -118,6 +230,12 @@ interface WorktreeTabStripProps {
     onAddLongPress?: () => void;
     /** The sibling start is in flight; the `+` shows a spinner. */
     adding?: boolean;
+    /**
+     * `floating` is the pill under the chat header. `titlebar` is the flat 40pt desktop tab bar
+     * inside the workspace card; its tab and add buttons report their window rectangles to the
+     * native host so clicks on them are not treated as window drags.
+     */
+    variant?: 'floating' | 'titlebar';
 }
 
 /**
@@ -135,9 +253,93 @@ export const WorktreeTabStrip = React.memo(({
     onAdd,
     onAddLongPress,
     adding = false,
+    variant = 'floating',
 }: WorktreeTabStripProps) => {
     const styles = stylesheet;
     const { theme } = useUnistyles();
+    const sidebar = useSidebar();
+    const isTitlebar = variant === 'titlebar';
+    const interactiveRectOwner = React.useState(() => Symbol('worktree-tab-strip'))[0];
+    const tabRefs = React.useRef<Record<string, View | null>>({});
+    const addButtonRef = React.useRef<View>(null);
+    const lastRectsKey = React.useRef('');
+    const measureTimer = React.useRef<ReturnType<typeof setTimeout> | null>(null);
+    const [contentWidth, setContentWidth] = React.useState(0);
+    const [contentMeasured, setContentMeasured] = React.useState(false);
+    const [scrollEdges, setScrollEdges] = React.useState({ left: false, right: false });
+    const [hoveredTabId, setHoveredTabId] = React.useState<string | null>(null);
+    const [addHovered, setAddHovered] = React.useState(false);
+
+    const collectInteractiveRects = React.useCallback(() => {
+        if (!isTitlebar) return;
+        const nodes = [
+            ...Object.values(tabRefs.current).filter((node): node is View => node != null),
+            ...(addButtonRef.current ? [addButtonRef.current] : []),
+        ];
+        if (nodes.length === 0) {
+            if (lastRectsKey.current !== '') {
+                lastRectsKey.current = '';
+                clearTitlebarInteractiveRects(interactiveRectOwner);
+            }
+            return;
+        }
+        let remaining = nodes.length;
+        const rects: { x: number; y: number; width: number; height: number }[] = [];
+        for (const node of nodes) {
+            node.measureInWindow((x, y, width, height) => {
+                if (width > 0 && height > 0) {
+                    rects.push({ x, y, width, height });
+                }
+                remaining -= 1;
+                if (remaining === 0) {
+                    rects.sort((a, b) => a.x - b.x || a.y - b.y || a.width - b.width);
+                    const key = rects.map((r) => `${r.x},${r.y},${r.width},${r.height}`).join(';');
+                    if (key === lastRectsKey.current) return;
+                    lastRectsKey.current = key;
+                    if (rects.length > 0) {
+                        setTitlebarInteractiveRects(interactiveRectOwner, rects);
+                    } else {
+                        clearTitlebarInteractiveRects(interactiveRectOwner);
+                    }
+                }
+            });
+        }
+    }, [interactiveRectOwner, isTitlebar]);
+
+    const scheduleMeasure = React.useCallback(() => {
+        if (!isTitlebar) return;
+        if (measureTimer.current) return;
+        measureTimer.current = setTimeout(() => {
+            measureTimer.current = null;
+            collectInteractiveRects();
+        }, 32);
+    }, [collectInteractiveRects, isTitlebar]);
+
+    React.useLayoutEffect(() => {
+        if (!isTitlebar) return;
+        collectInteractiveRects();
+        scheduleMeasure();
+        return () => {
+            if (measureTimer.current) {
+                clearTimeout(measureTimer.current);
+                measureTimer.current = null;
+            }
+            lastRectsKey.current = '';
+            clearTitlebarInteractiveRects(interactiveRectOwner);
+        };
+    }, [collectInteractiveRects, interactiveRectOwner, isTitlebar, scheduleMeasure]);
+
+    const updateScrollEdges = React.useCallback((x: number, viewport: number, content: number) => {
+        if (!isTitlebar || !contentMeasured || viewport <= 0) return;
+        const left = x > 1;
+        const right = content > viewport + 1 && x + viewport < content - 1;
+        setScrollEdges((previous) => (
+            previous.left === left && previous.right === right
+                ? previous
+                : { left, right }
+        ));
+    }, [contentMeasured, isTitlebar]);
+
     // Long press also cues a release on some platforms; swallow that one onPress.
     const longPressed = React.useRef(false);
     const longPressedTab = React.useRef<string | null>(null);
@@ -214,25 +416,34 @@ export const WorktreeTabStrip = React.memo(({
         const { x, width } = event.nativeEvent.layout;
         tabBoxes.current[id] = { x, width };
         if (awaitingScroll.current === id) scrollToTab(id);
-    }, [scrollToTab]);
+        scheduleMeasure();
+    }, [scheduleMeasure, scrollToTab]);
 
     const handleScroll = React.useCallback((event: NativeSyntheticEvent<NativeScrollEvent>) => {
         const x = event.nativeEvent.contentOffset.x;
         scrollX.current = x;
         stripOffsets.set(checkoutId, x);
-    }, [checkoutId]);
+        updateScrollEdges(x, stripWidth, contentWidth);
+        scheduleMeasure();
+    }, [checkoutId, contentWidth, scheduleMeasure, stripWidth, updateScrollEdges]);
 
     const handleStripLayout = React.useCallback((event: LayoutChangeEvent) => {
         stripWidthRef.current = event.nativeEvent.layout.width;
         setStripWidth(event.nativeEvent.layout.width);
-    }, []);
+        scheduleMeasure();
+    }, [scheduleMeasure]);
 
     const restored = React.useRef(false);
-    const handleContentSizeChange = React.useCallback(() => {
+    const handleContentSizeChange = React.useCallback((width: number) => {
+        if (isTitlebar) {
+            setContentWidth(Math.max(1, Math.ceil(width)));
+            setContentMeasured(true);
+            scheduleMeasure();
+        }
         if (restored.current) return;
         restored.current = true;
         if (initialX > 0) scrollRef.current?.scrollTo({ x: initialX, animated: false });
-    }, [initialX]);
+    }, [initialX, isTitlebar, scheduleMeasure]);
 
     React.useEffect(() => {
         scrollToTab(selectedSessionId);
@@ -242,22 +453,46 @@ export const WorktreeTabStrip = React.memo(({
         if (adding) scrollToTab(PENDING_TAB_ID);
     }, [adding, scrollToTab, stripWidth]);
 
+    React.useEffect(() => {
+        if (!isTitlebar) return;
+        updateScrollEdges(scrollX.current, stripWidth, contentWidth);
+        scheduleMeasure();
+    }, [
+        isTitlebar,
+        updateScrollEdges,
+        scheduleMeasure,
+        stripWidth,
+        contentWidth,
+        adding,
+        tabs.length,
+        sidebar?.isCollapsed,
+        sidebar?.width,
+    ]);
+
     return (
-        <View testID="worktree-tabs" style={styles.wrapper} pointerEvents="box-none">
-            <View style={styles.row} pointerEvents="box-none">
-                <GlassSurface radius={PILL_RADIUS} style={styles.pill}>
-                    <ScrollView
-                        ref={scrollRef}
-                        horizontal
-                        showsHorizontalScrollIndicator={false}
-                        contentContainerStyle={styles.tabs}
-                        contentOffset={{ x: initialX, y: 0 }}
-                        onContentSizeChange={handleContentSizeChange}
-                        onLayout={handleStripLayout}
-                        onScroll={handleScroll}
-                        scrollEventThrottle={16}
-                        style={styles.scroll}
-                    >
+        <View
+            testID="worktree-tabs"
+            style={isTitlebar ? styles.desktopRoot : styles.wrapper}
+            pointerEvents="box-none"
+        >
+            <View style={isTitlebar ? styles.desktopRow : styles.row} pointerEvents="box-none">
+                <GlassSurface
+                    radius={isTitlebar ? 0 : PILL_RADIUS}
+                    style={isTitlebar ? styles.desktopBar : styles.pill}
+                >
+                    <View style={isTitlebar ? styles.desktopScrollFrame : styles.scrollFrame}>
+                        <ScrollView
+                            ref={scrollRef}
+                            horizontal
+                            showsHorizontalScrollIndicator={false}
+                            contentContainerStyle={isTitlebar ? styles.desktopTabs : styles.tabs}
+                            contentOffset={{ x: initialX, y: 0 }}
+                            onContentSizeChange={handleContentSizeChange}
+                            onLayout={handleStripLayout}
+                            onScroll={handleScroll}
+                            scrollEventThrottle={16}
+                            style={isTitlebar ? styles.desktopScroll : styles.scroll}
+                        >
                         {tabs.map((chat) => {
                             const selected = chat.session.id === selectedSessionId;
                             const requests = chat.session.agentState?.requests;
@@ -269,6 +504,7 @@ export const WorktreeTabStrip = React.memo(({
                                     onLayout={(event) => handleTabLayout(chat.session.id, event)}
                                 >
                                     <Pressable
+                                        ref={(node) => { tabRefs.current[chat.session.id] = node; }}
                                         testID={`worktree-tab-${chat.session.id}`}
                                         onPress={() => handleTabPress(chat.session.id)}
                                         onLongPress={onTabLongPress ? (event) => handleTabLongPress(chat.session.id, event) : undefined}
@@ -278,24 +514,44 @@ export const WorktreeTabStrip = React.memo(({
                                         accessibilityState={{ selected }}
                                         accessibilityLabel={getSessionName(chat.session)}
                                         aria-selected={selected}
+                                        {...(Platform.OS === 'macos' ? { tooltip: getSessionName(chat.session) } : {})}
+                                        onHoverIn={() => setHoveredTabId(chat.session.id)}
+                                        onHoverOut={() => setHoveredTabId((current) => (current === chat.session.id ? null : current))}
                                         style={({ pressed }) => [
-                                            styles.tab,
-                                            selected && styles.tabSelected,
+                                            isTitlebar ? styles.desktopTab : styles.tab,
+                                            !isTitlebar && selected && styles.tabSelected,
+                                            !isTitlebar && hoveredTabId === chat.session.id && !selected && styles.tabHovered,
                                             pressed && !selected && styles.tabPressed,
                                         ]}
                                     >
-                                        <HarnessIcon
-                                            flavor={chat.session.metadata?.flavor}
-                                            size={14}
-                                            muted={!selected}
-                                            testID={`worktree-tab-harness-${chat.session.id}`}
-                                        />
+                                        {isTitlebar ? (
+                                            <View style={styles.desktopTabIcon}>
+                                                <HarnessIcon
+                                                    flavor={chat.session.metadata?.flavor}
+                                                    size={14}
+                                                    muted={!selected}
+                                                    testID={`worktree-tab-harness-${chat.session.id}`}
+                                                />
+                                            </View>
+                                        ) : (
+                                            <HarnessIcon
+                                                flavor={chat.session.metadata?.flavor}
+                                                size={14}
+                                                muted={!selected}
+                                                testID={`worktree-tab-harness-${chat.session.id}`}
+                                            />
+                                        )}
                                         <View style={styles.tabLabel}>
                                             {working ? (
                                                 <ShimmerText
                                                     testID={`worktree-tab-title-${chat.session.id}`}
                                                     numberOfLines={1}
-                                                    style={[styles.tabText, selected && styles.tabTextSelected]}
+                                                    style={[
+                                                        isTitlebar ? styles.desktopTabText : styles.tabText,
+                                                        selected
+                                                            ? (isTitlebar ? styles.desktopTabTextSelected : styles.tabTextSelected)
+                                                            : (isTitlebar && hoveredTabId === chat.session.id ? styles.desktopTabHoverText : null),
+                                                    ]}
                                                 >
                                                     {getSessionName(chat.session)}
                                                 </ShimmerText>
@@ -303,7 +559,12 @@ export const WorktreeTabStrip = React.memo(({
                                                 <Text
                                                     testID={`worktree-tab-title-${chat.session.id}`}
                                                     numberOfLines={1}
-                                                    style={[styles.tabText, selected && styles.tabTextSelected]}
+                                                    style={[
+                                                        isTitlebar ? styles.desktopTabText : styles.tabText,
+                                                        selected
+                                                            ? (isTitlebar ? styles.desktopTabTextSelected : styles.tabTextSelected)
+                                                            : (isTitlebar && hoveredTabId === chat.session.id ? styles.desktopTabHoverText : null),
+                                                    ]}
                                                 >
                                                     {getSessionName(chat.session)}
                                                 </Text>
@@ -311,6 +572,9 @@ export const WorktreeTabStrip = React.memo(({
                                         </View>
                                         {blocked ? (
                                             <StatusDot color="#FF9500" isPulsing size={7} />
+                                        ) : null}
+                                        {isTitlebar && selected ? (
+                                            <View pointerEvents="none" style={styles.desktopTabUnderline} />
                                         ) : null}
                                     </Pressable>
                                 </View>
@@ -324,40 +588,68 @@ export const WorktreeTabStrip = React.memo(({
                                     accessibilityRole="tab"
                                     accessibilityState={{ busy: true, disabled: true }}
                                     accessibilityLabel={t('newSession.startingSession')}
-                                    style={styles.tab}
+                                    style={isTitlebar ? styles.desktopTab : styles.tab}
                                 >
                                     <ActivityIndicator size="small" color={theme.colors.textSecondary} />
                                     <View style={styles.tabLabel}>
-                                        <Text numberOfLines={1} style={styles.tabText}>
+                                        <Text numberOfLines={1} style={isTitlebar ? styles.desktopTabText : styles.tabText}>
                                             {t('newSession.startingSession')}
                                         </Text>
                                     </View>
                                 </View>
                             </View>
                         ) : null}
-                    </ScrollView>
+                        </ScrollView>
+                        {isTitlebar && scrollEdges.left ? (
+                            <LinearGradient
+                                pointerEvents="none"
+                                colors={[theme.colors.surface, theme.dark ? 'rgba(33, 33, 33, 0)' : 'rgba(255, 255, 255, 0)']}
+                                start={{ x: 0, y: 0.5 }}
+                                end={{ x: 1, y: 0.5 }}
+                                style={[styles.edgeFade, styles.edgeFadeLeft]}
+                            />
+                        ) : null}
+                        {isTitlebar && scrollEdges.right ? (
+                            <LinearGradient
+                                pointerEvents="none"
+                                colors={[theme.dark ? 'rgba(33, 33, 33, 0)' : 'rgba(255, 255, 255, 0)', theme.colors.surface]}
+                                start={{ x: 0, y: 0.5 }}
+                                end={{ x: 1, y: 0.5 }}
+                                style={[styles.edgeFade, styles.edgeFadeRight]}
+                            />
+                        ) : null}
+                    </View>
                     {onAdd ? (
                         <>
-                            <View style={styles.divider} />
+                            {!isTitlebar ? <View style={styles.divider} /> : null}
                             <Pressable
+                                ref={addButtonRef}
                                 testID="worktree-new-chat"
                                 onPress={handleAddPress}
                                 onLongPress={handleAddLongPress}
                                 onPressOut={handleAddPressOut}
                                 delayLongPress={420}
                                 disabled={adding}
-                                hitSlop={8}
+                                hitSlop={isTitlebar ? 4 : 8}
                                 accessibilityRole="button"
                                 accessibilityLabel={t('sidebar.newChat')}
+                                {...(Platform.OS === 'macos' ? { tooltip: t('sidebar.newChat') } : {})}
+                                onHoverIn={() => setAddHovered(true)}
+                                onHoverOut={() => setAddHovered(false)}
                                 style={({ pressed }) => [
-                                    styles.addButton,
+                                    isTitlebar ? styles.desktopAddButton : styles.addButton,
+                                    addHovered && !adding && styles.addButtonHovered,
                                     pressed && !adding && styles.addButtonPressed,
                                 ]}
                             >
                                 {adding ? (
-                                    <ActivityIndicator size="small" color={theme.colors.header.tint} />
+                                    <ActivityIndicator size="small" color={theme.colors.textSecondary} />
                                 ) : (
-                                    <Ionicons name="add" size={20} color={theme.colors.header.tint} />
+                                    <Ionicons
+                                        name="add-outline"
+                                        size={16}
+                                        color={isTitlebar && addHovered ? theme.colors.text : (isTitlebar ? theme.colors.textSecondary : theme.colors.header.tint)}
+                                    />
                                 )}
                             </Pressable>
                         </>

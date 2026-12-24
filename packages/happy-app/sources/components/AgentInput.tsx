@@ -789,7 +789,7 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
         }
 
         // Original key handling
-        if (Platform.OS === 'web') {
+        if (Platform.OS === 'web' || Platform.OS === 'macos') {
             if (agentInputEnterToSend && event.key === 'Enter' && !event.shiftKey) {
                 if (props.value.trim()) {
                     props.onSend();
@@ -797,7 +797,7 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
                 }
             }
             // Handle Shift+Tab for permission mode switching
-            if (event.key === 'Tab' && event.shiftKey && props.onPermissionModeChange && availableModes.length > 0) {
+            if (Platform.OS === 'web' && event.key === 'Tab' && event.shiftKey && props.onPermissionModeChange && availableModes.length > 0) {
                 const currentIndex = availableModes.findIndex((mode) => mode.key === permissionModeKey);
                 const nextIndex = ((currentIndex >= 0 ? currentIndex : 0) + 1) % availableModes.length;
                 props.onPermissionModeChange(availableModes[nextIndex]);

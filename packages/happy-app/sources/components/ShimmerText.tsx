@@ -18,6 +18,8 @@ import Animated, {
     useSharedValue,
     withRepeat,
     withTiming,
+    type AnimatedStyle,
+    type SharedValue,
 } from 'react-native-reanimated';
 
 export type ShimmerTextProps = {
@@ -65,13 +67,18 @@ function parseColor(value: string): [number, number, number] | null {
     return null;
 }
 
+/** Mix two colours; `t = 0` is the base ink and `t = 1` is the highlight. */
+function mixColor(base: string, highlight: string, t: number): string {
+    const a = parseColor(base);
+    const b = parseColor(highlight);
+    if (!a || !b) return highlight;
+    const mix = (index: number) => Math.round(a[index] + (b[index] - a[index]) * t);
+    return `rgb(${mix(0)}, ${mix(1)}, ${mix(2)})`;
+}
+
 /** The desktop sheen's highlight: mostly the ground, tinted a little with the text ink. */
 function sheenHighlight(ink: string, ground: string): string {
-    const a = parseColor(ground);
-    const b = parseColor(ink);
-    if (!a || !b) return ground;
-    const mix = (index: number) => Math.round(a[index] * 0.85 + b[index] * 0.15);
-    return `rgb(${mix(0)}, ${mix(1)}, ${mix(2)})`;
+    return mixColor(ground, ink, 0.15);
 }
 
 function WebShimmerText({ children, style, numberOfLines, testID, durationMs, highlightColor }: ShimmerTextProps) {
@@ -120,6 +127,88 @@ function WebShimmerText({ children, style, numberOfLines, testID, durationMs, hi
     );
 }
 
+const MAC_SLICES = [
+    { fraction: 1, mix: 0.22 },
+    { fraction: 0.62, mix: 0.5 },
+    { fraction: 0.28, mix: 1 },
+] as const;
+
+/**
+ * One clipped slice of the sheen. macOS has no native MaskedView here, so the moving
+ * band is built from copies of the glyphs painted in progressively lighter ink inside
+ * a narrow window; the window travels across the line while the copy stays registered
+ * with the base text.
+ */
+function MacShimmerSlice(props: {
+    progress: SharedValue<number>;
+    width: number;
+    bandWidth: number;
+    offset: number;
+    sliceWidth: number;
+    color: string;
+    textStyle: TextStyle;
+    numberOfLines?: number;
+    children: React.ReactNode;
+}) {
+    const { progress, width, bandWidth, offset, sliceWidth, color, textStyle, numberOfLines, children } = props;
+    const counterStyle = useAnimatedStyle(() => ({
+        transform: [{
+            translateX: -interpolate(progress.value, [0, 1], [-bandWidth, width + bandWidth]),
+        }],
+    }), [bandWidth, width]);
+
+    return (
+        <View pointerEvents="none" style={[styles.macSlice, { left: offset, width: sliceWidth }]}>
+            <View style={{ width, transform: [{ translateX: -offset }] }}>
+                <Animated.View style={[{ width }, counterStyle]}>
+                    <Text style={[textStyle, { color, width }]} numberOfLines={numberOfLines}>
+                        {children}
+                    </Text>
+                </Animated.View>
+            </View>
+        </View>
+    );
+}
+
+function MacShimmerOverlay(props: {
+    progress: SharedValue<number>;
+    width: number;
+    bandWidth: number;
+    bandStyle: AnimatedStyle<ViewStyle>;
+    textStyle: TextStyle;
+    ink: string;
+    highlight: string;
+    numberOfLines?: number;
+    children: React.ReactNode;
+}) {
+    const { progress, width, bandWidth, bandStyle, textStyle, ink, highlight, numberOfLines, children } = props;
+    return (
+        <View pointerEvents="none" style={[styles.absoluteFill, styles.macClip]}>
+            <Animated.View style={[styles.macBand, { width: bandWidth }, bandStyle]}>
+                {MAC_SLICES.map((slice) => {
+                    const sliceWidth = Math.max(1, Math.round(bandWidth * slice.fraction));
+                    const offset = Math.round((bandWidth - sliceWidth) / 2);
+                    return (
+                        <MacShimmerSlice
+                            key={slice.fraction}
+                            progress={progress}
+                            width={width}
+                            bandWidth={bandWidth}
+                            offset={offset}
+                            sliceWidth={sliceWidth}
+                            color={mixColor(ink, highlight, slice.mix)}
+                            textStyle={textStyle}
+                            numberOfLines={numberOfLines}
+                        >
+                            {children}
+                        </MacShimmerSlice>
+                    );
+                })}
+            </Animated.View>
+        </View>
+    );
+}
+
 function NativeShimmerText({ children, style, numberOfLines, testID, durationMs, highlightColor }: ShimmerTextProps) {
     const { theme } = useUnistyles();
     const { layout, text } = React.useMemo(() => splitStyle(style), [style]);
@@ -157,26 +246,41 @@ function NativeShimmerText({ children, style, numberOfLines, testID, durationMs,
                 {children}
             </Text>
             {width > 0 ? (
-                <MaskedView
-                    pointerEvents="none"
-                    style={styles.absoluteFill}
-                    maskElement={
-                        <View style={styles.mask}>
-                            <Text style={text} numberOfLines={numberOfLines}>
-                                {children}
-                            </Text>
-                        </View>
-                    }
-                >
-                    <Animated.View style={[styles.band, { width: bandWidth }, bandStyle]}>
-                        <LinearGradient
-                            colors={['transparent', highlight, 'transparent']}
-                            start={{ x: 0, y: 0 }}
-                            end={{ x: 1, y: 0 }}
-                            style={styles.absoluteFill}
-                        />
-                    </Animated.View>
-                </MaskedView>
+                Platform.OS === 'macos' ? (
+                    <MacShimmerOverlay
+                        progress={progress}
+                        width={width}
+                        bandWidth={bandWidth}
+                        bandStyle={bandStyle}
+                        textStyle={text}
+                        ink={ink}
+                        highlight={highlight}
+                        numberOfLines={numberOfLines}
+                    >
+                        {children}
+                    </MacShimmerOverlay>
+                ) : (
+                    <MaskedView
+                        pointerEvents="none"
+                        style={styles.absoluteFill}
+                        maskElement={
+                            <View style={styles.mask}>
+                                <Text style={text} numberOfLines={numberOfLines}>
+                                    {children}
+                                </Text>
+                            </View>
+                        }
+                    >
+                        <Animated.View style={[styles.band, { width: bandWidth }, bandStyle]}>
+                            <LinearGradient
+                                colors={['transparent', highlight, 'transparent']}
+                                start={{ x: 0, y: 0 }}
+                                end={{ x: 1, y: 0 }}
+                                style={styles.absoluteFill}
+                            />
+                        </Animated.View>
+                    </MaskedView>
+                )
             ) : null}
         </View>
     );
@@ -217,5 +321,21 @@ const styles = StyleSheet.create({
         top: 0,
         bottom: 0,
         left: 0,
+    },
+    macClip: {
+        overflow: 'hidden',
+    },
+    macBand: {
+        position: 'absolute',
+        top: 0,
+        bottom: 0,
+        left: 0,
+        overflow: 'hidden',
+    },
+    macSlice: {
+        position: 'absolute',
+        top: 0,
+        bottom: 0,
+        overflow: 'hidden',
     },
 });

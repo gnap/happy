@@ -78,6 +78,12 @@ export const MultiTextInput = React.forwardRef<MultiTextInputHandle, MultiTextIn
 
         const nativeEvent = e.nativeEvent;
         const key = nativeEvent.key;
+
+        // macOS delivers Enter through onKeyDown so the native newline insertion
+        // can be blocked; ignore the synthetic keyPress emitted by newline text changes.
+        if (Platform.OS === 'macos' && key === 'Enter') {
+            return;
+        }
         
         // Map native key names to our normalized format
         let normalizedKey: SupportedKey | null = null;
@@ -160,6 +166,31 @@ export const MultiTextInput = React.forwardRef<MultiTextInputHandle, MultiTextIn
         }
     }, [value, onSelectionChange, onStateChange]);
 
+    // macOS: block the native Enter newline first, then let the composer decide
+    // between submit/suggestion and an explicit newline insert.
+    const handleMacKeyDown = React.useCallback((e: any) => {
+        const nativeEvent = e?.nativeEvent;
+        if (!nativeEvent || nativeEvent.key !== 'Enter') return;
+        if (nativeEvent.shiftKey || nativeEvent.altKey || nativeEvent.ctrlKey || nativeEvent.metaKey) return;
+        if (!onKeyPress) return;
+        const handled = onKeyPress({ key: 'Enter', shiftKey: false });
+        if (handled) return;
+        const selection = selectionRef.current;
+        const start = Math.max(0, Math.min(selection.start, value.length));
+        const end = Math.max(start, Math.min(selection.end, value.length));
+        const nextText = value.slice(0, start) + '\n' + value.slice(end);
+        const nextSelection = { start: start + 1, end: start + 1 };
+        selectionRef.current = nextSelection;
+        inputRef.current?.setNativeProps({ text: nextText, selection: nextSelection });
+        onChangeText(nextText);
+        onStateChange?.({ text: nextText, selection: nextSelection });
+        onSelectionChange?.(nextSelection);
+    }, [onKeyPress, value, onChangeText, onStateChange, onSelectionChange]);
+
+    const macKeyDownProps: any = Platform.OS === 'macos'
+        ? { keyDownEvents: [{ key: 'Enter' }], onKeyDown: handleMacKeyDown }
+        : {};
+
     // Imperative handle for direct control
     React.useImperativeHandle(ref, () => ({
         setTextAndSelection: (text: string, selection: { start: number; end: number }) => {
@@ -223,6 +254,7 @@ export const MultiTextInput = React.forwardRef<MultiTextInputHandle, MultiTextIn
                 onFocus={() => onFocusChange?.(true)}
                 onBlur={() => onFocusChange?.(false)}
                 onKeyPress={handleKeyPress}
+                {...macKeyDownProps}
                 onSelectionChange={handleSelectionChange}
                 multiline={true}
                 autoCapitalize="sentences"
