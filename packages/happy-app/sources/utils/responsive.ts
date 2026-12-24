@@ -81,7 +81,7 @@ export function useHasSidebar(): boolean {
     // A phone on its side has the room for the desktop split: the session
     // sidebar and the conversation beside it, as the web window does.
     const wideLandscape = Platform.OS === 'ios' && width > height && width >= 640;
-    return isTablet || Platform.OS === 'web' || wideLandscape;
+    return isTablet || Platform.OS === 'web' || Platform.OS === 'macos' || wideLandscape;
 }
 
 // Hook to detect landscape orientation

@@ -16,6 +16,12 @@ export type PendingNotification = {
 
 export type AudioPermission = 'undetermined' | 'denied' | 'restricted' | 'granted' | 'unknown';
 
+export type WindowChromeMetrics = {
+    titlebarHeight: number;
+    trafficLightRight: number;
+    fullScreen: boolean;
+};
+
 export type HappyMacOSNativeModule = {
     // NSPasteboard
     clipboardGetString(): string | null;
@@ -42,6 +48,9 @@ export type HappyMacOSNativeModule = {
     getAudioPermission(): AudioPermission;
     requestAudioPermission(): Promise<AudioPermission>;
     setAudioMode(mode: Record<string, unknown>): boolean;
+
+    // Window shell geometry
+    getWindowChrome(): WindowChromeMetrics;
 
     // Keychain-backed secure storage
     secureStoreGet(key: string): Promise<string | null>;

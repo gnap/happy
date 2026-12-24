@@ -13,6 +13,7 @@ import { getDisplayName } from '@/sync/profile';
 import { Gesture, GestureDetector } from 'react-native-gesture-handler';
 import { useSidebar } from './SidebarContext';
 import { Ionicons } from '@expo/vector-icons';
+import { useWindowChrome } from '@/utils/windowChrome';
 
 const stylesheet = StyleSheet.create((theme, runtime) => ({
     container: {
@@ -90,6 +91,8 @@ export const SidebarView = React.memo(() => {
     const styles = stylesheet;
     const { theme } = useUnistyles();
     const safeArea = useSafeAreaInsets();
+    const windowChrome = useWindowChrome();
+    const topInset = Platform.OS === 'macos' ? Math.max(safeArea.top, windowChrome.titlebarHeight) : safeArea.top;
     const router = useRouter();
     const profile = useProfile();
     const sidebar = useSidebar();
@@ -162,7 +165,7 @@ export const SidebarView = React.memo(() => {
                 // Landscape is not "no safe area" on an iPad: its status bar and
                 // home indicator are still there. On an iPhone in landscape both
                 // are zero, so the same insets do the right thing on each.
-                paddingTop: safeArea.top,
+                paddingTop: topInset,
                 paddingLeft: safeArea.left,
                 paddingRight: safeArea.right,
                 paddingBottom: safeArea.bottom,

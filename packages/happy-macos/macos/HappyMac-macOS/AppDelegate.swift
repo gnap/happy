@@ -13,7 +13,10 @@ struct HappyMacApp: App {
   var body: some Scene {
     Window("Happy", id: "main") {
       ReactNativeView(factory: appDelegate.reactNativeFactory)
+        .background(WindowChromeConfigurator())
+        .ignoresSafeArea()
     }
+    .windowStyle(.hiddenTitleBar)
     .defaultSize(width: 1280, height: 720)
   }
 }
@@ -56,6 +59,97 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         Timer.scheduledTimer(withTimeInterval: repeatMs / 1000, repeats: true) { _ in writeSnapshot() }
       }
     }
+  }
+}
+
+// MARK: - Window chrome
+
+/// Keeps the native traffic lights and window behaviours while letting the shared App draw
+/// underneath the titlebar (the AppKit equivalent of a hidden-titlebar desktop window).
+struct WindowChromeConfigurator: NSViewRepresentable {
+  func makeNSView(context: Context) -> NSView {
+    WindowChromeView()
+  }
+
+  func updateNSView(_ nsView: NSView, context: Context) {}
+}
+
+final class WindowChromeView: NSView {
+  private var titlebarDragMonitor: Any?
+
+  override func viewDidMoveToWindow() {
+    super.viewDidMoveToWindow()
+    guard let window else {
+      removeTitlebarDragMonitor()
+      return
+    }
+    var mask = window.styleMask
+    if !mask.contains(.fullSizeContentView) {
+      mask.insert(.fullSizeContentView)
+      window.styleMask = mask
+    }
+    window.titleVisibility = .hidden
+    window.titlebarAppearsTransparent = true
+    window.titlebarSeparatorStyle = .none
+    window.isMovableByWindowBackground = false
+    window.backgroundColor = .windowBackgroundColor
+    installTitlebarDragMonitor(for: window)
+  }
+
+  deinit {
+    removeTitlebarDragMonitor()
+  }
+
+  /// The React root extends under the titlebar, so the top strip has no native titlebar view to
+  /// drag. Intercept mouse-downs in that strip and hand them to AppKit's window drag tracker,
+  /// leaving the traffic lights and fullscreen untouched.
+  private func installTitlebarDragMonitor(for window: NSWindow) {
+    guard titlebarDragMonitor == nil else { return }
+    titlebarDragMonitor = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown]) { [weak self, weak window] event in
+      guard let self, let window, event.window === window else { return event }
+      return self.handleTitlebarMouseDown(event, in: window) ? nil : event
+    }
+  }
+
+  private func removeTitlebarDragMonitor() {
+    if let monitor = titlebarDragMonitor {
+      NSEvent.removeMonitor(monitor)
+      titlebarDragMonitor = nil
+    }
+  }
+
+  /// True when a pointer location is in the custom titlebar strip and not on the traffic lights.
+  static func isTitlebarDragLocation(_ location: NSPoint, in window: NSWindow) -> Bool {
+    guard !window.styleMask.contains(.fullScreen) else { return false }
+    let titlebarHeight = max(0, window.frame.height - window.contentLayoutRect.height)
+    guard titlebarHeight > 0 else { return false }
+    guard location.y >= window.frame.height - titlebarHeight else { return false }
+    for buttonType in [NSWindow.ButtonType.closeButton, .miniaturizeButton, .zoomButton] {
+      if let button = window.standardWindowButton(buttonType) {
+        let frame = button.convert(button.bounds, to: nil)
+        if frame.contains(location) {
+          return false
+        }
+      }
+    }
+    return true
+  }
+
+  private func handleTitlebarMouseDown(_ event: NSEvent, in window: NSWindow) -> Bool {
+    guard Self.isTitlebarDragLocation(event.locationInWindow, in: window) else { return false }
+    if event.clickCount == 2 {
+      switch UserDefaults.standard.string(forKey: "AppleActionOnDoubleClick") {
+      case "Minimize":
+        window.miniaturize(nil)
+      case "None":
+        break
+      default:
+        window.performZoom(nil)
+      }
+    } else {
+      window.performDrag(with: event)
+    }
+    return true
   }
 }
 

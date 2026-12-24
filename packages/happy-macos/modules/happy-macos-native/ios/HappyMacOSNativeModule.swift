@@ -63,6 +63,32 @@ public final class HappyMacOSNativeModule: Module {
       }
     }
 
+    // MARK: - Window chrome
+
+    Function("getWindowChrome") { () -> [String: Any] in
+      self.onMain {
+        guard let window = NSApp.keyWindow ?? NSApp.mainWindow ?? NSApp.windows.first(where: { $0.isVisible }) else {
+          return ["titlebarHeight": 0.0, "trafficLightRight": 0.0, "fullScreen": false]
+        }
+        let fullScreen = window.styleMask.contains(.fullScreen)
+        let titlebarHeight: CGFloat = fullScreen ? 0 : max(0, window.frame.height - window.contentLayoutRect.height)
+        var trafficLightRight: CGFloat = 0
+        if !fullScreen, let contentView = window.contentView {
+          for buttonType in [NSWindow.ButtonType.closeButton, .miniaturizeButton, .zoomButton] {
+            if let button = window.standardWindowButton(buttonType), let superview = button.superview {
+              let frame = contentView.convert(button.frame, from: superview)
+              trafficLightRight = max(trafficLightRight, frame.maxX)
+            }
+          }
+        }
+        return [
+          "titlebarHeight": Double(titlebarHeight),
+          "trafficLightRight": Double(trafficLightRight),
+          "fullScreen": fullScreen,
+        ]
+      }
+    }
+
     // MARK: - Clipboard (NSPasteboard)
 
     Function("clipboardGetString") { () -> String? in

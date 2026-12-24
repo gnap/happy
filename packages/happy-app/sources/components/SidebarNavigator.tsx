@@ -5,6 +5,7 @@ import { useHasSidebar } from '@/utils/responsive';
 import { SidebarView } from './SidebarView';
 import { Slot } from 'expo-router';
 import { Platform, View, useWindowDimensions } from 'react-native';
+import { useWindowChrome } from '@/utils/windowChrome';
 import { useUnistyles } from 'react-native-unistyles';
 import { useSidebar } from './SidebarContext';
 
@@ -28,8 +29,10 @@ const DesktopLayout = React.memo(() => {
     const sidebar = useSidebar();
     const { theme } = useUnistyles();
     const { width } = useWindowDimensions();
+    const windowChrome = useWindowChrome();
     const isCollapsed = sidebar?.isCollapsed ?? false;
     const sidebarWidth = sidebar?.width ?? DESKTOP_SIDEBAR_WIDTH;
+    const macTitlebarInset = Platform.OS === 'macos' ? windowChrome.titlebarHeight : 0;
     // The desktop shell needs room for a rail plus a workable conversation.
     // Narrow browser windows keep the previous flat split.
     const shell = width >= 1000;
@@ -46,7 +49,7 @@ const DesktopLayout = React.memo(() => {
                         <SidebarView />
                     </View>
                 )}
-                <View style={{ flex: 1 }}>
+                <View style={{ flex: 1, paddingTop: macTitlebarInset }}>
                     <Slot />
                 </View>
             </View>
@@ -65,8 +68,11 @@ const DesktopLayout = React.memo(() => {
              * connections. We don't have that connection model yet, so the
              * sidebar starts at the window edge instead of inventing a rail of
              * app destinations. The workspace keeps the card inset and radius.
+             *
+             * On macOS the hidden titlebar floats over the top of the window; reserve its height
+             * above the card so the traffic lights never sit on the content.
              */}
-            <View style={{ flex: 1, paddingTop: 8, paddingRight: 8, paddingBottom: 8, paddingLeft: 0 }}>
+            <View style={{ flex: 1, paddingTop: macTitlebarInset + 8, paddingRight: 8, paddingBottom: 8, paddingLeft: 0 }}>
                 <View testID="desktop-content-card" style={{
                     flex: 1,
                     borderRadius: 10,
@@ -139,7 +145,7 @@ const DrawerLayout = React.memo(() => {
 // ─── Root export ─────────────────────────────────────────────────────────────
 
 export const SidebarNavigator = React.memo(() => {
-    if (Platform.OS === 'web') {
+    if (Platform.OS === 'web' || Platform.OS === 'macos') {
         return <DesktopLayout />;
     }
     return <DrawerLayout />;
