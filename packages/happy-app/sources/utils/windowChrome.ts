@@ -12,8 +12,16 @@ export type WindowChromeMetrics = {
 
 const ZERO: WindowChromeMetrics = { titlebarHeight: 0, trafficLightRight: 0, fullScreen: false };
 
+export type TitlebarInteractiveRect = {
+    x: number;
+    y: number;
+    width: number;
+    height: number;
+};
+
 type NativeWindowChromeModule = {
     getWindowChrome?: () => WindowChromeMetrics;
+    setTitlebarInteractiveRects?: (json: string) => void;
 };
 
 let nativeModule: NativeWindowChromeModule | null | undefined;
@@ -86,4 +94,59 @@ export function useWindowChrome(): WindowChromeMetrics {
     }, [width, height]);
 
     return chrome;
+}
+
+const interactiveRectsByOwner = new Map<symbol, readonly TitlebarInteractiveRect[]>();
+
+/**
+ * Tell the macOS host which titlebar rectangles belong to React controls. Clicks inside these
+ * rectangles reach the App instead of starting a native window drag.
+ */
+export function setTitlebarInteractiveRects(owner: symbol, rects: readonly TitlebarInteractiveRect[]): void {
+    if (Platform.OS !== 'macos') {
+        return;
+    }
+    if (rects.length === 0) {
+        interactiveRectsByOwner.delete(owner);
+    } else {
+        interactiveRectsByOwner.set(owner, rects);
+    }
+    publishTitlebarInteractiveRects();
+}
+
+export function clearTitlebarInteractiveRects(owner: symbol): void {
+    if (Platform.OS !== 'macos') {
+        return;
+    }
+    if (interactiveRectsByOwner.delete(owner)) {
+        publishTitlebarInteractiveRects();
+    }
+}
+
+function publishTitlebarInteractiveRects(): void {
+    const rects: TitlebarInteractiveRect[] = [];
+    for (const owned of interactiveRectsByOwner.values()) {
+        rects.push(...owned);
+    }
+    try {
+        getNativeModule()?.setTitlebarInteractiveRects?.(JSON.stringify(rects));
+    } catch {
+        // The drag region is a convenience; never break rendering if the host is unavailable.
+    }
+}
+
+/** Happy desktop's integrated title/navigation band height. */
+export const MAC_TITLEBAR_BAND_HEIGHT = 40;
+
+/** Leading inset for the window chrome controls: clear of traffic lights, 12pt in full screen. */
+export function macTitlebarLeadingInset(chrome: WindowChromeMetrics): number {
+    if (chrome.fullScreen) {
+        return 12;
+    }
+    return chrome.trafficLightRight > 0 ? Math.max(12, chrome.trafficLightRight + 15) : 84;
+}
+
+/** Width of the collapsed reveal surface: toggle + compose + trailing padding. */
+export function macCollapsedRevealWidth(chrome: WindowChromeMetrics): number {
+    return macTitlebarLeadingInset(chrome) + 28 + 4 + 28 + 12;
 }

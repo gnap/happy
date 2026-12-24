@@ -13,14 +13,18 @@ import { getDisplayName } from '@/sync/profile';
 import { Gesture, GestureDetector } from 'react-native-gesture-handler';
 import { useSidebar } from './SidebarContext';
 import { Ionicons } from '@expo/vector-icons';
-import { useWindowChrome } from '@/utils/windowChrome';
 
-const stylesheet = StyleSheet.create((theme, runtime) => ({
+const stylesheet = StyleSheet.create((theme) => ({
     container: {
         flex: 1,
         backgroundColor: theme.dark ? '#1E1E1E' : '#F5F5F5',
         borderWidth: StyleSheet.hairlineWidth,
         borderColor: theme.colors.divider,
+    },
+    /** macOS shell: the sidebar is the window ground with no card or edge. */
+    macContainer: {
+        backgroundColor: 'transparent',
+        borderWidth: 0,
     },
     header: {
         height: 56,
@@ -30,10 +34,64 @@ const stylesheet = StyleSheet.create((theme, runtime) => ({
         paddingHorizontal: 16,
         gap: 8,
     },
+    macHeader: {
+        height: 40,
+    },
     headerText: {
         flex: 1,
         minWidth: 0,
         justifyContent: 'center',
+    },
+    macNewChatRow: {
+        height: 32,
+        marginTop: 6,
+        marginLeft: 6,
+        marginRight: 8,
+        paddingLeft: 6,
+        paddingRight: 10,
+        borderRadius: 6,
+        flexDirection: 'row',
+        alignItems: 'center',
+        gap: 8,
+    },
+    macNewChatLabel: {
+        fontSize: 13,
+        lineHeight: 16,
+        color: theme.colors.textSecondary,
+        ...Typography.ui('medium'),
+    },
+    macFooter: {
+        height: 40,
+        flexDirection: 'row',
+        alignItems: 'center',
+        paddingLeft: 6,
+        paddingRight: 6,
+        gap: 8,
+    },
+    macFooterAccount: {
+        flex: 1,
+        minWidth: 0,
+        height: 28,
+        paddingHorizontal: 6,
+        borderRadius: 6,
+        flexDirection: 'row',
+        alignItems: 'center',
+        gap: 6,
+    },
+    macAccountIcon: {
+        width: 20,
+        height: 20,
+        borderRadius: 10,
+    },
+    macAccountName: {
+        fontSize: 13,
+        lineHeight: 16,
+        color: theme.colors.textSecondary,
+        flexShrink: 1,
+        ...Typography.ui('medium'),
+    },
+    hoverFill: {
+        backgroundColor: theme.colors.surfaceRipple,
     },
     composeButton: {
         width: 32,
@@ -51,6 +109,10 @@ const stylesheet = StyleSheet.create((theme, runtime) => ({
         zIndex: 20,
         alignItems: 'flex-end',
         justifyContent: 'center',
+    },
+    macResizeHandle: {
+        top: 40,
+        width: 10,
     },
     accountButton: {
         flexDirection: 'row',
@@ -91,13 +153,15 @@ export const SidebarView = React.memo(() => {
     const styles = stylesheet;
     const { theme } = useUnistyles();
     const safeArea = useSafeAreaInsets();
-    const windowChrome = useWindowChrome();
-    const topInset = Platform.OS === 'macos' ? Math.max(safeArea.top, windowChrome.titlebarHeight) : safeArea.top;
     const router = useRouter();
     const profile = useProfile();
     const sidebar = useSidebar();
+    const isMacShell = Platform.OS === 'macos';
     const accountName = getDisplayName(profile) ?? t('sidebar.sessionsTitle');
     const headerTint = theme.dark ? '#8E8E93' : '#666666';
+    const [accountHovered, setAccountHovered] = React.useState(false);
+    const [composeHovered, setComposeHovered] = React.useState(false);
+    const [newChatHovered, setNewChatHovered] = React.useState(false);
     const widthRef = React.useRef(0);
     const dragStart = React.useRef(0);
     const webHandleRef = React.useRef<View>(null);
@@ -156,57 +220,133 @@ export const SidebarView = React.memo(() => {
         };
     }, []);
 
+    const headerAccountButton = (
+        <Pressable
+            onPress={() => router.push('/settings')}
+            style={({ pressed }) => [styles.accountButton, { opacity: pressed ? 0.6 : 1 }]}
+            accessibilityRole="button"
+            accessibilityLabel={t('tabs.settings')}
+        >
+            <Image
+                source={require('@/assets/images/icon-mac.png')}
+                contentFit="cover"
+                style={styles.accountIcon}
+            />
+            <Text style={[styles.accountName, { color: headerTint }]} numberOfLines={1}>{accountName}</Text>
+            <Ionicons name="chevron-down" size={12} color={theme.colors.textSecondary} />
+        </Pressable>
+    );
+    const headerComposeButton = (
+        <Pressable
+            testID="sidebar-new-chat"
+            onPress={() => router.push('/new')}
+            style={({ pressed }) => [styles.composeButton, { opacity: pressed ? 0.6 : 1 }]}
+            accessibilityRole="button"
+            accessibilityLabel={t('newSession.title')}
+        >
+            <Ionicons name="create-outline" size={18} color={headerTint} />
+        </Pressable>
+    );
 
     return (
         <View
             testID="sidebar"
             onLayout={(event) => { widthRef.current = event.nativeEvent.layout.width; }}
-            style={[styles.container, {
+            style={[styles.container, isMacShell && styles.macContainer, {
                 // Landscape is not "no safe area" on an iPad: its status bar and
                 // home indicator are still there. On an iPhone in landscape both
                 // are zero, so the same insets do the right thing on each.
-                paddingTop: topInset,
+                paddingTop: isMacShell ? 0 : safeArea.top,
                 paddingLeft: safeArea.left,
                 paddingRight: safeArea.right,
                 paddingBottom: safeArea.bottom,
             }]}
         >
-            <View style={styles.header}>
-                <View style={styles.headerText}>
-                    <Pressable
-                        onPress={() => router.push('/settings')}
-                        style={({ pressed }) => [styles.accountButton, { opacity: pressed ? 0.6 : 1 }]}
-                        accessibilityRole="button"
-                        accessibilityLabel={t('tabs.settings')}
-                    >
-                        <Image
-                            source={require('@/assets/images/icon-mac.png')}
-                            contentFit="cover"
-                            style={styles.accountIcon}
-                        />
-                        <Text style={[styles.accountName, { color: headerTint }]} numberOfLines={1}>{accountName}</Text>
-                        <Ionicons name="chevron-down" size={12} color={theme.colors.textSecondary} />
-                    </Pressable>
-                    <View style={styles.statusRow}>
-                        <ChannelIcons />
+            {isMacShell ? (
+                <View style={styles.macHeader} />
+            ) : (
+                <View style={styles.header}>
+                    <View style={styles.headerText}>
+                        {headerAccountButton}
+                        <View style={styles.statusRow}>
+                            <ChannelIcons />
+                        </View>
                     </View>
+                    {headerComposeButton}
                 </View>
-                <Pressable
-                    testID="sidebar-new-chat"
-                    onPress={() => router.push('/new')}
-                    style={({ pressed }) => [styles.composeButton, { opacity: pressed ? 0.6 : 1 }]}
-                    accessibilityRole="button"
-                    accessibilityLabel={t('newSession.title')}
-                >
-                    <Ionicons name="create-outline" size={18} color={headerTint} />
-                </Pressable>
-            </View>
+            )}
 
             <View style={styles.body}>
+                {isMacShell ? (
+                    <Pressable
+                        testID="sidebar-new-chat"
+                        onPress={() => router.push('/new')}
+                        onHoverIn={() => setNewChatHovered(true)}
+                        onHoverOut={() => setNewChatHovered(false)}
+                        style={({ pressed }) => [
+                            styles.macNewChatRow,
+                            newChatHovered && styles.hoverFill,
+                            { opacity: pressed ? 0.6 : 1 },
+                        ]}
+                        accessibilityRole="button"
+                        accessibilityLabel={t('sidebar.newChat')}
+                        {...(isMacShell ? { tooltip: t('sidebar.newChat') } : {})}
+                    >
+                        <Ionicons
+                            name="add-outline"
+                            size={16}
+                            color={newChatHovered ? theme.colors.text : theme.colors.textSecondary}
+                        />
+                        <Text
+                            numberOfLines={1}
+                            style={[
+                                styles.macNewChatLabel,
+                                newChatHovered && { color: theme.colors.text },
+                            ]}
+                        >
+                            {t('sidebar.newChat')}
+                        </Text>
+                    </Pressable>
+                ) : null}
                 <View style={styles.list}>
                     <MainView variant="sidebar" />
                 </View>
             </View>
+
+            {isMacShell ? (
+                <View style={styles.macFooter}>
+                    <Pressable
+                        onPress={() => router.push('/settings')}
+                        onHoverIn={() => setAccountHovered(true)}
+                        onHoverOut={() => setAccountHovered(false)}
+                        style={({ pressed }) => [
+                            styles.macFooterAccount,
+                            accountHovered && styles.hoverFill,
+                            { opacity: pressed ? 0.6 : 1 },
+                        ]}
+                        accessibilityRole="button"
+                        accessibilityLabel={t('tabs.settings')}
+                        {...(isMacShell ? { tooltip: t('tabs.settings') } : {})}
+                    >
+                        <Image
+                            source={require('@/assets/images/icon-mac.png')}
+                            contentFit="cover"
+                            style={styles.macAccountIcon}
+                        />
+                        <Text
+                            numberOfLines={1}
+                            style={[
+                                styles.macAccountName,
+                                accountHovered && { color: theme.colors.text },
+                            ]}
+                        >
+                            {accountName}
+                        </Text>
+                        <Ionicons name="chevron-down" size={11} color={theme.colors.textSecondary} />
+                    </Pressable>
+                    <ChannelIcons />
+                </View>
+            ) : null}
 
             {Platform.OS === 'web' ? (
                 <View
@@ -216,7 +356,13 @@ export const SidebarView = React.memo(() => {
                 />
             ) : (
                 <GestureDetector gesture={resize}>
-                    <View testID="sidebar-resize" style={styles.resizeHandle} />
+                    <View
+                        testID="sidebar-resize"
+                        style={[
+                            styles.resizeHandle,
+                            isMacShell && styles.macResizeHandle,
+                        ]}
+                    />
                 </GestureDetector>
             )}
         </View>

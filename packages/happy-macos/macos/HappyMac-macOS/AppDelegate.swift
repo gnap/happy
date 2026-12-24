@@ -75,14 +75,16 @@ struct WindowChromeConfigurator: NSViewRepresentable {
 }
 
 final class WindowChromeView: NSView {
-  private var titlebarDragMonitor: Any?
+  /// Matches Happy desktop's integrated 40pt title band; the native AppKit titlebar on current
+  /// macOS is 32pt, so we extend the bar and center the traffic lights in the extra height.
+  private static let titlebarHeight: CGFloat = 40
+  private static let trafficLightTop: CGFloat = 13
+  private var observers: [NSObjectProtocol] = []
 
   override func viewDidMoveToWindow() {
     super.viewDidMoveToWindow()
-    guard let window else {
-      removeTitlebarDragMonitor()
-      return
-    }
+    removeObservers()
+    guard let window else { return }
     var mask = window.styleMask
     if !mask.contains(.fullSizeContentView) {
       mask.insert(.fullSizeContentView)
@@ -93,63 +95,57 @@ final class WindowChromeView: NSView {
     window.titlebarSeparatorStyle = .none
     window.isMovableByWindowBackground = false
     window.backgroundColor = .windowBackgroundColor
-    installTitlebarDragMonitor(for: window)
+    adjustTrafficLights()
+    DispatchQueue.main.async { [weak self] in self?.adjustTrafficLights() }
+    let center = NotificationCenter.default
+    let names: [Notification.Name] = [
+      NSWindow.didResizeNotification,
+      NSWindow.didBecomeKeyNotification,
+      NSWindow.didExitFullScreenNotification,
+      NSWindow.didEndLiveResizeNotification,
+    ]
+    observers = names.map { name in
+      center.addObserver(forName: name, object: window, queue: .main) { [weak self] _ in
+        DispatchQueue.main.async { self?.adjustTrafficLights() }
+      }
+    }
   }
 
   deinit {
-    removeTitlebarDragMonitor()
+    removeObservers()
   }
 
-  /// The React root extends under the titlebar, so the top strip has no native titlebar view to
-  /// drag. Intercept mouse-downs in that strip and hand them to AppKit's window drag tracker,
-  /// leaving the traffic lights and fullscreen untouched.
-  private func installTitlebarDragMonitor(for window: NSWindow) {
-    guard titlebarDragMonitor == nil else { return }
-    titlebarDragMonitor = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown]) { [weak self, weak window] event in
-      guard let self, let window, event.window === window else { return event }
-      return self.handleTitlebarMouseDown(event, in: window) ? nil : event
+  private func removeObservers() {
+    let center = NotificationCenter.default
+    for observer in observers {
+      center.removeObserver(observer)
     }
+    observers.removeAll()
   }
 
-  private func removeTitlebarDragMonitor() {
-    if let monitor = titlebarDragMonitor {
-      NSEvent.removeMonitor(monitor)
-      titlebarDragMonitor = nil
+  private func adjustTrafficLights() {
+    guard let window, !window.styleMask.contains(.fullScreen) else { return }
+    guard let close = window.standardWindowButton(.closeButton),
+          let titlebar = close.superview,
+          let container = titlebar.superview else { return }
+    let targetHeight = Self.titlebarHeight
+    var containerFrame = container.frame
+    if abs(containerFrame.height - targetHeight) > 0.5 {
+      containerFrame.origin.y = containerFrame.maxY - targetHeight
+      containerFrame.size.height = targetHeight
+      container.frame = containerFrame
     }
-  }
-
-  /// True when a pointer location is in the custom titlebar strip and not on the traffic lights.
-  static func isTitlebarDragLocation(_ location: NSPoint, in window: NSWindow) -> Bool {
-    guard !window.styleMask.contains(.fullScreen) else { return false }
-    let titlebarHeight = max(0, window.frame.height - window.contentLayoutRect.height)
-    guard titlebarHeight > 0 else { return false }
-    guard location.y >= window.frame.height - titlebarHeight else { return false }
+    var titlebarFrame = titlebar.frame
+    if abs(titlebarFrame.height - targetHeight) > 0.5 {
+      titlebarFrame.size.height = targetHeight
+      titlebar.frame = titlebarFrame
+    }
     for buttonType in [NSWindow.ButtonType.closeButton, .miniaturizeButton, .zoomButton] {
-      if let button = window.standardWindowButton(buttonType) {
-        let frame = button.convert(button.bounds, to: nil)
-        if frame.contains(location) {
-          return false
-        }
+      guard let button = window.standardWindowButton(buttonType) else { continue }
+      if abs(button.frame.origin.y - Self.trafficLightTop) > 0.5 {
+        button.frame.origin.y = Self.trafficLightTop
       }
     }
-    return true
-  }
-
-  private func handleTitlebarMouseDown(_ event: NSEvent, in window: NSWindow) -> Bool {
-    guard Self.isTitlebarDragLocation(event.locationInWindow, in: window) else { return false }
-    if event.clickCount == 2 {
-      switch UserDefaults.standard.string(forKey: "AppleActionOnDoubleClick") {
-      case "Minimize":
-        window.miniaturize(nil)
-      case "None":
-        break
-      default:
-        window.performZoom(nil)
-      }
-    } else {
-      window.performDrag(with: event)
-    }
-    return true
   }
 }
 

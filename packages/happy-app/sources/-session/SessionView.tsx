@@ -14,6 +14,8 @@ import { layout } from '@/components/layout';
 import { ChatList } from '@/components/ChatList';
 import { ChatHeaderScrim } from '@/components/ChatHeaderScrim';
 import { WorktreeTabStrip, WORKTREE_TAB_STRIP_HEIGHT } from '@/components/WorktreeTabStrip';
+import { TitlebarIconButton } from '@/components/TitlebarIconButton';
+import { PanelIcon } from '@/components/PanelIcon';
 import { SessionInspector } from '@/components/SessionInspector';
 import { ActivityRailDrawer } from '@/components/ActivityRailDrawer';
 import { EmptyMessages } from '@/components/EmptyMessages';
@@ -39,6 +41,8 @@ import { tracking, trackMessageSent } from '@/track';
 import { isRunningOnMac } from '@/utils/platform';
 import { useDeviceType, useHasSidebar, useHeaderHeight, useIsLandscape, useIsTablet } from '@/utils/responsive';
 import { useSessionChannel } from '@/hooks/useSessionChannel';
+import { useSidebar } from '@/components/SidebarContext';
+import { macCollapsedRevealWidth, useWindowChrome } from '@/utils/windowChrome';
 import { formatPathRelativeToHome, getSessionAvatarId, getSessionName, useSessionStatus } from '@/utils/sessionUtils';
 import { resolveSessionModelIdentity } from '@/utils/sessionModelLabel';
 import { getActiveGoal } from '@/utils/goalUtils';
@@ -49,7 +53,7 @@ import { useEffect } from 'react';
 import { useRouter, useFocusEffect } from 'expo-router';
 import * as React from 'react';
 import { useMemo } from 'react';
-import { ActivityIndicator, Animated, Platform, Pressable, Text, View, PanResponder, useWindowDimensions } from 'react-native';
+import { ActivityIndicator, Animated, Platform, Pressable, StyleSheet, Text, View, PanResponder, useWindowDimensions } from 'react-native';
 import { Gesture, GestureDetector } from 'react-native-gesture-handler';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useUnistyles } from 'react-native-unistyles';
@@ -118,6 +122,9 @@ export const SessionView = React.memo((props: { id: string }) => {
     const waitingForFirstData = !isDataReady && !session;
     const { theme } = useUnistyles();
     const safeArea = useSafeAreaInsets();
+    const sidebar = useSidebar();
+    const windowChrome = useWindowChrome();
+    const isMacShell = Platform.OS === 'macos';
     const isLandscape = useIsLandscape();
     const deviceType = useDeviceType();
     const hasSidebar = useHasSidebar();
@@ -154,14 +161,43 @@ export const SessionView = React.memo((props: { id: string }) => {
     );
     const headerHeight = useHeaderHeight();
     const showWorktreeTabs = !hideHeader && sessionListGrouping === 'project' && checkoutLocation !== null && checkoutTabs.length > 0;
-    const tabStripHeight = showWorktreeTabs ? WORKTREE_TAB_STRIP_HEIGHT : 0;
+    const showInlineWorktreeTabs = showWorktreeTabs && !isMacShell;
+    const tabStripHeight = showInlineWorktreeTabs ? WORKTREE_TAB_STRIP_HEIGHT : 0;
+    const macTabStrip = React.useMemo(() => (
+        showWorktreeTabs && isMacShell ? (
+            <WorktreeTabStrip
+                variant="titlebar"
+                tabs={checkoutTabsVisible}
+                selectedSessionId={sessionId}
+                checkoutId={checkoutId}
+                onSelect={openSessionInPlace}
+                onTabLongPress={requestArchiveTab}
+                onAdd={startSibling}
+                onAddLongPress={openComposer}
+                adding={showPendingSibling}
+            />
+        ) : null
+    ), [
+        showWorktreeTabs,
+        isMacShell,
+        checkoutTabsVisible,
+        sessionId,
+        checkoutId,
+        openSessionInPlace,
+        requestArchiveTab,
+        startSibling,
+        openComposer,
+        showPendingSibling,
+    ]);
     /**
      * Landscape on an iPhone reports a zero top safe area — the notch is on the
      * side — while the compact status bar still draws its clock across the top.
      * Reserve enough for it so the conversation header's title starts under the
      * time instead of through it.
      */
-    const headerTopInset = isLandscape ? Math.max(safeArea.top, 20) : safeArea.top;
+    const headerTopInset = isMacShell
+        ? 0
+        : (isLandscape ? Math.max(safeArea.top, 20) : safeArea.top);
     const realtimeStatus = useRealtimeStatus();
     const isTablet = useIsTablet();
     const showActivityRail = useActivityRailVisible();
@@ -238,6 +274,36 @@ export const SessionView = React.memo((props: { id: string }) => {
     const [activityDrawerOpen, setActivityDrawerOpen] = React.useState(false);
     const activityDrawerAvailable = Platform.OS === 'ios' && !activityRailShown;
     const railToggleVisible = !!session && (showActivityRail || activityDrawerAvailable);
+    const activityToggleActive = activityRailShown || (activityDrawerAvailable && activityDrawerOpen);
+    const handleActivityTogglePress = React.useCallback(() => {
+        if (showActivityRail) {
+            setActivityRailOpen((open) => !open);
+        } else {
+            setActivityDrawerOpen((open) => !open);
+        }
+    }, [setActivityRailOpen, showActivityRail]);
+    const titlebarActionsActive = isMacShell && showWorktreeTabs;
+    const titlebarActivityButton = React.useMemo(() => (
+        railToggleVisible ? (
+            <TitlebarIconButton
+                testID="session-activity-toggle"
+                accessibilityLabel={t('session.activityPanel')}
+                onPress={handleActivityTogglePress}
+                icon={(
+                    <PanelIcon
+                        kind={activityToggleActive ? 'panel-collapse' : 'panel-expand'}
+                        size={16}
+                        color={theme.colors.header.tint}
+                    />
+                )}
+            />
+        ) : null
+    ), [
+        railToggleVisible,
+        handleActivityTogglePress,
+        activityToggleActive,
+        theme.colors.header.tint,
+    ]);
     /**
      * The drawer's reveal target is a strip at the right edge of the session content. The body is
      * inset by the landscape safe area, so the visible content edge is where an edge gesture can
@@ -356,6 +422,28 @@ export const SessionView = React.memo((props: { id: string }) => {
         };
     }, [session, sessionUsage?.model, sessionUsage?.modelKey, sessionUsage?.contextModel, waitingForFirstData, sessionId, router, isSessionOnline, sessionRuntime?.phase, sessionChannel, checkoutLocation, checkoutGitStatus]);
 
+    const macCardRim = theme.dark ? 'rgba(255, 255, 255, 0.07)' : 'rgba(0, 0, 0, 0.08)';
+    const macCollapsedTabsInset = isMacShell ? macCollapsedRevealWidth(windowChrome) : 0;
+    const macTabBar = isMacShell && showWorktreeTabs ? (
+        <View
+            style={{
+                height: 40,
+                flexDirection: 'row',
+                alignItems: 'stretch',
+                borderBottomWidth: StyleSheet.hairlineWidth,
+                borderBottomColor: theme.colors.divider,
+                paddingLeft: sidebar?.isCollapsed ? macCollapsedTabsInset : 0,
+            }}
+        >
+            <View style={{ flex: 1, minWidth: 0 }}>{macTabStrip}</View>
+            {titlebarActivityButton ? (
+                <View style={{ alignItems: 'center', justifyContent: 'center', paddingRight: 8 }}>
+                    {titlebarActivityButton}
+                </View>
+            ) : null}
+        </View>
+    ) : null;
+
     const conversationColumn = (
         <View style={{ flex: 1, minWidth: 0 }}>
             {/* Header - always shown on desktop/Mac, hidden in landscape mode only on actual phones */}
@@ -375,16 +463,11 @@ export const SessionView = React.memo((props: { id: string }) => {
                 >
                     <ChatHeaderView
                         {...headerProps}
-                        rightActions={railToggleVisible ? (
+                        hideSidebarToggle={Platform.OS === 'macos'}
+                        rightActions={!titlebarActionsActive && railToggleVisible ? (
                             <Pressable
                                 testID="session-activity-toggle"
-                                onPress={() => {
-                                    if (showActivityRail) {
-                                        setActivityRailOpen((open) => !open);
-                                    } else {
-                                        setActivityDrawerOpen((open) => !open);
-                                    }
-                                }}
+                                onPress={handleActivityTogglePress}
                                 hitSlop={12}
                                 accessibilityRole="button"
                                 accessibilityLabel={t('session.activityPanel')}
@@ -395,22 +478,28 @@ export const SessionView = React.memo((props: { id: string }) => {
                                     justifyContent: 'center',
                                 }}
                             >
-                                <Octicons
-                                    name={(activityRailShown || (activityDrawerAvailable && activityDrawerOpen))
-                                        ? 'sidebar-collapse'
-                                        : 'sidebar-expand'}
-                                    size={20}
-                                    color={theme.colors.header.tint}
-                                    style={{
-                                        opacity: (activityRailShown || (activityDrawerAvailable && activityDrawerOpen)) ? 1 : 0.55,
-                                        transform: [{ scaleX: -1 }],
-                                    }}
-                                />
+                                {Platform.OS === 'macos' ? (
+                                    <PanelIcon
+                                        kind={activityToggleActive ? 'panel-collapse' : 'panel-expand'}
+                                        size={16}
+                                        color={theme.colors.header.tint}
+                                    />
+                                ) : (
+                                    <Octicons
+                                        name={activityToggleActive ? 'sidebar-collapse' : 'sidebar-expand'}
+                                        size={20}
+                                        color={theme.colors.header.tint}
+                                        style={{
+                                            opacity: activityToggleActive ? 1 : 0.55,
+                                            transform: [{ scaleX: -1 }],
+                                        }}
+                                    />
+                                )}
                             </Pressable>
                         ) : undefined}
                         onBackPress={() => router.back()}
                     />
-                    {showWorktreeTabs && (
+                    {showInlineWorktreeTabs && (
                         <WorktreeTabStrip
                             tabs={checkoutTabsVisible}
                             selectedSessionId={sessionId}
@@ -492,7 +581,7 @@ export const SessionView = React.memo((props: { id: string }) => {
             session={session}
             width={fillHeight ? layout.activityRailWidth : railWidth}
             fillHeight={fillHeight}
-            topInset={safeArea.top}
+            topInset={isMacShell ? 0 : safeArea.top}
             tasks={session.agentState?.backgroundTasks ?? null}
             subagents={session.agentState?.subagents ?? null}
             goal={getActiveGoal(session)}
@@ -503,7 +592,48 @@ export const SessionView = React.memo((props: { id: string }) => {
 
     // Wide layouts keep the rail as a real column. On iOS without that room, the same rail
     // becomes a drawer that follows a left swipe from the right edge and dims the conversation.
-    const sessionBody = activityRailShown && session ? (
+    const sessionBody = isMacShell ? (
+        <View style={{ flex: 1, flexDirection: 'row' }}>
+            <View
+                style={{
+                    flex: 1,
+                    minWidth: 0,
+                    flexDirection: 'column',
+                    borderRadius: 10,
+                    borderWidth: StyleSheet.hairlineWidth,
+                    borderColor: macCardRim,
+                    backgroundColor: theme.colors.surface,
+                    overflow: 'hidden',
+                }}
+            >
+                {macTabBar}
+                {conversationColumn}
+            </View>
+            {activityRailShown && session ? (
+                <>
+                    <View
+                        testID="activity-rail-resize"
+                        style={{ width: 8, alignSelf: 'stretch', zIndex: 10 }}
+                        {...railResize.panHandlers}
+                    />
+                    <View
+                        style={{
+                            width: railWidth,
+                            flexGrow: 0,
+                            flexShrink: 0,
+                            borderRadius: 10,
+                            borderWidth: StyleSheet.hairlineWidth,
+                            borderColor: macCardRim,
+                            backgroundColor: theme.dark ? '#1D1D1D' : '#FAFAFA',
+                            overflow: 'hidden',
+                        }}
+                    >
+                        {renderInspector(false)}
+                    </View>
+                </>
+            ) : null}
+        </View>
+    ) : activityRailShown && session ? (
         <View style={{ flex: 1, flexDirection: 'row' }}>
             {conversationColumn}
             {Platform.OS === 'web' ? (

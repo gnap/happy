@@ -1,11 +1,13 @@
 import * as React from 'react';
-import { ActivityIndicator, Pressable, ScrollView, View } from 'react-native';
+import { ActivityIndicator, Platform, Pressable, ScrollView, View, useWindowDimensions } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import { useRouter } from 'expo-router';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { Text } from '@/components/StyledText';
 import { Typography } from '@/constants/Typography';
 import { t } from '@/text';
+import { useTitlebarInteractiveRect } from '@/hooks/useTitlebarInteractiveRect';
+import { useSidebar } from '@/components/SidebarContext';
 import { layout } from '@/components/layout';
 import { SessionActivityRail } from '@/components/SessionActivityRail';
 import { DiffText } from '@/components/diff/DiffText';
@@ -104,6 +106,15 @@ export function SessionInspector({
         setTab('diff');
     }, []);
 
+    const macCard = Platform.OS === 'macos' && !fillHeight;
+    const sidebar = useSidebar();
+    const window = useWindowDimensions();
+    const tabsRef = React.useRef<View>(null);
+    const publishTabsRect = useTitlebarInteractiveRect(
+        macCard,
+        tabsRef,
+        `${window.width},${window.height},${sidebar?.isCollapsed ?? false},${sidebar?.width ?? 0},${width}`,
+    );
     return (
         <View
             testID="session-inspector"
@@ -112,10 +123,16 @@ export function SessionInspector({
                 fillHeight
                     ? styles.rootFill
                     : { width, flexBasis: width },
-                topInset > 0 ? { paddingTop: topInset } : null,
+                macCard && styles.rootMacCard,
+                topInset > 0 && !macCard ? { paddingTop: topInset } : null,
             ]}
         >
-            <View testID="session-inspector-tabs" style={styles.tabs}>
+            <View
+                ref={tabsRef}
+                testID="session-inspector-tabs"
+                onLayout={publishTabsRect}
+                style={[styles.tabs, macCard && styles.tabsMacCard]}
+            >
                 {TABS.map((entry) => {
                     const selected = entry.key === tab;
                     return (
@@ -126,7 +143,7 @@ export function SessionInspector({
                             accessibilityState={{ selected }}
                             accessibilityLabel={t(entry.labelKey)}
                             onPress={() => setTab(entry.key)}
-                            style={[styles.tab, selected ? styles.tabSelected : null]}
+                            style={[styles.tab, macCard && styles.tabMacCard, selected ? styles.tabSelected : null]}
                         >
                             <Ionicons
                                 name={entry.icon}
@@ -135,7 +152,7 @@ export function SessionInspector({
                             />
                             <Text
                                 numberOfLines={1}
-                                style={[styles.tabLabel, selected ? styles.tabLabelSelected : null]}
+                                style={[styles.tabLabel, macCard && styles.tabLabelMacCard, selected ? styles.tabLabelSelected : null]}
                             >
                                 {t(entry.labelKey)}
                             </Text>
@@ -444,11 +461,18 @@ const styles = StyleSheet.create((theme) => ({
         flexShrink: 1,
         width: '100%',
     },
+    rootMacCard: {
+        borderLeftWidth: 0,
+        backgroundColor: 'transparent',
+    },
     tabs: {
         flexDirection: 'row',
         alignItems: 'stretch',
         borderBottomWidth: StyleSheet.hairlineWidth,
         borderBottomColor: theme.colors.divider,
+    },
+    tabsMacCard: {
+        height: 40,
     },
     tab: {
         flex: 1,
@@ -459,6 +483,13 @@ const styles = StyleSheet.create((theme) => ({
         borderBottomWidth: 2,
         borderBottomColor: 'transparent',
     },
+    tabMacCard: {
+        flex: 0,
+        flexDirection: 'row',
+        gap: 5,
+        paddingVertical: 0,
+        paddingHorizontal: 7,
+    },
     tabSelected: {
         borderBottomColor: theme.colors.text,
     },
@@ -467,6 +498,10 @@ const styles = StyleSheet.create((theme) => ({
         lineHeight: 13,
         color: theme.colors.textSecondary,
         ...Typography.ui('medium'),
+    },
+    tabLabelMacCard: {
+        fontSize: 13,
+        lineHeight: 18,
     },
     tabLabelSelected: {
         color: theme.colors.text,

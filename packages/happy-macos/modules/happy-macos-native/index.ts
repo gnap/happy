@@ -51,6 +51,8 @@ export type HappyMacOSNativeModule = {
 
     // Window shell geometry
     getWindowChrome(): WindowChromeMetrics;
+    /** JSON array of {x,y,width,height} in window top-left coordinates that should not start a drag. */
+    setTitlebarInteractiveRects(json: string): void;
 
     // Keychain-backed secure storage
     secureStoreGet(key: string): Promise<string | null>;

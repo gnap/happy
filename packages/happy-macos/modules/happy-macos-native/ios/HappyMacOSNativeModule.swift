@@ -60,6 +60,7 @@ public final class HappyMacOSNativeModule: Module {
       self.notificationDelegate.owner = self
       DispatchQueue.main.async {
         UNUserNotificationCenter.current().delegate = self.notificationDelegate
+        HappyMacTitlebarDragController.shared.install()
       }
     }
 
@@ -67,6 +68,7 @@ public final class HappyMacOSNativeModule: Module {
 
     Function("getWindowChrome") { () -> [String: Any] in
       self.onMain {
+        HappyMacTitlebarDragController.shared.install()
         guard let window = NSApp.keyWindow ?? NSApp.mainWindow ?? NSApp.windows.first(where: { $0.isVisible }) else {
           return ["titlebarHeight": 0.0, "trafficLightRight": 0.0, "fullScreen": false]
         }
@@ -86,6 +88,12 @@ public final class HappyMacOSNativeModule: Module {
           "trafficLightRight": Double(trafficLightRight),
           "fullScreen": fullScreen,
         ]
+      }
+    }
+
+    Function("setTitlebarInteractiveRects") { (json: String) in
+      self.onMain {
+        HappyMacTitlebarDragController.shared.setInteractiveRects(json: json)
       }
     }
 
@@ -458,5 +466,96 @@ public final class HappyMacOSNativeModule: Module {
       "alertEnabled": settings.alertSetting == .enabled,
       "badgeEnabled": settings.badgeSetting == .enabled,
     ]
+  }
+}
+
+
+// MARK: - Titlebar drag
+
+/// Handles dragging the hidden-titlebar window from the area React draws under the traffic lights.
+/// It lives in the native module so the module can also publish which titlebar rectangles belong
+/// to React controls (chat tabs, future titlebar buttons) and must receive clicks instead of
+/// starting a window drag.
+private final class HappyMacTitlebarDragController {
+  static let shared = HappyMacTitlebarDragController()
+
+  private var monitor: Any?
+  // Coordinates are from the top-left of the window content, matching RN measureInWindow.
+  private var interactiveRectsFromTop: [CGRect] = []
+
+  func install() {
+    guard monitor == nil else { return }
+    monitor = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown]) { [weak self] event in
+      guard let self, let window = event.window else { return event }
+      return self.handleTitlebarMouseDown(event, in: window) ? nil : event
+    }
+  }
+
+  func setInteractiveRects(json: String) {
+    guard let data = json.data(using: .utf8),
+          let raw = try? JSONSerialization.jsonObject(with: data) as? [[String: Any]] else {
+      interactiveRectsFromTop = []
+      return
+    }
+    interactiveRectsFromTop = raw.compactMap { entry in
+      guard let x = (entry["x"] as? NSNumber)?.doubleValue,
+            let y = (entry["y"] as? NSNumber)?.doubleValue,
+            let width = (entry["width"] as? NSNumber)?.doubleValue,
+            let height = (entry["height"] as? NSNumber)?.doubleValue else {
+        return nil
+      }
+      return CGRect(x: x, y: y, width: width, height: height)
+    }
+  }
+
+  /// True when a pointer location is in the custom titlebar strip, clear of the traffic lights,
+  /// and outside any interactive React rectangle.
+  static func isTitlebarDragLocation(
+    _ location: NSPoint,
+    in window: NSWindow,
+    interactiveRectsFromTop: [CGRect]
+  ) -> Bool {
+    guard window.styleMask.contains(.fullSizeContentView) else { return false }
+    guard !window.styleMask.contains(.fullScreen) else { return false }
+    let titlebarHeight = max(40, window.frame.height - window.contentLayoutRect.height)
+    guard titlebarHeight > 0 else { return false }
+    for buttonType in [NSWindow.ButtonType.closeButton, .miniaturizeButton, .zoomButton] {
+      if let button = window.standardWindowButton(buttonType) {
+        let frame = button.convert(button.bounds, to: nil)
+        if frame.contains(location) {
+          return false
+        }
+      }
+    }
+    let pointFromTop = NSPoint(x: location.x, y: window.frame.height - location.y)
+    guard pointFromTop.y >= 0, pointFromTop.y <= titlebarHeight else { return false }
+    for rect in interactiveRectsFromTop where rect.contains(pointFromTop) {
+      return false
+    }
+    return true
+  }
+
+  private func handleTitlebarMouseDown(_ event: NSEvent, in window: NSWindow) -> Bool {
+    guard !window.isSheet else { return false }
+    guard Self.isTitlebarDragLocation(
+      event.locationInWindow,
+      in: window,
+      interactiveRectsFromTop: interactiveRectsFromTop
+    ) else {
+      return false
+    }
+    if event.clickCount == 2 {
+      switch UserDefaults.standard.string(forKey: "AppleActionOnDoubleClick") {
+      case "Minimize":
+        window.miniaturize(nil)
+      case "None":
+        break
+      default:
+        window.performZoom(nil)
+      }
+    } else {
+      window.performDrag(with: event)
+    }
+    return true
   }
 }
