@@ -1,5 +1,5 @@
 import * as React from 'react';
-import { Modal, Pressable, ScrollView, Text, View, useWindowDimensions } from 'react-native';
+import { Modal, Platform, Pressable, ScrollView, Text, View, useWindowDimensions } from 'react-native';
 import { BlurView } from 'expo-blur';
 import { Ionicons } from '@expo/vector-icons';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
@@ -65,7 +65,7 @@ export const NewSessionTargetMenu = React.memo(function NewSessionTargetMenu(pro
                     />
                     <View
                         pointerEvents="none"
-                        style={[StyleSheet.absoluteFill, { backgroundColor: theme.dark ? 'rgba(30,30,30,0.82)' : 'rgba(250,250,250,0.82)' }]}
+                        style={[StyleSheet.absoluteFill, { backgroundColor: Platform.OS === 'macos' ? theme.colors.surface : theme.dark ? 'rgba(30,30,30,0.82)' : 'rgba(250,250,250,0.82)' }]}
                     />
                     {props.title ? (
                         <Text style={styles.title}>{props.title.toUpperCase()}</Text>

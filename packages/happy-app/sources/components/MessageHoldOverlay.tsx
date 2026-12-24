@@ -1,5 +1,5 @@
 import * as React from 'react';
-import { Modal, Pressable, ScrollView, Text, TextInput, View, useWindowDimensions } from 'react-native';
+import { Modal, Platform, Pressable, ScrollView, Text, TextInput, View, useWindowDimensions } from 'react-native';
 import { Image } from 'expo-image';
 import { BlurView } from 'expo-blur';
 import * as Clipboard from 'expo-clipboard';
@@ -161,7 +161,7 @@ export const MessageHoldOverlay = React.memo(function MessageHoldOverlay(props: 
                         />
                         <View
                             pointerEvents="none"
-                            style={[StyleSheet.absoluteFill, { backgroundColor: theme.dark ? 'rgba(30,30,30,0.78)' : 'rgba(250,250,250,0.78)' }]}
+                            style={[StyleSheet.absoluteFill, { backgroundColor: Platform.OS === 'macos' ? theme.colors.surface : theme.dark ? 'rgba(30,30,30,0.78)' : 'rgba(250,250,250,0.78)' }]}
                         />
                         <Pressable
                             testID="message-copy-action"

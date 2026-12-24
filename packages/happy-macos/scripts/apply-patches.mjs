@@ -392,6 +392,268 @@ patch(
     },
 );
 
+// react-native-macos ships the Fabric Modal host implementation only for
+// UIKit (`#if !TARGET_OS_OSX`), so on the macOS New Architecture every `<Modal>`
+// creates a native component view with no implementation and throws from
+// completeWork (menus/menus-overlays render blank or crash). Provide a small
+// AppKit modal: keep the React children in an overlay NSView pinned above the
+// window's content view, and relay the window size into the Modal shadow node
+// so its root lays out to the window instead of the screen.
+patch(
+    'node_modules/react-native-macos/React/Fabric/Mounting/ComponentViews/Modal/RCTModalHostViewComponentView.mm',
+    'macEnsureOverlay',
+    (source) => {
+        if (source.includes('macEnsureOverlay')) {
+            return source;
+        }
+        const ivarAnchor = `  BOOL _modalInPresentation;
+}`;
+        const ivarReplacement = `  BOOL _modalInPresentation;
+#if TARGET_OS_OSX // [macOS]
+  NSView *_macOverlay;
+  __weak NSView *_macHostView;
+  BOOL _macOverlayAttached;
+  BOOL _macVisible;
+  BOOL _macTransparent;
+  CGSize _macLastScreenSize;
+#endif // [macOS]
+}`;
+        if (!source.includes(ivarAnchor)) {
+            throw new Error('Unexpected RCTModalHostViewComponentView ivar shape');
+        }
+        let next = source.replace(ivarAnchor, ivarReplacement);
+
+        const tailAnchor = `#endif // [macOS]
+
+@end`;
+        const macImplementation = `#endif // [macOS]
+
+#if TARGET_OS_OSX // [macOS]
++ (ComponentDescriptorProvider)componentDescriptorProvider
+{
+  return concreteComponentDescriptorProvider<ModalHostViewComponentDescriptor>();
+}
+
+- (instancetype)initWithFrame:(CGRect)frame
+{
+  if ((self = [super initWithFrame:frame])) {
+    _props = ModalHostViewShadowNode::defaultSharedProps();
+    self.hidden = YES;
+    self.wantsLayer = YES;
+    self.layer.backgroundColor = NSColor.clearColor.CGColor;
+  }
+  return self;
+}
+
+- (void)dealloc
+{
+  [[NSNotificationCenter defaultCenter] removeObserver:self];
+}
+
+- (NSView *)macEnsureOverlay
+{
+  if (!_macOverlay) {
+    NSView *overlay = [[NSView alloc] initWithFrame:NSZeroRect];
+    overlay.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
+    overlay.wantsLayer = YES;
+    overlay.layer.backgroundColor = NSColor.clearColor.CGColor;
+    _macOverlay = overlay;
+  }
+  return _macOverlay;
+}
+
+- (void)macUpdateScreenSize
+{
+  if (!_state || !self.window || !self.window.contentView) {
+    return;
+  }
+  CGSize size = self.window.contentView.bounds.size;
+  if (size.width <= 0 || size.height <= 0) {
+    return;
+  }
+  if (CGSizeEqualToSize(size, _macLastScreenSize)) {
+    return;
+  }
+  _macLastScreenSize = size;
+  auto newState = ModalHostViewState{RCTSizeFromCGSize(size)};
+  _state->updateState(std::move(newState));
+}
+
+- (void)macDetachOverlay
+{
+  [[NSNotificationCenter defaultCenter] removeObserver:self name:NSViewFrameDidChangeNotification object:_macHostView];
+  if (_macOverlayAttached) {
+    CALayer *overlayLayer = _macOverlay.layer;
+    if (overlayLayer.superlayer != nil) {
+      [overlayLayer removeFromSuperlayer];
+    }
+    [_macOverlay removeFromSuperview];
+  }
+  _macOverlayAttached = NO;
+  _macHostView = nil;
+}
+
+- (void)macSyncPresentation
+{
+  BOOL shouldPresent = _macVisible && self.window != nil && self.window.contentView != nil;
+  if (!shouldPresent) {
+    if (_macOverlayAttached || _macHostView != nil) {
+      [self macDetachOverlay];
+    }
+    return;
+  }
+
+  NSView *host = self.window.contentView;
+  NSView *overlay = [self macEnsureOverlay];
+  overlay.layer.backgroundColor = (_macTransparent ? NSColor.clearColor : NSColor.whiteColor).CGColor;
+
+  if (_macOverlayAttached && _macHostView == host && overlay.superview == host) {
+    if (!CGRectEqualToRect(overlay.frame, host.bounds)) {
+      overlay.frame = host.bounds;
+      if (overlay.layer.superlayer != nil) {
+        overlay.layer.frame = host.bounds;
+      }
+    }
+    [self macUpdateScreenSize];
+    return;
+  }
+
+  [[NSNotificationCenter defaultCenter] removeObserver:self name:NSViewFrameDidChangeNotification object:_macHostView];
+  CALayer *oldLayer = overlay.layer;
+  if (oldLayer.superlayer != nil) {
+    [oldLayer removeFromSuperlayer];
+  }
+  [overlay removeFromSuperview];
+  overlay.frame = host.bounds;
+  [host addSubview:overlay positioned:NSWindowAbove relativeTo:nil];
+  // SwiftUI's hosting view owns contentView's layer and does not put newly added
+  // raw AppKit subviews into its layer tree automatically. Attach the overlay's
+  // backing layer explicitly (AppKit keeps the subview order for hit testing).
+  if (overlay.layer != nil && overlay.layer.superlayer == nil && host.layer != nil) {
+    overlay.layer.frame = host.bounds;
+    overlay.layer.zPosition = 9999;
+    [host.layer addSublayer:overlay.layer];
+  }
+  _macOverlayAttached = YES;
+  _macHostView = host;
+  host.postsFrameChangedNotifications = YES;
+  [[NSNotificationCenter defaultCenter] addObserver:self
+                                           selector:@selector(macHostFrameDidChange:)
+                                               name:NSViewFrameDidChangeNotification
+                                             object:host];
+  [self macUpdateScreenSize];
+}
+
+- (void)macHostFrameDidChange:(NSNotification *)notification
+{
+  if (_macOverlay && _macHostView) {
+    _macOverlay.frame = _macHostView.bounds;
+    if (_macOverlay.layer.superlayer != nil) {
+      _macOverlay.layer.frame = _macHostView.bounds;
+    }
+  }
+  [self macUpdateScreenSize];
+}
+
+- (void)didMoveToWindow
+{
+  [super didMoveToWindow];
+  [self macSyncPresentation];
+}
+
+- (void)updateProps:(const Props::Shared &)props oldProps:(const Props::Shared &)oldProps
+{
+  const auto &newProps = static_cast<const ModalHostViewProps &>(*props);
+  _macVisible = newProps.visible;
+  _macTransparent = newProps.transparent;
+  [super updateProps:props oldProps:oldProps];
+  [self macSyncPresentation];
+}
+
+- (void)updateState:(const facebook::react::State::Shared &)state
+           oldState:(const facebook::react::State::Shared &)oldState
+{
+  _state = std::static_pointer_cast<const ModalHostViewShadowNode::ConcreteState>(state);
+  [self macUpdateScreenSize];
+}
+
+- (void)mountChildComponentView:(RCTUIView<RCTComponentViewProtocol> *)childComponentView index:(NSInteger)index
+{
+  NSView *overlay = [self macEnsureOverlay];
+  NSInteger count = (NSInteger)overlay.subviews.count;
+  NSInteger clamped = MAX(0, MIN(index, count));
+  if (clamped >= count) {
+    [overlay addSubview:childComponentView];
+  } else {
+    [overlay addSubview:childComponentView positioned:NSWindowBelow relativeTo:overlay.subviews[clamped]];
+  }
+}
+
+- (void)unmountChildComponentView:(RCTUIView<RCTComponentViewProtocol> *)childComponentView index:(NSInteger)index
+{
+  [childComponentView removeFromSuperview];
+}
+
+- (void)prepareForRecycle
+{
+  [super prepareForRecycle];
+  _state.reset();
+  _macVisible = NO;
+  _macTransparent = NO;
+  _macLastScreenSize = CGSizeZero;
+  [self macDetachOverlay];
+  CALayer *recycleLayer = _macOverlay.layer;
+  if (recycleLayer.superlayer != nil) {
+    [recycleLayer removeFromSuperlayer];
+  }
+  [_macOverlay removeFromSuperview];
+  _macOverlay = nil;
+}
+#endif // [macOS]
+
+@end`;
+        if (!next.includes(tailAnchor)) {
+            throw new Error('Unexpected RCTModalHostViewComponentView tail shape');
+        }
+        return next.replace(tailAnchor, macImplementation);
+    },
+);
+
+// expo-sqlite defaults its database directory to DocumentDirectory/SQLite on
+// Apple platforms. On macOS that is TCC-protected for the same reason as MMKV:
+// an ad-hoc rebuild loses the grant and the first open blocks on the prompt.
+// Put the cache in Application Support too.
+patch(
+    'node_modules/expo-sqlite/ios/SQLiteModule.swift',
+    'applicationSupportDirectory',
+    (source) => {
+        if (source.includes('applicationSupportDirectory')) {
+            return source;
+        }
+        const block = `      #if os(tvOS)
+      return appContext?.config.cacheDirectory?.appendingPathComponent("SQLite").standardized.path
+      #else
+      return appContext?.config.documentDirectory?.appendingPathComponent("SQLite").standardized.path
+      #endif`;
+        if (!source.includes(block)) {
+            throw new Error('Unexpected expo-sqlite defaultDatabaseDirectory shape');
+        }
+        return source.replace(
+            block,
+            `      #if os(macOS)
+      let support = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first!
+      let directory = support.appendingPathComponent("HappyMac").appendingPathComponent("SQLite")
+      try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+      return directory.standardized.path
+      #elseif os(tvOS)
+      return appContext?.config.cacheDirectory?.appendingPathComponent("SQLite").standardized.path
+      #else
+      return appContext?.config.documentDirectory?.appendingPathComponent("SQLite").standardized.path
+      #endif`,
+        );
+    },
+);
+
 // react-native-unistyles ships an iOS-only NativePlatform implementation.
 // Add a small NSWindow/NSApp platform and compile the shared Nitro core for macOS.
 patch(
@@ -436,6 +698,44 @@ patch(
         #else
         throw PlatformError.UnsupportedPlatform
         #endif`,
+        );
+    },
+);
+
+// MMKV defaults its store to ~/Documents/mmkv on Apple platforms. macOS treats
+// Documents as TCC-protected, so an ad-hoc development rebuild loses the grant
+// and the first synchronous MMKV open blocks on the pending permission prompt
+// (the app launches to a white window). Keep the store in Application Support,
+// beside secure-store.json, where the app always has access.
+patch(
+    'node_modules/react-native-mmkv/ios/MmkvPlatformContextModule.mm',
+    'NSApplicationSupportDirectory',
+    (source) => {
+        if (source.includes('NSApplicationSupportDirectory')) {
+            return source;
+        }
+        const block = `#if TARGET_OS_TV
+  NSArray* paths = NSSearchPathForDirectoriesInDomains(NSCachesDirectory, NSUserDomainMask, YES);
+#else
+  NSArray* paths = NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES);
+#endif`;
+        if (!source.includes(block)) {
+            throw new Error('Unexpected react-native-mmkv platform context shape');
+        }
+        return source.replace(
+            block,
+            `#if TARGET_OS_OSX
+  NSArray* paths = NSSearchPathForDirectoriesInDomains(NSApplicationSupportDirectory, NSUserDomainMask, YES);
+  NSString* supportPath = (NSString*)[paths firstObject];
+  if (supportPath.length > 0) {
+    NSString* appSupport = [supportPath stringByAppendingPathComponent:@"HappyMac"];
+    return [appSupport stringByAppendingPathComponent:@"mmkv"];
+  }
+#elif TARGET_OS_TV
+  NSArray* paths = NSSearchPathForDirectoriesInDomains(NSCachesDirectory, NSUserDomainMask, YES);
+#else
+  NSArray* paths = NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES);
+#endif`,
         );
     },
 );

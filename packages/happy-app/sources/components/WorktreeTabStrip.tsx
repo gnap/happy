@@ -526,10 +526,11 @@ export const WorktreeTabStrip = React.memo(({
                                     >
                                         {isTitlebar ? (
                                             <View style={styles.desktopTabIcon}>
-                                                <Ionicons
-                                                    name="chatbubble-outline"
-                                                    size={16}
-                                                    color={selected || hoveredTabId === chat.session.id ? theme.colors.text : theme.colors.textSecondary}
+                                                <HarnessIcon
+                                                    flavor={chat.session.metadata?.flavor}
+                                                    size={14}
+                                                    muted={!selected}
+                                                    testID={`worktree-tab-harness-${chat.session.id}`}
                                                 />
                                             </View>
                                         ) : (
