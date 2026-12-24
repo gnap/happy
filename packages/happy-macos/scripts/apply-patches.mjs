@@ -204,9 +204,11 @@ patch(
 );
 
 // RN macOS's forked VirtualizedList assumes the native ScrollView inverts
-// inverted lists, but the Fabric ScrollView no longer does that; apply the same
-// scale transforms as iOS so FlatList inversion, offset 0, and list headers/
-// footers keep their documented visual positions.
+// inverted lists, but the Fabric ScrollView no longer does that. Apply the same
+// scale transforms as iOS; the native patch below turns the ScrollView's
+// vertical scaleY(-1) into flipped document coordinates and drops the per-cell
+// flips, so AppKit hit testing and scrolling stay aligned and text layers keep
+// rendering while the list scrolls.
 patch(
     'node_modules/@react-native-macos/virtualized-lists/Lists/VirtualizedList.js',
     'macOS uses scale inversion for FlatList',
@@ -401,16 +403,47 @@ patch(
 // so its root lays out to the window instead of the screen.
 patch(
     'node_modules/react-native-macos/React/Fabric/Mounting/ComponentViews/Modal/RCTModalHostViewComponentView.mm',
-    'macEnsureOverlay',
+    'macOverlayModalTouchHandler',
     (source) => {
-        if (source.includes('macEnsureOverlay')) {
+        if (source.includes('macOverlayModalTouchHandler')) {
             return source;
+        }
+        let next = source;
+        // If an older revision of this patch is present, peel it back to the
+        // original iOS implementation before regenerating it below.
+        const oldImplStart = next.indexOf(
+            '\n#if TARGET_OS_OSX // [macOS]\n+ (ComponentDescriptorProvider)componentDescriptorProvider\n{\n  return concreteComponentDescriptorProvider<ModalHostViewComponentDescriptor>();',
+        );
+        if (oldImplStart !== -1) {
+            const oldEndMarker = '#endif // [macOS]\n\n@end';
+            const oldEnd = next.indexOf(oldEndMarker, oldImplStart);
+            if (oldEnd === -1) {
+                throw new Error('Unexpected existing macOS Modal implementation shape');
+            }
+            next = next.slice(0, oldImplStart) + '\n@end' + next.slice(oldEnd + oldEndMarker.length);
+        }
+        // Strip the extra ivars an older revision added so the block below can
+        // install them again with the touch handler.
+        next = next.replace(
+            /  BOOL _modalInPresentation;\n#if TARGET_OS_OSX \/\/ \[macOS\][\s\S]*?#endif \/\/ \[macOS\]\n}/,
+            '  BOOL _modalInPresentation;\n}',
+        );
+        if (!next.includes('#import <React/RCTSurfaceTouchHandler.h>')) {
+            const importAnchor = '#import "RCTFabricModalHostViewController.h"';
+            if (!next.includes(importAnchor)) {
+                throw new Error('Unexpected RCTModalHostViewComponentView imports');
+            }
+            next = next.replace(
+                importAnchor,
+                `${importAnchor}\n#import <React/RCTSurfaceTouchHandler.h>`,
+            );
         }
         const ivarAnchor = `  BOOL _modalInPresentation;
 }`;
         const ivarReplacement = `  BOOL _modalInPresentation;
 #if TARGET_OS_OSX // [macOS]
   NSView *_macOverlay;
+  RCTSurfaceTouchHandler *_macTouchHandler;
   __weak NSView *_macHostView;
   BOOL _macOverlayAttached;
   BOOL _macVisible;
@@ -418,10 +451,10 @@ patch(
   CGSize _macLastScreenSize;
 #endif // [macOS]
 }`;
-        if (!source.includes(ivarAnchor)) {
+        if (!next.includes(ivarAnchor)) {
             throw new Error('Unexpected RCTModalHostViewComponentView ivar shape');
         }
-        let next = source.replace(ivarAnchor, ivarReplacement);
+        next = next.replace(ivarAnchor, ivarReplacement);
 
         const tailAnchor = `#endif // [macOS]
 
@@ -429,6 +462,7 @@ patch(
         const macImplementation = `#endif // [macOS]
 
 #if TARGET_OS_OSX // [macOS]
+// macOverlayModalTouchHandler
 + (ComponentDescriptorProvider)componentDescriptorProvider
 {
   return concreteComponentDescriptorProvider<ModalHostViewComponentDescriptor>();
@@ -447,6 +481,9 @@ patch(
 
 - (void)dealloc
 {
+  if (_macOverlay && _macTouchHandler) {
+    [_macTouchHandler detachFromView:_macOverlay];
+  }
   [[NSNotificationCenter defaultCenter] removeObserver:self];
 }
 
@@ -457,6 +494,11 @@ patch(
     overlay.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
     overlay.wantsLayer = YES;
     overlay.layer.backgroundColor = NSColor.clearColor.CGColor;
+    // Modal children live outside the React surface view, so the surface's
+    // touch handler does not see them. Attach one to the overlay so AppKit
+    // gestures reach the Fabric component views mounted there.
+    _macTouchHandler = [RCTSurfaceTouchHandler new];
+    [_macTouchHandler attachToView:overlay];
     _macOverlay = overlay;
   }
   return _macOverlay;
@@ -602,6 +644,10 @@ patch(
   _macTransparent = NO;
   _macLastScreenSize = CGSizeZero;
   [self macDetachOverlay];
+  if (_macOverlay && _macTouchHandler) {
+    [_macTouchHandler detachFromView:_macOverlay];
+  }
+  _macTouchHandler = nil;
   CALayer *recycleLayer = _macOverlay.layer;
   if (recycleLayer.superlayer != nil) {
     [recycleLayer removeFromSuperlayer];
@@ -755,6 +801,331 @@ for (const rel of [
         console.log(`[patches] guarded for iOS: ${rel}`);
     }
 }
+
+// AppKit hit-tests, tracks the pointer and scrolls in view coordinates that ignore
+// layer transforms, so an inverted FlatList cannot be flipped with scaleY(-1) as on
+// iOS. Its ScrollView takes that transform as a signal instead: the document view
+// lays content out from the bottom, and each cell's own scaleY(-1) is suppressed.
+// (Ported from microsoft/react-native-macos#3148.)
+patch(
+    'node_modules/react-native-macos/React/Fabric/Mounting/ComponentViews/ScrollView/RCTScrollViewComponentView.mm',
+    'RCTNativeInversionPatch',
+    (source) => {
+        if (source.includes('RCTNativeInversionPatch')) {
+            return source;
+        }
+        let next = source;
+
+        const interfaceAnchor = '@interface RCTScrollViewComponentView () <';
+        if (!next.includes(interfaceAnchor)) {
+            throw new Error('Unexpected RCTScrollViewComponentView interface shape');
+        }
+        next = next.replace(
+            interfaceAnchor,
+            `#if TARGET_OS_OSX // [macOS]
+// RCTNativeInversionPatch
+// AppKit works out where a view's layer goes, flipped or not, when the view's frame is set.
+static void RCTRelayoutLayer(RCTPlatformView *view)
+{
+  NSPoint origin = view.frame.origin;
+  [view setFrameOrigin:NSMakePoint(origin.x + 1, origin.y)];
+  [view setFrameOrigin:origin];
+}
+
+// The document view, which counts from the bottom while the list is inverted.
+@interface RCTScrollViewContainerView : RCTUIView
+@property (nonatomic, assign) BOOL inverted;
+@end
+
+@implementation RCTScrollViewContainerView
+
+- (BOOL)isFlipped
+{
+  return !_inverted;
+}
+
+- (void)setInverted:(BOOL)inverted
+{
+  _inverted = inverted;
+  RCTRelayoutLayer(self);
+  for (RCTPlatformView *subview in self.subviews) {
+    RCTRelayoutLayer(subview);
+  }
+}
+
+@end
+#endif // macOS]
+
+${interfaceAnchor}`,
+        );
+
+        const ivarAnchor = `@implementation RCTScrollViewComponentView {
+  ScrollViewShadowNode::ConcreteState::Shared _state;`;
+        if (!next.includes(ivarAnchor)) {
+            throw new Error('Unexpected RCTScrollViewComponentView ivar shape');
+        }
+        next = next.replace(
+            ivarAnchor,
+            `@implementation RCTScrollViewComponentView {
+#if TARGET_OS_OSX // [macOS]
+  BOOL _isInverted;
+#endif // macOS]
+  ScrollViewShadowNode::ConcreteState::Shared _state;`,
+        );
+
+        const initOld = `    _containerView = [[RCTUIView alloc] initWithFrame:CGRectZero]; // [macOS]
+#if !TARGET_OS_OSX // [macOS]
+    [_scrollView addSubview:_containerView];
+#else // [macOS
+    // Force overlay scrollbar style to avoid layout issues with legacy scrollbars.`;
+        const initNew = `#if !TARGET_OS_OSX // [macOS]
+    _containerView = [[RCTUIView alloc] initWithFrame:CGRectZero];
+    [_scrollView addSubview:_containerView];
+#else // [macOS
+    _containerView = [[RCTScrollViewContainerView alloc] initWithFrame:CGRectZero];
+    // Force overlay scrollbar style to avoid layout issues with legacy scrollbars.`;
+        if (!next.includes(initOld)) {
+            throw new Error('Unexpected RCTScrollViewComponentView init shape');
+        }
+        next = next.replace(initOld, initNew);
+
+        const invertAnchor = `- (bool)isInverted
+{
+  // Look into the entry at position 2,2 to check if scaleY is applied`;
+        if (!next.includes(invertAnchor)) {
+            throw new Error('Unexpected RCTScrollViewComponentView isInverted shape');
+        }
+        next = next.replace(
+            invertAnchor,
+            `#if TARGET_OS_OSX // [macOS]
+// An inverted list gives its ScrollView scaleY(-1), as on iOS. Here the document view and the
+// content count from the bottom instead (see RCTViewComponentView's invertsSubviewsVertically),
+// so AppKit's scrolling, hit-testing and pointer tracking match what is drawn, and a content
+// offset still counts from the list's first item.
+- (void)setTransform3D:(CATransform3D)transform3D
+{
+  BOOL isInverted = CATransform3DEqualToTransform(transform3D, CATransform3DMakeScale(1, -1, 1));
+  [super setTransform3D:isInverted ? CATransform3DIdentity : transform3D];
+  [self applyInversion:isInverted];
+}
+
+- (void)applyInversion:(BOOL)isInverted
+{
+  if (_isInverted == isInverted) {
+    return;
+  }
+  _isInverted = isInverted;
+
+  CGPoint contentOffset = _scrollView.contentOffset;
+  ((RCTScrollViewContainerView *)_containerView).inverted = isInverted;
+  if ([_contentView isKindOfClass:[RCTViewComponentView class]]) {
+    ((RCTViewComponentView *)_contentView).invertsSubviewsVertically = isInverted;
+  }
+  // The clip view takes in its document's flippedness when the document is set. Scroll events
+  // sent while it is swapped carry offsets from part-way through, so send the settled one after.
+  _scrollView.documentView = nil;
+  _scrollView.documentView = _containerView;
+  _scrollView.contentOffset = contentOffset;
+  [self _forceDispatchNextScrollEvent];
+  [self scrollViewDidScroll:_scrollView];
+}
+#endif // macOS]
+
+${invertAnchor}`,
+        );
+
+        const mountOld = `- (void)mountChildComponentView:(RCTUIView<RCTComponentViewProtocol> *)childComponentView index:(NSInteger)index // [macOS]
+{
+  [_containerView insertSubview:childComponentView atIndex:index];
+  if (![childComponentView conformsToProtocol:@protocol(RCTCustomPullToRefreshViewProtocol)]) {
+    _contentView = childComponentView;
+  }
+}
+
+- (void)unmountChildComponentView:(RCTUIView<RCTComponentViewProtocol> *)childComponentView index:(NSInteger)index // [macOS]
+{
+  [childComponentView removeFromSuperview];
+  if (![childComponentView conformsToProtocol:@protocol(RCTCustomPullToRefreshViewProtocol)] &&
+      _contentView == childComponentView) {
+    _contentView = nil;
+  }
+}`;
+        const mountNew = `- (void)mountChildComponentView:(RCTUIView<RCTComponentViewProtocol> *)childComponentView index:(NSInteger)index // [macOS]
+{
+  [_containerView insertSubview:childComponentView atIndex:index];
+  if (![childComponentView conformsToProtocol:@protocol(RCTCustomPullToRefreshViewProtocol)]) {
+    _contentView = childComponentView;
+#if TARGET_OS_OSX // [macOS]
+    if ([childComponentView isKindOfClass:[RCTViewComponentView class]]) {
+      ((RCTViewComponentView *)childComponentView).invertsSubviewsVertically = _isInverted;
+    }
+#endif // macOS]
+  }
+}
+
+- (void)unmountChildComponentView:(RCTUIView<RCTComponentViewProtocol> *)childComponentView index:(NSInteger)index // [macOS]
+{
+#if TARGET_OS_OSX // [macOS]
+  if ([childComponentView isKindOfClass:[RCTViewComponentView class]]) {
+    ((RCTViewComponentView *)childComponentView).invertsSubviewsVertically = NO;
+  }
+#endif // macOS]
+  [childComponentView removeFromSuperview];
+  if (![childComponentView conformsToProtocol:@protocol(RCTCustomPullToRefreshViewProtocol)] &&
+      _contentView == childComponentView) {
+    _contentView = nil;
+  }
+}`;
+        if (!next.includes(mountOld)) {
+            throw new Error('Unexpected RCTScrollViewComponentView mount shape');
+        }
+        next = next.replace(mountOld, mountNew);
+
+        return next;
+    },
+);
+
+// Companion state for native inverted ScrollView content (microsoft/react-native-macos#3148).
+patch(
+    'node_modules/react-native-macos/React/Fabric/Mounting/ComponentViews/View/RCTViewComponentView.h',
+    'invertsSubviewsVertically',
+    (source) => {
+        if (source.includes('invertsSubviewsVertically')) {
+            return source;
+        }
+        const anchor = `- (facebook::react::DataTransfer)dataTransferForPasteboard:(NSPasteboard *)pasteboard;
+#endif // macOS]`;
+        if (!source.includes(anchor)) {
+            throw new Error('Unexpected RCTViewComponentView header shape');
+        }
+        return source.replace(
+            anchor,
+            `- (facebook::react::DataTransfer)dataTransferForPasteboard:(NSPasteboard *)pasteboard;
+
+/*
+ * Lays the subviews out from the bottom, for an inverted ScrollView's content. A subview's own
+ * scaleY(-1), which an inverted list gives each cell, is then left off.
+ */
+@property (nonatomic, assign) BOOL invertsSubviewsVertically;
+#endif // macOS]`,
+        );
+    },
+);
+
+patch(
+    'node_modules/react-native-macos/React/Fabric/Mounting/ComponentViews/View/RCTViewComponentView.mm',
+    'RCTInvertedSubviewsPatch',
+    (source) => {
+        if (source.includes('RCTInvertedSubviewsPatch')) {
+            return source;
+        }
+        let next = source;
+
+        const ivarOld = `  NSTrackingArea *_trackingArea;
+  BOOL _allowsVibrancy;
+#endif // macOS]`;
+        const ivarNew = `  NSTrackingArea *_trackingArea;
+  BOOL _allowsVibrancy;
+  CATransform3D _requestedTransform3D;
+#endif // macOS]`;
+        if (!next.includes(ivarOld)) {
+            throw new Error('Unexpected RCTViewComponentView ivar shape');
+        }
+        next = next.replace(ivarOld, ivarNew);
+
+        const initOld = `    _allowsVibrancy = NO;
+    self.mouseDownCanMoveWindow = YES;`;
+        const initNew = `    _allowsVibrancy = NO;
+    _requestedTransform3D = CATransform3DIdentity;
+    self.mouseDownCanMoveWindow = YES;`;
+        if (!next.includes(initOld)) {
+            throw new Error('Unexpected RCTViewComponentView init shape');
+        }
+        next = next.replace(initOld, initNew);
+
+        const moveOld = `- (void)viewDidMoveToWindow
+{
+  [self updateClipViewBoundsObserverIfNeeded];
+  [super viewDidMoveToWindow];
+}`;
+        if (!next.includes(moveOld)) {
+            throw new Error('Unexpected RCTViewComponentView viewDidMoveToWindow shape');
+        }
+        next = next.replace(
+            moveOld,
+            `${moveOld}
+
+#pragma mark - Inverted ScrollView content
+
+// RCTInvertedSubviewsPatch
+// AppKit hit-tests, tracks the pointer and scrolls in view coordinates, which leave out layer
+// transforms, so an inverted list can't be flipped with scaleY(-1) as on iOS. Its ScrollView lays
+// the content out from the bottom instead (RCTScrollViewComponentView), and the cells' flips are
+// left off. The flips stay in the props, so layout and measurement see what iOS sees.
+
+static BOOL RCTIsVerticalFlip(CATransform3D transform)
+{
+  return CATransform3DEqualToTransform(transform, CATransform3DMakeScale(1, -1, 1));
+}
+
+// AppKit works out where a view's layer goes, flipped or not, when the view's frame is set.
+static void RCTRelayoutLayer(RCTPlatformView *view)
+{
+  NSPoint origin = view.frame.origin;
+  [view setFrameOrigin:NSMakePoint(origin.x + 1, origin.y)];
+  [view setFrameOrigin:origin];
+}
+
+- (BOOL)isFlipped
+{
+  return !_invertsSubviewsVertically;
+}
+
+- (CATransform3D)transform3DForSuperview
+{
+  BOOL isInvertedCell = RCTIsVerticalFlip(_requestedTransform3D) &&
+      [self.superview isKindOfClass:[RCTViewComponentView class]] &&
+      ((RCTViewComponentView *)self.superview).invertsSubviewsVertically;
+  return isInvertedCell ? CATransform3DIdentity : _requestedTransform3D;
+}
+
+- (void)applyTransform3DForSuperview
+{
+  if (RCTIsVerticalFlip(_requestedTransform3D)) {
+    [super setTransform3D:[self transform3DForSuperview]];
+  }
+}
+
+- (void)setTransform3D:(CATransform3D)transform3D
+{
+  _requestedTransform3D = transform3D;
+  [super setTransform3D:[self transform3DForSuperview]];
+}
+
+- (void)setInvertsSubviewsVertically:(BOOL)invertsSubviewsVertically
+{
+  if (_invertsSubviewsVertically == invertsSubviewsVertically) {
+    return;
+  }
+  _invertsSubviewsVertically = invertsSubviewsVertically;
+  RCTRelayoutLayer(self);
+  for (RCTPlatformView *subview in self.subviews) {
+    if ([subview isKindOfClass:[RCTViewComponentView class]]) {
+      [(RCTViewComponentView *)subview applyTransform3DForSuperview];
+    }
+    RCTRelayoutLayer(subview);
+  }
+}
+
+- (void)viewDidMoveToSuperview
+{
+  [super viewDidMoveToSuperview];
+  [self applyTransform3DForSuperview];
+}`,
+        );
+        return next;
+    },
+);
 
 const unistylesMacSource = path.join(root, 'patches', 'unistyles', 'NativePlatform+macos.swift');
 const unistylesMacTarget = path.join(root, 'node_modules', 'react-native-unistyles', 'ios', 'NativePlatform+macos.swift');
