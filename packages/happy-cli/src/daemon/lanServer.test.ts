@@ -2066,3 +2066,172 @@ describe('lanServer machine metadata route', () => {
         }
     });
 });
+
+const HAPPY_SESSION: LanSessionSummary = {
+    happySessionId: 'happy-1',
+    tag: 'happy-tag',
+    sessionUid: 'happy-uid',
+    directory: '/work/happy',
+    agent: 'happy-agent',
+    startedBy: 'daemon',
+    isAlive: true,
+};
+
+type SseEvent = { id?: string; event: string; data: string };
+
+async function openAgentWireSse(
+    path: string,
+    token: string,
+    headers: Record<string, string> = {},
+) {
+    const controller = new AbortController();
+    const res = await fetch(url(path), {
+        headers: { authorization: `Bearer ${token}`, ...headers },
+        signal: controller.signal,
+    });
+    const reader = res.body!.getReader();
+    const decoder = new TextDecoder();
+    let buffer = '';
+    const next = async (): Promise<SseEvent> => {
+        for (;;) {
+            const boundary = buffer.indexOf('\n\n');
+            if (boundary !== -1) {
+                const raw = buffer.slice(0, boundary);
+                buffer = buffer.slice(boundary + 2);
+                const event: SseEvent = { event: 'message', data: '' };
+                const data: string[] = [];
+                let hasField = false;
+                for (const line of raw.split('\n')) {
+                    if (line.startsWith('id:')) { event.id = line.slice(3).trim(); hasField = true; }
+                    else if (line.startsWith('event:')) { event.event = line.slice(6).trim(); hasField = true; }
+                    else if (line.startsWith('data:')) { data.push(line.slice(5).trimStart()); hasField = true; }
+                }
+                if (!hasField) continue; // retry / keepalive comment
+                event.data = data.join('\n');
+                return event;
+            }
+            const { done, value } = await reader.read();
+            if (done) throw new Error('sse ended');
+            buffer += decoder.decode(value, { stream: true });
+        }
+    };
+    return {
+        res,
+        next,
+        close: async () => {
+            controller.abort();
+            try { await reader.cancel(); } catch { /* already closed */ }
+        },
+    };
+}
+
+describe('lanServer agentwire SSE', () => {
+    it('requires a token and restricts the stream to happy-agent sessions', async () => {
+        SESSIONS.push(HAPPY_SESSION);
+        try {
+            await start();
+            const token = await getToken();
+            expect((await fetch(url('/agentwire/v1/sessions/happy-1/events'))).status).toBe(401);
+            expect((await fetch(url('/agentwire/v1/sessions/sess-1/events'), authorized(token))).status).toBe(403);
+            expect((await fetch(url('/agentwire/v1/sessions/missing/events'), authorized(token))).status).toBe(404);
+        } finally {
+            SESSIONS.pop();
+        }
+    });
+
+    it('streams matching happy-agent frames with ids and keeps legacy snapshots out', async () => {
+        SESSIONS.push(HAPPY_SESSION);
+        snapshot = [
+            { event: 'update', payload: { id: 'lan-1', seq: 0, body: { t: 'update-session', id: 'sess-1' }, createdAt: 1 } },
+            { event: 'update', payload: { id: 'lan-2', seq: 0, body: { t: 'update-session', id: 'happy-1' }, createdAt: 2 } },
+        ];
+        try {
+            await start();
+            const token = await getToken();
+            const sse = await openAgentWireSse('/agentwire/v1/sessions/happy-tag/events', token);
+            try {
+                expect(sse.res.status).toBe(200);
+                expect(sse.res.headers.get('content-type')).toContain('text/event-stream');
+                expect(sse.res.headers.get('cache-control')).toContain('no-cache');
+                expect(sse.res.headers.get('x-accel-buffering')).toBe('no');
+                expect(sse.res.headers.get('access-control-allow-origin')).toBe('*');
+
+                const ready = await sse.next();
+                expect(ready.event).toBe('ready');
+                expect(JSON.parse(ready.data)).toMatchObject({
+                    v: 1,
+                    protocol: 'agentwire-sse-v1',
+                    sessionId: 'happy-1',
+                    cursor: 0,
+                    resumed: false,
+                });
+
+                const snap = await sse.next();
+                expect(snap.event).toBe('update');
+                expect(snap.id).toBeUndefined();
+                expect(JSON.parse(snap.data).body.id).toBe('happy-1');
+
+                // A legacy session event never reaches a happy-agent subscriber, and the next
+                // matching event proves the filter rather than merely the ordering.
+                server!.broadcast('update', { id: 'lan-3', seq: 0, body: { t: 'update-session', id: 'sess-1' }, createdAt: 3 });
+                server!.broadcast('update', { id: 'lan-4', seq: 0, body: { t: 'update-session', id: 'happy-1' }, createdAt: 4 });
+                const firstLive = await sse.next();
+                expect(firstLive).toMatchObject({ id: '1', event: 'update' });
+                expect(JSON.parse(firstLive.data).body.id).toBe('happy-1');
+
+                server!.broadcast('update', { id: 'lan-5', seq: 0, body: { t: 'update-session', id: 'sess-1' }, createdAt: 5 });
+                server!.broadcast('delivered', { sessionId: 'happy-uid', localId: 'local-1', delivered: true });
+                const secondLive = await sse.next();
+                expect(secondLive).toMatchObject({ id: '2', event: 'delivered' });
+                expect(JSON.parse(secondLive.data)).toEqual({ sessionId: 'happy-uid', localId: 'local-1', delivered: true });
+            } finally {
+                await sse.close();
+            }
+        } finally {
+            snapshot = [];
+            SESSIONS.pop();
+        }
+    });
+
+    it('resumes from Last-Event-ID and resyncs when the replay window evicted the cursor', async () => {
+        SESSIONS.push(HAPPY_SESSION);
+        snapshot = [];
+        try {
+            await start();
+            const token = await getToken();
+            const first = await openAgentWireSse('/agentwire/v1/sessions/happy-1/events', token);
+            expect((await first.next()).event).toBe('ready');
+            server!.broadcast('update', { id: 'lan-1', seq: 0, body: { t: 'update-session', id: 'happy-1', rev: 1 }, createdAt: 1 });
+            expect(await first.next()).toMatchObject({ id: '1', event: 'update' });
+            await first.close();
+
+            server!.broadcast('update', { id: 'lan-2', seq: 0, body: { t: 'update-session', id: 'happy-1', rev: 2 }, createdAt: 2 });
+            const resumed = await openAgentWireSse('/agentwire/v1/sessions/happy-1/events', token, { 'last-event-id': '1' });
+            try {
+                const ready = await resumed.next();
+                expect(JSON.parse(ready.data)).toMatchObject({ cursor: 2, resumed: true });
+                expect(await resumed.next()).toMatchObject({ id: '2', event: 'update' });
+                server!.broadcast('update', { id: 'lan-3', seq: 0, body: { t: 'update-session', id: 'happy-1', rev: 3 }, createdAt: 3 });
+                expect(await resumed.next()).toMatchObject({ id: '3', event: 'update' });
+            } finally {
+                await resumed.close();
+            }
+
+            for (let rev = 4; rev <= 270; rev++) {
+                server!.broadcast('update', { id: `lan-${rev}`, seq: 0, body: { t: 'update-session', id: 'happy-1', rev }, createdAt: rev });
+            }
+            const resynced = await openAgentWireSse('/agentwire/v1/sessions/happy-1/events', token, { 'last-event-id': '1' });
+            try {
+                const ready = JSON.parse((await resynced.next()).data);
+                expect(ready).toMatchObject({ cursor: 270, resumed: false, reason: 'cursor_expired' });
+                server!.broadcast('update', { id: 'lan-271', seq: 0, body: { t: 'update-session', id: 'happy-1', rev: 271 }, createdAt: 271 });
+                expect(await resynced.next()).toMatchObject({ id: '271', event: 'update' });
+            } finally {
+                await resynced.close();
+            }
+        } finally {
+            snapshot = [];
+            SESSIONS.pop();
+        }
+    });
+});

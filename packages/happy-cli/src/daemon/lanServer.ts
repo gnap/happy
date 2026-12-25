@@ -597,6 +597,82 @@ export type LanServerHandle = {
   stop: () => Promise<void>;
 };
 
+/** Version of the Happy Harness-only SSE path; additive beside the legacy LAN protocol. */
+export const AGENTWIRE_SSE_PROTOCOL = 'agentwire-sse-v1';
+
+/** Bounded replay window per happy-agent session, used by Last-Event-ID reconnects. */
+const AGENTWIRE_HISTORY_MAX_EVENTS = 256;
+const AGENTWIRE_HISTORY_MAX_BYTES = 1024 * 1024;
+/** Bound the Node response buffer for a slow SSE reader; it reconnects and resumes from cursor. */
+const AGENTWIRE_MAX_BUFFERED_BYTES = 1024 * 1024;
+const AGENTWIRE_MAX_SUBSCRIBERS = 64;
+const AGENTWIRE_KEEPALIVE_MS = 15_000;
+
+type AgentWireBufferedEvent = {
+  readonly seq: number;
+  readonly event: string;
+  readonly data: string;
+};
+
+type AgentWireStreamState = {
+  /** Last sequence number allocated for this session; 0 when nothing has been emitted yet. */
+  seq: number;
+  readonly history: AgentWireBufferedEvent[];
+  bytes: number;
+  /** Earliest sequence number that may still be replayed; larger than 1 after eviction. */
+  droppedBefore: number;
+};
+
+type AgentWireSubscriber = {
+  readonly sessionKey: string;
+  readonly aliases: Set<string>;
+  readonly write: (chunk: string) => void;
+  closed: boolean;
+  readonly close: () => void;
+  readonly heartbeat: ReturnType<typeof setInterval>;
+};
+
+function agentWireSessionAliases(summary: LanSessionSummary): string[] {
+  return [
+    summary.happySessionId,
+    summary.serverSessionId,
+    summary.sessionUid,
+    summary.tag,
+  ].filter((value): value is string => typeof value === 'string' && value.length > 0);
+}
+
+/**
+ * The stable key for one happy-agent session across server id assignments. The CLI tag is
+ * owned by this machine for the session's whole life; the uid is the stable lineage name.
+ */
+function agentWireSessionKey(summary: LanSessionSummary, fallback: string): string {
+  return summary.tag ?? summary.sessionUid ?? summary.happySessionId ?? summary.serverSessionId ?? fallback;
+}
+
+function findAgentWireSummary(sessions: LanSessionSummary[], sessionId: string): LanSessionSummary | undefined {
+  return sessions.find((candidate) => (
+    candidate.agent === 'happy-agent'
+    && (
+      candidate.happySessionId === sessionId
+      || candidate.serverSessionId === sessionId
+      || candidate.sessionUid === sessionId
+      || candidate.tag === sessionId
+    )
+  ));
+}
+
+function agentWireEventSessionId(event: string, payload: unknown): string | null {
+  if (!payload || typeof payload !== 'object') return null;
+  const record = payload as Record<string, unknown>;
+  if (typeof record.sessionId === 'string' && record.sessionId.length > 0) return record.sessionId;
+  if (event === 'update' && record.body && typeof record.body === 'object') {
+    const body = record.body as Record<string, unknown>;
+    if (typeof body.id === 'string' && body.id.length > 0) return body.id;
+  }
+  if (typeof record.id === 'string' && record.id.length > 0) return record.id;
+  return null;
+}
+
 type NonceRecord = { issuedAt: number; expiresAt: number };
 type RateRecord = { count: number; windowStart: number };
 
@@ -635,7 +711,7 @@ const CORS_HEADERS: Record<string, string> = {
   'access-control-allow-origin': '*',
   'access-control-allow-methods': 'GET, POST, OPTIONS',
   'access-control-allow-headers':
-    'authorization, content-type, x-happy-client-version, x-happy-proof-nonce, x-happy-proof-at, x-happy-proof-signature',
+    'authorization, content-type, last-event-id, x-happy-client-version, x-happy-proof-nonce, x-happy-proof-at, x-happy-proof-signature',
   'access-control-max-age': '600',
 };
 
@@ -653,6 +729,64 @@ export async function startLanServer(opts: LanServerOptions): Promise<LanServerH
    * authenticated channel, so there is no short-lived credential to sniff or expire.
    */
   const subscribers = new Set<WebSocket>();
+  /**
+   * Happy Harness-only SSE readers. Separate from the LAN websocket subscribers so the new
+   * AgentWire path cannot change the legacy event shape, and every frame is filtered to a single
+   * happy-agent session.
+   */
+  const agentWireSubscribers = new Set<AgentWireSubscriber>();
+  /** Per-session event sequence and bounded replay buffer, kept across SSE reconnects. */
+  const agentWireStreams = new Map<string, AgentWireStreamState>();
+
+  const agentWireStreamFor = (sessionKey: string): AgentWireStreamState => {
+    let state = agentWireStreams.get(sessionKey);
+    if (!state) {
+      state = { seq: 0, history: [], bytes: 0, droppedBefore: 1 };
+      agentWireStreams.set(sessionKey, state);
+    }
+    return state;
+  };
+
+  const sendAgentWireData = (
+    subscriber: AgentWireSubscriber,
+    event: string,
+    data: string,
+    id?: number,
+  ): void => {
+    if (subscriber.closed) return;
+    subscriber.write(`${id === undefined ? '' : `id: ${String(id)}\n`}event: ${event}\ndata: ${data}\n\n`);
+  };
+
+  const sendAgentWireEvent = (
+    subscriber: AgentWireSubscriber,
+    event: string,
+    payload: unknown,
+    id?: number,
+  ): void => {
+    sendAgentWireData(subscriber, event, JSON.stringify(payload), id);
+  };
+
+  const rememberAgentWireEvent = (
+    state: AgentWireStreamState,
+    seq: number,
+    event: string,
+    data: string,
+  ): void => {
+    // A single frame too large to replay is still delivered live, but a later reconnect cannot
+    // claim a contiguous cursor across it. Recording the gap makes the next reconnect resync.
+    if (data.length > AGENTWIRE_HISTORY_MAX_BYTES) {
+      state.droppedBefore = Math.max(state.droppedBefore, seq + 1);
+      return;
+    }
+    state.history.push({ seq, event, data });
+    state.bytes += data.length;
+    while (state.history.length > AGENTWIRE_HISTORY_MAX_EVENTS || state.bytes > AGENTWIRE_HISTORY_MAX_BYTES) {
+      const evicted = state.history.shift();
+      if (!evicted) break;
+      state.bytes -= evicted.data.length;
+      state.droppedBefore = Math.max(state.droppedBefore, evicted.seq + 1);
+    }
+  };
 
   /**
    * Pushes one event to every live reader, in the same envelope shape the server's socket uses.
@@ -660,16 +794,44 @@ export async function startLanServer(opts: LanServerOptions): Promise<LanServerH
    * what let the App route this to the same handler the server channel feeds.
    */
   const broadcast = (event: string, payload: unknown): void => {
-    if (subscribers.size === 0) {
-      return;
-    }
-    const frame = JSON.stringify({ event, payload });
-    for (const socket of subscribers) {
-      // 1 = OPEN. A socket mid-close is skipped rather than throwing out of the daemon's
-      // session-event handler, which is on a session's forwarding path.
-      if (socket.readyState === 1) {
-        socket.send(frame);
+    if (subscribers.size > 0) {
+      const frame = JSON.stringify({ event, payload });
+      for (const socket of subscribers) {
+        // 1 = OPEN. A socket mid-close is skipped rather than throwing out of the daemon's
+        // session-event handler, which is on a session's forwarding path.
+        if (socket.readyState === 1) {
+          socket.send(frame);
+        }
       }
+    }
+    // Until a Happy Harness SSE reader has connected even once, do not scan the session list on
+    // every legacy broadcast: this path must cost nothing when AgentWire is unused.
+    if (agentWireSubscribers.size === 0 && agentWireStreams.size === 0) return;
+    const sessionId = agentWireEventSessionId(event, payload);
+    if (sessionId === null) return;
+
+    const sessions = opts.getSessions();
+    const summary = findAgentWireSummary(sessions, sessionId);
+    // A session that is gone from the list can still have a removal/update event, as long as a
+    // subscriber already proved it is a happy-agent session by alias. Otherwise only the current
+    // happy-agent summaries are eligible for this path.
+    const fallbackSubscriber = summary
+      ? undefined
+      : [...agentWireSubscribers].find((candidate) => candidate.aliases.has(sessionId));
+    if (!summary && !fallbackSubscriber) return;
+
+    const sessionKey = summary
+      ? agentWireSessionKey(summary, sessionId)
+      : fallbackSubscriber!.sessionKey;
+    const state = agentWireStreamFor(sessionKey);
+    const seq = ++state.seq;
+    const data = JSON.stringify(payload);
+    rememberAgentWireEvent(state, seq, event, data);
+
+    for (const subscriber of agentWireSubscribers) {
+      if (subscriber.sessionKey !== sessionKey && !subscriber.aliases.has(sessionId)) continue;
+      if (summary) subscriber.aliases.add(sessionId);
+      sendAgentWireData(subscriber, event, data, seq);
     }
   };
 
@@ -856,6 +1018,142 @@ export async function startLanServer(opts: LanServerOptions): Promise<LanServerH
     // separates "handshaking too often" from "minting nonces nobody redeems".
     logger.debug(`[lan] session issued from=${clientAddress(request)}`);
     return reply.send({ token: issueToken(nonce, record.expiresAt), expiresAt: record.expiresAt });
+  });
+
+  /**
+   * Happy Harness-only AgentWire event stream over SSE.
+   *
+   * This is a separate path and framing from `/lan/socket`: the legacy socket continues to carry
+   * the old envelope stream unchanged, while this route exposes only happy-agent sessions and
+   * uses `text/event-stream`. Relay clients reach it through the independent
+   * `/r/<tag>/agentwire/...` streaming path.
+   */
+  app.get('/agentwire/v1/sessions/:sessionId/events', async (request, reply) => {
+    if (!requireToken(request)) {
+      return reply.code(401).send({ error: 'unauthorized' });
+    }
+    if (agentWireSubscribers.size >= AGENTWIRE_MAX_SUBSCRIBERS) {
+      return reply.code(429).send({ error: 'too many agentwire streams' });
+    }
+    const { sessionId } = request.params as { sessionId: string };
+    const sessions = opts.getSessions();
+    const summary = findAgentWireSummary(sessions, sessionId);
+    if (!summary) {
+      const exists = sessions.some((candidate) => (
+        candidate.happySessionId === sessionId
+        || candidate.serverSessionId === sessionId
+        || candidate.sessionUid === sessionId
+        || candidate.tag === sessionId
+      ));
+      return reply.code(exists ? 403 : 404).send({
+        error: exists ? 'agentwire is only available for happy-agent sessions' : 'no such session',
+      });
+    }
+
+    const sessionKey = agentWireSessionKey(summary, sessionId);
+    const aliases = new Set([sessionId, ...agentWireSessionAliases(summary)]);
+    const state = agentWireStreamFor(sessionKey);
+    const lastEventHeader = request.headers['last-event-id'];
+    const lastEventId = typeof lastEventHeader === 'string'
+      && /^\d{1,15}$/.test(lastEventHeader)
+      && Number.isSafeInteger(Number(lastEventHeader))
+      ? Number(lastEventHeader)
+      : null;
+    const resumable = lastEventId !== null
+      && lastEventId > 0
+      && lastEventId <= state.seq
+      && lastEventId + 1 >= state.droppedBefore;
+
+    reply.hijack();
+    const raw = reply.raw;
+    const socket = request.raw.socket;
+    raw.writeHead(200, {
+      ...CORS_HEADERS,
+      'content-type': 'text/event-stream; charset=utf-8',
+      'cache-control': 'no-cache, no-transform',
+      'connection': 'keep-alive',
+      'x-accel-buffering': 'no',
+    });
+
+    let cleaned = false;
+    let subscriber: AgentWireSubscriber | undefined;
+    const cleanup = (): void => {
+      if (cleaned) return;
+      cleaned = true;
+      if (subscriber) {
+        subscriber.closed = true;
+        clearInterval(subscriber.heartbeat);
+        agentWireSubscribers.delete(subscriber);
+      }
+      raw.off('close', cleanup);
+      raw.off('error', cleanup);
+      request.raw.off('aborted', cleanup);
+      socket?.off('close', cleanup);
+      try {
+        if (!raw.destroyed) raw.end();
+      } catch {
+        // The peer is already gone.
+      }
+    };
+    const write = (chunk: string): void => {
+      if (!subscriber || subscriber.closed || cleaned || raw.destroyed) return;
+      if (raw.writableLength > AGENTWIRE_MAX_BUFFERED_BYTES) {
+        // A slow reader is disconnected rather than allowed to grow the daemon's memory. It
+        // reconnects with Last-Event-ID and either replays from the bounded window or resyncs.
+        logger.warn(`[agentwire] slow sse reader disconnected session=${sessionKey}`);
+        cleanup();
+        return;
+      }
+      try {
+        raw.write(chunk);
+      } catch {
+        cleanup();
+      }
+    };
+    const heartbeat = setInterval(() => write(': keepalive\n\n'), AGENTWIRE_KEEPALIVE_MS);
+    (heartbeat as unknown as { unref?: () => void }).unref?.();
+    subscriber = {
+      sessionKey,
+      aliases,
+      write,
+      closed: false,
+      close: cleanup,
+      heartbeat,
+    };
+    agentWireSubscribers.add(subscriber);
+
+    raw.on('close', cleanup);
+    raw.on('error', cleanup);
+    request.raw.on('aborted', cleanup);
+    socket?.once('close', cleanup);
+
+    write('retry: 2000\n\n');
+    write(`event: ready\ndata: ${JSON.stringify({
+      v: 1,
+      protocol: AGENTWIRE_SSE_PROTOCOL,
+      sessionId: summary.happySessionId ?? sessionId,
+      cursor: state.seq,
+      resumed: resumable,
+      ...(lastEventId !== null && !resumable ? { reason: 'cursor_expired' } : {}),
+    })}\n\n`);
+
+    if (resumable && lastEventId !== null) {
+      for (const event of state.history) {
+        if (event.seq <= lastEventId) continue;
+        sendAgentWireData(subscriber, event.event, event.data, event.seq);
+      }
+    } else {
+      for (const frame of opts.getSnapshot?.() ?? []) {
+        const frameSession = agentWireEventSessionId(frame.event, frame.payload);
+        if (frameSession === null) continue;
+        const frameSummary = findAgentWireSummary(sessions, frameSession);
+        const frameKey = frameSummary ? agentWireSessionKey(frameSummary, frameSession) : null;
+        if ((frameKey !== null && frameKey === sessionKey) || aliases.has(frameSession)) {
+          sendAgentWireEvent(subscriber, frame.event, frame.payload);
+        }
+      }
+    }
+    logger.debug(`[agentwire] sse open session=${summary.happySessionId ?? sessionId} resumed=${resumable} from=${clientAddress(request)}`);
   });
 
   app.get('/lan/identity', async (request, reply) => {
@@ -2193,6 +2491,15 @@ export async function startLanServer(opts: LanServerOptions): Promise<LanServerH
         socket.close(1001, 'daemon shutting down');
       }
       subscribers.clear();
+      for (const subscriber of [...agentWireSubscribers]) {
+        try {
+          subscriber.write('event: close\ndata: {"reason":"daemon_shutdown"}\n\n');
+        } catch {
+          // The peer is already gone.
+        }
+        subscriber.close();
+      }
+      agentWireSubscribers.clear();
       await app.close();
     },
   };

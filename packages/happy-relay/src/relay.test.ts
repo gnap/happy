@@ -11,6 +11,7 @@ async function connectDaemon(
     pair = nacl.sign.keyPair(),
     sign = true,
     lane?: { lane: 'egress'; slot: number },
+    capabilities?: string[],
 ) {
     const ws = new WebSocket(`ws://127.0.0.1:${port}/daemon`);
     const frames: any[] = [];
@@ -26,6 +27,7 @@ async function connectDaemon(
                 pub: Buffer.from(pair.publicKey).toString('base64'),
                 sig: Buffer.from(sig).toString('base64'),
                 ...(lane ?? {}),
+                ...(capabilities ? { capabilities } : {}),
             }));
         }
         frames.push(msg);
@@ -796,5 +798,176 @@ describe('relay', () => {
             await hop.close();
             await target.close();
         }
+    });
+});
+
+describe('relay agentwire streaming', () => {
+    it('advertises agentwire-sse and returns the daemon capability at registration', async () => {
+        relay = startRelay({ port: 0 });
+        const health = await (await fetch(`http://127.0.0.1:${relay.port}/health`)).json() as { features: string[] };
+        expect(health.features).toContain('agentwire-sse');
+
+        const d = await connectDaemon(relay.port, undefined, true, undefined, ['agentwire-sse']);
+        await until(() => d.frames.some((f) => f.t === 'ok'));
+        expect(d.frames.find((f) => f.t === 'ok').features).toContain('agentwire-sse');
+    });
+
+    it('refuses the streaming path for an older daemon without touching its legacy http path', async () => {
+        relay = startRelay({ port: 0 });
+        const d = await connectDaemon(relay.port);
+        await until(() => d.frames.some((f) => f.t === 'ok'));
+
+        const res = await fetch(`http://127.0.0.1:${relay.port}/r/${d.tag}/agentwire/v1/sessions/s1/events`);
+        expect(res.status).toBe(501);
+        expect(await res.json()).toMatchObject({ error: 'agentwire-sse-unsupported' });
+        await Bun.sleep(50);
+        expect(d.frames.some((f) => f.t === 'http' || f.t === 'shttp-open')).toBe(false);
+
+        // The legacy path still uses the buffered frame and is unaffected by the new branch.
+        d.ws.addEventListener('message', (e) => {
+            const msg = JSON.parse(String(e.data));
+            if (msg.t === 'http') {
+                d.ws.send(JSON.stringify({
+                    t: 'http-res', id: msg.id, status: 200, headers: { 'content-type': 'application/json' },
+                    body: Buffer.from(JSON.stringify({ path: msg.path })).toString('base64'),
+                }));
+            }
+        });
+        const legacy = await fetch(`http://127.0.0.1:${relay.port}/r/${d.tag}/lan/sessions`);
+        expect(legacy.status).toBe(200);
+        expect(await legacy.json()).toEqual({ path: '/lan/sessions' });
+    });
+
+    it('streams chunks before end, strips unsafe headers, and credits consumed bytes', async () => {
+        relay = startRelay({ port: 0 });
+        const d = await connectDaemon(relay.port, undefined, true, undefined, ['agentwire-sse']);
+        await until(() => d.frames.some((f) => f.t === 'ok'));
+        const first = 'event: one\ndata: {"n":1}\n\n';
+        d.ws.addEventListener('message', (e) => {
+            const msg = JSON.parse(String(e.data));
+            if (msg.t === 'shttp-open') {
+                d.ws.send(JSON.stringify({
+                    t: 'shttp-head', id: msg.id, status: 200,
+                    headers: {
+                        'content-type': 'text/event-stream; charset=utf-8',
+                        'cache-control': 'no-cache, no-transform',
+                        'content-length': '999',
+                        'x-accel-buffering': 'no',
+                    },
+                }));
+                d.ws.send(JSON.stringify({ t: 'shttp-data', id: msg.id, d: Buffer.from(first).toString('base64') }));
+            }
+        });
+
+        const resPromise = fetch(`http://127.0.0.1:${relay.port}/r/${d.tag}/agentwire/v1/sessions/s1/events?x=1`, {
+            headers: { authorization: 'Bearer test' },
+        });
+        await until(() => d.frames.some((f) => f.t === 'shttp-open'));
+        const open = d.frames.find((f) => f.t === 'shttp-open');
+        expect(open).toMatchObject({
+            method: 'GET',
+            path: '/agentwire/v1/sessions/s1/events?x=1',
+            body: null,
+            credit: 256 * 1024,
+        });
+        expect(open.headers.authorization).toBe('Bearer test');
+        expect(open.headers['x-happy-forwarded-path']).toBe(`/r/${d.tag}/agentwire/v1/sessions/s1/events`);
+
+        const res = await resPromise;
+        expect(res.status).toBe(200);
+        expect(res.headers.get('content-type')).toContain('text/event-stream');
+        expect(res.headers.get('cache-control')).toContain('no-cache');
+        expect(res.headers.get('x-accel-buffering')).toBe('no');
+        expect(res.headers.get('access-control-allow-origin')).toBe('*');
+        expect(res.headers.get('content-length')).toBeNull();
+        const reader = res.body!.getReader();
+
+        expect(new TextDecoder().decode((await reader.read()).value)).toBe(first);
+        await until(() => d.frames.some((f) => f.t === 'shttp-credit' && f.id === open.id));
+        expect(d.frames.find((f) => f.t === 'shttp-credit' && f.id === open.id).n).toBe(Buffer.byteLength(first));
+
+        const second = 'event: two\ndata: {"n":2}\n\n';
+        d.ws.send(JSON.stringify({ t: 'shttp-data', id: open.id, d: Buffer.from(second).toString('base64') }));
+        d.ws.send(JSON.stringify({ t: 'shttp-end', id: open.id }));
+        expect(new TextDecoder().decode((await reader.read()).value)).toBe(second);
+        expect((await reader.read()).done).toBe(true);
+    });
+
+    it('sends an error frame before headers as a normal HTTP response', async () => {
+        relay = startRelay({ port: 0 });
+        const d = await connectDaemon(relay.port, undefined, true, undefined, ['agentwire-sse']);
+        await until(() => d.frames.some((f) => f.t === 'ok'));
+        d.ws.addEventListener('message', (e) => {
+            const msg = JSON.parse(String(e.data));
+            if (msg.t === 'shttp-open') {
+                d.ws.send(JSON.stringify({
+                    t: 'shttp-error', id: msg.id, status: 404,
+                    headers: { 'content-type': 'application/json' },
+                    body: Buffer.from(JSON.stringify({ error: 'no such session' })).toString('base64'),
+                }));
+            }
+        });
+        const res = await fetch(`http://127.0.0.1:${relay.port}/r/${d.tag}/agentwire/v1/sessions/missing/events`);
+        expect(res.status).toBe(404);
+        expect(await res.json()).toEqual({ error: 'no such session' });
+    });
+
+    it('propagates a client abort to the daemon', async () => {
+        relay = startRelay({ port: 0 });
+        const d = await connectDaemon(relay.port, undefined, true, undefined, ['agentwire-sse']);
+        await until(() => d.frames.some((f) => f.t === 'ok'));
+        const initial = ': keepalive\n\n';
+        d.ws.addEventListener('message', (e) => {
+            const msg = JSON.parse(String(e.data));
+            if (msg.t === 'shttp-open') {
+                d.ws.send(JSON.stringify({
+                    t: 'shttp-head', id: msg.id, status: 200,
+                    headers: { 'content-type': 'text/event-stream' },
+                }));
+                d.ws.send(JSON.stringify({ t: 'shttp-data', id: msg.id, d: Buffer.from(initial).toString('base64') }));
+            }
+        });
+        const controller = new AbortController();
+        const res = await fetch(`http://127.0.0.1:${relay.port}/r/${d.tag}/agentwire/v1/sessions/s1/events`, {
+            signal: controller.signal,
+        });
+        expect(res.status).toBe(200);
+        const reader = res.body!.getReader();
+        expect(new TextDecoder().decode((await reader.read()).value)).toBe(initial);
+        const read = reader.read().then((result) => result.done, () => true);
+        controller.abort();
+        expect(await read).toBe(true);
+        await until(() => d.frames.some((f) => f.t === 'shttp-abort'));
+        expect(d.frames.find((f) => f.t === 'shttp-abort')).toMatchObject({ id: d.frames.find((f) => f.t === 'shttp-open').id });
+    });
+
+    it('errors an active response and completes an unstarted one when the daemon disconnects', async () => {
+        relay = startRelay({ port: 0 });
+        const d = await connectDaemon(relay.port, undefined, true, undefined, ['agentwire-sse']);
+        await until(() => d.frames.some((f) => f.t === 'ok'));
+        const initial = ': ready\n\n';
+        d.ws.addEventListener('message', (e) => {
+            const msg = JSON.parse(String(e.data));
+            if (msg.t === 'shttp-open' && msg.path.includes('/active/')) {
+                d.ws.send(JSON.stringify({
+                    t: 'shttp-head', id: msg.id, status: 200,
+                    headers: { 'content-type': 'text/event-stream' },
+                }));
+                d.ws.send(JSON.stringify({ t: 'shttp-data', id: msg.id, d: Buffer.from(initial).toString('base64') }));
+            }
+        });
+
+        const pending = fetch(`http://127.0.0.1:${relay.port}/r/${d.tag}/agentwire/v1/sessions/pending/events`);
+        await until(() => d.frames.some((f) => f.t === 'shttp-open' && f.path.includes('/pending/')));
+        const activeRes = await fetch(`http://127.0.0.1:${relay.port}/r/${d.tag}/agentwire/v1/sessions/active/events`);
+        expect(activeRes.status).toBe(200);
+        const activeReader = activeRes.body!.getReader();
+        expect(new TextDecoder().decode((await activeReader.read()).value)).toBe(initial);
+        const activeRead = activeReader.read().then((result) => result.done, () => true);
+
+        d.ws.close();
+        const pendingRes = await pending;
+        expect(pendingRes.status).toBe(502);
+        expect(await activeRead).toBe(true);
     });
 });
