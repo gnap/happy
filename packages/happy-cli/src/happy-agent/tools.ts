@@ -1,5 +1,5 @@
 import { spawn } from 'node:child_process';
-import { mkdir, readdir, readFile, writeFile } from 'node:fs/promises';
+import { mkdir, readdir, readFile, stat, writeFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { dirname, extname, join, relative, resolve, sep } from 'node:path';
 
@@ -134,6 +134,98 @@ async function searchDirectory(
     }
 }
 
+const MAX_GLOB_RESULTS = 100;
+const MAX_GLOB_WALK_FILES = 20_000;
+const MAX_GREP_FILE_CHARS = 1_000_000;
+const MAX_GREP_RESULTS = 10_000;
+const MAX_GREP_OUTPUT_CHARS = 40_000;
+const MAX_GREP_LINE_CHARS = 400;
+
+function escapeGlobLiteral(value: string): string {
+    return [...value]
+        .map((character) => (/[.+^$()|[\]\\]/.test(character) ? `\\${character}` : character))
+        .join('');
+}
+
+/** The small glob dialect models use: `**`, `*`, `?`, and `{a,b}`. */
+function globToRegExp(pattern: string, options: { ignoreCase?: boolean } = {}): RegExp {
+    const normalized = pattern.replaceAll('\\', '/');
+    let expression = '';
+    for (let index = 0; index < normalized.length; index += 1) {
+        const character = normalized[index] ?? '';
+        if (character === '*') {
+            if (normalized[index + 1] === '*') {
+                index += normalized[index + 2] === '/' ? 2 : 1;
+                expression += normalized[index] === '/' ? '(?:[^/]*/)*' : '.*';
+                continue;
+            }
+            expression += '[^/]*';
+            continue;
+        }
+        if (character === '?') {
+            expression += '[^/]';
+            continue;
+        }
+        if (character === '{') {
+            const close = normalized.indexOf('}', index);
+            if (close > index) {
+                const alternatives = normalized.slice(index + 1, close).split(',');
+                expression += `(?:${alternatives.map(escapeGlobLiteral).join('|')})`;
+                index = close;
+                continue;
+            }
+        }
+        expression += escapeGlobLiteral(character);
+    }
+    return new RegExp(`^${expression}$`, options.ignoreCase === true ? 'i' : '');
+}
+
+async function walkWorkspaceFiles(
+    root: string,
+    sandbox: HappyToolSandbox | undefined,
+    out: string[] = [],
+): Promise<string[]> {
+    if (out.length >= MAX_GLOB_WALK_FILES) return out;
+    let children;
+    try {
+        children = await readdir(root, { withFileTypes: true });
+    } catch {
+        return out;
+    }
+    children.sort((left, right) => left.name.localeCompare(right.name));
+    for (const child of children) {
+        if (out.length >= MAX_GLOB_WALK_FILES) break;
+        if (SKIPPED_DIRS.has(child.name)) continue;
+        const fullPath = join(root, child.name);
+        if (sandbox && !sandbox.allowsRead(fullPath)) continue;
+        if (child.isDirectory()) {
+            await walkWorkspaceFiles(fullPath, sandbox, out);
+        } else if (child.isFile()) {
+            out.push(fullPath);
+        }
+    }
+    return out;
+}
+
+function grepTypeMatcher(type: string | undefined): RegExp | undefined {
+    if (!type) return undefined;
+    const extensions: Record<string, readonly string[]> = {
+        js: ['js', 'mjs', 'cjs', 'jsx'],
+        ts: ['ts', 'mts', 'cts', 'tsx'],
+        py: ['py', 'pyi'],
+        rust: ['rs'],
+        go: ['go'],
+        java: ['java'],
+        json: ['json', 'jsonc'],
+        md: ['md', 'mdx'],
+        yaml: ['yaml', 'yml'],
+        sh: ['sh', 'bash', 'zsh'],
+    };
+    const wanted = extensions[type.toLowerCase()];
+    if (!wanted) return undefined;
+    return new RegExp(`\\.(${wanted.join('|')})$`, 'i');
+}
+
 async function runBash(
     ctx: Context,
     command: string,
@@ -192,11 +284,24 @@ async function runBash(
     });
 }
 
+export type HappyHarnessToolSurface = 'legacy' | 'claude';
+
+/** Claude and OpenAI-compatible models get the Claude Code-shaped native tool surface. */
+export function happyHarnessToolSurface(providerKind: string | undefined): HappyHarnessToolSurface {
+    return providerKind === 'claude' || providerKind === 'openai_compatible' || providerKind === 'bedrock'
+        ? 'claude'
+        : 'legacy';
+}
+
 export interface HappyHarnessToolsOptions {
     sandbox?: HappyToolSandbox;
+    surface?: HappyHarnessToolSurface;
 }
 
 export function createHappyHarnessTools(options: HappyHarnessToolsOptions = {}): AnyAgentTool[] {
+    if (options.surface === 'claude') {
+        return createClaudeSurfaceTools(options.sandbox);
+    }
     const sandbox = options.sandbox;
     const bash = defineAgentTool({
         name: 'bash',
@@ -439,4 +544,473 @@ export function createHappyHarnessTools(options: HappyHarnessToolsOptions = {}):
     });
 
     return [bash, readFileTool, writeFileTool, editFileTool, listFilesTool, searchFilesTool];
+}
+
+/**
+ * The Claude Code-shaped tool surface official Happy Agent gives Claude and OpenAI-compatible
+ * models (including DeepSeek). Names and argument shapes follow the models' native tool
+ * descriptors; execution still goes through this harness's sandbox and permission path.
+ */
+function createClaudeSurfaceTools(sandbox?: HappyToolSandbox): AnyAgentTool[] {
+    const bash = defineAgentTool({
+        name: 'Bash',
+        description: `Executes a command using the Unix shell listed in the environment and returns its output.
+
+- Every Bash call starts in the primary working directory. A directory change affects only that call.
+- Environment variables and shell functions do not carry over between commands.
+- Prefer the dedicated file and search tools over shell equivalents when one fits.
+- \`timeout\` is in milliseconds: default ${String(DEFAULT_BASH_TIMEOUT_MS)}, max ${String(MAX_BASH_TIMEOUT_MS)}.
+
+# Git
+- Interactive flags such as \`git rebase -i\` and \`git add -i\` are not supported.
+- Use the \`gh\` CLI for GitHub operations.
+- Commit or push only when the user asks.`,
+        parameters: Type.Object({
+            command: Type.String({ description: 'The command to execute' }),
+            timeout: Type.Optional(Type.Number({
+                description: `Optional timeout in milliseconds (max ${String(MAX_BASH_TIMEOUT_MS)})`,
+                minimum: 0,
+                maximum: MAX_BASH_TIMEOUT_MS,
+            })),
+            timeout_ms: Type.Optional(Type.Number({ description: 'Legacy alias for timeout.' })),
+            description: Type.Optional(Type.String({
+                description: 'Clear, concise description of what this command does in active voice.',
+            })),
+            dangerouslyDisableSandbox: Type.Optional(Type.Boolean({
+                description: 'Request reviewed execution outside the workspace sandbox in Auto mode when the sandbox blocks necessary work.',
+            })),
+        }),
+        returnType: Type.Object({
+            command: Type.String(),
+            stdout: Type.String(),
+            stderr: Type.String(),
+            exit_code: Type.Union([Type.Number(), Type.Null()]),
+            exitCode: Type.Optional(Type.Union([Type.Number(), Type.Null()])),
+            timed_out: Type.Boolean(),
+            aborted: Type.Boolean(),
+            wallTimeSeconds: Type.Number(),
+        }),
+        shouldReviewInAutoMode: () => true,
+        async execute(ctx, args) {
+            const timeoutMs = Math.max(1000, Math.min(
+                MAX_BASH_TIMEOUT_MS,
+                args.timeout ?? args.timeout_ms ?? DEFAULT_BASH_TIMEOUT_MS,
+            ));
+            if (agentPermissionMode(ctx) === 'read_only') {
+                throw new Error('This session is read-only.');
+            }
+            const startedAt = Date.now();
+            const result = await runBash(ctx, args.command, timeoutMs, sandbox);
+            return {
+                command: args.command,
+                stdout: truncate(result.stdout),
+                stderr: truncate(result.stderr),
+                exit_code: result.exitCode,
+                exitCode: result.exitCode,
+                timed_out: result.timedOut,
+                aborted: result.aborted,
+                wallTimeSeconds: Number(((Date.now() - startedAt) / 1000).toFixed(3)),
+            };
+        },
+        toLLM(result) {
+            const parts: string[] = [];
+            if (result.stdout) parts.push(result.stdout);
+            if (result.stderr) parts.push(result.stderr);
+            if (result.timed_out) parts.push('[command timed out]');
+            if (result.aborted) parts.push('[command aborted]');
+            if (result.exit_code !== null && result.exit_code !== 0) {
+                parts.push(`The command exited with code ${String(result.exit_code)}.`);
+            }
+            return [{ type: 'text', text: parts.length > 0 ? truncate(parts.join('\n')) : '(no output)' }];
+        },
+        isError: (result) => result.exit_code !== 0 || result.timed_out || result.aborted,
+    });
+
+    const readTool = defineAgentTool({
+        name: 'Read',
+        description: `Reads a file from the local filesystem. Paths outside the active workspace may require permission or be blocked by the selected permission mode.
+If the user provides a path to a file, assume the path is valid. It is okay to read a file that does not exist; an error will be returned.
+
+Usage:
+- The file_path parameter must be an absolute path, not a relative path
+- By default, it reads up to 2000 lines starting from the beginning of the file
+- You can optionally specify a line offset and limit (especially handy for long files), but it's recommended to read the whole file by not providing these parameters
+- Results are returned using line number + tab format, with line numbers starting at 1
+- This tool reads text files. Image input is not supported by the current model.
+- Jupyter notebooks (.ipynb) are not supported. Ask the user to export the notebook to a plain-text format before reading it.
+- This tool can only read files, not directories. To read a directory, use a Glob or Grep search, or a command via the Bash tool.
+- Empty files are returned as \`(empty file)\`.`,
+        parameters: Type.Object({
+            file_path: Type.String({ description: 'The absolute path to the file to read' }),
+            offset: Type.Optional(Type.Integer({
+                description: 'The line number to start reading from. Only provide if the file is too large to read at once',
+                minimum: 0,
+            })),
+            limit: Type.Optional(Type.Integer({
+                description: 'The number of lines to read. Only provide if the file is too large to read at once.',
+                exclusiveMinimum: 0,
+            })),
+        }),
+        returnType: Type.Object({
+            path: Type.String(),
+            content: Type.String(),
+            start_line: Type.Integer(),
+            returned_lines: Type.Integer(),
+            total_lines: Type.Integer(),
+            truncated: Type.Boolean(),
+        }),
+        shouldReviewInAutoMode: () => false,
+        async execute(ctx, args) {
+            const target = resolveInputPath(ctx, args.file_path);
+            if (sandbox && !sandbox.allowsRead(target)) {
+                throw new Error(`Path is not readable in the sandbox: ${target}`);
+            }
+            const raw = await readFile(target, 'utf8');
+            if (raw.includes('\u0000')) {
+                throw new Error(`Read supports text files only: ${displayPath(ctx, target)} looks binary.`);
+            }
+            const empty = raw.length === 0;
+            const lines = empty ? [] : raw.split(/\r?\n/);
+            if (!empty && lines.at(-1) === '') lines.pop();
+            const start = Math.max(0, (args.offset ?? 1) - 1);
+            const limit = args.limit ?? 2000;
+            const selected = lines.slice(start, start + limit);
+            let content = selected.join('\n');
+            let truncated = start + selected.length < lines.length;
+            if (content.length > MAX_READ_CHARS) {
+                content = content.slice(0, MAX_READ_CHARS);
+                truncated = true;
+            }
+            return {
+                path: displayPath(ctx, target),
+                content,
+                start_line: start + 1,
+                returned_lines: selected.length,
+                total_lines: lines.length,
+                truncated,
+            };
+        },
+        toLLM(result) {
+            if (result.returned_lines === 0) {
+                return [{
+                    type: 'text',
+                    text: result.total_lines === 0
+                        ? '(empty file)'
+                        : `(no lines there; the file has ${String(result.total_lines)} lines)`,
+                }];
+            }
+            const numbered = result.content
+                .split('\n')
+                .map((line, index) => `${String(result.start_line + index)}\t${line}`)
+                .join('\n');
+            return [{
+                type: 'text',
+                text: result.truncated
+                    ? `${numbered}\n[Showing lines ${String(result.start_line)} to ${String(result.start_line + result.returned_lines - 1)} of ${String(result.total_lines)}. Read on with offset.]`
+                    : numbered,
+            }];
+        },
+    });
+
+    const editTool = defineAgentTool({
+        name: 'Edit',
+        description: `Performs exact string replacements in files.
+
+Usage:
+- When editing text from Read tool output, ensure you preserve the exact indentation (tabs/spaces) as it appears AFTER the line number prefix. The line number prefix format is: line number + tab. Everything after that is the actual file content to match. Never include any part of the line number prefix in the old_string or new_string.
+- ALWAYS prefer editing existing files in the codebase. NEVER write new files unless explicitly required.
+- The edit will FAIL if \`old_string\` is not unique in the file. Either provide a larger string with more surrounding context to make it unique or use \`replace_all\` to change every instance of \`old_string\`.
+- Use \`replace_all\` for replacing and renaming strings across the file. This parameter is useful if you want to rename a variable for instance.`,
+        parameters: Type.Object({
+            file_path: Type.String({ description: 'The absolute path to the file to modify' }),
+            old_string: Type.String({ description: 'The text to replace' }),
+            new_string: Type.String({ description: 'The text to replace it with (must be different from old_string)' }),
+            replace_all: Type.Optional(Type.Boolean({
+                description: 'Replace all occurrences of old_string (default false)',
+                default: false,
+            })),
+        }),
+        returnType: Type.Object({
+            path: Type.String(),
+            replacements: Type.Integer(),
+        }),
+        shouldReviewInAutoMode: () => true,
+        async execute(ctx, args) {
+            if (args.old_string.length === 0) {
+                throw new Error('old_string must not be empty.');
+            }
+            if (args.old_string === args.new_string) {
+                throw new Error('new_string must be different from old_string.');
+            }
+            const target = requireWritablePath(ctx, args.file_path);
+            if (sandbox && !sandbox.allowsRead(target)) {
+                throw new Error(`Path is not readable in the sandbox: ${target}`);
+            }
+            if (sandbox && !sandbox.allowsWrite(target)) {
+                throw new Error(`Path is not writable in the sandbox: ${target}`);
+            }
+            const current = await readFile(target, 'utf8');
+            const occurrences = current.split(args.old_string).length - 1;
+            if (occurrences === 0) {
+                throw new Error(`old_string was not found in ${displayPath(ctx, target)}.`);
+            }
+            if (!args.replace_all && occurrences > 1) {
+                throw new Error(`old_string appears ${occurrences} times in ${displayPath(ctx, target)}; provide more context or set replace_all.`);
+            }
+            const next = args.replace_all
+                ? current.split(args.old_string).join(args.new_string)
+                : current.replace(args.old_string, args.new_string);
+            await writeFile(target, next, 'utf8');
+            return { path: displayPath(ctx, target), replacements: args.replace_all ? occurrences : 1 };
+        },
+        toLLM(result) {
+            return [{ type: 'text', text: `The file ${result.path} has been updated.` }];
+        },
+    });
+
+    const writeTool = defineAgentTool({
+        name: 'Write',
+        description: `Writes a file to the local filesystem.
+
+Usage:
+- This tool will overwrite the existing file if there is one at the provided path.
+- Prefer the Edit tool for modifying existing files -- it only sends the diff. Only use this tool to create new files or for complete rewrites.
+- NEVER create documentation files (*.md) or README files unless explicitly requested by the User.`,
+        parameters: Type.Object({
+            file_path: Type.String({ description: 'The absolute path to the file to write (must be absolute, not relative)' }),
+            content: Type.String({ description: 'The content to write to the file' }),
+        }),
+        returnType: Type.Object({
+            path: Type.String(),
+            bytes: Type.Integer(),
+            created: Type.Boolean(),
+            characters: Type.Integer(),
+        }),
+        shouldReviewInAutoMode: () => true,
+        async execute(ctx, args) {
+            const target = requireWritablePath(ctx, args.file_path);
+            if (sandbox && !sandbox.allowsWrite(target)) {
+                throw new Error(`Path is not writable in the sandbox: ${target}`);
+            }
+            let created = true;
+            try {
+                await readFile(target, 'utf8');
+                created = false;
+            } catch {
+                created = true;
+            }
+            await mkdir(dirname(target), { recursive: true });
+            await writeFile(target, args.content, 'utf8');
+            return {
+                path: displayPath(ctx, target),
+                bytes: Buffer.byteLength(args.content, 'utf8'),
+                created,
+                characters: args.content.length,
+            };
+        },
+        toLLM(result) {
+            return [{ type: 'text', text: `File ${result.created ? 'created' : 'updated'} successfully at: ${result.path}` }];
+        },
+    });
+
+    const globTool = defineAgentTool({
+        name: 'Glob',
+        description: `- Fast file pattern matching tool that works with any codebase size
+- Supports glob patterns like "**/*.js" or "src/**/*.ts"
+- Returns matching file paths sorted by modification time
+- Use this tool when you need to find files by name patterns`,
+        parameters: Type.Object({
+            pattern: Type.String({ description: 'The glob pattern to match files against' }),
+            path: Type.Optional(Type.String({
+                description: 'The directory to search in. If not specified, the current working directory will be used.',
+            })),
+        }),
+        returnType: Type.Object({
+            text: Type.String(),
+            numFiles: Type.Integer(),
+            truncated: Type.Boolean(),
+            files: Type.Array(Type.String()),
+        }),
+        shouldReviewInAutoMode: () => false,
+        async execute(ctx, args) {
+            const root = args.path ? resolveInputPath(ctx, args.path) : workspaceRoot(ctx);
+            if (sandbox && !sandbox.allowsRead(root)) {
+                throw new Error(`Path is not readable in the sandbox: ${root}`);
+            }
+            const expression = globToRegExp(args.pattern);
+            const allFiles = await walkWorkspaceFiles(root, sandbox);
+            const matched: Array<{ file: string; mtimeMs: number }> = [];
+            for (const file of allFiles) {
+                const rel = relative(root, file).split(sep).join('/');
+                if (!expression.test(rel)) continue;
+                const info = await stat(file).catch(() => undefined);
+                matched.push({ file, mtimeMs: info?.mtimeMs ?? 0 });
+            }
+            matched.sort((left, right) => right.mtimeMs - left.mtimeMs);
+            const shown = matched.slice(0, MAX_GLOB_RESULTS);
+            const truncated = matched.length > shown.length || allFiles.length >= MAX_GLOB_WALK_FILES;
+            const files = shown.map((entry) => entry.file);
+            const notice = '(Results are truncated. Consider using a more specific path or pattern.)';
+            return {
+                text: files.length === 0
+                    ? 'No files found'
+                    : [...files, ...(truncated ? [notice] : [])].join('\n'),
+                numFiles: files.length,
+                truncated,
+                files,
+            };
+        },
+        toLLM(result) {
+            return [{ type: 'text', text: result.text }];
+        },
+    });
+
+    const grepTool = defineAgentTool({
+        name: 'Grep',
+        description: `A powerful search tool for file contents
+
+  Usage:
+  - ALWAYS use Grep for search tasks. NEVER invoke \`grep\` or \`rg\` as a Bash command. The Grep tool has been optimized for correct permissions and access.
+  - Supports full regex syntax (e.g., "log.*Error", "function\\\\s+\\\\w+")
+  - Filter files with glob parameter (e.g., "*.js", "*.{ts,tsx}") or type parameter (e.g., "js", "py", "rust")
+  - Output modes: "content" shows matching lines, "files_with_matches" shows only file paths (default), "count" shows match counts
+  - Multiline matching: By default patterns match within single lines only. For cross-line patterns like \`struct \\\\{[\\\\s\\\\S]*?field\`, use \`multiline: true\`
+  - Output is capped at 100 entries by default or ${String(MAX_GREP_OUTPUT_CHARS)} characters, and lines are capped at ${String(MAX_GREP_LINE_CHARS)} characters`,
+        parameters: Type.Object({
+            pattern: Type.String({ description: 'The regular expression pattern to search for in file contents' }),
+            path: Type.Optional(Type.String({ description: 'File or directory to search in. Defaults to current working directory.' })),
+            glob: Type.Optional(Type.String({ description: 'Glob pattern to filter files (e.g. "*.js", "*.{ts,tsx}")' })),
+            output_mode: Type.Optional(Type.Union([
+                Type.Literal('content'),
+                Type.Literal('files_with_matches'),
+                Type.Literal('count'),
+            ], {
+                description: 'Output mode: "content" shows matching lines, "files_with_matches" shows file paths (default), "count" shows match counts.',
+            })),
+            '-B': Type.Optional(Type.Number({ description: 'Number of lines to show before each match. Requires output_mode: "content".' })),
+            '-A': Type.Optional(Type.Number({ description: 'Number of lines to show after each match. Requires output_mode: "content".' })),
+            '-C': Type.Optional(Type.Number({ description: 'Alias for context.' })),
+            context: Type.Optional(Type.Number({ description: 'Number of lines to show before and after each match. Requires output_mode: "content".' })),
+            '-n': Type.Optional(Type.Boolean({ description: 'Show line numbers in output. Requires output_mode: "content". Defaults to true.' })),
+            '-i': Type.Optional(Type.Boolean({ description: 'Case insensitive search' })),
+            type: Type.Optional(Type.String({ description: 'File type to search. Common types: js, ts, py, rust, go, java, json, md, yaml, sh.' })),
+            head_limit: Type.Optional(Type.Number({ description: 'Limit output to first N lines/entries. Defaults to 100 when unspecified. Pass 0 to remove the entry limit.' })),
+            offset: Type.Optional(Type.Number({ description: 'Skip first N lines/entries before applying head_limit. Defaults to 0.' })),
+            multiline: Type.Optional(Type.Boolean({ description: 'Enable multiline mode where . matches newlines and patterns can span lines. Default: false.' })),
+        }),
+        returnType: Type.Object({
+            text: Type.String(),
+            matched_files: Type.Integer(),
+            match_count: Type.Integer(),
+            truncated: Type.Boolean(),
+            matches: Type.Array(Type.String()),
+        }),
+        shouldReviewInAutoMode: () => false,
+        async execute(ctx, args) {
+            const root = args.path ? resolveInputPath(ctx, args.path) : workspaceRoot(ctx);
+            if (sandbox && !sandbox.allowsRead(root)) {
+                throw new Error(`Path is not readable in the sandbox: ${root}`);
+            }
+            const flags = `${args['-i'] ? 'i' : ''}${args.multiline ? 'ms' : ''}`;
+            let expression: RegExp;
+            try {
+                expression = new RegExp(args.pattern, flags);
+            } catch (error) {
+                throw new Error(`Invalid regular expression: ${error instanceof Error ? error.message : String(error)}`);
+            }
+            const fileFilter = args.glob ? globToRegExp(args.glob) : undefined;
+            const typeFilter = grepTypeMatcher(args.type);
+            const outputMode = args.output_mode ?? 'files_with_matches';
+            const contextLines = args.context ?? args['-C'];
+            const before = Math.max(0, Math.min(20, Math.floor(args['-B'] ?? contextLines ?? 0)));
+            const after = Math.max(0, Math.min(20, Math.floor(args['-A'] ?? contextLines ?? 0)));
+            const lineNumbers = args['-n'] !== false;
+            const requestedLimit = args.head_limit ?? 100;
+            const limit = requestedLimit <= 0 ? MAX_GREP_RESULTS : Math.min(MAX_GREP_RESULTS, Math.floor(requestedLimit));
+            const offset = Math.max(0, Math.floor(args.offset ?? 0));
+            const collectLimit = Math.min(MAX_GREP_RESULTS, offset + limit);
+            const files = await walkWorkspaceFiles(root, sandbox);
+            const entries: string[] = [];
+            let matchedFiles = 0;
+            let matchCount = 0;
+            let truncated = files.length >= MAX_GLOB_WALK_FILES;
+            for (const file of files) {
+                if (entries.length >= collectLimit) {
+                    truncated = true;
+                    break;
+                }
+                const rel = relative(root, file).split(sep).join('/');
+                if (fileFilter && !fileFilter.test(rel)) continue;
+                if (typeFilter && !typeFilter.test(file)) continue;
+                const info = await stat(file).catch(() => undefined);
+                if (!info || info.size > MAX_GREP_FILE_CHARS) {
+                    if (info && info.size > MAX_GREP_FILE_CHARS) truncated = true;
+                    continue;
+                }
+                let content: string;
+                try {
+                    content = await readFile(file, 'utf8');
+                } catch {
+                    continue;
+                }
+                if (content.length > MAX_GREP_FILE_CHARS || content.includes('\u0000')) continue;
+                const lines = content.split(/\r?\n/);
+                if (lines.at(-1) === '') lines.pop();
+                const matchingLines: number[] = [];
+                if (args.multiline) {
+                    const every = new RegExp(expression.source, expression.flags.includes('g') ? expression.flags : `${expression.flags}g`);
+                    for (const match of content.matchAll(every)) {
+                        if (match.index === undefined) continue;
+                        const line = content.slice(0, match.index).split('\n').length - 1;
+                        if (!matchingLines.includes(line)) matchingLines.push(line);
+                    }
+                } else {
+                    for (const [index, line] of lines.entries()) {
+                        expression.lastIndex = 0;
+                        if (expression.test(line)) matchingLines.push(index);
+                    }
+                }
+                if (matchingLines.length === 0) continue;
+                matchedFiles += 1;
+                matchCount += matchingLines.length;
+                if (outputMode === 'files_with_matches') {
+                    entries.push(file);
+                    continue;
+                }
+                if (outputMode === 'count') {
+                    entries.push(`${file}:${String(matchingLines.length)}`);
+                    continue;
+                }
+                const shownIndices = new Set<number>();
+                for (const index of matchingLines) {
+                    for (let cursor = Math.max(0, index - before); cursor <= Math.min(lines.length - 1, index + after); cursor += 1) {
+                        shownIndices.add(cursor);
+                    }
+                }
+                let lastIndex = -1;
+                for (const index of [...shownIndices].sort((left, right) => left - right)) {
+                    if (lastIndex !== -1 && index > lastIndex + 1) entries.push('--');
+                    lastIndex = index;
+                    const line = lines[index]!.slice(0, MAX_GREP_LINE_CHARS);
+                    entries.push(lineNumbers ? `${file}:${String(index + 1)}:${line}` : `${file}:${line}`);
+                    if (entries.length >= collectLimit) break;
+                }
+            }
+            const page = entries.slice(offset, offset + limit);
+            if (offset + page.length < entries.length) truncated = true;
+            let text = page.length === 0
+                ? (outputMode === 'content' ? 'No matches found' : 'No matches found')
+                : page.join('\n');
+            if (text.length > MAX_GREP_OUTPUT_CHARS) {
+                text = text.slice(0, MAX_GREP_OUTPUT_CHARS);
+                truncated = true;
+            }
+            return { text, matched_files: matchedFiles, match_count: matchCount, truncated, matches: page };
+        },
+        toLLM(result) {
+            return [{ type: 'text', text: result.text }];
+        },
+    });
+
+    return [bash, readTool, editTool, writeTool, globTool, grepTool];
 }

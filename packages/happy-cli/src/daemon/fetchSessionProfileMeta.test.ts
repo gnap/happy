@@ -84,4 +84,26 @@ describe('fetchSessionProfileMeta', () => {
             environmentVariables: { ANTHROPIC_AUTH_TOKEN: 'last' },
         });
     });
+
+    it('keeps the newest profile id but finds its env in an older message', async () => {
+        state.entries = [
+            entry('env', { profileId: 'profile-last', environmentVariables: { ANTHROPIC_AUTH_TOKEN: 'last' } }),
+            entry('newer', { profileId: 'profile-last' }),
+        ];
+        expect(await fetchSessionProfileMeta('session', 'site', 'tag')).toMatchObject({
+            profileId: 'profile-last',
+            environmentVariables: { ANTHROPIC_AUTH_TOKEN: 'last' },
+        });
+    });
+
+    it('does not borrow env from an older different profile', async () => {
+        state.entries = [
+            entry('older', { profileId: 'profile-old', environmentVariables: { ANTHROPIC_AUTH_TOKEN: 'old' } }),
+            entry('newer', { profileId: 'profile-new' }),
+        ];
+        expect(await fetchSessionProfileMeta('session', 'site', 'tag')).toMatchObject({
+            profileId: 'profile-new',
+            environmentVariables: null,
+        });
+    });
 });

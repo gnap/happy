@@ -12,6 +12,12 @@ describe('authorizeHappyToolCall', () => {
         expect(happyToolAccess('read_file')).toBe('read');
         expect(happyToolAccess('edit_file')).toBe('write');
         expect(happyToolAccess('bash')).toBe('shell');
+        expect(happyToolAccess('Read')).toBe('read');
+        expect(happyToolAccess('Glob')).toBe('read');
+        expect(happyToolAccess('Grep')).toBe('read');
+        expect(happyToolAccess('Edit')).toBe('write');
+        expect(happyToolAccess('Write')).toBe('write');
+        expect(happyToolAccess('Bash')).toBe('shell');
         expect(happyToolAccess('unknown_tool')).toBe('shell');
     });
 
@@ -112,7 +118,9 @@ describe('authorizeHappyToolCall', () => {
         allowlist.grant('write_file', { path: 'a.txt', content: 'x' });
         expect(allowlist.allows('write_file', { path: 'b.txt', content: 'y' })).toBe(true);
         expect(happyToolPermissionKey('bash', { command: 'ls' })).toBe('bash(ls)');
+        expect(happyToolPermissionKey('Bash', { command: 'ls' })).toBe('Bash(ls)');
         expect(happyToolPermissionKey('write_file', { path: 'a.txt' })).toBe('write_file');
+        expect(happyToolPermissionKey('Write', { file_path: 'a.txt' })).toBe('Write');
 
         let asked = false;
         const decision = await authorizeHappyToolCall(

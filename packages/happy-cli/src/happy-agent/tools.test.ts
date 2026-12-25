@@ -11,7 +11,7 @@ import {
 import { createRootContext, type Context } from '@steve.kite/stdlib';
 import { afterEach, describe, expect, it } from 'vitest';
 
-import { createHappyHarnessTools } from './tools';
+import { createHappyHarnessTools, happyHarnessToolSurface } from './tools';
 import { createHappyToolSandbox } from './toolSandbox';
 
 const roots: string[] = [];
@@ -170,5 +170,66 @@ describe('Happy harness tools', () => {
         const bash = await run(toolNamed(tools, 'bash'), ctx, { command: 'cat visible.txt' }) as { stdout: string };
         expect(wrappedCommand).toBe('cat visible.txt');
         expect(bash.stdout).toBe('sandboxed');
+    });
+
+    it('exposes the Claude Code-shaped native tool surface for Claude and DeepSeek models', async () => {
+        const root = await makeWorkspace();
+        const ctx = ctxFor(root, 'workspace_write');
+        const tools = createHappyHarnessTools({ surface: 'claude' });
+        expect(tools.map((tool) => tool.name)).toEqual(['Bash', 'Read', 'Edit', 'Write', 'Glob', 'Grep']);
+
+        const writeResult = await run(toolNamed(tools, 'Write'), ctx, {
+            file_path: 'src/hello.ts',
+            content: 'export const value = 1;\n// needle\n',
+        }) as { created: boolean };
+        expect(writeResult.created).toBe(true);
+        await writeFile(join(root, 'src', 'other.ts'), 'export const other = 3;\n', 'utf8');
+
+        const readResult = await run(toolNamed(tools, 'Read'), ctx, {
+            file_path: join(root, 'src', 'hello.ts'),
+            offset: 2,
+            limit: 1,
+        }) as { content: string; start_line: number; total_lines: number; returned_lines: number };
+        expect(readResult.content).toBe('// needle');
+        expect(readResult.start_line).toBe(2);
+        expect(readResult.total_lines).toBe(2);
+        expect(readResult.returned_lines).toBe(1);
+
+        const editResult = await run(toolNamed(tools, 'Edit'), ctx, {
+            file_path: 'src/hello.ts',
+            old_string: 'value = 1',
+            new_string: 'value = 2',
+        }) as { replacements: number };
+        expect(editResult.replacements).toBe(1);
+        expect(await readFile(join(root, 'src', 'hello.ts'), 'utf8')).toContain('value = 2');
+
+        const globResult = await run(toolNamed(tools, 'Glob'), ctx, { pattern: '**/*.ts' }) as { files: string[] };
+        expect(globResult.files).toEqual(expect.arrayContaining([
+            join(root, 'src', 'hello.ts'),
+            join(root, 'src', 'other.ts'),
+        ]));
+
+        const grepResult = await run(toolNamed(tools, 'Grep'), ctx, {
+            pattern: 'value = \\d',
+            path: 'src',
+            output_mode: 'content',
+        }) as { text: string; matched_files: number; match_count: number };
+        expect(grepResult.matched_files).toBe(1);
+        expect(grepResult.match_count).toBe(1);
+        expect(grepResult.text).toContain('hello.ts:1:export const value = 2;');
+
+        const bash = await run(toolNamed(tools, 'Bash'), ctx, { command: 'cat src/hello.ts', timeout: 5000 }) as {
+            stdout: string;
+            exit_code: number;
+        };
+        expect(bash.exit_code).toBe(0);
+        expect(bash.stdout).toContain('value = 2');
+    });
+
+    it('classifies provider kinds to the native Claude tool surface', () => {
+        expect(happyHarnessToolSurface('claude')).toBe('claude');
+        expect(happyHarnessToolSurface('openai_compatible')).toBe('claude');
+        expect(happyHarnessToolSurface('codex')).toBe('legacy');
+        expect(happyHarnessToolSurface('grok')).toBe('legacy');
     });
 });

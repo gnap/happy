@@ -153,6 +153,63 @@ describe('resolveHappyHarnessRuntime', () => {
         expect(runtime.model).toBe('vendor/model');
     });
 
+    it('routes a DeepSeek Anthropic profile through OpenAI-compatible Chat Completions', async () => {
+        const runtime = await resolveHappyHarnessRuntime({
+            ANTHROPIC_BASE_URL: 'https://api.deepseek.com/anthropic',
+            ANTHROPIC_AUTH_TOKEN: 'token',
+            ANTHROPIC_MODEL: 'deepseek-reasoner',
+            ANTHROPIC_DEFAULT_SONNET_MODEL: 'deepseek-flash[1m]',
+            ANTHROPIC_DEFAULT_OPUS_MODEL: 'deepseek-flash[1m]',
+        });
+        expect(runtime.kind).toBe('openai_compatible');
+        expect(runtime.provider).toBeInstanceOf(OpenAICompatibleProvider);
+        expect((runtime.provider as any).options.endpoint).toBe('https://api.deepseek.com/v1');
+        expect((runtime.provider as any).options.reasoningField).toBe('reasoning_content');
+        expect(runtime.model).toBe('deepseek-reasoner');
+        expect(resolveHappyHarnessModel(runtime, 'default')).toBe('deepseek-reasoner');
+        expect(resolveHappyHarnessModel(runtime, 'sonnet')).toBe('deepseek-flash');
+        expect(resolveHappyHarnessModel(runtime, 'opus')).toBe('deepseek-flash');
+
+        const selected = runtime.providerForModel?.('deepseek-flash');
+        expect(selected).toBeInstanceOf(OpenAICompatibleProvider);
+        expect((selected as any).options.model).toBe('deepseek-flash');
+        expect((selected as any).options.reasoningField).toBe('reasoning_content');
+    });
+
+    it('builds a standalone DeepSeek route from DEEPSEEK_API_KEY and model env', async () => {
+        const runtime = await resolveHappyHarnessRuntime({
+            DEEPSEEK_API_KEY: 'deepseek-key',
+            DEEPSEEK_BASE_URL: 'https://api.deepseek.com/anthropic',
+            DEEPSEEK_MODEL: 'deepseek-chat',
+        });
+        expect(runtime.kind).toBe('openai_compatible');
+        expect(runtime.provider).toBeInstanceOf(OpenAICompatibleProvider);
+        expect((runtime.provider as any).options.endpoint).toBe('https://api.deepseek.com/v1');
+        expect((runtime.provider as any).options.reasoningField).toBe('reasoning_content');
+        expect(runtime.model).toBe('deepseek-chat');
+    });
+
+    it('sets DeepSeek reasoning replay on an explicit OpenAI-compatible DeepSeek endpoint', async () => {
+        const runtime = await resolveHappyHarnessRuntime({
+            OPENAI_COMPATIBLE_BASE_URL: 'https://api.deepseek.com/v1',
+            OPENAI_COMPATIBLE_API_KEY: 'deepseek-key',
+            OPENAI_COMPATIBLE_MODEL: 'deepseek-reasoner',
+        });
+        expect(runtime.kind).toBe('openai_compatible');
+        expect((runtime.provider as any).options.reasoningField).toBe('reasoning_content');
+    });
+
+    it('keeps a non-DeepSeek Anthropic-compatible endpoint on the Claude provider', async () => {
+        const runtime = await resolveHappyHarnessRuntime({
+            ANTHROPIC_BASE_URL: 'https://llm-center.example/llm',
+            ANTHROPIC_AUTH_TOKEN: 'token',
+            ANTHROPIC_MODEL: 'deepseek-v4.1-flash-mb[1m]',
+        });
+        expect(runtime.kind).toBe('claude');
+        expect(runtime.provider).toBeInstanceOf(AnthropicProvider);
+        expect(runtime.model).toBe('deepseek-v4.1-flash-mb[1m]');
+    });
+
     it('fails clearly when the profile carries no provider credentials', async () => {
         await expect(resolveHappyHarnessRuntime({})).rejects.toThrow(/needs an App profile/);
     });

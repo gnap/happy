@@ -7,6 +7,9 @@ const READ_TOOLS = new Set([
     'read_file',
     'list_files',
     'search_files',
+    'Read',
+    'Glob',
+    'Grep',
     // Happy platform tools: session title, A2A inbox, and local bridge messaging.
     'change_title',
     'get_a2a_message_uri',
@@ -18,7 +21,7 @@ const READ_TOOLS = new Set([
     'send_to_peer',
     'agent_status',
 ]);
-const WRITE_TOOLS = new Set(['write_file', 'edit_file']);
+const WRITE_TOOLS = new Set(['write_file', 'edit_file', 'Write', 'Edit']);
 
 export function happyToolAccess(toolName: string): HappyToolAccess {
     if (READ_TOOLS.has(toolName)) return 'read';
@@ -37,7 +40,7 @@ export type RequestToolPermission = (
  * command, matching the App's `Bash(command)` form; other tools are granted by tool name.
  */
 export function happyToolPermissionKey(toolName: string, input: unknown): string {
-    if (toolName === 'bash') {
+    if (toolName === 'bash' || toolName === 'Bash') {
         const command = (input as { command?: unknown } | null | undefined)?.command;
         if (typeof command === 'string' && command.length > 0) {
             return `${toolName}(${command})`;

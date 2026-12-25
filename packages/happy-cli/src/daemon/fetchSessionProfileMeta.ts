@@ -110,7 +110,15 @@ export async function fetchSessionProfileMeta(
                 }
                 const meta = body && typeof body === 'object' ? (body as { meta?: unknown }).meta : undefined;
                 const profile = profileFromMeta(meta, `local log entry ${entry.id}`);
-                if (profile) return profile;
+                if (profile) {
+                    if (profile.environmentVariables !== null) {
+                        if (fallback === null || fallback.profileId === null || profile.profileId === fallback.profileId) {
+                            return profile;
+                        }
+                    }
+                    if (fallback === null) fallback = profile;
+                    continue;
+                }
                 if (meta && typeof meta === 'object' && Object.prototype.hasOwnProperty.call(meta, 'profileId') && fallback === null) {
                     const profileId = (meta as { profileId?: string | null }).profileId ?? null;
                     const envVars = (meta as { environmentVariables?: Record<string, string> }).environmentVariables;
@@ -166,7 +174,15 @@ export async function fetchSessionProfileMeta(
         if (!body || typeof body !== 'object') continue;
         const meta = (body as { meta?: unknown }).meta;
         const profile = profileFromMeta(meta, `message seq=${message.seq}`);
-        if (profile) return profile;
+        if (profile) {
+            if (profile.environmentVariables !== null) {
+                if (fallback === null || fallback.profileId === null || profile.profileId === fallback.profileId) {
+                    return profile;
+                }
+            }
+            if (fallback === null) fallback = profile;
+            continue;
+        }
         if (fallback === null && meta && typeof meta === 'object' && Object.prototype.hasOwnProperty.call(meta, 'profileId')) {
             const profileId = (meta as { profileId?: string | null }).profileId ?? null;
             const envVars = (meta as { environmentVariables?: Record<string, string> }).environmentVariables;

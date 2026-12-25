@@ -1361,11 +1361,12 @@ export const knownTools = {
             return 'scheduled wakeup';
         },
     },
-    // The in-CLI Happy Agent harness names its own tools in snake_case. Their titles are the
-    // primary argument, as the native clients draw a one-line activity row: the command for the
-    // shell, the path for a file, the pattern for a search. Older stored envelopes carried the
-    // bare tool name in `title`/`description`, which is why these read the arguments rather than
-    // trusting those fields.
+    // The in-CLI Happy Agent harness uses Claude Code's native tool cards above for Claude and
+    // OpenAI-compatible models, and this snake_case surface for other providers. Their titles are
+    // the primary argument, as the native clients draw a one-line activity row: the command for
+    // the shell, the path for a file, the pattern for a search. Older stored envelopes carried
+    // the bare tool name in `title`/`description`, which is why these read the arguments rather
+    // than trusting those fields.
     'bash': {
         title: ({ tool }: { metadata: Metadata | null; tool: ToolCall }) => {
             const command = typeof tool.input?.command === 'string' ? tool.input.command.trim() : '';

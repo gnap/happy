@@ -54,6 +54,8 @@ type HappyModelRuntime = {
     readonly model: string;
     readonly modelOptions: readonly HappyModelOption[];
     readonly defaultModelCode: string;
+    /** Provider-specific tier resolution, when the runtime's kind alone cannot answer it. */
+    readonly resolveModel?: (requested?: string | null) => string;
 };
 
 function nonEmpty(value: string | undefined | null): string | undefined {
@@ -159,6 +161,9 @@ export function resolveHappyHarnessModel(
     runtime: HappyModelRuntime,
     requested?: string | null,
 ): string {
+    if (runtime.resolveModel) {
+        return runtime.resolveModel(requested);
+    }
     if (runtime.kind === 'claude') {
         return claudeModelForEnv(runtime.env, requested);
     }

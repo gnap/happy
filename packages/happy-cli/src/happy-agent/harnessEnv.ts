@@ -21,6 +21,7 @@ import type { AgentModel } from '@slopus/happy-agent-base';
 import { readProfileCodexConfig, writeProfileCodexHome } from '@/codex/profileCodexHome';
 import {
     CLAUDE_MODEL_OPTIONS,
+    DEFAULT_CLAUDE_MODEL,
     DEFAULT_GROK_MODEL,
     DEFAULT_MODEL_OPTION,
     GROK_MODEL_IDS,
@@ -64,6 +65,8 @@ export interface HappyHarnessRuntimeConfig {
     readonly models: AgentModel[];
     readonly modelOptions: readonly HappyModelOption[];
     readonly defaultModelCode: string;
+    /** Tier resolution when the provider is not one of the runtime's ordinary catalog kinds. */
+    readonly resolveModel?: (requested?: string | null) => string;
     readonly env: NodeJS.ProcessEnv;
     readonly defaultEffort: SessionReasoningEffort;
 }
@@ -166,13 +169,127 @@ function parseInputTypes(value: string | undefined): readonly ProviderModality[]
     return parsed && parsed.length > 0 ? [...new Set(parsed)] : ['text'];
 }
 
+function isDeepSeekHost(raw: string | undefined): boolean {
+    const value = nonEmpty(raw);
+    if (!value) return false;
+    try {
+        const host = new URL(value).hostname.toLowerCase();
+        return host === 'api.deepseek.com' || host.endsWith('.deepseek.com');
+    } catch {
+        return false;
+    }
+}
+
+function isDeepSeekModel(model: string | undefined): boolean {
+    return !!model && model.toLowerCase().includes('deepseek');
+}
+
+/** Convert an Anthropic-compatible DeepSeek base URL into the Chat Completions base URL. */
+function deepSeekEndpoint(raw: string | undefined): string | undefined {
+    const value = nonEmpty(raw);
+    if (!value) return undefined;
+    try {
+        const url = new URL(value);
+        const host = url.hostname.toLowerCase();
+        if (host === 'api.deepseek.com' || host.endsWith('.deepseek.com')) {
+            return `${url.protocol}//${url.host}/v1`;
+        }
+        if (/\/anthropic\/?$/i.test(url.pathname)) {
+            const path = url.pathname.replace(/\/anthropic\/?$/i, '/v1');
+            return `${url.origin}${path}${url.search}`;
+        }
+        return value.replace(/\/+$/, '');
+    } catch {
+        return undefined;
+    }
+}
+
+/** Claude Code's `[1m]` context suffix is not part of DeepSeek's Chat Completions model ID. */
+function deepSeekModel(model: string): string {
+    const trimmed = model.trim();
+    return trimmed.replace(/\[[^\]]+\]$/u, '');
+}
+
+function deepSeekRuntime(
+    env: NodeJS.ProcessEnv,
+    endpoint: string,
+    apiKey: string,
+    modelOptions: readonly HappyModelOption[],
+    resolveModel: (requested?: string | null) => string,
+): HappyHarnessRuntimeConfig {
+    const defaultModelCode = 'default';
+    const defaultModel = resolveModel(defaultModelCode);
+    const catalog = [...new Set([
+        ...modelOptions.map((option) => resolveModel(option.code)),
+        defaultModel,
+    ].filter((model) => model.trim().length > 0))];
+    const providerForModel = (selectedModel?: string): BaseProvider => {
+        const requested = selectedModel?.trim() ? deepSeekModel(selectedModel) : defaultModel;
+        return new OpenAICompatibleProvider({
+            apiKey,
+            endpoint,
+            vendor: 'DeepSeek',
+            models: catalog.map((id) => ({ id, inputTypes: ['text', 'image'] })),
+            model: catalog.includes(requested) ? requested : defaultModel,
+            reasoningField: 'reasoning_content',
+        });
+    };
+    return {
+        kind: 'openai_compatible',
+        provider: providerForModel(),
+        providerForModel,
+        model: defaultModel,
+        modelName: displayModelName(defaultModel),
+        models: makeCatalog(catalog),
+        modelOptions,
+        defaultModelCode,
+        resolveModel,
+        env,
+        defaultEffort: DEFAULT_EFFORT,
+    };
+}
+
+function claudeProfileDeepSeekRuntime(env: NodeJS.ProcessEnv): HappyHarnessRuntimeConfig | undefined {
+    const baseUrl = nonEmpty(env.ANTHROPIC_BASE_URL) ?? nonEmpty(env.DEEPSEEK_BASE_URL);
+    if (!isDeepSeekHost(baseUrl)) return undefined;
+    const endpoint = deepSeekEndpoint(nonEmpty(env.DEEPSEEK_BASE_URL) ?? baseUrl);
+    const apiKey = nonEmpty(env.DEEPSEEK_API_KEY)
+        ?? nonEmpty(env.ANTHROPIC_AUTH_TOKEN)
+        ?? nonEmpty(env.ANTHROPIC_API_KEY);
+    if (!endpoint || !apiKey) return undefined;
+    const resolveModel = (requested?: string | null): string => {
+        const raw = claudeModelForEnv(env, requested);
+        if (raw === DEFAULT_CLAUDE_MODEL) return 'deepseek-reasoner';
+        return deepSeekModel(raw);
+    };
+    return deepSeekRuntime(env, endpoint, apiKey, CLAUDE_MODEL_OPTIONS, resolveModel);
+}
+
+function standaloneDeepSeekRuntime(env: NodeJS.ProcessEnv): HappyHarnessRuntimeConfig | undefined {
+    const apiKey = nonEmpty(env.DEEPSEEK_API_KEY) ?? nonEmpty(env.DEEPSEEK_AUTH_TOKEN);
+    if (!apiKey) return undefined;
+    const endpoint = deepSeekEndpoint(nonEmpty(env.DEEPSEEK_BASE_URL) ?? 'https://api.deepseek.com/v1');
+    if (!endpoint) return undefined;
+    const model = deepSeekModel(
+        nonEmpty(env.DEEPSEEK_MODEL) ?? 'deepseek-reasoner',
+    );
+    return deepSeekRuntime(
+        env,
+        endpoint,
+        apiKey,
+        [DEFAULT_MODEL_OPTION],
+        () => model,
+    );
+}
+
 /**
  * Resolve the one provider a happy-cli happy-agent session runs on from the environment the App
  * supplied to this session.
  *
  * A profile is an environment-var contract shared with the other runners, so this supports every
  * provider family the provider library can run from those variables:
- * - Anthropic/Claude (including Anthropic-compatible endpoints such as DeepSeek and Z.AI)
+ * - Anthropic/Claude (Anthropic-compatible endpoints such as Z.AI); a known DeepSeek endpoint is
+ *   routed to DeepSeek's OpenAI-compatible Chat Completions API with reasoning replay
  * - OpenAI/Codex (API key or profile ChatGPT login)
  * - Grok (XAI_API_KEY)
  * - Together AI (TOGETHER_API_KEY + TOGETHER_MODEL)
@@ -195,7 +312,8 @@ export async function resolveHappyHarnessRuntime(
     // A generic Chat Completions endpoint has its own explicit variable family; check it before
     // the Codex branch because `OPENAI_COMPATIBLE_` also starts with `OPENAI_`.
     if (wantsOpenAICompatible) {
-        const endpoint = nonEmpty(env.OPENAI_COMPATIBLE_BASE_URL);
+        const rawEndpoint = nonEmpty(env.OPENAI_COMPATIBLE_BASE_URL);
+        const endpoint = isDeepSeekHost(rawEndpoint) ? deepSeekEndpoint(rawEndpoint) : rawEndpoint;
         const apiKey = nonEmpty(env.OPENAI_COMPATIBLE_API_KEY);
         const model = nonEmpty(env.OPENAI_COMPATIBLE_MODEL);
         const vendor = nonEmpty(env.OPENAI_COMPATIBLE_VENDOR) ?? 'OpenAI-compatible';
@@ -205,12 +323,14 @@ export async function resolveHappyHarnessRuntime(
             );
         }
         const inputTypes = parseInputTypes(env.OPENAI_COMPATIBLE_INPUT_TYPES);
+        const deepSeek = isDeepSeekModel(model) || isDeepSeekHost(endpoint);
         const provider = new OpenAICompatibleProvider({
             apiKey,
             endpoint,
             vendor,
             models: [{ id: model, inputTypes }],
             model,
+            ...(deepSeek ? { reasoningField: 'reasoning_content' } : {}),
         });
         return {
             kind: 'openai_compatible',
@@ -226,6 +346,11 @@ export async function resolveHappyHarnessRuntime(
     }
 
     if (wantsClaude) {
+        // DeepSeek's Anthropic-compatible endpoint is supported by Claude Code, but the native
+        // Chat Completions route gives Happy Agent the model's proper reasoning replay and the
+        // official OpenAI-compatible harness shape. Convert only known DeepSeek endpoints.
+        const deepSeek = claudeProfileDeepSeekRuntime(env);
+        if (deepSeek) return deepSeek;
         const credential = await loadClaudeCredential(env);
         if (credential) {
             const model = claudeModelForEnv(env, 'default');
@@ -332,9 +457,13 @@ export async function resolveHappyHarnessRuntime(
         }
     }
 
+    const standaloneDeepSeek = standaloneDeepSeekRuntime(env);
+    if (standaloneDeepSeek) return standaloneDeepSeek;
+
     throw new Error(
         'Happy Agent needs an App profile with provider credentials it can run: '
         + 'Claude (ANTHROPIC_AUTH_TOKEN / ANTHROPIC_API_KEY / CLAUDE_CODE_OAUTH_TOKEN / local login), '
+        + 'DeepSeek (DEEPSEEK_API_KEY / DEEPSEEK_AUTH_TOKEN, or a DeepSeek Anthropic profile), '
         + 'Codex (OPENAI_API_KEY / CODEX_API_KEY / CODEX_AUTH_JSON), '
         + 'Grok (XAI_API_KEY), Together (TOGETHER_API_KEY + TOGETHER_MODEL), '
         + 'or an OpenAI-compatible endpoint (OPENAI_COMPATIBLE_BASE_URL / OPENAI_COMPATIBLE_API_KEY / OPENAI_COMPATIBLE_MODEL).',

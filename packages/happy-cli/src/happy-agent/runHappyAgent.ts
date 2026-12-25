@@ -8,6 +8,7 @@ import {
     AgentStorage,
     AgentSystemLocal,
     AgentProviders,
+    agentEnvironment,
     currentAgentEnvironment,
     openAgentSQLiteDatabase,
     type Agent,
@@ -55,7 +56,8 @@ import {
 import { HappyHarnessSessionMapper } from './sessionProtocolMapper';
 import { HappyAgentPermissionHandler } from './permissionHandler';
 import { authorizeHappyToolCall, HappyToolSessionAllowlist } from './toolPolicy';
-import { createHappyHarnessTools } from './tools';
+import { createHappyHarnessTools, happyHarnessToolSurface, type HappyHarnessToolSurface } from './tools';
+import { buildHappyHarnessSystemPrompt } from './systemPrompt';
 import { happyUserInputBlocks } from './attachments';
 import { createHappyPlatformTools } from './platformTools';
 import { reconcileSubagentRecords } from './subagentReconcile';
@@ -72,14 +74,6 @@ import {
 } from './profileRuntime';
 import { resolveHappyHarnessModel, selectHappyModelCode } from './modelTiers';
 import type { PermissionResult } from '@/utils/BasePermissionHandler';
-
-const SYSTEM_PROMPT = [
-    'You are Happy Agent, a coding agent running inside a Happy CLI session.',
-    'Work in the current workspace and answer the user directly.',
-    'The session is visible in Happy; keep your responses useful to the person following along.',
-    'When a chat needs a short title, or its task changes substantially, call change_title.',
-    'A message starting with "[Happy bridge]" came from another local peer session; answer with send_to_peer(reply_to set to its message id).',
-].join('\n');
 
 export interface RunHappyAgentOptions {
     credentials: Credentials;
@@ -454,7 +448,10 @@ export async function runHappyAgent(opts: RunHappyAgentOptions): Promise<void> {
             }
         }
     }
-    const happyTools = createHappyHarnessTools({ sandbox: toolSandbox });
+    const happyToolSets: Record<HappyHarnessToolSurface, AnyAgentTool[]> = {
+        legacy: createHappyHarnessTools({ sandbox: toolSandbox }),
+        claude: createHappyHarnessTools({ sandbox: toolSandbox, surface: 'claude' }),
+    };
     // The permission mode the agent was running under before a tool call's per-call elevation
     // (auto-mode approvals run the approved call as full_access). A sub-agent spawned by that
     // call inherits the session's mode, not the one-call override, so external harnesses still
@@ -473,10 +470,26 @@ export async function runHappyAgent(opts: RunHappyAgentOptions): Promise<void> {
     const harnessModule: AgentModule = {
         name: 'happy-harness',
         beforeStart: () => ({
-            instructions: () => SYSTEM_PROMPT,
-            tools: () => happyTools.map((tool) => tool.name === 'create_agent'
-                ? { ...tool, description: createAgentDescription() }
-                : tool),
+            instructions: async (ctx, scope) => {
+                const environment = agentEnvironment(ctx);
+                return await buildHappyHarnessSystemPrompt({
+                    providerKind: scope.agent.providerKind,
+                    providerId: scope.agent.provider,
+                    model: scope.agent.model,
+                    permissionMode: scope.agent.permissionMode,
+                    workspacePath: environment?.workingDirectory ?? process.cwd(),
+                    platform: environment?.platform,
+                    shell: environment?.shell,
+                    osVersion: environment?.osVersion,
+                    happyHomeDir: configuration.happyHomeDir,
+                });
+            },
+            tools: (_ctx, scope) => {
+                const surface = happyHarnessToolSurface(scope.agent.providerKind);
+                return happyToolSets[surface].map((tool) => tool.name === 'create_agent'
+                    ? { ...tool, description: createAgentDescription() }
+                    : tool);
+            },
             beforeToolCall: async (_hookCtx, scope, call) => {
                 if (routeForAgent(scope.agent.id) === undefined) return undefined;
                 callPermissionModes.set(call.callId, scope.agent.permissionMode);
@@ -903,8 +916,7 @@ export async function runHappyAgent(opts: RunHappyAgentOptions): Promise<void> {
             }];
         },
     });
-    happyTools.push(createAgentTool);
-    happyTools.push(defineAgentTool({
+    const agentStatusTool = defineAgentTool({
         name: 'agent_status',
         description: 'Check the status and output of background sub-agents started with create_agent(background=true). Omit agent_id to list them all.',
         parameters: Type.Object({
@@ -935,8 +947,8 @@ export async function runHappyAgent(opts: RunHappyAgentOptions): Promise<void> {
         isError(value) {
             return value.isError;
         },
-    }));
-    happyTools.push(...createHappyPlatformTools({
+    });
+    const platformTools = createHappyPlatformTools({
         getSession: () => session,
         peerId: sessionTag,
         getBridgeToken: () => bridgeAdapter?.token ?? null,
@@ -952,7 +964,10 @@ export async function runHappyAgent(opts: RunHappyAgentOptions): Promise<void> {
             if (!permissionHandler) throw new Error('Permission handler is not ready');
             return await permissionHandler.requestPermission(callId, toolName, input);
         },
-    }));
+    });
+    for (const tools of Object.values(happyToolSets)) {
+        tools.push(createAgentTool, agentStatusTool, ...platformTools);
+    }
 
     let currentModelCode = runtime.defaultModelCode;
     let currentModel = resolveHappyHarnessModel(runtime, currentModelCode);
