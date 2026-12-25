@@ -3,8 +3,11 @@
 **状态：2026-12-25 已完成第一阶段（prompt / tools / DeepSeek 路由）；
 第二阶段（Codex native 工具面）与第三阶段动态 prompt 已落地并验证：
 CLI commit `8f0cb84da`（feature/cursor-agent）、App commit `055131038`。
+2026-12-26 完成 Phase 4 的 Happy Harness 独立 Agent API/SSE 兼容层
+（daemon + relay，CLI/relay commit `bf968b795`，feature/cursor-agent）；
+App 渲染/协议迁移仍按后续排期。
 `@slopus/happy-agent-modules` 未发布，暂不引入；`@slopus/happy-providers` 升级评估后暂缓。
-后续 Phase 4 / Phase 5 待排期。**
+后续 Phase 5 待排期。**
 
 ## 背景
 
@@ -258,6 +261,93 @@ session envelope。
 6. **验证覆盖**：直接 LAN、relay `/r/<tag>`、relay `/client` hub、反向代理后的 SSE、断线
    重连、慢消费者/背压、daemon/relay 重启、版本混跑与回退；同时回归现有非 SSE HTTP 路由、
    WebSocket 和全部 legacy session 通道。
+
+#### Phase 4 本轮落地（2026-12-26，`bf968b795`，仅 daemon + relay 兼容层）
+
+**范围门禁**
+
+- 只有 `LanSessionSummary.agent === 'happy-agent'` 的会话可以打开新路径；legacy agent
+  session 返回 403，未知 session 返回 404。
+- Happy Harness 子代理映射在同一 session 内，因此随主 session 走同一 SSE，不新增 session
+  身份、生命周期或存储模型。
+- 未改 `SessionEnvelope`、既有 LAN `/lan/...`、relay `/r/<tag>/lan/...`、`/client` hub、
+  `/daemon` 注册或 happy-server。
+
+**独立路径与认证**
+
+- LAN：`GET /agentwire/v1/sessions/:sessionId/events`
+  - 接受 `happySessionId` / `serverSessionId` / `sessionUid` / `tag` 作为地址。
+  - 复用现有 challenge-response 签发的 Bearer token；不新增查询串 token。
+  - CORS allow headers 增加 `last-event-id`。
+- Relay：`GET /r/<tag>/agentwire/v1/sessions/:sessionId/events`
+  - 仅 `/agentwire` 命名空间进入新路径；legacy `/r/<tag>/lan/...` 继续走原 `http` 帧。
+  - 对 `/agentwire/...` 的 WebSocket Upgrade 返回 426，不代理到 LAN socket。
+
+**SSE 协议（`agentwire-sse-v1`）**
+
+- 握手：`retry: 2000`，随后 `event: ready`，data 为
+  `{ v: 1, protocol: 'agentwire-sse-v1', sessionId, cursor, resumed, reason? }`。
+- 事件：首连（或过期重同步）先回放现有 snapshot 中匹配该 session 的 `update` / `ephemeral`
+  （不占 live id）；之后每个匹配事件带 per-session 递增 `id:`。
+- 心跳：每 15s 发送 `: keepalive` 注释；daemon 停止时发送 `event: close` 并关闭。
+- 断线重连：支持 `Last-Event-ID`。每个 session 保留最近 256 条 / 1 MiB 事件；
+  若 cursor 尚在窗口内则回放缺口并返回 `resumed: true`；若窗口已淘汰或非法则返回
+  `resumed: false, reason: 'cursor_expired'` 并重发 snapshot。
+- 背压：单 SSE reader 的 Node 写缓冲超过 1 MiB 即断开，让客户端用 cursor 重连，避免慢消费者
+  无限占用 daemon 内存。
+- 响应头：`text/event-stream; charset=utf-8`、`cache-control: no-cache, no-transform`、
+  `x-accel-buffering: no`，并保留 CORS。
+
+**Relay 独立流式帧与能力协商**
+
+- 能力：
+  - relay `/health` 的 `features` 与 control 注册 `ok.features` 增加 `agentwire-sse`。
+  - daemon control 注册增加 `capabilities: ['agentwire-sse']`（旧 relay 忽略未知字段）。
+  - 旧 daemon 未声明 capability 时 relay 返回 501 `agentwire-sse-unsupported`，不落回
+    缓冲 `/r` 路径；新 daemon 在旧 relay 上收到 `/agentwire/...` 的 legacy `http` 帧时立即
+    返回同结构 501；未协商却收到 `shttp-open` 时返回 `shttp-error` 501。
+- 帧协议：
+  - relay → daemon：`shttp-open`（`method/path/headers/ip/body/credit`）、`shttp-credit`、
+    `shttp-abort`。
+  - daemon → relay：`shttp-head`、`shttp-data`、`shttp-end`、`shttp-error`。
+  - 独立于 legacy `http` / `http-res` 完整响应帧；header-only 超时仍用 relay 既有
+    `httpTimeoutMs`，收到 headers 后不再套用 12s/15s 请求超时。
+  - 流控：初始 256 KiB byte credit，daemon 每块最多 64 KiB，relay 每帧最多 128 KiB；
+    relay 按实际入队/消费返回 credit；单 daemon 最多 32 条 active stream。
+  - 双向取消：客户端断开触发 relay `shttp-abort`，daemon 中止本地 fetch；daemon 断开时
+    unstarted 请求以 502 完成，已开始响应关闭流。
+- 响应头兼容：relay 删除 `content-length` / `content-encoding` / `transfer-encoding`，保留
+  SSE 头并补 `access-control-allow-origin: *`、`x-accel-buffering: no`、
+  `cache-control: no-cache, no-transform`（缺失时）。
+
+**反向代理 / 边缘配置**
+
+只为新增路径配置禁用缓冲/缓存/压缩与放宽读超时，不影响其他 Relay 路由，例如：
+
+```nginx
+location ~ ^/r/[0-9a-f]{32}/agentwire/ {
+    proxy_pass http://127.0.0.1:<relay-port>;
+    proxy_http_version 1.1;
+    proxy_set_header Connection '';
+    proxy_buffering off;
+    proxy_request_buffering off;
+    proxy_cache off;
+    gzip off;
+    proxy_read_timeout 1h;
+    proxy_send_timeout 1h;
+    add_header X-Accel-Buffering no always;
+}
+```
+
+**验证**
+
+- relay：`bun test` — 60 passed / 6 files（含 streaming 分块、credit、abort、旧 daemon 501、
+  legacy `/r` 回归）。
+- CLI：`tsc --noEmit` 通过；`vitest run src/daemon/lanServer.test.ts
+  src/daemon/relay/relayClient.test.ts` — 112 passed, 1 skipped；全量 `vitest run` —
+  194 files / 1663 passed / 15 skipped。
+- 另修复 `packages/happy-cli/tsup.config.ts` ESM banner 的 `createRequire` 命名冲突，避免
+  构建包在 Node/Bun 加载时出现重复声明（影响完整 CLI 端到端测试）。
 
 如果以上边界无法同时成立，则保持选项 A：不引入共享协议迁移，只在 Happy Harness 内部和
 其 mapper 上做增量对齐，避免影响 Happy Harness 之外的任何行为。
