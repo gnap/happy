@@ -38,6 +38,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
   }
 
   func applicationDidFinishLaunching(_ notification: Notification) {
+    installApplicationIcon()
     // Optional visual-verification hook: set HAPPY_MACOS_SNAPSHOT_PATH to write a
     // PNG of the rendered window once the JS app has had time to mount. The delay
     // can be raised with HAPPY_MACOS_SNAPSHOT_DELAY_MS for slower screens.
@@ -57,6 +58,18 @@ class AppDelegate: NSObject, NSApplicationDelegate {
       writeSnapshot()
       if let repeatMs = Double(ProcessInfo.processInfo.environment["HAPPY_MACOS_SNAPSHOT_REPEAT_MS"] ?? ""), repeatMs >= 500 {
         Timer.scheduledTimer(withTimeInterval: repeatMs / 1000, repeats: true) { _ in writeSnapshot() }
+      }
+    }
+  }
+
+  /// Explicitly install the bundled icon so the Dock tile is populated even when
+  /// LaunchServices still holds an older cached icon for this bundle identifier.
+  private func installApplicationIcon() {
+    for name in ["Happy", "AppIcon"] {
+      if let url = Bundle.main.url(forResource: name, withExtension: "icns"),
+         let image = NSImage(contentsOf: url) {
+        NSApp.applicationIconImage = image
+        return
       }
     }
   }

@@ -159,9 +159,16 @@ config.server.rewriteRequestUrl = (url) => {
                 .split('/')
                 .map(safeDecodeAssetSegment)
                 .join('/');
-            if (decodedRelative.startsWith('..') || decodedRelative.includes('/../')) {
+            let externalRelative = null;
+            if (decodedRelative.startsWith('_external/')) {
+                // Release-safe path assigned by scripts/asset-url-plugin.js.
+                externalRelative = '../' + decodedRelative.slice('_external/'.length);
+            } else if (decodedRelative.startsWith('..') || decodedRelative.includes('/../')) {
+                externalRelative = decodedRelative;
+            }
+            if (externalRelative) {
                 const params = new URLSearchParams(parsed.search);
-                params.set('unstable_path', decodedRelative);
+                params.set('unstable_path', externalRelative);
                 const rewritten = `/assets/?${params.toString()}`;
                 return absolute ? rewritten : parsed.origin + rewritten;
             }

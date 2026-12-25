@@ -1,5 +1,5 @@
 import * as React from 'react';
-import { View, Platform, useWindowDimensions, Pressable } from 'react-native';
+import { View, Platform, Pressable } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 
 // WebView is unsupported on Linux/Tauri; guard for web platform
@@ -15,9 +15,11 @@ export const SvgRenderer = React.memo((props: {
 }) => {
     const { theme } = useUnistyles();
     const router = useRouter();
-    const { width: screenWidth } = useWindowDimensions();
     const [webViewHeight, setWebViewHeight] = React.useState(100);
-    const containerWidth = screenWidth > 0 ? Math.floor(screenWidth) - 32 : 300;
+    // Measured from the message column, not the screen: on a desktop window the column is much
+    // narrower than the display, and a WebView wider than its container centres the diagram
+    // outside the visible clip.
+    const [containerWidth, setContainerWidth] = React.useState(0);
 
     const handlePress = React.useCallback(() => {
         const textId = storeTempText(props.content);
@@ -59,8 +61,13 @@ export const SvgRenderer = React.memo((props: {
     <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0">
     <style>
         html, body {
-            margin: 0; padding: 16px;
+            margin: 0;
             background-color: ${theme.colors.surfaceHighest};
+        }
+        body {
+            box-sizing: border-box;
+            width: 100%;
+            padding: 16px;
             display: flex; justify-content: center; align-items: center;
         }
         svg { width: 100% !important; max-width: 100% !important; height: auto !important; display: block; }
@@ -80,23 +87,39 @@ export const SvgRenderer = React.memo((props: {
 
     return (
         <Pressable onPress={handlePress}>
-            <View style={style.container}>
-                <WebView
-                    source={{ html }}
-                    style={{ width: containerWidth, height: webViewHeight }}
-                    scrollEnabled={false}
-                    showsVerticalScrollIndicator={false}
-                    pointerEvents="none"
-                    onMessage={(event: { nativeEvent: { data: string } }) => {
-                        try {
-                            const data = JSON.parse(event.nativeEvent.data);
-                            if (data.type === 'dimensions' && typeof data.height === 'number') {
-                                const h = data.height;
-                                if (h > 0 && h !== webViewHeight) setWebViewHeight(h);
-                            }
-                        } catch { /* ignore */ }
-                    }}
-                />
+            <View
+                style={style.container}
+                onLayout={(event) => {
+                    const nextWidth = Math.round(event.nativeEvent.layout.width);
+                    if (nextWidth > 0 && nextWidth !== containerWidth) {
+                        setContainerWidth(nextWidth);
+                    }
+                }}
+            >
+                {containerWidth > 0 ? (
+                    <WebView
+                        source={{ html }}
+                        style={{
+                            width: containerWidth,
+                            height: webViewHeight,
+                            backgroundColor: theme.colors.surfaceHighest,
+                        }}
+                        scrollEnabled={false}
+                        showsVerticalScrollIndicator={false}
+                        pointerEvents="none"
+                        onMessage={(event: { nativeEvent: { data: string } }) => {
+                            try {
+                                const data = JSON.parse(event.nativeEvent.data);
+                                if (data.type === 'dimensions' && typeof data.height === 'number') {
+                                    const h = data.height;
+                                    if (h > 0 && h !== webViewHeight) setWebViewHeight(h);
+                                }
+                            } catch { /* ignore */ }
+                        }}
+                    />
+                ) : (
+                    <View style={{ height: webViewHeight }} />
+                )}
             </View>
         </Pressable>
     );

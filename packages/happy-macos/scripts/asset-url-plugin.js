@@ -4,8 +4,15 @@
 module.exports = function rewriteExternalAssetUrl(asset) {
     const location = asset.httpServerLocation;
     if (typeof location === 'string' && location.startsWith('/assets/../')) {
-        const relativeDir = location.slice('/assets/'.length);
-        asset.httpServerLocation = '/assets/' + encodeURIComponent(relativeDir);
+        // Shared assets live one level above the macos project (../happy-app/...).
+        // A path segment containing `..` is normalized away by both the dev HTTP
+        // client and the release resource loader, and percent-encoding the slash
+        // produces a directory name (`..%2F...`) the release loader cannot open.
+        // Use a normal, safe directory name instead: the dev server maps it back
+        // to the shared source tree (see metro.config.js), and the release asset
+        // writer lays it out under Resources/assets/_external/....
+        const relative = location.slice('/assets/../'.length);
+        asset.httpServerLocation = '/assets/_external/' + relative;
     }
     return asset;
 };

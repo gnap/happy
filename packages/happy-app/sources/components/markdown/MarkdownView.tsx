@@ -106,9 +106,9 @@ export const MarkdownView = React.memo((props: {
                     } else if (block.type === 'horizontal-rule') {
                         return <View style={style.horizontalRule} key={index} />;
                     } else if (block.type === 'list') {
-                        return <RenderListBlock items={block.items} key={index} first={index === 0} last={index === blocks.length - 1} selectable={selectable} />;
+                        return <RenderListBlock items={block.items} key={index} first={index === 0} last={index === blocks.length - 1} selectable={selectable} textColor={textColor} codeBg={codeBg} />;
                     } else if (block.type === 'numbered-list') {
-                        return <RenderNumberedListBlock items={block.items} key={index} first={index === 0} last={index === blocks.length - 1} selectable={selectable} />;
+                        return <RenderNumberedListBlock items={block.items} key={index} first={index === 0} last={index === blocks.length - 1} selectable={selectable} textColor={textColor} codeBg={codeBg} />;
                     } else if (block.type === 'code-block') {
                         return <RenderCodeBlock content={block.content} language={block.language} key={index} first={index === 0} last={index === blocks.length - 1} selectable={selectable} />;
                     } else if (block.type === 'mermaid') {
@@ -118,7 +118,7 @@ export const MarkdownView = React.memo((props: {
                     } else if (block.type === 'options') {
                         return <RenderOptionsBlock items={block.items} key={index} first={index === 0} last={index === blocks.length - 1} selectable={selectable} onOptionPress={props.onOptionPress} />;
                     } else if (block.type === 'table') {
-                        return <RenderTableBlock headers={block.headers} rows={block.rows} key={index} first={index === 0} last={index === blocks.length - 1} />;
+                        return <RenderTableBlock headers={block.headers} rows={block.rows} key={index} first={index === 0} last={index === blocks.length - 1} textColor={textColor} codeBg={codeBg} />;
                     } else if (block.type === 'math') {
                         const copyLatex = (text: string) => {
                             if (Platform.OS === 'web') {
@@ -255,23 +255,79 @@ function RenderHeaderBlock(props: { level: 1 | 2 | 3 | 4 | 5 | 6, spans: Markdow
     return <Text selectable={props.selectable} style={headerStyle}><RenderSpans spans={props.spans} baseStyle={headerStyle} /></Text>;
 }
 
-function RenderListBlock(props: { items: MarkdownSpan[][], first: boolean, last: boolean, selectable: boolean }) {
+/**
+ * Inline text that contains math, rendered by the native markdown view so the formula is
+ * typeset (fractions, roots, scripts) instead of falling back to InlineMath's text extraction.
+ * Only the list and table paths need this: whole text blocks already take this route.
+ */
+function MathMarkdownText(props: {
+    spans: MarkdownSpan[];
+    textColor: string;
+    codeBg: string;
+    fontSize?: number;
+    lineHeight?: number;
+    fontWeight?: string;
+    containerStyle?: any;
+}) {
+    return (
+        <EnrichedMarkdownText
+            flavor="github"
+            containerStyle={props.containerStyle}
+            markdown={spansToMarkdown(props.spans)}
+            markdownStyle={{
+                paragraph: {
+                    color: props.textColor,
+                    fontSize: props.fontSize ?? 16,
+                    lineHeight: props.lineHeight ?? 24,
+                    fontWeight: props.fontWeight ?? '',
+                    marginTop: 0,
+                    marginBottom: 0,
+                },
+                strong: { color: props.textColor },
+                em: { color: props.textColor },
+                code: { color: props.textColor, backgroundColor: props.codeBg },
+                blockquote: { backgroundColor: 'transparent' as any },
+                inlineMath: { color: props.textColor },
+            }}
+        />
+    );
+}
+
+function RenderListBlock(props: { items: MarkdownSpan[][], first: boolean, last: boolean, selectable: boolean, textColor: string, codeBg: string }) {
     const listStyle = [style.text, style.list];
     return (
         <View style={{ flexDirection: 'column', marginBottom: 8, gap: 1 }}>
             {props.items.map((item, index) => (
-                <Text selectable={props.selectable} style={listStyle} key={index}>- <RenderSpans spans={item} baseStyle={listStyle} /></Text>
+                Platform.OS !== 'web' && hasMath(item) ? (
+                    <View key={index} style={{ flexDirection: 'row', alignItems: 'flex-start' }}>
+                        <Text selectable={props.selectable} style={listStyle}>- </Text>
+                        <View style={{ flex: 1 }}>
+                            <MathMarkdownText spans={item} textColor={props.textColor} codeBg={props.codeBg} />
+                        </View>
+                    </View>
+                ) : (
+                    <Text selectable={props.selectable} style={listStyle} key={index}>- <RenderSpans spans={item} baseStyle={listStyle} /></Text>
+                )
             ))}
         </View>
     );
 }
 
-function RenderNumberedListBlock(props: { items: { number: number, spans: MarkdownSpan[] }[], first: boolean, last: boolean, selectable: boolean }) {
+function RenderNumberedListBlock(props: { items: { number: number, spans: MarkdownSpan[] }[], first: boolean, last: boolean, selectable: boolean, textColor: string, codeBg: string }) {
     const listStyle = [style.text, style.list];
     return (
         <View style={{ flexDirection: 'column', marginBottom: 8, gap: 1 }}>
             {props.items.map((item, index) => (
-                <Text selectable={props.selectable} style={listStyle} key={index}>{item.number.toString()}. <RenderSpans spans={item.spans} baseStyle={listStyle} /></Text>
+                Platform.OS !== 'web' && hasMath(item.spans) ? (
+                    <View key={index} style={{ flexDirection: 'row', alignItems: 'flex-start' }}>
+                        <Text selectable={props.selectable} style={listStyle}>{item.number.toString()}. </Text>
+                        <View style={{ flex: 1 }}>
+                            <MathMarkdownText spans={item.spans} textColor={props.textColor} codeBg={props.codeBg} />
+                        </View>
+                    </View>
+                ) : (
+                    <Text selectable={props.selectable} style={listStyle} key={index}>{item.number.toString()}. <RenderSpans spans={item.spans} baseStyle={listStyle} /></Text>
+                )
             ))}
         </View>
     );
@@ -423,7 +479,9 @@ function RenderTableBlock(props: {
     headers: string[],
     rows: string[][],
     first: boolean,
-    last: boolean
+    last: boolean,
+    textColor: string,
+    codeBg: string
 }) {
     const renderTableCellSpans = (value: string | undefined) => (
         parseMarkdownSpans(value && value.length > 0 ? value : '\u00A0', false)
@@ -458,9 +516,24 @@ function RenderTableBlock(props: {
                                 rather than wrapping the row's height open. */}
                             {/* Stretched like the cells' own text, so a header uses the column's
                                 whole width before it truncates instead of hanging at its content. */}
-                            <Text style={[style.tableHeaderText, { alignSelf: 'stretch' }]} numberOfLines={2}>
-                                <RenderSpans spans={renderTableCellSpans(header)} baseStyle={style.tableHeaderText} />
-                            </Text>
+                            {(() => {
+                                const headerSpans = renderTableCellSpans(header);
+                                if (Platform.OS !== 'web' && hasMath(headerSpans)) {
+                                    return (
+                                        <MathMarkdownText
+                                            spans={headerSpans}
+                                            textColor={props.textColor}
+                                            codeBg={props.codeBg}
+                                            fontWeight="600"
+                                        />
+                                    );
+                                }
+                                return (
+                                    <Text style={[style.tableHeaderText, { alignSelf: 'stretch' }]} numberOfLines={2}>
+                                        <RenderSpans spans={headerSpans} baseStyle={style.tableHeaderText} />
+                                    </Text>
+                                );
+                            })()}
                         </View>
                     ))}
                 </View>
@@ -477,9 +550,23 @@ function RenderTableBlock(props: {
                                     colIndex === columnCount - 1 && style.tableCellLast,
                                 ]}
                             >
-                                <Text style={style.tableCellText}>
-                                    <RenderSpans spans={renderTableCellSpans(row[colIndex])} baseStyle={style.tableCellText} />
-                                </Text>
+                                {(() => {
+                                    const cellSpans = renderTableCellSpans(row[colIndex]);
+                                    if (Platform.OS !== 'web' && hasMath(cellSpans)) {
+                                        return (
+                                            <MathMarkdownText
+                                                spans={cellSpans}
+                                                textColor={props.textColor}
+                                                codeBg={props.codeBg}
+                                            />
+                                        );
+                                    }
+                                    return (
+                                        <Text style={style.tableCellText}>
+                                            <RenderSpans spans={cellSpans} baseStyle={style.tableCellText} />
+                                        </Text>
+                                    );
+                                })()}
                             </View>
                         ))}
                     </View>
@@ -706,6 +793,7 @@ const style = StyleSheet.create((theme) => ({
         marginVertical: 8,
     },
     optionItem: {
+        alignSelf: 'stretch',
         backgroundColor: theme.colors.surfaceHighest,
         borderRadius: 8,
         paddingHorizontal: 16,
@@ -719,6 +807,7 @@ const style = StyleSheet.create((theme) => ({
     },
     optionText: {
         ...Typography.default(),
+        flexShrink: 1,
         fontSize: 16,
         lineHeight: 24,
         color: theme.colors.text,

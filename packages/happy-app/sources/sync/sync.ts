@@ -4687,6 +4687,10 @@ class Sync {
         if (opts?.force) {
             storage.getState().resumeOlder(sessionId);
         }
+        // Claim the gate before the first await: the cache lookup below yields, and
+        // `onEndReached` fires again across that yield if the flag is still false. Two
+        // concurrent calls each read the same page and race the lock.
+        storage.getState().setLoadingOlder(sessionId, true);
         storage.getState().setOlderError(sessionId, null);
 
         // The local cache is a page source in its own right. Opening reads only the newest
@@ -6733,6 +6737,20 @@ class Sync {
             this.ingestChannelRead(sessionId, { messages: read.messages, sessionKey: read.sessionKey });
             if (newestSeq > 0) {
                 storage.getState().setNewestSeq(sessionId, newestSeq);
+            }
+            // A follow page keeps the link's older edge rather than the page's (the page's
+            // `hasOlder` only describes entries before its own cursor). That edge can just have
+            // been restored from the persisted anchor or re-established by a stale-anchor
+            // re-read, while the store/cache still carried `false` from an earlier window. Keep
+            // the store's gate in sync so a short conversation still shows Load older and
+            // scrolling can trigger `fetchOlderMessages`; the server may also have history
+            // behind a daemon window that has not been anchored to a server floor yet.
+            const current = getSessionMessages(sessionId);
+            const hasOlderMessages = window.hasOlder
+                || (current?.hasOlderMessages ?? false)
+                || this.serverProbablyHasOlder(sessionId);
+            if (current && current.hasOlderMessages !== hasOlderMessages) {
+                storage.getState().applyOlderMessages(sessionId, [], current.oldestSeq, hasOlderMessages);
             }
         }
         // No "still behind" retry here, and none is needed: a page that came back cut short was
