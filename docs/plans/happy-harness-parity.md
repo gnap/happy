@@ -1,7 +1,8 @@
 # Happy Harness 与官方 iOS / Desktop 对拍及后续对齐
 
-**状态：2026-12-25 已完成第一阶段（prompt / tools / DeepSeek 路由，commit `21dacd0ed`）。
-后续阶段待排期。**
+**状态：2026-12-25 已完成第一阶段（prompt / tools / DeepSeek 路由，commit `21dacd0ed`）；
+第二阶段（Codex native 工具面）与第三阶段动态 prompt 部分已实现，待提交。
+`@slopus/happy-agent-modules` 复用评估、provider 升级和后续阶段待排期。**
 
 ## 背景
 
@@ -84,7 +85,7 @@ session envelope。
   - `Glob`（`pattern`、`path`）
   - `Grep`（`pattern`、`path`、`glob`、`output_mode`、`-A/-B/-C`、`-i`、`-n`、
     `head_limit`、`offset`、`multiline` 等）
-- 保留旧 snake_case 工具面给 `codex` / `grok` / `foreign` 等 provider。
+- 保留旧 snake_case 工具面给 `codex` / `foreign` 等 provider（Grok 暂不支持）。
 - `runHappyAgent.ts` 按 `providerKind` 选择工具面；两套工具面都追加 `create_agent`、
   `agent_status` 和 Happy platform tools。
 - `toolPolicy.ts` 识别 native 读写/shell 工具，并统一 `Bash(command)` session 权限 key。
@@ -125,23 +126,43 @@ session envelope。
 
 ## 后续计划
 
-### Phase 2：其余 model-native 工具面
+### Phase 2：Codex model-native 工具面（已实现，待提交）
 
-- `codex`：`exec_command` / `apply_patch` / `write_stdin` / `kill_session` / `view_image`
-  等 Codex 原生工具面，以及 Codex 风格 prompt。
-- `grok`：Grok 原生工具名（`run_terminal_command`、`read_file`、`write`、`search_replace`、
-  `list_dir`、`grep` 等）。
-- `codex` / `grok` 的 `toolPolicy` 和 UI 卡片同步覆盖（现有 `knownTools.tsx`
-  已有部分 Claude/Codex 模板，需要核对参数和权限文案）。
+- `codex` provider 使用 Codex 风格 prompt 与原生工具面：
+  - `exec_command`（`cmd` / `workdir` / `login` / `yield_time_ms` / `max_output_tokens`，
+    长任务返回 `session_id`）
+  - `apply_patch`（Lark grammar freeform patch，支持 Add / Update / Move / Delete）
+  - `write_stdin`、`kill_session`（管理长运行 `exec_command` session）
+  - `view_image`（图片文件读取并返回 image block）
+- `HappyHarnessSessionMapper` 保留 freeform `apply_patch` 原文到 `{ patch }`，并提取目标文件作为
+  tool title。
+- `toolPolicy` 覆盖 `exec_command` / `apply_patch` / `view_image` 分类与 `exec_command(cmd)`
+  session 权限 key。
+- App `knownTools.tsx`、`PermissionFooter`、`BashView` / `_all` 增加 Codex 原生工具卡片和
+  `exec_command` 命令展示。
+- 验证：`happy-agent` 单测 18 files / 90 tests 通过（含新增 Codex surface、session polling、
+  apply_patch、view_image、prompt 和 mapper 测试）。
+- Grok 暂不支持，不纳入本计划。
 
-### Phase 3：官方 prompt / modules 补齐
+### Phase 3：官方 prompt / modules 补齐（动态 prompt 部分已实现，待提交）
 
-- 对齐官方 `SystemPromptModule` 的动态部分：
-  - `AGENTS.md` 变化时向会话注入 superseding notice，而不是每次只刷新 system prompt；
-  - skills / documentation / available models 环境信息；
-  - 权限模式与 sandbox 的完整文案。
-- 评估直接复用 `@slopus/happy-agent-modules`（`SystemPromptModule`、`ComputeModule`、
-  `SkillsModule` 等）替代当前自研 tools，缩小与官方 runtime 的长期差异。
+已实现：
+
+- `AGENTS.md` / `AGENTS_SECURITY.md`：
+  - 初始快照保存在 agent KV，已投递快照保存在 history KV；
+  - `systemNotificationsTransact` 在消息/推理边界比较文件变化，变化时注入 superseding
+    system notice，而不是每次刷新 system prompt history；
+  - history 被 compaction/reset 清除后会基于当前文件重新注入差异。
+- Skills：发现项目 `.claude/skills`、`.agents/skills`、`.codex/skills` 与 Happy 全局
+  skills 目录，读取 `SKILL.md` frontmatter 的 name/description 并写入 `# Skills` prompt 段。
+- Environment：补充 `# Environment` 的 available models、documentation 路径。
+- 权限与 sandbox：扩展 permission mode 文案；sandbox 启用时输出 filesystem/network/
+  deny-read/deny-write/extra-write 边界说明。
+- 验证：`happy-agent` 19 files / 98 tests passed（1 skipped gated sandbox integration）。
+
+尚未做：
+
+- 评估直接复用 `@slopus/happy-agent-modules`（当前未安装依赖）替代自研 tools。
 - 视需要升级 `@slopus/happy-providers`（当前 `0.0.61`，官方本地 checkout 为 `0.0.65`）
   并复核 `patches/@slopus+happy-providers+0.0.61.patch`。
 
@@ -158,6 +179,84 @@ session envelope。
   - 需要适配现有 App/daemon 同步和 LAN/relay 通道；
   - 可获得完整 block、presentation、run、流式 delta、compaction、Gen UI 能力；
   - 影响面大，需要单独设计。
+
+#### Phase 4 兼容性边界（选项 B 的前置门槛）
+
+**适用范围（明确）**：
+
+- 新 AgentWire / Agent API 只用于以下两类：
+  1. Happy Harness 自己的主会话（当前 `flavor: 'happy-agent'` / `happy-agent` harness）。
+  2. Happy Harness 自己运行的子代理（包括 `create_agent`、后台子代理及其映射到同一
+     session 的 `subagent`，以及 Happy Harness 托管的外部 harness 子代理）。
+- 不在范围内：凡不是由 Happy Harness 启动的现有 Happy 会话（直接由 CLI/daemon 启动的
+  legacy session，含 Claude、Codex、Cursor、Gemini、ACP 等及其子代理），当前阶段继续走
+  历史 session protocol / `SessionEnvelope` 实现，不迁移到 AgentWire / Agent API，也不自动
+  改走新的 SSE 路径。Grok 暂不支持。
+- AgentWire / Agent API 不能影响上述范围之外的任何路径：legacy daemon、LAN/relay/server
+  通道、App 的旧 session reducer/渲染，以及已发布客户端。Cursor 与 Grok 保持 legacy 路径。
+
+当前边界事实：
+
+- Happy Harness 在 `packages/happy-cli/src/happy-agent/` 内运行，通过
+  `HappyHarnessSessionMapper` 输出 `@slopus/happy-wire` 的 `SessionEnvelope`。
+- 其他 agent 各自有 mapper，但最终都走同一个 `ApiSessionClient`、
+  `SessionEnvelope` schema 和 `session.sendSessionProtocolMessage`。
+- Happy Harness 的子代理不是新的 Happy session，而是在同一个 Happy Harness session 内通过
+  `subagent` / `taskCall` 映射；新 API 需要同时覆盖这些子代理，但不能改变普通 session 的
+  身份、生命周期和存储模型。
+- 因此不能直接改 `SessionEnvelope` 的既有字段/语义，否则会连带影响所有 agent 和旧 App。
+
+选项 B 开始实现前必须满足：
+
+1. **协议隔离**：AgentWire 必须是 Happy Harness 专属的版本化扩展/旁路，不能替换或改变
+   现有 `SessionEnvelope` 的形状、默认行为和其他 agent 的 mapper。
+2. **会话级 opt-in 与能力协商**：只有明确声明支持 AgentWire 的 happy-agent session 才启用；
+   旧 App / 旧 CLI 以及未声明能力的客户端继续走现有映射。未知消息类型必须可安全忽略。
+3. **单一事实源**：Happy Harness 的 AgentWire 状态、内部 SQLite（目前按 sessionTag 隔离在
+   `~/.happy/happy-agent/<sessionTag>/agents.sqlite`）和 session replay 之间不能出现两份
+   不一致的 transcript；迁移和回退不能丢历史。
+4. **通道不变**：不改 happy-server（不在我们可部署范围），不改现有 daemon/LAN/relay 的
+   路由、认证、加密和其他 session 的收发逻辑。若新增传输，只能在 Happy Harness 适配层封装。
+5. **回归门**：Claude / Codex / Cursor / Gemini / ACP 等所有现有 agent 的创建、消息、工具、
+   权限、A2A、bridge、停止/归档、重启恢复，以及 LAN/relay/server 通道都要有回归覆盖；
+   `happy-wire` schema 和旧客户端渲染不能回退；必须能通过 feature flag 回退到旧 mapper。
+
+#### SSE over daemon relay 兼容性
+
+现状（2026-12-25）：
+
+- 现有 relay HTTP 代理 `/r/<tag>/<lan path>` 是完整 request/response 模型：relay 发送一个
+  `http` 帧，等待一个带完整 base64 body 的 `http-res`；`packages/happy-relay/src/relay.ts`
+  默认 `httpTimeoutMs = 15s`。
+- daemon 侧 `packages/happy-cli/src/daemon/relay/relayClient.ts` 的 `forwardHttp` 使用
+  `AbortSignal.timeout(12_000)` 和 `res.arrayBuffer()`，会缓冲整个响应。因此当前路径不能承载
+  SSE。
+- relay 已有 `/client` WebSocket hub stream（`open` / `msg` / `close`）和 daemon
+  `/lan/socket` WebSocket 事件流，可作为流式承载参考或复用，但不得改变它们现有语义。
+
+如果 AgentWire 使用 SSE，必须满足：
+
+1. **独立路径/命名空间**：例如 `/r/<tag>/agentwire/v1/...`，不复用或改变
+   `/r/<tag>/lan/...` 的路径、鉴权 proof/forwarded-path、CORS 或响应行为。
+2. **独立流式协议**：需要版本化的流式 HTTP 帧协议（open/headers/chunk/end/abort）或明确的
+   流式复用，支持：响应不缓冲、chunk 级转发、客户端/daemon 断开双向取消、背压与 credit、
+   心跳/keepalive、SSE 专用超时策略（不能套用 12s/15s 请求超时）、重连和
+   `Last-Event-ID`/cursor 语义。
+3. **能力协商与回退**：relay/daemon 通过注册 features 协商 AgentWire SSE 能力；旧
+   relay/daemon/App 不识别时必须回退现有 session envelope，不报错、不影响其他 session；
+   不得要求 happy-server 改动。
+4. **relay 反向代理/边缘**：TLS 终止或 nginx 等代理需要为新增 SSE 路径单独禁用响应缓冲、
+   压缩和缓存（如 `proxy_buffering off`、`proxy_cache off`、`gzip off`、
+   `X-Accel-Buffering: no`），放宽 read/idle timeout，保留长连接与流式 chunk；配置只作用于
+   新增路径，不影响其他路由。
+5. **App/客户端**：仅声明支持 AgentWire SSE 的 happy-agent session 使用；断线或回退时能继续
+   走现有 session/LAN/relay 通道；旧客户端渲染不受影响。
+6. **验证覆盖**：直接 LAN、relay `/r/<tag>`、relay `/client` hub、反向代理后的 SSE、断线
+   重连、慢消费者/背压、daemon/relay 重启、版本混跑与回退；同时回归现有非 SSE HTTP 路由、
+   WebSocket 和全部 legacy session 通道。
+
+如果以上边界无法同时成立，则保持选项 A：不引入共享协议迁移，只在 Happy Harness 内部和
+其 mapper 上做增量对齐，避免影响 Happy Harness 之外的任何行为。
 
 如果继续 A，建议仍做以下增量对齐：
 
