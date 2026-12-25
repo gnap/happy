@@ -63,10 +63,13 @@ export const PermissionFooter: React.FC<PermissionFooterProps> = ({ permission, 
 
         setLoadingForSession(true);
         try {
-            // Special handling for Bash tool - include exact command
+            // Special handling for Bash/exec_command - include exact command
             let toolIdentifier = toolName;
             if ((toolName === 'Bash' || toolName === 'bash') && toolInput?.command) {
                 const command = toolInput.command;
+                toolIdentifier = `${toolName}(${command})`;
+            } else if (toolName === 'exec_command' && toolInput?.cmd) {
+                const command = toolInput.cmd;
                 toolIdentifier = `${toolName}(${command})`;
             }
             
@@ -142,10 +145,13 @@ export const PermissionFooter: React.FC<PermissionFooterProps> = ({ permission, 
         // Direct match for non-Bash tools
         if (allowedTools.includes(toolName)) return true;
         
-        // For Bash, check exact command match
+        // For Bash/exec_command, check exact command match
         if ((toolName === 'Bash' || toolName === 'bash') && toolInput?.command) {
             const command = toolInput.command;
             return allowedTools.includes(`${toolName}(${command})`);
+        }
+        if (toolName === 'exec_command' && toolInput?.cmd) {
+            return allowedTools.includes(`exec_command(${toolInput.cmd})`);
         }
         
         return false;

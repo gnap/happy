@@ -49,6 +49,7 @@ export const toolViewRegistry: Record<string, ToolViewComponent> = {
     Edit: EditView,
     CursorEdit: CursorEditView,
     Bash: BashView,
+    exec_command: BashView,
     CursorBash: BashView,
     CursorWrite: CursorWriteView,
     CodexBash: CodexBashView,
@@ -77,6 +78,7 @@ export const toolViewRegistry: Record<string, ToolViewComponent> = {
 
 export const toolFullViewRegistry: Record<string, ToolViewComponent> = {
     Bash: BashViewFull,
+    exec_command: BashViewFull,
     CursorBash: CursorBashViewFull,
     CursorEdit: CursorEditViewFull,
     CursorWrite: CursorWriteViewFull,

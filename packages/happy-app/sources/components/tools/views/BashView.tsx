@@ -7,11 +7,16 @@ import { Metadata } from '@/sync/storageTypes';
 
 export const BashView = React.memo((props: { tool: ToolCall, metadata: Metadata | null }) => {
     const { input, result, state } = props.tool;
+    const command = typeof input?.command === 'string'
+        ? input.command
+        : typeof input?.cmd === 'string'
+            ? input.cmd
+            : '';
 
     let parsedResult: { stdout?: string; stderr?: string } | null = null;
     let unparsedOutput: string | null = null;
     let error: string | null = null;
-    
+
     if (state === 'completed' && result) {
         if (typeof result === 'string') {
             // Handle unparsed string result
@@ -19,8 +24,10 @@ export const BashView = React.memo((props: { tool: ToolCall, metadata: Metadata 
         } else {
             // Try to parse as structured result
             const parsed = knownTools.Bash.result.safeParse(result);
-            if (parsed.success) {
+            if (parsed.success && (parsed.data.stdout !== undefined || parsed.data.stderr !== undefined)) {
                 parsedResult = parsed.data;
+            } else if (typeof result.output === 'string') {
+                unparsedOutput = result.output;
             } else {
                 // If parsing fails but it's not a string, stringify it
                 unparsedOutput = JSON.stringify(result);
@@ -33,8 +40,8 @@ export const BashView = React.memo((props: { tool: ToolCall, metadata: Metadata 
     return (
         <>
             <ToolSectionView>
-                <CommandView 
-                    command={input.command}
+                <CommandView
+                    command={command}
                     // Don't show output in compact view
                     stdout={null}
                     stderr={null}

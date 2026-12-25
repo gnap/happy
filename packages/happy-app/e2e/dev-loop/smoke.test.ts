@@ -1774,6 +1774,33 @@ test('a tool row opens its diff detail', async ({ context, page }) => {
     await screenshot(page, 'diff-tool-detail');
 });
 
+test('the Codex tool fixture keeps command, patch, and image rows readable', async ({ context, page }) => {
+    await page.setViewportSize({ width: 1400, height: 900 });
+    await seedIsolatedAuth(context);
+    await page.goto('/dev/tools2');
+
+    await expect(page.getByTestId('tool-views-demo')).toBeVisible({ timeout: 60_000 });
+    await page.getByText('Codex Tools', { exact: true }).click();
+
+    const command = page.getByTestId('tool-call-codex-exec-1');
+    const patch = page.getByTestId('tool-call-codex-patch-1');
+    const image = page.getByTestId('tool-call-codex-image-1');
+    await expect(command).toBeVisible();
+    await expect(patch).toBeVisible();
+    await expect(image).toBeVisible();
+    await expect(command).toContainText('printf codex-ok');
+    await expect(patch).toContainText('src/a.ts +1');
+    await expect(image).toContainText('/tmp/pixel.png');
+
+    for (const row of [command, patch, image]) {
+        const box = await row.boundingBox();
+        expect(box).not.toBeNull();
+        expect(box!.width).toBeGreaterThan(200);
+        expect(box!.height).toBeGreaterThan(20);
+    }
+    await screenshot(page, 'codex-tool-views');
+});
+
 test('the in-app test page keeps its layout', async ({ context, page }) => {
     await seedIsolatedAuth(context);
     await page.goto('/dev/tests');
