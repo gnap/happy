@@ -893,6 +893,36 @@ describe('relay agentwire streaming', () => {
         expect((await reader.read()).done).toBe(true);
     });
 
+    it('keeps an idle agentwire stream alive past the default HTTP idle timeout', async () => {
+        relay = startRelay({ port: 0 });
+        const d = await connectDaemon(relay.port, undefined, true, undefined, ['agentwire-sse']);
+        await until(() => d.frames.some((f) => f.t === 'ok'));
+        const first = ': ready\n\n';
+        const later = 'event: later\ndata: {}\n\n';
+        d.ws.addEventListener('message', (e) => {
+            const msg = JSON.parse(String(e.data));
+            if (msg.t === 'shttp-open') {
+                d.ws.send(JSON.stringify({
+                    t: 'shttp-head', id: msg.id, status: 200,
+                    headers: { 'content-type': 'text/event-stream' },
+                }));
+                d.ws.send(JSON.stringify({ t: 'shttp-data', id: msg.id, d: Buffer.from(first).toString('base64') }));
+                setTimeout(() => {
+                    try {
+                        d.ws.send(JSON.stringify({ t: 'shttp-data', id: msg.id, d: Buffer.from(later).toString('base64') }));
+                        d.ws.send(JSON.stringify({ t: 'shttp-end', id: msg.id }));
+                    } catch { /* the test may have failed before the timer fired */ }
+                }, 11_000);
+            }
+        });
+        const res = await fetch(`http://127.0.0.1:${relay.port}/r/${d.tag}/agentwire/v1/sessions/s1/events`);
+        const reader = res.body!.getReader();
+        const decoder = new TextDecoder();
+        expect(decoder.decode((await reader.read()).value)).toBe(first);
+        expect(decoder.decode((await reader.read()).value)).toBe(later);
+        expect((await reader.read()).done).toBe(true);
+    }, 16_000);
+
     it('sends an error frame before headers as a normal HTTP response', async () => {
         relay = startRelay({ port: 0 });
         const d = await connectDaemon(relay.port, undefined, true, undefined, ['agentwire-sse']);

@@ -1185,6 +1185,11 @@ export function startRelay(options: RelayOptions): RelayHandle {
                 if (activeStreams >= AGENTWIRE_MAX_STREAMS_PER_DAEMON) {
                     return json(429, { error: 'too-many-streams' });
                 }
+                // Bun's default HTTP idle timeout is 10s, shorter than the SSE keepalive (15s).
+                // Disable it for this long-lived response only; legacy routes keep the default.
+                try {
+                    (srv as unknown as { timeout?: (request: Request, seconds: number) => void }).timeout?.(req, 0);
+                } catch { /* older Bun runtime; the daemon keepalive still applies */ }
                 const bodyBuf = req.method === 'GET' || req.method === 'HEAD' ? null : new Uint8Array(await req.arrayBuffer());
                 const headers = forwardedRequestHeaders(req);
                 const id = daemon.nextId++;
