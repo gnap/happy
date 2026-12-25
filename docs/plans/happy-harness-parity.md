@@ -1,8 +1,10 @@
 # Happy Harness 与官方 iOS / Desktop 对拍及后续对齐
 
-**状态：2026-12-25 已完成第一阶段（prompt / tools / DeepSeek 路由，commit `21dacd0ed`）；
-第二阶段（Codex native 工具面）与第三阶段动态 prompt 部分已实现，待提交。
-`@slopus/happy-agent-modules` 复用评估、provider 升级和后续阶段待排期。**
+**状态：2026-12-25 已完成第一阶段（prompt / tools / DeepSeek 路由）；
+第二阶段（Codex native 工具面）与第三阶段动态 prompt 已落地并验证：
+CLI commit `8f0cb84da`（feature/cursor-agent）、App commit `055131038`。
+`@slopus/happy-agent-modules` 未发布，暂不引入；`@slopus/happy-providers` 升级评估后暂缓。
+后续 Phase 4 / Phase 5 待排期。**
 
 ## 背景
 
@@ -126,7 +128,7 @@ session envelope。
 
 ## 后续计划
 
-### Phase 2：Codex model-native 工具面（已实现，待提交）
+### Phase 2：Codex model-native 工具面（已实现，CLI `8f0cb84da` / App `055131038`）
 
 - `codex` provider 使用 Codex 风格 prompt 与原生工具面：
   - `exec_command`（`cmd` / `workdir` / `login` / `yield_time_ms` / `max_output_tokens`，
@@ -144,7 +146,7 @@ session envelope。
   apply_patch、view_image、prompt 和 mapper 测试）。
 - Grok 暂不支持，不纳入本计划。
 
-### Phase 3：官方 prompt / modules 补齐（动态 prompt 部分已实现，待提交）
+### Phase 3：官方 prompt / modules 补齐（动态 prompt 已实现，CLI `8f0cb84da`）
 
 已实现：
 
@@ -158,13 +160,15 @@ session envelope。
 - Environment：补充 `# Environment` 的 available models、documentation 路径。
 - 权限与 sandbox：扩展 permission mode 文案；sandbox 启用时输出 filesystem/network/
   deny-read/deny-write/extra-write 边界说明。
-- 验证：`happy-agent` 19 files / 98 tests passed（1 skipped gated sandbox integration）。
+- 验证：CLI 20 files / 109 tests passed；1 skipped gated sandbox integration；build 通过。
 
-尚未做：
+评估结果：
 
-- 评估直接复用 `@slopus/happy-agent-modules`（当前未安装依赖）替代自研 tools。
-- 视需要升级 `@slopus/happy-providers`（当前 `0.0.61`，官方本地 checkout 为 `0.0.65`）
-  并复核 `patches/@slopus+happy-providers+0.0.61.patch`。
+- `@slopus/happy-agent-modules`：npm registry 返回 404，未发布，本机也没有可复用 checkout；
+  当前继续维护自研 tools，不引入该依赖。
+- `@slopus/happy-providers`：当前 `0.0.61`，最新 `0.0.75`；两者 dist 有 141 处差异，且
+  Claude null guard、Codex auth symlink、model compatibility 三段 patch 在 `0.0.75` 仍需要
+  重新应用。暂不升级，等有明确需要的 provider 修复时单独做兼容验证。
 
 ### Phase 4：Agent API / 渲染对齐
 
