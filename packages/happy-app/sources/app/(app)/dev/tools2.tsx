@@ -1,11 +1,14 @@
 import React, { useState } from 'react';
-import { View, Text, ScrollView, StyleSheet } from 'react-native';
+import { View, Text, ScrollView } from 'react-native';
+import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { Stack } from 'expo-router';
 import { ToolView } from '@/components/tools/ToolView';
 import { ItemGroup } from '@/components/ItemGroup';
 import { Item } from '@/components/Item';
 
 export default function Tools2Screen() {
+    const styles = stylesheet;
+    const { theme } = useUnistyles();
     const [selectedExample, setSelectedExample] = useState<string>('all');
 
     // Example tool calls data - matching ToolCall interface
@@ -494,10 +497,10 @@ export function formatTime(date: Date): string {
     );
 }
 
-const styles = StyleSheet.create({
+const stylesheet = StyleSheet.create((theme) => ({
     container: {
         flex: 1,
-        backgroundColor: '#F2F2F7',
+        backgroundColor: theme.colors.groupped.background,
     },
     content: {
         flex: 1,
@@ -508,10 +511,11 @@ const styles = StyleSheet.create({
         marginTop: 20,
         marginBottom: 8,
         paddingHorizontal: 16,
+        color: theme.colors.text,
     },
     description: {
         fontSize: 16,
-        color: '#666',
+        color: theme.colors.textSecondary,
         marginBottom: 20,
         paddingHorizontal: 16,
     },
@@ -521,6 +525,7 @@ const styles = StyleSheet.create({
         marginTop: 24,
         marginBottom: 16,
         paddingHorizontal: 16,
+        color: theme.colors.text,
     },
     examplesSection: {
         paddingBottom: 40,
@@ -532,7 +537,7 @@ const styles = StyleSheet.create({
     exampleTitle: {
         fontSize: 14,
         fontWeight: '600',
-        color: '#666',
+        color: theme.colors.textSecondary,
         marginBottom: 8,
         textTransform: 'uppercase',
     },
@@ -542,15 +547,15 @@ const styles = StyleSheet.create({
         marginTop: 20,
         marginBottom: 12,
         paddingHorizontal: 16,
-        color: '#333',
+        color: theme.colors.text,
     },
     statusSection: {
         paddingHorizontal: 16,
     },
     statusDescription: {
         fontSize: 14,
-        color: '#666',
+        color: theme.colors.textSecondary,
         marginBottom: 16,
         lineHeight: 20,
     },
-});
+}));

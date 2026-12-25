@@ -1,5 +1,6 @@
 import * as React from 'react';
-import { View, StyleSheet, ViewStyle } from 'react-native';
+import { Platform, View, StyleSheet, ViewStyle } from 'react-native';
+import { useUnistyles } from 'react-native-unistyles';
 import Animated, {
     useSharedValue,
     useAnimatedStyle,
@@ -30,6 +31,7 @@ export const ShimmerView = React.memo<ShimmerViewProps>(({
     duration = 1500,
     style,
 }) => {
+    const { theme } = useUnistyles();
     const shimmerTranslate = useSharedValue(0);
     const containerRef = useAnimatedRef<View>();
 
@@ -57,6 +59,29 @@ export const ShimmerView = React.memo<ShimmerViewProps>(({
             transform: [{ translateX }],
         };
     });
+
+    // macOS has no native MaskedView (the compat shim passes children through), so masking the
+    // overlay to the glyphs isn't possible there. Keep the children readable and sweep a soft
+    // translucent highlight across them instead of painting an opaque block over the content.
+    if (Platform.OS === 'macos') {
+        const highlight = theme.dark ? 'rgba(255, 255, 255, 0.28)' : 'rgba(0, 0, 0, 0.08)';
+        return (
+            <Animated.View ref={containerRef} style={[style, styles.macContainer]}>
+                {children}
+                <AnimatedLinearGradient
+                    pointerEvents="none"
+                    colors={['transparent', highlight, 'transparent']}
+                    start={{ x: 0, y: 0 }}
+                    end={{ x: 1, y: 0 }}
+                    style={[
+                        styles.macSweep,
+                        { width: `${shimmerWidthPercent}%` },
+                        animatedStyle,
+                    ]}
+                />
+            </Animated.View>
+        );
+    }
 
     return (
         <Animated.View ref={containerRef} style={style}>
@@ -113,5 +138,14 @@ const styles = StyleSheet.create({
     },
     hiddenChildren: {
         opacity: 0,
+    },
+    macContainer: {
+        overflow: 'hidden',
+    },
+    macSweep: {
+        position: 'absolute',
+        top: 0,
+        bottom: 0,
+        left: 0,
     },
 });

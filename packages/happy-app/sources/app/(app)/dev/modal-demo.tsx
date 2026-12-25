@@ -1,5 +1,6 @@
 import React from 'react';
-import { View, Text, StyleSheet, ScrollView, Platform } from 'react-native';
+import { View, Text, ScrollView, Platform } from 'react-native';
+import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { Item } from '@/components/Item';
 import { ItemGroup } from '@/components/ItemGroup';
 import { ItemList } from '@/components/ItemList';
@@ -9,6 +10,7 @@ import { RoundButton } from '@/components/RoundButton';
 
 // Example custom modal component
 function CustomContentModal({ onClose, title, message }: { onClose: () => void; title: string; message: string }) {
+    const styles = stylesheet;
     return (
         <View style={styles.customModal}>
             <Text style={[styles.customModalTitle, Typography.default('semiBold')]}>{title}</Text>
@@ -25,6 +27,7 @@ function CustomContentModal({ onClose, title, message }: { onClose: () => void; 
 }
 
 export default function ModalDemoScreen() {
+    const styles = stylesheet;
     const [lastResult, setLastResult] = React.useState<string>('No action taken yet');
 
     const showSimpleAlert = () => {
@@ -161,35 +164,36 @@ export default function ModalDemoScreen() {
     );
 }
 
-const styles = StyleSheet.create({
+const stylesheet = StyleSheet.create((theme) => ({
     container: {
         flex: 1,
-        backgroundColor: '#F2F2F7'
+        backgroundColor: theme.colors.groupped.background
     },
     header: {
         padding: 20,
-        backgroundColor: '#fff',
+        backgroundColor: theme.colors.surface,
         borderBottomWidth: StyleSheet.hairlineWidth,
-        borderBottomColor: '#E5E5E7'
+        borderBottomColor: theme.colors.divider
     },
     title: {
         fontSize: 24,
-        marginBottom: 4
+        marginBottom: 4,
+        color: theme.colors.text
     },
     subtitle: {
         fontSize: 14,
-        color: '#8E8E93'
+        color: theme.colors.textSecondary
     },
     resultContainer: {
         padding: 16,
-        backgroundColor: '#fff'
+        backgroundColor: theme.colors.surface
     },
     resultText: {
         fontSize: 16,
-        color: '#007AFF'
+        color: theme.colors.textLink
     },
     customModal: {
-        backgroundColor: '#fff',
+        backgroundColor: theme.colors.surface,
         borderRadius: 12,
         padding: 20,
         width: 300,
@@ -197,15 +201,16 @@ const styles = StyleSheet.create({
     },
     customModalTitle: {
         fontSize: 20,
-        marginBottom: 12
+        marginBottom: 12,
+        color: theme.colors.text
     },
     customModalMessage: {
         fontSize: 16,
         textAlign: 'center',
         marginBottom: 20,
-        color: '#666'
+        color: theme.colors.textSecondary
     },
     customModalButtons: {
         width: '100%'
     }
-});
+}));

@@ -1,5 +1,6 @@
 import React from 'react';
-import { View, Text, ScrollView, StyleSheet } from 'react-native';
+import { View, Text, ScrollView } from 'react-native';
+import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { Stack } from 'expo-router';
 import { ShimmerView } from '@/components/ShimmerView';
 import { ShimmerText } from '@/components/ShimmerText';
@@ -7,6 +8,8 @@ import { ItemGroup } from '@/components/ItemGroup';
 import { Ionicons } from '@expo/vector-icons';
 
 export default function ShimmerDemoScreen() {
+    const styles = stylesheet;
+    const { theme } = useUnistyles();
     return (
         <>
             <Stack.Screen
@@ -134,10 +137,10 @@ export default function ShimmerDemoScreen() {
     );
 }
 
-const styles = StyleSheet.create({
+const stylesheet = StyleSheet.create((theme) => ({
     container: {
         flex: 1,
-        backgroundColor: '#F2F2F7',
+        backgroundColor: theme.colors.groupped.background,
     },
     content: {
         flex: 1,
@@ -149,10 +152,11 @@ const styles = StyleSheet.create({
         marginTop: 20,
         marginBottom: 8,
         paddingHorizontal: 16,
+        color: theme.colors.text,
     },
     description: {
         fontSize: 16,
-        color: '#666',
+        color: theme.colors.textSecondary,
         marginBottom: 20,
         paddingHorizontal: 16,
     },
@@ -160,29 +164,29 @@ const styles = StyleSheet.create({
         paddingVertical: 20,
         paddingHorizontal: 16,
         alignItems: 'center',
-        backgroundColor: '#FFFFFF',
+        backgroundColor: theme.colors.surface,
     },
     runningTitle: {
         fontSize: 14,
         lineHeight: 20,
         fontWeight: '600',
-        color: '#000000',
+        color: theme.colors.text,
         width: 220,
     },
     shimmerText: {
         fontSize: 24,
         fontWeight: 'bold',
-        color: '#333',
+        color: theme.colors.text,
     },
     titleText: {
         fontSize: 28,
         fontWeight: 'bold',
-        color: '#000',
+        color: theme.colors.text,
         marginBottom: 8,
     },
     subtitleText: {
         fontSize: 16,
-        color: '#666',
+        color: theme.colors.textSecondary,
     },
     iconContainer: {
         flex: 1,
@@ -287,6 +291,6 @@ const styles = StyleSheet.create({
     fullWidthText: {
         fontSize: 20,
         fontWeight: 'bold',
-        color: '#333',
+        color: theme.colors.text,
     },
-});
+}));
