@@ -668,25 +668,34 @@ patch(
 // expo-sqlite defaults its database directory to DocumentDirectory/SQLite on
 // Apple platforms. On macOS that is TCC-protected for the same reason as MMKV:
 // an ad-hoc rebuild loses the grant and the first open blocks on the prompt.
-// Put the cache in Application Support too.
+// Put the cache in Application Support too, under a directory keyed by the
+// bundle identifier so dev/preview/release variants stay isolated (same
+// strategy as Tauri's dev/production identifiers).
 patch(
     'node_modules/expo-sqlite/ios/SQLiteModule.swift',
-    'applicationSupportDirectory',
+    'happy:macos-identifier-storage',
     (source) => {
-        if (source.includes('applicationSupportDirectory')) {
+        const marker = 'happy:macos-identifier-storage';
+        const oldCondition = `      let isLegacyRelease = bundleId == "com.slopus.happy.mac"
+        && !FileManager.default.fileExists(atPath: canonicalRoot.path)
+        && FileManager.default.fileExists(atPath: legacyRoot.path)`;
+        const newCondition = `      let isLegacyRelease = bundleId == "com.slopus.happy.mac"
+        && FileManager.default.fileExists(atPath: legacyRoot.path)`;
+        if (source.includes(newCondition)) {
             return source;
         }
-        const block = `      #if os(tvOS)
+        if (source.includes(oldCondition)) {
+            return source.replace(oldCondition, newCondition);
+        }
+        if (source.includes(marker)) {
+            return source;
+        }
+        const unpatched = `      #if os(tvOS)
       return appContext?.config.cacheDirectory?.appendingPathComponent("SQLite").standardized.path
       #else
       return appContext?.config.documentDirectory?.appendingPathComponent("SQLite").standardized.path
       #endif`;
-        if (!source.includes(block)) {
-            throw new Error('Unexpected expo-sqlite defaultDatabaseDirectory shape');
-        }
-        return source.replace(
-            block,
-            `      #if os(macOS)
+        const legacyPatched = `      #if os(macOS)
       let support = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first!
       let directory = support.appendingPathComponent("HappyMac").appendingPathComponent("SQLite")
       try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
@@ -695,8 +704,31 @@ patch(
       return appContext?.config.cacheDirectory?.appendingPathComponent("SQLite").standardized.path
       #else
       return appContext?.config.documentDirectory?.appendingPathComponent("SQLite").standardized.path
-      #endif`,
-        );
+      #endif`;
+        const replacement = `      #if os(macOS)
+      // ${marker}: key data by bundle identifier like Tauri, while existing release
+      // installs keep their legacy HappyMac directory.
+      let support = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first!
+      let bundleId = Bundle.main.bundleIdentifier ?? "com.slopus.happy.mac"
+      let legacyRoot = support.appendingPathComponent("HappyMac")
+      let canonicalRoot = support.appendingPathComponent(bundleId)
+      let isLegacyRelease = bundleId == "com.slopus.happy.mac"
+        && FileManager.default.fileExists(atPath: legacyRoot.path)
+      let directory = (isLegacyRelease ? legacyRoot : canonicalRoot).appendingPathComponent("SQLite")
+      try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+      return directory.standardized.path
+      #elseif os(tvOS)
+      return appContext?.config.cacheDirectory?.appendingPathComponent("SQLite").standardized.path
+      #else
+      return appContext?.config.documentDirectory?.appendingPathComponent("SQLite").standardized.path
+      #endif`;
+        if (source.includes(legacyPatched)) {
+            return source.replace(legacyPatched, replacement);
+        }
+        if (source.includes(unpatched)) {
+            return source.replace(unpatched, replacement);
+        }
+        throw new Error('Unexpected expo-sqlite defaultDatabaseDirectory shape');
     },
 );
 
@@ -752,25 +784,33 @@ patch(
 // Documents as TCC-protected, so an ad-hoc development rebuild loses the grant
 // and the first synchronous MMKV open blocks on the pending permission prompt
 // (the app launches to a white window). Keep the store in Application Support,
-// beside secure-store.json, where the app always has access.
+// beside secure-store.json, under a directory keyed by the bundle identifier so
+// dev/preview/release variants stay isolated.
 patch(
     'node_modules/react-native-mmkv/ios/MmkvPlatformContextModule.mm',
-    'NSApplicationSupportDirectory',
+    'happy:macos-identifier-storage',
     (source) => {
-        if (source.includes('NSApplicationSupportDirectory')) {
+        const marker = 'happy:macos-identifier-storage';
+        const oldCondition = `    BOOL isLegacyRelease = [bundleId isEqualToString:@"com.slopus.happy.mac"]
+      && ![fileManager fileExistsAtPath:canonicalRoot]
+      && [fileManager fileExistsAtPath:legacyRoot];`;
+        const newCondition = `    BOOL isLegacyRelease = [bundleId isEqualToString:@"com.slopus.happy.mac"]
+      && [fileManager fileExistsAtPath:legacyRoot];`;
+        if (source.includes(newCondition)) {
             return source;
         }
-        const block = `#if TARGET_OS_TV
+        if (source.includes(oldCondition)) {
+            return source.replace(oldCondition, newCondition);
+        }
+        if (source.includes(marker)) {
+            return source;
+        }
+        const unpatched = `#if TARGET_OS_TV
   NSArray* paths = NSSearchPathForDirectoriesInDomains(NSCachesDirectory, NSUserDomainMask, YES);
 #else
   NSArray* paths = NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES);
 #endif`;
-        if (!source.includes(block)) {
-            throw new Error('Unexpected react-native-mmkv platform context shape');
-        }
-        return source.replace(
-            block,
-            `#if TARGET_OS_OSX
+        const legacyPatched = `#if TARGET_OS_OSX
   NSArray* paths = NSSearchPathForDirectoriesInDomains(NSApplicationSupportDirectory, NSUserDomainMask, YES);
   NSString* supportPath = (NSString*)[paths firstObject];
   if (supportPath.length > 0) {
@@ -781,7 +821,235 @@ patch(
   NSArray* paths = NSSearchPathForDirectoriesInDomains(NSCachesDirectory, NSUserDomainMask, YES);
 #else
   NSArray* paths = NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES);
-#endif`,
+#endif`;
+        const replacement = `#if TARGET_OS_OSX
+  NSArray* paths = NSSearchPathForDirectoriesInDomains(NSApplicationSupportDirectory, NSUserDomainMask, YES);
+  NSString* supportPath = (NSString*)[paths firstObject];
+  if (supportPath.length > 0) {
+    // ${marker}: key data by bundle identifier like Tauri, while existing release
+    // installs keep their legacy HappyMac directory.
+    NSString* bundleId = [[NSBundle mainBundle] bundleIdentifier] ?: @"com.slopus.happy.mac";
+    NSString* legacyRoot = [supportPath stringByAppendingPathComponent:@"HappyMac"];
+    NSString* canonicalRoot = [supportPath stringByAppendingPathComponent:bundleId];
+    NSFileManager* fileManager = [NSFileManager defaultManager];
+    BOOL isLegacyRelease = [bundleId isEqualToString:@"com.slopus.happy.mac"]
+      && [fileManager fileExistsAtPath:legacyRoot];
+    NSString* root = isLegacyRelease ? legacyRoot : canonicalRoot;
+    return [root stringByAppendingPathComponent:@"mmkv"];
+  }
+#elif TARGET_OS_TV
+  NSArray* paths = NSSearchPathForDirectoriesInDomains(NSCachesDirectory, NSUserDomainMask, YES);
+#else
+  NSArray* paths = NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES);
+#endif`;
+        if (source.includes(legacyPatched)) {
+            return source.replace(legacyPatched, replacement);
+        }
+        if (source.includes(unpatched)) {
+            return source.replace(unpatched, replacement);
+        }
+        throw new Error('Unexpected react-native-mmkv platform context shape');
+    },
+);
+
+// Expo's default cache/document/log directories come from the shared user folders
+// (~/Library/Caches, ~/Documents, Application Support root) on unsandboxed macOS.
+// Scope them by bundle identifier like Tauri's dev/production identifiers so
+// Debug, Preview and Release never share asset caches, downloads, or logs.
+patch(
+    'node_modules/expo-modules-core/ios/Core/AppContextConfig.swift',
+    'happy:macos-identifier-storage',
+    (source) => {
+        const marker = 'happy:macos-identifier-storage';
+        if (source.includes(marker)) {
+            return source;
+        }
+        const anchor = `  public init(documentDirectory: URL?, cacheDirectory: URL?, appGroups: [String]?) {
+    self.documentDirectory = documentDirectory ?? FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first
+    self.cacheDirectory = cacheDirectory ?? FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first`;
+        if (!source.includes(anchor)) {
+            throw new Error('Unexpected AppContextConfig.swift shape');
+        }
+        return source.replace(
+            anchor,
+            `  public init(documentDirectory: URL?, cacheDirectory: URL?, appGroups: [String]?) {
+    // ${marker}: scope Expo cache/document dirs by bundle id (Tauri-style isolation).
+    #if os(macOS)
+    let bundleId = Bundle.main.bundleIdentifier ?? "com.slopus.happy.mac"
+    let scopedDocument = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first?.appendingPathComponent(bundleId, isDirectory: true)
+    let scopedCache = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first?.appendingPathComponent(bundleId, isDirectory: true)
+    self.documentDirectory = documentDirectory ?? scopedDocument
+    self.cacheDirectory = cacheDirectory ?? scopedCache
+    #else
+    self.documentDirectory = documentDirectory ?? FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first
+    self.cacheDirectory = cacheDirectory ?? FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first
+    #endif`,
+        );
+    },
+);
+
+patch(
+    'node_modules/expo-modules-core/ios/FileSystemUtilities/FileSystemManager.swift',
+    'happy:macos-identifier-storage',
+    (source) => {
+        const marker = 'happy:macos-identifier-storage';
+        if (source.includes(marker)) {
+            return source;
+        }
+        const anchor = `  required public override init() {
+    let documentPaths = NSSearchPathForDirectoriesInDomains(.documentDirectory, .userDomainMask, true)
+    self.documentDirectory = documentPaths[0]
+
+    let cachesPaths = NSSearchPathForDirectoriesInDomains(.cachesDirectory, .userDomainMask, true)
+    self.cachesDirectory = cachesPaths[0]
+
+    let applicationSupportDirectoryPaths =
+    NSSearchPathForDirectoriesInDomains(.applicationSupportDirectory, .userDomainMask, true)
+    self.applicationSupportDirectory = applicationSupportDirectoryPaths[0]`;
+        if (!source.includes(anchor)) {
+            throw new Error('Unexpected FileSystemManager.swift shape');
+        }
+        return source.replace(
+            anchor,
+            `  required public override init() {
+    let documentPaths = NSSearchPathForDirectoriesInDomains(.documentDirectory, .userDomainMask, true)
+    let cachesPaths = NSSearchPathForDirectoriesInDomains(.cachesDirectory, .userDomainMask, true)
+    let applicationSupportDirectoryPaths =
+    NSSearchPathForDirectoriesInDomains(.applicationSupportDirectory, .userDomainMask, true)
+    // ${marker}: scope legacy Expo file-system roots by bundle id too.
+    #if os(macOS)
+    let bundleId = Bundle.main.bundleIdentifier ?? "com.slopus.happy.mac"
+    self.documentDirectory = (documentPaths[0] as NSString).appendingPathComponent(bundleId)
+    self.cachesDirectory = (cachesPaths[0] as NSString).appendingPathComponent(bundleId)
+    self.applicationSupportDirectory = (applicationSupportDirectoryPaths[0] as NSString).appendingPathComponent(bundleId)
+    #else
+    self.documentDirectory = documentPaths[0]
+    self.cachesDirectory = cachesPaths[0]
+    self.applicationSupportDirectory = applicationSupportDirectoryPaths[0]
+    #endif`,
+        );
+    },
+);
+
+patch(
+    'node_modules/expo-modules-core/ios/Core/Modules/CoreModule.swift',
+    'happy:macos-identifier-storage',
+    (source) => {
+        const marker = 'happy:macos-identifier-storage';
+        if (source.includes(marker)) {
+            return source;
+        }
+        const anchor = `    Constant("cacheDir") {
+      FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first?.path ?? ""
+    }
+
+    Constant("documentsDir") {
+      FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first?.path ?? ""
+    }`;
+        if (!source.includes(anchor)) {
+            throw new Error('Unexpected CoreModule.swift shape');
+        }
+        return source.replace(
+            anchor,
+            `    // ${marker}: expose bundle-scoped cache/document roots on macOS.
+    Constant("cacheDir") {
+      let base = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first?.path ?? ""
+      #if os(macOS)
+      return base.isEmpty ? base : (base as NSString).appendingPathComponent(Bundle.main.bundleIdentifier ?? "com.slopus.happy.mac")
+      #else
+      return base
+      #endif
+    }
+
+    Constant("documentsDir") {
+      let base = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first?.path ?? ""
+      #if os(macOS)
+      return base.isEmpty ? base : (base as NSString).appendingPathComponent(Bundle.main.bundleIdentifier ?? "com.slopus.happy.mac")
+      #else
+      return base
+      #endif
+    }`,
+        );
+    },
+);
+
+patch(
+    'node_modules/expo-modules-core/ios/Core/Logging/PersistentFileLog.swift',
+    'happy:macos-identifier-storage',
+    (source) => {
+        const marker = 'happy:macos-identifier-storage';
+        if (source.includes(marker)) {
+            return source;
+        }
+        const anchor = `    // Execution aborts if no application support directory
+    self.filePath = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first!.appendingPathComponent(fileName).path`;
+        if (!source.includes(anchor)) {
+            throw new Error('Unexpected PersistentFileLog.swift shape');
+        }
+        return source.replace(
+            anchor,
+            `    // Execution aborts if no application support directory
+    let support = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first!
+    // ${marker}: keep Expo persisted logs inside the variant's directory.
+    let directory = support.appendingPathComponent(Bundle.main.bundleIdentifier ?? "com.slopus.happy.mac", isDirectory: true)
+    try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+    self.filePath = directory.appendingPathComponent(fileName).path`,
+        );
+    },
+);
+
+patch(
+    'node_modules/expo-file-system/ios/Legacy/NetworkingHelpers.swift',
+    'happy:macos-identifier-storage',
+    (source) => {
+        const marker = 'happy:macos-identifier-storage';
+        if (source.includes(marker)) {
+            return source;
+        }
+        const anchor = `  let tempDir = cachesDir.appendingPathComponent("uploads")`;
+        if (!source.includes(anchor)) {
+            throw new Error('Unexpected NetworkingHelpers.swift shape');
+        }
+        return source.replace(
+            anchor,
+            `  // ${marker}: upload scratch files stay inside the variant's cache directory.
+  let tempDir = cachesDir
+    .appendingPathComponent(Bundle.main.bundleIdentifier ?? "com.slopus.happy.mac", isDirectory: true)
+    .appendingPathComponent("uploads")`,
+        );
+    },
+);
+
+// React Native macOS's Fabric RCTViewComponentView implements wantsUpdateLayer = YES,
+// so AppKit calls updateLayer instead of drawRect. RNSVGSvgView draws its children in
+// drawRect, which therefore never runs and Svg views stay blank on macOS. Opt out of
+// layer-update drawing for the SVG host view so drawRect is invoked.
+patch(
+    'node_modules/react-native-svg/apple/Elements/RNSVGSvgView.mm',
+    'happy:macos-svg-draw-rect',
+    (source) => {
+        const marker = 'happy:macos-svg-draw-rect';
+        if (source.includes(marker)) {
+            return source;
+        }
+        const anchor = `- (void)drawRect:(CGRect)rect
+{
+  RNSVGPlatformView *parent = self.superview;`;
+        if (!source.includes(anchor)) {
+            throw new Error('Unexpected RNSVGSvgView.mm shape');
+        }
+        return source.replace(
+            anchor,
+            `#if TARGET_OS_OSX
+// ${marker}: Fabric's RCTViewComponentView returns YES for wantsUpdateLayer, which makes
+// AppKit skip drawRect; force the classic draw path so the SVG children are rendered.
+- (BOOL)wantsUpdateLayer
+{
+  return NO;
+}
+#endif
+
+${anchor}`,
         );
     },
 );

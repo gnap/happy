@@ -24,7 +24,18 @@ public final class HappyMacOSImageView: ExpoView {
   let onLoad = EventDispatcher()
   let onError = EventDispatcher()
 
+  /// Keep the SDWebImage disk cache inside the variant's cache directory (like Tauri's
+  /// bundle-identifier separation), instead of the shared com.hackemist.SDImageCache root.
+  private static let imageCacheConfiguration: Void = {
+    guard let caches = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first else {
+      return
+    }
+    let bundleId = Bundle.main.bundleIdentifier ?? "com.slopus.happy.mac"
+    SDImageCache.defaultDiskCacheDirectory = caches.appendingPathComponent(bundleId, isDirectory: true).path
+  }()
+
   public required init(appContext: AppContext? = nil) {
+    _ = Self.imageCacheConfiguration
     super.init(appContext: appContext)
     wantsLayer = true
     layer?.masksToBounds = true
