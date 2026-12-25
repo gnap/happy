@@ -75,6 +75,7 @@ HAPPY_MACOS_SNAPSHOT_PATH=/tmp/happy-macos-window.png \
 - `expo-image` → `HappyMacImage` (native SDWebImage view).
 - `expo-secure-store` → `src/compat/expoSecureStore.ts` uses `HappyMacOSNative` and keeps credentials in `secure-store.json` (0600) under the variant's Application Support directory after a one-time keychain migration (ad-hoc Debug builds change code signature on every rebuild, so keychain ACLs keep prompting). Like Tauri's dev/production identifiers, Debug is `com.slopus.happy.mac.dev` and stores MMKV/SQLite/secure-store under `~/Library/Application Support/com.slopus.happy.mac.dev`; Release stays `com.slopus.happy.mac` and keeps using the legacy `~/Library/Application Support/HappyMac` directory when present. `@more-tech/react-native-libsodium`, `rn-encryption`, `react-native-unistyles`, `react-native-mmkv` → patched to compile natively for macOS.
 - `expo-font` stays native; shared font assets are downloaded from Metro via the rewritten `/assets/` URL.
+- Network: HTTP and WebSocket traffic uses the same native transport as iOS (`NSURLSession` configuration provider + `URLSessionWebSocketTask` bridge, with `NWPathMonitor` path diagnostics) through `HappyMacOSNative`; disabling the dev Native Network setting falls back to RN's default stack.
 - Voice/LiveKit, RevenueCat, camera/document pickers, sharing, view-shot, Skia drawing, and screen transitions are stubbed and currently unavailable on macOS.
 
 ## Dependency patches

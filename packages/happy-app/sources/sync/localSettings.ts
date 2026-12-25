@@ -21,8 +21,8 @@ export const LocalSettingsSchema = z.object({
     channelPriority: z.array(z.enum(['lan', 'relay', 'server'])).describe('Enabled session channels in preference order (device-local debug setting)'),
     /** Dev-only: log frame intervals while a conversation is open (the native perf lane reads them). */
     perfFrameProbe: z.boolean().describe('Log JS frame pacing while a chat is open (device-local debug setting)'),
-    /** iOS only: use NSURLSession policy + URLSessionWebSocketTask instead of RN defaults. Applied at launch. */
-    iosNativeNetwork: z.boolean().describe('Use the native iOS network transport (restart required to apply)'),
+    /** iOS/macOS: use NSURLSession policy + URLSessionWebSocketTask instead of RN defaults. Applied at launch. */
+    iosNativeNetwork: z.boolean().describe('Use the native NSURLSession network transport (restart required to apply)'),
     // Null means the layout's own default (open on touch, closed on the desktop shell until toggled).
     activityRailOpen: z.boolean().nullable().describe('Whether the right activity sidebar is open'),
 });

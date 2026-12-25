@@ -43,18 +43,22 @@ export type HappyIosNetworkNativeModule = {
 let cached: HappyIosNetworkNativeModule | null | undefined;
 
 /**
- * The native module is iOS-only and may not be linked in every build (e.g.
- * web, Android, or an older iOS binary). Never throw at module load time.
+ * The native module is iOS/macOS-only and may not be linked in every build (e.g.
+ * web, Android, or an older binary). Never throw at module load time.
  */
 export function getHappyIosNetworkNativeModule(): HappyIosNetworkNativeModule | null {
-    if (Platform.OS !== 'ios') {
+    if (Platform.OS !== 'ios' && Platform.OS !== 'macos') {
         return null;
     }
     if (cached !== undefined) {
         return cached;
     }
     try {
-        cached = requireOptionalNativeModule<HappyIosNetworkNativeModule>('HappyIosNetwork');
+        // The macOS host exposes the same NSURLSession + URLSessionWebSocketTask bridge
+        // on HappyMacOSNative, so shared JS can use one transport implementation.
+        const moduleName = Platform.OS === 'macos' ? 'HappyMacOSNative' : 'HappyIosNetwork';
+        const native = requireOptionalNativeModule<HappyIosNetworkNativeModule>(moduleName);
+        cached = native && typeof native.configure === 'function' ? native : null;
     } catch {
         cached = null;
     }
