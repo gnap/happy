@@ -1,5 +1,5 @@
 import * as React from 'react';
-import { View, Platform, Text, useWindowDimensions, Pressable } from 'react-native';
+import { View, Platform, Text, Pressable } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { Typography } from '@/constants/Typography';
 import { t } from '@/text';
@@ -20,12 +20,12 @@ export const MermaidRenderer = React.memo((props: {
     content: string;
 }) => {
     const { theme } = useUnistyles();
-    const { width: screenWidth } = useWindowDimensions();
     const router = useRouter();
     const [webViewHeight, setWebViewHeight] = React.useState(400);
     const [svgContent, setSvgContent] = React.useState<string | null>(null);
-
-    const containerWidth = screenWidth > 0 ? Math.floor(screenWidth) - 32 : 300;
+    // Measured from the message column, not the screen: a desktop window can be wider than the
+    // column, and a WebView wider than its container centres the diagram outside the visible clip.
+    const [containerWidth, setContainerWidth] = React.useState(0);
 
     const handlePress = React.useCallback(() => {
         const textId = storeTempText(props.content);
@@ -147,18 +147,35 @@ export const MermaidRenderer = React.memo((props: {
 
     return (
         <Pressable onPress={handlePress}>
-            <View style={style.container}>
-                <WebViewComp
-                    source={{ html }}
-                    style={{ width: containerWidth, height: webViewHeight, borderRadius: 8 }}
-                    scrollEnabled={false}
-                    onMessage={(event: any) => {
-                        try {
-                            const data = JSON.parse(event.nativeEvent.data);
-                            if (data.type === 'dimensions') setWebViewHeight(prev => Math.max(prev, data.height));
-                        } catch { /* ignore */ }
-                    }}
-                />
+            <View
+                style={style.container}
+                onLayout={(event) => {
+                    const nextWidth = Math.round(event.nativeEvent.layout.width);
+                    if (nextWidth > 0 && nextWidth !== containerWidth) {
+                        setContainerWidth(nextWidth);
+                    }
+                }}
+            >
+                {containerWidth > 0 ? (
+                    <WebViewComp
+                        source={{ html }}
+                        style={{
+                            width: containerWidth,
+                            height: webViewHeight,
+                            borderRadius: 8,
+                            backgroundColor: theme.colors.surfaceHighest,
+                        }}
+                        scrollEnabled={false}
+                        onMessage={(event: any) => {
+                            try {
+                                const data = JSON.parse(event.nativeEvent.data);
+                                if (data.type === 'dimensions') setWebViewHeight(prev => Math.max(prev, data.height));
+                            } catch { /* ignore */ }
+                        }}
+                    />
+                ) : (
+                    <View style={{ height: webViewHeight }} />
+                )}
                 <View style={style.tapHint}>
                     <Text style={style.tapHintText}>Tap to view full diagram</Text>
                 </View>

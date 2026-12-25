@@ -27,10 +27,10 @@ export const MathRenderer = React.memo((props: {
     const { width: screenWidth } = useWindowDimensions();
     const [webViewHeight, setWebViewHeight] = React.useState(100);
     const containerRef = React.useRef<View>(null);
-
-    // Use screen width minus some padding as the WebView width.
-    // iOS WKWebView doesn't support percentage widths, so we use pixel values.
-    const containerWidth = screenWidth > 0 ? Math.floor(screenWidth) - 32 : 300;
+    // Measured from the message column, not the screen: a desktop window or a split view can be
+    // wider than the column, and a WKWebView doesn't support percentage widths so it needs a
+    // pixel value that matches the space it actually fills.
+    const [containerWidth, setContainerWidth] = React.useState(0);
 
     // Measure constrained ancestor width (JS) to prevent KaTeX overflow pushing layout
     const [measuredWidth, setMeasuredWidth] = React.useState(0);
@@ -60,7 +60,7 @@ export const MathRenderer = React.memo((props: {
         } catch {
             html = `<span style="color:${theme.colors.textSecondary}">${props.content}</span>`;
         }
-        const w = measuredWidth > 0 ? measuredWidth : containerWidth;
+        const w = measuredWidth > 0 ? measuredWidth : (containerWidth > 0 ? containerWidth : (screenWidth > 0 ? Math.floor(screenWidth) - 32 : 300));
         return (
             <View ref={containerRef} style={style.container}>
                 {/* @ts-ignore */}
@@ -134,23 +134,40 @@ export const MathRenderer = React.memo((props: {
         return <View ref={containerRef} style={[style.container, { height: 100 }]} />;
     }
     return (
-        <View ref={containerRef} style={style.container}>
-            <WebViewComp
-                source={{ html }}
-                style={{ width: containerWidth, height: webViewHeight }}
-                scrollEnabled={true}
-                nestedScrollEnabled={true}
-                showsVerticalScrollIndicator={false}
-                onMessage={(event: any) => {
-                    try {
-                        const data = JSON.parse(event.nativeEvent.data);
-                        if (data.type === 'dimensions' && typeof data.height === 'number') {
-                            const h = data.height;
-                            if (h > 0 && h !== webViewHeight) setWebViewHeight(h);
-                        }
-                    } catch { /* ignore */ }
-                }}
-            />
+        <View
+            ref={containerRef}
+            style={style.container}
+            onLayout={(event) => {
+                const nextWidth = Math.round(event.nativeEvent.layout.width);
+                if (nextWidth > 0 && nextWidth !== containerWidth) {
+                    setContainerWidth(nextWidth);
+                }
+            }}
+        >
+            {containerWidth > 0 ? (
+                <WebViewComp
+                    source={{ html }}
+                    style={{
+                        width: containerWidth,
+                        height: webViewHeight,
+                        backgroundColor: theme.colors.surfaceHighest,
+                    }}
+                    scrollEnabled={true}
+                    nestedScrollEnabled={true}
+                    showsVerticalScrollIndicator={false}
+                    onMessage={(event: any) => {
+                        try {
+                            const data = JSON.parse(event.nativeEvent.data);
+                            if (data.type === 'dimensions' && typeof data.height === 'number') {
+                                const h = data.height;
+                                if (h > 0 && h !== webViewHeight) setWebViewHeight(h);
+                            }
+                        } catch { /* ignore */ }
+                    }}
+                />
+            ) : (
+                <View style={{ height: webViewHeight }} />
+            )}
         </View>
     );
 });
