@@ -271,8 +271,41 @@ public final class HappyMacOSNativeModule: Module {
 
   // MARK: - Keychain helpers
 
-  private static let secureStoreService = "app.happymac.auth"
+  private static let releaseBundleIdentifier = "com.slopus.happy.mac"
+  private static let legacyDataDirectoryName = "HappyMac"
   private static let legacySecureStoreServices = ["app:no-auth", "app:auth", "app"]
+
+  private static var bundleIdentifier: String {
+    Bundle.main.bundleIdentifier ?? releaseBundleIdentifier
+  }
+
+  private static var secureStoreService: String {
+    let bundleId = bundleIdentifier
+    return bundleId == releaseBundleIdentifier ? "app.happymac.auth" : "app.happymac.auth.\(bundleId)"
+  }
+
+  private static var allowsLegacySecureStoreMigration: Bool {
+    bundleIdentifier == releaseBundleIdentifier
+  }
+
+  // Mirror Tauri's dev/production identifier split: each bundle id gets its own
+  // Application Support directory. Keep the legacy HappyMac directory for an
+  // existing production install so it retains its data after the upgrade.
+  private static func dataDirectoryURL() -> URL? {
+    guard let support = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first else {
+      return nil
+    }
+    let bundleId = bundleIdentifier
+    let canonical = support.appendingPathComponent(bundleId, isDirectory: true)
+    let legacy = support.appendingPathComponent(legacyDataDirectoryName, isDirectory: true)
+    // Do not gate on the canonical directory being absent: Expo's own filesystem/log
+    // helpers may create Application Support/<bundle id> before the store is opened.
+    if bundleId == releaseBundleIdentifier,
+       FileManager.default.fileExists(atPath: legacy.path) {
+      return legacy
+    }
+    return canonical
+  }
 
   private static func secureStoreQuery(service: String, key: String) -> [String: Any] {
     [
@@ -312,10 +345,9 @@ public final class HappyMacOSNativeModule: Module {
   }
 
   private static func secureStoreFilePath() -> URL? {
-    guard let support = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first else {
+    guard let directory = dataDirectoryURL() else {
       return nil
     }
-    let directory = support.appendingPathComponent("HappyMac", isDirectory: true)
     try? FileManager.default.createDirectory(
       at: directory,
       withIntermediateDirectories: true,
@@ -384,15 +416,19 @@ public final class HappyMacOSNativeModule: Module {
     // Migrate entries created by expo-secure-store before the macOS target used
     // an app-agnostic keychain ACL. The first read may still require the user to
     // approve keychain access, after which the file copy no longer prompts.
-    for service in legacySecureStoreServices {
-      let legacyQuery = legacySecureStoreQuery(service: service, key: key)
-      if let data = try readSecureStoreData(legacyQuery) {
-        let value = String(data: data, encoding: .utf8)
-        if let value {
-          try? writeSecureStoreValue(value, key: key)
+    // Only the production identifier migrates these shared legacy entries; dev
+    // and preview must not inherit production's login.
+    if allowsLegacySecureStoreMigration {
+      for service in legacySecureStoreServices {
+        let legacyQuery = legacySecureStoreQuery(service: service, key: key)
+        if let data = try readSecureStoreData(legacyQuery) {
+          let value = String(data: data, encoding: .utf8)
+          if let value {
+            try? writeSecureStoreValue(value, key: key)
+          }
+          deleteLegacySecureStoreItems(key: key)
+          return value
         }
-        deleteLegacySecureStoreItems(key: key)
-        return value
       }
     }
     return nil
@@ -413,7 +449,9 @@ public final class HappyMacOSNativeModule: Module {
     // A logout must not resurrect an old keychain entry on the next read.
     let query = secureStoreQuery(service: secureStoreService, key: key)
     SecItemDelete(query as CFDictionary)
-    deleteLegacySecureStoreItems(key: key)
+    if allowsLegacySecureStoreMigration {
+      deleteLegacySecureStoreItems(key: key)
+    }
   }
 
   fileprivate func emitNotificationResponse(_ payload: [String: Any]) {

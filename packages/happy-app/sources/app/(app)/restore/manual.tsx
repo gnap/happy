@@ -98,8 +98,8 @@ export default function Restore() {
             // Login with new credentials
             await auth.login(token, normalizedKey);
 
-            // Dismiss
-            router.back();
+            // Pop restore + manual so the authenticated home is shown.
+            router.dismissAll();
 
         } catch (error) {
             console.error('Restore error:', error);

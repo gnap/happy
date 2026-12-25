@@ -444,7 +444,7 @@
 					"-lc++",
 				);
 				OTHER_SWIFT_FLAGS = "$(inherited) -D EXPO_CONFIGURATION_DEBUG";
-				PRODUCT_BUNDLE_IDENTIFIER = com.slopus.happy.mac;
+				PRODUCT_BUNDLE_IDENTIFIER = com.slopus.happy.mac.dev;
 				PRODUCT_NAME = HappyMac;
 				SDKROOT = macosx;
 				SWIFT_OPTIMIZATION_LEVEL = "-Onone";
