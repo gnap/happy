@@ -5,7 +5,7 @@ import { Image } from 'expo-image';
 import { MarkdownView } from "./markdown/MarkdownView";
 import { t } from '@/text';
 import { Typography } from '@/constants/Typography';
-import { Message, UserTextMessage, AgentTextMessage, ToolCallMessage, MessageFile } from "@/sync/typesMessage";
+import { Message, UserTextMessage, AgentTextMessage, ToolCallMessage } from "@/sync/typesMessage";
 import { Metadata } from "@/sync/storageTypes";
 import { layout } from "./layout";
 import { ToolView } from "./tools/ToolView";
@@ -22,32 +22,8 @@ import { MessageHoldOverlay, HoldAnchor } from './MessageHoldOverlay';
 import { captureRef } from 'react-native-view-shot';
 import { codeBlockTouchedRecently } from './markdown/codeSelection';
 import { hapticsLight } from './haptics';
-
-const IMAGE_ATTACHMENT_MIME_TYPES = new Set([
-  'image/png',
-  'image/jpeg',
-  'image/gif',
-  'image/webp',
-]);
-
-function isImageAttachment(file: MessageFile): boolean {
-  return IMAGE_ATTACHMENT_MIME_TYPES.has((file.mimeType ?? '').toLowerCase());
-}
-
-function formatAttachmentSize(size: number): string {
-  if (!Number.isFinite(size) || size <= 0) return '';
-  if (size >= 1024 * 1024) return `${(size / (1024 * 1024)).toFixed(1)} MB`;
-  if (size >= 1024) return `${Math.round(size / 1024)} KB`;
-  return `${size} B`;
-}
-
-function attachmentIcon(file: MessageFile): keyof typeof Ionicons.glyphMap {
-  const mime = (file.mimeType ?? '').toLowerCase();
-  if (mime === 'application/pdf') return 'document-text-outline';
-  if (mime.includes('zip') || mime.includes('compressed') || mime.includes('tar')) return 'archive-outline';
-  if (mime.startsWith('text/') || mime.includes('json') || mime.includes('xml')) return 'document-outline';
-  return 'document-attach-outline';
-}
+import { Modal } from '@/modal';
+import { AttachmentPreviewModal, attachmentIcon, formatAttachmentSize, isImageAttachment } from './AttachmentPreviewModal';
 
 /**
  * What pressing a file path in a message does: open the file viewer for this session.
@@ -263,19 +239,28 @@ function UserTextBlock(props: {
             <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 4, marginBottom: 4 }}>
               {props.message.files.map((file, i) => (
                 isImageAttachment(file) ? (
-                  <Image
+                  <Pressable
                     key={i}
                     testID={`user-attachment-image-${i}`}
-                    source={{ uri: `data:${file.mimeType};base64,${file.data}` }}
-                    style={{ width: 120, height: 120, borderRadius: 8 }}
-                    contentFit="cover"
-                  />
+                    accessibilityRole="button"
+                    accessibilityLabel={file.name || t('files.file')}
+                    onPress={() => Modal.show({ component: AttachmentPreviewModal, props: { file } })}
+                    style={({ pressed }) => [{ borderRadius: 8, overflow: 'hidden', opacity: pressed ? 0.8 : 1 }]}
+                  >
+                    <Image
+                      source={{ uri: `data:${file.mimeType};base64,${file.data}` }}
+                      style={{ width: 120, height: 120, borderRadius: 8 }}
+                      contentFit="cover"
+                    />
+                  </Pressable>
                 ) : (
-                  <View
+                  <Pressable
                     key={i}
                     testID={`user-attachment-file-${i}`}
-                    accessibilityLabel={file.name || 'Attachment'}
-                    style={{
+                    accessibilityRole="button"
+                    accessibilityLabel={file.name || t('files.file')}
+                    onPress={() => Modal.show({ component: AttachmentPreviewModal, props: { file } })}
+                    style={({ pressed }) => [{
                       width: 240,
                       maxWidth: '100%',
                       flexDirection: 'row',
@@ -285,7 +270,8 @@ function UserTextBlock(props: {
                       paddingVertical: 8,
                       borderRadius: 10,
                       backgroundColor: theme.colors.surface,
-                    }}
+                      opacity: pressed ? 0.75 : 1,
+                    }]}
                   >
                     <View style={{
                       width: 34,
@@ -305,7 +291,8 @@ function UserTextBlock(props: {
                         {formatAttachmentSize(file.size)}
                       </Text>
                     </View>
-                  </View>
+                    <Ionicons name="chevron-forward" size={15} color={theme.colors.textSecondary} />
+                  </Pressable>
                 )
               ))}
             </View>

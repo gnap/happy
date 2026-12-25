@@ -72,11 +72,11 @@ HAPPY_MACOS_SNAPSHOT_PATH=/tmp/happy-macos-window.png \
 
 - `react-native-screens` → lightweight JS scene containers (no native screen controller pod on macOS); `@/utils/platform` reports `isRunningOnMac()` so shared screens use the JS custom header.
 - `expo-clipboard`, `expo-notifications`, `expo-audio` → `HappyMacOSNative` (native AppKit / UserNotifications / AVFoundation calls where implemented).
-- `expo-image` → `HappyMacImage` (native SDWebImage view).
+- `expo-image` → `HappyMacImage` (native SDWebImage view). `expo-image-picker` and `expo-document-picker` → `HappyMacOSNative` NSOpenPanel pickers (image compression/resize + inline base64 attachment shape).
 - `expo-secure-store` → `src/compat/expoSecureStore.ts` uses `HappyMacOSNative` and keeps credentials in `secure-store.json` (0600) under the variant's Application Support directory after a one-time keychain migration (ad-hoc Debug builds change code signature on every rebuild, so keychain ACLs keep prompting). Like Tauri's dev/production identifiers, Debug is `com.slopus.happy.mac.dev` and stores MMKV/SQLite/secure-store under `~/Library/Application Support/com.slopus.happy.mac.dev`; Release stays `com.slopus.happy.mac` and keeps using the legacy `~/Library/Application Support/HappyMac` directory when present. `@more-tech/react-native-libsodium`, `rn-encryption`, `react-native-unistyles`, `react-native-mmkv` → patched to compile natively for macOS.
 - `expo-font` stays native; shared font assets are downloaded from Metro via the rewritten `/assets/` URL.
 - Network: HTTP and WebSocket traffic uses the same native transport as iOS (`NSURLSession` configuration provider + `URLSessionWebSocketTask` bridge, with `NWPathMonitor` path diagnostics) through `HappyMacOSNative`; disabling the dev Native Network setting falls back to RN's default stack.
-- Voice/LiveKit, RevenueCat, camera/document pickers, sharing, view-shot, Skia drawing, and screen transitions are stubbed and currently unavailable on macOS.
+- Voice/LiveKit, RevenueCat, camera capture, sharing, view-shot, Skia drawing, and screen transitions are stubbed and currently unavailable on macOS.
 
 ## Dependency patches
 
@@ -90,4 +90,4 @@ HAPPY_MACOS_SNAPSHOT_PATH=/tmp/happy-macos-window.png \
 - Chat list renders chronologically (iOS-style `scaleY(-1)` inversion), mouse-wheel direction is correct, jump-to-latest appears after the 24px follow slop and returns to offset 0, and markdown/tables/tool rows render.
 - Composer Enter sends; macOS IME composition no longer leaks pinyin/letters into the controlled value.
 - SecureStore migrates legacy keychain entries once into a 0600 file under Application Support and reads the file on later launches.
-- Not yet exercised in this target: notifications/audio end-to-end, image upload/pickers, voice, release/signed build, and any remaining message-rendering edge cases.
+- Not yet exercised in this target: notifications/audio end-to-end, camera capture, voice, release/signed build, and any remaining message-rendering edge cases.

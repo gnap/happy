@@ -2,9 +2,11 @@ import AppKit
 import AVFoundation
 import ExpoModulesCore
 import Foundation
+import ImageIO
 import Network
 import React
 import Security
+import UniformTypeIdentifiers
 import UserNotifications
 
 private final class HappyMacNotificationDelegate: NSObject, UNUserNotificationCenterDelegate {
@@ -387,6 +389,16 @@ public final class HappyMacOSNativeModule: Module {
       }
     }
 
+    // MARK: - Image / file pickers
+
+    AsyncFunction("pickImage") { (options: [String: Any], promise: Promise) in
+      self.pickImage(options: options, promise: promise)
+    }
+
+    AsyncFunction("pickFile") { (options: [String: Any], promise: Promise) in
+      self.pickFile(options: options, promise: promise)
+    }
+
     // MARK: - Native network (NSURLSession + URLSessionWebSocketTask)
 
     Function("configure") { (enabled: Bool) -> [String: Any] in
@@ -610,6 +622,235 @@ public final class HappyMacOSNativeModule: Module {
     if allowsLegacySecureStoreMigration {
       deleteLegacySecureStoreItems(key: key)
     }
+  }
+
+  // MARK: - Image / file pickers
+
+  private struct PreparedImage {
+    let data: Data
+    let mimeType: String
+    let fileName: String
+    let width: Int
+    let height: Int
+  }
+
+  private func pickImage(options: [String: Any], promise: Promise) {
+    DispatchQueue.main.async {
+      NSApp.activate(ignoringOtherApps: true)
+      let panel = NSOpenPanel()
+      panel.title = "Choose Image"
+      panel.canChooseFiles = true
+      panel.canChooseDirectories = false
+      panel.allowsMultipleSelection = false
+      panel.allowedContentTypes = [.image]
+      panel.begin { response in
+        guard response == .OK, let url = panel.url else {
+          promise.resolve(["canceled": true, "assets": NSNull()])
+          return
+        }
+        let quality = (options["quality"] as? NSNumber)?.doubleValue ?? 0.8
+        let includeBase64 = (options["base64"] as? Bool) ?? true
+        DispatchQueue.global(qos: .userInitiated).async {
+          let result = Self.readPickedImage(url: url, quality: quality, includeBase64: includeBase64)
+          DispatchQueue.main.async { promise.resolve(result) }
+        }
+      }
+    }
+  }
+
+  private func pickFile(options: [String: Any], promise: Promise) {
+    DispatchQueue.main.async {
+      NSApp.activate(ignoringOtherApps: true)
+      let panel = NSOpenPanel()
+      panel.title = "Choose File"
+      panel.canChooseFiles = true
+      panel.canChooseDirectories = false
+      panel.allowsMultipleSelection = false
+      panel.allowedContentTypes = [.item]
+      panel.begin { response in
+        guard response == .OK, let url = panel.url else {
+          promise.resolve(["canceled": true, "assets": NSNull()])
+          return
+        }
+        let includeBase64 = (options["base64"] as? Bool) ?? true
+        DispatchQueue.global(qos: .userInitiated).async {
+          let result = Self.readPickedDocument(url: url, includeBase64: includeBase64)
+          DispatchQueue.main.async { promise.resolve(result) }
+        }
+      }
+    }
+  }
+
+  private static func mimeType(for url: URL) -> String {
+    let contentType = (try? url.resourceValues(forKeys: [.contentTypeKey]).contentType)
+      ?? UTType(filenameExtension: url.pathExtension)
+    return contentType?.preferredMIMEType ?? "application/octet-stream"
+  }
+
+  private static func readPickedImage(url: URL, quality: Double, includeBase64: Bool) -> [String: Any] {
+    let accessed = url.startAccessingSecurityScopedResource()
+    defer { if accessed { url.stopAccessingSecurityScopedResource() } }
+    do {
+      let originalData = try Data(contentsOf: url)
+      let originalMime = Self.mimeType(for: url)
+      let prepared = Self.prepareImageForUpload(
+        data: originalData,
+        sourceURL: url,
+        mimeType: originalMime,
+        quality: quality
+      )
+      var asset: [String: Any] = [
+        "uri": url.absoluteString,
+        "mimeType": prepared.mimeType,
+        "width": prepared.width,
+        "height": prepared.height,
+        "fileName": prepared.fileName,
+        "fileSize": prepared.data.count,
+      ]
+      if includeBase64 {
+        asset["base64"] = prepared.data.base64EncodedString()
+      }
+      return ["canceled": false, "assets": [asset]]
+    } catch {
+      return ["canceled": true, "assets": NSNull(), "error": error.localizedDescription]
+    }
+  }
+
+  private static func readPickedDocument(url: URL, includeBase64: Bool) -> [String: Any] {
+    let accessed = url.startAccessingSecurityScopedResource()
+    defer { if accessed { url.stopAccessingSecurityScopedResource() } }
+    do {
+      let data = try Data(contentsOf: url)
+      var asset: [String: Any] = [
+        "uri": url.absoluteString,
+        "name": url.lastPathComponent,
+        "size": data.count,
+        "mimeType": Self.mimeType(for: url),
+      ]
+      if includeBase64 {
+        asset["base64"] = data.base64EncodedString()
+      }
+      return ["canceled": false, "assets": [asset]]
+    } catch {
+      return ["canceled": true, "assets": NSNull(), "error": error.localizedDescription]
+    }
+  }
+
+  private static func imageDimensions(data: Data) -> (width: Int, height: Int) {
+    guard let source = CGImageSourceCreateWithData(data as CFData, nil),
+          let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any] else {
+      return (0, 0)
+    }
+    let width = (properties[kCGImagePropertyPixelWidth] as? NSNumber)?.intValue ?? 0
+    let height = (properties[kCGImagePropertyPixelHeight] as? NSNumber)?.intValue ?? 0
+    return (width, height)
+  }
+
+  private static func hasAlpha(_ image: CGImage) -> Bool {
+    switch image.alphaInfo {
+    case .none, .noneSkipFirst, .noneSkipLast:
+      return false
+    case .premultipliedFirst, .premultipliedLast, .first, .last, .alphaOnly:
+      return true
+    @unknown default:
+      return true
+    }
+  }
+
+  private static func prepareImageForUpload(
+    data: Data,
+    sourceURL: URL,
+    mimeType: String,
+    quality: Double
+  ) -> PreparedImage {
+    let sourceName = sourceURL.lastPathComponent
+    let lowerMime = mimeType.lowercased()
+    let originalDimensions = Self.imageDimensions(data: data)
+
+    if lowerMime == "image/gif" {
+      return PreparedImage(
+        data: data,
+        mimeType: "image/gif",
+        fileName: sourceName,
+        width: originalDimensions.width,
+        height: originalDimensions.height
+      )
+    }
+
+    guard let source = CGImageSourceCreateWithData(data as CFData, nil) else {
+      return PreparedImage(
+        data: data,
+        mimeType: mimeType,
+        fileName: sourceName,
+        width: originalDimensions.width,
+        height: originalDimensions.height
+      )
+    }
+
+    let width = originalDimensions.width
+    let height = originalDimensions.height
+    let longest = Double(max(width, height))
+    let maxDimension = 2048.0
+    let scale = longest > maxDimension ? maxDimension / longest : 1.0
+    let targetMaxPixelSize = max(1, Int((longest * scale).rounded()))
+
+    let thumbnailOptions: [CFString: Any] = [
+      kCGImageSourceCreateThumbnailFromImageAlways: true,
+      kCGImageSourceCreateThumbnailWithTransform: true,
+      kCGImageSourceThumbnailMaxPixelSize: targetMaxPixelSize,
+      kCGImageSourceShouldCacheImmediately: true,
+    ]
+    let cgImage = CGImageSourceCreateThumbnailAtIndex(source, 0, thumbnailOptions as CFDictionary)
+      ?? CGImageSourceCreateImageAtIndex(source, 0, nil)
+
+    guard let cgImage else {
+      return PreparedImage(
+        data: data,
+        mimeType: mimeType,
+        fileName: sourceName,
+        width: width,
+        height: height
+      )
+    }
+
+    let preserveAlpha = Self.hasAlpha(cgImage)
+    let outputMime = preserveAlpha ? "image/png" : "image/jpeg"
+    let outputUTI = (preserveAlpha ? UTType.png : UTType.jpeg).identifier as CFString
+    let outputData = NSMutableData()
+    guard let destination = CGImageDestinationCreateWithData(outputData as CFMutableData, outputUTI, 1, nil) else {
+      return PreparedImage(
+        data: data,
+        mimeType: mimeType,
+        fileName: sourceName,
+        width: width,
+        height: height
+      )
+    }
+
+    var properties: [CFString: Any] = [:]
+    if !preserveAlpha {
+      properties[kCGImageDestinationLossyCompressionQuality] = max(0.0, min(1.0, quality))
+    }
+    CGImageDestinationAddImage(destination, cgImage, properties as CFDictionary)
+    guard CGImageDestinationFinalize(destination) else {
+      return PreparedImage(
+        data: data,
+        mimeType: mimeType,
+        fileName: sourceName,
+        width: width,
+        height: height
+      )
+    }
+
+    let stem = sourceURL.deletingPathExtension().lastPathComponent
+    let fileName = preserveAlpha ? "\(stem).png" : "\(stem).jpg"
+    return PreparedImage(
+      data: outputData as Data,
+      mimeType: outputMime,
+      fileName: fileName,
+      width: cgImage.width,
+      height: cgImage.height
+    )
   }
 
   // MARK: - Native network helpers
