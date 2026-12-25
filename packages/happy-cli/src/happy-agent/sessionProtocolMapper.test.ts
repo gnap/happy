@@ -86,6 +86,20 @@ describe('HappyHarnessSessionMapper', () => {
         expect(finished.at(-1)?.ev).toEqual({ t: 'tool-call-end', call: 'call-1', result: 'found' });
     });
 
+    it('keeps freeform apply_patch input intact and names its first target file', () => {
+        const mapper = new HappyHarnessSessionMapper();
+        mapper.startTurn();
+        mapper.mapEvent({ type: 'toolcall_start', callId: 'patch-1', name: 'apply_patch' });
+        const patch = '*** Begin Patch\n*** Update File: src/a.ts\n@@\n-old\n+new\n*** Add File: src/b.ts\n+b\n*** End Patch';
+        const started = mapper.mapEvent({ type: 'toolcall_end', callId: 'patch-1', arguments: patch });
+        expect(started.at(-1)?.ev).toMatchObject({
+            t: 'tool-call-start',
+            name: 'apply_patch',
+            title: 'src/a.ts +1',
+            args: { patch },
+        });
+    });
+
     it('stamps sub-agent id and spawning task call on every envelope', () => {
         const subagent = createId();
         const mapper = new HappyHarnessSessionMapper({ subagent, taskCall: 'call-parent' });

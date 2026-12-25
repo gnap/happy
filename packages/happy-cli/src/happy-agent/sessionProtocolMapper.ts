@@ -25,7 +25,17 @@ function happyToolTitle(name: string, args: Record<string, unknown>): string {
         const prompt = text('prompt')?.split(/\r?\n/)[0];
         if (prompt && prompt.trim()) return oneLine(prompt);
     }
-    for (const key of ['command', 'path', 'pattern', 'cmd', 'query', 'url', 'description']) {
+    if (name === 'apply_patch') {
+        const patch = text('patch') ?? text('input');
+        if (patch) {
+            const files = [...patch.matchAll(/^\*\*\* (?:Add|Update|Delete) File: (.+)$/gm)]
+                .map((match) => match[1]?.trim())
+                .filter((file): file is string => !!file);
+            if (files.length === 1) return oneLine(files[0]!);
+            if (files.length > 1) return oneLine(`${files[0]} +${String(files.length - 1)}`);
+        }
+    }
+    for (const key of ['command', 'file_path', 'path', 'pattern', 'cmd', 'query', 'url', 'description']) {
         const value = text(key);
         if (value) return oneLine(value);
     }
@@ -44,6 +54,9 @@ function parseToolArguments(raw: string, fallbackName: string): Record<string, u
         }
         return { value: parsed };
     } catch {
+        if (fallbackName === 'apply_patch') {
+            return { patch: trimmed };
+        }
         return { [fallbackName]: trimmed.slice(0, MAX_PREFLIGHT_ARGUMENT_LENGTH) };
     }
 }

@@ -11,7 +11,7 @@ import {
 import { createRootContext, type Context } from '@steve.kite/stdlib';
 import { afterEach, describe, expect, it } from 'vitest';
 
-import { createHappyHarnessTools } from './tools';
+import { createHappyHarnessTools, happyHarnessToolSurface } from './tools';
 import { createHappyToolSandbox } from './toolSandbox';
 
 const roots: string[] = [];
@@ -184,5 +184,181 @@ describe('Happy harness tools', () => {
         const bash = await run(toolNamed(tools, 'bash'), ctx, { command: 'cat visible.txt' }) as { stdout: string };
         expect(wrappedCommand).toBe('cat visible.txt');
         expect(bash.stdout).toBe('sandboxed');
+    });
+
+    it('exposes the Claude Code-shaped native tool surface for Claude and DeepSeek models', async () => {
+        const root = await makeWorkspace();
+        const ctx = ctxFor(root, 'workspace_write');
+        const tools = createHappyHarnessTools({ surface: 'claude' });
+        expect(tools.map((tool) => tool.name)).toEqual(['Bash', 'Read', 'Edit', 'Write', 'Glob', 'Grep']);
+
+        const writeResult = await run(toolNamed(tools, 'Write'), ctx, {
+            file_path: 'src/hello.ts',
+            content: 'export const value = 1;\n// needle\n',
+        }) as { created: boolean };
+        expect(writeResult.created).toBe(true);
+        await writeFile(join(root, 'src', 'other.ts'), 'export const other = 3;\n', 'utf8');
+
+        const readResult = await run(toolNamed(tools, 'Read'), ctx, {
+            file_path: join(root, 'src', 'hello.ts'),
+            offset: 2,
+            limit: 1,
+        }) as { content: string; start_line: number; total_lines: number; returned_lines: number };
+        expect(readResult.content).toBe('// needle');
+        expect(readResult.start_line).toBe(2);
+        expect(readResult.total_lines).toBe(2);
+        expect(readResult.returned_lines).toBe(1);
+
+        const editResult = await run(toolNamed(tools, 'Edit'), ctx, {
+            file_path: 'src/hello.ts',
+            old_string: 'value = 1',
+            new_string: 'value = 2',
+        }) as { replacements: number };
+        expect(editResult.replacements).toBe(1);
+        expect(await readFile(join(root, 'src', 'hello.ts'), 'utf8')).toContain('value = 2');
+
+        const globResult = await run(toolNamed(tools, 'Glob'), ctx, { pattern: '**/*.ts' }) as { files: string[] };
+        expect(globResult.files).toEqual(expect.arrayContaining([
+            join(root, 'src', 'hello.ts'),
+            join(root, 'src', 'other.ts'),
+        ]));
+
+        const grepResult = await run(toolNamed(tools, 'Grep'), ctx, {
+            pattern: 'value = \\d',
+            path: 'src',
+            output_mode: 'content',
+        }) as { text: string; matched_files: number; match_count: number };
+        expect(grepResult.matched_files).toBe(1);
+        expect(grepResult.match_count).toBe(1);
+        expect(grepResult.text).toContain('hello.ts:1:export const value = 2;');
+
+        const bash = await run(toolNamed(tools, 'Bash'), ctx, { command: 'cat src/hello.ts', timeout: 5000 }) as {
+            stdout: string;
+            exit_code: number;
+        };
+        expect(bash.exit_code).toBe(0);
+        expect(bash.stdout).toContain('value = 2');
+    });
+
+    it('classifies provider kinds to their native tool surface', () => {
+        expect(happyHarnessToolSurface('claude')).toBe('claude');
+        expect(happyHarnessToolSurface('openai_compatible')).toBe('claude');
+        expect(happyHarnessToolSurface('codex')).toBe('codex');
+        expect(happyHarnessToolSurface('grok')).toBe('legacy');
+    });
+
+    it('exposes the Codex-native tool surface with exec sessions and patch grammar', async () => {
+        const root = await makeWorkspace();
+        const ctx = ctxFor(root, 'workspace_write');
+        const tools = createHappyHarnessTools({ surface: 'codex' });
+        expect(tools.map((tool) => tool.name)).toEqual([
+            'exec_command',
+            'apply_patch',
+            'write_stdin',
+            'kill_session',
+            'view_image',
+        ]);
+
+        const applyPatch = toolNamed(tools, 'apply_patch');
+        expect(applyPatch.grammar).toMatchObject({ type: 'lark' });
+        const patch = [
+            '*** Begin Patch',
+            '*** Add File: note.txt',
+            '+hello',
+            '+world',
+            '*** End Patch',
+        ].join('\n');
+        const patched = await run(applyPatch, ctx, { input: patch }) as {
+            files: Array<{ path: string; action: string }>;
+        };
+        expect(patched.files).toEqual([{ path: 'note.txt', action: 'add' }]);
+        expect(await readFile(join(root, 'note.txt'), 'utf8')).toBe('hello\nworld\n');
+
+        await writeFile(join(root, 'old.txt'), 'keep\nold\nkeep\n', 'utf8');
+        await writeFile(join(root, 'remove.txt'), 'gone\n', 'utf8');
+        const updatePatch = [
+            '*** Begin Patch',
+            '*** Update File: old.txt',
+            '@@',
+            ' keep',
+            '-old',
+            '+new',
+            ' keep',
+            '*** Delete File: remove.txt',
+            '*** End Patch',
+        ].join('\n');
+        const updated = await run(applyPatch, ctx, { input: updatePatch }) as {
+            files: Array<{ path: string; action: string }>;
+        };
+        expect(updated.files.map((file) => file.action)).toEqual(['update', 'delete']);
+        expect(await readFile(join(root, 'old.txt'), 'utf8')).toBe('keep\nnew\nkeep\n');
+        await expect(readFile(join(root, 'remove.txt'), 'utf8')).rejects.toThrow();
+
+        const foreground = await run(toolNamed(tools, 'exec_command'), ctx, {
+            cmd: 'printf codex-ok',
+            yield_time_ms: 2000,
+        }) as { output: string; exit_code: number; session_id?: number };
+        expect(foreground.output).toContain('codex-ok');
+        expect(foreground.exit_code).toBe(0);
+        expect(foreground.session_id).toBeUndefined();
+
+        const background = await run(toolNamed(tools, 'exec_command'), ctx, {
+            cmd: 'printf ready; sleep 5',
+            yield_time_ms: 200,
+        }) as { output: string; session_id: number };
+        expect(background.session_id).toBeTypeOf('number');
+        expect(background.output).toContain('ready');
+
+        const poll = await run(toolNamed(tools, 'write_stdin'), ctx, {
+            session_id: background.session_id,
+            yield_time_ms: 100,
+        }) as { session_id?: number };
+        expect(poll.session_id).toBe(background.session_id);
+
+        const killed = await run(toolNamed(tools, 'kill_session'), ctx, {
+            session_id: background.session_id,
+        }) as { killed: boolean };
+        expect(killed.killed).toBe(true);
+
+        const inputSession = await run(toolNamed(tools, 'exec_command'), ctx, {
+            cmd: 'read line; printf "got:%s\\n" "$line"',
+            yield_time_ms: 200,
+        }) as { session_id?: number };
+        expect(inputSession.session_id).toBeTypeOf('number');
+        const reply = await run(toolNamed(tools, 'write_stdin'), ctx, {
+            session_id: inputSession.session_id!,
+            chars: 'hello\n',
+            yield_time_ms: 2000,
+        }) as { output: string; exit_code?: number };
+        expect(reply.output).toContain('got:hello');
+        expect(reply.exit_code).toBe(0);
+
+        const png = Buffer.from(
+            'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==',
+            'base64',
+        );
+        await writeFile(join(root, 'pixel.png'), png);
+        const imageTool = toolNamed(tools, 'view_image');
+        const viewed = await run(imageTool, ctx, { path: 'pixel.png' }) as {
+            path: string;
+            mime_type: string;
+            data: string;
+            bytes: number;
+        };
+        expect(viewed.path).toBe('pixel.png');
+        expect(viewed.mime_type).toBe('image/png');
+        expect(viewed.data).toBe(png.toString('base64'));
+        expect(imageTool.toLLM(viewed).some((block) => block.type === 'image')).toBe(true);
+    });
+
+    it('does not create sessions for read_only Codex tools', async () => {
+        const root = await makeWorkspace();
+        const ctx = ctxFor(root, 'read_only');
+        const tools = createHappyHarnessTools({ surface: 'codex' });
+        await expect(run(toolNamed(tools, 'exec_command'), ctx, { cmd: 'pwd' }))
+            .rejects.toThrow(/read-only/);
+        await expect(run(toolNamed(tools, 'apply_patch'), ctx, {
+            input: '*** Begin Patch\n*** Add File: x.txt\n+x\n*** End Patch',
+        })).rejects.toThrow(/read-only/);
     });
 });
