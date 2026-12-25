@@ -4,10 +4,10 @@
 第二阶段（Codex native 工具面）与第三阶段动态 prompt 已落地并验证：
 CLI commit `8f0cb84da`（feature/cursor-agent）、App commit `055131038`。
 2026-12-26 完成 Phase 4 的 Happy Harness 独立 Agent API/SSE 兼容层
-（daemon + relay，CLI/relay commit `bf968b795`，feature/cursor-agent）；
-App 渲染/协议迁移仍按后续排期。
-`@slopus/happy-agent-modules` 未发布，暂不引入；`@slopus/happy-providers` 升级评估后暂缓。
-后续 Phase 5 待排期。**
+（daemon + relay，CLI/relay commits `bf968b795`、`977ec966e`，feature/cursor-agent）；
+并完成 Phase 5 中的真实反向代理、断线重连与版本混跑 SSE 回归。
+App 渲染/协议迁移与其他 Phase 5 验证项仍按后续排期。
+`@slopus/happy-agent-modules` 未发布，暂不引入；`@slopus/happy-providers` 升级评估后暂缓。**
 
 ## 背景
 
@@ -325,7 +325,7 @@ session envelope。
 只为新增路径配置禁用缓冲/缓存/压缩与放宽读超时，不影响其他 Relay 路由，例如：
 
 ```nginx
-location ~ ^/r/[0-9a-f]{32}/agentwire/ {
+location ~ "^/r/[0-9a-f]{32}/agentwire/" {
     proxy_pass http://127.0.0.1:<relay-port>;
     proxy_http_version 1.1;
     proxy_set_header Connection '';
@@ -341,8 +341,8 @@ location ~ ^/r/[0-9a-f]{32}/agentwire/ {
 
 **验证**
 
-- relay：`bun test` — 60 passed / 6 files（含 streaming 分块、credit、abort、旧 daemon 501、
-  legacy `/r` 回归）。
+- relay：`bun test` — 61 passed / 6 files（含 streaming 分块、credit、abort、旧 daemon 501、
+  legacy `/r` 回归及 11s 空闲流超时回归）。
 - CLI：`tsc --noEmit` 通过；`vitest run src/daemon/lanServer.test.ts
   src/daemon/relay/relayClient.test.ts` — 112 passed, 1 skipped；全量 `vitest run` —
   194 files / 1663 passed / 15 skipped。
@@ -362,6 +362,42 @@ location ~ ^/r/[0-9a-f]{32}/agentwire/ {
 - 流式：评估把文本块 flush 改成更细粒度 partial/delta（阶段一暂未改）。
 
 ### Phase 5：验证扩展
+
+#### 已完成（2026-12-26）：AgentWire SSE 真实反向代理 / 重连 / 版本混跑
+
+使用真实 nginx 1.31.11（临时解包 Homebrew bottle，不安装到系统）、真实
+`startRelay` / `startLanServer` / `startRelayClient` 与上一版
+`8f0cb84da` 的旧 relay/daemon 源进行混跑，全部通过：
+
+- **真实反向代理**：nginx 只对 `location ~ "^/r/[0-9a-f]{32}/agentwire/"` 关闭
+  buffering/cache/gzip 并放宽读超时；验证 SSE 响应头（`text/event-stream`、
+  `cache-control: no-cache, no-transform`、`x-accel-buffering: no`、CORS、无
+  `content-length`/`content-encoding`）、live 事件约 1ms 到达、15s keepalive 正常穿过、
+  legacy `/r/<tag>/lan/...` 与 `/client` hub 经同一 nginx 正常。
+- **断线重连**：经 nginx 断开后带 `Last-Event-ID` 重连，命中历史窗口时 `resumed: true`
+  并只回放缺口；累计 260 个事件淘汰窗口后重连得到 `cursor_expired` 并重发 snapshot；
+  客户端经 nginx abort 后能追踪到 daemon 本地 SSE fetch 被中止。
+- **进程重启**：relay 在同一端口重启后 daemon 自动重连，旧 cursor 仍从 daemon 历史续传；
+  daemon 重启后内存 cursor 归零，旧 `Last-Event-ID` 触发 `cursor_expired` 并从新 snapshot
+  恢复。
+- **版本混跑**：
+  - 新 relay + 旧 daemon（`8f0cb84da`）：`/agentwire/...` 立即 501
+    `agentwire-sse-unsupported`，legacy `/r/<tag>/lan/...` 正常 200。
+  - 旧 relay + 新 daemon：旧 relay 走 legacy `http` 帧，新 daemon 立即返回结构化 501
+    （不等 12s 超时），新 daemon 保持连接，legacy 路由正常 200；旧 relay `/health`
+    无 `features` 时新 client 也正常注册。
+
+本轮发现并修复：
+
+1. **nginx 配置必须引用正则**：`location ~ ^/r/[0-9a-f]{32}/agentwire/` 会被 nginx 解析为
+   block 并报 `unknown directive "32}/agentwire/"`；已改为
+   `location ~ "^/r/[0-9a-f]{32}/agentwire/"`。
+2. **Bun.serve 默认 HTTP idle timeout 10s 短于 SSE keepalive 15s**：空闲 SSE 流会在 10s
+   被 relay 关闭。`bf968b795` 后已用 per-request `srv.timeout(req, 0)` 仅对接受的
+   `/agentwire/...` 流关闭 idle timeout，legacy 路由保持默认；`977ec966e` 增加 11s 空闲
+   流回归测试。
+
+其余 Phase 5 项仍待排期：
 
 - 补跑 vault profile live lane（需要隔离 relay/vault 配置）。
 - 增加 DeepSeek 真实模型的输出分布回归：统计 tool call 次数与最终 assistant 文本长度，
