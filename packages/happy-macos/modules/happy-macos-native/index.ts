@@ -54,6 +54,15 @@ export type HappyMacOSNativeModule = {
     /** JSON array of {x,y,width,height} in window top-left coordinates that should not start a drag. */
     setTitlebarInteractiveRects(json: string): void;
 
+    // Network path monitor (also consumed by expo-network compatibility)
+    getPathState(): {
+        satisfied: boolean;
+        interface: string;
+        expensive: boolean;
+        constrained: boolean;
+        moves: number;
+    };
+
     // Keychain-backed secure storage
     secureStoreGet(key: string): Promise<string | null>;
     secureStoreSet(value: string, key: string): Promise<boolean>;

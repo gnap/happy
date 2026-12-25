@@ -22,11 +22,11 @@ export function isIosNativeNetworkingAvailable(): boolean {
  * WebSocket shim must be installed before engine.io captures the constructor.
  * Changing the setting later requires an app restart.
  *
- * Scope: standard HTTP/HTTPS and WebSocket/socket.io only. Tailcat virtual
- * streams and browser CONNECT are intentionally not part of this switch.
+ * Scope (iOS and macOS): standard HTTP/HTTPS and WebSocket/socket.io only.
+ * Tailcat virtual streams and browser CONNECT are intentionally not part of this switch.
  */
 export function configureIosNativeNetworkAtStartup(enabled: boolean): boolean {
-    if (Platform.OS !== 'ios') {
+    if (Platform.OS !== 'ios' && Platform.OS !== 'macos') {
         setIosNativeNetworkAppliedForProcess(false);
         return false;
     }
@@ -71,5 +71,5 @@ export function getIosNativeNetworkDiagnostics(): (HappyIosNetworkState & { avai
  * value differs from what the current process actually started with.
  */
 export function doesIosNativeNetworkSettingNeedRestart(value: boolean): boolean {
-    return Platform.OS === 'ios' && value !== isIosNativeNetworkingApplied();
+    return (Platform.OS === 'ios' || Platform.OS === 'macos') && value !== isIosNativeNetworkingApplied();
 }

@@ -629,10 +629,10 @@ export default function DevScreen() {
                 />
                 <Item
                     testID="dev-ios-native-network"
-                    title="iOS Native Network"
+                    title="Native Network"
                     subtitle={
-                        Platform.OS !== 'ios'
-                            ? 'iOS only'
+                        (Platform.OS !== 'ios' && Platform.OS !== 'macos')
+                            ? 'iOS/macOS only'
                             : !iosNativeAvailable
                                 ? 'Native module not linked'
                                 : iosNativeNetwork
@@ -649,13 +649,13 @@ export default function DevScreen() {
                         <Switch
                             testID="dev-ios-native-network-toggle"
                             value={iosNativeNetwork}
-                            disabled={Platform.OS !== 'ios' || !iosNativeAvailable}
+                            disabled={(Platform.OS !== 'ios' && Platform.OS !== 'macos') || !iosNativeAvailable}
                             onValueChange={(value) => {
                                 setIosNativeNetwork(value);
                                 if (doesIosNativeNetworkSettingNeedRestart(value)) {
                                     Modal.alert(
                                         'Restart required',
-                                        'iOS native network is applied at app launch. Restart Happy to apply this change.',
+                                        'Native network is applied at app launch. Restart Happy to apply this change.',
                                     );
                                 }
                             }}
