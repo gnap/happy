@@ -1,5 +1,7 @@
 import * as React from 'react';
 import {
+    Animated as RNAnimated,
+    Easing as RNEasing,
     Platform,
     StyleSheet,
     Text,
@@ -127,89 +129,71 @@ function WebShimmerText({ children, style, numberOfLines, testID, durationMs, hi
     );
 }
 
-const MAC_SLICES = [
-    { fraction: 1, mix: 0.22 },
-    { fraction: 0.62, mix: 0.5 },
-    { fraction: 0.28, mix: 1 },
-] as const;
-
 /**
- * One clipped slice of the sheen. macOS has no native MaskedView here, so the moving
- * band is built from copies of the glyphs painted in progressively lighter ink inside
- * a narrow window; the window travels across the line while the copy stays registered
- * with the base text.
+ * macOS shimmer: the native Animated driver moves one translucent gradient band over stationary
+ * glyphs. Driving a Reanimated transform here ran a Fabric ShadowTree commit every frame (the
+ * whole row/tree was diffed just to move one overlay), which showed up as constant CPU even when
+ * only a sidebar title was shimmering. Native-driven transforms stay on the native side.
  */
-function MacShimmerSlice(props: {
-    progress: SharedValue<number>;
-    width: number;
-    bandWidth: number;
-    offset: number;
-    sliceWidth: number;
-    color: string;
-    textStyle: TextStyle;
-    numberOfLines?: number;
-    children: React.ReactNode;
-}) {
-    const { progress, width, bandWidth, offset, sliceWidth, color, textStyle, numberOfLines, children } = props;
-    const counterStyle = useAnimatedStyle(() => ({
-        transform: [{
-            translateX: -interpolate(progress.value, [0, 1], [-bandWidth, width + bandWidth]),
-        }],
-    }), [bandWidth, width]);
+function MacShimmerText({ children, style, numberOfLines, testID, durationMs }: ShimmerTextProps) {
+    const { theme } = useUnistyles();
+    const { layout, text } = React.useMemo(() => splitStyle(style), [style]);
+    const [width, setWidth] = React.useState(0);
+    const progress = React.useRef(new RNAnimated.Value(0)).current;
+    const duration = durationMs ?? 1600;
+    const bandWidth = Math.max(Math.round(width * 0.6), 36);
+    const sweepColor = theme.dark ? 'rgba(255, 255, 255, 0.24)' : 'rgba(0, 0, 0, 0.10)';
+
+    React.useEffect(() => {
+        if (width <= 0) {
+            return;
+        }
+        progress.setValue(0);
+        const animation = RNAnimated.loop(
+            RNAnimated.timing(progress, {
+                toValue: 1,
+                duration,
+                easing: RNEasing.linear,
+                useNativeDriver: true,
+            }),
+        );
+        animation.start();
+        return () => animation.stop();
+    }, [duration, width, progress]);
+
+    const translateX = progress.interpolate({
+        inputRange: [0, 1],
+        outputRange: [-bandWidth, width + bandWidth],
+    });
 
     return (
-        <View pointerEvents="none" style={[styles.macSlice, { left: offset, width: sliceWidth }]}>
-            <View style={{ width, transform: [{ translateX: -offset }] }}>
-                <Animated.View style={[{ width }, counterStyle]}>
-                    <Text style={[textStyle, { color, width }]} numberOfLines={numberOfLines}>
-                        {children}
-                    </Text>
-                </Animated.View>
-            </View>
+        <View
+            style={[layout, styles.wrapper]}
+            onLayout={(event) => {
+                const nextWidth = Math.round(event.nativeEvent.layout.width);
+                if (nextWidth !== width) setWidth(nextWidth);
+            }}
+        >
+            <Text testID={testID} style={text} numberOfLines={numberOfLines}>
+                {children}
+            </Text>
+            {width > 0 ? (
+                <View pointerEvents="none" style={[styles.absoluteFill, styles.macClip]}>
+                    <RNAnimated.View style={[styles.macBand, { width: bandWidth, transform: [{ translateX }] }]}>
+                        <LinearGradient
+                            colors={['transparent', sweepColor, 'transparent']}
+                            start={{ x: 0, y: 0 }}
+                            end={{ x: 1, y: 0 }}
+                            style={styles.absoluteFill}
+                        />
+                    </RNAnimated.View>
+                </View>
+            ) : null}
         </View>
     );
 }
 
-function MacShimmerOverlay(props: {
-    progress: SharedValue<number>;
-    width: number;
-    bandWidth: number;
-    bandStyle: AnimatedStyle<ViewStyle>;
-    textStyle: TextStyle;
-    ink: string;
-    highlight: string;
-    numberOfLines?: number;
-    children: React.ReactNode;
-}) {
-    const { progress, width, bandWidth, bandStyle, textStyle, ink, highlight, numberOfLines, children } = props;
-    return (
-        <View pointerEvents="none" style={[styles.absoluteFill, styles.macClip]}>
-            <Animated.View style={[styles.macBand, { width: bandWidth }, bandStyle]}>
-                {MAC_SLICES.map((slice) => {
-                    const sliceWidth = Math.max(1, Math.round(bandWidth * slice.fraction));
-                    const offset = Math.round((bandWidth - sliceWidth) / 2);
-                    return (
-                        <MacShimmerSlice
-                            key={slice.fraction}
-                            progress={progress}
-                            width={width}
-                            bandWidth={bandWidth}
-                            offset={offset}
-                            sliceWidth={sliceWidth}
-                            color={mixColor(ink, highlight, slice.mix)}
-                            textStyle={textStyle}
-                            numberOfLines={numberOfLines}
-                        >
-                            {children}
-                        </MacShimmerSlice>
-                    );
-                })}
-            </Animated.View>
-        </View>
-    );
-}
-
-function NativeShimmerText({ children, style, numberOfLines, testID, durationMs, highlightColor }: ShimmerTextProps) {
+function ReanimatedShimmerText({ children, style, numberOfLines, testID, durationMs, highlightColor }: ShimmerTextProps) {
     const { theme } = useUnistyles();
     const { layout, text } = React.useMemo(() => splitStyle(style), [style]);
     const [width, setWidth] = React.useState(0);
@@ -238,52 +222,44 @@ function NativeShimmerText({ children, style, numberOfLines, testID, durationMs,
         <View
             style={[layout, styles.wrapper]}
             onLayout={(event) => {
-                const next = Math.round(event.nativeEvent.layout.width);
-                if (next !== width) setWidth(next);
+                const nextWidth = Math.round(event.nativeEvent.layout.width);
+                if (nextWidth !== width) setWidth(nextWidth);
             }}
         >
             <Text testID={testID} style={text} numberOfLines={numberOfLines}>
                 {children}
             </Text>
             {width > 0 ? (
-                Platform.OS === 'macos' ? (
-                    <MacShimmerOverlay
-                        progress={progress}
-                        width={width}
-                        bandWidth={bandWidth}
-                        bandStyle={bandStyle}
-                        textStyle={text}
-                        ink={ink}
-                        highlight={highlight}
-                        numberOfLines={numberOfLines}
-                    >
-                        {children}
-                    </MacShimmerOverlay>
-                ) : (
-                    <MaskedView
-                        pointerEvents="none"
-                        style={styles.absoluteFill}
-                        maskElement={
-                            <View style={styles.mask}>
-                                <Text style={text} numberOfLines={numberOfLines}>
-                                    {children}
-                                </Text>
-                            </View>
-                        }
-                    >
-                        <Animated.View style={[styles.band, { width: bandWidth }, bandStyle]}>
-                            <LinearGradient
-                                colors={['transparent', highlight, 'transparent']}
-                                start={{ x: 0, y: 0 }}
-                                end={{ x: 1, y: 0 }}
-                                style={styles.absoluteFill}
-                            />
-                        </Animated.View>
-                    </MaskedView>
-                )
+                <MaskedView
+                    pointerEvents="none"
+                    style={styles.absoluteFill}
+                    maskElement={
+                        <View style={styles.mask}>
+                            <Text style={text} numberOfLines={numberOfLines}>
+                                {children}
+                            </Text>
+                        </View>
+                    }
+                >
+                    <Animated.View style={[styles.band, { width: bandWidth }, bandStyle]}>
+                        <LinearGradient
+                            colors={['transparent', highlight, 'transparent']}
+                            start={{ x: 0, y: 0 }}
+                            end={{ x: 1, y: 0 }}
+                            style={styles.absoluteFill}
+                        />
+                    </Animated.View>
+                </MaskedView>
             ) : null}
         </View>
     );
+}
+
+function NativeShimmerText(props: ShimmerTextProps) {
+    if (Platform.OS === 'macos') {
+        return <MacShimmerText {...props} />;
+    }
+    return <ReanimatedShimmerText {...props} />;
 }
 
 /**

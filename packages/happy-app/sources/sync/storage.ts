@@ -517,6 +517,8 @@ type SessionListRow = Extract<SessionListViewItem, { type: 'session' }>;
  */
 let lastSessionRows = new Map<string, SessionListRow>();
 let lastGroupItems = new Map<string, SessionListViewItem>();
+/** Archived sessions get a synthetic metadata object; keep it stable across list rebuilds. */
+const archivedSessionCache = new WeakMap<Session, Session>();
 let lastListViewData: SessionListViewItem[] | null = null;
 
 /** Whether two copies of one latest-usage figure say the same thing. */
@@ -721,9 +723,16 @@ function buildSessionListViewData(
         // The row and everything downstream (menus, row styling, project grouping) read
         // `metadata.lifecycleState`; give them the archived fact the machine stated when the
         // session's own metadata predates the archive.
-        const session = archived && original.metadata?.lifecycleState !== 'archived'
-            ? { ...original, metadata: { ...(original.metadata ?? {}), lifecycleState: 'archived' } as Session['metadata'] }
-            : original;
+        let session = original;
+        if (archived && original.metadata?.lifecycleState !== 'archived') {
+            const cached = archivedSessionCache.get(original);
+            if (cached) {
+                session = cached;
+            } else {
+                session = { ...original, metadata: { ...(original.metadata ?? {}), lifecycleState: 'archived' } as Session['metadata'] };
+                archivedSessionCache.set(original, session);
+            }
+        }
         if (archived) {
             archivedSessions.push(session);
         } else if (reached(session)) {

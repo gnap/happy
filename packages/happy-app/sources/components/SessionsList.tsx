@@ -1,6 +1,6 @@
 import React from 'react';
 import { useCoalesced } from '@/hooks/useCoalesced';
-import { View, Pressable, SectionList, Platform, ActivityIndicator, RefreshControl } from 'react-native';
+import { View, Pressable, FlatList, Platform, ActivityIndicator, RefreshControl } from 'react-native';
 import { Text } from '@/components/StyledText';
 import { usePathname } from 'expo-router';
 import { SessionListViewItem, useSessionIsFetching, useSessionNeedsRestart, useMachinePresenceMap, useSessionUnread } from '@/sync/storage';
@@ -403,11 +403,18 @@ export function SessionsList() {
     const experiments = useSetting('experiments');
     // Always call useMemo unconditionally to satisfy Rules of Hooks.
     // When selectable is false the memo result is discarded in favour of raw data.
+    const selectedCacheRef = React.useRef(new WeakMap<object, { selected: boolean; wrapped: any }>());
+    const previousSelectedRef = React.useRef<any[] | null>(null);
     const dataWithSelectedMemo = React.useMemo(() => {
-        if (!selectable || !data) return null;
-        return data.map(item => ({
-            ...item,
-            selected: item.type === 'session'
+        if (!selectable || !data) {
+            previousSelectedRef.current = null;
+            return null;
+        }
+        const cache = selectedCacheRef.current;
+        const previous = previousSelectedRef.current;
+        let allSame = previous !== null && previous.length === data.length;
+        const mapped = data.map((item, index) => {
+            const selected = item.type === 'session'
                 // The route may address the row by any of its names: the row id,
                 // the client-owned uid, or the server's id. Compare all of them,
                 // and at a segment boundary so a prefix never selects a row.
@@ -415,8 +422,26 @@ export function SessionsList() {
                     .some(id => id
                         ? pathname === `/session/${id}` || pathname.startsWith(`/session/${id}/`)
                         : false)
-                : false
-        }));
+                : false;
+            // The list builder keeps unchanged row objects, but spreading each row to add
+            // `selected` used to give every cell a new item identity — SectionList/FlatList
+            // then re-rendered every visible row on any background session update. Reuse the
+            // wrapped row while the row and its selected state are unchanged.
+            let entry = cache.get(item);
+            if (!entry || entry.selected !== selected) {
+                entry = { selected, wrapped: { ...item, selected } };
+                cache.set(item, entry);
+            }
+            if (allSame && previous![index] !== entry.wrapped) {
+                allSame = false;
+            }
+            return entry.wrapped;
+        });
+        if (allSame) {
+            return previous!;
+        }
+        previousSelectedRef.current = mapped;
+        return mapped;
     }, [selectable, data, pathname]);
     const dataWithSelected = selectable ? dataWithSelectedMemo : data;
 
@@ -572,7 +597,14 @@ export function SessionsList() {
     // arriving at the top changed the key of every row below it, so React unmounted and remounted
     // all of them instead of moving one. Group rows keep the position: the same project can appear
     // once under the online sessions and again under a date, and only the position tells them apart.
-    const keyExtractor = React.useCallback((item: SessionListViewItem & { selected?: boolean }, index: number) => {
+    const keyExtractor = React.useCallback((item: SessionListViewItem & { selected?: boolean } | { __sectionHeader: SessionListViewItem & { selected?: boolean } }, index: number) => {
+        if ('__sectionHeader' in item) {
+            const header = item.__sectionHeader;
+            if (header.type === 'worktree-group') {
+                return `section-header-${header.projectPath}-${index}`;
+            }
+            return `section-header-${header.type}-${index}`;
+        }
         switch (item.type) {
             case 'header': return `header-${item.title}-${index}`;
             case 'active-sessions': return 'active-sessions';
@@ -584,7 +616,10 @@ export function SessionsList() {
         }
     }, []);
 
-    const renderItem = React.useCallback(({ item, index }: { item: SessionListViewItem & { selected?: boolean }, index: number }) => {
+    const renderItem = React.useCallback(({ item, index }: { item: SessionListViewItem & { selected?: boolean } | { __sectionHeader: SessionListViewItem & { selected?: boolean } }, index: number }) => {
+        if ('__sectionHeader' in item) {
+            return renderSectionHeader({ section: { header: item.__sectionHeader } });
+        }
         switch (item.type) {
             case 'header':
                 return (
@@ -697,11 +732,34 @@ export function SessionsList() {
             default:
                 return null;
         }
-    }, [pathname, compactSessionView, grouped, collapsedProjects, hiddenOfflineHosts, hasSidebar, carded, theme.colors.textSecondary]);
+    }, [pathname, compactSessionView, grouped, collapsedProjects, hiddenOfflineHosts, hasSidebar, carded, theme.colors.textSecondary, renderSectionHeader]);
 
 
-    // Remove this section as we'll use FlatList for all items now
-
+    // Flatten the section groups into one row stream for FlatList. SectionList's list wrapper
+    // builds a fresh renderItem closure every render, which defeats CellRenderer's bail-out for
+    // unchanged rows; a FlatList with stable renderItem + stickyHeaderIndices lets unchanged
+    // cells skip reconciliation when one background session updates.
+    const sectionHeaderCacheRef = React.useRef(new WeakMap<object, { __sectionHeader: SessionListViewItem & { selected?: boolean } }>());
+    const flatItems = React.useMemo(() => {
+        const items: Array<(SessionListViewItem & { selected?: boolean }) | { __sectionHeader: SessionListViewItem & { selected?: boolean } }> = [];
+        const stickyHeaderIndices: number[] = [];
+        const headerCache = sectionHeaderCacheRef.current;
+        for (const section of sections) {
+            if (section.header !== null) {
+                let wrapper = headerCache.get(section.header);
+                if (!wrapper) {
+                    wrapper = { __sectionHeader: section.header };
+                    headerCache.set(section.header, wrapper);
+                }
+                stickyHeaderIndices.push(items.length);
+                items.push(wrapper);
+            }
+            for (const item of section.data) {
+                items.push(item);
+            }
+        }
+        return { items, stickyHeaderIndices };
+    }, [sections]);
 
     const HeaderComponent = React.useCallback(() => {
         return (
@@ -726,24 +784,25 @@ export function SessionsList() {
      * bound on how much a data commit touches.
      */
     const list = React.useMemo(() => (
-        <SectionList
+        <FlatList
             testID="sessions-list"
-            sections={sections}
-            renderItem={renderItem}
-            renderSectionHeader={renderSectionHeader}
-            keyExtractor={keyExtractor}
+            data={flatItems.items}
+            renderItem={renderItem as any}
+            keyExtractor={keyExtractor as any}
+            extraData={undefined}
             contentContainerStyle={{ paddingBottom: safeArea.bottom + 128, maxWidth: layout.maxWidth }}
             ListHeaderComponent={HeaderComponent}
-            stickySectionHeadersEnabled={true}
+            stickyHeaderIndices={flatItems.stickyHeaderIndices}
             initialNumToRender={12}
             maxToRenderPerBatch={8}
             updateCellsBatchingPeriod={50}
-            windowSize={7}
+            windowSize={3}
             refreshControl={
                 <RefreshControl refreshing={isRefreshing} onRefresh={handleRefresh} />
             }
+            {...(Platform.OS === 'macos' ? ({ strictMode: true } as any) : {})}
         />
-    ), [sections, renderItem, renderSectionHeader, keyExtractor, HeaderComponent, isRefreshing, handleRefresh, safeArea.bottom]);
+    ), [flatItems, renderItem, keyExtractor, HeaderComponent, isRefreshing, handleRefresh, safeArea.bottom]);
 
     return (
         <View style={[styles.container, carded && styles.containerCarded, hasSidebar && styles.containerSidebar]}>

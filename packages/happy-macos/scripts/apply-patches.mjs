@@ -1127,6 +1127,31 @@ static void RCTRelayoutLayer(RCTPlatformView *view)
     },
 );
 
+// Bridgeless macOS has RCTNativeAnimatedTurboModule linked, but the upstream selector only
+// picks it for iOS. Without the turbo module, Animated's native driver uses the legacy
+// RCTNativeAnimatedModule — which documents itself as incompatible with bridgeless — so native
+// animations silently never start. That made our shimmer fall back to JS/Fabric work or freeze.
+patch(
+    'node_modules/react-native-macos/Libraries/Animated/shouldUseTurboAnimatedModule.js',
+    'macos-bridgeless-turbo-animated',
+    (source) => {
+        const marker = 'macos-bridgeless-turbo-animated';
+        const patchedLine = "return (Platform.OS === 'ios' || Platform.OS === 'macos') && global.RN$Bridgeless === true;";
+        const originalLine = "return Platform.OS === 'ios' && global.RN$Bridgeless === true;";
+        const insert = `    // ${marker}: macOS bridgeless uses RCTNativeAnimatedTurboModule too.\n    ${patchedLine}`;
+        if (source.includes(marker)) {
+            return source;
+        }
+        if (source.includes(originalLine)) {
+            return source.replace(originalLine, insert);
+        }
+        if (source.includes(patchedLine)) {
+            return source.replace(patchedLine, insert);
+        }
+        throw new Error('Unexpected shouldUseTurboAnimatedModule shape');
+    },
+);
+
 const unistylesMacSource = path.join(root, 'patches', 'unistyles', 'NativePlatform+macos.swift');
 const unistylesMacTarget = path.join(root, 'node_modules', 'react-native-unistyles', 'ios', 'NativePlatform+macos.swift');
 fs.copyFileSync(unistylesMacSource, unistylesMacTarget);
