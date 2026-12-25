@@ -3,7 +3,7 @@
  * Build the native macOS target.
  *
  *   node scripts/build-macos.mjs debug    # Debug + Metro (like Tauri dev)
- *   node scripts/build-macos.mjs release  # Release + bundled Hermes JS/assets + Happy.app + DMG
+ *   node scripts/build-macos.mjs release  # Release + bundled Hermes JS/assets + HappyMac.app + DMG
  */
 import fs from 'node:fs';
 import os from 'node:os';
@@ -132,20 +132,20 @@ const bundleDir = path.join(derivedData, 'Bundle', 'Release');
 fs.rmSync(bundleDir, { recursive: true, force: true });
 fs.mkdirSync(bundleDir, { recursive: true });
 
-const packagedApp = path.join(bundleDir, 'Happy.app');
+const packagedApp = path.join(bundleDir, 'HappyMac.app');
 run('ditto', [builtApp, packagedApp]);
 
 // Installable DMG: the app beside an Applications shortcut, compressed read-only.
 const arch = process.arch === 'arm64' ? 'arm64' : process.arch === 'x64' ? 'x64' : process.arch;
 const version = info.CFBundleShortVersionString || '1.0';
-const dmgPath = path.join(bundleDir, `Happy-${version}-${arch}.dmg`);
+const dmgPath = path.join(bundleDir, `HappyMac-${version}-${arch}.dmg`);
 const staging = fs.mkdtempSync(path.join(os.tmpdir(), 'happy-macos-dmg-'));
 try {
-    run('ditto', [packagedApp, path.join(staging, 'Happy.app')]);
+    run('ditto', [packagedApp, path.join(staging, 'HappyMac.app')]);
     fs.symlinkSync('/Applications', path.join(staging, 'Applications'));
     run('hdiutil', [
         'create',
-        '-volname', 'Happy',
+        '-volname', 'HappyMac',
         '-srcfolder', staging,
         '-ov',
         '-format', 'UDZO',

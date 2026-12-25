@@ -20,8 +20,8 @@ npm run start         # Metro on port 8092 (dedicated to this target)
 npm run build:debug   # → macos/build/Build/Products/Debug/HappyMac.app
 
 # Release: bundles Hermes JS + JS assets into the app, packages an installable app/DMG
-npm run build:release # → macos/build/Bundle/Release/Happy.app
-                      #   macos/build/Bundle/Release/Happy-<version>-<arch>.dmg
+npm run build:release # → macos/build/Bundle/Release/HappyMac.app
+                      #   macos/build/Bundle/Release/HappyMac-<version>-<arch>.dmg
 ```
 
 `build:macos` remains an alias for `build:debug`; `build:macos:debug` and
@@ -41,7 +41,7 @@ open macos/build/Build/Products/Debug/HappyMac.app
 Launch the Release app (no Metro needed):
 
 ```bash
-open macos/build/Bundle/Release/Happy.app
+open macos/build/Bundle/Release/HappyMac.app
 ```
 
 For a headless visual check, set `HAPPY_MACOS_SNAPSHOT_PATH` before launching the executable; the app writes a PNG of its window after 8 seconds.
