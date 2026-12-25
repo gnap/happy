@@ -1152,6 +1152,327 @@ patch(
     },
 );
 
+// ---------------------------------------------------------------------------
+// Incremental native builds: keep generated file mtimes stable and stop
+// redundant script phases from invalidating the build graph.
+// ---------------------------------------------------------------------------
+
+// Codegen runs in one Node process and rewrites every generated header/source with
+// `fs.writeFileSync`. Touching unchanged headers forces Xcode to recompile every pod that
+// includes the ReactCodegen headers. Skip writes whose contents are identical.
+patch(
+    'node_modules/react-native-macos/scripts/generate-codegen-artifacts.js',
+    'happy:incremental-codegen-writes',
+    (source) => {
+        const marker = 'happy:incremental-codegen-writes';
+        if (source.includes(marker)) {
+            return source;
+        }
+        const anchor = "'use strict';\n\nconst executor = require('./codegen/generate-artifacts-executor');";
+        if (!source.includes(anchor)) {
+            throw new Error('Unexpected generate-codegen-artifacts.js shape');
+        }
+        const injected = `'use strict';
+
+// ${marker}: preserve mtimes of unchanged generated files so Xcode's incremental
+// build does not recompile every pod after codegen reruns.
+const __happyFs = require('fs');
+const __happyWriteFileSync = __happyFs.writeFileSync;
+__happyFs.writeFileSync = function (file, data, options) {
+  try {
+    const current = __happyFs.readFileSync(file);
+    const encoding = typeof options === 'string' ? options : options && options.encoding;
+    const next = typeof data === 'string' ? Buffer.from(data, encoding || 'utf8') : Buffer.from(data);
+    if (current.equals(next)) {
+      return;
+    }
+  } catch (error) {
+    // Missing or unreadable destination: fall through to the real write.
+  }
+  return __happyWriteFileSync.call(this, file, data, options);
+};
+
+const executor = require('./codegen/generate-artifacts-executor');`;
+        return source.replace(anchor, injected);
+    },
+);
+
+// Per-library native code generation writes into a temp dir and copies it over the output
+// tree with fs.cpSync, which overwrites every file even when byte-identical.
+patch(
+    'node_modules/react-native-macos/scripts/codegen/generate-artifacts-executor/generateNativeCode.js',
+    'happy:incremental-codegen-copy',
+    (source) => {
+        const marker = 'happy:incremental-codegen-copy';
+        if (source.includes(marker)) {
+            return source;
+        }
+        const callAnchor = '  fs.cpSync(tmpOutputDir, outputDir, {recursive: true});';
+        const exportAnchor = 'module.exports = {\n  generateNativeCode,';
+        if (!source.includes(callAnchor) || !source.includes(exportAnchor)) {
+            throw new Error('Unexpected generateNativeCode.js shape');
+        }
+        const helper = `// ${marker}: copy only files whose contents changed, preserving mtimes.
+function copyTreeIfChanged(sourceDir, targetDir) {
+  fs.mkdirSync(targetDir, {recursive: true});
+  for (const entry of fs.readdirSync(sourceDir, {withFileTypes: true})) {
+    const sourcePath = path.join(sourceDir, entry.name);
+    const targetPath = path.join(targetDir, entry.name);
+    if (entry.isDirectory()) {
+      copyTreeIfChanged(sourcePath, targetPath);
+    } else if (entry.isFile()) {
+      const next = fs.readFileSync(sourcePath);
+      let current = null;
+      try {
+        current = fs.readFileSync(targetPath);
+      } catch (error) {
+        // Missing destination: write it below.
+      }
+      if (current && current.equals(next)) {
+        continue;
+      }
+      fs.writeFileSync(targetPath, next);
+    } else {
+      fs.cpSync(sourcePath, targetPath, {recursive: true});
+    }
+  }
+}
+
+`;
+        return source
+            .replace(callAnchor, `  // ${marker}: skip rewriting unchanged files.\n  copyTreeIfChanged(tmpOutputDir, outputDir);`)
+            .replace(exportAnchor, `${helper}${exportAnchor}`);
+    },
+);
+
+// EXConstants rewrites app.config on every build; an unchanged file should keep its mtime so
+// the Copy Pods Resources phase and app signing stay up to date.
+patch(
+    'node_modules/expo-constants/scripts/build/getAppConfig.js',
+    'happy:skip-unchanged-app-config',
+    (source) => {
+        const marker = 'happy:skip-unchanged-app-config';
+        if (source.includes(marker)) {
+            return source;
+        }
+        const anchor = "fs_1.default.writeFileSync(path_1.default.join(destinationDir, 'app.config'), JSON.stringify(exp));";
+        if (!source.includes(anchor)) {
+            throw new Error('Unexpected getAppConfig.js shape');
+        }
+        return source.replace(
+            anchor,
+            `// ${marker}: avoid bumping app.config mtime when the config did not change.
+const __happyAppConfigPath = path_1.default.join(destinationDir, 'app.config');
+const __happyAppConfigContent = JSON.stringify(exp);
+let __happyAppConfigCurrent = null;
+try {
+    __happyAppConfigCurrent = fs_1.default.readFileSync(__happyAppConfigPath, 'utf8');
+}
+catch (error) {
+    // Missing output: write it below.
+}
+if (__happyAppConfigCurrent !== __happyAppConfigContent) {
+    fs_1.default.writeFileSync(__happyAppConfigPath, __happyAppConfigContent);
+}`,
+        );
+    },
+);
+
+// Expo's configure-project phase regenerates ExpoModulesProvider.swift on every build. Keep
+// the file's mtime when the generated content is unchanged so Swift doesn't recompile/link.
+patch(
+    'node_modules/expo-modules-autolinking/build/platforms/apple/apple.js',
+    'happy:skip-unchanged-modules-provider',
+    (source) => {
+        const marker = 'happy:skip-unchanged-modules-provider';
+        if (source.includes(marker)) {
+            return source;
+        }
+        const anchor = `    await fs_1.default.promises.mkdir(parentPath, { recursive: true });
+    await fs_1.default.promises.writeFile(targetPath, generatedFileContent, 'utf8');`;
+        if (!source.includes(anchor)) {
+            throw new Error('Unexpected apple.js modules provider shape');
+        }
+        return source.replace(
+            anchor,
+            `    await fs_1.default.promises.mkdir(parentPath, { recursive: true });
+    // ${marker}: avoid touching the provider file when its content is unchanged.
+    let __happyExistingProvider = null;
+    try {
+        __happyExistingProvider = await fs_1.default.promises.readFile(targetPath, 'utf8');
+    }
+    catch (error) {
+        // Missing provider: write it below.
+    }
+    if (__happyExistingProvider !== generatedFileContent) {
+        await fs_1.default.promises.writeFile(targetPath, generatedFileContent, 'utf8');
+    }`,
+        );
+    },
+);
+
+// Expo's project integrator marks its configure-project phase always-out-of-date. It already
+// declares input_files and output_files, so let Xcode's dependency analysis skip it when the
+// inputs (including the regenerated support script) and provider are unchanged.
+patch(
+    'node_modules/expo-modules-autolinking/scripts/ios/project_integrator.rb',
+    'happy:incremental-expo-configure-phase',
+    (source) => {
+        const marker = 'happy:incremental-expo-configure-phase';
+        if (source.includes(marker)) {
+            return source;
+        }
+        const anchor = `      # Force the build phase script to run on each build (including incremental builds)
+      xcode_build_script.always_out_of_date = '1'`;
+        if (!source.includes(anchor)) {
+            throw new Error('Unexpected Expo project_integrator.rb shape');
+        }
+        return source.replace(
+            anchor,
+            `      # ${marker}: use Xcode's dependency analysis with the declared inputs/output
+      # instead of rerunning the provider generator on every build.
+      xcode_build_script.always_out_of_date = nil`,
+        );
+    },
+);
+
+// EnrichedMarkdown's RaTeX phases run on every build and touch build outputs even when there
+// is nothing to do. Guard the modulemap edit and mark both phases as intentionally
+// always-out-of-date so Xcode stops warning about missing outputs.
+patch(
+    'node_modules/react-native-enriched-markdown/ReactNativeEnrichedMarkdown.podspec',
+    'happy:incremental-rattex-script-phases',
+    (source) => {
+        const marker = 'happy:incremental-rattex-script-phases';
+        if (source.includes(marker)) {
+            return source;
+        }
+        const lines = source.split('\n');
+        const sedLine = lines.findIndex((line) => line.includes("sed -i '' -E '/^(framework )?module RaTeXFFI "));
+        if (sedLine === -1) {
+            throw new Error('Unexpected RaTeX modulemap script shape');
+        }
+        const indent = lines[sedLine].match(/^\s*/)[0];
+        lines.splice(
+            sedLine,
+            1,
+            `${indent}if grep -q -E '^(framework )?module RaTeXFFI ' "$MODULEMAP"; then`,
+            `${indent}  sed -i '' -E '/^(framework )?module RaTeXFFI /,/^\\}/d' "$MODULEMAP"`,
+            `${indent}fi`,
+        );
+        let next = `# ${marker}\n${lines.join('\n')}`;
+        for (const name of ['Fix RaTeXFFI Module Redefinition', 'Dedupe RaTeX XCFramework Signature']) {
+            const nameLine = `name: '${name}',`;
+            if (!next.includes(nameLine)) {
+                throw new Error(`Missing RaTeX script phase: ${name}`);
+            }
+            next = next.replace(nameLine, `${nameLine}\n        always_out_of_date: '1',`);
+        }
+        return next;
+    },
+);
+
+// Hermes's prebuilt-tarball phase invokes node + yargs on every build just to compare the
+// current configuration with .last_build_configuration. Short-circuit in shell before paying
+// for node startup, and mark the phase as intentionally always-out-of-date to silence Xcode.
+patch(
+    'node_modules/react-native-macos/sdks/hermes-engine/hermes-engine.podspec',
+    'happy:incremental-hermes-phase',
+    (source) => {
+        const marker = 'happy:incremental-hermes-phase';
+        if (source.includes(marker)) {
+            return source;
+        }
+        const scriptAnchor = `        if echo $GCC_PREPROCESSOR_DEFINITIONS | grep -q "DEBUG=1"; then
+          CONFIG="Debug"
+        fi
+
+        "$NODE_BINARY" "$REACT_NATIVE_PATH/sdks/hermes-engine/utils/replace_hermes_version.js" -c "$CONFIG" -r "#{version}" -p "$PODS_ROOT"`;
+        const phaseAnchor = `        :name => "[Hermes] Replace Hermes for the right configuration, if needed",
+        :execution_position => :before_compile,`;
+        if (!source.includes(scriptAnchor) || !source.includes(phaseAnchor)) {
+            throw new Error('Unexpected hermes-engine.podspec shape');
+        }
+        return source
+            .replace(
+                phaseAnchor,
+                `        :name => "[Hermes] Replace Hermes for the right configuration, if needed",
+        :execution_position => :before_compile,
+        # ${marker}: always runs, but the shell guard below exits before node for matching builds.
+        :always_out_of_date => '1',`,
+            )
+            .replace(
+                scriptAnchor,
+                `        if echo $GCC_PREPROCESSOR_DEFINITIONS | grep -q "DEBUG=1"; then
+          CONFIG="Debug"
+        fi
+
+        # ${marker}: mirror replace_hermes_version.js's same-config check without spawning node.
+        if [ -f "$PODS_ROOT/.last_build_configuration" ]; then
+          if [ "$(cat "$PODS_ROOT/.last_build_configuration")" = "$CONFIG" ]; then
+            echo "Hermes already configured for $CONFIG"
+            exit 0
+          fi
+        elif [ "$CONFIG" = "Debug" ]; then
+          echo "Hermes already configured for Debug"
+          exit 0
+        fi
+
+        "$NODE_BINARY" "$REACT_NATIVE_PATH/sdks/hermes-engine/utils/replace_hermes_version.js" -c "$CONFIG" -r "#{version}" -p "$PODS_ROOT"`,
+            );
+    },
+);
+
+// The FBReactNativeSpec check is a one-time presence check. Give it an output stamp and let
+// dependency analysis skip it once it has passed instead of running on every build.
+patch(
+    'node_modules/react-native-macos/React/React-RCTFBReactNativeSpec.podspec',
+    'happy:incremental-fb-spec-check',
+    (source) => {
+        const marker = 'happy:incremental-fb-spec-check';
+        if (source.includes(marker)) {
+            return source;
+        }
+        const oldPhase = `    {
+      :name => '[RN]Check FBReactNativeSpec',
+      :execution_position => :before_compile,
+      :always_out_of_date => '1',
+      :script => <<-EOS
+echo "Checking whether Codegen has run..."
+fbReactNativeSpecPath="$REACT_NATIVE_PATH/React/FBReactNativeSpec"
+
+if [[ ! -d "$fbReactNativeSpecPath" ]]; then
+  echo 'error: Codegen did not run properly in your project. Please reinstall cocoapods with \`bundle exec pod install\`.'
+  exit 1
+fi
+      EOS
+    }`;
+        if (!source.includes(oldPhase)) {
+            throw new Error('Unexpected React-RCTFBReactNativeSpec.podspec shape');
+        }
+        return source.replace(
+            oldPhase,
+            `    {
+      # ${marker}: put the check in an output stamp so it only runs when missing.
+      :name => '[RN]Check FBReactNativeSpec',
+      :execution_position => :before_compile,
+      :output_files => ["\${DERIVED_FILE_DIR}/fb-react-native-spec.ok"],
+      :script => <<-EOS
+echo "Checking whether Codegen has run..."
+fbReactNativeSpecPath="$REACT_NATIVE_PATH/React/FBReactNativeSpec"
+
+if [[ ! -d "$fbReactNativeSpecPath" ]]; then
+  echo 'error: Codegen did not run properly in your project. Please reinstall cocoapods with \`bundle exec pod install\`.'
+  exit 1
+fi
+mkdir -p "$DERIVED_FILE_DIR"
+touch "$DERIVED_FILE_DIR/fb-react-native-spec.ok"
+      EOS
+    }`,
+        );
+    },
+);
+
 const unistylesMacSource = path.join(root, 'patches', 'unistyles', 'NativePlatform+macos.swift');
 const unistylesMacTarget = path.join(root, 'node_modules', 'react-native-unistyles', 'ios', 'NativePlatform+macos.swift');
 fs.copyFileSync(unistylesMacSource, unistylesMacTarget);

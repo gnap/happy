@@ -34,5 +34,34 @@ target 'HappyMac-macOS' do
       target = build_configuration.build_settings['MACOSX_DEPLOYMENT_TARGET']
       build_configuration.build_settings['MACOSX_DEPLOYMENT_TARGET'] = '14.0' if target.nil? || target.to_f < 14.0
     end
+
+    # Hermes's prebuilt-tarball phase spawns node on every build just to compare the
+    # build configuration with .last_build_configuration. Short-circuit that check in
+    # shell first. Pods/Local Podspecs can retain the cached podspec from before
+    # apply-patches ran, so enforce the guard at integration time too.
+    hermes_target = installer.pods_project.targets.find { |t| t.name == 'hermes-engine' }
+    hermes_phase = hermes_target&.shell_script_build_phases&.find do |phase|
+      phase.name == '[CP-User] [Hermes] Replace Hermes for the right configuration, if needed'
+    end
+    if hermes_phase && !hermes_phase.shell_script.include?('happy:incremental-hermes-phase')
+      node_call = '"$NODE_BINARY" "$REACT_NATIVE_PATH/sdks/hermes-engine/utils/replace_hermes_version.js"'
+      if hermes_phase.shell_script.include?(node_call)
+        guard = <<~'SHELL'
+          # happy:incremental-hermes-phase: skip spawning node when Hermes is already configured.
+          if [ -f "$PODS_ROOT/.last_build_configuration" ]; then
+            if [ "$(cat "$PODS_ROOT/.last_build_configuration")" = "$CONFIG" ]; then
+              echo "Hermes already configured for $CONFIG"
+              exit 0
+            fi
+          elif [ "$CONFIG" = "Debug" ]; then
+            echo "Hermes already configured for Debug"
+            exit 0
+          fi
+
+        SHELL
+        hermes_phase.shell_script = hermes_phase.shell_script.sub(node_call, guard + node_call)
+      end
+      hermes_phase.always_out_of_date = '1'
+    end
   end
 end
