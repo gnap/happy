@@ -92,6 +92,66 @@ export function toolActivityStillGlyph(name: string): 'clock' | undefined {
     return /^(wait|wait_until)$/.test(name.toLowerCase()) ? 'clock' : undefined;
 }
 
+/**
+ * What a scheduled wait is waiting for, in its own arguments' words (official Desktop
+ * `waitSubject`): `wait_until`'s date, or `wait`'s duration text or unit counts. The row's verb
+ * supplies Waiting/Waited, so this is only the subject after it.
+ */
+export function toolActivityWaitSubject(tool: Pick<ToolCall, 'name' | 'input'>): string | null {
+    const input = tool.input as Record<string, unknown> | null | undefined;
+    if (!input || typeof input !== 'object') return null;
+    if (tool.name.toLowerCase() === 'wait_until') {
+        const at = input.at;
+        return typeof at === 'string' || typeof at === 'number' ? `until ${at}` : null;
+    }
+    if (tool.name.toLowerCase() !== 'wait') return null;
+    if (typeof input.duration === 'string' && input.duration.trim().length > 0) {
+        return `for ${input.duration.trim()}`;
+    }
+    const parts = (['days', 'hours', 'minutes', 'seconds'] as const).flatMap((unit) => {
+        const count = input[unit];
+        return typeof count === 'number' && count > 0
+            ? [`${count} ${count === 1 ? unit.slice(0, -1) : unit}`]
+            : [];
+    });
+    return parts.length > 0 ? `for ${parts.join(' ')}` : null;
+}
+
+const HUMANIZED_TOOL_NAMES: Readonly<Record<string, string>> = {
+    Agent: 'Subagent',
+    compact: 'Context compaction',
+    create_artifact: 'artifact',
+    edit_artifact_files: 'artifact files',
+    update_artifact: 'artifact',
+    show_page: 'page',
+    TaskInput: 'Terminal input',
+    TaskList: 'Task list',
+    TaskOutput: 'Background output',
+    spawn_agent: 'Start subagent',
+    wait_agent: 'Wait for subagents',
+    workflow: 'Workflow',
+    write_stdin: 'Terminal input',
+};
+
+/**
+ * A tool with no known title or description is named by what it is, in plain words, rather than
+ * `Used <snake_case_name>` (official Desktop `humanizeToolName`).
+ */
+export function humanizeToolActivityName(name: string): string {
+    const explicit = HUMANIZED_TOOL_NAMES[name];
+    if (explicit) return explicit;
+    if (name.startsWith('mcp__')) {
+        const parts = name.split('__');
+        if (parts.length >= 3) return `${parts[1]} · ${parts.slice(2).join('__')}`;
+    }
+    return name
+        .replace(/[_-]+/g, ' ')
+        .replace(/([a-z0-9])([A-Z])/g, '$1 $2')
+        .replace(/\s+/g, ' ')
+        .trim()
+        .replace(/^./, (character) => character.toUpperCase());
+}
+
 /** Commands and terminal input read in the tool card's mono face. */
 export function toolActivityMono(name: string): boolean {
     return /(bash|exec|shell|command|run|stdin|terminal_?input|taskinput)/.test(name.toLowerCase());

@@ -41,6 +41,7 @@ appId: ${APP_ID}
       id: "dev-tool-activity-verbs"
     direction: UP
     timeout: 60000
+- waitForAnimationToEnd
 - tapOn:
     id: "dev-tool-activity-verbs"
 - extendedWaitUntil:
@@ -64,4 +65,6 @@ appId: ${APP_ID}
     id: "tool-call-activity-stopped-verb"
 - assertVisible:
     id: "tool-call-activity-stopped-status-glyph"
+- assertVisible:
+    id: "tool-call-activity-unknown-verb"
 - takeScreenshot: "tool-views-activity-verbs"

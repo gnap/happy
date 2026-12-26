@@ -635,6 +635,12 @@ tool-only turn 未保留最后 step、iOS settled turn 缺状态行/copy、trace
   Web Playwright 与 iOS Maestro 均通过，截图见
   `.dev-loop/artifacts/tool-views-activity-verbs-ios.png` 与
   `.dev-loop/artifacts/activity-verbs-web.png`。
+- 对齐 compact tool 行的 wait subject 与未知工具命名：新增 `toolActivityWaitSubject`
+  （`wait` 从 `duration` 或 days/hours/minutes/seconds 生成 `for 30 seconds`，`wait_until`
+  从 `at` 生成 `until <at>`）与 `humanizeToolActivityName`（对照官方 Desktop
+  `humanizeToolName`，无已知标题/描述的工具把 `send_agent_message` 显示为
+  `Send agent message` 而不是 `Used send_agent_message`）。`/dev/tools2` Activity Verbs
+  fixture 增加 unknown tool 行，Web/iOS 断言更新；截图已刷新。
 - 对齐结构化工具详情：新增 `ReadViewFull` / `SearchViewFull` 与 `toolResultParsing.ts`，
   覆盖 Happy Harness 结构化结果、Gemini `file` wrapper、`{ success, result }` wrapper 和
   文本 footer；展示文件/行范围/truncation/pattern/path/glob/file type/output mode/文件数/

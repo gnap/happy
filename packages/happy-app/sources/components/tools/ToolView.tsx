@@ -10,7 +10,7 @@ import { ToolSectionView } from './ToolSectionView';
 import { useElapsedTime } from '@/hooks/useElapsedTime';
 import { ToolError } from './ToolError';
 import { knownTools } from '@/components/tools/knownTools';
-import { formatToolActivityCount, toolActivityMono, toolActivityStats, toolActivityStillGlyph, toolActivityVerbKey } from './toolActivity';
+import { formatToolActivityCount, humanizeToolActivityName, toolActivityMono, toolActivityStats, toolActivityStillGlyph, toolActivityVerbKey, toolActivityWaitSubject } from './toolActivity';
 import { parseViewImagePayload } from './views/viewImagePayload';
 import { Metadata } from '@/sync/storageTypes';
 import { useRouter } from 'expo-router';
@@ -159,13 +159,29 @@ export const ToolView = ((props: ToolViewProps) => {
         || tool.permission?.status === 'denied'
         || tool.permission?.status === 'canceled'
     );
-    const activityVerb = isCompact && !isForeignPermission
-        ? t(toolActivityVerbKey(tool.name, tool.state, { stopped: compactStopped }))
+    const verbKey = isCompact
+        ? toolActivityVerbKey(tool.name, tool.state, { stopped: compactStopped })
+        : null;
+    const explicitToolLabel = tool.title?.trim() || tool.description?.trim() || argTitle || argDescription;
+    const hasExplicitToolLabel = !!explicitToolLabel
+        && explicitToolLabel.trim().toLowerCase() !== tool.name.toLowerCase()
+        && explicitToolLabel.trim().toLowerCase() !== humanizeToolActivityName(tool.name).toLowerCase();
+    const genericToolVerb = isCompact
+        && !isForeignPermission
+        && !knownTool
+        && !tool.name.startsWith('mcp__')
+        && (verbKey === 'tools.activity.used' || verbKey === 'tools.activity.tool')
+        && !hasExplicitToolLabel
+        ? humanizeToolActivityName(tool.name)
+        : null;
+    const activityVerb = isCompact && !isForeignPermission && verbKey
+        ? (genericToolVerb ?? t(verbKey))
         : null;
     const activityMono = toolActivityMono(tool.name);
     const activityStats = isCompact ? toolActivityStats(tool) : {};
     const partTestID = (part: string) => rowTestID ? `${rowTestID}-${part}` : undefined;
-    const compactSubject = description ?? toolTitle;
+    const waitSubject = isCompact ? toolActivityWaitSubject(tool) : null;
+    const compactSubject = waitSubject ?? (genericToolVerb ? '' : (description ?? toolTitle));
     const compactAccessibilityLabel = isCompact
         ? [
             activityVerb,

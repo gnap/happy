@@ -1,10 +1,12 @@
 import { describe, expect, it } from 'vitest';
 import {
     formatToolActivityCount,
+    humanizeToolActivityName,
     toolActivityMono,
     toolActivityStats,
     toolActivityStillGlyph,
     toolActivityVerbKey,
+    toolActivityWaitSubject,
     toolSectionVerbKey,
 } from './toolActivity';
 
@@ -53,6 +55,26 @@ describe('toolActivity', () => {
         expect(toolActivityStillGlyph('wait_until')).toBe('clock');
         expect(toolActivityStillGlyph('wait_agent')).toBeUndefined();
         expect(toolActivityStillGlyph('Bash')).toBeUndefined();
+    });
+
+    it('names what a scheduled wait is waiting for from its arguments', () => {
+        expect(toolActivityWaitSubject({ name: 'wait', input: { seconds: 30 } }))
+            .toBe('for 30 seconds');
+        expect(toolActivityWaitSubject({ name: 'wait', input: { hours: 1, minutes: 2 } }))
+            .toBe('for 1 hour 2 minutes');
+        expect(toolActivityWaitSubject({ name: 'wait', input: { duration: '45s' } }))
+            .toBe('for 45s');
+        expect(toolActivityWaitSubject({ name: 'wait_until', input: { at: '2026-12-27T00:00:00Z' } }))
+            .toBe('until 2026-12-27T00:00:00Z');
+        expect(toolActivityWaitSubject({ name: 'wait', input: {} })).toBeNull();
+        expect(toolActivityWaitSubject({ name: 'Bash', input: { seconds: 30 } })).toBeNull();
+    });
+
+    it('humanizes unknown tool names instead of showing snake_case', () => {
+        expect(humanizeToolActivityName('send_agent_message')).toBe('Send agent message');
+        expect(humanizeToolActivityName('listTasks')).toBe('List Tasks');
+        expect(humanizeToolActivityName('spawn_agent')).toBe('Start subagent');
+        expect(humanizeToolActivityName('mcp__github__list_issues')).toBe('github · list_issues');
     });
 
     it('uses mono for shell commands and terminal input only', () => {
