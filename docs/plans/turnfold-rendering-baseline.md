@@ -244,7 +244,7 @@ PATH="$JAVA_HOME/bin:$PATH" \
 | author/identity 行 | 新设计不在每个普通 turn 前画 identity | 每 turn 一个 author header，控制附着其上 | identity 行移到首个可见 agent 行正上方；仍是独立行，未并入 message 结构 | 普通 prompt 无 identity 行；仅 injected turn 保留 origin 行 | Desktop 视觉位置对齐，DOM 结构仍有差异 |
 | 状态行 + copy | `Completed in 12s` + copy | `Completed in 12s` + copy | `Completed in 12s` + copy | `Completed in 12s` + copy（新增） | 已对齐（iOS 本轮随 trace 控制移除 `Worked for` 后补齐） |
 | tool-only turn | 保留最后 step + trace + status | 保留 last activity/child，不伪造回答 | 最后一条 tool/task step 保留在 trace 控制下方，其余 token 折叠；展开恢复整组 | 同左 | 已对齐 last-step anchor |
-| failure 保留与动作 | failure 永不折叠并在 status 前保留；retryable 在 composer 仍用失败模型时显示 Retry，换到另一模型显示 `Switch to <model> and continue`，context too long 显示 New chat；动作后显示 Retried/Switched/Handled | 同上，Retry 走 daemon `retryFailedTurn`，Switch 走 `switchAndContinue`，New chat 打开新会话 | failure 卡片保留；默认 `Retry` 重发失败 turn 起始 prompt，composer 已换模型时显示 `Switch to <model> and continue` 并按当前模型重发，context 溢出显示 `New chat` 并带 prompt/machine/path 跳转 `/new`；Retry/Switch 用消息 meta、New chat 用 session RPC 把分辨率写入共享 metadata，动作后本地缓存并显示 `Retried`/`Switched to X`/`Handled` | 同左 | 已映射 retry/switch/new-chat 与共享分辨率；legacy session protocol 无 retryFailedTurn/switchAndContinue RPC/resolution envelope，动作通过按当前 composer 模型重发 prompt 或 RPC 实现 |
+| failure 保留与动作 | failure 永不折叠并在 status 前保留；retryable 在 composer 仍用失败模型时显示 Retry，换到另一模型显示 `Switch to <model> and continue`，context too long 显示 New chat；动作后显示 Retried/Switched/Handled | 同上，Retry 走 daemon `retryFailedTurn`，Switch 走 `switchAndContinue`，New chat 打开新会话 | failure 卡片保留；默认 `Retry` 走 session RPC `retryFailedTurn`（CLI 写入 metadata 后用 system nudge 继续原失败 turn，不产生第二条用户气泡），composer 已换模型时显示 `Switch to <model> and continue` 并走 session RPC `switchAndContinue`（CLI 更新当前模型、写入共享 metadata 后用 system nudge 继续原 turn），context 溢出显示 `New chat` 并带 prompt/machine/path 跳转 `/new`；旧 CLI 对 Retry/Switch 回退到重发起始 prompt + 消息 meta；动作后本地缓存并显示 `Retried`/`Switched to X`/`Handled` | 同左 | 已映射 retry/switch/new-chat 与共享分辨率；Happy Harness 走 `retryFailedTurn` / `switchAndContinue` / `failureResolution` RPC，legacy session protocol 没有这些 RPC/resolution envelope，回退为按当前 composer 模型重发 prompt |
 | tool compact 行 | 单行 verb + subject + glyph；运行中 spinner 替换 glyph；长按 copy subject；file_diff 带 +/− 行数；view_image/media 行下显示图片 | 同左，ActivityRow 展示 verb/subject 与 diff stats | tool compact 行渲染本地化 verb（Read/Edit/Explore/Bash/Spawned…）+ subject（路径/命令/pattern），shell 命令用 mono，Edit/MultiEdit/Write/apply_patch 显示 `+N` / `−N`；运行中 spinner 占据 glyph 槽且不再重复显示 trailing 状态；长按触发共享 hold/copy overlay 复制 subject；view_image 在行下内联预览 base64 图片 | 同左 | 已对齐主体 verb/subject、diff stats、运行中 glyph、长按 copy 与 media 预览；未覆盖全部 presentation 类型 |
 | tool section 汇总 | grouped：live 显示最新 call；ended 显示 kinds + duration；opened 逐条显示 | grouped 可选：live 最新 call / ended 汇总 `Read 4 · Edit 2 · …` | grouped live 只渲染最新调用；ended 多调用 run 只渲染 `kinds · duration` 汇总行；kind 名称使用本地化 verb key；opened settled turn 不分组，逐条渲染 | 同左 | 已对齐严格 grouped / live / opened 语义与本地化 kind |
 | running turn | 不折叠，显示工作 | 不折叠，显示工作 | 不折叠，tool 可见 + live line | 不折叠，tool 可见 + live line | 一致 |
@@ -301,18 +301,18 @@ token 总数的决定（2026-12-26）：
 1. **ungrouped 模式**：已完成 Appearance › Group Tool Calls 设置，默认 grouped；关闭后按
    官方 iOS 保留 file_diff/编辑类 result、running 逐条显示且无 section 汇总；Desktop 仍按
    官方 Desktop 在 closed 折叠工具。
-2. **legacy failure 协议限制**：当前 session envelope 没有 `resolution` envelope，也没有
-   `retryFailedTurn` / `switchAndContinue` RPC；Happy Harness 的 typed failure 元数据已随
-   `Error:` service 事件提供 `kind`/`retryable`/`providerId`/`modelId`。failure 卡片按这些
-   字段与当前 composer 模型决定 Retry 或 `Switch to <model> and continue`（context 溢出为
-   `New chat`）；Retry 优先走 session RPC `retryFailedTurn`（CLI 写入 metadata 后用 system
-   nudge 继续原失败 turn，不产生新的用户消息；旧 CLI 回退到重发 prompt + meta）；
-   Switch 通过按当前模型重发失败 turn 起始 prompt 实现，并把 `failureResolution` 随消息
-   meta 交给 CLI，由 CLI 写入 session metadata 的 `failureResolutions`（按稳定 envelope id
-   键控），其他设备从 metadata 读取并显示 `Retried` / `Switched to X`；`New chat` 改为调用
-   session RPC `failureResolution`（`action: 'handled'`）写入同一 metadata，不向旧会话发送
-   用户消息，并在 App 端 best-effort 失败时仍可正常跳转。`retried` / `{ switchedTo }` /
-   `handled` 同时保留本地 MMKV 缓存（`failure-resolutions-v1`）。
+2. **legacy failure 协议限制**：当前 session envelope 没有 `resolution` envelope；
+   Happy Harness 的 typed failure 元数据已随 `Error:` service 事件提供
+   `kind`/`retryable`/`providerId`/`modelId`。failure 卡片按这些字段与当前 composer 模型
+   决定 Retry 或 `Switch to <model> and continue`（context 溢出为 `New chat`）；Retry 走
+   session RPC `retryFailedTurn`，Switch 走 session RPC `switchAndContinue`（CLI 写入
+   metadata、更新当前模型后用 system nudge 继续原失败 turn，不产生新的用户消息/气泡；
+   旧 CLI 回退到重发 prompt + meta）；`New chat` 调用 session RPC `failureResolution`
+   （`action: 'handled'`）写入同一 metadata，不向旧会话发送用户消息，并在 App 端
+   best-effort 失败时仍可正常跳转。CLI 将 `retried` / `switched` / `handled` 写入 session
+   metadata 的 `failureResolutions`（按稳定 envelope id 键控、保留最近 250 条），其他设备
+   从 metadata 读取并显示 `Retried` / `Switched to X` / `Handled`；`retried` /
+   `{ switchedTo }` / `handled` 同时保留本地 MMKV 缓存（`failure-resolutions-v1`）。
 3. **compaction 的 token 估算**：官方 Agent API 的 `tokensAfter` 由 daemon 估算；当前
    legacy mapper 在 compaction 完成后按 replacement context 的可见文本/工具参数长度 / 4
    粗略估算，仅用于 activity 行的区间显示，不代表下一次 provider 实测的完整 context。

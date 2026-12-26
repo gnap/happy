@@ -23,6 +23,7 @@ import {
     failureActionForMessage,
     failureResolutionFromMetadata,
     failureSwitchTargetForSession,
+    switchAndContinue,
     getFailureResolution,
     isFailureMessageText,
     newChatParams,
@@ -86,11 +87,13 @@ describe('legacy failure actions', () => {
         expect(failureSwitchTargetForSession({ metadata }, null)).toBeNull();
         expect(failureSwitchTargetForSession({ metadata }, { key: 'sonnet', name: 'Sonnet' })).toEqual({
             label: 'Sonnet',
+            code: 'sonnet',
             providerId: 'happy',
             modelId: 'sonnet-5',
         });
         expect(failureSwitchTargetForSession({ metadata }, { key: 'opus', name: 'Opus' })).toEqual({
             label: 'Opus',
+            code: 'opus',
             providerId: 'happy',
             changed: true,
         });
@@ -144,6 +147,31 @@ describe('legacy failure actions', () => {
             async () => { throw new Error('Method not found'); },
             'session-a',
             'failure-2',
+        )).toBe(false);
+    });
+
+    it('uses the session switch RPC with the target model and falls back when unavailable', async () => {
+        const calls: Array<[string, string, unknown]> = [];
+        expect(await switchAndContinue(
+            async (sessionId, method, params) => {
+                calls.push([sessionId, method, params]);
+                return { success: true };
+            },
+            'session-a',
+            'failure-1',
+            { label: 'Opus', code: 'opus' },
+        )).toBe(true);
+        expect(calls).toEqual([['session-a', 'switchAndContinue', {
+            messageId: 'failure-1',
+            action: 'switched',
+            model: 'Opus',
+            modelCode: 'opus',
+        }]]);
+        expect(await switchAndContinue(
+            async () => { throw new Error('Method not found'); },
+            'session-a',
+            'failure-2',
+            { label: 'Astra' },
         )).toBe(false);
     });
 

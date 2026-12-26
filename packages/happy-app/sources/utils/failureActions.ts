@@ -33,6 +33,31 @@ export async function retryFailedTurn(
     }
 }
 
+/**
+ * Ask the session to switch to the failure card's target model and continue the failed turn
+ * without sending another visible user prompt. The CLI records the shared resolution, updates
+ * its current model, and nudges the original turn. Older sessions fall back to resending the
+ * failed prompt with the current composer model.
+ */
+export async function switchAndContinue(
+    rpc: (sessionId: string, method: string, params: unknown) => Promise<unknown>,
+    sessionId: string,
+    messageId: string,
+    target: FailureSwitchTarget,
+): Promise<boolean> {
+    try {
+        await rpc(sessionId, 'switchAndContinue', {
+            messageId,
+            action: 'switched',
+            model: target.label,
+            ...(target.code ? { modelCode: target.code } : {}),
+        });
+        return true;
+    } catch {
+        return false;
+    }
+}
+
 export type SharedFailureResolutionRequest = {
     messageId: string;
     action: 'retried' | 'switched' | 'handled';
@@ -80,6 +105,8 @@ export function failureResolutionFromMetadata(
  */
 export type FailureSwitchTarget = {
     label: string;
+    /** Abstract tier code the composer will send, used by switchAndContinue. */
+    code?: string;
     providerId?: string;
     modelId?: string;
     changed?: boolean;
@@ -132,6 +159,7 @@ export function failureSwitchTargetForSession(
     const modelId = tierChanged ? undefined : session.metadata?.sessionModel?.trim();
     return {
         label: modelMode.name,
+        ...(modelMode.key ? { code: modelMode.key } : {}),
         ...(providerId ? { providerId } : {}),
         ...(modelId ? { modelId } : {}),
         ...(tierChanged ? { changed: true } : {}),

@@ -37,6 +37,7 @@ import {
     isFailureMessageText,
     newChatParams,
     retryFailedTurn,
+    switchAndContinue,
     shareFailureResolution,
     type FailureActionContext,
 } from '@/utils/failureActions';
@@ -372,13 +373,27 @@ export const ChatList = React.memo((props: {
             await props.onFailureSwitch(failure);
             return;
         }
-        const model = failure.switchTarget?.label;
+        const messageId = failure.resolutionId ?? failure.messageId;
+        const target = failure.switchTarget;
+        // Prefer the session's switch RPC: it changes the CLI's current model and continues the
+        // original turn without another user bubble. Older machines fall back to resending the
+        // prompt with the current composer model and a shared resolution hint.
+        if (target) {
+            const switched = await switchAndContinue(
+                (sessionId, method, params) => sync.sessionRpc<unknown, unknown>(sessionId, method, params),
+                props.session.id,
+                messageId,
+                target,
+            );
+            if (switched) return;
+        }
+        const model = target?.label;
         await resendFailurePrompt(failure.prompt, {
-            messageId: failure.resolutionId ?? failure.messageId,
+            messageId,
             action: 'switched',
             ...(model ? { model } : {}),
         });
-    }, [props.onFailureSwitch, resendFailurePrompt]);
+    }, [props.onFailureSwitch, props.session.id, resendFailurePrompt]);
     const newChatFailure = React.useCallback(async (failure: FailureActionContext) => {
         if (props.onFailureNewChat) {
             await props.onFailureNewChat(failure);
