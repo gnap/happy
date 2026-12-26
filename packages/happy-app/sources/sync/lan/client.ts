@@ -35,7 +35,7 @@ let resolvedClientVersion: string | null = null;
  * Loaded lazily and defensively: this module also runs where the native Expo modules are not
  * installed (tests, web tooling), and a version header must never be why a LAN request fails.
  */
-function clientVersion(): string {
+export function clientVersion(): string {
     if (resolvedClientVersion !== null) {
         return resolvedClientVersion;
     }

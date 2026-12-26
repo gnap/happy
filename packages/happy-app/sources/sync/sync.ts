@@ -6,7 +6,7 @@ import { AuthCredentials } from '@/auth/tokenStorage';
 import { Encryption } from '@/sync/encryption/encryption';
 import { decodeBase64, encodeBase64 } from '@/encryption/base64';
 import { reinitSodium } from '@/encryption/libsodium';
-import { storage, getSession, getSessionGitStatus, getSessionMessages, getSessions } from './storage';
+import { storage, getSession, getSessionGitStatus, getSessionMessages, getSessions, sessionLive } from './storage';
 import { ApiEphemeralUpdateSchema, ApiMessage, ApiUpdateContainerSchema } from './apiTypes';
 import type { ApiEphemeralActivityUpdate } from './apiTypes';
 import { Session, Machine } from './storageTypes';
@@ -44,9 +44,9 @@ import { AsyncLock } from '@/utils/lock';
 import { voiceHooks } from '@/realtime/hooks/voiceHooks';
 import { Message } from './typesMessage';
 import { EncryptionCache } from './encryption/encryptionCache';
-import { fetchIdentity, fetchSessions, LanRequestError, archiveSessionAt, deleteSessionAt, deleteSessionAtLegacy, fetchSessionSubagents, restartAskBody, restartSessionAt, sessionControlAt, sessionRpcAt, fetchFederationStatus, linkFederationAt, unlinkFederationAt, type LanFederationStatus, type LanFederationLinkBody, type LanRestartVerdict, type RestartAsk } from './lan/client';
+import { fetchIdentity, fetchSessions, LanRequestError, archiveSessionAt, deleteSessionAt, deleteSessionAtLegacy, fetchSessionSubagents, restartAskBody, restartSessionAt, sessionControlAt, sessionRpcAt, fetchFederationStatus, linkFederationAt, unlinkFederationAt, clientVersion as lanClientVersion, type LanFederationStatus, type LanFederationLinkBody, type LanRestartVerdict, type RestartAsk } from './lan/client';
 import { accountProofHeaders } from '@/auth/accountProof';
-import { getLanCredential, withLanCredential } from './lan/credentials';
+import { getLanCredential, invalidateLanCredential, withLanCredential } from './lan/credentials';
 import { readSessionOverLan, listSessionsOverLan, toNormalizedMessages, type LanConnection, type LanSessionRead } from './lan/sessionChannel';
 import { decryptLanEntries } from './lan/history';
 import { SessionReadScheduler } from './sessionReadScheduler';
@@ -72,6 +72,8 @@ import { sendBatch, type SendResult } from './channels/ops';
 import type { ChannelReason } from './channels/types';
 import { FetchSlots } from './fetchSlots';
 import { DaemonConnections, type DaemonTarget } from './lan/daemonConnections';
+import { AgentWireConnections, type AgentWireTarget } from './lan/agentWireConnections';
+import { daemonPayloadSessionId, type AgentWireFetch, type AgentWireReady } from './lan/agentwire';
 import { carryOlderThanPage, daemonWindowEdges, judgeDaemonPage, judgeStaleAnchor, pageMovedTheLog, planDaemonRead } from './lan/windowPlan';
 import type { DaemonRoute, LanSessionLogEntry, LanSessionSummary, LanSubagentSummary, SessionChannel } from './lan/types';
 import { parseLanEndpoints, parseRelayEndpoint } from './lan/relay';
@@ -214,6 +216,32 @@ function traceUpdate(message: () => string): void {
  * itself instead of scheduling reads no screen asked for.
  */
 let activeSyncInstance: object | null = null;
+
+/**
+ * The fetch used for SSE.
+ *
+ * React Native's default fetch does not expose a streaming response body, so on native the App
+ * uses Expo's streaming fetch. Web (including the Tauri shell) already has a browser fetch whose
+ * body is a ReadableStream. Any failure to load the native module falls back to the global fetch,
+ * and the stream client then reports "no streaming body" — which is an unsupported signal, not a
+ * crash, so the legacy socket keeps working.
+ */
+function agentWireStreamingFetch(): AgentWireFetch {
+    if (Platform.OS === 'web') {
+        return (input, init) => fetch(input, init);
+    }
+    try {
+        const expoFetch = require('expo/fetch') as {
+            fetch?: (input: string, init?: RequestInit) => Promise<Response>;
+        };
+        if (typeof expoFetch.fetch === 'function') {
+            return (input, init) => expoFetch.fetch!(input, init);
+        }
+    } catch {
+        // Fall through to the global fetch below.
+    }
+    return (input, init) => fetch(input, init);
+}
 
 /** What became of a control call this App tried to hand to a machine's own channel. */
 export type SessionControlResult =
@@ -556,6 +584,9 @@ class Sync {
             // delivering it: with both up, every heartbeat would land twice, and each application
             // rebuilds the session list — the channel exists for the case where the first is gone.
             onEphemeral: (payload) => {
+                if (this.agentWireOwnsDaemonPayload(payload)) {
+                    return;
+                }
                 if (storage.getState().socketStatus === 'connected') {
                     return;
                 }
@@ -598,6 +629,33 @@ class Sync {
         },
         // Only the LAN: over the relay the hub is the one that can see a daemon go, and it says so.
         heartbeatRoutes: ['lan'],
+        log: (message) => { log.log(message); },
+    });
+    /**
+     * The Happy Harness sessions whose daemon events currently arrive over AgentWire SSE.
+     *
+     * Only sessions the App has a live AgentWire handshake for are listed here. The legacy
+     * machine-wide socket stays open — it is the write transport and still serves every other
+     * session on the machine — but its duplicate update/ephemeral frames for these sessions are
+     * ignored until the AgentWire stream drops, at which point the legacy socket takes over again.
+     */
+    private agentWireLive = new Map<string, DaemonRoute>();
+    /**
+     * Per-session Happy Harness AgentWire streams (SSE), the additive path beside the legacy LAN
+     * socket. Only the conversation on screen is followed here: the stream is per session, and
+     * hidden sessions keep using the machine socket and their reads.
+     */
+    private agentWire = new AgentWireConnections({
+        fetchImpl: agentWireStreamingFetch(),
+        getToken: getLanCredential,
+        invalidateToken: invalidateLanCredential,
+        clientVersion: lanClientVersion(),
+        onUpdate: (target, payload) => { this.onAgentWireUpdate(target, payload); },
+        onEphemeral: (target, payload) => { this.onAgentWireEphemeral(target, payload); },
+        onReady: (target, ready, reconnected) => { this.onAgentWireReady(target, ready, reconnected); },
+        onLiveChange: (sessionId, live, target) => { this.onAgentWireLiveChange(sessionId, live, target); },
+        onUnsupported: (target, reason) => { this.onAgentWireUnsupported(target, reason); },
+        onRetryWanted: () => { this.reconcileAgentWireStreams(); },
         log: (message) => { log.log(message); },
     });
     /**
@@ -857,6 +915,9 @@ class Sync {
                 if (resumedFromBackground && suspendedFor >= Sync.BACKGROUND_RECOVERY_MIN_MS) {
                     this.recoverFetchesAfterSuspend();
                     this.connections.probeAfterResume();
+                    // SSE streams can read as open after a suspension while carrying nothing; drop
+                    // and reconnect with the saved cursor, with the legacy socket covering the gap.
+                    this.agentWire.reconnectNow();
                     // Probe only covers sockets that still have a live entry. iOS can close a LAN
                     // socket during suspension without the App seeing the close, and a connection
                     // the manager no longer holds is never probed — the icon then sits "connecting"
@@ -1299,7 +1360,11 @@ class Sync {
                     // needs it dropped. Neither was watched here, so a stream's life depended on some
                     // unrelated event happening to reconcile next.
                     state.relayHubConnected !== previous.relayHubConnected ||
-                    state.relayDirectory !== previous.relayDirectory
+                    state.relayDirectory !== previous.relayDirectory ||
+                    // The per-session AgentWire stream follows the visible conversation and the
+                    // machine roster that says whether it is a happy-agent session.
+                    state.visibleSessionId !== previous.visibleSessionId ||
+                    state.daemonSessionList !== previous.daemonSessionList
                 ) {
                     this.reconcileDaemonSockets();
                 }
@@ -1331,6 +1396,21 @@ class Sync {
                 }
             });
             this.reconcileDaemonSockets();
+        }
+        if (!this.agentWireSessionWatch) {
+            let visibleFacts = '';
+            this.agentWireSessionWatch = sessionLive.subscribeAll(() => {
+                const sessionId = this.currentVisibleSessionId;
+                const session = sessionId ? getSession(sessionId) : undefined;
+                const next = session
+                    ? `${session.id}\u0000${session.serverSessionId ?? ''}\u0000${session.sessionUid ?? ''}\u0000${session.daemonTag ?? ''}\u0000${session.metadata?.flavor ?? ''}\u0000${session.metadata?.machineId ?? ''}\u0000${session.agentState?.lanSocket === true ? '1' : '0'}`
+                    : '';
+                if (next === visibleFacts) {
+                    return;
+                }
+                visibleFacts = next;
+                this.reconcileAgentWireStreams();
+            });
         }
 
         // Sync initial PostHog opt-out state with stored settings
@@ -1443,6 +1523,9 @@ class Sync {
         this.currentVisibleSessionId = sessionId;
         storage.getState().setVisibleSession(sessionId);
         storage.getState().markSessionRead(sessionId);
+        // AgentWire follows the conversation on screen; opening it is the moment the per-session
+        // stream becomes wanted (and any previous session's stream is dropped).
+        this.reconcileAgentWireStreams();
         // The scheduler owns the fallback poll and the read order from here; setting the visible
         // session also wakes it once for the first read.
         this.readScheduler.setVisible(sessionId);
@@ -1490,6 +1573,7 @@ class Sync {
             // The one fallback timer follows the screen. A hidden session refreshes when it is
             // opened again, not on a timer of its own.
             this.readScheduler.setVisible(null);
+            this.reconcileAgentWireStreams();
         }
     }
 
@@ -3820,6 +3904,7 @@ class Sync {
         // again: the resolver needs the machine's row there even before a stream comes back.
         this.relayHub?.probeAfterResume();
         this.connections.probeAfterResume();
+        this.agentWire.reconnectNow();
         this.reconcileDaemonSockets();
         log.log(`🔁 network ${reason}: relay hub and machine sockets probed (${Object.keys(storage.getState().relayDirectory).length} machine(s) in the directory)`);
         // A network change invalidating every session causes a fetch storm that delays the
@@ -3885,6 +3970,7 @@ class Sync {
      */
     stopBackgroundWork(): void {
         this.readScheduler.stop();
+        this.agentWire.closeAll('sync stopped');
         if (this.sessionsRefreshInterval !== null) {
             clearInterval(this.sessionsRefreshInterval);
             this.sessionsRefreshInterval = null;
@@ -3916,6 +4002,8 @@ class Sync {
         this.appStateSubscription = null;
         this.networkStateSubscription?.remove();
         this.networkStateSubscription = null;
+        this.agentWireSessionWatch?.();
+        this.agentWireSessionWatch = null;
         for (const sync of this.messagesSync.values()) {
             sync.stop();
         }
@@ -5490,6 +5578,7 @@ class Sync {
 
             // Remove session from storage
             storage.getState().deleteSession(sessionId);
+            this.agentWire.forget(sessionId);
 
             // Remove encryption keys from memory. A local-first row may have been registered
             // under both names; neither should survive the deletion.
@@ -5595,6 +5684,15 @@ class Sync {
                         : session.metadataVersion,
                     updatedAt: updateData.createdAt
                 }]);
+                if (id === this.currentVisibleSessionId
+                    && (session.metadata?.flavor !== metadata?.flavor
+                        || session.metadata?.machineId !== metadata?.machineId
+                        || session.agentState?.lanSocket !== agentState?.lanSocket)) {
+                    // The visible session's identity/channel facts may just have changed; this is
+                    // what opens the per-session AgentWire stream once `flavor: happy-agent` and
+                    // the daemon-channel declaration have arrived.
+                    this.reconcileAgentWireStreams();
+                }
 
                 // A working tree the session published is the badge, as soon as it says so — no
                 // round trip, and no waiting for a turn boundary.
@@ -9103,6 +9201,8 @@ class Sync {
     }
 
     private daemonSocketWatch: (() => void) | null = null;
+    /** Watches the visible session's identity facts for AgentWire eligibility. */
+    private agentWireSessionWatch: (() => void) | null = null;
 
     /**
      * The one relay connection, when the relay is switched on.
@@ -10164,13 +10264,27 @@ class Sync {
         }
 
         this.connections.wantOnly([...targets.values()]);
+        this.reconcileAgentWireStreams();
     }
 
     /**
      * What a route's connection pushes at us: the daemon's two hints, and everything else straight
      * to `handleUpdate`, which is the same handler the server socket feeds.
+     *
+     * A session with a live per-session AgentWire SSE stream ignores the legacy socket's copy of
+     * its frames. The legacy socket stays open for writing and for every other session, so this
+     * is only duplicate suppression on the read path; when the AgentWire stream loses liveness its
+     * session leaves `agentWireLive` and the legacy socket delivers again on the very next frame.
      */
     private onDaemonUpdate(route: DaemonRoute, payload: unknown): void {
+        if (this.agentWireOwnsDaemonPayload(payload)) {
+            return;
+        }
+        this.handleDaemonPayload(route, payload);
+    }
+
+    /** Apply one daemon payload from whichever live read transport carried it. */
+    private handleDaemonPayload(route: DaemonRoute, payload: unknown): void {
         const body = (payload as {
             body?: { t?: string; id?: string; entry?: LanSessionLogEntry; anchor?: string; head?: string };
         } | null)?.body;
@@ -10223,6 +10337,190 @@ class Sync {
             return;
         }
         void this.handleUpdate(payload);
+    }
+
+    /**
+     * Whether a legacy daemon frame should be ignored because the same session is being delivered
+     * by its live AgentWire stream. Unknown or session-less frames (lifecycle, memory.changed) are
+     * never suppressed: they are machine-wide and still belong to the legacy socket.
+     */
+    private agentWireOwnsDaemonPayload(payload: unknown): boolean {
+        if (this.agentWireLive.size === 0) {
+            return false;
+        }
+        const sessionId = daemonPayloadSessionId(payload);
+        if (!sessionId) {
+            return false;
+        }
+        const rowId = this.rowIdForServerId(sessionId);
+        if (this.agentWireLive.has(rowId)) {
+            return true;
+        }
+        for (const liveId of this.agentWireLive.keys()) {
+            const session = getSession(liveId);
+            if (!session) {
+                continue;
+            }
+            if (session.id === sessionId
+                || session.serverSessionId === sessionId
+                || session.sessionUid === sessionId
+                || session.daemonTag === sessionId
+                || session.metadata?.sessionUid === sessionId) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private onAgentWireUpdate(target: AgentWireTarget, payload: unknown): void {
+        this.handleDaemonPayload(target.route, payload);
+    }
+
+    private onAgentWireEphemeral(_target: AgentWireTarget, payload: unknown): void {
+        // Match the legacy socket's own rule: while the server socket is delivering activity, a
+        // second copy would only rebuild the session list twice.
+        if (storage.getState().socketStatus === 'connected') {
+            return;
+        }
+        this.handleEphemeralUpdate(payload);
+    }
+
+    private onAgentWireReady(target: AgentWireTarget, ready: AgentWireReady, reconnected: boolean): void {
+        log.log(
+            `[agentwire] ready session=${target.sessionId} route=${target.route} `
+            + `resumed=${ready.resumed}${ready.reason ? ` reason=${ready.reason}` : ''}`
+            + `${reconnected ? ' (reconnected)' : ''}`,
+        );
+        // The stream only carries live/snapshot session state; the message log itself is still
+        // read over the selected channel. If a reconnect could not replay its gap (cursor expired
+        // or a fresh snapshot), one read recovers the messages that were missed.
+        if (reconnected && (!ready.resumed || ready.reason === 'cursor_expired')) {
+            log.log(`[agentwire] resyncing session=${target.sessionId} after a non-resumed reconnect`);
+            this.readScheduler.wake(target.sessionId, 'agentwire resync');
+        }
+    }
+
+    private onAgentWireLiveChange(sessionId: string, live: boolean, target: AgentWireTarget): void {
+        if (live) {
+            this.agentWireLive.set(sessionId, target.route);
+            log.log(`[agentwire] live session=${sessionId} route=${target.route}; legacy socket frames ignored for this session`);
+            return;
+        }
+        const wasLive = this.agentWireLive.delete(sessionId);
+        if (wasLive) {
+            log.log(`[agentwire] fallback session=${sessionId}; the legacy socket is delivering again`);
+        }
+    }
+
+    private onAgentWireUnsupported(target: AgentWireTarget, reason: string): void {
+        // An older daemon or relay is not an error the person needs to see: the legacy socket is
+        // still open and carries the same frames. The manager cools this target down instead of
+        // retrying every tick.
+        log.log(`[agentwire] session=${target.sessionId} not available on ${target.route} (${reason}); staying on the legacy socket`);
+    }
+
+    /**
+     * The one session to follow over AgentWire, if any.
+     *
+     * AgentWire is a per-session stream on the Happy Agent side. The App follows the conversation
+     * on screen; hidden sessions keep the machine-wide legacy socket and their ordinary reads.
+     */
+    private agentWireTargets(): AgentWireTarget[] {
+        const sessionId = this.currentVisibleSessionId;
+        if (!sessionId) {
+            return [];
+        }
+        const session = getSession(sessionId);
+        if (!session || !this.isHappyAgentSession(session)) {
+            return [];
+        }
+        const channel = this.preferredChannel(sessionId);
+        if (channel === 'server') {
+            return [];
+        }
+        const machineId = session.metadata?.machineId;
+        if (!machineId) {
+            return [];
+        }
+        const machineKey = this.getMachineKey(machineId);
+        if (!machineKey) {
+            return [];
+        }
+        const driver = this.channelDrivers().find((candidate) => candidate.channel === channel);
+        if (!driver) {
+            return [];
+        }
+        const endpoint = driver.endpoints(machineId, Date.now()).find((candidate) => candidate.kind === 'address');
+        if (!endpoint || endpoint.kind !== 'address') {
+            return [];
+        }
+        return [{
+            sessionId,
+            machineId,
+            route: endpoint.route,
+            baseUrl: endpoint.baseUrl,
+            machineKey,
+        }];
+    }
+
+    private isHappyAgentSession(session: Session): boolean {
+        if (session.metadata?.flavor === 'happy-agent') {
+            return true;
+        }
+        const names = this.sessionAliases(session);
+        const state = storage.getState();
+        for (const [key, entry] of Object.entries(state.daemonSessionList)) {
+            if (entry.agent !== 'happy-agent') {
+                continue;
+            }
+            if (names.has(key)
+                || (entry.happySessionId !== undefined && names.has(entry.happySessionId))
+                || (entry.sessionUid !== undefined && names.has(entry.sessionUid))
+                || (entry.tag !== undefined && names.has(entry.tag))) {
+                return true;
+            }
+        }
+        const machineId = session.metadata?.machineId;
+        const directory = machineId ? state.relayDirectory[machineId]?.sessions : undefined;
+        if (directory) {
+            for (const summary of directory) {
+                if (summary.agent !== 'happy-agent') {
+                    continue;
+                }
+                if ((summary.happySessionId !== undefined && names.has(summary.happySessionId))
+                    || (summary.serverSessionId !== undefined && names.has(summary.serverSessionId))
+                    || (summary.sessionUid !== undefined && names.has(summary.sessionUid))
+                    || (summary.tag !== undefined && names.has(summary.tag))) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    private sessionAliases(session: Session): Set<string> {
+        const names = new Set<string>([session.id]);
+        if (session.serverSessionId) {
+            names.add(session.serverSessionId);
+        }
+        if (session.sessionUid) {
+            names.add(session.sessionUid);
+        }
+        if (session.daemonTag) {
+            names.add(session.daemonTag);
+        }
+        if (session.metadata?.sessionUid) {
+            names.add(session.metadata.sessionUid);
+        }
+        return names;
+    }
+
+    private reconcileAgentWireStreams(): void {
+        if (activeSyncInstance !== this) {
+            this.agentWire.closeAll('superseded sync instance');
+            return;
+        }
+        this.agentWire.wantOnly(this.agentWireTargets());
     }
 
     /**
