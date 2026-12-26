@@ -2221,6 +2221,45 @@ test('Read, Glob and Grep details show structured arguments and results', async 
     await screenshot(page, 'tool-detail-web-grep');
 });
 
+test('legacy Happy Harness snake-case tools open structured detail views', async ({ context, page }) => {
+    await page.setViewportSize({ width: 1400, height: 900 });
+    await seedIsolatedAuth(context);
+
+    await page.goto('/dev/tool-detail?kind=read-file');
+    await expect(page.getByTestId('read-tool-full')).toBeVisible({ timeout: 60_000 });
+    await expect(page.getByTestId('read-tool-file')).toContainText('Cache.swift');
+    await expect(page.getByTestId('read-tool-lines')).toHaveText('12–13 / 50');
+    await expect(page.getByTestId('read-tool-content')).toContainText('let cache = Cache()');
+    await expect(page.getByTestId('read-tool-truncated')).toBeVisible();
+    await screenshot(page, 'tool-detail-web-legacy-read');
+
+    await page.goto('/dev/tool-detail?kind=edit-file');
+    await expect(page.getByTestId('diff-detail')).toBeVisible({ timeout: 60_000 });
+    await expect(page.getByTestId('diff-detail')).toContainText('return cached');
+    await screenshot(page, 'tool-detail-web-legacy-edit');
+
+    await page.goto('/dev/tool-detail?kind=write-file');
+    await expect(page.getByTestId('diff-detail')).toBeVisible({ timeout: 60_000 });
+    await expect(page.getByTestId('diff-detail')).toContainText('let cache = Cache()');
+    await screenshot(page, 'tool-detail-web-legacy-write');
+
+    await page.goto('/dev/tool-detail?kind=list-files');
+    await expect(page.getByTestId('search-tool-full')).toBeVisible({ timeout: 60_000 });
+    await expect(page.getByTestId('search-tool-facts')).toContainText('/demo');
+    await expect(page.getByTestId('search-tool-facts')).toContainText('2');
+    await expect(page.getByTestId('search-tool-found')).toContainText('src/a.ts');
+    await expect(page.getByTestId('search-tool-truncated')).toBeVisible();
+    await screenshot(page, 'tool-detail-web-legacy-list');
+
+    await page.goto('/dev/tool-detail?kind=search-files');
+    await expect(page.getByTestId('search-tool-full')).toBeVisible({ timeout: 60_000 });
+    await expect(page.getByTestId('search-tool-pattern')).toContainText('TODO');
+    await expect(page.getByTestId('search-tool-facts')).toContainText('/demo');
+    await expect(page.getByTestId('search-tool-facts')).toContainText('1');
+    await expect(page.getByTestId('search-tool-found')).toContainText('TODO first');
+    await screenshot(page, 'tool-detail-web-legacy-search');
+});
+
 test('streamed chunks update one bubble and reset replaces tentative text', async ({ context, page }) => {
     await page.setViewportSize({ width: 1400, height: 900 });
     await seedIsolatedAuth(context);

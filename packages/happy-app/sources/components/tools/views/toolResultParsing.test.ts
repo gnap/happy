@@ -89,6 +89,40 @@ describe('parseSearchToolDetail', () => {
         });
     });
 
+    it('reads legacy list_files entries and search_files matches', () => {
+        expect(parseSearchToolDetail(
+            { path: '/demo' },
+            { path: '/demo', entries: ['src/a.ts', 'src/b.ts'], truncated: true },
+        )).toMatchObject({
+            path: '/demo',
+            found: 'src/a.ts\nsrc/b.ts',
+            filesCount: 2,
+            truncated: true,
+        });
+        expect(parseSearchToolDetail(
+            { pattern: 'TODO', path: '/demo' },
+            { pattern: 'TODO', matches: ['src/a.ts:10:TODO first'], truncated: false },
+        )).toMatchObject({
+            pattern: 'TODO',
+            path: '/demo',
+            found: 'src/a.ts:10:TODO first',
+            matchesCount: 1,
+            truncated: false,
+        });
+    });
+
+    it('reads a legacy read_file structured result', () => {
+        expect(parseReadToolDetail(
+            { path: '/demo/Cache.swift', offset: 12, limit: 2 },
+            { path: 'Cache.swift', content: 'one\ntwo', total_lines: 50, truncated: false },
+        )).toEqual({
+            path: '/demo/Cache.swift',
+            content: 'one\ntwo',
+            lines: { start: 12, end: 13, total: 50 },
+            truncated: false,
+        });
+    });
+
     it('keeps plain-text search results', () => {
         expect(parseSearchToolDetail({ pattern: 'x' }, 'No matches found')).toMatchObject({
             pattern: 'x',

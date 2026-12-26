@@ -13,10 +13,14 @@ export const WriteViewFull = React.memo<ToolViewProps>(({ tool, sessionId, messa
     const parsed = knownTools.Write.input.safeParse(resolvedInput);
     if (parsed.success && typeof parsed.data.content === 'string') {
         contents = parsed.data.content;
+    } else {
+        // Happy Harness's legacy snake_case surface uses `write_file(path, content)`.
+        const input = (resolvedInput ?? tool.input ?? {}) as Record<string, unknown>;
+        if (typeof input.content === 'string') contents = input.content;
     }
 
     return (
-        <View style={toolFullViewStyles.sectionFullWidth}>
+        <View testID="diff-detail" style={toolFullViewStyles.sectionFullWidth}>
             {loading && (
                 <ActivityIndicator size="small" style={{ marginBottom: 8 }} />
             )}

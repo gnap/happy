@@ -143,16 +143,22 @@ export function parseSearchToolDetail(input: JsonRecord | undefined, result: unk
     const matches = Array.isArray(resultRecord?.matches)
         ? resultRecord.matches.filter((item): item is string => typeof item === 'string')
         : undefined;
+    const entries = Array.isArray(resultRecord?.entries)
+        ? resultRecord.entries.filter((item): item is string => typeof item === 'string')
+        : undefined;
 
     const found = resultText
         ?? firstString(resultRecord, ['text', 'output'])
         ?? matches?.join('\n')
         ?? files?.join('\n')
+        ?? entries?.join('\n')
         ?? (unwrapped === undefined || unwrapped === null ? '' : JSON.stringify(unwrapped, null, 2));
 
     const filesCount = firstNumber(resultRecord, ['numFiles', 'matched_files', 'matchedFiles'])
-        ?? files?.length;
-    const matchesCount = firstNumber(resultRecord, ['match_count', 'matchCount']);
+        ?? files?.length
+        ?? entries?.length;
+    const matchesCount = firstNumber(resultRecord, ['match_count', 'matchCount'])
+        ?? (entries === undefined ? matches?.length : undefined);
 
     return {
         pattern: firstString(args, ['pattern']) ?? null,

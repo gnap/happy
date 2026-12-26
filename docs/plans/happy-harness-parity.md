@@ -624,9 +624,11 @@ tool-only turn 未保留最后 step、iOS settled turn 缺状态行/copy、trace
 - 对齐结构化工具详情：新增 `ReadViewFull` / `SearchViewFull` 与 `toolResultParsing.ts`，
   覆盖 Happy Harness 结构化结果、Gemini `file` wrapper、`{ success, result }` wrapper 和
   文本 footer；展示文件/行范围/truncation/pattern/path/glob/file type/output mode/文件数/
-  匹配数及结果正文。新增 `/dev/tool-detail?kind=read|glob|grep` fixture 与 Developer Tools
-  入口；Web Playwright 与 iOS `.maestro/tool-detail.yml` 均通过，截图见
-  `.dev-loop/artifacts/tool-detail-{web,ios}-*.png`。
+  匹配数及结果正文。legacy snake_case 工具（`read_file` / `edit_file` / `write_file` /
+  `list_files` / `search_files`）同样映射到对应结构化详情视图，parser 支持 `entries` 与
+  `matches` 数组；新增 `/dev/tool-detail?kind=read|glob|grep|read-file|edit-file|write-file|list-files|search-files`
+  fixture 与 Developer Tools 入口；Web Playwright 与 iOS `.maestro/tool-detail.yml` 均通过，
+  截图见 `.dev-loop/artifacts/tool-detail-{web,ios}-*.png`。
 - 对齐 compaction：session protocol 新增 `compaction` 事件（`compactionId` / `status` /
   `trigger` / `tokensBefore` / `tokensAfter` / `failureReason` / `startedAt` / `completedAt`）。
   CLI 在 `beforeCompaction` / `afterCompaction` 发出 running → completed/cancelled/failed，

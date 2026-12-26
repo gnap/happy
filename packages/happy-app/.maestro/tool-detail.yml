@@ -75,3 +75,52 @@ appId: ${APP_ID}
 - assertVisible:
     id: "search-tool-truncated"
 - takeScreenshot: "tool-detail-grep"
+# Legacy Happy Harness snake_case tools use the same structured detail views.
+- tapOn: "Back|返回"
+- scrollUntilVisible:
+    element:
+      id: "dev-tool-detail-read-file"
+    direction: DOWN
+    timeout: 60000
+- tapOn:
+    id: "dev-tool-detail-read-file"
+- extendedWaitUntil:
+    visible:
+      id: "read-tool-full"
+    timeout: 30000
+- waitForAnimationToEnd
+- assertVisible:
+    id: "read-tool-file"
+- assertVisible:
+    id: "read-tool-truncated"
+- takeScreenshot: "tool-detail-read-file"
+- tapOn: "Back|返回"
+- scrollUntilVisible:
+    element:
+      id: "dev-tool-detail-edit-file"
+    direction: DOWN
+    timeout: 60000
+- tapOn:
+    id: "dev-tool-detail-edit-file"
+- extendedWaitUntil:
+    visible:
+      id: "diff-detail"
+    timeout: 30000
+- waitForAnimationToEnd
+- takeScreenshot: "tool-detail-edit-file"
+- tapOn: "Back|返回"
+- scrollUntilVisible:
+    element:
+      id: "dev-tool-detail-search-files"
+    direction: DOWN
+    timeout: 60000
+- tapOn:
+    id: "dev-tool-detail-search-files"
+- extendedWaitUntil:
+    visible:
+      id: "search-tool-full"
+    timeout: 30000
+- waitForAnimationToEnd
+- assertVisible:
+    id: "search-tool-found"
+- takeScreenshot: "tool-detail-search-files"

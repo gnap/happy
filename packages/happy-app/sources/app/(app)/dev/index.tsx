@@ -491,6 +491,27 @@ export default function DevScreen() {
                     testID="dev-tool-detail-read"
                 />
                 <Item
+                    title="Tool Detail: read_file"
+                    subtitle="Legacy Happy Harness structured read"
+                    icon={<Ionicons name="document-text-outline" size={28} color="#007AFF" />}
+                    onPress={() => router.push('/dev/tool-detail?kind=read-file')}
+                    testID="dev-tool-detail-read-file"
+                />
+                <Item
+                    title="Tool Detail: edit_file"
+                    subtitle="Legacy Happy Harness diff detail"
+                    icon={<Ionicons name="git-compare-outline" size={28} color="#007AFF" />}
+                    onPress={() => router.push('/dev/tool-detail?kind=edit-file')}
+                    testID="dev-tool-detail-edit-file"
+                />
+                <Item
+                    title="Tool Detail: search_files"
+                    subtitle="Legacy Happy Harness search detail"
+                    icon={<Ionicons name="search-outline" size={28} color="#007AFF" />}
+                    onPress={() => router.push('/dev/tool-detail?kind=search-files')}
+                    testID="dev-tool-detail-search-files"
+                />
+                <Item
                     title="Tool Detail: Glob"
                     subtitle="Structured file search results"
                     icon={<Ionicons name="search-outline" size={28} color="#007AFF" />}
