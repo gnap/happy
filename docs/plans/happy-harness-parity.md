@@ -8,7 +8,8 @@ CLI commit `8f0cb84da`（feature/cursor-agent）、App commit `055131038`。
 并完成 Phase 5 中的真实反向代理、断线重连、版本混跑 SSE 回归、
 vault profile live lane（真实 daemon + 本地 TLS relay + 加密 profile vault）、
 DeepSeek 真实模型输出分布回归，以及 iOS/Desktop TurnFold 渲染验收基准；
-并已按该基准完成 trace 控制（`View traces, N tools` + 首个可见 agent 行）对齐。
+并已按该基准完成 trace 控制（`View traces, N tools` + 首个可见 agent 行）与
+tool-only last-step anchor 对齐。
 App 渲染/协议迁移与其他 Phase 5 验证项仍按后续排期。
 `@slopus/happy-agent-modules` 未发布，暂不引入；`@slopus/happy-providers` 升级评估后暂缓。**
 
@@ -489,8 +490,11 @@ tool-only turn 未保留最后 step、iOS settled turn 缺状态行/copy、trace
   行；同时补 `TurnSummary`（`Completed in …` + copy），避免移除折叠头后丢失时长；
 - 验证：Web baseline 2 tests passed；iOS `.maestro/turn-fold-baseline.yml` 与既有
   `.maestro/chat-turns.yml` 均通过；双端截图已刷新。
-- 仍未完成：tool-only last-step anchor、iOS closed 控制位置与官方 answer-anchor 的取舍、
-  iOS 中间 assistant 文本折叠（开放问题 #4）、`file_diff` 折叠策略、token 总数统计。
+- 随后补齐 tool-only last-step anchor：无最终回答时，双端 closed 保留最后一条 tool/task
+  step（trace 控制在其上方），其余工具折叠；展开恢复完整运行；新增/刷新
+  `turnfold-baseline-{web,ios}-tool-only*` 截图，iOS flow 覆盖 closed/open 两态。
+- 仍未完成：iOS closed 控制位置与官方 answer-anchor 的取舍、iOS 中间 assistant 文本折叠
+  （开放问题 #4）、`file_diff` 折叠策略、token 总数统计。
 
 其余 Phase 5 项暂无待排期条目。
 

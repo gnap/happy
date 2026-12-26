@@ -514,6 +514,12 @@ const ChatListInternal = React.memo((props: {
             trace?: TraceRow;
         };
         const chromeByTurn = new Map<string, TurnChrome>();
+        /**
+         * A finished turn with work but no final answer keeps its last step
+         * standing for it (the upstream fold's last-step anchor). Earlier
+         * tools still fold; the retained step is excluded from the fold.
+         */
+        const retainedStepByTurn = new Map<string, string>();
         for (const anchorIndex of anchorIndices) {
             const anchor = clustered[anchorIndex];
             const isUserAnchor = anchor.kind === 'user-text';
@@ -635,6 +641,15 @@ const ChatListInternal = React.memo((props: {
                 (node) => node.kind === 'tool-call' || node.kind === 'task-cluster',
             );
             const toolCount = countTurnTools(replies);
+            const finalText = replies.find((node): node is Extract<ChatRowNode, { kind: 'agent-text' }> =>
+                node.kind === 'agent-text' && !node.isThinking && node.text.trim().length > 0);
+            if (settled && hasTraces && finalText === undefined) {
+                // replies are newest-first: the first tool/task node is the
+                // turn's last step, which stands in for the missing answer.
+                const lastStep = replies.find((node) =>
+                    node.kind === 'tool-call' || node.kind === 'task-cluster');
+                if (lastStep) retainedStepByTurn.set(anchorId, lastStep.id);
+            }
             const traces = settled && hasTraces
                 ? { hidden: !shownTurns.has(anchorId), toolCount, onToggle: () => toggleTraces(anchorId) }
                 : undefined;
@@ -691,8 +706,6 @@ const ChatListInternal = React.memo((props: {
             const reason = turnEndMarker?.kind === 'agent-event'
                 ? turnEndMarker.meta?.turnReason
                 : (turnId !== undefined ? turnState.turnEndReasons.get(turnId) : undefined);
-            const finalText = replies.find((node): node is Extract<ChatRowNode, { kind: 'agent-text' }> =>
-                node.kind === 'agent-text' && !node.isThinking && node.text.trim().length > 0);
             summariesBefore.set(start, {
                 kind: 'turn-summary',
                 id: `turn-summary-${anchorId}`,
@@ -713,9 +726,14 @@ const ChatListInternal = React.memo((props: {
             // the conversation itself — never hide it, not even the
             // intermediate messages between tools.
             const hidden: number[] = [];
+            const retainedStepId = retainedStepByTurn.get(anchorId);
             for (let offset = 0; offset < replies.length; offset++) {
                 const node = replies[offset];
                 if (node.kind !== 'tool-call' && node.kind !== 'task-cluster') {
+                    continue;
+                }
+                // The last step stays visible when the turn has no answer.
+                if (node.id === retainedStepId) {
                     continue;
                 }
                 // A question is asking, not reporting: it stays visible.
@@ -780,6 +798,7 @@ const ChatListInternal = React.memo((props: {
             const folded = turn !== undefined
                 && settledTurnIds.has(turn.id)
                 && !shownTurns.has(turn.id)
+                && node.id !== retainedStepByTurn.get(turn.id)
                 && !(node.kind === 'tool-call' && node.tool?.permission?.status === 'pending')
                 && !isDelegatedAgentSpawn(node)
                 && (isIOS ? hiddenWorkIds.has(node.id) : (node.kind === 'tool-call' || node.kind === 'task-cluster'));

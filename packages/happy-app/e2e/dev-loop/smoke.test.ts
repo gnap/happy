@@ -911,13 +911,22 @@ test('turn fold baseline keeps tool-only and running turns from collapsing', asy
     await expect(page.getByText('View traces', { exact: true })).toHaveCount(1);
     await expect(page.getByText('2 tools', { exact: true })).toBeVisible();
     await expect(page.getByTestId('agent-turn-traces')).toHaveAttribute('aria-label', 'View traces, 2 tools');
+    // No final answer: the last step stands for the turn, with the earlier
+    // Bash call still folded behind the trace control.
     await expect(page.getByTestId('tool-call-tool-only-test')).toHaveCount(0);
+    const closedRead = page.getByTestId('tool-call-tool-only-read');
+    await expect(closedRead).toBeVisible();
+    const closedRow = page.getByTestId('agent-turn-row');
+    expect((await closedRow.boundingBox())!.y).toBeLessThan((await closedRead.boundingBox())!.y);
     await screenshot(page, 'turnfold-baseline-web-tool-only-closed');
 
     await page.getByTestId('agent-turn-traces').click();
     await expect(page.getByTestId('agent-turn-traces')).toHaveAttribute('aria-label', 'Hide traces, 2 tools');
     await expect(page.getByTestId('tool-call-tool-only-test')).toBeVisible();
     await expect(page.getByTestId('tool-call-tool-only-read')).toBeVisible();
+    await expect(page.getByTestId('tool-run')).toBeVisible();
+    const openRun = page.getByTestId('tool-run');
+    expect((await page.getByTestId('agent-turn-row').boundingBox())!.y).toBeLessThan((await openRun.boundingBox())!.y);
     await screenshot(page, 'turnfold-baseline-web-tool-only-open');
 
     // A running turn has no fold and its live line stays at the end.
@@ -947,7 +956,9 @@ test('a finished turn still closes when a tool row is stuck running', async ({ c
     await expect(page.getByTestId('live-turn-summary')).toHaveCount(0, { timeout: 60_000 });
     await expect(page.getByTestId('turn-summary')).toHaveCount(3);
     await expect(page.getByText('Completed in 1s', { exact: true })).toBeVisible();
-    await expect(page.getByText('npm test', { exact: true })).toBeHidden();
+    // This turn has no answer, so its last step stays standing for it even
+    // though the stale running marker is still on the row.
+    await expect(page.getByText('npm test', { exact: true })).toBeVisible();
 });
 
 test('a turn running while the App was elsewhere is not drawn as completed', async ({ context, page }) => {

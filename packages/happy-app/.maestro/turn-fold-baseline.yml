@@ -74,9 +74,8 @@ appId: ${APP_ID}
 - assertNotVisible:
     id: "tool-call-baseline-t1"
 - takeScreenshot: "turnfold-baseline-ios-closed-again"
-# Tool-only: no final answer, so the last step is the only thing that could
-# stand for the turn. Its trace control and closing status stay reachable
-# even while the work is folded.
+# Tool-only: no final answer, so the last step stands for the turn while the
+# earlier tool stays folded. Opening the trace control restores the full run.
 - tapOn: "Back|返回"
 - scrollUntilVisible:
     element:
@@ -96,7 +95,19 @@ appId: ${APP_ID}
     id: "agent-turn-traces-count"
 - assertVisible:
     id: "turn-summary"
+- assertVisible:
+    id: "tool-call-tool-only-read"
+- assertNotVisible:
+    id: "tool-call-tool-only-test"
 - takeScreenshot: "turnfold-baseline-ios-tool-only"
+- tapOn:
+    id: "agent-turn-traces"
+- waitForAnimationToEnd
+- assertVisible:
+    id: "tool-call-tool-only-test"
+- assertVisible:
+    id: "tool-call-tool-only-read"
+- takeScreenshot: "turnfold-baseline-ios-tool-only-open"
 # Running: the live turn keeps its running tool and has no fold control.
 - tapOn: "Back|返回"
 - scrollUntilVisible:
