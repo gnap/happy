@@ -262,6 +262,8 @@ appId: ${APP_ID}
     id: "agent-configuration-configuration-event-effort"
 - assertVisible:
     id: "agent-configuration-configuration-event-permissions"
+- assertVisible:
+    id: "agent-configuration-configuration-event-profile"
 - takeScreenshot: "turnfold-baseline-ios-configuration"
 # AgentWire's request_user_input alias renders the question card and stays visible.
 - tapOn: "Back|返回"

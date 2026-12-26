@@ -1116,6 +1116,7 @@ test('configuration changes render as notices before the answer', async ({ conte
     await expect(page.getByTestId('agent-configuration-configuration-event-model')).toHaveText('Model Sonnet → Opus');
     await expect(page.getByTestId('agent-configuration-configuration-event-effort')).toHaveText('Effort Medium → High');
     await expect(page.getByTestId('agent-configuration-configuration-event-permissions')).toHaveText('Permissions Default → Yolo');
+    await expect(page.getByTestId('agent-configuration-configuration-event-profile')).toHaveText('Profile Anthropic (Default) → DeepSeek (Reasoner)');
     await screenshot(page, 'turnfold-baseline-web-configuration');
 });
 

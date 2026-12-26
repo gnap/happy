@@ -134,7 +134,7 @@ const agentEventSchema = z.discriminatedUnion('type', [z.object({
 }), z.object({
     type: z.literal('configuration'),
     changes: z.array(z.object({
-        field: z.enum(['model', 'effort', 'permissions', 'provider', 'account', 'speed']),
+        field: z.enum(['model', 'effort', 'permissions', 'profile', 'provider', 'account', 'speed']),
         before: z.string().optional(),
         after: z.string().optional(),
     })),
@@ -332,7 +332,7 @@ const sessionSafeguardEventSchema = z.object({
 const sessionConfigurationEventSchema = z.object({
     t: z.literal('configuration'),
     changes: z.array(z.object({
-        field: z.enum(['model', 'effort', 'permissions', 'provider', 'account', 'speed']),
+        field: z.enum(['model', 'effort', 'permissions', 'profile', 'provider', 'account', 'speed']),
         before: z.string().optional(),
         after: z.string().optional(),
     })).min(1),

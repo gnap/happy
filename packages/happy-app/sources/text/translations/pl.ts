@@ -365,6 +365,7 @@ export const pl: TranslationStructure = {
             model: ({ before, after }: { before: string; after: string }) => `Model ${before} → ${after}`,
             effort: ({ before, after }: { before: string; after: string }) => `Wysiłek ${before} → ${after}`,
             permissions: ({ before, after }: { before: string; after: string }) => `Uprawnienia ${before} → ${after}`,
+            profile: ({ before, after }: { before: string; after: string }) => `Profil ${before} → ${after}`,
         },
         subagents: "Subagenci",
         subagentStream: "Subagent",

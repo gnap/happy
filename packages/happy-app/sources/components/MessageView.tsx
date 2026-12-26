@@ -13,7 +13,7 @@ import { AgentEvent } from "@/sync/typesRaw";
 import { sync } from '@/sync/sync';
 import * as Clipboard from 'expo-clipboard';
 import { Option } from './markdown/MarkdownView';
-import { useOutboxEntry, storage } from "@/sync/storage";
+import { useOutboxEntry, useSetting, storage } from "@/sync/storage";
 import { Ionicons } from '@expo/vector-icons';
 import { useRouter } from 'expo-router';
 import { encodeFilePathParam } from '@/utils/filePathParam';
@@ -23,6 +23,7 @@ import { captureRef } from 'react-native-view-shot';
 import { codeBlockTouchedRecently } from './markdown/codeSelection';
 import { hapticsLight } from './haptics';
 import { getAvailablePermissionModes } from './modelModeOptions';
+import { getBuiltInProfile } from '@/sync/profileUtils';
 import { Modal } from '@/modal';
 import { AttachmentPreviewModal, attachmentIcon, formatAttachmentSize, isImageAttachment } from './AttachmentPreviewModal';
 import {
@@ -475,6 +476,7 @@ function AgentEventBlock(props: {
   failureSwitchTarget?: FailureSwitchTarget | null;
 }) {
   const { theme } = useUnistyles();
+  const profiles = useSetting('profiles');
   const failureText = props.event.type === 'message' && isFailureMessageText(props.event.message)
     ? props.event.message
     : null;
@@ -589,6 +591,11 @@ function AgentEventBlock(props: {
     const permissionModes = getAvailablePermissionModes(props.metadata?.flavor, props.metadata, t);
     const permissionLabel = (value: string) =>
       permissionModes.find((option) => option.key === value)?.name ?? value;
+    const profileLabel = (value: string) => {
+      if (!value) return t('agentInput.profile.none');
+      const profile = profiles.find((candidate) => candidate.id === value) ?? getBuiltInProfile(value);
+      return profile?.name ?? value;
+    };
     return (
       <View testID={`agent-configuration-${props.messageId}`} style={styles.agentEventContainer}>
         {props.event.changes.map((change, index) => {
@@ -603,7 +610,12 @@ function AgentEventBlock(props: {
                     before: permissionLabel(before),
                     after: permissionLabel(after),
                   })
-                : `${before} → ${after}`;
+                : change.field === 'profile'
+                  ? t('session.configuration.profile', {
+                      before: profileLabel(before),
+                      after: profileLabel(after),
+                    })
+                  : `${before} → ${after}`;
           return (
             <Text
               key={`${change.field}-${index}`}

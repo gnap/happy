@@ -353,6 +353,7 @@ export const en = {
             model: ({ before, after }: { before: string; after: string }) => `Model ${before} → ${after}`,
             effort: ({ before, after }: { before: string; after: string }) => `Effort ${before} → ${after}`,
             permissions: ({ before, after }: { before: string; after: string }) => `Permissions ${before} → ${after}`,
+            profile: ({ before, after }: { before: string; after: string }) => `Profile ${before} → ${after}`,
         },
         subagents: "Sub-agents",
         subagentStream: "Sub-agent",

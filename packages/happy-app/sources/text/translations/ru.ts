@@ -492,6 +492,7 @@ export const ru: TranslationStructure = {
             model: ({ before, after }: { before: string; after: string }) => `Модель ${before} → ${after}`,
             effort: ({ before, after }: { before: string; after: string }) => `Уровень усилий ${before} → ${after}`,
             permissions: ({ before, after }: { before: string; after: string }) => `Права ${before} → ${after}`,
+            profile: ({ before, after }: { before: string; after: string }) => `Профиль ${before} → ${after}`,
         },
         subagents: "Субагенты",
         subagentStream: "Субагент",

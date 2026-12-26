@@ -355,6 +355,7 @@ export const zhHant: TranslationStructure = {
             model: ({ before, after }: { before: string; after: string }) => `模型 ${before} → ${after}`,
             effort: ({ before, after }: { before: string; after: string }) => `推理強度 ${before} → ${after}`,
             permissions: ({ before, after }: { before: string; after: string }) => `權限 ${before} → ${after}`,
+            profile: ({ before, after }: { before: string; after: string }) => `設定檔 ${before} → ${after}`,
         },
         subagents: "子代理",
         subagentStream: "子代理",

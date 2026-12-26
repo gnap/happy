@@ -490,6 +490,7 @@ export const ja: TranslationStructure = {
             model: ({ before, after }: { before: string; after: string }) => `モデル ${before} → ${after}`,
             effort: ({ before, after }: { before: string; after: string }) => `推論強度 ${before} → ${after}`,
             permissions: ({ before, after }: { before: string; after: string }) => `権限 ${before} → ${after}`,
+            profile: ({ before, after }: { before: string; after: string }) => `プロファイル ${before} → ${after}`,
         },
         subagents: "サブエージェント",
         subagentStream: "サブエージェント",

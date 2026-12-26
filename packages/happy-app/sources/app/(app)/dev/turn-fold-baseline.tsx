@@ -236,6 +236,7 @@ const configurationMessages: Message[] = [
                 { field: 'model', before: 'Sonnet', after: 'Opus' },
                 { field: 'effort', before: 'Medium', after: 'High' },
                 { field: 'permissions', before: 'default', after: 'bypassPermissions' },
+                { field: 'profile', before: 'anthropic', after: 'deepseek' },
             ],
         },
     },

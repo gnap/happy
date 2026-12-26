@@ -598,9 +598,10 @@ tool-only turn 未保留最后 step、iOS settled turn 缺状态行/copy、trace
   出现，实际 ToolView 与 detail registry 未注册，导致视图缺失。新增 `/dev/turn-fold-baseline?state=question`
   fixture、Web 测试与 iOS baseline 断言。
 - 对齐 configuration 变更通知：session protocol 新增 `configuration` 事件（`changes` 含
-  `field` / `before` / `after`）；CLI `handleUserMessage` 在模型 / effort / 权限变化时、发送
-  reply 前发出通知；App normalizer 归一化为 `agent-event`，`MessageView` 按编译进 metadata 的
-  operatingModes 解析权限名称并渲染为可见通知行（不随 turn 折叠）。新增 mapper/integration、
+  `field` / `before` / `after`）；CLI `handleUserMessage` 在 profile / 模型 / effort / 权限变化时、
+  发送 reply 前发出通知；App normalizer 归一化为 `agent-event`，`MessageView` 按编译进 metadata 的
+  operatingModes 解析权限名称、按本地 profiles/built-in profiles 解析 profile 名称，并渲染为可见
+  通知行（不随 turn 折叠）。新增 mapper/integration、
   typesRaw 测试以及 `/dev/turn-fold-baseline?state=configuration` fixture，Web Playwright 与
   iOS baseline Maestro 追加断言及截图。
 - 对齐结构化工具详情：新增 `ReadViewFull` / `SearchViewFull` 与 `toolResultParsing.ts`，
