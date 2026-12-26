@@ -316,6 +316,8 @@ export const it: TranslationStructure = {
         displayDescription: 'Controlla layout e spaziatura',
         inlineToolCalls: 'Chiamate strumenti inline',
         inlineToolCallsDescription: 'Mostra le chiamate agli strumenti direttamente nei messaggi di chat',
+        groupToolCalls: 'Raggruppa le chiamate agli strumenti',
+        groupToolCallsDescription: 'Mostra una serie di chiamate su una riga; disattivalo per visualizzare ogni chiamata separatamente',
         expandTodoLists: 'Espandi liste di attività',
         expandTodoListsDescription: 'Mostra tutte le attività invece dei soli cambiamenti',
         showLineNumbersInDiffs: 'Mostra numeri di riga nelle differenze',

@@ -319,6 +319,8 @@ export const ja: TranslationStructure = {
         displayDescription: 'レイアウトと間隔を調整',
         inlineToolCalls: 'ツール呼び出しをインライン表示',
         inlineToolCallsDescription: 'チャットメッセージ内にツール呼び出しを直接表示',
+        groupToolCalls: 'ツール呼び出しをグループ化',
+        groupToolCallsDescription: '連続するツール呼び出しを1行にまとめます。オフにすると各呼び出しを個別に表示します',
         expandTodoLists: 'Todoリストを展開',
         expandTodoListsDescription: '変更点だけでなくすべてのTodoを表示',
         showLineNumbersInDiffs: '差分に行番号を表示',

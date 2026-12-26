@@ -182,6 +182,8 @@ export const en = {
         displayDescription: 'Control layout and spacing',
         inlineToolCalls: 'Inline Tool Calls',
         inlineToolCallsDescription: 'Display tool calls directly in chat messages',
+        groupToolCalls: 'Group Tool Calls',
+        groupToolCallsDescription: 'Show a run of tool calls as one line; turn off to show every call separately',
         expandTodoLists: 'Expand Todo Lists',
         expandTodoListsDescription: 'Show all todos instead of just changes',
         showLineNumbersInDiffs: 'Show Line Numbers in Diffs',

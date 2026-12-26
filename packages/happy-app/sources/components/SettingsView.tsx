@@ -371,6 +371,7 @@ export const SettingsView = React.memo(function SettingsView() {
                     onPress={() => router.push('/settings/account')}
                 />
                 <Item
+                    testID="settings-appearance"
                     title={t('settings.appearance')}
                     subtitle={t('settings.appearanceSubtitle')}
                     icon={<Ionicons name="color-palette-outline" size={29} color="#5856D6" />}

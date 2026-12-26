@@ -185,6 +185,8 @@ export const zhHans: TranslationStructure = {
         displayDescription: '控制布局和间距',
         inlineToolCalls: '内联工具调用',
         inlineToolCallsDescription: '在聊天消息中直接显示工具调用',
+        groupToolCalls: '合并工具调用',
+        groupToolCallsDescription: '将一组工具调用显示为一行；关闭后逐条显示每次调用',
         expandTodoLists: '展开待办列表',
         expandTodoListsDescription: '显示所有待办事项而不仅仅是变更',
         showLineNumbersInDiffs: '在差异中显示行号',

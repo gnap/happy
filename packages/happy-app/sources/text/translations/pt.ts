@@ -183,6 +183,8 @@ export const pt: TranslationStructure = {
         displayDescription: 'Controle layout e espaçamento',
         inlineToolCalls: 'Chamadas de ferramentas inline',
         inlineToolCallsDescription: 'Exibir chamadas de ferramentas diretamente nas mensagens do chat',
+        groupToolCalls: 'Agrupar chamadas de ferramentas',
+        groupToolCallsDescription: 'Mostrar uma sequência de chamadas em uma linha; desative para exibir cada chamada separadamente',
         expandTodoLists: 'Expandir listas de tarefas',
         expandTodoListsDescription: 'Mostrar todas as tarefas em vez de apenas as mudanças',
         showLineNumbersInDiffs: 'Mostrar números de linha nos diffs',

@@ -153,6 +153,8 @@ export const ru: TranslationStructure = {
         displayDescription: 'Управление макетом и интервалами',
         inlineToolCalls: 'Встроенные вызовы инструментов',
         inlineToolCallsDescription: 'Отображать вызовы инструментов прямо в сообщениях чата',
+        groupToolCalls: 'Группировать вызовы инструментов',
+        groupToolCallsDescription: 'Показывать серию вызовов одной строкой; отключите, чтобы видеть каждый вызов отдельно',
         expandTodoLists: 'Развернуть списки задач',
         expandTodoListsDescription: 'Показывать все задачи вместо только изменений',
         showLineNumbersInDiffs: 'Показывать номера строк в различиях',

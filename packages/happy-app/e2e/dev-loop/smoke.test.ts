@@ -983,6 +983,44 @@ test('turn fold baseline keeps tool-only and running turns from collapsing', asy
     await expect(page.getByTestId('agent-message-block-plain-answer')).toBeVisible();
 });
 
+test('turning off Group Tool Calls lists every tool call separately', async ({ context, page }) => {
+    await page.setViewportSize({ width: 1400, height: 900 });
+    await seedIsolatedAuth(context);
+
+    await page.goto('/settings/appearance');
+    const toggle = page.getByTestId('settings-appearance-group-tool-calls');
+    await expect(toggle).toBeVisible({ timeout: 60_000 });
+    await toggle.click();
+    await expect(page.getByText('Group Tool Calls', { exact: true })).toBeVisible();
+
+    // Running: no grouped summary line; every ended and live call is a row.
+    await page.goto('/dev/turn-fold-baseline?state=running');
+    await expect(page.getByTestId('live-turn-summary')).toBeVisible({ timeout: 60_000 });
+    await expect(page.getByTestId('tool-section-summary')).toHaveCount(0);
+    await expect(page.getByTestId('tool-run')).toHaveCount(0);
+    for (const id of [
+        'tool-call-running-read',
+        'tool-call-running-bash',
+        'tool-call-running-test',
+        'tool-call-running-live-read',
+    ]) {
+        await expect(page.getByTestId(id)).toBeVisible();
+    }
+    await screenshot(page, 'turnfold-baseline-web-running-ungrouped');
+
+    // Closed Desktop still folds all work; opening brings every call back individually.
+    await page.goto('/dev/turn-fold-baseline');
+    await expect(page.getByTestId('agent-turn-traces')).toBeVisible({ timeout: 60_000 });
+    await expect(page.getByTestId('tool-call-baseline-t2')).toHaveCount(0);
+    await page.getByTestId('agent-turn-traces').click();
+    await expect(page.getByTestId('tool-call-baseline-t1')).toBeVisible();
+    await expect(page.getByTestId('tool-call-baseline-t2')).toBeVisible();
+    await expect(page.getByTestId('tool-call-baseline-t3')).toBeVisible();
+    await expect(page.getByTestId('tool-run')).toHaveCount(0);
+    await expect(page.getByTestId('tool-section-summary')).toHaveCount(0);
+    await screenshot(page, 'turnfold-baseline-web-open-ungrouped');
+});
+
 test('turn fold failure actions map context overflow to New chat', async ({ context, page }) => {
     await page.setViewportSize({ width: 1400, height: 900 });
     await seedIsolatedAuth(context);

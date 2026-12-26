@@ -194,6 +194,8 @@ export const pl: TranslationStructure = {
         displayDescription: 'Kontroluj układ i odstępy',
         inlineToolCalls: 'Wbudowane wywołania narzędzi',
         inlineToolCallsDescription: 'Wyświetlaj wywołania narzędzi bezpośrednio w wiadomościach czatu',
+        groupToolCalls: 'Grupuj wywołania narzędzi',
+        groupToolCallsDescription: 'Pokazuj serię wywołań w jednej linii; wyłącz, aby wyświetlić każde wywołanie osobno',
         expandTodoLists: 'Rozwiń listy zadań',
         expandTodoListsDescription: 'Pokazuj wszystkie zadania zamiast tylko zmian',
         showLineNumbersInDiffs: 'Pokaż numery linii w różnicach',

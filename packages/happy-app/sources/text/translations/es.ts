@@ -183,6 +183,8 @@ export const es: TranslationStructure = {
         displayDescription: 'Controla diseño y espaciado',
         inlineToolCalls: 'Llamadas a herramientas en línea',
         inlineToolCallsDescription: 'Mostrar llamadas a herramientas directamente en mensajes de chat',
+        groupToolCalls: 'Agrupar llamadas a herramientas',
+        groupToolCallsDescription: 'Mostrar una secuencia de llamadas como una sola línea; desactívalo para ver cada llamada por separado',
         expandTodoLists: 'Expandir listas de tareas',
         expandTodoListsDescription: 'Mostrar todas las tareas en lugar de solo cambios',
         showLineNumbersInDiffs: 'Mostrar números de línea en diferencias',

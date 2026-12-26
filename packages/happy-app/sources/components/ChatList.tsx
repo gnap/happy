@@ -1,5 +1,5 @@
 import * as React from 'react';
-import { useSessionMessages } from "@/sync/storage";
+import { useLocalSetting, useSessionMessages } from "@/sync/storage";
 import { log } from "@/log";
 import { ActivityIndicator, FlatList, Keyboard, NativeScrollEvent, NativeSyntheticEvent, Platform, Pressable, Text, View } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
@@ -25,6 +25,7 @@ import { AgentTurnRow } from './AgentTurnRow';
 import { TraceToggle } from './TraceToggle';
 import { usageTotalTokens } from '@/utils/tokenCount';
 import { formatToolSectionDuration, toolSectionDurationMs, toolSectionKinds } from '@/utils/toolSectionSummary';
+import { keepsClosedToolResult } from '@/utils/turnFoldPolicy';
 import { t } from '@/text';
 import { Typography } from '@/constants/Typography';
 import { useRouter } from 'expo-router';
@@ -386,6 +387,7 @@ const ChatListInternal = React.memo((props: {
     onFailureNewChat?: (failure: FailureActionContext) => void,
 }) => {
     useChatFrameProbe(props.sessionId);
+    const groupToolCalls = useLocalSetting('groupToolCalls');
     const { theme } = useUnistyles();
     const composerInset = React.useContext(ComposerInsetContext);
     const flatListRef = useRef<FlatList<ChatRow>>(null);
@@ -606,6 +608,8 @@ const ChatListInternal = React.memo((props: {
             anchorId: string;
             header?: AgentTurnRowNode;
             trace?: TraceRow;
+            /** iOS closed: place the trace directly above the final answer/last step anchor. */
+            traceAfterId?: string;
         };
         const chromeByTurn = new Map<string, TurnChrome>();
         const failurePrompts = new Map<string, Extract<Message, { kind: 'user-text' }> | null>();
@@ -817,7 +821,16 @@ const ChatListInternal = React.memo((props: {
                 };
             }
             if (header || trace) {
-                chromeByTurn.set(anchorId, { anchorIndex, anchorId, ...(header ? { header } : {}), ...(trace ? { trace } : {}) });
+                const traceAfterId = isIOS && trace?.hidden
+                    ? (finalText?.id ?? retainedStepByTurn.get(anchorId))
+                    : undefined;
+                chromeByTurn.set(anchorId, {
+                    anchorIndex,
+                    anchorId,
+                    ...(header ? { header } : {}),
+                    ...(trace ? { trace } : {}),
+                    ...(trace && traceAfterId ? { traceAfterId } : {}),
+                });
             }
             if (!settled) continue;
 
@@ -874,6 +887,14 @@ const ChatListInternal = React.memo((props: {
                 }
                 // The last step stays visible when the turn has no answer.
                 if (node.id === retainedStepId) {
+                    continue;
+                }
+                // Ungrouped iOS follows `tool.isResult`: file_diff/result steps (our
+                // file-edit tools) stay standing after the turn folds. Grouped mode folds
+                // them with their section, and Desktop keeps folding them as work.
+                if (!groupToolCalls
+                    && node.kind === 'tool-call'
+                    && keepsClosedToolResult(node.tool.name)) {
                     continue;
                 }
                 // A question is asking, not reporting: it stays visible.
@@ -951,7 +972,8 @@ const ChatListInternal = React.memo((props: {
             ordered.push({ node, ...(turn ? { turnId: turn.id } : {}) });
         });
 
-        // Consecutive tool calls become one capped, internally scrolling run.
+        // Consecutive tool calls become one capped, internally scrolling run
+        // unless the reader turned grouping off.
         const out: ChatRow[] = [];
         let run: ChatRow[] = [];
         /** Turns that already have a newer agent-owned row in the newest-first walk. */
@@ -987,7 +1009,7 @@ const ChatListInternal = React.memo((props: {
             run = [];
         };
         for (const row of ordered) {
-            if (row.node.kind === 'tool-call') {
+            if (groupToolCalls && row.node.kind === 'tool-call') {
                 run.push(row);
                 continue;
             }
@@ -1038,11 +1060,16 @@ const ChatListInternal = React.memo((props: {
         const rowsWithChrome = [...visibleRows];
         for (const chrome of chromeByTurn.values()) {
             let targetIndex = -1;
-            for (let i = rowsWithChrome.length - 1; i >= 0; i--) {
-                const row = rowsWithChrome[i];
-                if (row.turnId === chrome.anchorId && isAgentOwnedRow(row.node)) {
-                    targetIndex = i;
-                    break;
+            if (chrome.traceAfterId) {
+                targetIndex = rowsWithChrome.findIndex((row) => row.node.id === chrome.traceAfterId);
+            }
+            if (targetIndex < 0) {
+                for (let i = rowsWithChrome.length - 1; i >= 0; i--) {
+                    const row = rowsWithChrome[i];
+                    if (row.turnId === chrome.anchorId && isAgentOwnedRow(row.node)) {
+                        targetIndex = i;
+                        break;
+                    }
                 }
             }
             let insertAt = targetIndex >= 0 ? targetIndex + 1 : -1;
@@ -1067,7 +1094,7 @@ const ChatListInternal = React.memo((props: {
         // The prompt-state events name which sends are still waiting; a bare queue depth with
         // no matching message is not enough to draw a queued bubble of its own.
         return { rows: rowsWithChrome, liveTurn, queuedPromptIds: pendingIds, queuedPrompts, failurePrompts };
-    }, [props.messages, clusterOptions, props.working, shownTurns, settleTick]);
+    }, [props.messages, clusterOptions, props.working, shownTurns, settleTick, groupToolCalls]);
     const rows = view.rows;
     const liveTurn = view.liveTurn;
 

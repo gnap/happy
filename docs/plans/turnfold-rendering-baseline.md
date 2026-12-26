@@ -18,7 +18,11 @@ usage rollup；iOS 按官方 iOS `TraceLayout` 保持 `View traces · N tools`�
 显示汇总行；用户通过 View traces 打开的 settled turn 按官方 opened 语义取消分组，所有调用
 逐条显示。
 随后映射 failure 卡片动作：默认 `Retry`（重发失败 turn 的起始 prompt），context 溢出显示
-`New chat`（带原 prompt 与 machine/path 跳转 `/new`），动作后卡片记录 `Retried` / `Handled`。
+`New chat`（带原 prompt 与 machine/path 跳转 `/new`），动作后卡片记录 `Retried` / `Handled`，
+并将 resolution 持久化到本机 MMKV。
+另加入官方 iOS 同形的 Appearance › Group Tool Calls 开关（默认开）：关闭后不再生成
+tool section，running 显示每次调用；iOS closed 保留 file_diff/编辑类 result 并在最终回答前
+放置 trace 控制；Web/Desktop 保持官方 Desktop 的 closed 折叠策略，但运行中/展开后逐条显示。
 其余差异仍按后续排期；本文既是当前验收基准，也是后续对齐官方 `TurnFold` 的差异清单。**
 
 相关文档：`docs/plans/happy-harness-parity.md`、`docs/upstream-visual-reference.md`、
@@ -232,7 +236,8 @@ PATH="$JAVA_HOME/bin:$PATH" \
 |---|---|---|---|---|---|
 | closed 隐藏 tool work | 是 | 是 | 是 | 是 | 一致 |
 | closed 中间 assistant 文本 | **隐藏**（只留最终回答） | **保留全部回复** | 保留全部回复 | 隐藏（只留最终回答） | 已按平台决定并对齐（iOS 跟官方 iOS，Web/Desktop 跟官方 Desktop） |
-| file edit 折叠 | ungrouped 保留；grouped 折叠 | 折叠 | 折叠（含 Edit/file_diff） | 折叠（含 Edit/file_diff） | 已决定统一折叠（官方 Desktop + iOS 默认 grouped）；无 ungrouped 模式 |
+| file edit 折叠 | ungrouped 保留；grouped 折叠 | 折叠 | 折叠（含 Edit/file_diff） | grouped 折叠；ungrouped 保留编辑类 result | 默认 grouped 对齐；Appearance › Group Tool Calls 关闭后 iOS 按上游 `tool.isResult` 保留，Desktop 保持折叠 |
+| Group tool calls | 默认开，可关闭；关闭后每调用一行 | 参考实现无设置，按内容折叠 | 默认开；关闭后不会生成 tool-run 汇总，running/open 逐条显示 | 同左；closed ungrouped 保留 file_diff 并把 trace 放在最终回答/最后 step 之前 | 已实现并双端验证 |
 | trace 控制文案 | `View traces` + `N tools` | `View traces` + `N tools · X tokens` | `View traces` + `N tools · X tokens` | `View traces` + `N tools` | 双端按官方差异对齐（Desktop token 来自 turn-end usage rollup） |
 | trace 控制位置（closed） | 最终回答之前 | 首个 agent-owned 行 meta | 首个可见 agent-owned 行上方（中间 prose 保留） | 最终回答之前（中间 prose 折叠后首个可见行即最终回答） | 双端均已对齐 |
 | trace 控制位置（open） | 首个 step 之前 | 首个 agent-owned 行 | 首个可见 agent-owned 行上方（tool-first 时即首个 tool 前） | 同左 | tool-first 场景对齐 |
@@ -291,8 +296,9 @@ token 总数的决定（2026-12-26）：
 
 剩余差异：
 
-1. **ungrouped 模式**：当前没有 Group tool calls 设置；若未来增加开关，需要按官方 iOS
-   ungrouped 保留 `file_diff`，并允许用户在 grouped/ungrouped 间切换。
+1. **ungrouped 模式**：已完成 Appearance › Group Tool Calls 设置，默认 grouped；关闭后按
+   官方 iOS 保留 file_diff/编辑类 result、running 逐条显示且无 section 汇总；Desktop 仍按
+   官方 Desktop 在 closed 折叠工具。
 2. **legacy failure 协议限制**：当前 session envelope 只有 `Error:` 文本，没有 typed
    `kind`/`resolution`；因此动作类型靠文本分类（context 溢出识别），Retry 通过重发失败
    turn 的起始 prompt 实现（会产生新的用户消息）。`retried` / `handled` resolution 已按

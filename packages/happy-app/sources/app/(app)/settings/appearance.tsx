@@ -33,6 +33,7 @@ export default function AppearanceSettingsScreen() {
     const [compactSessionView, setCompactSessionView] = useSettingMutable('compactSessionView');
     const [sessionListGrouping, setSessionListGrouping] = useSettingMutable('sessionListGrouping');
     const [themePreference, setThemePreference] = useLocalSettingMutable('themePreference');
+    const [groupToolCalls, setGroupToolCalls] = useLocalSettingMutable('groupToolCalls');
     const [preferredLanguage] = useSettingMutable('preferredLanguage');
     
     // Ensure we have a valid style for display, defaulting to gradient for unknown values
@@ -148,6 +149,18 @@ export default function AppearanceSettingsScreen() {
                         <Switch
                             value={viewInline}
                             onValueChange={setViewInline}
+                        />
+                    }
+                />
+                <Item
+                    title={t('settingsAppearance.groupToolCalls')}
+                    subtitle={t('settingsAppearance.groupToolCallsDescription')}
+                    icon={<Ionicons name="git-merge-outline" size={29} color="#5856D6" />}
+                    rightElement={
+                        <Switch
+                            testID="settings-appearance-group-tool-calls"
+                            value={groupToolCalls}
+                            onValueChange={setGroupToolCalls}
                         />
                     }
                 />

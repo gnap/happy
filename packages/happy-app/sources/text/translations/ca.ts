@@ -183,6 +183,8 @@ export const ca: TranslationStructure = {
         displayDescription: 'Controla la disposició i l\'espaiat',
         inlineToolCalls: 'Crides d\'eines en línia',
         inlineToolCallsDescription: 'Mostra les crides d\'eines directament als missatges de xat',
+        groupToolCalls: 'Agrupa les crides d\'eines',
+        groupToolCallsDescription: 'Mostra una seqüència de crides en una sola línia; desactiva-ho per veure cada crida per separat',
         expandTodoLists: 'Expandeix les llistes de tasques',
         expandTodoListsDescription: 'Mostra totes les tasques en lloc de només els canvis',
         showLineNumbersInDiffs: 'Mostra els números de línia a les diferències',
