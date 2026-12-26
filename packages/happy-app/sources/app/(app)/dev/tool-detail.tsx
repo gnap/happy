@@ -79,6 +79,34 @@ const fixtures: Record<string, ToolCall> = {
         description: null,
         result: { path: 'Cache.swift', replacements: 1 },
     },
+    'apply-patch': {
+        name: 'apply_patch',
+        callId: 'fixture-apply-patch-1',
+        state: 'completed',
+        input: {
+            patch: [
+                '*** Begin Patch',
+                '*** Update File: src/a.ts',
+                '@@',
+                '-old',
+                '+new',
+                '*** Add File: src/b.ts',
+                '+one',
+                '+two',
+                '*** End Patch',
+            ].join('\n'),
+        },
+        createdAt: now - 3_000,
+        startedAt: now - 2_900,
+        completedAt: now - 2_000,
+        description: null,
+        result: {
+            files: [
+                { path: 'src/a.ts', action: 'update' },
+                { path: 'src/b.ts', action: 'add' },
+            ],
+        },
+    },
     'view-image': {
         name: 'view_image',
         callId: 'fixture-view-image-1',

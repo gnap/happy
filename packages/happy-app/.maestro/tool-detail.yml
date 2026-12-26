@@ -124,6 +124,25 @@ appId: ${APP_ID}
 - assertVisible:
     id: "search-tool-found"
 - takeScreenshot: "tool-detail-search-files"
+# Codex-surface apply_patch renders per-file diffs.
+- tapOn: "Back|返回"
+- scrollUntilVisible:
+    element:
+      id: "dev-tool-detail-apply-patch"
+    direction: DOWN
+    timeout: 60000
+- tapOn:
+    id: "dev-tool-detail-apply-patch"
+- extendedWaitUntil:
+    visible:
+      id: "apply-patch-full"
+    timeout: 30000
+- waitForAnimationToEnd
+- assertVisible:
+    id: "apply-patch-file-0"
+- assertVisible:
+    id: "apply-patch-diff-0"
+- takeScreenshot: "tool-detail-apply-patch"
 # Codex-surface view_image renders the image and its file facts.
 - tapOn: "Back|返回"
 - scrollUntilVisible:

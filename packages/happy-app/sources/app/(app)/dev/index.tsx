@@ -505,6 +505,13 @@ export default function DevScreen() {
                     testID="dev-tool-detail-edit-file"
                 />
                 <Item
+                    title="Tool Detail: apply_patch"
+                    subtitle="Codex-surface freeform patch as per-file diffs"
+                    icon={<Ionicons name="git-compare-outline" size={28} color="#007AFF" />}
+                    onPress={() => router.push('/dev/tool-detail?kind=apply-patch')}
+                    testID="dev-tool-detail-apply-patch"
+                />
+                <Item
                     title="Tool Detail: view_image"
                     subtitle="Codex-surface image preview with file facts"
                     icon={<Ionicons name="image-outline" size={28} color="#007AFF" />}

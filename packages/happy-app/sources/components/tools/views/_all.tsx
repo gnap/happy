@@ -32,6 +32,7 @@ import { ScheduleWakeupView } from './ScheduleWakeupView';
 import { ReadViewFull } from './ReadViewFull';
 import { SearchViewFull } from './SearchViewFull';
 import { ViewImageFull } from './ViewImageFull';
+import { ApplyPatchFull } from './ApplyPatchFull';
 
 export type ToolViewProps = {
     tool: ToolCall;
@@ -101,6 +102,7 @@ export const toolFullViewRegistry: Record<string, ToolViewComponent> = {
     grep: SearchViewFull,
     LS: SearchViewFull,
     MultiEdit: MultiEditViewFull,
+    apply_patch: ApplyPatchFull,
     view_image: ViewImageFull,
     CodexDiff: CodexDiffView,
     // The answer is the content: on the message page there is no card header to carry it, and the
