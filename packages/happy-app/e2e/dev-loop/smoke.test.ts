@@ -1071,22 +1071,33 @@ test('a turn running while the App was elsewhere is not drawn as completed', asy
     await screenshot(page, 'chat-turns-background-running');
 });
 
-test('a turn whose prompt is outside the window still closes and keeps height', async ({ context, page }) => {
+test('a turn whose prompt is outside the window folds behind its trace control', async ({ context, page }) => {
     await seedIsolatedAuth(context);
     await page.goto('/dev/chat-turns?orphan=1');
 
     // The prompt is older than the loaded window, so the duration is unknown
-    // — but the durable turn-end still closes the turn.
+    // — but the durable turn-end still closes the turn and synthesizes the
+    // orphan turn for folding.
     await expect(page.getByTestId('live-turn-summary')).toHaveCount(0, { timeout: 60_000 });
     await expect(page.getByTestId('turn-summary')).toHaveCount(1);
     await expect(page.getByText('Completed', { exact: true })).toBeVisible();
 
-    // A history run keeps its full height, so the list can still page; only a
-    // running turn's run is clipped.
+    const turnRow = page.getByTestId('agent-turn-row');
+    await expect(turnRow).toBeVisible();
+    await expect(page.getByTestId('tool-message-orphan-tool-0')).toBeVisible();
+    await expect(page.getByTestId('tool-message-orphan-tool-23')).toHaveCount(0);
+    await turnRow.hover();
+    await expect(page.getByTestId('agent-turn-traces-count')).toHaveText('24 tools');
+    await expect(page.getByTestId('agent-turn-traces')).toHaveAttribute('aria-label', 'View traces, 24 tools');
+
+    // Opening the trace restores every call; a history run keeps its full
+    // height, so the list can still page and nothing is clipped.
+    await page.getByTestId('agent-turn-traces').click();
     const run = page.getByTestId('tool-run');
     const runBox = await run.boundingBox();
     expect(runBox).not.toBeNull();
     expect(Math.round(runBox!.height)).toBeGreaterThan(500);
+    await expect(page.getByTestId('tool-section-summary')).toHaveCount(0);
     await expect(page.getByText('None earlier calls', { exact: true })).toHaveCount(0);
 });
 

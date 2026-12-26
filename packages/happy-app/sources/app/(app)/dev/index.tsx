@@ -361,6 +361,13 @@ export default function DevScreen() {
                     testID="dev-chat-turns"
                 />
                 <Item
+                    title="Orphan Turn History"
+                    subtitle="Turn whose prompt fell outside the loaded window"
+                    icon={<Ionicons name="layers-outline" size={28} color="#5856D6" />}
+                    onPress={() => router.push('/dev/chat-turns?orphan=1')}
+                    testID="dev-chat-turns-orphan"
+                />
+                <Item
                     title="TurnFold Baseline"
                     subtitle="Finished turn with tools, intermediate prose and a final answer"
                     icon={<Ionicons name="layers-outline" size={28} color="#5856D6" />}

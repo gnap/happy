@@ -560,8 +560,20 @@ const ChatListInternal = React.memo((props: {
             independentTurnStarts.push(turnStartIndex);
         }
         const anchorIndices = [...userIndices, ...independentTurnStarts].sort((a, b) => a - b);
+        /**
+         * A loaded window can start mid-turn: older tool entries have no prompt
+         * anchor above them because the prompt fell outside the page. Give that
+         * tail a synthetic anchor at the end so its turn-end marker still folds
+         * and reports the work, with the last step standing when no answer was
+         * loaded. It is intentionally not a user prompt: no bubble is drawn.
+         */
+        const ORPHAN_TURN_ID = 'orphan-turn';
+        if (clustered.length > 0 && (anchorIndices.length === 0 || anchorIndices[anchorIndices.length - 1] < clustered.length - 1)) {
+            anchorIndices.push(clustered.length);
+        }
         /** The origin a turn's identity row marks: an injected start, or a peer/cron user turn. */
-        const anchorOriginOf = (node: ChatRowNode): string | undefined => {
+        const anchorOriginOf = (node: ChatRowNode | undefined): string | undefined => {
+            if (!node) return undefined;
             if (node.kind === 'agent-event' && node.event.type === 'turn-start') {
                 return node.event.origin;
             }
@@ -570,7 +582,8 @@ const ChatListInternal = React.memo((props: {
             }
             return undefined;
         };
-        const anchorKeyOf = (node: ChatRowNode, index: number): string => {
+        const anchorKeyOf = (node: ChatRowNode | undefined, index: number): string => {
+            if (!node || index === clustered.length) return ORPHAN_TURN_ID;
             if (node.kind === 'user-text') return node.id;
             if (node.kind === 'agent-event' && node.event.type === 'turn-start') {
                 return node.event.turn || node.id;
@@ -621,9 +634,10 @@ const ChatListInternal = React.memo((props: {
         const retainedStepByTurn = new Map<string, string>();
         for (const anchorIndex of anchorIndices) {
             const anchor = clustered[anchorIndex];
-            const isUserAnchor = anchor.kind === 'user-text';
-            const isTurnStartAnchor = anchor.kind === 'agent-event' && anchor.event.type === 'turn-start';
-            if (!isUserAnchor && !isTurnStartAnchor) continue;
+            const isOrphanAnchor = anchorIndex === clustered.length;
+            const isUserAnchor = anchor?.kind === 'user-text';
+            const isTurnStartAnchor = anchor?.kind === 'agent-event' && anchor.event.type === 'turn-start';
+            if (!isOrphanAnchor && !isUserAnchor && !isTurnStartAnchor) continue;
             const newerAnchorIndex = anchorIndices.filter((index) => index < anchorIndex).pop();
             const start = newerAnchorIndex === undefined ? 0 : newerAnchorIndex + 1;
             if (start > anchorIndex - 1) continue; // the turn has no reply yet
@@ -632,7 +646,7 @@ const ChatListInternal = React.memo((props: {
                 if (reply.kind === 'agent-event'
                     && reply.event.type === 'message'
                     && isFailureMessageText(reply.event.message)) {
-                    failurePrompts.set(reply.id, isUserAnchor && anchor.kind === 'user-text' ? anchor : null);
+                    failurePrompts.set(reply.id, isUserAnchor && anchor?.kind === 'user-text' ? anchor : null);
                 }
             }
             const newestReply = replies[0];
@@ -668,16 +682,16 @@ const ChatListInternal = React.memo((props: {
                 node.kind === 'agent-event'
                 && node.event.type === 'turn-start'
                 && (node.event.prompt === undefined
-                    || (isUserAnchor && anchor.kind === 'user-text'
+                    || (isUserAnchor && anchor?.kind === 'user-text'
                         && (node.event.prompt === anchor.id || node.event.prompt === anchor.localId))));
-            const turnId = isUserAnchor && anchor.kind === 'user-text'
+            const turnId = isUserAnchor && anchor?.kind === 'user-text'
                 ? (anchor.meta?.turn
                     ?? (anchor.localId ? turnState.turnByPrompt.get(anchor.localId) : undefined)
                     ?? turnState.turnByPrompt.get(anchor.id)
                     ?? (ownTurnStart?.kind === 'agent-event' && ownTurnStart.event.type === 'turn-start'
                         ? ownTurnStart.event.turn
                         : undefined))
-                : (isTurnStartAnchor && anchor.kind === 'agent-event' && anchor.event.type === 'turn-start'
+                : (isTurnStartAnchor && anchor?.kind === 'agent-event' && anchor.event.type === 'turn-start'
                     ? anchor.event.turn
                     : undefined);
             const protocolOpen = turnId !== undefined
@@ -737,7 +751,7 @@ const ChatListInternal = React.memo((props: {
                     (first, node) => first === null || node.createdAt < first.createdAt ? node : first,
                     null,
                 );
-            const steered = isUserAnchor && (steeredPrompt !== null || (() => {
+            const steered = isUserAnchor && anchor?.kind === 'user-text' && (steeredPrompt !== null || (() => {
                 const turn = anchor.meta?.turn
                     ?? turnState.turnByPrompt.get(anchor.localId ?? '')
                     ?? turnState.turnByPrompt.get(anchor.id);
@@ -788,6 +802,7 @@ const ChatListInternal = React.memo((props: {
             const desktopTraces = traces && totalTokens > 0
                 ? { ...traces, totalTokens }
                 : traces;
+            const anchorCreatedAt = anchor?.createdAt ?? newestReply?.createdAt ?? Date.now();
             let header: AgentTurnRowNode | undefined;
             let trace: TraceRow | undefined;
             if (!isIOS) {
@@ -796,7 +811,7 @@ const ChatListInternal = React.memo((props: {
                 header = {
                     kind: 'agent-turn',
                     id: `agent-turn-${anchorId}`,
-                    createdAt: anchor.createdAt,
+                    createdAt: anchorCreatedAt,
                     flavor: props.metadata?.flavor,
                     ...(origin ? { origin } : {}),
                     traces: desktopTraces,
@@ -807,7 +822,7 @@ const ChatListInternal = React.memo((props: {
                 header = {
                     kind: 'agent-turn',
                     id: `agent-turn-${anchorId}`,
-                    createdAt: anchor.createdAt,
+                    createdAt: anchorCreatedAt,
                     flavor: props.metadata?.flavor,
                     origin,
                     traces,
@@ -816,7 +831,7 @@ const ChatListInternal = React.memo((props: {
                 trace = {
                     kind: 'trace-toggle',
                     id: `trace-${anchorId}`,
-                    createdAt: anchor.createdAt,
+                    createdAt: anchorCreatedAt,
                     ...traces,
                 };
             }
@@ -853,12 +868,12 @@ const ChatListInternal = React.memo((props: {
             summariesBefore.set(start, {
                 kind: 'turn-summary',
                 id: `turn-summary-${anchorId}`,
-                createdAt: anchor.createdAt,
-                durationMs: Math.max(0, settledAt - anchor.createdAt),
+                createdAt: anchorCreatedAt,
+                ...(anchor ? { durationMs: Math.max(0, settledAt - anchor.createdAt) } : {}),
                 ...(reason !== undefined ? { reason } : {}),
                 ...(finalText !== undefined ? { copyText: finalText.text } : {}),
                 steered,
-                ...(steeredPrompt !== null
+                ...(steered && steeredPrompt !== null && anchor
                     ? { steeredAfterMs: Math.max(0, steeredPrompt.createdAt - anchor.createdAt) }
                     : {}),
             });
@@ -912,33 +927,6 @@ const ChatListInternal = React.memo((props: {
             for (const index of hidden) {
                 const node = clustered[index];
                 if (node) hiddenWorkIds.add(node.id);
-            }
-        }
-
-        // Desktop keeps its closing line for a turn whose prompt is older
-        // than the loaded window. The new iOS fold needs the prompt's start
-        // time, so it leaves such a turn flat rather than inventing one.
-        if (!isIOS && anchorIndices.length === 0 && clustered.length > 0) {
-            const newest = clustered[0];
-            const runningTool = clustered.some(
-                (node) => node.kind === 'tool-call' && node.tool?.state === 'running',
-            );
-            const pendingApproval = clustered.some(
-                (node) => node.kind === 'tool-call' && node.tool?.permission?.status === 'pending',
-            );
-            const settled = !pendingApproval
-                && Date.now() - newest.createdAt >= TURN_END_GRACE_MS
-                && (isReadyNode(newest)
-                    || (!props.working
-                        && Date.now() - newest.createdAt >= TURN_MARKER_STALE_MS
-                        && (!runningTool || Date.now() - newest.createdAt >= TURN_STALE_TOOL_MS)));
-            if (settled) {
-                summariesBefore.set(0, {
-                    kind: 'turn-summary',
-                    id: 'turn-summary-orphan',
-                    createdAt: newest.createdAt,
-                    steered: false,
-                });
             }
         }
 

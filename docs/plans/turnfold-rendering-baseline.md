@@ -304,5 +304,8 @@ token 总数的决定（2026-12-26）：
    turn 的起始 prompt 实现（会产生新的用户消息）。`retried` / `handled` resolution 已按
    `session:message` 持久化到本地 MMKV（`failure-resolutions-v1`），同设备冷启动保留；
    仍不跨设备同步，官方 `Switch` 动作也未映射。
-3. **orphan / 无 turn anchor 的历史 run**：没有 prompt/turn 锚点时仍保留逐条详情（不显示
-   grouped 汇总），以避免丢失历史工具详情。
+3. **orphan / 无 turn anchor 的历史 run**：已用合成 orphan turn（无用户气泡）处理加载窗口
+   从 turn 中间开始的情况：ready/turn-end 仍闭合该 run；closed 保留最后 step 与 trace 控制、
+   隐藏其余调用，打开 trace 后恢复完整逐条详情（Desktop 按 identity 行、iOS 按 standalone
+   trace 控制）；Web 测试 `prompt is outside the window` 与 iOS `.maestro/orphan-turn.yml`
+   通过，截图见 `.dev-loop/artifacts/orphan-turn-ios-{closed,open}.png`。

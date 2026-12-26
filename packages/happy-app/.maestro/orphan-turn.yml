@@ -1,0 +1,50 @@
+appId: ${APP_ID}
+---
+# A loaded window that starts mid-turn (prompt outside the page) must still fold
+# behind its trace control, keeping the last step standing and restoring all
+# calls when opened.
+- stopApp
+- launchApp:
+    stopApp: true
+- extendedWaitUntil:
+    visible:
+      id: "home-settings"
+    timeout: 120000
+- tapOn:
+    id: "home-settings"
+- scrollUntilVisible:
+    element:
+      id: "settings-developer-tools"
+    direction: DOWN
+    timeout: 60000
+- tapOn:
+    id: "settings-developer-tools"
+- scrollUntilVisible:
+    element:
+      id: "dev-chat-turns-orphan"
+    direction: DOWN
+    timeout: 60000
+- tapOn:
+    id: "dev-chat-turns-orphan"
+- extendedWaitUntil:
+    visible:
+      id: "agent-turn-traces"
+    timeout: 60000
+- waitForAnimationToEnd
+- assertVisible:
+    id: "turn-summary"
+- assertVisible:
+    id: "tool-message-orphan-tool-0"
+- assertNotVisible:
+    id: "tool-message-orphan-tool-23"
+- takeScreenshot: "orphan-turn-ios-closed"
+- tapOn:
+    id: "agent-turn-traces"
+- waitForAnimationToEnd
+- assertVisible:
+    id: "tool-run"
+- assertNotVisible:
+    id: "tool-section-summary"
+- assertVisible:
+    id: "tool-message-orphan-tool-0"
+- takeScreenshot: "orphan-turn-ios-open"
