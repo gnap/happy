@@ -729,6 +729,7 @@ export const zhHans: TranslationStructure = {
             in: '位置',
             filesFilter: '文件',
             fileType: '文件类型',
+            size: '大小',
             show: '显示',
             found: '结果',
             filesCount: '找到的文件',

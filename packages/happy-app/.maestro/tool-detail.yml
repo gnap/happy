@@ -124,3 +124,22 @@ appId: ${APP_ID}
 - assertVisible:
     id: "search-tool-found"
 - takeScreenshot: "tool-detail-search-files"
+# Codex-surface view_image renders the image and its file facts.
+- tapOn: "Back|返回"
+- scrollUntilVisible:
+    element:
+      id: "dev-tool-detail-view-image"
+    direction: DOWN
+    timeout: 60000
+- tapOn:
+    id: "dev-tool-detail-view-image"
+- extendedWaitUntil:
+    visible:
+      id: "view-image-full"
+    timeout: 30000
+- waitForAnimationToEnd
+- assertVisible:
+    id: "view-image-file"
+- assertVisible:
+    id: "view-image-preview"
+- takeScreenshot: "tool-detail-view-image"

@@ -79,6 +79,21 @@ const fixtures: Record<string, ToolCall> = {
         description: null,
         result: { path: 'Cache.swift', replacements: 1 },
     },
+    'view-image': {
+        name: 'view_image',
+        callId: 'fixture-view-image-1',
+        state: 'completed',
+        input: { path: '/demo/pixel.png', detail: 'high' },
+        createdAt: now - 3_000,
+        startedAt: now - 2_900,
+        completedAt: now - 2_000,
+        description: null,
+        result: {
+            path: 'pixel.png',
+            mime_type: 'image/png',
+            bytes: 448,
+            data: 'iVBORw0KGgoAAAANSUhEUgAAABgAAAAYCAIAAABvFaqvAAAAgklEQVR42q3VDQqAIAyG4feU0cm7jkWSiD9z7ksK08mDaE7SW87jEh/SV1ToeX+xyJVuUb5Ei7qhWDTtsEXfFbMY9gYsZoFdCyO2ZWGH/RbLEU4Lz7Q9Fs61XFr4N9i22PrrDIvdozCzCJzPoUUsafQW4UzWWCjptbYQc36x0C+iDN3cudBEn2JJPwAAAABJRU5ErkJggg==' },
+    },
     'list-files': {
         name: 'list_files',
         callId: 'fixture-list-files-1',

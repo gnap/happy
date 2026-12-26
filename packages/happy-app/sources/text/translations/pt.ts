@@ -727,6 +727,7 @@ export const pt: TranslationStructure = {
             in: 'Em',
             filesFilter: 'Arquivos',
             fileType: 'Tipo de arquivo',
+            size: 'Tamanho',
             show: 'Mostrar',
             found: 'Encontrado',
             filesCount: 'Arquivos encontrados',

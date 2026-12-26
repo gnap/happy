@@ -727,6 +727,7 @@ export const ca: TranslationStructure = {
             in: 'A',
             filesFilter: 'Fitxers',
             fileType: 'Tipus de fitxer',
+            size: 'Mida',
             show: 'Mostra',
             found: 'Trobat',
             filesCount: 'Fitxers trobats',

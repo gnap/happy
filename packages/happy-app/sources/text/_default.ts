@@ -721,6 +721,7 @@ export const en = {
             in: 'In',
             filesFilter: 'Files',
             fileType: 'File type',
+            size: 'Size',
             show: 'Show',
             found: 'Found',
             filesCount: 'Files found',

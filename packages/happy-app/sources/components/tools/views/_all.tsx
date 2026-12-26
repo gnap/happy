@@ -31,6 +31,7 @@ import { ListAgentsView } from './ListAgentsView';
 import { ScheduleWakeupView } from './ScheduleWakeupView';
 import { ReadViewFull } from './ReadViewFull';
 import { SearchViewFull } from './SearchViewFull';
+import { ViewImageFull } from './ViewImageFull';
 
 export type ToolViewProps = {
     tool: ToolCall;
@@ -100,6 +101,7 @@ export const toolFullViewRegistry: Record<string, ToolViewComponent> = {
     grep: SearchViewFull,
     LS: SearchViewFull,
     MultiEdit: MultiEditViewFull,
+    view_image: ViewImageFull,
     CodexDiff: CodexDiffView,
     // The answer is the content: on the message page there is no card header to carry it, and the
     // generic body would render the structured result as raw JSON (or, when the card reads as an

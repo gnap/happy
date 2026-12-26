@@ -860,6 +860,7 @@ export const it: TranslationStructure = {
             in: 'In',
             filesFilter: 'File',
             fileType: 'Tipo di file',
+            size: 'Dimensione',
             show: 'Mostra',
             found: 'Trovato',
             filesCount: 'File trovati',

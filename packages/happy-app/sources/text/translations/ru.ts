@@ -737,6 +737,7 @@ export const ru: TranslationStructure = {
             in: 'Где',
             filesFilter: 'Файлы',
             fileType: 'Тип файла',
+            size: 'Размер',
             show: 'Показ',
             found: 'Найдено',
             filesCount: 'Найдено файлов',

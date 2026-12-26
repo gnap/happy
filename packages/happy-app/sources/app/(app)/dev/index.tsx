@@ -505,6 +505,13 @@ export default function DevScreen() {
                     testID="dev-tool-detail-edit-file"
                 />
                 <Item
+                    title="Tool Detail: view_image"
+                    subtitle="Codex-surface image preview with file facts"
+                    icon={<Ionicons name="image-outline" size={28} color="#007AFF" />}
+                    onPress={() => router.push('/dev/tool-detail?kind=view-image')}
+                    testID="dev-tool-detail-view-image"
+                />
+                <Item
                     title="Tool Detail: search_files"
                     subtitle="Legacy Happy Harness search detail"
                     icon={<Ionicons name="search-outline" size={28} color="#007AFF" />}

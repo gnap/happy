@@ -863,6 +863,7 @@ export const ja: TranslationStructure = {
             in: '対象',
             filesFilter: 'ファイル',
             fileType: 'ファイルタイプ',
+            size: 'サイズ',
             show: '表示',
             found: '結果',
             filesCount: '見つかったファイル',

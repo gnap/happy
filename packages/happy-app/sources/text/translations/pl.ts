@@ -737,6 +737,7 @@ export const pl: TranslationStructure = {
             in: 'W',
             filesFilter: 'Pliki',
             fileType: 'Typ pliku',
+            size: 'Rozmiar',
             show: 'Widok',
             found: 'Znaleziono',
             filesCount: 'Znalezione pliki',

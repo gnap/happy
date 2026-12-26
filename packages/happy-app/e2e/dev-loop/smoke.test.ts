@@ -2243,6 +2243,14 @@ test('legacy Happy Harness snake-case tools open structured detail views', async
     await expect(page.getByTestId('diff-detail')).toContainText('let cache = Cache()');
     await screenshot(page, 'tool-detail-web-legacy-write');
 
+    await page.goto('/dev/tool-detail?kind=view-image');
+    await expect(page.getByTestId('view-image-full')).toBeVisible({ timeout: 60_000 });
+    await expect(page.getByTestId('view-image-file')).toContainText('pixel.png');
+    await expect(page.getByTestId('view-image-type')).toHaveText('image/png');
+    await expect(page.getByTestId('view-image-size')).toContainText('448');
+    await expect(page.getByTestId('view-image-preview')).toBeVisible();
+    await screenshot(page, 'tool-detail-web-view-image');
+
     await page.goto('/dev/tool-detail?kind=list-files');
     await expect(page.getByTestId('search-tool-full')).toBeVisible({ timeout: 60_000 });
     await expect(page.getByTestId('search-tool-facts')).toContainText('/demo');

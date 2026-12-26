@@ -728,6 +728,7 @@ export const zhHant: TranslationStructure = {
             in: '位置',
             filesFilter: '檔案',
             fileType: '檔案類型',
+            size: '大小',
             show: '顯示',
             found: '結果',
             filesCount: '找到的檔案',
