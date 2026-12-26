@@ -625,6 +625,16 @@ tool-only turn 未保留最后 step、iOS settled turn 缺状态行/copy、trace
   运行中的 compact 行按官方把 spinner 放入 glyph 槽并移除 trailing elapsed/status；grouped
   section 的 kind 名称复用本地化 verb key（如 `Bash · 读取`）。compact 行补充本地化
   accessibilityLabel，并长按把 subject 交给消息 hold/copy overlay（对齐官方 tool row 长按复制）。
+- 对齐 compact tool 行的状态/输入/等待/Web 动词：按官方 Desktop `toolVerb` /
+  `toolCallStillGlyph`，`toolActivityVerbKey` 新增 stopped（denied/canceled/tool-use-error →
+  `Stopped`，spawn → `Stopped spawning`）、terminal input（`write_stdin`/`BashInput` 等 →
+  `Typing`/`Typed`，不再误报 `Edited`）、wait（`wait`/`wait_until`/`wait_agent` →
+  `Waiting`/`Waited`，`wait`/`wait_until` 以 clock glyph 替代 running spinner）、WebSearch →
+  `Searching`/`Searched`、WebFetch → `Fetching`/`Fetched`；新增 10 个本地化 key 覆盖全部
+  locale。`/dev/tools2` 增加 Activity Verbs fixture 与 iOS `.maestro/tool-views.yml` 断言，
+  Web Playwright 与 iOS Maestro 均通过，截图见
+  `.dev-loop/artifacts/tool-views-activity-verbs-ios.png` 与
+  `.dev-loop/artifacts/activity-verbs-web.png`。
 - 对齐结构化工具详情：新增 `ReadViewFull` / `SearchViewFull` 与 `toolResultParsing.ts`，
   覆盖 Happy Harness 结构化结果、Gemini `file` wrapper、`{ success, result }` wrapper 和
   文本 footer；展示文件/行范围/truncation/pattern/path/glob/file type/output mode/文件数/

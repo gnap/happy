@@ -36,3 +36,32 @@ appId: ${APP_ID}
 - assertVisible:
     id: "tool-call-codex-image-1-image-preview"
 - takeScreenshot: "tool-views-image-preview"
+- scrollUntilVisible:
+    element:
+      id: "dev-tool-activity-verbs"
+    direction: UP
+    timeout: 60000
+- tapOn:
+    id: "dev-tool-activity-verbs"
+- extendedWaitUntil:
+    visible:
+      id: "tool-call-activity-wait"
+    timeout: 30000
+- waitForAnimationToEnd
+- assertVisible:
+    id: "tool-call-activity-wait-verb"
+- assertVisible:
+    id: "tool-call-activity-wait-still-glyph"
+- assertNotVisible:
+    id: "tool-call-activity-wait-spinner"
+- assertVisible:
+    id: "tool-call-activity-typed-verb"
+- assertVisible:
+    id: "tool-call-activity-searched-verb"
+- assertVisible:
+    id: "tool-call-activity-fetched-verb"
+- assertVisible:
+    id: "tool-call-activity-stopped-verb"
+- assertVisible:
+    id: "tool-call-activity-stopped-status-glyph"
+- takeScreenshot: "tool-views-activity-verbs"

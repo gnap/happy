@@ -3,6 +3,7 @@ import {
     formatToolActivityCount,
     toolActivityMono,
     toolActivityStats,
+    toolActivityStillGlyph,
     toolActivityVerbKey,
     toolSectionVerbKey,
 } from './toolActivity';
@@ -30,6 +31,28 @@ describe('toolActivity', () => {
         expect(toolActivityVerbKey('create_agent', 'running')).toBe('tools.activity.spawning');
         expect(toolActivityVerbKey('create_agent', 'error')).toBe('tools.activity.failedToSpawn');
         expect(toolActivityVerbKey('mystery', 'completed')).toBe('tools.activity.used');
+        // Stops describe what happened instead of claiming the tool's action.
+        expect(toolActivityVerbKey('Read', 'error', { stopped: true })).toBe('tools.activity.stopped');
+        expect(toolActivityVerbKey('create_agent', 'error', { stopped: true }))
+            .toBe('tools.activity.stoppedSpawning');
+        // Terminal input is typing, not a file edit; waits use their own lifecycle words.
+        expect(toolActivityVerbKey('write_stdin', 'running')).toBe('tools.activity.typing');
+        expect(toolActivityVerbKey('write_stdin', 'completed')).toBe('tools.activity.typed');
+        expect(toolActivityVerbKey('wait', 'running')).toBe('tools.activity.waiting');
+        expect(toolActivityVerbKey('wait_until', 'completed')).toBe('tools.activity.waited');
+        expect(toolActivityVerbKey('wait_agent', 'running')).toBe('tools.activity.waiting');
+        // Web searches and fetches say what they did instead of Explore/Read.
+        expect(toolActivityVerbKey('WebSearch', 'running')).toBe('tools.activity.searching');
+        expect(toolActivityVerbKey('WebSearch', 'completed')).toBe('tools.activity.searched');
+        expect(toolActivityVerbKey('web_fetch', 'running')).toBe('tools.activity.fetching');
+        expect(toolActivityVerbKey('WebFetch', 'completed')).toBe('tools.activity.fetched');
+    });
+
+    it('draws a clock instead of a spinner for scheduled waits', () => {
+        expect(toolActivityStillGlyph('wait')).toBe('clock');
+        expect(toolActivityStillGlyph('wait_until')).toBe('clock');
+        expect(toolActivityStillGlyph('wait_agent')).toBeUndefined();
+        expect(toolActivityStillGlyph('Bash')).toBeUndefined();
     });
 
     it('uses mono for shell commands and terminal input only', () => {

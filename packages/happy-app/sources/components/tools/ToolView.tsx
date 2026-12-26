@@ -10,7 +10,7 @@ import { ToolSectionView } from './ToolSectionView';
 import { useElapsedTime } from '@/hooks/useElapsedTime';
 import { ToolError } from './ToolError';
 import { knownTools } from '@/components/tools/knownTools';
-import { formatToolActivityCount, toolActivityMono, toolActivityStats, toolActivityVerbKey } from './toolActivity';
+import { formatToolActivityCount, toolActivityMono, toolActivityStats, toolActivityStillGlyph, toolActivityVerbKey } from './toolActivity';
 import { parseViewImagePayload } from './views/viewImagePayload';
 import { Metadata } from '@/sync/storageTypes';
 import { useRouter } from 'expo-router';
@@ -153,8 +153,14 @@ export const ToolView = ((props: ToolViewProps) => {
         || tool.name === 'ask_user_question';
     const isAttachment = tool.name === 'file';
     const isCompact = !pendingApproval && !isQuestion && !isAttachment;
+    const isToolUseError = tool.state === 'error' && !!tool.result && parseToolUseError(tool.result).isToolUseError;
+    const compactStopped = isCompact && (
+        isToolUseError
+        || tool.permission?.status === 'denied'
+        || tool.permission?.status === 'canceled'
+    );
     const activityVerb = isCompact && !isForeignPermission
-        ? t(toolActivityVerbKey(tool.name, tool.state))
+        ? t(toolActivityVerbKey(tool.name, tool.state, { stopped: compactStopped }))
         : null;
     const activityMono = toolActivityMono(tool.name);
     const activityStats = isCompact ? toolActivityStats(tool) : {};
@@ -192,11 +198,6 @@ export const ToolView = ((props: ToolViewProps) => {
 
     let statusIcon = null;
 
-    let isToolUseError = false;
-    if (tool.state === 'error' && tool.result && parseToolUseError(tool.result).isToolUseError) {
-        isToolUseError = true;
-    }
-
     // A question that was answered has its answer in `result.answers`, and its own view already
     // shows it. If the card later reads as canceled/error (a restart racing the answer), the
     // result object must not also be shown as a failure line — `String(object)` is the
@@ -228,13 +229,9 @@ export const ToolView = ((props: ToolViewProps) => {
         }
     }
 
-    const compactFailed = isCompact && (
-        tool.state === 'error'
-        || isToolUseError
-        || tool.permission?.status === 'denied'
-        || tool.permission?.status === 'canceled'
-    );
-    const compactGlyph = isCompact && tool.state === 'running'
+    const compactFailed = isCompact && (tool.state === 'error' || compactStopped);
+    const compactStillGlyph = isCompact && toolActivityStillGlyph(tool.name) === 'clock';
+    const compactGlyph = isCompact && tool.state === 'running' && !compactStillGlyph
         ? (
             <View testID={partTestID('spinner')} style={styles.compactSpinner}>
                 <ActivityIndicator
@@ -247,16 +244,22 @@ export const ToolView = ((props: ToolViewProps) => {
         : compactFailed
             ? (
                 <Ionicons
-                    name={tool.permission?.status === 'denied' || tool.permission?.status === 'canceled' || isToolUseError
-                        ? 'remove-circle-outline'
-                        : 'alert-circle-outline'}
+                    testID={partTestID('status-glyph')}
+                    name={compactStopped ? 'remove-circle-outline' : 'alert-circle-outline'}
                     size={18}
-                    color={tool.permission?.status === 'denied' || tool.permission?.status === 'canceled' || isToolUseError
-                        ? theme.colors.textSecondary
-                        : theme.colors.warning}
+                    color={compactStopped ? theme.colors.textSecondary : theme.colors.warning}
                 />
             )
-            : icon;
+            : compactStillGlyph
+                ? (
+                    <Ionicons
+                        testID={partTestID('still-glyph')}
+                        name="time-outline"
+                        size={18}
+                        color={theme.colors.textSecondary}
+                    />
+                )
+                : icon;
 
     const headerBody = (
         <View style={isCompact ? styles.compactHeaderLeft : styles.headerLeft}>

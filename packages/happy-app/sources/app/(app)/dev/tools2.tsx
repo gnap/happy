@@ -347,6 +347,70 @@ export function formatTime(date: Date): string {
             },
             children: []
         },
+        activityWaitRunning: {
+            name: 'wait',
+            callId: 'activity-wait',
+            state: 'running' as const,
+            input: { seconds: 30 },
+            createdAt: Date.now() - 1000,
+            startedAt: Date.now() - 1000,
+            completedAt: null,
+            description: null,
+            children: []
+        },
+        activityTyped: {
+            name: 'write_stdin',
+            callId: 'activity-typed',
+            state: 'completed' as const,
+            input: { session_id: 7, chars: 'y\n' },
+            createdAt: Date.now() - 5000,
+            startedAt: Date.now() - 5000,
+            completedAt: Date.now() - 4000,
+            description: null,
+            result: 'ok',
+            children: []
+        },
+        activitySearched: {
+            name: 'WebSearch',
+            callId: 'activity-searched',
+            state: 'completed' as const,
+            input: { query: 'swift tool verbs' },
+            createdAt: Date.now() - 6000,
+            startedAt: Date.now() - 6000,
+            completedAt: Date.now() - 5000,
+            description: null,
+            result: 'ok',
+            children: []
+        },
+        activityFetched: {
+            name: 'WebFetch',
+            callId: 'activity-fetched',
+            state: 'completed' as const,
+            input: { url: 'https://example.com/docs' },
+            createdAt: Date.now() - 7000,
+            startedAt: Date.now() - 7000,
+            completedAt: Date.now() - 6000,
+            description: null,
+            result: 'ok',
+            children: []
+        },
+        activityStopped: {
+            name: 'Read',
+            callId: 'activity-stopped',
+            state: 'error' as const,
+            input: { file_path: '/demo/secret.txt' },
+            createdAt: Date.now() - 8000,
+            startedAt: Date.now() - 8000,
+            completedAt: Date.now() - 7000,
+            description: null,
+            result: 'Permission denied by user',
+            permission: {
+                id: 'activity-perm-denied',
+                status: 'denied' as const,
+                reason: 'User denied access'
+            },
+            children: []
+        },
         // Permission states examples
         toolPending: {
             name: 'Bash',
@@ -422,6 +486,7 @@ export function formatTime(date: Date): string {
 
     const renderExample = (key: string, example: any) => {
         const groupedSelection = (selectedExample === 'codex' && key.startsWith('codex'))
+            || (selectedExample === 'activity' && key.startsWith('activity'))
             || (selectedExample === 'other' && (key === 'search' || key === 'write'));
         if (selectedExample !== 'all' && selectedExample !== key && !groupedSelection) {
             return null;
@@ -486,6 +551,12 @@ export function formatTime(date: Date): string {
                             onPress={() => setSelectedExample('other')}
                         />
                         <Item
+                            title="Activity Verbs"
+                            testID="dev-tool-activity-verbs"
+                            selected={selectedExample === 'activity'}
+                            onPress={() => setSelectedExample('activity')}
+                        />
+                        <Item
                             title="Permission States"
                             selected={selectedExample === 'permissions'}
                             onPress={() => setSelectedExample('permissions')}
@@ -536,6 +607,16 @@ export function formatTime(date: Date): string {
                                 {renderExample('codexExecCommand', examples.codexExecCommand)}
                                 {renderExample('codexApplyPatch', examples.codexApplyPatch)}
                                 {renderExample('codexViewImage', examples.codexViewImage)}
+                            </>
+                        ) : null}
+
+                        {selectedExample === 'all' || selectedExample === 'activity' ? (
+                            <>
+                                {renderExample('activityWaitRunning', examples.activityWaitRunning)}
+                                {renderExample('activityTyped', examples.activityTyped)}
+                                {renderExample('activitySearched', examples.activitySearched)}
+                                {renderExample('activityFetched', examples.activityFetched)}
+                                {renderExample('activityStopped', examples.activityStopped)}
                             </>
                         ) : null}
 

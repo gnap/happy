@@ -15,16 +15,57 @@ export type ToolActivityVerbKey =
     | 'tools.activity.spawned'
     | 'tools.activity.spawning'
     | 'tools.activity.failedToSpawn'
+    | 'tools.activity.stopped'
+    | 'tools.activity.stoppedSpawning'
+    | 'tools.activity.typing'
+    | 'tools.activity.typed'
+    | 'tools.activity.waiting'
+    | 'tools.activity.waited'
+    | 'tools.activity.searching'
+    | 'tools.activity.searched'
+    | 'tools.activity.fetching'
+    | 'tools.activity.fetched'
     | 'tools.activity.tool'
     | 'tools.activity.used';
 
-/** One compact tool row's verb key, as official clients derive it from the call and its state. */
-export function toolActivityVerbKey(name: string, state: ToolCall['state']): ToolActivityVerbKey {
+const SPAWN_TOOL = /^(create_agent|spawn_agent|create_subtask|create_task|create_bot)$/;
+const WAITING_TOOL = /^(wait|wait_until|wait_agent|wait_workflow|wait_for_workflow)$/;
+const TERMINAL_INPUT_TOOL = /stdin|terminal_?input|taskinput|^bashinput$|^send_command_input$/;
+const WEB_SEARCH_TOOL = /^(websearch|web_search|search|bedrock_web_search|claude_web_search|codex_web_search|gemini_web_search|grok_web_search|grok_x_search)$/;
+const WEB_FETCH_TOOL = /^(webfetch|web_fetch)$/;
+
+/**
+ * One compact tool row's verb key, as official Desktop `toolVerb` derives it from the call and
+ * its state. `stopped` covers denied/canceled calls and tool-use errors, which say Stopped rather
+ * than claiming the tool's action happened; terminal input says Typed rather than Edited.
+ */
+export function toolActivityVerbKey(
+    name: string,
+    state: ToolCall['state'],
+    options?: { stopped?: boolean },
+): ToolActivityVerbKey {
     const lower = name.toLowerCase();
     const active = state === 'running';
-    if (/^(create_agent|spawn_agent|create_subtask|create_task|create_bot)$/.test(lower)) {
+    if (options?.stopped) {
+        return SPAWN_TOOL.test(lower)
+            ? 'tools.activity.stoppedSpawning'
+            : 'tools.activity.stopped';
+    }
+    if (SPAWN_TOOL.test(lower)) {
         if (state === 'error') return 'tools.activity.failedToSpawn';
         return active ? 'tools.activity.spawning' : 'tools.activity.spawned';
+    }
+    if (TERMINAL_INPUT_TOOL.test(lower)) {
+        return active ? 'tools.activity.typing' : 'tools.activity.typed';
+    }
+    if (WAITING_TOOL.test(lower)) {
+        return active ? 'tools.activity.waiting' : 'tools.activity.waited';
+    }
+    if (WEB_SEARCH_TOOL.test(lower)) {
+        return active ? 'tools.activity.searching' : 'tools.activity.searched';
+    }
+    if (WEB_FETCH_TOOL.test(lower)) {
+        return active ? 'tools.activity.fetching' : 'tools.activity.fetched';
     }
     if (/(bash|exec|shell|command|run)/.test(lower)) {
         if (lower === 'powershell') return 'tools.activity.powerShell';
@@ -41,6 +82,14 @@ export function toolActivityVerbKey(name: string, state: ToolCall['state']): Too
         return active ? 'tools.activity.editing' : 'tools.activity.edited';
     }
     return active ? 'tools.activity.tool' : 'tools.activity.used';
+}
+
+/**
+ * Tools that hold a turn open without doing work (official `toolCallStillGlyph`): scheduled waits
+ * sit on the clock instead of spinning while they run.
+ */
+export function toolActivityStillGlyph(name: string): 'clock' | undefined {
+    return /^(wait|wait_until)$/.test(name.toLowerCase()) ? 'clock' : undefined;
 }
 
 /** Commands and terminal input read in the tool card's mono face. */

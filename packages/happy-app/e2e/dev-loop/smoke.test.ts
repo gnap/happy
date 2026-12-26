@@ -2214,6 +2214,34 @@ test('the Codex tool fixture keeps command, patch, and image rows readable', asy
     await screenshot(page, 'codex-tool-views');
 });
 
+test('compact tool activity verbs follow stopped, input, wait and web states', async ({ context, page }) => {
+    await page.setViewportSize({ width: 1400, height: 900 });
+    await seedIsolatedAuth(context);
+    await page.goto('/dev/tools2');
+
+    await expect(page.getByTestId('tool-views-demo')).toBeVisible({ timeout: 60_000 });
+    await page.getByTestId('dev-tool-activity-verbs').click();
+
+    const wait = page.getByTestId('tool-call-activity-wait');
+    const typed = page.getByTestId('tool-call-activity-typed');
+    const searched = page.getByTestId('tool-call-activity-searched');
+    const fetched = page.getByTestId('tool-call-activity-fetched');
+    const stopped = page.getByTestId('tool-call-activity-stopped');
+    await expect(wait).toContainText('Waiting');
+    await expect(page.getByTestId('tool-call-activity-wait-still-glyph')).toBeVisible();
+    await expect(page.getByTestId('tool-call-activity-wait-spinner')).toHaveCount(0);
+    await expect(typed).toContainText('Typed');
+    await expect(typed).toContainText('session 7');
+    await expect(searched).toContainText('Searched');
+    await expect(searched).toContainText('swift tool verbs');
+    await expect(fetched).toContainText('Fetched');
+    await expect(fetched).toContainText('example.com');
+    await expect(stopped).toContainText('Stopped');
+    await expect(stopped).toContainText('/demo/secret.txt');
+    await expect(page.getByTestId('tool-call-activity-stopped-status-glyph')).toBeVisible();
+    await screenshot(page, 'activity-verbs');
+});
+
 test('Read, Glob and Grep details show structured arguments and results', async ({ context, page }) => {
     await page.setViewportSize({ width: 1400, height: 900 });
     await seedIsolatedAuth(context);
