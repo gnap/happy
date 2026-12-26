@@ -27,6 +27,7 @@ import type { Session } from '@/sync/storageTypes';
  * - `configuration`: durable mode-change notices before the answer.
  * - `question`: an answered request_user_input question alias stays unfolded.
  * - `shared-failure`: another device's failure resolution arrives in session metadata.
+ * - `compaction`: a standalone manual compaction activity and its worked-for summary.
  *
  * A development page, not a product surface.
  */
@@ -284,6 +285,31 @@ const questionMessages: Message[] = [
     },
 ];
 
+/** A standalone manual compaction: one activity row updated by status, then a worked-for line. */
+const compactionMessages: Message[] = [
+    {
+        kind: 'agent-event', id: 'compaction-ready', createdAt: now - 5_000,
+        event: { type: 'ready' }, meta: { turn: 'compaction-turn', turnReason: 'compaction' },
+    },
+    {
+        kind: 'agent-event', id: 'compaction-event', createdAt: now - 6_000,
+        event: {
+            type: 'compaction',
+            compactionId: 'compaction-demo-1',
+            status: 'completed',
+            trigger: 'manual',
+            tokensBefore: 249_234,
+            tokensAfter: 5_330,
+            startedAt: now - 32_000,
+            completedAt: now - 5_000,
+        },
+    },
+    {
+        kind: 'agent-event', id: 'compaction-turn-start', createdAt: now - 32_000,
+        event: { type: 'turn-start', turn: 'compaction-turn' },
+    },
+];
+
 /** A failure settled by another device, carried in the session's shared metadata. */
 const sharedFailureMessages: Message[] = [
     {
@@ -327,7 +353,9 @@ export default React.memo(function TurnFoldBaselineDemo() {
                                         ? questionMessages
                                         : state === 'shared-failure'
                                             ? sharedFailureMessages
-                                            : settledMessages),
+                                            : state === 'compaction'
+                                                ? compactionMessages
+                                                : settledMessages),
         [state],
     );
     const sessionId = useDemoMessages(messages);
@@ -351,7 +379,7 @@ export default React.memo(function TurnFoldBaselineDemo() {
             }
             : state === 'configuration'
                 ? { path: '/demo', host: 'demo', flavor: 'happy-agent' }
-                : state === 'question'
+                : state === 'question' || state === 'compaction'
                     ? { path: '/demo', host: 'demo', flavor: 'happy-agent' }
                     : state === 'shared-failure'
                         ? {

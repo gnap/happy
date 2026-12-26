@@ -247,6 +247,7 @@ PATH="$JAVA_HOME/bin:$PATH" \
 | failure 保留与动作 | failure 永不折叠并在 status 前保留；retryable 在 composer 仍用失败模型时显示 Retry，换到另一模型显示 `Switch to <model> and continue`，context too long 显示 New chat；动作后显示 Retried/Switched/Handled | 同上，Retry 走 daemon `retryFailedTurn`，Switch 走 `switchAndContinue`，New chat 打开新会话 | failure 卡片保留；默认 `Retry` 重发失败 turn 起始 prompt，composer 已换模型时显示 `Switch to <model> and continue` 并按当前模型重发，context 溢出显示 `New chat` 并带 prompt/machine/path 跳转 `/new`；动作后本地记录 `Retried`/`Switched to X`/`Handled` | 同左 | 已映射 retry/switch/new-chat 与分辨率；legacy session protocol 无 retryFailedTurn/switchAndContinue RPC/resolution envelope，动作通过按当前 composer 模型重发 prompt 实现，resolution 仅本地持久化 |
 | tool section 汇总 | grouped：live 显示最新 call；ended 显示 kinds + duration；opened 逐条显示 | grouped 可选：live 最新 call / ended 汇总 `Read 4 · Edit 2 · …` | grouped live 只渲染最新调用；ended 多调用 run 只渲染 `kinds · duration` 汇总行；opened settled turn 不分组，逐条渲染 | 同左 | 已对齐严格 grouped / live / opened 语义 |
 | running turn | 不折叠，显示工作 | 不折叠，显示工作 | 不折叠，tool 可见 + live line | 不折叠，tool 可见 + live line | 一致 |
+| compaction 行 | 活动行显示 Compacting/Compacted context 与 token 区间；standalone manual compaction 后接 summary | 同左，`ActivityRow` 展示 token 主体并可展开 failure reason | 按 `compactionId` 原地更新的 activity 行：`Compacting context` / `Compacted context` / `Compaction cancelled` / `Compaction failed` + `from 249k tokens` / `249k → 5.3k tokens` + failure detail；独立 manual compaction 后接 `Worked for 27s` | 同左 | 文案、token 格式与状态更新语义对齐；当前为 muted 文本行，未单独绘制 Desktop filter 图标或折叠交互 |
 | answered question | 永不折叠 | 保留 request | 保留 `AskUserQuestion` / `request_user_input` / `ask_user_question` / `create_agent` / pending approval | 同上 | 已对齐（三种 question 工具名共用同一卡片与保留规则） |
 | 打开/关闭滚动锚点 | 保持 | 保持，且不留底部空白 | 已实现：点击 trace 控制时记录其屏幕位置，行布局变化后按 measured delta 调整 inverted list offset；长 transcript Web 断言开/关后控制 y 误差 ≤1px | 同左（iOS hierarchy 实测开/关后控制 y 不变） | 已对齐可滚动 transcript 的折叠锚点；短于视口的 transcript 仍保持底部锚定 |
 
@@ -308,7 +309,11 @@ token 总数的决定（2026-12-26）：
    的 `failureResolutions`（按稳定 envelope id 键控），其他设备从 metadata 读取并显示
    `Retried` / `Switched to X`。`retried` / `{ switchedTo }` / `handled` 同时保留本地 MMKV
    缓存（`failure-resolutions-v1`）；`New chat` 的 `handled` 仍只在本设备记录。
-3. **orphan / 无 turn anchor 的历史 run**：已用合成 orphan turn（无用户气泡）处理加载窗口
+3. **compaction 的 token 估算**：官方 Agent API 的 `tokensAfter` 由 daemon 估算；当前
+   legacy mapper 在 compaction 完成后按 replacement context 的可见文本/工具参数长度 / 4
+   粗略估算，仅用于 activity 行的区间显示，不代表下一次 provider 实测的完整 context。
+   下一次 inference 的 usage 仍会以 provider 实测值覆盖 context gauge。
+4. **orphan / 无 turn anchor 的历史 run**：已用合成 orphan turn（无用户气泡）处理加载窗口
    从 turn 中间开始的情况：ready/turn-end 仍闭合该 run；closed 保留最后 step 与 trace 控制、
    隐藏其余调用，打开 trace 后恢复完整逐条详情（Desktop 按 identity 行、iOS 按 standalone
    trace 控制）；Web 测试 `prompt is outside the window` 与 iOS `.maestro/orphan-turn.yml`

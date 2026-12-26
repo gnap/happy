@@ -424,6 +424,13 @@ export default function DevScreen() {
                     testID="dev-turn-fold-configuration"
                 />
                 <Item
+                    title="TurnFold Compaction"
+                    subtitle="Standalone compaction activity and worked-for summary"
+                    icon={<Ionicons name="layers-outline" size={28} color="#5856D6" />}
+                    onPress={() => router.push('/dev/turn-fold-baseline?state=compaction')}
+                    testID="dev-turn-fold-compaction"
+                />
+                <Item
                     title="TurnFold Scroll Anchor"
                     subtitle="Opening a trace keeps the tapped control in place"
                     icon={<Ionicons name="layers-outline" size={28} color="#5856D6" />}

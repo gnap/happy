@@ -138,6 +138,16 @@ const agentEventSchema = z.discriminatedUnion('type', [z.object({
         before: z.string().optional(),
         after: z.string().optional(),
     })),
+}), z.object({
+    type: z.literal('compaction'),
+    compactionId: z.string().min(1),
+    status: z.enum(['running', 'completed', 'cancelled', 'failed']),
+    trigger: z.enum(['manual', 'automatic']),
+    tokensBefore: z.number().int().nonnegative().optional(),
+    tokensAfter: z.number().int().nonnegative().optional(),
+    failureReason: z.string().optional(),
+    startedAt: z.number().int().nonnegative().optional(),
+    completedAt: z.number().int().nonnegative().optional(),
 })]);
 export type AgentEvent = z.infer<typeof agentEventSchema>;
 
@@ -338,6 +348,18 @@ const sessionConfigurationEventSchema = z.object({
     })).min(1),
 });
 
+const sessionCompactionEventSchema = z.object({
+    t: z.literal('compaction'),
+    compactionId: z.string().min(1),
+    status: z.enum(['running', 'completed', 'cancelled', 'failed']),
+    trigger: z.enum(['manual', 'automatic']),
+    tokensBefore: z.number().int().nonnegative().optional(),
+    tokensAfter: z.number().int().nonnegative().optional(),
+    failureReason: z.string().optional(),
+    startedAt: z.number().int().nonnegative().optional(),
+    completedAt: z.number().int().nonnegative().optional(),
+});
+
 const sessionEventSchema = z.discriminatedUnion('t', [
     sessionTextEventSchema,
     sessionServiceMessageEventSchema,
@@ -354,6 +376,7 @@ const sessionEventSchema = z.discriminatedUnion('t', [
     sessionGoalStatusEventSchema,
     sessionSafeguardEventSchema,
     sessionConfigurationEventSchema,
+    sessionCompactionEventSchema,
 ]);
 
 const sessionEnvelopeSchema = z.object({
@@ -406,6 +429,13 @@ const sessionEnvelopeSchema = z.object({
         ctx.addIssue({
             code: z.ZodIssueCode.custom,
             message: 'configuration events must use role "agent"',
+            path: ['role'],
+        });
+    }
+    if (envelope.ev.t === 'compaction' && envelope.role !== 'agent') {
+        ctx.addIssue({
+            code: z.ZodIssueCode.custom,
+            message: 'compaction events must use role "agent"',
             path: ['role'],
         });
     }
@@ -1322,6 +1352,32 @@ function normalizeSessionEnvelopeContent(
             content: {
                 type: 'configuration',
                 changes: envelope.ev.changes,
+            },
+            meta,
+        } satisfies NormalizedMessage;
+    }
+
+    if (envelope.ev.t === 'compaction') {
+        if (envelope.role !== 'agent') {
+            return null;
+        }
+        const ev = envelope.ev;
+        return {
+            id: messageId,
+            localId,
+            createdAt: messageCreatedAt,
+            role: 'event',
+            isSidechain: false,
+            content: {
+                type: 'compaction',
+                compactionId: ev.compactionId,
+                status: ev.status,
+                trigger: ev.trigger,
+                ...(ev.tokensBefore === undefined ? {} : { tokensBefore: ev.tokensBefore }),
+                ...(ev.tokensAfter === undefined ? {} : { tokensAfter: ev.tokensAfter }),
+                ...(ev.failureReason === undefined ? {} : { failureReason: ev.failureReason }),
+                ...(ev.startedAt === undefined ? {} : { startedAt: ev.startedAt }),
+                ...(ev.completedAt === undefined ? {} : { completedAt: ev.completedAt }),
             },
             meta,
         } satisfies NormalizedMessage;

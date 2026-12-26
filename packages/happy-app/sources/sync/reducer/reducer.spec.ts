@@ -3341,6 +3341,72 @@ describe('reducer', () => {
             expect(state.latestUsage?.model).toBe('claude-opus-5');
         });
 
+        it('updates one row across a compaction lifecycle and clears context on completion', () => {
+            const state = createReducer();
+            reducer(state, [{
+                id: 'live-model-3',
+                localId: null,
+                createdAt: 1,
+                role: 'agent',
+                isSidechain: false,
+                content: [{ type: 'text', text: 'tick', uuid: 'live-model-3', parentUUID: null }],
+                usage: { input_tokens: 249_234, model: 'claude-opus-5' },
+            }]);
+
+            const running = reducer(state, [{
+                id: 'compact-run-1',
+                localId: null,
+                createdAt: 2,
+                role: 'event',
+                isSidechain: false,
+                content: {
+                    type: 'compaction',
+                    compactionId: 'compact-1',
+                    status: 'running',
+                    trigger: 'manual',
+                    tokensBefore: 249_234,
+                    startedAt: 2,
+                },
+            }]);
+            expect(running.messages).toHaveLength(1);
+            expect(running.messages[0]).toMatchObject({
+                kind: 'agent-event',
+                event: { type: 'compaction', status: 'running', tokensBefore: 249_234 },
+            });
+            expect(state.latestUsage?.contextSize).toBe(249_234);
+            const rowId = running.messages[0].id;
+
+            const completed = reducer(state, [{
+                id: 'compact-done-1',
+                localId: null,
+                createdAt: 3,
+                role: 'event',
+                isSidechain: false,
+                content: {
+                    type: 'compaction',
+                    compactionId: 'compact-1',
+                    status: 'completed',
+                    trigger: 'manual',
+                    tokensBefore: 249_234,
+                    tokensAfter: 5_330,
+                    startedAt: 2,
+                    completedAt: 3,
+                },
+            }]);
+            expect(completed.messages).toHaveLength(1);
+            expect(completed.messages[0].id).toBe(rowId);
+            expect(completed.messages[0]).toMatchObject({
+                kind: 'agent-event',
+                event: {
+                    type: 'compaction',
+                    status: 'completed',
+                    tokensAfter: 5_330,
+                },
+            });
+            expect(state.latestUsage?.contextSize).toBe(0);
+            expect(state.latestUsage?.model).toBe('claude-opus-5');
+        });
+
         it('does not flip between spellings of the same model', () => {
             const state = createReducer();
             reducer(state, [{

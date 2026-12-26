@@ -259,6 +259,34 @@ describe('serializeReducerStateToJson / deserializeReducerStateFromJson', () => 
         expect(parsed.schemaVersion).toBe(SERIALIZER_SCHEMA_VERSION);
     });
 
+    it('round-trips the compaction row map, trims it with the window and defaults old states to empty', () => {
+        const state = createReducer();
+        state.compactionMessages.set('compact-1', 'msg1');
+        state.compactionMessages.set('compact-old', 'msg-old');
+        state.messages.set('msg1', {
+            id: 'msg1',
+            realID: 'env-1',
+            createdAt: 1,
+            role: 'agent',
+            text: null,
+            event: {
+                type: 'compaction',
+                compactionId: 'compact-1',
+                status: 'running',
+                trigger: 'manual',
+            },
+            tool: null,
+        });
+        const restored = deserializeReducerState(serializeReducerState(state));
+        expect(restored.compactionMessages.get('compact-1')).toBe('msg1');
+        const trimmed = trimReducerState(state, new Set(['msg1']));
+        expect(trimmed.compactionMessages.get('compact-1')).toBe('msg1');
+        expect(trimmed.compactionMessages.has('compact-old')).toBe(false);
+        const older = serializeReducerState(state);
+        delete older.compactionMessages;
+        expect(deserializeReducerState(older).compactionMessages.size).toBe(0);
+    });
+
     it('round-trips the streamed block map and defaults old states to empty', () => {
         const state = createReducer();
         state.streamMessages.set('m:o:stream-1', 'msg1');

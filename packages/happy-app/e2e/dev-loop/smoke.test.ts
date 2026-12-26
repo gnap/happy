@@ -1119,6 +1119,19 @@ test('a failure resolution shared in session metadata settles the card', async (
     await screenshot(page, 'turnfold-baseline-web-shared-failure');
 });
 
+test('compaction renders one activity row with token counts and a worked-for summary', async ({ context, page }) => {
+    await page.setViewportSize({ width: 1400, height: 900 });
+    await seedIsolatedAuth(context);
+    await page.goto('/dev/turn-fold-baseline?state=compaction');
+
+    const row = page.getByTestId('agent-compaction-compaction-event');
+    await expect(row).toBeVisible({ timeout: 60_000 });
+    await expect(page.getByTestId('agent-compaction-compaction-event-label')).toHaveText('Compacted context');
+    await expect(page.getByTestId('agent-compaction-compaction-event-subject')).toHaveText('249k → 5.3k tokens');
+    await expect(page.getByTestId('turn-summary')).toContainText('Worked for 27s');
+    await screenshot(page, 'turnfold-baseline-web-compaction');
+});
+
 test('configuration changes render as notices before the answer', async ({ context, page }) => {
     await page.setViewportSize({ width: 1400, height: 900 });
     await seedIsolatedAuth(context);

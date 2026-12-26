@@ -180,6 +180,8 @@ export type ReducerState = {
     messageLocalIds: Map<string, string>;
     /** Streamed block id -> internal message id, for chunks that update one assistant row. */
     streamMessages: Map<string, string>;
+    /** Compaction id -> internal message id, so status updates replace one activity row. */
+    compactionMessages: Map<string, string>;
     /** Last message id that was a thinking message; used to merge streaming thinking chunks into one bubble */
     lastThinkingMessageId: string | null;
     /** Last message id that was a regular agent text message; used to merge consecutive text chunks into one bubble */
@@ -255,6 +257,7 @@ export function createReducer(): ReducerState {
         messageIds: new Map(),
         messageLocalIds: new Map(),
         streamMessages: new Map(),
+        compactionMessages: new Map(),
         lastThinkingMessageId: null,
         lastAgentTextMessageId: null,
         sidechains: new Map(),
@@ -263,6 +266,21 @@ export function createReducer(): ReducerState {
 };
 
 const ENABLE_LOGGING = false;
+
+function resetContextUsageAfterCompaction(state: ReducerState, timestamp: number) {
+    state.latestUsage = {
+        inputTokens: 0,
+        outputTokens: 0,
+        cacheCreation: 0,
+        cacheRead: 0,
+        contextSize: 0,
+        contextWindowTokens: state.latestUsage?.contextWindowTokens,
+        // Compaction replaces the context, not the provider model that produced it.
+        model: state.latestUsage?.model,
+        modelKey: state.latestUsage?.modelKey,
+        timestamp,
+    };
+}
 
 function streamKeyOf(msg: NormalizedMessage, isThinking: boolean): string | null {
     if (!msg.stream) return null;
@@ -524,19 +542,46 @@ export function reducer(state: ReducerState, messages: NormalizedMessage[], agen
         // Handle compaction completed events - reset context but keep todos
         if (msg.role === 'event' && msg.content.type === 'message' && msg.content.message === 'Compaction completed') {
             // Reset usage/context to zero but keep todos unchanged
-            state.latestUsage = {
-                inputTokens: 0,
-                outputTokens: 0,
-                cacheCreation: 0,
-                cacheRead: 0,
-                contextSize: 0,
-                contextWindowTokens: state.latestUsage?.contextWindowTokens,
-                // Compaction replaces the context, not the provider model that produced it.
-                model: state.latestUsage?.model,
-                modelKey: state.latestUsage?.modelKey,
-                timestamp: msg.createdAt  // Use message timestamp to avoid blocking older usage data
-            };
+            resetContextUsageAfterCompaction(state, msg.createdAt);
             // Don't continue - let the event be processed normally to create a message
+        }
+
+        // Structured compaction lifecycle: each compactionId owns one activity row, and later
+        // statuses update it in place. Completion clears context usage but keeps the provider model.
+        if (msg.role === 'event' && msg.content.type === 'compaction') {
+            const compaction = msg.content;
+            const existingId = state.compactionMessages.get(compaction.compactionId);
+            let mid: string;
+            if (existingId !== undefined && state.messages.has(existingId)) {
+                mid = existingId;
+                const existing = state.messages.get(mid)!;
+                existing.event = compaction;
+                changed.add(mid);
+            } else {
+                if (existingId !== undefined) {
+                    state.compactionMessages.delete(compaction.compactionId);
+                }
+                mid = allocateId();
+                state.messages.set(mid, {
+                    id: mid,
+                    realID: msg.id,
+                    ...(msg.writer ? { writer: msg.writer } : {}),
+                    ...(msg.seq !== undefined ? { seq: msg.seq } : {}),
+                    role: 'agent',
+                    createdAt: msg.createdAt,
+                    event: compaction,
+                    tool: null,
+                    text: null,
+                    meta: msg.meta,
+                });
+                state.compactionMessages.set(compaction.compactionId, mid);
+                changed.add(mid);
+            }
+            state.messageIds.set(msg.id, mid);
+            if (compaction.status === 'completed') {
+                resetContextUsageAfterCompaction(state, msg.createdAt);
+            }
+            continue;
         }
 
         // Process permission-request events — a tool call is now blocked waiting on the user.

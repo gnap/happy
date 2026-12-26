@@ -25,6 +25,7 @@ import { hapticsLight } from './haptics';
 import { getAvailablePermissionModes } from './modelModeOptions';
 import { getBuiltInProfile } from '@/sync/profileUtils';
 import { Modal } from '@/modal';
+import { compactionNoticeSubject } from '@/utils/compactionNotice';
 import { AttachmentPreviewModal, attachmentIcon, formatAttachmentSize, isImageAttachment } from './AttachmentPreviewModal';
 import {
   failureActionForMessage,
@@ -638,6 +639,41 @@ function AgentEventBlock(props: {
             </Text>
           );
         })}
+      </View>
+    );
+  }
+  if (props.event.type === 'compaction') {
+    const ev = props.event;
+    const label = ev.status === 'running'
+      ? t('session.compaction.running')
+      : ev.status === 'completed'
+        ? t('session.compaction.completed')
+        : ev.status === 'cancelled'
+          ? t('session.compaction.cancelled')
+          : t('session.compaction.failed');
+    const subject = compactionNoticeSubject(ev);
+    const subjectText = subject === null
+      ? null
+      : subject.kind === 'range'
+        ? t('session.compaction.tokenRange', { before: subject.before, after: subject.after })
+        : subject.kind === 'from'
+          ? t('session.compaction.fromTokens', { tokens: subject.before })
+          : t('session.compaction.toTokens', { tokens: subject.after });
+    return (
+      <View testID={`agent-compaction-${props.messageId}`} style={styles.agentEventContainer}>
+        <Text testID={`agent-compaction-${props.messageId}-label`} style={styles.agentEventText}>
+          {label}
+        </Text>
+        {subjectText !== null ? (
+          <Text testID={`agent-compaction-${props.messageId}-subject`} style={styles.agentEventDetail}>
+            {subjectText}
+          </Text>
+        ) : null}
+        {ev.status === 'failed' && ev.failureReason ? (
+          <Text testID={`agent-compaction-${props.messageId}-failure`} style={styles.agentEventDetail}>
+            {ev.failureReason}
+          </Text>
+        ) : null}
       </View>
     );
   }

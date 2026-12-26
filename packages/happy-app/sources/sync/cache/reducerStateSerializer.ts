@@ -77,6 +77,8 @@ export interface PersistedReducerState {
     messageLocalIds?: [string, string][];
     /** Streamed text block id -> internal message id; optional for old cached states. */
     streamMessages?: [string, string][];
+    /** Compaction id -> internal message id; optional for old cached states. */
+    compactionMessages?: [string, string][];
     lastThinkingMessageId: string | null;
     messages: [string, PersistedReducerMessage][];
     sidechains: [string, PersistedReducerMessage[]][];
@@ -152,6 +154,7 @@ export function serializeReducerState(state: ReducerState): PersistedReducerStat
         messageIds: Array.from(state.messageIds.entries()),
         messageLocalIds: Array.from(state.messageLocalIds.entries()),
         streamMessages: Array.from(state.streamMessages.entries()),
+        compactionMessages: Array.from(state.compactionMessages.entries()),
         lastThinkingMessageId: state.lastThinkingMessageId,
         messages: Array.from(state.messages.entries()),
         sidechains: Array.from(state.sidechains.entries()),
@@ -200,6 +203,7 @@ export function trimReducerState(state: ReducerState, keepIds: Set<string>): Red
         localIds: byIdentity(state.localIds),
         messageLocalIds: byValue(state.messageLocalIds),
         streamMessages: byValue(state.streamMessages),
+        compactionMessages: byValue(state.compactionMessages),
         toolIdToMessageId: byValue(state.toolIdToMessageId),
         sidechainToolIdToMessageId: byValue(state.sidechainToolIdToMessageId),
         tracerState: {
@@ -228,6 +232,7 @@ export function identityOnlyReducerState(state: ReducerState): ReducerState {
     empty.localIds = new Map(state.localIds);
     empty.messageLocalIds = new Map(state.messageLocalIds);
     empty.streamMessages = new Map(state.streamMessages);
+    empty.compactionMessages = new Map(state.compactionMessages);
     empty.tracerState.processedIds = new Set(state.tracerState.processedIds);
     return empty;
 }
@@ -263,6 +268,7 @@ export function deserializeReducerState(persisted: PersistedReducerState): Reduc
         messageIds: new Map(persisted.messageIds),
         messageLocalIds: new Map(persisted.messageLocalIds ?? []),
         streamMessages: new Map(persisted.streamMessages ?? []),
+        compactionMessages: new Map(persisted.compactionMessages ?? []),
         lastThinkingMessageId: persisted.lastThinkingMessageId,
         lastAgentTextMessageId: null, // always reset on restore — streaming state is transient
         messages: new Map(persisted.messages),

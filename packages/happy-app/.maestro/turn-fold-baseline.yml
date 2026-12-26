@@ -301,3 +301,22 @@ appId: ${APP_ID}
 - assertNotVisible:
     id: "agent-failure-action-shared-failure-error"
 - takeScreenshot: "turnfold-baseline-ios-shared-failure"
+# Standalone compaction shows one activity row with token counts and its summary.
+- tapOn: "Back|返回"
+- scrollUntilVisible:
+    element:
+      id: "dev-turn-fold-compaction"
+    direction: DOWN
+    timeout: 60000
+- tapOn:
+    id: "dev-turn-fold-compaction"
+- extendedWaitUntil:
+    visible:
+      id: "agent-compaction-compaction-event-label"
+    timeout: 30000
+- waitForAnimationToEnd
+- assertVisible:
+    id: "agent-compaction-compaction-event-subject"
+- assertVisible:
+    id: "turn-summary"
+- takeScreenshot: "turnfold-baseline-ios-compaction"
