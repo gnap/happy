@@ -251,7 +251,7 @@ export const sessionSafeguardEventSchema = z.object({
  * same configuration notices desktop projects from AgentWire configuration blocks.
  */
 export const sessionConfigurationChangeSchema = z.object({
-  field: z.enum(['model', 'effort', 'permissions', 'provider', 'account', 'speed']),
+  field: z.enum(['model', 'effort', 'permissions', 'profile', 'provider', 'account', 'speed']),
   before: z.string().optional(),
   after: z.string().optional(),
 });

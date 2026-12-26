@@ -557,10 +557,12 @@ describe('runHappyAgent integration', () => {
             model: 'sonnet',
             effort: 'high',
             permissionMode: 'bypassPermissions',
+            profileId: 'vault-profile',
         });
         await waitForText(session, 'switch modes:model-sonnet');
         const configuration = session.envelopes.find((envelope) => envelope.role === 'agent' && envelope.ev?.t === 'configuration');
         expect(configuration?.ev.changes).toEqual([
+            { field: 'profile', before: '', after: 'vault-profile' },
             { field: 'model', before: 'model-a', after: 'model-sonnet' },
             { field: 'effort', before: 'Medium', after: 'High' },
             { field: 'permissions', before: 'default', after: 'bypassPermissions' },

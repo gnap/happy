@@ -1181,6 +1181,7 @@ export async function runHappyAgent(opts: RunHappyAgentOptions): Promise<void> {
                 logger.warn(`[happy-agent] could not switch provider from profile env: ${switched.error}`);
             }
         }
+        const previousProfileId = currentProfileId;
         if (profileIdProvided) {
             currentProfileId = requestedProfileId;
         }
@@ -1192,10 +1193,17 @@ export async function runHappyAgent(opts: RunHappyAgentOptions): Promise<void> {
             ?? runtime.defaultEffort;
         const permissionMode = toAgentPermissionMode(message.meta?.permissionMode);
         const configurationChanges: Array<{
-            field: 'model' | 'effort' | 'permissions';
+            field: 'model' | 'effort' | 'permissions' | 'profile';
             before: string;
             after: string;
         }> = [];
+        if (profileIdProvided && requestedProfileId !== previousProfileId) {
+            configurationChanges.push({
+                field: 'profile',
+                before: previousProfileId ?? '',
+                after: requestedProfileId ?? '',
+            });
+        }
         if (requestedModel !== currentModel) {
             configurationChanges.push({
                 field: 'model',
