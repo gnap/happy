@@ -8,8 +8,9 @@ CLI commit `8f0cb84da`（feature/cursor-agent）、App commit `055131038`。
 并完成 Phase 5 中的真实反向代理、断线重连、版本混跑 SSE 回归、
 vault profile live lane（真实 daemon + 本地 TLS relay + 加密 profile vault）、
 DeepSeek 真实模型输出分布回归，以及 iOS/Desktop TurnFold 渲染验收基准；
-并已按该基准完成 trace 控制（`View traces, N tools` + 首个可见 agent 行）与
-tool-only last-step anchor 对齐。
+并已按该基准完成 trace 控制（`View traces, N tools` + 首个可见 agent 行）、
+tool-only last-step anchor，以及 iOS 中间 assistant 文本折叠（按平台决定：iOS 折叠、
+Web/Desktop 保留）对齐。
 App 渲染/协议迁移与其他 Phase 5 验证项仍按后续排期。
 `@slopus/happy-agent-modules` 未发布，暂不引入；`@slopus/happy-providers` 升级评估后暂缓。**
 
@@ -493,8 +494,10 @@ tool-only turn 未保留最后 step、iOS settled turn 缺状态行/copy、trace
 - 随后补齐 tool-only last-step anchor：无最终回答时，双端 closed 保留最后一条 tool/task
   step（trace 控制在其上方），其余工具折叠；展开恢复完整运行；新增/刷新
   `turnfold-baseline-{web,ios}-tool-only*` 截图，iOS flow 覆盖 closed/open 两态。
-- 仍未完成：iOS closed 控制位置与官方 answer-anchor 的取舍、iOS 中间 assistant 文本折叠
-  （开放问题 #4）、`file_diff` 折叠策略、token 总数统计。
+- 随后决定并对齐 iOS 中间 assistant 文本：iOS 跟随官方 iOS，closed 折叠中间回复、只保留
+  最终回答（trace 控制回到最终回答前）；Web/Desktop 跟随官方 Desktop，保留全部 agent
+  回复。iOS baseline flow 已断言 closed 隐藏中间文本、open 恢复，截图已刷新。
+- 仍未完成：`file_diff` 折叠策略、token 总数统计、官方 iOS failure 保留与 tool section 汇总。
 
 其余 Phase 5 项暂无待排期条目。
 
@@ -505,5 +508,6 @@ tool-only turn 未保留最后 step、iOS settled turn 缺状态行/copy、trace
 3. DeepSeek 的图片输入能力是否所有模型/endpoint 都支持，必要时是否需要按模型声明
    `inputTypes`？
 4. 是否将官方 iOS `TurnFold` 的“默认折叠中间文本”行为同步到 App（会改变现有阅读体验）？
-   官方 Desktop 源码当前保留全部 agent 回复，二者本身存在差异；差异对照与当前验证结果见
+   **已决定并实现（2026-12-26）**：iOS 折叠中间 assistant 文本、只保留最终回答；Web/Desktop
+   保留全部 agent 回复（各自跟随官方平台差异）。差异对照与验证见
    `docs/plans/turnfold-rendering-baseline.md`。

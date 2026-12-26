@@ -637,12 +637,21 @@ const ChatListInternal = React.memo((props: {
                     ?? turnState.turnByPrompt.get(anchor.id);
                 return turn !== undefined && turnState.turnEndReasons.get(turn) === 'steering';
             })());
-            const hasTraces = replies.some(
+            const toolWork = replies.some(
                 (node) => node.kind === 'tool-call' || node.kind === 'task-cluster',
             );
             const toolCount = countTurnTools(replies);
-            const finalText = replies.find((node): node is Extract<ChatRowNode, { kind: 'agent-text' }> =>
+            const visibleAgentTexts = replies.filter((node): node is Extract<ChatRowNode, { kind: 'agent-text' }> =>
                 node.kind === 'agent-text' && !node.isThinking && node.text.trim().length > 0);
+            const finalText = visibleAgentTexts[0];
+            /**
+             * The official clients differ here on purpose: iOS folds
+             * intermediate assistant prose behind the turn's trace control,
+             * while Desktop keeps every reply the agent wrote. Our iOS lane
+             * follows iOS; Web/Desktop follow Desktop.
+             */
+            const foldsIntermediateAgentText = isIOS && visibleAgentTexts.length > 1;
+            const hasTraces = toolWork || foldsIntermediateAgentText;
             if (settled && hasTraces && finalText === undefined) {
                 // replies are newest-first: the first tool/task node is the
                 // turn's last step, which stands in for the missing answer.
@@ -721,14 +730,20 @@ const ChatListInternal = React.memo((props: {
 
             if (!isIOS) continue;
 
-            // Only the turn's ephemeral work folds: tool calls and task
-            // clusters, which can run to dozens of rows. Assistant prose is
-            // the conversation itself — never hide it, not even the
-            // intermediate messages between tools.
+            // iOS folds the turn's ephemeral work behind its trace control:
+            // tool calls, task clusters and intermediate assistant prose
+            // (all replies but the final answer). Desktop keeps the prose;
+            // the iOS branch is the only one that reaches this pass.
             const hidden: number[] = [];
             const retainedStepId = retainedStepByTurn.get(anchorId);
             for (let offset = 0; offset < replies.length; offset++) {
                 const node = replies[offset];
+                if (node.kind === 'agent-text') {
+                    if (node.id !== finalText?.id) {
+                        hidden.push(start + offset);
+                    }
+                    continue;
+                }
                 if (node.kind !== 'tool-call' && node.kind !== 'task-cluster') {
                     continue;
                 }

@@ -4,9 +4,10 @@ appId: ${APP_ID}
 #
 # The settled turn carries the upstream AgentTurnsTests fixture in session-envelope
 # form: a Bash call, intermediate assistant prose, an Edit/Read run and a final
-# answer. Closed, the native fold hides the tool rows and keeps every reply;
-# opening it restores the rows in place. The tool-only and running fixtures show
-# the two boundary states that must not disappear behind a fold.
+# answer. Closed, the native fold hides the tool rows and intermediate prose,
+# keeping the final answer; opening restores every row in place. The tool-only
+# and running fixtures show the two boundary states that must not disappear
+# behind a fold.
 - stopApp
 - launchApp:
     stopApp: true
@@ -37,7 +38,7 @@ appId: ${APP_ID}
 - waitForAnimationToEnd
 - assertVisible:
     id: "user-message-bubble-baseline-user"
-- assertVisible:
+- assertNotVisible:
     id: "agent-message-block-baseline-inspect"
 - assertVisible:
     id: "agent-message-block-baseline-final"
@@ -73,6 +74,8 @@ appId: ${APP_ID}
 - waitForAnimationToEnd
 - assertNotVisible:
     id: "tool-call-baseline-t1"
+- assertNotVisible:
+    id: "agent-message-block-baseline-inspect"
 - takeScreenshot: "turnfold-baseline-ios-closed-again"
 # Tool-only: no final answer, so the last step stands for the turn while the
 # earlier tool stays folded. Opening the trace control restores the full run.

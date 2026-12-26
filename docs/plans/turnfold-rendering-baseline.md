@@ -6,6 +6,8 @@
 改用共享 trace 控制并补上 settled status 行（`Completed in …` + copy）。
 随后补齐 tool-only last-step anchor：无最终回答时，双端 closed 都保留最后一条 tool/task step，
 trace 控制挂在它之前，其余工具仍折叠；展开恢复完整工具运行。
+同日决定并对齐 iOS 中间 assistant 文本：iOS 遵循官方 iOS，closed 折叠中间回复、只保留最终
+回答（trace 控制因此落在最终回答前）；Web/Desktop 遵循官方 Desktop，保留全部 agent 回复。
 其余差异仍按后续排期；本文既是当前验收基准，也是后续对齐官方 `TurnFold` 的差异清单。**
 
 相关文档：`docs/plans/happy-harness-parity.md`、`docs/upstream-visual-reference.md`、
@@ -64,16 +66,17 @@ UI：`packages/happy-desktop-ui/src/ConversationTraceFolding.test.tsx`、
 - 展开后保留所有 agent 回复，并在首个 agent-owned 行显示 `Hide traces`；打开/关闭要求保持
   滚动锚点，且折叠后不留下底部空白。
 
-### 1.3 上游快照内部差异（需视为产品选择，而不是“官方只有一个答案”）
+### 1.3 上游快照内部差异（按平台产品选择处理）
 
-1. **中间 assistant 文本**：官方 iOS `TurnFold` 默认隐藏中间 `.agent`，只留最终回答；官方
-   Desktop 当前源码保留每一条 agent 回复。
+1. **中间 assistant 文本**（**已决定，2026-12-26**）：官方 iOS `TurnFold` 默认隐藏中间
+   `.agent`，只留最终回答；官方 Desktop 当前源码保留每一条 agent 回复。当前 App 按平台分别
+   跟随：iOS 折叠，Web/Desktop 保留。
 2. **file edit 折叠**：官方 iOS ungrouped 保留 `file_diff`（`tool.isResult`），官方 iOS
    grouped / `HostedAgentTurnsTests` 会把它折叠；官方 Desktop 明确把 `file_diff` 当 step 折叠。
+   当前 App 仍统一折叠，待决策。
 3. **trace 控制位置**：iOS closed 在最终回答前，open 在首个 step 前；Desktop 跟随首个
-   agent-owned 行的 meta。
-
-因此当前 App 对齐时不能只写“对齐官方”一个模糊目标；应按平台和上述三项逐条决策。
+   agent-owned 行的 meta。当前 App 以“首个可见 agent 行”统一实现，并随 iOS prose 折叠
+   自然得到与官方 iOS closed 一致的 answer-anchor。
 
 ## 2. 当前 App 验收 fixture
 
@@ -98,9 +101,10 @@ fixture 把上游 `AgentTurnsTests` 的条目形状映射到当前 session envel
   `Completed in 12s` 显示为 `查看过程` / `3 个工具` / `已完成，用时 12s`；testID 与行为不受
   locale 影响。
 - 当前 trace 控制预期：settled 显示 `3 tools`，tool-only 显示 `2 tools`，running / plain
-  没有 trace 控制；Web/Desktop 挂在 `Claude` identity 行，iOS 使用独立 trace 行，
-  closed 时位于首个可见 agent 行上方，open 后移到新的首个可见 agent 行（tool-first 时为
-  首个 tool 行）上方。
+  没有 trace 控制；Web/Desktop 挂在 `Claude` identity 行，iOS 使用独立 trace 行。
+  closed 时位于首个可见 agent 行上方：Web/Desktop 该行是中间 assistant prose；iOS 因
+  closed 隐藏中间 prose，该行就是最终回答（与官方 iOS 的 answer-anchor 一致）。open 后
+  移到新的首个可见 agent 行（tool-first 时为首个 tool 行）上方。
 
 ## 3. 自动化与截图
 
@@ -113,9 +117,10 @@ fixture 把上游 `AgentTurnsTests` 的条目形状映射到当前 session envel
   - 断言 `agent-turn-row` = 1、`View traces` = 1、`3 tools` 可见、无障碍名为
     `View traces, 3 tools`、默认 hover 前 meta opacity 0 / hover 后 1；
   - 断言 prompt / identity / 中间文本 / 最终回答 / summary 的纵向顺序；
-  - 断言 closed 下三个 tool 行不渲染；open 后 `tool-call-baseline-t1/2/3` 与 `tool-run`
-    可见，且 identity/控制行移到首个 tool 行上方，顺序为
-    `identity < t1 < 中间文本 < t2 < t3 < 最终回答`；再次折叠只隐藏 tool，正文仍在。
+  - 断言 closed 下三个 tool 行不渲染且 Web/Desktop 仍显示中间文本（`baseline-inspect`）；
+    open 后 `tool-call-baseline-t1/2/3` 与 `tool-run` 可见，且 identity/控制行移到首个 tool
+    行上方，顺序为 `identity < t1 < 中间文本 < t2 < t3 < 最终回答`；再次折叠只隐藏 tool，
+    Web/Desktop 正文仍在。
 - `turn fold baseline keeps tool-only and running turns from collapsing`
   - `tool-only`：`Completed in 4s`、无 copy、`2 tools` 与 `View traces, 2 tools`；closed 保留
     最后一步 `Read`（`tool-call-tool-only-read`）在 trace 控制下方、隐藏较早的 Bash，open 后
@@ -134,10 +139,10 @@ fixture 把上游 `AgentTurnsTests` 的条目形状映射到当前 session envel
 
 `packages/happy-app/.maestro/turn-fold-baseline.yml`：
 
-- settled closed：`agent-turn-traces` / label / count 与 `turn-summary` 可见，中间文本与
-  最终回答可见，`tool-call-baseline-t1` 不可见 → 截图；
-- 点击 `agent-turn-traces`：t1/t2/t3 与中间文本、最终回答全部可见，label/count 仍在 → 截图；
-- 再次点击：工具行重新隐藏 → 截图；
+- settled closed：`agent-turn-traces` / label / count 与 `turn-summary` 可见，最终回答可见，
+  中间文本与 `tool-call-baseline-t1` 不可见 → 截图；
+- 点击 `agent-turn-traces`：t1/t2/t3、中间文本与最终回答全部可见，label/count 仍在 → 截图；
+- 再次点击：工具行与中间文本重新隐藏 → 截图；
 - 返回 Developer Tools 进入 tool-only：断言 prompt、trace count、`turn-summary`、最后的
   Read step 可见、较早的 Bash 隐藏 → 截图；点击 trace 控制后两者都可见 → 截图；
 - 进入 running：`live-turn-summary` 与 `tool-call-running-test` 可见，且
@@ -184,10 +189,10 @@ PATH="$JAVA_HOME/bin:$PATH" \
 | 维度 | 官方 iOS | 官方 Desktop | 当前 App Web/Desktop | 当前 App iOS | 结论 |
 |---|---|---|---|---|---|
 | closed 隐藏 tool work | 是 | 是 | 是 | 是 | 一致 |
-| closed 中间 assistant 文本 | **隐藏**（只留最终回答） | **保留全部回复** | 保留全部回复 | 保留全部回复 | Desktop 对齐；iOS 与上游冲突（开放问题 #4） |
+| closed 中间 assistant 文本 | **隐藏**（只留最终回答） | **保留全部回复** | 保留全部回复 | 隐藏（只留最终回答） | 已按平台决定并对齐（iOS 跟官方 iOS，Web/Desktop 跟官方 Desktop） |
 | file edit 折叠 | ungrouped 保留；grouped 折叠 | 折叠 | 折叠（普通 tool） | 折叠（普通 tool） | 需按平台决定 |
 | trace 控制文案 | `View traces` + `N tools` | `View traces` + `N tools · X tokens` | `View traces` + `N tools`（无 token 统计） | `View traces` + `N tools` | 已对齐文案/数量；session envelope 暂无 token 总数 |
-| trace 控制位置（closed） | 最终回答之前 | 首个 agent-owned 行 meta | 首个可见 agent-owned 行上方 | 首个可见 agent-owned 行上方 | Desktop 已对齐；iOS 采用本次选定的 first-agent-row 口径，区别于官方 iOS 的 answer-anchor |
+| trace 控制位置（closed） | 最终回答之前 | 首个 agent-owned 行 meta | 首个可见 agent-owned 行上方（中间 prose 保留） | 最终回答之前（中间 prose 折叠后首个可见行即最终回答） | 双端均已对齐 |
 | trace 控制位置（open） | 首个 step 之前 | 首个 agent-owned 行 | 首个可见 agent-owned 行上方（tool-first 时即首个 tool 前） | 同左 | tool-first 场景对齐 |
 | author/identity 行 | 新设计不在每个普通 turn 前画 identity | 每 turn 一个 author header，控制附着其上 | identity 行移到首个可见 agent 行正上方；仍是独立行，未并入 message 结构 | 普通 prompt 无 identity 行；仅 injected turn 保留 origin 行 | Desktop 视觉位置对齐，DOM 结构仍有差异 |
 | 状态行 + copy | `Completed in 12s` + copy | `Completed in 12s` + copy | `Completed in 12s` + copy | `Completed in 12s` + copy（新增） | 已对齐（iOS 本轮随 trace 控制移除 `Worked for` 后补齐） |
@@ -208,14 +213,21 @@ PATH="$JAVA_HOME/bin:$PATH" \
    `TurnSummary` 结束行/copy，Web/Desktop identity 行随首个可见 agent 行移动。
 4. 当前行为已被断言并留档，后续任何渲染改动都能判断是“仍符合当前基准”还是“有意对齐官方”。
 
-本轮**未**完成、后续建议按顺序决策：
+本轮对开放问题 #4 的决定（2026-12-26）：
 
-1. **iOS trace 控制位置取舍**：当前按本次选定口径跟随首个可见 agent 行；官方 iOS closed
-   把控制放在最终回答前（因为官方 iOS 会隐藏中间 assistant 文本）。若未来改变 prose 折叠，
-   需同时重新确认该位置。
-2. **中间 assistant 文本是否在 iOS 折叠**：直接回答开放问题 #4；Desktop 官方源码当前是保留，
-   iOS 官方是折叠，不宜用同一个开关强行统一。
-3. **file edit 结果**：决定 `Edit` / `file_diff` 是否像官方 iOS ungrouped 一样保留，还是像
+- **iOS 折叠中间 assistant 文本**：已采用。iOS closed 隐藏除最终回答以外的所有可见
+  assistant prose；最终回答保留并可复制；展开恢复全部回复。依据是官方 iOS `TurnFold` 的
+  默认行为和 `AgentTurnsTests`（`a1` 隐藏、`a2` 保留）。
+- **Web/Desktop 不折叠**：维持现状，依据官方 Desktop
+  `it hides the work, never what the agent said: every reply the turn wrote stays`。
+- 结果是 iOS closed 的 trace 控制自然落在最终回答之前，与官方 iOS 的 answer-anchor 一致；
+  Web/Desktop 的 trace 控制仍落在首个可见 agent 回复（中间 prose）上方。
+
+剩余差异：
+
+1. **file edit 结果**：决定 `Edit` / `file_diff` 是否像官方 iOS ungrouped 一样保留，还是像
    Desktop / iOS grouped 一样折叠。
-4. **trace 统计 token 总量**：官方 Desktop 还显示 token 统计；当前 session envelope 没有
+2. **trace 统计 token 总量**：官方 Desktop 还显示 token 统计；当前 session envelope 没有
    对应 turn token 总数，需先决定是否从 session usage 汇总。
+3. **失败/工具 section 汇总**：官方 iOS tool-only 保留 failure，官方 ToolSections 对多个
+   tool 调用有 section 汇总行；当前 App 使用 `tool-run` 原始行展示，failure 卡片尚未映射。
