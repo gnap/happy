@@ -375,7 +375,8 @@ location ~ "^/r/[0-9a-f]{32}/agentwire/" {
 - 新增 `packages/happy-app/sources/sync/lan/agentWireConnections.ts` + `sync.ts` 接入：
   - 仅对当前可见、`agent === 'happy-agent'` 或 `metadata.flavor === 'happy-agent'`、且
     channel resolver 选中的是 LAN/relay 的会话打开 SSE（走该通道的 endpoint，relay 即
-    `/r/<tag>/agentwire/...`）。
+    `/r/<tag>/agentwire/...`）。打开子代理 transcript 视图时保留父会话的 SSE（子代理映射在
+    同一 session 内），不因父聊天失焦退回 legacy；子代理视图本身不改变可见/轮询会话。
   - 断线期间立即退出 live 状态，legacy machine socket 恢复投递；重连带 cursor。若重连收到
     `resumed: false` / `cursor_expired`，调度一次会话读取补齐消息日志。
   - AgentWire live 期间忽略 legacy socket 上同一会话的重复 `update` / `ephemeral` 帧
@@ -398,6 +399,11 @@ location ~ "^/r/[0-9a-f]{32}/agentwire/" {
     `GET /health` → `GET /r/<tag>/agentwire/v1/sessions/cmy3zh8g6000hog3e9rzgb6qw/events`，
     App 日志 `[agentwire] live ... route=relay` / `[agentwire] ready ...`，daemon 日志
     `[agentwire] sse open ... from=::ffff:127.0.0.1`，发送消息后 SSE 批次已应用。
+  - 子代理视图验证（2026-12-26）：隔离真实 happy-agent 会话直接打开
+    `/session/<id>/agent/<subagent>`，App 日志 `[agentwire] opening/live/ready` 仍针对父会话
+    `cmy40zyc7000hogs1j9s6467t`，daemon 日志
+    `[agentwire] sse open session=cmy40zyc7000hogs1j9s6467t resumed=false`；随后已归档会话并
+    停止隔离进程。
 
 如果以上边界无法同时成立，则保持选项 A：不引入共享协议迁移，只在 Happy Harness 内部和
 其 mapper 上做增量对齐，避免影响 Happy Harness 之外的任何行为。

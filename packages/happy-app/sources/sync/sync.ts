@@ -640,6 +640,8 @@ class Sync {
      * ignored until the AgentWire stream drops, at which point the legacy socket takes over again.
      */
     private agentWireLive = new Map<string, DaemonRoute>();
+    /** Related views (a sub-agent transcript) keeping their parent session's stream open. */
+    private agentWireRetainedSessions = new Set<string>();
     /**
      * Per-session Happy Harness AgentWire streams (SSE), the additive path beside the legacy LAN
      * socket. Only the conversation on screen is followed here: the stream is per session, and
@@ -1400,11 +1402,19 @@ class Sync {
         if (!this.agentWireSessionWatch) {
             let visibleFacts = '';
             this.agentWireSessionWatch = sessionLive.subscribeAll(() => {
-                const sessionId = this.currentVisibleSessionId;
-                const session = sessionId ? getSession(sessionId) : undefined;
-                const next = session
-                    ? `${session.id}\u0000${session.serverSessionId ?? ''}\u0000${session.sessionUid ?? ''}\u0000${session.daemonTag ?? ''}\u0000${session.metadata?.flavor ?? ''}\u0000${session.metadata?.machineId ?? ''}\u0000${session.agentState?.lanSocket === true ? '1' : '0'}`
-                    : '';
+                const ids = new Set<string>();
+                if (this.currentVisibleSessionId) {
+                    ids.add(this.currentVisibleSessionId);
+                }
+                for (const retained of this.agentWireRetainedSessions) {
+                    ids.add(retained);
+                }
+                const next = [...ids].sort().map((sessionId) => {
+                    const session = getSession(sessionId);
+                    return session
+                        ? `${session.id}\u0000${session.serverSessionId ?? ''}\u0000${session.sessionUid ?? ''}\u0000${session.daemonTag ?? ''}\u0000${session.metadata?.flavor ?? ''}\u0000${session.metadata?.machineId ?? ''}\u0000${session.agentState?.lanSocket === true ? '1' : '0'}`
+                        : `${sessionId}\u0000missing`;
+                }).join('|');
                 if (next === visibleFacts) {
                     return;
                 }
@@ -1575,6 +1585,29 @@ class Sync {
             this.readScheduler.setVisible(null);
             this.reconcileAgentWireStreams();
         }
+    }
+
+    /**
+     * Keep a session's AgentWire stream alive while a related read-only view is focused.
+     *
+     * A Happy Harness sub-agent transcript is part of the parent session's stream (the daemon
+     * maps subagents into that one session), and opening it blurs the parent chat screen. Pinning
+     * the parent keeps sub-agent entries arriving over AgentWire instead of dropping back to the
+     * legacy machine socket; it does not make the parent the visible/read-polled session.
+     */
+    retainAgentWireSession(sessionId: string): void {
+        if (activeSyncInstance !== this || this.agentWireRetainedSessions.has(sessionId)) {
+            return;
+        }
+        this.agentWireRetainedSessions.add(sessionId);
+        this.reconcileAgentWireStreams();
+    }
+
+    releaseAgentWireSession(sessionId: string): void {
+        if (activeSyncInstance !== this || !this.agentWireRetainedSessions.delete(sessionId)) {
+            return;
+        }
+        this.reconcileAgentWireStreams();
     }
 
     /**
@@ -3971,6 +4004,7 @@ class Sync {
     stopBackgroundWork(): void {
         this.readScheduler.stop();
         this.agentWire.closeAll('sync stopped');
+        this.agentWireRetainedSessions.clear();
         if (this.sessionsRefreshInterval !== null) {
             clearInterval(this.sessionsRefreshInterval);
             this.sessionsRefreshInterval = null;
@@ -10420,47 +10454,62 @@ class Sync {
     }
 
     /**
-     * The one session to follow over AgentWire, if any.
+     * Sessions to follow over AgentWire: the conversation on screen plus any parent session
+     * pinned by a related view present on screen (the sub-agent transcript).
      *
-     * AgentWire is a per-session stream on the Happy Agent side. The App follows the conversation
-     * on screen; hidden sessions keep the machine-wide legacy socket and their ordinary reads.
+     * AgentWire is a per-session stream on the Happy Agent side. Other hidden sessions keep the
+     * machine-wide legacy socket and their ordinary reads.
      */
     private agentWireTargets(): AgentWireTarget[] {
-        const sessionId = this.currentVisibleSessionId;
-        if (!sessionId) {
-            return [];
+        const sessionIds = new Set<string>();
+        if (this.currentVisibleSessionId) {
+            sessionIds.add(this.currentVisibleSessionId);
         }
+        for (const retained of this.agentWireRetainedSessions) {
+            sessionIds.add(retained);
+        }
+        const targets: AgentWireTarget[] = [];
+        for (const sessionId of sessionIds) {
+            const target = this.agentWireTargetFor(sessionId);
+            if (target) {
+                targets.push(target);
+            }
+        }
+        return targets;
+    }
+
+    private agentWireTargetFor(sessionId: string): AgentWireTarget | null {
         const session = getSession(sessionId);
         if (!session || !this.isHappyAgentSession(session)) {
-            return [];
+            return null;
         }
         const channel = this.preferredChannel(sessionId);
         if (channel === 'server') {
-            return [];
+            return null;
         }
         const machineId = session.metadata?.machineId;
         if (!machineId) {
-            return [];
+            return null;
         }
         const machineKey = this.getMachineKey(machineId);
         if (!machineKey) {
-            return [];
+            return null;
         }
         const driver = this.channelDrivers().find((candidate) => candidate.channel === channel);
         if (!driver) {
-            return [];
+            return null;
         }
         const endpoint = driver.endpoints(machineId, Date.now()).find((candidate) => candidate.kind === 'address');
         if (!endpoint || endpoint.kind !== 'address') {
-            return [];
+            return null;
         }
-        return [{
+        return {
             sessionId,
             machineId,
             route: endpoint.route,
             baseUrl: endpoint.baseUrl,
             machineKey,
-        }];
+        };
     }
 
     private isHappyAgentSession(session: Session): boolean {

@@ -1,6 +1,6 @@
 import * as React from 'react';
 import { ActivityIndicator, FlatList, Pressable, View } from 'react-native';
-import { Stack, useLocalSearchParams } from 'expo-router';
+import { Stack, useFocusEffect, useLocalSearchParams } from 'expo-router';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Ionicons } from '@expo/vector-icons';
@@ -68,6 +68,14 @@ export default React.memo(() => {
     const [loadingOlder, setLoadingOlder] = React.useState(false);
     const [hasOlder, setHasOlder] = React.useState(false);
     const [reloadNonce, setReloadNonce] = React.useState(0);
+    // This screen is the parent session's sub-agent stream, not a session of its own: keep the
+    // parent's AgentWire SSE open while it is focused so live child entries stay on the new path.
+    useFocusEffect(
+        React.useCallback(() => {
+            sync.retainAgentWireSession(sessionId);
+            return () => sync.releaseAgentWireSession(sessionId);
+        }, [sessionId]),
+    );
     const reducerRef = React.useRef<ReducerState | null>(null);
     const byId = React.useRef(new Map<string, Message>());
     const olderRef = React.useRef<string | null>(null);
