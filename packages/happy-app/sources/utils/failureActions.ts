@@ -16,6 +16,34 @@ export type SharedFailureResolution = {
     at?: number;
 };
 
+export type SharedFailureResolutionRequest = {
+    messageId: string;
+    action: 'retried' | 'switched' | 'handled';
+    model?: string;
+};
+
+/**
+ * Tell the session process which action settled a failure card, so its shared metadata makes the
+ * same state visible on other devices. Best-effort: an offline or older session must still let
+ * the reader navigate or continue, and the local device keeps its own resolution either way.
+ */
+export async function shareFailureResolution(
+    rpc: (sessionId: string, method: string, params: unknown) => Promise<unknown>,
+    sessionId: string,
+    resolution: SharedFailureResolutionRequest,
+): Promise<boolean> {
+    try {
+        await rpc(sessionId, 'failureResolution', {
+            messageId: resolution.messageId,
+            action: resolution.action,
+            ...(resolution.model ? { model: resolution.model } : {}),
+        });
+        return true;
+    } catch {
+        return false;
+    }
+}
+
 /** Read a failure resolution shared through session metadata into the card's view model. */
 export function failureResolutionFromMetadata(
     entry: SharedFailureResolution | null | undefined,
@@ -139,10 +167,10 @@ export type FailureActionHandlers = {
 };
 
 /**
- * Legacy session messages cannot be rewritten by the client (no failure
- * resolution envelope exists), so remember what the reader did. The map is
- * persisted to device-local storage so a settled card survives an App restart;
- * it remains local to this device, not synced across devices.
+ * Legacy session messages cannot be rewritten by the client, so remember what the reader did
+ * locally as well. The map is persisted to device-local storage so a settled card survives an
+ * App restart even before shared metadata arrives; Happy Harness also records Retry, Switch, and
+ * New chat actions in session metadata so other devices see the same resolution.
  */
 const MAX_STORED_FAILURE_RESOLUTIONS = 250;
 let resolutions: Map<string, FailureResolution> | null = null;

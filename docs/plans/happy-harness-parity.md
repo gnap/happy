@@ -597,9 +597,11 @@ tool-only turn 未保留最后 step、iOS settled turn 缺状态行/copy、trace
   `failureResolution` 随重发 prompt 的 meta 发给 CLI；CLI 将其写入 session metadata 的
   `failureResolutions`（保留最近 250 条）；App `MessageView` 读取 metadata 并显示
   `Retried` / `Switched to X`，action 随之隐藏。失败卡 resolution key 使用稳定 envelope id
-  （`Message.realId`），避免 reducer 内部 id 在不同设备/冷启动变化。`New chat` 的 `handled`
-  仍仅本地记录。新增 CLI integration、failureActions 单测与
-  `/dev/turn-fold-baseline?state=shared-failure` fixture，Web/iOS 均覆盖。
+  （`Message.realId`），避免 reducer 内部 id 在不同设备/冷启动变化。`New chat` 不向旧会话发
+  prompt，改为通过 session RPC `failureResolution`（`action: 'handled'`）写入同一 metadata，
+  App 端 best-effort 发送并正常跳转 `/new`；其他设备同样显示 `Handled` 并隐藏动作。新增
+  CLI integration、failureActions 单测与 `/dev/turn-fold-baseline?state=shared-failure` fixture，
+  Web/iOS 均覆盖。
 - 对齐问题卡命名：`request_user_input` 与 `ask_user_question` 统一复用
   `AskUserQuestionView` / knownTools / fold 保留语义；此前只有 `request_user_input` 在折叠判断中
   出现，实际 ToolView 与 detail registry 未注册，导致视图缺失。新增 `/dev/turn-fold-baseline?state=question`

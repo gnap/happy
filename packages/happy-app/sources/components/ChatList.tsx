@@ -35,6 +35,7 @@ import {
     failureSwitchTargetForSession,
     isFailureMessageText,
     newChatParams,
+    shareFailureResolution,
     type FailureActionContext,
 } from '@/utils/failureActions';
 
@@ -313,7 +314,7 @@ export const ChatList = React.memo((props: {
     /** Test/owner overrides for failure-card actions; defaults act on this session. */
     onFailureRetry?: (failure: FailureActionContext) => void | Promise<void>;
     onFailureSwitch?: (failure: FailureActionContext) => void | Promise<void>;
-    onFailureNewChat?: (failure: FailureActionContext) => void;
+    onFailureNewChat?: (failure: FailureActionContext) => void | Promise<void>;
 }) => {
     const { messages, hasOlderMessages, isLoadingOlder, isFetching, olderError, olderPaused } = useSessionMessages(props.session.id);
     // The durable session state can still say thinking while the machine is replacing the
@@ -366,11 +367,19 @@ export const ChatList = React.memo((props: {
             ...(model ? { model } : {}),
         });
     }, [props.onFailureSwitch, resendFailurePrompt]);
-    const newChatFailure = React.useCallback((failure: FailureActionContext) => {
+    const newChatFailure = React.useCallback(async (failure: FailureActionContext) => {
         if (props.onFailureNewChat) {
-            props.onFailureNewChat(failure);
+            await props.onFailureNewChat(failure);
             return;
         }
+        const messageId = failure.resolutionId ?? failure.messageId;
+        // New chat leaves this session, so the action never sends a prompt there. Tell the
+        // session process directly so other devices see the card as Handled.
+        void shareFailureResolution(
+            (sessionId, method, params) => sync.sessionRpc<unknown, unknown>(sessionId, method, params),
+            props.session.id,
+            { messageId, action: 'handled' },
+        );
         const prompt = failure.prompt;
         router.push({
             pathname: '/new',
@@ -380,7 +389,7 @@ export const ChatList = React.memo((props: {
                 path: props.session.metadata?.path,
             }),
         });
-    }, [props.onFailureNewChat, props.session.metadata, router]);
+    }, [props.onFailureNewChat, props.session.id, props.session.metadata, router]);
     return (
         <ChatListInternal
             metadata={props.session.metadata}
@@ -420,7 +429,7 @@ const ChatListInternal = React.memo((props: {
     topExtra?: number,
     onFailureRetry?: (failure: FailureActionContext) => void | Promise<void>,
     onFailureSwitch?: (failure: FailureActionContext) => void | Promise<void>,
-    onFailureNewChat?: (failure: FailureActionContext) => void,
+    onFailureNewChat?: (failure: FailureActionContext) => void | Promise<void>,
     failureSwitchTarget?: ReturnType<typeof failureSwitchTargetForSession>,
 }) => {
     useChatFrameProbe(props.sessionId);

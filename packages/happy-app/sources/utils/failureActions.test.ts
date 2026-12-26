@@ -28,6 +28,7 @@ import {
     newChatParams,
     resetFailureResolutionCacheForTests,
     setFailureResolution,
+    shareFailureResolution,
 } from './failureActions';
 
 beforeEach(() => {
@@ -101,6 +102,27 @@ describe('legacy failure actions', () => {
         expect(failureResolutionFromMetadata({ action: 'switched', model: 'Astra', at: 1 }))
             .toEqual({ switchedTo: 'Astra' });
         expect(failureResolutionFromMetadata({ action: 'switched', at: 1 })).toBe('handled');
+    });
+
+    it('shares a failure resolution over session RPC and treats transport failure as best-effort', async () => {
+        const calls: Array<[string, string, unknown]> = [];
+        expect(await shareFailureResolution(
+            async (sessionId, method, params) => {
+                calls.push([sessionId, method, params]);
+                return { success: true };
+            },
+            'session-a',
+            { messageId: 'failure-1', action: 'handled' },
+        )).toBe(true);
+        expect(calls).toEqual([['session-a', 'failureResolution', {
+            messageId: 'failure-1',
+            action: 'handled',
+        }]]);
+        expect(await shareFailureResolution(
+            async () => { throw new Error('offline'); },
+            'session-a',
+            { messageId: 'failure-2', action: 'switched', model: 'Astra' },
+        )).toBe(false);
     });
 
     it('builds new-chat params with the prompt and session target', () => {
