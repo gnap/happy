@@ -20,7 +20,11 @@ export const BashViewFull = React.memo<BashViewFullProps>(({ tool, metadata, ses
     const { loading, resolvedInput, resolvedResult } = useLazyToolInput(tool, sessionId, messageId);
     const input = resolvedInput;
     const result = resolvedResult !== undefined ? resolvedResult : tool.result;
-    const command = typeof input.command === 'string' ? input.command : '';
+    const command = typeof input.command === 'string'
+        ? input.command
+        : typeof input.cmd === 'string'
+            ? input.cmd
+            : '';
     const { state } = tool;
 
     // Parse the result
@@ -35,8 +39,10 @@ export const BashViewFull = React.memo<BashViewFullProps>(({ tool, metadata, ses
         } else {
             // Try to parse as structured result
             const parsed = knownTools.Bash.result.safeParse(result);
-            if (parsed.success) {
+            if (parsed.success && (parsed.data.stdout !== undefined || parsed.data.stderr !== undefined)) {
                 parsedResult = parsed.data;
+            } else if (typeof result.output === 'string') {
+                unparsedOutput = result.output;
             } else {
                 // If parsing fails but it's not a string, stringify it
                 unparsedOutput = JSON.stringify(result);

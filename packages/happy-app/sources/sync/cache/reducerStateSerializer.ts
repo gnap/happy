@@ -15,7 +15,7 @@ import { TracerState, createTracer } from '../reducer/reducerTracer';
 import type { NormalizedMessage } from '../typesRaw';
 import type { MessageFile, ToolCall } from '../typesMessage';
 import type { MessageMeta } from '../typesMessageMeta';
-import type { AgentEvent } from '../typesRaw';
+import type { AgentEvent, UsageData } from '../typesRaw';
 
 // ---------------------------------------------------------------------------
 // Serializable versions of internal types (Maps → [k,v][] arrays)
@@ -39,6 +39,8 @@ export interface PersistedReducerMessage {
     meta?: MessageMeta;
     /** Attachments on a user message — the display projection reads them from the state. */
     files?: MessageFile[];
+    /** Turn-end usage rollup on a ready event; optional so older cached states still restore. */
+    usage?: UsageData;
 }
 
 interface PersistedStoredPermission {

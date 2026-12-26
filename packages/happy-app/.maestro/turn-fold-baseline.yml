@@ -1,0 +1,192 @@
+appId: ${APP_ID}
+---
+# Turn-fold rendering acceptance baseline on the native iOS lane.
+#
+# The settled turn carries the upstream AgentTurnsTests fixture in session-envelope
+# form: a Bash call, intermediate assistant prose, an Edit/Read run and a final
+# answer. Closed, the native fold hides the tool rows and intermediate prose,
+# keeping the final answer; opening restores every row in place. The tool-only
+# and running fixtures show the two boundary states that must not disappear
+# behind a fold.
+- stopApp
+- launchApp:
+    stopApp: true
+- extendedWaitUntil:
+    visible:
+      id: "home-settings"
+    timeout: 120000
+- tapOn:
+    id: "home-settings"
+- scrollUntilVisible:
+    element:
+      id: "settings-developer-tools"
+    direction: DOWN
+    timeout: 60000
+- tapOn:
+    id: "settings-developer-tools"
+- scrollUntilVisible:
+    element:
+      id: "dev-turn-fold-baseline"
+    direction: DOWN
+    timeout: 60000
+- tapOn:
+    id: "dev-turn-fold-baseline"
+- extendedWaitUntil:
+    visible:
+      id: "agent-turn-traces"
+    timeout: 60000
+- waitForAnimationToEnd
+- assertVisible:
+    id: "user-message-bubble-baseline-user"
+- assertNotVisible:
+    id: "agent-message-block-baseline-inspect"
+- assertVisible:
+    id: "agent-message-block-baseline-final"
+- assertVisible:
+    id: "agent-turn-traces-label"
+- assertVisible:
+    id: "agent-turn-traces-count"
+- assertNotVisible:
+    id: "agent-turn-traces-tokens"
+- assertVisible:
+    id: "turn-summary"
+- assertNotVisible:
+    id: "tool-call-baseline-t1"
+- assertNotVisible:
+    id: "tool-call-baseline-t2"
+- takeScreenshot: "turnfold-baseline-ios-closed"
+- tapOn:
+    id: "agent-turn-traces"
+- waitForAnimationToEnd
+- assertVisible:
+    id: "tool-call-baseline-t1"
+- assertVisible:
+    id: "tool-call-baseline-t2"
+- assertVisible:
+    id: "tool-call-baseline-t3"
+- assertNotVisible:
+    id: "tool-section-summary"
+- assertVisible:
+    id: "agent-message-block-baseline-inspect"
+- assertVisible:
+    id: "agent-message-block-baseline-final"
+- assertVisible:
+    id: "agent-turn-traces-label"
+- assertVisible:
+    id: "agent-turn-traces-count"
+- takeScreenshot: "turnfold-baseline-ios-open"
+- tapOn:
+    id: "agent-turn-traces"
+- waitForAnimationToEnd
+- assertNotVisible:
+    id: "tool-call-baseline-t1"
+- assertNotVisible:
+    id: "tool-call-baseline-t2"
+- assertNotVisible:
+    id: "agent-message-block-baseline-inspect"
+- takeScreenshot: "turnfold-baseline-ios-closed-again"
+# Tool-only: no final answer, so the last step stands for the turn while the
+# earlier tool stays folded. Opening the trace control restores the full run.
+- tapOn: "Back|返回"
+- scrollUntilVisible:
+    element:
+      id: "dev-turn-fold-tool-only"
+    direction: DOWN
+    timeout: 60000
+- tapOn:
+    id: "dev-turn-fold-tool-only"
+- extendedWaitUntil:
+    visible:
+      id: "agent-turn-traces"
+    timeout: 60000
+- waitForAnimationToEnd
+- assertVisible:
+    id: "user-message-bubble-tool-only-user"
+- assertVisible:
+    id: "agent-turn-traces-count"
+- assertVisible:
+    id: "turn-summary"
+- assertVisible:
+    id: "tool-call-tool-only-read"
+- assertVisible:
+    id: "agent-failure-tool-only-error"
+- assertNotVisible:
+    id: "tool-call-tool-only-test"
+- takeScreenshot: "turnfold-baseline-ios-tool-only"
+- tapOn:
+    id: "agent-turn-traces"
+- waitForAnimationToEnd
+- assertVisible:
+    id: "tool-call-tool-only-test"
+- assertVisible:
+    id: "tool-call-tool-only-read"
+- assertNotVisible:
+    id: "tool-section-summary"
+- assertVisible:
+    id: "agent-failure-tool-only-error"
+- takeScreenshot: "turnfold-baseline-ios-tool-only-open"
+- assertVisible:
+    id: "agent-failure-action-tool-only-error"
+- tapOn:
+    id: "agent-failure-action-tool-only-error"
+- waitForAnimationToEnd
+- assertVisible:
+    id: "agent-failure-resolution-tool-only-error"
+- assertNotVisible:
+    id: "agent-failure-action-tool-only-error"
+- takeScreenshot: "turnfold-baseline-ios-tool-only-retried"
+# Running: the live turn keeps its running tool and has no fold control.
+- tapOn: "Back|返回"
+- scrollUntilVisible:
+    element:
+      id: "dev-turn-fold-running"
+    direction: DOWN
+    timeout: 60000
+- tapOn:
+    id: "dev-turn-fold-running"
+- extendedWaitUntil:
+    visible:
+      id: "live-turn-summary"
+    timeout: 60000
+- waitForAnimationToEnd
+- assertVisible:
+    id: "tool-section-summary"
+- assertVisible:
+    id: "agent-message-block-running-note"
+- assertNotVisible:
+    id: "tool-call-running-read"
+- assertNotVisible:
+    id: "tool-call-running-bash"
+- assertNotVisible:
+    id: "tool-call-running-test"
+- assertVisible:
+    id: "tool-call-running-live-read"
+- assertNotVisible:
+    id: "agent-turn-traces"
+- takeScreenshot: "turnfold-baseline-ios-running"
+# Context overflow: the failure card's action is New chat and resolves in
+# place when tapped; the fixture records the callback without navigating.
+- tapOn: "Back|返回"
+- scrollUntilVisible:
+    element:
+      id: "dev-turn-fold-context-failure"
+    direction: DOWN
+    timeout: 60000
+- tapOn:
+    id: "dev-turn-fold-context-failure"
+- extendedWaitUntil:
+    visible:
+      id: "agent-failure-context-error"
+    timeout: 30000
+- waitForAnimationToEnd
+- assertVisible:
+    id: "agent-failure-action-context-error"
+- takeScreenshot: "turnfold-baseline-ios-context-failure"
+- tapOn:
+    id: "agent-failure-action-context-error"
+- waitForAnimationToEnd
+- assertVisible:
+    id: "agent-failure-resolution-context-error"
+- assertNotVisible:
+    id: "agent-failure-action-context-error"
+- takeScreenshot: "turnfold-baseline-ios-context-failure-handled"

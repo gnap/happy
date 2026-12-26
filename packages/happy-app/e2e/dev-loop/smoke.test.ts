@@ -818,6 +818,190 @@ test('each settled turn closes with its own summary and trace toggle', async ({ 
     await screenshot(page, 'chat-turns-traces');
 });
 
+test('turn fold baseline matches the settled-turn rendering contract', async ({ context, page }) => {
+    await page.setViewportSize({ width: 1400, height: 900 });
+    await seedIsolatedAuth(context);
+    await page.goto('/dev/turn-fold-baseline');
+
+    // One finished turn: its closing line, its identity row and one trace toggle.
+    await expect(page.getByTestId('turn-summary')).toHaveCount(1, { timeout: 60_000 });
+    await expect(page.getByText('Completed in 12s', { exact: true })).toBeVisible();
+    await expect(page.getByTestId('agent-turn-row')).toHaveCount(1);
+    await expect(page.getByText('Claude', { exact: true })).toBeVisible();
+    await expect(page.getByText('View traces', { exact: true })).toHaveCount(1);
+    await expect(page.getByText('3 tools', { exact: true })).toBeVisible();
+    await expect(page.getByText('3.4k tokens', { exact: true })).toBeVisible();
+    await expect(page.getByTestId('agent-turn-traces-tokens')).toHaveText('3.4k tokens');
+    await expect(page.getByTestId('agent-turn-traces')).toHaveAttribute('aria-label', 'View traces, 3 tools · 3.4k tokens');
+    await expect(page.getByTestId('turn-summary-copy')).toHaveCount(1);
+
+    // The prose stays readable while the turn's work is folded. The baseline
+    // intentionally keeps every assistant reply, as Desktop does.
+    const user = page.getByTestId('user-message-bubble-baseline-user');
+    const turnRow = page.getByTestId('agent-turn-row');
+    const inspect = page.getByTestId('agent-message-block-baseline-inspect');
+    const final = page.getByTestId('agent-message-block-baseline-final');
+    const summary = page.getByTestId('turn-summary');
+    for (const block of [user, inspect, final, summary]) {
+        await expect(block).toBeVisible();
+    }
+    // All three calls fold, including the Edit (file_diff); only the
+    // expanded trace brings the diff back.
+    await expect(page.getByTestId('tool-call-baseline-t1')).toHaveCount(0);
+    await expect(page.getByTestId('tool-call-baseline-t2')).toHaveCount(0);
+    await expect(page.getByTestId('tool-call-baseline-t3')).toHaveCount(0);
+
+    const center = async (locator: ReturnType<Page['getByTestId']>): Promise<number> => {
+        const box = await locator.boundingBox();
+        expect(box).not.toBeNull();
+        return box!.y + box!.height / 2;
+    };
+    const u = await center(user);
+    const r = await center(turnRow);
+    const i = await center(inspect);
+    const f = await center(final);
+    const s = await center(summary);
+    expect(u).toBeLessThan(r);
+    expect(r).toBeLessThan(i);
+    expect(i).toBeLessThan(f);
+    expect(f).toBeLessThan(s);
+
+    // Hover reveals the trace toggle and clock; the closed state has one control.
+    expect(await page.getByTestId('agent-turn-meta').evaluate((element) => getComputedStyle(element).opacity)).toBe('0');
+    await turnRow.hover();
+    expect(await page.getByTestId('agent-turn-meta').evaluate((element) => getComputedStyle(element).opacity)).toBe('1');
+    await screenshot(page, 'turnfold-baseline-web-closed');
+
+    // Opening brings back the Bash call, the intermediate prose and the
+    // two-call Edit/Read run, in that order, before the final answer.
+    await page.getByTestId('agent-turn-traces').click();
+    await expect(page.getByText('Hide traces', { exact: true })).toBeVisible();
+    await expect(page.getByText('3 tools', { exact: true })).toBeVisible();
+    await expect(page.getByText('3.4k tokens', { exact: true })).toBeVisible();
+    await expect(page.getByTestId('agent-turn-traces')).toHaveAttribute('aria-label', 'Hide traces, 3 tools · 3.4k tokens');
+    await expect(page.getByTestId('tool-call-baseline-t1')).toBeVisible();
+    await expect(page.getByTestId('tool-call-baseline-t2')).toBeVisible();
+    await expect(page.getByTestId('tool-call-baseline-t3')).toBeVisible();
+    await expect(page.getByTestId('tool-run')).toBeVisible();
+    // Opening the trace disables grouping for this settled turn: Edit and
+    // Read are rows of their own, with no section summary replacing them.
+    await expect(page.getByTestId('tool-section-summary')).toHaveCount(0);
+    // The inverted list anchors its bottom edge, so opening moves the rows
+    // above it; measure the open layout after the toggle.
+    const rOpen = await center(turnRow);
+    const t1 = await center(page.getByTestId('tool-call-baseline-t1'));
+    const iOpen = await center(inspect);
+    const t2 = await center(page.getByTestId('tool-call-baseline-t2'));
+    const t3 = await center(page.getByTestId('tool-call-baseline-t3'));
+    const fOpen = await center(final);
+    expect(rOpen).toBeLessThan(t1);
+    expect(t1).toBeLessThan(iOpen);
+    expect(iOpen).toBeLessThan(t2);
+    expect(t2).toBeLessThan(t3);
+    expect(t3).toBeLessThan(fOpen);
+    await screenshot(page, 'turnfold-baseline-web-open');
+
+    // Folding hides only the tool rows; every assistant reply stays.
+    await page.getByTestId('agent-turn-traces').click();
+    await expect(page.getByTestId('tool-call-baseline-t1')).toHaveCount(0);
+    await expect(inspect).toBeVisible();
+    await expect(final).toBeVisible();
+});
+
+test('turn fold baseline keeps tool-only and running turns from collapsing', async ({ context, page }) => {
+    await page.setViewportSize({ width: 1400, height: 900 });
+    await seedIsolatedAuth(context);
+
+    await page.goto('/dev/turn-fold-baseline?state=tool-only');
+    await expect(page.getByTestId('turn-summary')).toHaveCount(1, { timeout: 60_000 });
+    await expect(page.getByText('Completed in 4s', { exact: true })).toBeVisible();
+    await expect(page.getByTestId('turn-summary-copy')).toHaveCount(0);
+    await expect(page.getByText('View traces', { exact: true })).toHaveCount(1);
+    await expect(page.getByText('2 tools', { exact: true })).toBeVisible();
+    await expect(page.getByText('2.1k tokens', { exact: true })).toBeVisible();
+    await expect(page.getByTestId('agent-turn-traces')).toHaveAttribute('aria-label', 'View traces, 2 tools · 2.1k tokens');
+    // No final answer: the last step stands for the turn, with the earlier
+    // Bash call still folded behind the trace control. The service failure
+    // stays visible below the step even while folded.
+    await expect(page.getByTestId('tool-call-tool-only-test')).toHaveCount(0);
+    const closedRead = page.getByTestId('tool-call-tool-only-read');
+    const failure = page.getByTestId('agent-failure-tool-only-error');
+    await expect(closedRead).toBeVisible();
+    await expect(failure).toBeVisible();
+    await expect(failure).toContainText('Error: test runner crashed');
+    const retryAction = page.getByTestId('agent-failure-action-tool-only-error');
+    await expect(retryAction).toBeVisible();
+    await expect(retryAction).toHaveText('Retry');
+    const closedRow = page.getByTestId('agent-turn-row');
+    expect((await closedRow.boundingBox())!.y).toBeLessThan((await closedRead.boundingBox())!.y);
+    expect((await closedRead.boundingBox())!.y).toBeLessThan((await failure.boundingBox())!.y);
+    await screenshot(page, 'turnfold-baseline-web-tool-only-closed');
+
+    await page.getByTestId('agent-turn-traces').click();
+    await expect(page.getByTestId('agent-turn-traces')).toHaveAttribute('aria-label', 'Hide traces, 2 tools · 2.1k tokens');
+    await expect(page.getByTestId('tool-call-tool-only-test')).toBeVisible();
+    await expect(page.getByTestId('tool-call-tool-only-read')).toBeVisible();
+    await expect(page.getByTestId('tool-run')).toBeVisible();
+    // Opened turns are ungrouped; the summary only belongs to a closed
+    // grouping, never to the rows the reader asked to see.
+    await expect(page.getByTestId('tool-section-summary')).toHaveCount(0);
+    await expect(failure).toBeVisible();
+    const openRun = page.getByTestId('tool-run');
+    expect((await page.getByTestId('agent-turn-row').boundingBox())!.y).toBeLessThan((await openRun.boundingBox())!.y);
+    await screenshot(page, 'turnfold-baseline-web-tool-only-open');
+
+    // Retry maps to the failed turn's opening prompt and records its
+    // resolution in place, replacing the action.
+    await page.getByTestId('agent-failure-action-tool-only-error').click();
+    await expect(page.getByTestId('turn-fold-baseline-last-action'))
+        .toHaveText('retry:tool-only-error:Run the checks.');
+    await expect(page.getByTestId('agent-failure-resolution-tool-only-error')).toContainText('Retried');
+    await expect(page.getByTestId('agent-failure-action-tool-only-error')).toHaveCount(0);
+
+    // A running turn has no fold and its live line stays at the end.
+    await page.goto('/dev/turn-fold-baseline?state=running');
+    await expect(page.getByTestId('live-turn-summary')).toBeVisible({ timeout: 60_000 });
+    await expect(page.getByTestId('turn-summary')).toHaveCount(0);
+    await expect(page.getByText('View traces', { exact: true })).toHaveCount(0);
+    await expect(page.getByText('3 tools', { exact: true })).toHaveCount(0);
+    // Grouped live: the earlier Bash+Read run is one ended summary line,
+    // and the still-running Bash run shows only its latest call.
+    await expect(page.getByTestId('tool-section-summary')).toContainText('Bash · Read');
+    await expect(page.getByText('Running the suite now.', { exact: true })).toBeVisible();
+    await expect(page.getByTestId('tool-call-running-read')).toHaveCount(0);
+    await expect(page.getByTestId('tool-call-running-bash')).toHaveCount(0);
+    await expect(page.getByTestId('tool-call-running-test')).toHaveCount(0);
+    await expect(page.getByTestId('tool-call-running-live-read')).toBeVisible();
+    await screenshot(page, 'turnfold-baseline-web-running');
+
+    // A plain answer has nothing to fold and therefore no trace control.
+    await page.goto('/dev/turn-fold-baseline?state=plain');
+    await expect(page.getByTestId('turn-summary')).toHaveCount(1, { timeout: 60_000 });
+    await expect(page.getByText('Completed in 4s', { exact: true })).toBeVisible();
+    await expect(page.getByTestId('agent-turn-row')).toHaveCount(1);
+    await expect(page.getByText('View traces', { exact: true })).toHaveCount(0);
+    await expect(page.getByTestId('agent-message-block-plain-answer')).toBeVisible();
+});
+
+test('turn fold failure actions map context overflow to New chat', async ({ context, page }) => {
+    await page.setViewportSize({ width: 1400, height: 900 });
+    await seedIsolatedAuth(context);
+    await page.goto('/dev/turn-fold-baseline?state=context-failure');
+
+    const failure = page.getByTestId('agent-failure-context-error');
+    await expect(failure).toBeVisible({ timeout: 60_000 });
+    await expect(failure).toContainText('This conversation is too long');
+    const action = page.getByTestId('agent-failure-action-context-error');
+    await expect(action).toHaveText('New chat');
+    await screenshot(page, 'turnfold-baseline-web-context-failure');
+
+    await action.click();
+    await expect(page.getByTestId('turn-fold-baseline-last-action'))
+        .toHaveText('newChat:context-error:Rewrite the entire repository.');
+    await expect(page.getByTestId('agent-failure-resolution-context-error')).toContainText('Handled');
+    await expect(page.getByTestId('agent-failure-action-context-error')).toHaveCount(0);
+});
+
 test('a finished turn still closes when a tool row is stuck running', async ({ context, page }) => {
     await seedIsolatedAuth(context);
     await page.goto('/dev/chat-turns?stale=1');
@@ -827,7 +1011,9 @@ test('a finished turn still closes when a tool row is stuck running', async ({ c
     await expect(page.getByTestId('live-turn-summary')).toHaveCount(0, { timeout: 60_000 });
     await expect(page.getByTestId('turn-summary')).toHaveCount(3);
     await expect(page.getByText('Completed in 1s', { exact: true })).toBeVisible();
-    await expect(page.getByText('npm test', { exact: true })).toBeHidden();
+    // This turn has no answer, so its last step stays standing for it even
+    // though the stale running marker is still on the row.
+    await expect(page.getByText('npm test', { exact: true })).toBeVisible();
 });
 
 test('a turn running while the App was elsewhere is not drawn as completed', async ({ context, page }) => {
@@ -1772,6 +1958,33 @@ test('a tool row opens its diff detail', async ({ context, page }) => {
     expect(rowBox).not.toBeNull();
     expect(Math.round(rowBox!.height)).toBe(20);
     await screenshot(page, 'diff-tool-detail');
+});
+
+test('the Codex tool fixture keeps command, patch, and image rows readable', async ({ context, page }) => {
+    await page.setViewportSize({ width: 1400, height: 900 });
+    await seedIsolatedAuth(context);
+    await page.goto('/dev/tools2');
+
+    await expect(page.getByTestId('tool-views-demo')).toBeVisible({ timeout: 60_000 });
+    await page.getByText('Codex Tools', { exact: true }).click();
+
+    const command = page.getByTestId('tool-call-codex-exec-1');
+    const patch = page.getByTestId('tool-call-codex-patch-1');
+    const image = page.getByTestId('tool-call-codex-image-1');
+    await expect(command).toBeVisible();
+    await expect(patch).toBeVisible();
+    await expect(image).toBeVisible();
+    await expect(command).toContainText('printf codex-ok');
+    await expect(patch).toContainText('src/a.ts +1');
+    await expect(image).toContainText('/tmp/pixel.png');
+
+    for (const row of [command, patch, image]) {
+        const box = await row.boundingBox();
+        expect(box).not.toBeNull();
+        expect(box!.width).toBeGreaterThan(200);
+        expect(box!.height).toBeGreaterThan(20);
+    }
+    await screenshot(page, 'codex-tool-views');
 });
 
 test('the in-app test page keeps its layout', async ({ context, page }) => {

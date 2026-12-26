@@ -22,6 +22,30 @@ export type WindowChromeMetrics = {
     fullScreen: boolean;
 };
 
+export type PickedNativeImageAsset = {
+    uri: string;
+    base64?: string;
+    mimeType?: string;
+    width: number;
+    height: number;
+    fileName?: string;
+    fileSize?: number;
+};
+
+export type PickedNativeDocumentAsset = {
+    uri: string;
+    base64?: string;
+    mimeType?: string;
+    name: string;
+    size: number;
+};
+
+export type NativePickerResult<T> = {
+    canceled: boolean;
+    assets: T[] | null;
+    error?: string;
+};
+
 export type HappyMacOSNativeModule = {
     // NSPasteboard
     clipboardGetString(): string | null;
@@ -53,6 +77,10 @@ export type HappyMacOSNativeModule = {
     getWindowChrome(): WindowChromeMetrics;
     /** JSON array of {x,y,width,height} in window top-left coordinates that should not start a drag. */
     setTitlebarInteractiveRects(json: string): void;
+
+    // Native NSOpenPanel pickers for expo-image-picker / expo-document-picker
+    pickImage(options: Record<string, unknown>): Promise<NativePickerResult<PickedNativeImageAsset>>;
+    pickFile(options: Record<string, unknown>): Promise<NativePickerResult<PickedNativeDocumentAsset>>;
 
     // Network path monitor (also consumed by expo-network compatibility)
     getPathState(): {

@@ -288,6 +288,64 @@ export function formatTime(date: Date): string {
             result: 'File created successfully',
             children: []
         },
+        codexExecCommand: {
+            name: 'exec_command',
+            callId: 'codex-exec-1',
+            state: 'completed' as const,
+            input: {
+                cmd: 'printf codex-ok',
+                workdir: '/tmp',
+                yield_time_ms: 2000,
+            },
+            createdAt: Date.now() - 5000,
+            startedAt: Date.now() - 4900,
+            completedAt: Date.now() - 4000,
+            description: null,
+            result: {
+                output: 'codex-ok',
+                exit_code: 0,
+                wall_time_seconds: 0.12,
+            },
+            children: []
+        },
+        codexApplyPatch: {
+            name: 'apply_patch',
+            callId: 'codex-patch-1',
+            state: 'completed' as const,
+            input: {
+                patch: '*** Begin Patch\n*** Update File: src/a.ts\n@@\n-old\n+new\n*** Add File: src/b.ts\n+b\n*** End Patch',
+            },
+            createdAt: Date.now() - 5000,
+            startedAt: Date.now() - 4900,
+            completedAt: Date.now() - 4000,
+            description: null,
+            result: {
+                files: [
+                    { path: 'src/a.ts', action: 'update' },
+                    { path: 'src/b.ts', action: 'add' },
+                ],
+            },
+            children: []
+        },
+        codexViewImage: {
+            name: 'view_image',
+            callId: 'codex-image-1',
+            state: 'completed' as const,
+            input: {
+                path: '/tmp/pixel.png',
+                detail: 'high',
+            },
+            createdAt: Date.now() - 5000,
+            startedAt: Date.now() - 4900,
+            completedAt: Date.now() - 4000,
+            description: null,
+            result: {
+                path: '/tmp/pixel.png',
+                mime_type: 'image/png',
+                bytes: 68,
+            },
+            children: []
+        },
         // Permission states examples
         toolPending: {
             name: 'Bash',
@@ -362,7 +420,9 @@ export function formatTime(date: Date): string {
     };
 
     const renderExample = (key: string, example: any) => {
-        if (selectedExample !== 'all' && selectedExample !== key) {
+        const groupedSelection = (selectedExample === 'codex' && key.startsWith('codex'))
+            || (selectedExample === 'other' && (key === 'search' || key === 'write'));
+        if (selectedExample !== 'all' && selectedExample !== key && !groupedSelection) {
             return null;
         }
 
@@ -386,7 +446,7 @@ export function formatTime(date: Date): string {
                 }}
             />
             
-            <ScrollView style={styles.container}>
+            <ScrollView style={styles.container} testID="tool-views-demo">
                 <View style={styles.content}>
                     <Text style={styles.pageTitle}>Tool View Components</Text>
                     <Text style={styles.description}>
@@ -413,6 +473,11 @@ export function formatTime(date: Date): string {
                             title="Bash Tool"
                             selected={selectedExample === 'bash'}
                             onPress={() => setSelectedExample('bash')}
+                        />
+                        <Item
+                            title="Codex Tools"
+                            selected={selectedExample === 'codex'}
+                            onPress={() => setSelectedExample('codex')}
                         />
                         <Item
                             title="Other Tools"
@@ -462,6 +527,14 @@ export function formatTime(date: Date): string {
                             <>
                                 {renderExample('search', examples.search)}
                                 {renderExample('write', examples.write)}
+                            </>
+                        ) : null}
+
+                        {selectedExample === 'all' || selectedExample === 'codex' ? (
+                            <>
+                                {renderExample('codexExecCommand', examples.codexExecCommand)}
+                                {renderExample('codexApplyPatch', examples.codexApplyPatch)}
+                                {renderExample('codexViewImage', examples.codexViewImage)}
                             </>
                         ) : null}
 

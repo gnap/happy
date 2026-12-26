@@ -22,25 +22,35 @@ import { deriveTurnState } from '@/sync/turnState';
 import { TurnSummary } from './TurnSummary';
 import { LiveTurnSummary } from './LiveTurnSummary';
 import { AgentTurnRow } from './AgentTurnRow';
+import { TraceToggle } from './TraceToggle';
+import { usageTotalTokens } from '@/utils/tokenCount';
+import { formatToolSectionDuration, toolSectionDurationMs, toolSectionKinds } from '@/utils/toolSectionSummary';
 import { t } from '@/text';
 import { Typography } from '@/constants/Typography';
+import { useRouter } from 'expo-router';
+import {
+    failureActionForMessage,
+    isFailureMessageText,
+    newChatParams,
+    type FailureActionContext,
+} from '@/utils/failureActions';
 
 /** One row of the list: a message, a tool run, or a turn's closing line. */
 /**
- * A settled turn's folded work: one `Worked for …` line where the oldest
- * intermediate message used to be. Expanding it puts the hidden agent text and
- * tool calls back, in order; the final answer was never inside.
+ * The native iOS trace control. It carries the same `View traces` / `Hide
+ * traces` + tool count as the desktop identity row, but has no author header
+ * of its own; it sits just above the turn's first visible agent row.
  */
-type WorkGroupRow = {
-    kind: 'work-group';
+type TraceRow = {
+    kind: 'trace-toggle';
     id: string;
     createdAt: number;
-    durationMs: number;
     hidden: boolean;
+    toolCount: number;
     onToggle: () => void;
 };
 
-/** Desktop's closing line; the new iOS folds the same turn into WorkGroupRow. */
+/** Desktop's closing line; the new iOS closes its turns the same way. */
 type TurnSummaryRow = {
     kind: 'turn-summary';
     id: string;
@@ -62,7 +72,7 @@ type AgentTurnRowNode = {
     flavor: string | null | undefined;
     /** Why an injected turn exists; the identity row marks it with the origin's icon. */
     origin?: string;
-    traces?: { hidden: boolean; onToggle: () => void };
+    traces?: { hidden: boolean; toolCount: number; totalTokens?: number; onToggle: () => void };
 };
 
 /**
@@ -76,10 +86,18 @@ type ToolRunRow = {
     messages: Array<Extract<Message, { kind: 'tool-call' }>>;
     /** Only the running turn clips; history keeps its height so paging works. */
     clipped: boolean;
+    /** A run in the open turn is live: it shows its latest call, not an ended summary. */
+    live: boolean;
+    /** False for an opened settled turn (and history without a turn anchor): every call is a row. */
+    grouped: boolean;
 };
 
-type ChatRowNode = Message | TaskClusterMessage | WorkGroupRow | TurnSummaryRow | ToolRunRow | AgentTurnRowNode;
-type ChatRow = { node: ChatRowNode };
+type ChatRowNode = Message | TaskClusterMessage | TraceRow | TurnSummaryRow | ToolRunRow | AgentTurnRowNode;
+type ChatRow = {
+    node: ChatRowNode;
+    /** The turn this row belongs to, when it is a reply; used to place the turn chrome. */
+    turnId?: string;
+};
 
 const isIOS = Platform.OS === 'ios';
 
@@ -112,14 +130,50 @@ const ToolRun = React.memo(function ToolRun(props: {
     metadata: Metadata | null;
     sessionId: string;
     clipped: boolean;
+    live: boolean;
+    grouped: boolean;
 }) {
+    const { theme } = useUnistyles();
     const [expanded, setExpanded] = React.useState(false);
     const ordered = React.useMemo(() => [...props.messages].reverse(), [props.messages]);
-    const visible = props.clipped && !expanded ? ordered.slice(-TOOL_RUN_VISIBLE) : ordered;
-    const earlier = ordered.length - visible.length;
+    /**
+     * Structured grouped semantics:
+     * - a live grouped run is its latest call, one line;
+     * - an ended grouped run of more than one call is its summary, one line;
+     * - an opened settled turn (and history without a turn anchor) is not
+     *   grouped, so every call remains a row of its own.
+     */
+    const summary = React.useMemo(() => {
+        if (!props.grouped || props.live || props.messages.length < 2) return null;
+        const { kinds, rest } = toolSectionKinds(ordered.map((message) => message.tool.name));
+        const parts = kinds.map(({ name, count }) => count > 1 ? `${name} ${count}` : name);
+        if (rest > 0) parts.push(t('session.toolSectionMore', { count: rest }));
+        const duration = formatToolSectionDuration(toolSectionDurationMs(ordered.map((message) => ({
+            createdAt: message.createdAt,
+            startedAt: message.tool.startedAt,
+            completedAt: message.tool.completedAt,
+        }))));
+        if (duration) parts.push(duration);
+        return parts.length > 0 ? parts.join(' · ') : null;
+    }, [ordered, props.grouped, props.live, props.messages.length]);
+    const collapsedToLatest = props.grouped && props.live;
+    const visible = summary !== null
+        ? []
+        : collapsedToLatest
+            ? ordered.slice(-1)
+            : props.clipped && !expanded ? ordered.slice(-TOOL_RUN_VISIBLE) : ordered;
+    const earlier = summary !== null || collapsedToLatest ? 0 : ordered.length - visible.length;
 
     return (
         <View testID="tool-run">
+            {summary !== null && (
+                <View testID="tool-section-summary" style={styles.toolSectionSummary}>
+                    <View style={styles.toolSectionSummaryIcon}>
+                        <Ionicons name="flash-outline" size={13} color={theme.colors.textSecondary} />
+                    </View>
+                    <Text style={styles.toolSectionSummaryText} numberOfLines={1}>{summary}</Text>
+                </View>
+            )}
             {earlier > 0 ? (
                 <Pressable
                     testID="tool-run-expand"
@@ -155,45 +209,27 @@ const ToolRun = React.memo(function ToolRun(props: {
     );
 });
 
-function formatWorkDuration(ms: number): string {
-    const total = Math.max(0, Math.floor(ms / 1000));
-    return total < 60
-        ? `${total}s`
-        : total < 3600
-            ? `${Math.floor(total / 60)}m ${total % 60}s`
-            : `${Math.floor(total / 3600)}h ${Math.floor(total / 60) % 60}m`;
-}
-
 /**
- * The native client's settled-turn fold: one `Worked for …` line over the
- * work the turn did before its final answer. The chevron opens the hidden
- * agent text and tool calls in place; it never hides the answer itself.
+ * Turn chrome placement. The trace control rides the turn's first visible
+ * agent-owned row: the oldest reply that survives folding (usually the first
+ * assistant prose, or the first tool row once traces are open). Rows are
+ * stored newest-first for the inverted list, so that row is the last matching
+ * row in that array, and the chrome is inserted just after it.
  */
-const WorkGroup = React.memo(function WorkGroup(props: {
-    durationMs: number;
-    hidden: boolean;
-    onToggle: () => void;
-}) {
-    const { theme } = useUnistyles();
-    const label = t('session.workedFor', { duration: formatWorkDuration(props.durationMs) });
-    return (
-        <Pressable
-            testID="work-group-header"
-            onPress={props.onToggle}
-            accessibilityRole="button"
-            accessibilityLabel={label}
-            accessibilityState={{ expanded: !props.hidden }}
-            style={({ pressed }) => [styles.workGroup, { opacity: pressed ? 0.6 : 1 }]}
-        >
-            <Text style={styles.workGroupLabel}>{label}</Text>
-            <Ionicons
-                name={props.hidden ? 'chevron-forward' : 'chevron-up'}
-                size={13}
-                color={theme.colors.textSecondary}
-            />
-        </Pressable>
-    );
-});
+const isAgentOwnedRow = (node: ChatRowNode): boolean => {
+    if (node.kind === 'agent-text') return !node.isThinking && node.text.trim().length > 0;
+    return node.kind === 'tool-call' || node.kind === 'tool-run' || node.kind === 'task-cluster';
+};
+
+/** Tool calls a turn made: tool rows plus the calls collapsed into task cards. */
+const countTurnTools = (replies: ChatRowNode[]): number =>
+    replies.reduce((count, node) => {
+        if (node.kind === 'tool-call') return count + 1;
+        if (node.kind === 'task-cluster') {
+            return count + Math.max(1, node.tasks.length + node.collapsedCount);
+        }
+        return count;
+    }, 0);
 
 const ListHeader = React.memo((props: { topExtra?: number }) => {
     const headerHeight = useHeaderHeight();
@@ -265,12 +301,52 @@ const NewerMessagesLoader = React.memo(() => {
     );
 });
 
-export const ChatList = React.memo((props: { session: Session; onScrollOffset?: (offset: number) => void; topExtra?: number }) => {
+export const ChatList = React.memo((props: {
+    session: Session;
+    onScrollOffset?: (offset: number) => void;
+    topExtra?: number;
+    /** Test/owner overrides for failure-card actions; defaults act on this session. */
+    onFailureRetry?: (failure: FailureActionContext) => void | Promise<void>;
+    onFailureNewChat?: (failure: FailureActionContext) => void;
+}) => {
     const { messages, hasOlderMessages, isLoadingOlder, isFetching, olderError, olderPaused } = useSessionMessages(props.session.id);
     // The durable session state can still say thinking while the machine is replacing the
     // process. The runtime status knows that period; a transcript must not draw a live turn from
     // the old process's flag while it is restarting.
     const status = useSessionStatus(props.session);
+    const router = useRouter();
+    const retryFailure = React.useCallback(async (failure: FailureActionContext) => {
+        if (props.onFailureRetry) {
+            await props.onFailureRetry(failure);
+            return;
+        }
+        const prompt = failure.prompt;
+        if (!prompt) return;
+        // Legacy session protocol has no retryFailedTurn RPC: retry by sending
+        // the failed turn's opening prompt again, with its attachments.
+        await sync.sendMessage(
+            props.session.id,
+            prompt.text,
+            prompt.displayText,
+            undefined,
+            prompt.files && prompt.files.length > 0 ? prompt.files : undefined,
+        );
+    }, [props.onFailureRetry, props.session.id]);
+    const newChatFailure = React.useCallback((failure: FailureActionContext) => {
+        if (props.onFailureNewChat) {
+            props.onFailureNewChat(failure);
+            return;
+        }
+        const prompt = failure.prompt;
+        router.push({
+            pathname: '/new',
+            params: newChatParams({
+                prompt: prompt?.text ?? prompt?.displayText,
+                machineId: props.session.metadata?.machineId,
+                path: props.session.metadata?.path,
+            }),
+        });
+    }, [props.onFailureNewChat, props.session.metadata, router]);
     return (
         <ChatListInternal
             metadata={props.session.metadata}
@@ -286,6 +362,8 @@ export const ChatList = React.memo((props: { session: Session; onScrollOffset?: 
             working={status.state === 'working'}
             onScrollOffset={props.onScrollOffset}
             topExtra={props.topExtra}
+            onFailureRetry={retryFailure}
+            onFailureNewChat={newChatFailure}
         />
     );
 });
@@ -304,6 +382,8 @@ const ChatListInternal = React.memo((props: {
     working: boolean,
     onScrollOffset?: (offset: number) => void,
     topExtra?: number,
+    onFailureRetry?: (failure: FailureActionContext) => void | Promise<void>,
+    onFailureNewChat?: (failure: FailureActionContext) => void,
 }) => {
     useChatFrameProbe(props.sessionId);
     const { theme } = useUnistyles();
@@ -370,6 +450,7 @@ const ChatListInternal = React.memo((props: {
         liveTurn: { startedAt: number; label: string } | null;
         queuedPromptIds: Set<string>;
         queuedPrompts: Message[];
+        failurePrompts: Map<string, Extract<Message, { kind: 'user-text' }> | null>;
     }>(() => {
         const clustered = computeMessageClusters(props.messages, clusterOptions);
 
@@ -514,9 +595,26 @@ const ChatListInternal = React.memo((props: {
         };
 
         const summariesBefore = new Map<number, TurnSummaryRow>();
-        const workGroupAfter = new Map<number, WorkGroupRow>();
         const hiddenWorkIds = new Set<string>();
-        const agentTurnBefore = new Map<number, AgentTurnRowNode>();
+        /**
+         * The identity row and/or trace control each turn carries, inserted
+         * after the rows are built so it can ride the first visible agent row
+         * (see the insertion pass below).
+         */
+        type TurnChrome = {
+            anchorIndex: number;
+            anchorId: string;
+            header?: AgentTurnRowNode;
+            trace?: TraceRow;
+        };
+        const chromeByTurn = new Map<string, TurnChrome>();
+        const failurePrompts = new Map<string, Extract<Message, { kind: 'user-text' }> | null>();
+        /**
+         * A finished turn with work but no final answer keeps its last step
+         * standing for it (the upstream fold's last-step anchor). Earlier
+         * tools still fold; the retained step is excluded from the fold.
+         */
+        const retainedStepByTurn = new Map<string, string>();
         for (const anchorIndex of anchorIndices) {
             const anchor = clustered[anchorIndex];
             const isUserAnchor = anchor.kind === 'user-text';
@@ -526,6 +624,13 @@ const ChatListInternal = React.memo((props: {
             const start = newerAnchorIndex === undefined ? 0 : newerAnchorIndex + 1;
             if (start > anchorIndex - 1) continue; // the turn has no reply yet
             const replies = clustered.slice(start, anchorIndex);
+            for (const reply of replies) {
+                if (reply.kind === 'agent-event'
+                    && reply.event.type === 'message'
+                    && isFailureMessageText(reply.event.message)) {
+                    failurePrompts.set(reply.id, isUserAnchor && anchor.kind === 'user-text' ? anchor : null);
+                }
+            }
             const newestReply = replies[0];
             // Only a turn-end that is still the newest message closes the
             // turn. Codex ends a model task between tool rounds; a later tool
@@ -617,94 +722,158 @@ const ChatListInternal = React.memo((props: {
                 settledTurnIds.add(anchorId);
             }
             const origin = anchorOriginOf(anchor);
-
-            if (!isIOS) {
-                /** The first prompt injected into this turn; its time is when steering happened. */
-                const steeredPrompt = replies
-                    .filter((node): node is Extract<ChatRowNode, { kind: 'user-text' }> =>
-                        node.kind === 'user-text'
-                        && (node.meta?.delivery === 'steer'
-                            || node.meta?.steering === true
-                            || steeringIds.has(node.id)))
-                    .reduce<Extract<ChatRowNode, { kind: 'user-text' }> | null>(
-                        (first, node) => first === null || node.createdAt < first.createdAt ? node : first,
-                        null,
-                    );
-                const steered = isUserAnchor && (steeredPrompt !== null || (() => {
-                    const turn = anchor.meta?.turn
-                        ?? turnState.turnByPrompt.get(anchor.localId ?? '')
-                        ?? turnState.turnByPrompt.get(anchor.id);
-                    return turn !== undefined && turnState.turnEndReasons.get(turn) === 'steering';
-                })());
-                const hasTraces = replies.some(
-                    (node) => node.kind === 'tool-call' || node.kind === 'task-cluster',
+            /** The first prompt injected into this turn; its time is when steering happened. */
+            const steeredPrompt = replies
+                .filter((node): node is Extract<ChatRowNode, { kind: 'user-text' }> =>
+                    node.kind === 'user-text'
+                    && (node.meta?.delivery === 'steer'
+                        || node.meta?.steering === true
+                        || steeringIds.has(node.id)))
+                .reduce<Extract<ChatRowNode, { kind: 'user-text' }> | null>(
+                    (first, node) => first === null || node.createdAt < first.createdAt ? node : first,
+                    null,
                 );
-                agentTurnBefore.set(anchorIndex, {
+            const steered = isUserAnchor && (steeredPrompt !== null || (() => {
+                const turn = anchor.meta?.turn
+                    ?? turnState.turnByPrompt.get(anchor.localId ?? '')
+                    ?? turnState.turnByPrompt.get(anchor.id);
+                return turn !== undefined && turnState.turnEndReasons.get(turn) === 'steering';
+            })());
+            const toolWork = replies.some(
+                (node) => node.kind === 'tool-call' || node.kind === 'task-cluster',
+            );
+            const toolCount = countTurnTools(replies);
+            const visibleAgentTexts = replies.filter((node): node is Extract<ChatRowNode, { kind: 'agent-text' }> =>
+                node.kind === 'agent-text' && !node.isThinking && node.text.trim().length > 0);
+            const finalText = visibleAgentTexts[0];
+            /**
+             * The official clients differ here on purpose: iOS folds
+             * intermediate assistant prose behind the turn's trace control,
+             * while Desktop keeps every reply the agent wrote. Our iOS lane
+             * follows iOS; Web/Desktop follow Desktop.
+             */
+            const foldsIntermediateAgentText = isIOS && visibleAgentTexts.length > 1;
+            const hasTraces = toolWork || foldsIntermediateAgentText;
+            if (settled && hasTraces && finalText === undefined) {
+                // replies are newest-first: the first tool/task node is the
+                // turn's last step, which stands in for the missing answer.
+                const lastStep = replies.find((node) =>
+                    node.kind === 'tool-call' || node.kind === 'task-cluster');
+                if (lastStep) retainedStepByTurn.set(anchorId, lastStep.id);
+            }
+            const traces = settled && hasTraces
+                ? { hidden: !shownTurns.has(anchorId), toolCount, onToggle: () => toggleTraces(anchorId) }
+                : undefined;
+            /**
+             * Turn-end usage rollup for the trace control's token stat. The
+             * ready event carries it; prefer the boundary named for this turn,
+             * then fall back to any ready row that reported usage.
+             */
+            const readyWithUsage = replies.find((node) =>
+                node.kind === 'agent-event'
+                && node.event.type === 'ready'
+                && node.usage !== undefined
+                && (turnId === undefined || node.meta?.turn === turnId))
+                ?? replies.find((node) =>
+                    node.kind === 'agent-event'
+                    && node.event.type === 'ready'
+                    && node.usage !== undefined);
+            const totalTokens = readyWithUsage?.kind === 'agent-event'
+                ? usageTotalTokens(readyWithUsage.usage)
+                : 0;
+            const desktopTraces = traces && totalTokens > 0
+                ? { ...traces, totalTokens }
+                : traces;
+            let header: AgentTurnRowNode | undefined;
+            let trace: TraceRow | undefined;
+            if (!isIOS) {
+                // Desktop draws the harness identity and trace control on the
+                // first visible agent row, not on a separate turn-start line.
+                header = {
                     kind: 'agent-turn',
                     id: `agent-turn-${anchorId}`,
                     createdAt: anchor.createdAt,
                     flavor: props.metadata?.flavor,
                     ...(origin ? { origin } : {}),
-                    traces: settled && hasTraces
-                        ? { hidden: !shownTurns.has(anchorId), onToggle: () => toggleTraces(anchorId) }
-                        : undefined,
-                });
-                if (!settled) continue;
-                // The turn's own end boundary, not whatever ready arrived last: a later session
-                // start writes a promptless ready whose time is unrelated to this turn, and using
-                // it stretched an aborted turn's duration by minutes.
-                const turnEndMarker = replies.find((node) =>
-                    node.kind === 'agent-event'
-                    && node.event.type === 'ready'
-                    && node.meta?.turnReason !== undefined
-                    && (turnId === undefined || node.meta?.turn === turnId))
-                    ?? replies.find((node) =>
-                        node.kind === 'agent-event'
-                        && node.event.type === 'ready'
-                        && node.meta?.turnReason !== undefined);
-                const settledAt = turnEndMarker?.createdAt ?? newestReply.createdAt;
-                const reason = turnEndMarker?.kind === 'agent-event'
-                    ? turnEndMarker.meta?.turnReason
-                    : (turnId !== undefined ? turnState.turnEndReasons.get(turnId) : undefined);
-                const finalText = replies.find((node): node is Extract<ChatRowNode, { kind: 'agent-text' }> =>
-                    node.kind === 'agent-text' && !node.isThinking && node.text.trim().length > 0);
-                summariesBefore.set(start, {
-                    kind: 'turn-summary',
-                    id: `turn-summary-${anchorId}`,
-                    createdAt: anchor.createdAt,
-                    durationMs: Math.max(0, settledAt - anchor.createdAt),
-                    ...(reason !== undefined ? { reason } : {}),
-                    ...(finalText !== undefined ? { copyText: finalText.text } : {}),
-                    steered,
-                    ...(steeredPrompt !== null
-                        ? { steeredAfterMs: Math.max(0, steeredPrompt.createdAt - anchor.createdAt) }
-                        : {}),
-                });
-                continue;
-            }
-
-            // An injected turn keeps its origin line; a normal prompt's
-            // harness identity was the Desktop turn-start row, which the new
-            // iOS does not draw beside every turn.
-            if (origin) {
-                agentTurnBefore.set(anchorIndex, {
+                    traces: desktopTraces,
+                };
+            } else if (origin) {
+                // An injected turn keeps its origin line; the native design
+                // draws no author row for a normal prompt.
+                header = {
                     kind: 'agent-turn',
                     id: `agent-turn-${anchorId}`,
                     createdAt: anchor.createdAt,
                     flavor: props.metadata?.flavor,
                     origin,
-                });
+                    traces,
+                };
+            } else if (traces) {
+                trace = {
+                    kind: 'trace-toggle',
+                    id: `trace-${anchorId}`,
+                    createdAt: anchor.createdAt,
+                    ...traces,
+                };
+            }
+            if (header || trace) {
+                chromeByTurn.set(anchorId, { anchorIndex, anchorId, ...(header ? { header } : {}), ...(trace ? { trace } : {}) });
             }
             if (!settled) continue;
 
-            // Only the turn's ephemeral work folds: tool calls and task
-            // clusters, which can run to dozens of rows. Assistant prose is
-            // the conversation itself — never hide it, not even the
-            // intermediate messages between tools.
+            // The turn's own end boundary, not whatever ready arrived last: a later session
+            // start writes a promptless ready whose time is unrelated to this turn, and using
+            // it stretched an aborted turn's duration by minutes.
+            const turnEndMarker = replies.find((node) =>
+                node.kind === 'agent-event'
+                && node.event.type === 'ready'
+                && node.meta?.turnReason !== undefined
+                && (turnId === undefined || node.meta?.turn === turnId))
+                ?? replies.find((node) =>
+                    node.kind === 'agent-event'
+                    && node.event.type === 'ready'
+                    && node.meta?.turnReason !== undefined);
+            const settledAt = turnEndMarker?.createdAt ?? newestReply.createdAt;
+            const reason = turnEndMarker?.kind === 'agent-event'
+                ? turnEndMarker.meta?.turnReason
+                : (turnId !== undefined ? turnState.turnEndReasons.get(turnId) : undefined);
+            summariesBefore.set(start, {
+                kind: 'turn-summary',
+                id: `turn-summary-${anchorId}`,
+                createdAt: anchor.createdAt,
+                durationMs: Math.max(0, settledAt - anchor.createdAt),
+                ...(reason !== undefined ? { reason } : {}),
+                ...(finalText !== undefined ? { copyText: finalText.text } : {}),
+                steered,
+                ...(steeredPrompt !== null
+                    ? { steeredAfterMs: Math.max(0, steeredPrompt.createdAt - anchor.createdAt) }
+                    : {}),
+            });
+
+            if (!isIOS) continue;
+
+            // iOS folds the turn's ephemeral work behind its trace control:
+            // tool calls, task clusters and intermediate assistant prose
+            // (all replies but the final answer). Desktop keeps the prose;
+            // the iOS branch is the only one that reaches this pass.
+            // File edits fold with that work too: this matches Desktop and
+            // iOS's default grouped tool calls (only an ungrouped iOS mode
+            // would leave a file_diff result standing on its own).
             const hidden: number[] = [];
+            const retainedStepId = retainedStepByTurn.get(anchorId);
             for (let offset = 0; offset < replies.length; offset++) {
                 const node = replies[offset];
+                if (node.kind === 'agent-text') {
+                    if (node.id !== finalText?.id) {
+                        hidden.push(start + offset);
+                    }
+                    continue;
+                }
                 if (node.kind !== 'tool-call' && node.kind !== 'task-cluster') {
+                    continue;
+                }
+                // The last step stays visible when the turn has no answer.
+                if (node.id === retainedStepId) {
                     continue;
                 }
                 // A question is asking, not reporting: it stays visible.
@@ -723,15 +892,6 @@ const ChatListInternal = React.memo((props: {
                 const node = clustered[index];
                 if (node) hiddenWorkIds.add(node.id);
             }
-            const oldest = Math.max(...hidden);
-            workGroupAfter.set(oldest, {
-                kind: 'work-group',
-                id: `work-${anchorId}`,
-                createdAt: newestReply?.createdAt ?? anchor.createdAt,
-                durationMs: Math.max(0, (newestReply?.createdAt ?? anchor.createdAt) - anchor.createdAt),
-                hidden: !shownTurns.has(anchorId),
-                onToggle: () => toggleTraces(anchorId),
-            });
         }
 
         // Desktop keeps its closing line for a turn whose prompt is older
@@ -764,89 +924,78 @@ const ChatListInternal = React.memo((props: {
         const ordered: ChatRow[] = [];
         const clippedToolIds = new Set<string>();
         clustered.forEach((node, index) => {
-            if (!isIOS) {
-                const summary = summariesBefore.get(index);
-                if (summary) {
-                    ordered.push({ node: summary });
-                }
-                const agentTurn = agentTurnBefore.get(index);
-                if (agentTurn) {
-                    ordered.push({ node: agentTurn });
-                }
-                // The turn-end row is a boundary, not content.
-                if (isReadyNode(node)) {
-                    return;
-                }
-                const turn = turnForIndex(index);
-                if (turn
-                    && settledTurnIds.has(turn.id)
-                    && !shownTurns.has(turn.id)
-                    && !(node.kind === 'tool-call' && node.tool?.permission?.status === 'pending')
-                    && !isDelegatedAgentSpawn(node)
-                    && (node.kind === 'tool-call' || node.kind === 'task-cluster')) {
-                    return;
-                }
-                if (node.kind === 'tool-call' && turn && !settledTurnIds.has(turn.id)) {
-                    clippedToolIds.add(node.id);
-                }
-                ordered.push({ node });
+            // A turn's closing line sits below its newest reply; in the
+            // newest-first array that means pushing it just before that reply.
+            const summary = summariesBefore.get(index);
+            if (summary) {
+                ordered.push({ node: summary });
+            }
+            // The turn-end row is a boundary, not content.
+            if (isReadyNode(node)) {
                 return;
             }
-
-            const agentTurn = agentTurnBefore.get(index);
-            if (agentTurn) {
-                ordered.push({ node: agentTurn });
-            }
             const turn = turnForIndex(index);
-            const folded = !isReadyNode(node)
-                && turn !== undefined
+            const folded = turn !== undefined
                 && settledTurnIds.has(turn.id)
                 && !shownTurns.has(turn.id)
+                && node.id !== retainedStepByTurn.get(turn.id)
                 && !(node.kind === 'tool-call' && node.tool?.permission?.status === 'pending')
                 && !isDelegatedAgentSpawn(node)
-                && hiddenWorkIds.has(node.id);
-            if (!folded && !isReadyNode(node)) {
-                if (node.kind === 'tool-call' && turn && !settledTurnIds.has(turn.id)) {
-                    clippedToolIds.add(node.id);
-                }
-                ordered.push({ node });
+                && (isIOS ? hiddenWorkIds.has(node.id) : (node.kind === 'tool-call' || node.kind === 'task-cluster'));
+            if (folded) {
+                return;
             }
-            // The fold sits where its oldest member was: in the inverted
-            // list that is after the members, so reading top to bottom gives
-            // the header, the work, then the answer.
-            const work = workGroupAfter.get(index);
-            if (work) {
-                ordered.push({ node: work });
+            if (node.kind === 'tool-call' && turn && !settledTurnIds.has(turn.id)) {
+                clippedToolIds.add(node.id);
             }
+            ordered.push({ node, ...(turn ? { turnId: turn.id } : {}) });
         });
 
         // Consecutive tool calls become one capped, internally scrolling run.
         const out: ChatRow[] = [];
-        let run: Array<Extract<Message, { kind: 'tool-call' }>> = [];
+        let run: ChatRow[] = [];
+        /** Turns that already have a newer agent-owned row in the newest-first walk. */
+        const newerAgentRowsByTurn = new Set<string>();
         const flush = () => {
             if (run.length === 0) return;
             if (run.length === 1) {
-                out.push({ node: run[0] });
+                out.push(run[0]);
             } else {
+                const messages = run.map((row) =>
+                    row.node as Extract<Message, { kind: 'tool-call' }>);
+                const runTurnId = run[0].turnId;
+                const grouped = runTurnId !== undefined
+                    && !(settledTurnIds.has(runTurnId) && shownTurns.has(runTurnId));
+                const hasRunningTool = messages.some((message) => message.tool.state === 'running');
+                const live = grouped
+                    && runTurnId !== undefined
+                    && !settledTurnIds.has(runTurnId)
+                    && (hasRunningTool || !newerAgentRowsByTurn.has(runTurnId));
                 out.push({
                     node: {
                         kind: 'tool-run',
-                        id: `tool-run-${run[run.length - 1].id}`,
-                        createdAt: run[0].createdAt,
-                        messages: run,
-                        clipped: run.some((message) => clippedToolIds.has(message.id)),
+                        id: `tool-run-${messages[messages.length - 1].id}`,
+                        createdAt: messages[0].createdAt,
+                        messages,
+                        clipped: messages.some((message) => clippedToolIds.has(message.id)),
+                        live,
+                        grouped,
                     },
+                    turnId: runTurnId,
                 });
             }
             run = [];
         };
         for (const row of ordered) {
             if (row.node.kind === 'tool-call') {
-                run.push(row.node);
+                run.push(row);
                 continue;
             }
             flush();
             out.push(row);
+            if (row.turnId && isAgentOwnedRow(row.node)) {
+                newerAgentRowsByTurn.add(row.turnId);
+            }
         }
         flush();
 
@@ -879,9 +1028,45 @@ const ChatListInternal = React.memo((props: {
 
         const visibleRows = out.filter((row) =>
             !(row.node.kind === 'user-text' && pendingIds.has(row.node.id)));
+
+        // The trace control and author identity ride the turn's first visible
+        // agent-owned row. Rows are newest-first, so that row is the last
+        // matching one in the array; placing chrome just after it puts the
+        // chrome visually above it in the inverted list. If the turn has no
+        // visible agent row (a folded tool-only turn), keep the chrome after
+        // its anchor so the control remains reachable.
+        const rowsWithChrome = [...visibleRows];
+        for (const chrome of chromeByTurn.values()) {
+            let targetIndex = -1;
+            for (let i = rowsWithChrome.length - 1; i >= 0; i--) {
+                const row = rowsWithChrome[i];
+                if (row.turnId === chrome.anchorId && isAgentOwnedRow(row.node)) {
+                    targetIndex = i;
+                    break;
+                }
+            }
+            let insertAt = targetIndex >= 0 ? targetIndex + 1 : -1;
+            if (insertAt < 0) {
+                for (let i = rowsWithChrome.length - 1; i >= 0; i--) {
+                    if (rowsWithChrome[i].turnId === chrome.anchorId) {
+                        insertAt = i;
+                        break;
+                    }
+                }
+            }
+            if (insertAt < 0) insertAt = rowsWithChrome.length;
+            if (chrome.trace) {
+                rowsWithChrome.splice(insertAt, 0, { node: chrome.trace });
+                insertAt += 1;
+            }
+            if (chrome.header) {
+                rowsWithChrome.splice(insertAt, 0, { node: chrome.header });
+            }
+        }
+
         // The prompt-state events name which sends are still waiting; a bare queue depth with
         // no matching message is not enough to draw a queued bubble of its own.
-        return { rows: visibleRows, liveTurn, queuedPromptIds: pendingIds, queuedPrompts };
+        return { rows: rowsWithChrome, liveTurn, queuedPromptIds: pendingIds, queuedPrompts, failurePrompts };
     }, [props.messages, clusterOptions, props.working, shownTurns, settleTick]);
     const rows = view.rows;
     const liveTurn = view.liveTurn;
@@ -894,9 +1079,9 @@ const ChatListInternal = React.memo((props: {
                 <TurnSummary durationMs={item.durationMs} steered={item.steered} steeredAfterMs={item.steeredAfterMs} reason={item.reason} copyText={item.copyText} />
             );
         }
-        if (item.kind === 'work-group') {
+        if (item.kind === 'trace-toggle') {
             return (
-                <WorkGroup durationMs={item.durationMs} hidden={item.hidden} onToggle={item.onToggle} />
+                <TraceToggle hidden={item.hidden} toolCount={item.toolCount} onToggle={item.onToggle} />
             );
         }
         if (item.kind === 'tool-run') {
@@ -906,6 +1091,8 @@ const ChatListInternal = React.memo((props: {
                     metadata={props.metadata}
                     sessionId={props.sessionId}
                     clipped={item.clipped}
+                    live={item.live}
+                    grouped={item.grouped}
                 />
             );
         }
@@ -923,8 +1110,37 @@ const ChatListInternal = React.memo((props: {
                 </View>
             );
         }
+        if (item.kind === 'agent-event'
+            && item.event.type === 'message'
+            && isFailureMessageText(item.event.message)) {
+            const prompt = view.failurePrompts.get(item.id) ?? null;
+            const context: FailureActionContext = {
+                sessionId: props.sessionId,
+                messageId: item.id,
+                prompt,
+            };
+            // Legacy failure text decides Retry vs New chat; a retry needs the
+            // turn's opening prompt to send again, while New chat can always
+            // open a fresh session.
+            const actionKind = failureActionForMessage(item.event.message);
+            return (
+                <MessageView
+                    message={item}
+                    metadata={props.metadata}
+                    sessionId={props.sessionId}
+                    failureAction={{
+                        onRetry: actionKind === 'retry' && prompt !== null && props.onFailureRetry
+                            ? () => props.onFailureRetry!(context)
+                            : undefined,
+                        onNewChat: actionKind === 'newChat' && props.onFailureNewChat
+                            ? () => props.onFailureNewChat!(context)
+                            : undefined,
+                    }}
+                />
+            );
+        }
         return <MessageView message={item} metadata={props.metadata} sessionId={props.sessionId} />;
-    }, [props.metadata, props.sessionId, view.queuedPromptIds]);
+    }, [props.metadata, props.sessionId, props.onFailureRetry, props.onFailureNewChat, view.queuedPromptIds, view.failurePrompts]);
 
     const handleEndReached = useCallback(() => {
         if (props.hasOlderMessages && !props.isLoadingOlder && !props.olderPaused) {
@@ -1171,16 +1387,23 @@ const styles = StyleSheet.create((theme) => ({
         marginTop: 8,
         marginBottom: 4,
     },
-    workGroup: {
+    toolSectionSummary: {
         flexDirection: 'row',
         alignItems: 'center',
-        gap: 6,
+        gap: 10,
         minHeight: 28,
         paddingVertical: 4,
         marginLeft: 16,
         marginRight: (Platform.OS === 'web' || Platform.OS === 'macos') ? 50 : 16,
     },
-    workGroupLabel: {
+    toolSectionSummaryIcon: {
+        width: 20,
+        height: 20,
+        alignItems: 'center',
+        justifyContent: 'center',
+    },
+    toolSectionSummaryText: {
+        flex: 1,
         fontSize: 14,
         lineHeight: 20,
         color: theme.colors.textSecondary,

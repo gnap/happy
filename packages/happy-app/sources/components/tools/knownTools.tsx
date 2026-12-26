@@ -1361,11 +1361,12 @@ export const knownTools = {
             return 'scheduled wakeup';
         },
     },
-    // The in-CLI Happy Agent harness names its own tools in snake_case. Their titles are the
-    // primary argument, as the native clients draw a one-line activity row: the command for the
-    // shell, the path for a file, the pattern for a search. Older stored envelopes carried the
-    // bare tool name in `title`/`description`, which is why these read the arguments rather than
-    // trusting those fields.
+    // The in-CLI Happy Agent harness uses Claude Code's native tool cards above for Claude and
+    // OpenAI-compatible models, and this snake_case surface for other providers. Their titles are
+    // the primary argument, as the native clients draw a one-line activity row: the command for
+    // the shell, the path for a file, the pattern for a search. Older stored envelopes carried
+    // the bare tool name in `title`/`description`, which is why these read the arguments rather
+    // than trusting those fields.
     'bash': {
         title: ({ tool }: { metadata: Metadata | null; tool: ToolCall }) => {
             const command = typeof tool.input?.command === 'string' ? tool.input.command.trim() : '';
@@ -1437,6 +1438,106 @@ export const knownTools = {
         icon: ICON_SEARCH,
         minimal: true,
         input: z.object({ pattern: z.string(), path: z.string().optional() }).partial().passthrough(),
+    },
+    'exec_command': {
+        title: ({ tool }: { metadata: Metadata | null; tool: ToolCall }) => {
+            if (tool.description?.trim()) return tool.description.trim();
+            return t('tools.names.terminal');
+        },
+        extractSubtitle: ({ tool }: { metadata: Metadata | null; tool: ToolCall }) => {
+            const cmd = typeof tool.input?.cmd === 'string' ? tool.input.cmd.trim() : '';
+            if (!cmd) return null;
+            return cmd.length > 80 ? `${cmd.slice(0, 77)}...` : cmd;
+        },
+        icon: ICON_TERMINAL,
+        minimal: true,
+        hideDefaultError: true,
+        isMutable: true,
+        input: z.object({
+            cmd: z.string().optional(),
+            workdir: z.string().optional(),
+            yield_time_ms: z.number().optional(),
+            max_output_tokens: z.number().optional(),
+            session_id: z.number().optional(),
+        }).partial().passthrough(),
+        result: z.object({
+            output: z.string().optional(),
+            exit_code: z.number().nullable().optional(),
+            session_id: z.number().optional(),
+        }).partial().passthrough(),
+    },
+    'write_stdin': {
+        title: t('tools.names.terminal'),
+        extractSubtitle: ({ tool }: { metadata: Metadata | null; tool: ToolCall }) => {
+            const sessionId = tool.input?.session_id;
+            return typeof sessionId === 'number' ? `session ${sessionId}` : null;
+        },
+        icon: ICON_TERMINAL,
+        minimal: true,
+        hideDefaultError: true,
+        isMutable: true,
+        input: z.object({
+            session_id: z.number(),
+            chars: z.string().optional(),
+        }).partial().passthrough(),
+    },
+    'kill_session': {
+        title: t('tools.names.terminal'),
+        extractSubtitle: ({ tool }: { metadata: Metadata | null; tool: ToolCall }) => {
+            const sessionId = tool.input?.session_id;
+            return typeof sessionId === 'number' ? `session ${sessionId}` : null;
+        },
+        icon: ICON_TERMINAL,
+        minimal: true,
+        hideDefaultError: true,
+        isMutable: true,
+        input: z.object({ session_id: z.number() }).partial().passthrough(),
+    },
+    'apply_patch': {
+        title: ({ metadata, tool }: { metadata: Metadata | null; tool: ToolCall }) => {
+            const patch = typeof tool.input?.patch === 'string'
+                ? tool.input.patch
+                : typeof tool.input?.input === 'string'
+                    ? tool.input.input
+                    : '';
+            const files = [...patch.matchAll(/^\*\*\* (?:Add|Update|Delete) File: (.+)$/gm)]
+                .map((match) => match[1]?.trim())
+                .filter((file): file is string => !!file);
+            if (files.length === 0) return t('tools.names.applyChanges');
+            return resolvePath(files[0]!, metadata);
+        },
+        extractSubtitle: ({ tool }: { metadata: Metadata | null; tool: ToolCall }) => {
+            const patch = typeof tool.input?.patch === 'string'
+                ? tool.input.patch
+                : typeof tool.input?.input === 'string'
+                    ? tool.input.input
+                    : '';
+            const files = [...patch.matchAll(/^\*\*\* (?:Add|Update|Delete) File: (.+)$/gm)]
+                .map((match) => match[1]?.trim())
+                .filter((file): file is string => !!file);
+            if (files.length <= 1) return null;
+            return `${files[0]} +${files.length - 1}`;
+        },
+        icon: ICON_EDIT,
+        minimal: true,
+        hideDefaultError: true,
+        isMutable: true,
+        input: z.object({
+            patch: z.string().optional(),
+            input: z.string().optional(),
+        }).partial().passthrough(),
+    },
+    'view_image': {
+        title: ({ metadata, tool }: { metadata: Metadata | null; tool: ToolCall }) => {
+            const path = typeof tool.input?.path === 'string' && tool.input.path.trim() ? tool.input.path.trim() : null;
+            return path ? resolvePath(path, metadata) : t('tools.names.readFile');
+        },
+        icon: ICON_READ,
+        minimal: true,
+        input: z.object({
+            path: z.string(),
+            detail: z.string().optional(),
+        }).partial().passthrough(),
     },
     'create_agent': {
         title: ({ tool }: { metadata: Metadata | null; tool: ToolCall }) => {

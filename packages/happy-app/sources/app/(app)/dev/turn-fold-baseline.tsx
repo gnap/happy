@@ -1,0 +1,223 @@
+import * as React from 'react';
+import { Text, View } from 'react-native';
+import { useUnistyles } from 'react-native-unistyles';
+import { useLocalSearchParams } from 'expo-router';
+import { ChatList } from '@/components/ChatList';
+import { useDemoMessages } from '@/hooks/useDemoMessages';
+import type { Message } from '@/sync/typesMessage';
+import type { Session } from '@/sync/storageTypes';
+
+/**
+ * Turn-fold rendering acceptance baseline.
+ *
+ * The turns below are the session-envelope equivalent of the upstream
+ * `AgentTurnsTests` fixtures:
+ *
+ * - `settled`: a finished turn with tool calls, intermediate assistant prose and
+ *   a final answer (upstream `testAFinishedTurnFoldsItsStepsBehindItsAnswer`).
+ * - `tool-only`: a finished turn with no answer; the upstream fold keeps its last
+ *   step instead of leaving only the prompt (`testAToolOnlyTurnKeepsItsLastStepAndItsFailure`).
+ * - `running`: a turn still in progress; nothing may fold (`testARunningTurnAndAPlainAnswerAreLeftAlone`).
+ * - `plain`: an answer with no tool work; it has no trace control.
+ * - `context-failure`: an error whose context overflow maps to "New chat".
+ *
+ * A development page, not a product surface.
+ */
+const now = Date.now();
+
+function tool(
+    id: string,
+    name: string,
+    createdAt: number,
+    input: Record<string, unknown>,
+    state: 'running' | 'completed' = 'completed',
+): Message {
+    return {
+        kind: 'tool-call',
+        id,
+        localId: null,
+        createdAt,
+        tool: {
+            name,
+            callId: id,
+            state,
+            input,
+            createdAt,
+            startedAt: createdAt,
+            completedAt: state === 'running' ? null : createdAt + 300,
+            description: null,
+            result: state === 'running' ? undefined : 'ok',
+        },
+        children: [],
+    };
+}
+
+/**
+ * `Completed in 12s`: the ready row is five seconds old so the settled grace
+ * window has passed by the time the page is read; its distance from the prompt
+ * is the duration the status line formats.
+ */
+const settledMessages: Message[] = [
+    {
+        kind: 'agent-event', id: 'baseline-ready', createdAt: now - 5_000,
+        event: { type: 'ready' },
+        meta: { turnReason: 'completed' },
+        // 3.4k tokens: input + cache read + output, the turn-end rollup shape.
+        usage: { input_tokens: 2_000, output_tokens: 400, cache_read_input_tokens: 1_000 },
+    },
+    {
+        kind: 'agent-text', id: 'baseline-final', localId: null, createdAt: now - 6_000,
+        text: 'The cache test passes now.',
+    },
+    tool('baseline-t3', 'Read', now - 8_000, { file_path: '/demo/CacheTests.swift' }),
+    tool('baseline-t2', 'Edit', now - 9_500, {
+        file_path: '/demo/Cache.swift',
+        old_string: 'return nil',
+        new_string: 'return cached',
+    }),
+    {
+        kind: 'agent-text', id: 'baseline-inspect', localId: null, createdAt: now - 11_000,
+        text: 'Looking at the cache first.',
+    },
+    tool('baseline-t1', 'Bash', now - 13_000, { command: 'npm test' }),
+    {
+        kind: 'user-text', id: 'baseline-user', localId: null, createdAt: now - 17_000,
+        text: 'Fix the failing cache test.',
+    },
+];
+
+/** No final answer: upstream keeps the last step visible, with its trace control. */
+const toolOnlyMessages: Message[] = [
+    {
+        kind: 'agent-event', id: 'tool-only-ready', createdAt: now - 5_000,
+        event: { type: 'ready' },
+        meta: { turnReason: 'completed' },
+        // 2.1k tokens for the tool-only turn's trace control.
+        usage: { input_tokens: 2_000, output_tokens: 100 },
+    },
+    {
+        kind: 'agent-event', id: 'tool-only-error', createdAt: now - 6_000,
+        event: { type: 'message', message: 'Error: test runner crashed' },
+    },
+    tool('tool-only-read', 'Read', now - 6_500, { file_path: '/demo/Cache.swift' }),
+    tool('tool-only-test', 'Bash', now - 7_000, { command: 'npm test' }),
+    {
+        kind: 'user-text', id: 'tool-only-user', localId: null, createdAt: now - 9_000,
+        text: 'Run the checks.',
+    },
+];
+
+/**
+ * A live turn shows its work and has no fold: the earlier Bash+Read run has
+ * ended and summarizes as one line, while the still-running Bash call is the
+ * live section's latest (and only visible) call.
+ */
+const runningMessages: Message[] = [
+    tool('running-live-read', 'Read', now - 800, { file_path: '/demo/Cache.swift' }, 'running'),
+    tool('running-test', 'Bash', now - 1_000, { command: 'npm test' }, 'running'),
+    {
+        kind: 'agent-text', id: 'running-note', localId: null, createdAt: now - 1_500,
+        text: 'Running the suite now.',
+    },
+    tool('running-read', 'Read', now - 2_000, { file_path: '/demo/Cache.swift' }),
+    tool('running-bash', 'Bash', now - 2_500, { command: 'npm test' }),
+    {
+        kind: 'user-text', id: 'running-user', localId: null, createdAt: now - 3_000,
+        text: 'Run the tests while I watch.',
+    },
+];
+
+/** Nothing to fold: plain prose has no trace control. */
+const plainMessages: Message[] = [
+    {
+        kind: 'agent-event', id: 'plain-ready', createdAt: now - 5_000,
+        event: { type: 'ready' },
+        meta: { turnReason: 'completed' },
+    },
+    {
+        kind: 'agent-text', id: 'plain-answer', localId: null, createdAt: now - 7_000,
+        text: 'Everything is already green.',
+    },
+    {
+        kind: 'user-text', id: 'plain-user', localId: null, createdAt: now - 9_000,
+        text: 'Is CI green?',
+    },
+];
+
+/** Context overflow: the failure card offers New chat instead of Retry. */
+const contextFailureMessages: Message[] = [
+    {
+        kind: 'agent-event', id: 'context-ready', createdAt: now - 5_000,
+        event: { type: 'ready' },
+        meta: { turnReason: 'completed' },
+    },
+    {
+        kind: 'agent-event', id: 'context-error', createdAt: now - 6_000,
+        event: {
+            type: 'message',
+            message: 'Error: This conversation is too long for deepseek-v4-pro, even after a reset.',
+        },
+    },
+    {
+        kind: 'user-text', id: 'context-user', localId: null, createdAt: now - 9_000,
+        text: 'Rewrite the entire repository.',
+    },
+];
+
+export default React.memo(function TurnFoldBaselineDemo() {
+    const { theme } = useUnistyles();
+    const { state } = useLocalSearchParams<{ state?: string }>();
+    const [lastFailureAction, setLastFailureAction] = React.useState<string | null>(null);
+    const messages = React.useMemo(
+        () => (state === 'tool-only'
+            ? toolOnlyMessages
+            : state === 'running'
+                ? runningMessages
+                : state === 'plain'
+                    ? plainMessages
+                    : state === 'context-failure'
+                        ? contextFailureMessages
+                        : settledMessages),
+        [state],
+    );
+    const sessionId = useDemoMessages(messages);
+    const running = state === 'running';
+
+    const session = React.useMemo<Session>(() => ({
+        id: sessionId,
+        seq: messages.length,
+        createdAt: now - 20_000,
+        updatedAt: now,
+        active: true,
+        activeAt: now,
+        metadata: { path: '/demo', host: 'demo', flavor: 'claude' } as Session['metadata'],
+        metadataVersion: 0,
+        agentState: null,
+        agentStateVersion: 0,
+        thinking: running,
+        thinkingAt: running ? now : 0,
+        presence: 'online',
+    }), [sessionId, messages.length, running]);
+
+    return (
+        <View style={{ flex: 1, backgroundColor: theme.colors.surface }}>
+            <ChatList
+                session={session}
+                onFailureRetry={(failure) => setLastFailureAction(
+                    `retry:${failure.messageId}:${failure.prompt?.text ?? ''}`,
+                )}
+                onFailureNewChat={(failure) => setLastFailureAction(
+                    `newChat:${failure.messageId}:${failure.prompt?.text ?? ''}`,
+                )}
+            />
+            {lastFailureAction !== null && (
+                <Text
+                    testID="turn-fold-baseline-last-action"
+                    style={{ position: 'absolute', width: 1, height: 1, opacity: 0 }}
+                >
+                    {lastFailureAction}
+                </Text>
+            )}
+        </View>
+    );
+});

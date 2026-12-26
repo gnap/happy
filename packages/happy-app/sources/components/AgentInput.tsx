@@ -812,6 +812,9 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
 
 
 
+    // macOS has no camera capture bridge yet; keep the desktop menu to Photos/Files.
+    const hasNativeCamera = !!props.onAttachCamera && Platform.OS !== 'web' && Platform.OS !== 'macos';
+
     const renderAttachButton = (onPress?: () => void) => (
         <Pressable
             testID="composer-attach"
@@ -926,10 +929,10 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
                                         <Text style={styles.attachRowText}>{t('agentInput.attachPhotos')}</Text>
                                     </Pressable>
                                 )}
-                                {props.onAttach && (props.onAttachCamera && Platform.OS !== 'web' || props.onAttachFile) && (
+                                {props.onAttach && (hasNativeCamera || props.onAttachFile) && (
                                     <View style={{ height: StyleSheet.hairlineWidth, backgroundColor: theme.colors.divider, marginLeft: 51, marginRight: 20, marginTop: 5 }} />
                                 )}
-                                {props.onAttachCamera && Platform.OS !== 'web' && (
+                                {hasNativeCamera && (
                                     <Pressable
                                         testID="attach-camera"
                                         onPress={chooseCamera}
@@ -939,7 +942,7 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
                                         <Text style={styles.attachRowText}>{t('agentInput.attachCamera')}</Text>
                                     </Pressable>
                                 )}
-                                {(props.onAttach || (props.onAttachCamera && Platform.OS !== 'web')) && props.onAttachFile && (
+                                {hasNativeCamera && props.onAttachFile && (
                                     <View style={{ height: StyleSheet.hairlineWidth, backgroundColor: theme.colors.divider, marginLeft: 51, marginRight: 20, marginTop: 5 }} />
                                 )}
                                 {props.onAttachFile && (

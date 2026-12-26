@@ -361,6 +361,34 @@ export default function DevScreen() {
                     testID="dev-chat-turns"
                 />
                 <Item
+                    title="TurnFold Baseline"
+                    subtitle="Finished turn with tools, intermediate prose and a final answer"
+                    icon={<Ionicons name="layers-outline" size={28} color="#5856D6" />}
+                    onPress={() => router.push('/dev/turn-fold-baseline')}
+                    testID="dev-turn-fold-baseline"
+                />
+                <Item
+                    title="TurnFold Tool-only"
+                    subtitle="Finished turn with no answer, for the last-step anchor"
+                    icon={<Ionicons name="layers-outline" size={28} color="#5856D6" />}
+                    onPress={() => router.push('/dev/turn-fold-baseline?state=tool-only')}
+                    testID="dev-turn-fold-tool-only"
+                />
+                <Item
+                    title="TurnFold Running"
+                    subtitle="Live turn with an open tool call and no fold"
+                    icon={<Ionicons name="layers-outline" size={28} color="#5856D6" />}
+                    onPress={() => router.push('/dev/turn-fold-baseline?state=running')}
+                    testID="dev-turn-fold-running"
+                />
+                <Item
+                    title="TurnFold Context Failure"
+                    subtitle="Context overflow with the New chat action"
+                    icon={<Ionicons name="layers-outline" size={28} color="#5856D6" />}
+                    onPress={() => router.push('/dev/turn-fold-baseline?state=context-failure')}
+                    testID="dev-turn-fold-context-failure"
+                />
+                <Item
                     title="Composer Status"
                     subtitle="Permission, activity badges and the context bar"
                     icon={<Ionicons name="options-outline" size={28} color="#007AFF" />}

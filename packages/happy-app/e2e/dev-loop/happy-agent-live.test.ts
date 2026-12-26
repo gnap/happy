@@ -105,7 +105,7 @@ test.describe('Happy Agent live', () => {
         // the exact command in the session allowlist.
         await send(
             page,
-            'Use the bash tool to run exactly `echo HAPPY-AGENT-ALLOWLIST-TEST` and then reply FIRST-TOOL-DONE.',
+            'Use the Bash tool to run exactly `echo HAPPY-AGENT-ALLOWLIST-TEST` and then reply FIRST-TOOL-DONE.',
         );
         const allowForSession = page.getByText("Yes, don't ask again for this tool", { exact: true });
         await expect(allowForSession).toBeVisible({ timeout: 120_000 });
@@ -118,7 +118,7 @@ test.describe('Happy Agent live', () => {
         // never appears before the timeout, so this also covers the session allowlist.
         await send(
             page,
-            'Use the bash tool to run exactly `echo HAPPY-AGENT-ALLOWLIST-TEST` again, then reply SECOND-TOOL-DONE.',
+            'Use the Bash tool to run exactly `echo HAPPY-AGENT-ALLOWLIST-TEST` again, then reply SECOND-TOOL-DONE.',
         );
         await expect(agentBlocks(page, 'SECOND-TOOL-DONE').first()).toBeVisible({ timeout: 120_000 });
         await expect(page.getByTestId('composer-stop-glyph')).toHaveCount(0, { timeout: 60_000 });
@@ -137,7 +137,7 @@ test.describe('Happy Agent live', () => {
         await expect(page.getByTestId('composer-permission')).toContainText('Accept Edits');
 
         fs.rmSync('/tmp/happy-agent-external-harness-touch', { force: true });
-        const childPrompt = 'Use the bash tool to run exactly `touch /tmp/happy-agent-external-harness-touch` and then reply exactly EXTERNAL-HARNESS-OK.';
+        const childPrompt = 'Use the Bash tool to run exactly `touch /tmp/happy-agent-external-harness-touch` and then reply exactly EXTERNAL-HARNESS-OK.';
         await send(
             page,
             `Use the create_agent tool with harness "claude-code", model "sonnet", description "External harness probe", and prompt "${childPrompt}" — pass the prompt verbatim. After the sub-agent finishes, reply exactly PARENT-EXTERNAL-DONE.`,
@@ -204,7 +204,7 @@ test.describe('Happy Agent live', () => {
         // a new approval prompt in this mode would add one.
         const allowButtons = page.getByText("Yes, don't ask again for this tool", { exact: true });
         const priorAllowButtons = await allowButtons.count();
-        await send(page, 'Use the bash tool to run exactly `echo HAPPY-AGENT-YOLO-OK` and then reply YOLO-DONE.');
+        await send(page, 'Use the Bash tool to run exactly `echo HAPPY-AGENT-YOLO-OK` and then reply YOLO-DONE.');
         await expect(agentBlocks(page, 'YOLO-DONE').first()).toBeVisible({ timeout: 120_000 });
         await expect(allowButtons).toHaveCount(priorAllowButtons);
         await expect(page.getByTestId('composer-stop-glyph')).toHaveCount(0, { timeout: 60_000 });
@@ -224,7 +224,7 @@ test.describe('Happy Agent live', () => {
         await chooser.setFiles(attachmentPath);
         await expect(page.getByText('happy-agent-live-attachment.txt')).toBeVisible({ timeout: 30_000 });
 
-        await send(page, 'Read the attached file with the read_file tool and reply with the exact token it contains.');
+        await send(page, 'Read the attached file with the Read tool and reply with the exact token it contains.');
         await expect(agentBlocks(page, 'HAPPY-ATTACHMENT-CONTENT-42').first()).toBeVisible({ timeout: 120_000 });
         await expect(page.getByTestId('composer-stop-glyph')).toHaveCount(0, { timeout: 60_000 });
         await screenshot(page, 'happy-agent-live-attachment');
@@ -340,7 +340,7 @@ test.describe('Happy Agent live', () => {
         await expect(page.getByTestId('composer-stop-glyph')).toHaveCount(0, { timeout: 60_000 });
         await expect.poll(profileChanges, { timeout: 30_000 }).toBeGreaterThan(beforeB);
         await expect.poll(() => fs.readFileSync(logPath!, 'utf8'), { timeout: 30_000 })
-            .toContain('profile env changed: provider=claude model=');
+            .toMatch(/profile env changed: provider=(?:claude|openai_compatible) model=/);
         await screenshot(page, 'happy-agent-live-profile-switch');
     });
 

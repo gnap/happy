@@ -5,7 +5,7 @@ import { Image } from 'expo-image';
 import { MarkdownView } from "./markdown/MarkdownView";
 import { t } from '@/text';
 import { Typography } from '@/constants/Typography';
-import { Message, UserTextMessage, AgentTextMessage, ToolCallMessage, MessageFile } from "@/sync/typesMessage";
+import { Message, UserTextMessage, AgentTextMessage, ToolCallMessage } from "@/sync/typesMessage";
 import { Metadata } from "@/sync/storageTypes";
 import { layout } from "./layout";
 import { ToolView } from "./tools/ToolView";
@@ -22,32 +22,16 @@ import { MessageHoldOverlay, HoldAnchor } from './MessageHoldOverlay';
 import { captureRef } from 'react-native-view-shot';
 import { codeBlockTouchedRecently } from './markdown/codeSelection';
 import { hapticsLight } from './haptics';
-
-const IMAGE_ATTACHMENT_MIME_TYPES = new Set([
-  'image/png',
-  'image/jpeg',
-  'image/gif',
-  'image/webp',
-]);
-
-function isImageAttachment(file: MessageFile): boolean {
-  return IMAGE_ATTACHMENT_MIME_TYPES.has((file.mimeType ?? '').toLowerCase());
-}
-
-function formatAttachmentSize(size: number): string {
-  if (!Number.isFinite(size) || size <= 0) return '';
-  if (size >= 1024 * 1024) return `${(size / (1024 * 1024)).toFixed(1)} MB`;
-  if (size >= 1024) return `${Math.round(size / 1024)} KB`;
-  return `${size} B`;
-}
-
-function attachmentIcon(file: MessageFile): keyof typeof Ionicons.glyphMap {
-  const mime = (file.mimeType ?? '').toLowerCase();
-  if (mime === 'application/pdf') return 'document-text-outline';
-  if (mime.includes('zip') || mime.includes('compressed') || mime.includes('tar')) return 'archive-outline';
-  if (mime.startsWith('text/') || mime.includes('json') || mime.includes('xml')) return 'document-outline';
-  return 'document-attach-outline';
-}
+import { Modal } from '@/modal';
+import { AttachmentPreviewModal, attachmentIcon, formatAttachmentSize, isImageAttachment } from './AttachmentPreviewModal';
+import {
+  failureActionForMessage,
+  getFailureResolution,
+  isFailureMessageText,
+  setFailureResolution,
+  type FailureActionHandlers,
+  type FailureResolution,
+} from '@/utils/failureActions';
 
 /**
  * What pressing a file path in a message does: open the file viewer for this session.
@@ -75,6 +59,8 @@ export const MessageView = React.memo(function MessageView(props: {
   getMessageById?: (id: string) => Message | null;
   /** The harness has accepted this prompt but its turn has not started yet. */
   queued?: boolean;
+  /** Retry / New chat actions for a legacy session service failure card. */
+  failureAction?: FailureActionHandlers;
 }) {
   const [hovered, setHovered] = React.useState(false);
   const [hold, setHold] = React.useState<{ text: string; anchor: HoldAnchor; snapshot?: { uri: string; width: number; height: number } } | null>(null);
@@ -137,6 +123,7 @@ export const MessageView = React.memo(function MessageView(props: {
           showTime={showTime}
           onLongPressCopy={onLongPressCopy}
           queued={props.queued}
+          failureAction={props.failureAction}
         />
       </View>
       <MessageHoldOverlay
@@ -160,6 +147,7 @@ function RenderBlock(props: {
   showTime: boolean;
   onLongPressCopy: (text: string, event: any) => void;
   queued?: boolean;
+  failureAction?: FailureActionHandlers;
 }): React.ReactElement {
   switch (props.message.kind) {
     case 'user-text':
@@ -188,7 +176,15 @@ function RenderBlock(props: {
       />;
 
     case 'agent-event':
-      return <AgentEventBlock event={props.message.event} metadata={props.metadata} />;
+      return (
+        <AgentEventBlock
+          event={props.message.event}
+          metadata={props.metadata}
+          messageId={props.message.id}
+          sessionId={props.sessionId}
+          failureAction={props.failureAction}
+        />
+      );
 
 
     default:
@@ -263,19 +259,28 @@ function UserTextBlock(props: {
             <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 4, marginBottom: 4 }}>
               {props.message.files.map((file, i) => (
                 isImageAttachment(file) ? (
-                  <Image
+                  <Pressable
                     key={i}
                     testID={`user-attachment-image-${i}`}
-                    source={{ uri: `data:${file.mimeType};base64,${file.data}` }}
-                    style={{ width: 120, height: 120, borderRadius: 8 }}
-                    contentFit="cover"
-                  />
+                    accessibilityRole="button"
+                    accessibilityLabel={file.name || t('files.file')}
+                    onPress={() => Modal.show({ component: AttachmentPreviewModal, props: { file } })}
+                    style={({ pressed }) => [{ borderRadius: 8, overflow: 'hidden', opacity: pressed ? 0.8 : 1 }]}
+                  >
+                    <Image
+                      source={{ uri: `data:${file.mimeType};base64,${file.data}` }}
+                      style={{ width: 120, height: 120, borderRadius: 8 }}
+                      contentFit="cover"
+                    />
+                  </Pressable>
                 ) : (
-                  <View
+                  <Pressable
                     key={i}
                     testID={`user-attachment-file-${i}`}
-                    accessibilityLabel={file.name || 'Attachment'}
-                    style={{
+                    accessibilityRole="button"
+                    accessibilityLabel={file.name || t('files.file')}
+                    onPress={() => Modal.show({ component: AttachmentPreviewModal, props: { file } })}
+                    style={({ pressed }) => [{
                       width: 240,
                       maxWidth: '100%',
                       flexDirection: 'row',
@@ -285,7 +290,8 @@ function UserTextBlock(props: {
                       paddingVertical: 8,
                       borderRadius: 10,
                       backgroundColor: theme.colors.surface,
-                    }}
+                      opacity: pressed ? 0.75 : 1,
+                    }]}
                   >
                     <View style={{
                       width: 34,
@@ -305,7 +311,8 @@ function UserTextBlock(props: {
                         {formatAttachmentSize(file.size)}
                       </Text>
                     </View>
-                  </View>
+                    <Ionicons name="chevron-forward" size={15} color={theme.colors.textSecondary} />
+                  </Pressable>
                 )
               ))}
             </View>
@@ -455,7 +462,41 @@ function AgentTextBlock(props: {
 function AgentEventBlock(props: {
   event: AgentEvent;
   metadata: Metadata | null;
+  messageId: string;
+  sessionId: string;
+  failureAction?: FailureActionHandlers;
 }) {
+  const { theme } = useUnistyles();
+  const failureText = props.event.type === 'message' && isFailureMessageText(props.event.message)
+    ? props.event.message
+    : null;
+  const actionKind = failureText !== null ? failureActionForMessage(failureText) : 'retry';
+  const [resolution, setResolution] = React.useState<FailureResolution | undefined>(() =>
+    failureText !== null ? getFailureResolution(props.sessionId, props.messageId) : undefined);
+  const onFailureAction = failureText === null
+    ? undefined
+    : actionKind === 'retry'
+      ? props.failureAction?.onRetry
+      : props.failureAction?.onNewChat;
+  const motionRef = React.useRef(false);
+  const handleFailureAction = React.useCallback(async () => {
+    if (motionRef.current || resolution !== undefined || onFailureAction === undefined) return;
+    motionRef.current = true;
+    try {
+      await onFailureAction();
+      const next: FailureResolution = actionKind === 'retry' ? 'retried' : 'handled';
+      setFailureResolution(props.sessionId, props.messageId, next);
+      setResolution(next);
+    } catch (error) {
+      Modal.alert(
+        t('common.error'),
+        error instanceof Error ? error.message : String(error),
+        [{ text: t('common.ok') }],
+      );
+    } finally {
+      motionRef.current = false;
+    }
+  }, [actionKind, onFailureAction, props.messageId, props.sessionId, resolution]);
   // Turn boundaries are grouping data, not rows of their own.
   if (props.event.type === 'ready' || props.event.type === 'turn-start' || props.event.type === 'queue' || props.event.type === 'prompt-state') {
     return null;
@@ -468,6 +509,45 @@ function AgentEventBlock(props: {
     );
   }
   if (props.event.type === 'message') {
+    // Session service `Error:` events are the legacy failure card: keep them
+    // distinct and always visible when their turn folds. Retry and New chat
+    // map the official failure-card action; legacy envelopes have no typed
+    // failure kind or resolution, so the action is classified from its text
+    // and a local runtime memory records what the reader did.
+    if (failureText !== null) {
+      const actionLabel = actionKind === 'retry' ? t('common.retry') : t('sidebar.newChat');
+      return (
+        <View testID={`agent-failure-${props.messageId}`} style={styles.failureCard}>
+          <View style={styles.failureHeader}>
+            <Ionicons
+              name="alert-circle-outline"
+              size={16}
+              color={theme.colors.box.error.text}
+            />
+            <Text style={styles.failureTitle}>{t('session.failureTitle')}</Text>
+          </View>
+          <Text selectable style={styles.failureText}>{props.event.message}</Text>
+          {resolution !== undefined ? (
+            <View testID={`agent-failure-resolution-${props.messageId}`} style={styles.failureResolution}>
+              <Ionicons name="refresh-outline" size={14} color={theme.colors.textSecondary} />
+              <Text style={styles.failureResolutionText}>
+                {resolution === 'retried' ? t('session.failureRetried') : t('session.failureHandled')}
+              </Text>
+            </View>
+          ) : onFailureAction !== undefined ? (
+            <Pressable
+              testID={`agent-failure-action-${props.messageId}`}
+              onPress={() => { void handleFailureAction(); }}
+              accessibilityRole="button"
+              hitSlop={8}
+              style={({ pressed }) => [styles.failureAction, { opacity: pressed ? 0.5 : 1 }]}
+            >
+              <Text style={styles.failureActionText}>{actionLabel}</Text>
+            </Pressable>
+          ) : null}
+        </View>
+      );
+    }
     return (
       <View style={styles.agentEventContainer}>
         <Text style={styles.agentEventText}>{props.event.message}</Text>
@@ -673,6 +753,58 @@ const styles = StyleSheet.create((theme) => ({
     marginHorizontal: 8,
     alignItems: 'center',
     paddingVertical: 8,
+  },
+  failureCard: {
+    marginLeft: 16,
+    marginRight: (Platform.OS === 'web' || Platform.OS === 'macos') ? 50 : 16,
+    marginVertical: 4,
+    paddingHorizontal: 12,
+    paddingVertical: 10,
+    borderRadius: 10,
+    borderWidth: 1,
+    borderColor: theme.colors.box.error.border,
+    backgroundColor: theme.colors.box.error.background,
+  },
+  failureHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+  },
+  failureTitle: {
+    fontSize: 14,
+    lineHeight: 20,
+    color: theme.colors.box.error.text,
+    ...Typography.ui('semiBold'),
+  },
+  failureText: {
+    marginTop: 4,
+    fontSize: 14,
+    lineHeight: 20,
+    color: theme.colors.box.error.text,
+    ...Typography.ui('regular'),
+  },
+  failureResolution: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    marginTop: 8,
+  },
+  failureResolutionText: {
+    fontSize: 14,
+    lineHeight: 20,
+    color: theme.colors.textSecondary,
+    ...Typography.ui('regular'),
+  },
+  failureAction: {
+    alignSelf: 'flex-start',
+    marginTop: 8,
+    paddingVertical: 2,
+  },
+  failureActionText: {
+    fontSize: 14,
+    lineHeight: 20,
+    color: theme.colors.textLink,
+    ...Typography.ui('medium'),
   },
   agentEventText: {
     color: theme.colors.agentEventText,
