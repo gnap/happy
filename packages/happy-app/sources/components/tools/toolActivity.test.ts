@@ -4,6 +4,7 @@ import {
     toolActivityMono,
     toolActivityStats,
     toolActivityVerbKey,
+    toolSectionVerbKey,
 } from './toolActivity';
 
 function tool(name: string, input: Record<string, unknown>, state: 'running' | 'completed' | 'error' = 'completed') {
@@ -61,6 +62,14 @@ describe('toolActivity', () => {
         expect(toolActivityStats(tool('apply_patch', {
             patch: '*** Begin Patch\n*** Update File: x\n@@\n-old\n+new\n+more\n*** End Patch',
         }))).toEqual({ added: 2, deleted: 1 });
+    });
+
+    it('maps section kind names onto localized verb keys', () => {
+        expect(toolSectionVerbKey('Bash')).toBe('tools.activity.bash');
+        expect(toolSectionVerbKey('Read')).toBe('tools.activity.read');
+        expect(toolSectionVerbKey('Edit')).toBe('tools.activity.edit');
+        expect(toolSectionVerbKey('Explore')).toBe('tools.activity.explore');
+        expect(toolSectionVerbKey('Create agent')).toBeNull();
     });
 
     it('formats count magnitudes like the activity row', () => {

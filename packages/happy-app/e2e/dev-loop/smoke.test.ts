@@ -980,6 +980,9 @@ test('turn fold baseline keeps tool-only and running turns from collapsing', asy
     await expect(page.getByTestId('tool-call-running-bash')).toHaveCount(0);
     await expect(page.getByTestId('tool-call-running-test')).toHaveCount(0);
     await expect(page.getByTestId('tool-call-running-live-read')).toBeVisible();
+    await expect(page.getByTestId('tool-call-running-live-read-verb')).toHaveText('Reading');
+    await expect(page.getByTestId('tool-call-running-live-read-subject')).toHaveText('Cache.swift');
+    await expect(page.getByTestId('tool-call-running-live-read-spinner')).toBeVisible();
     await screenshot(page, 'turnfold-baseline-web-running');
 
     // A plain answer has nothing to fold and therefore no trace control.

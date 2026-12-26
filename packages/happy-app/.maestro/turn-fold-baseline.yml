@@ -177,6 +177,12 @@ appId: ${APP_ID}
     id: "tool-call-running-test"
 - assertVisible:
     id: "tool-call-running-live-read"
+- assertVisible:
+    id: "tool-call-running-live-read-verb"
+- assertVisible:
+    id: "tool-call-running-live-read-subject"
+- assertVisible:
+    id: "tool-call-running-live-read-spinner"
 - assertNotVisible:
     id: "agent-turn-traces"
 - takeScreenshot: "turnfold-baseline-ios-running"

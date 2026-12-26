@@ -27,6 +27,7 @@ import { DisclosureAnchorContext, type DisclosureAnchor } from './disclosureAnch
 import { usageTotalTokens } from '@/utils/tokenCount';
 import { formatToolSectionDuration, toolSectionDurationMs, toolSectionKinds } from '@/utils/toolSectionSummary';
 import { keepsClosedToolResult } from '@/utils/turnFoldPolicy';
+import { toolSectionVerbKey } from './tools/toolActivity';
 import { t } from '@/text';
 import { Typography } from '@/constants/Typography';
 import { useRouter } from 'expo-router';
@@ -150,7 +151,11 @@ const ToolRun = React.memo(function ToolRun(props: {
     const summary = React.useMemo(() => {
         if (!props.grouped || props.live || props.messages.length < 2) return null;
         const { kinds, rest } = toolSectionKinds(ordered.map((message) => message.tool.name));
-        const parts = kinds.map(({ name, count }) => count > 1 ? `${name} ${count}` : name);
+        const kindLabel = (name: string) => {
+            const key = toolSectionVerbKey(name);
+            return key ? t(key) : name;
+        };
+        const parts = kinds.map(({ name, count }) => count > 1 ? `${kindLabel(name)} ${count}` : kindLabel(name));
         if (rest > 0) parts.push(t('session.toolSectionMore', { count: rest }));
         const duration = formatToolSectionDuration(toolSectionDurationMs(ordered.map((message) => ({
             createdAt: message.createdAt,

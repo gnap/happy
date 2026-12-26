@@ -142,6 +142,22 @@ export function toolActivityStats(tool: ToolCall): { added?: number; deleted?: n
     return {};
 }
 
+/** The localized verb key for a grouped section's canonical kind name. */
+export function toolSectionVerbKey(kindName: string): ToolActivityVerbKey | null {
+    switch (kindName) {
+        case 'Bash':
+            return 'tools.activity.bash';
+        case 'Read':
+            return 'tools.activity.read';
+        case 'Edit':
+            return 'tools.activity.edit';
+        case 'Explore':
+            return 'tools.activity.explore';
+        default:
+            return null;
+    }
+}
+
 export function formatToolActivityCount(count: number): string {
     const safe = Math.max(0, Math.round(count));
     if (safe < 1000) return String(safe);

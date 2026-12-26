@@ -214,10 +214,40 @@ export const ToolView = ((props: ToolViewProps) => {
         }
     }
 
+    const compactFailed = isCompact && (
+        tool.state === 'error'
+        || isToolUseError
+        || tool.permission?.status === 'denied'
+        || tool.permission?.status === 'canceled'
+    );
+    const compactGlyph = isCompact && tool.state === 'running'
+        ? (
+            <View testID={partTestID('spinner')} style={styles.compactSpinner}>
+                <ActivityIndicator
+                    size="small"
+                    color={theme.colors.textSecondary}
+                    style={{ transform: [{ scaleX: 0.6 }, { scaleY: 0.6 }] }}
+                />
+            </View>
+        )
+        : compactFailed
+            ? (
+                <Ionicons
+                    name={tool.permission?.status === 'denied' || tool.permission?.status === 'canceled' || isToolUseError
+                        ? 'remove-circle-outline'
+                        : 'alert-circle-outline'}
+                    size={18}
+                    color={tool.permission?.status === 'denied' || tool.permission?.status === 'canceled' || isToolUseError
+                        ? theme.colors.textSecondary
+                        : theme.colors.warning}
+                />
+            )
+            : icon;
+
     const headerBody = (
         <View style={isCompact ? styles.compactHeaderLeft : styles.headerLeft}>
             <View style={isCompact ? styles.compactIconContainer : styles.iconContainer}>
-                {icon}
+                {compactGlyph}
             </View>
             <View style={styles.titleContainer}>
                 {isCompact ? (
@@ -256,12 +286,12 @@ export const ToolView = ((props: ToolViewProps) => {
                     </>
                 )}
             </View>
-            {tool.state === 'running' && (
+            {!isCompact && tool.state === 'running' && (
                 <View style={styles.elapsedContainer}>
                     <ElapsedView from={tool.createdAt} />
                 </View>
             )}
-            {statusIcon}
+            {!isCompact ? statusIcon : null}
         </View>
     );
 
@@ -423,6 +453,12 @@ const styles = StyleSheet.create((theme) => ({
         flex: 1,
     },
     compactIconContainer: {
+        width: 20,
+        height: 20,
+        alignItems: 'center',
+        justifyContent: 'center',
+    },
+    compactSpinner: {
         width: 20,
         height: 20,
         alignItems: 'center',
