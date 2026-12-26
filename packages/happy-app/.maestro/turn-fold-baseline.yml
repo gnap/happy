@@ -46,6 +46,8 @@ appId: ${APP_ID}
     id: "agent-turn-traces-label"
 - assertVisible:
     id: "agent-turn-traces-count"
+- assertNotVisible:
+    id: "agent-turn-traces-tokens"
 - assertVisible:
     id: "turn-summary"
 - assertNotVisible:

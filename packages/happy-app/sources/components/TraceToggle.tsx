@@ -3,34 +3,43 @@ import { Pressable, Text, View, type StyleProp, type TextStyle, type ViewStyle }
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { Typography } from '@/constants/Typography';
 import { t } from '@/text';
+import { formatCompactTokenCount } from '@/utils/tokenCount';
 
 /**
  * One settled turn's trace control, shared by the desktop identity row and
  * the native fold row. The visible text is `View traces` / `Hide traces`
- * followed by the tool count (`3 tools`, `1 tool`); the accessible name joins
- * them with a comma, as both upstream clients do.
+ * followed by the tool count (`3 tools`, `1 tool`); Desktop also appends the
+ * turn's token total (`3 tools · 12k tokens`) when the session envelope
+ * reported one. The accessible name joins title and stats with a comma.
  */
-export function traceControlText(hidden: boolean, toolCount: number): {
+export function traceControlText(hidden: boolean, toolCount: number, totalTokens?: number): {
     title: string;
     count: string | null;
+    tokens: string | null;
     accessibilityLabel: string;
 } {
     const title = hidden ? t('session.viewTraces') : t('session.hideTraces');
     const count = toolCount > 0 ? t('session.tracesToolCount', { count: toolCount }) : null;
+    const tokens = totalTokens !== undefined && totalTokens > 0
+        ? t('usage.tokensCount', { tokens: formatCompactTokenCount(totalTokens) })
+        : null;
+    const stats = [count, tokens].filter((part): part is string => part !== null);
     return {
         title,
         count,
-        accessibilityLabel: count ? `${title}, ${count}` : title,
+        tokens,
+        accessibilityLabel: stats.length > 0 ? `${title}, ${stats.join(' · ')}` : title,
     };
 }
 
 export const TraceControlContent = React.memo(function TraceControlContent(props: {
     hidden: boolean;
     toolCount: number;
+    totalTokens?: number;
     textStyle?: StyleProp<TextStyle>;
 }) {
     const { theme } = useUnistyles();
-    const { title, count } = traceControlText(props.hidden, props.toolCount);
+    const { title, count, tokens } = traceControlText(props.hidden, props.toolCount, props.totalTokens);
     return (
         <View style={styles.content}>
             <Text testID="agent-turn-traces-label" style={[styles.label, props.textStyle]}>{title}</Text>
@@ -38,6 +47,12 @@ export const TraceControlContent = React.memo(function TraceControlContent(props
                 <>
                     <View style={[styles.dot, { backgroundColor: theme.colors.divider }]} />
                     <Text testID="agent-turn-traces-count" style={[styles.label, props.textStyle]}>{count}</Text>
+                </>
+            )}
+            {tokens !== null && (
+                <>
+                    <View style={[styles.dot, { backgroundColor: theme.colors.divider }]} />
+                    <Text testID="agent-turn-traces-tokens" style={[styles.label, props.textStyle]}>{tokens}</Text>
                 </>
             )}
         </View>

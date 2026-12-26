@@ -82,7 +82,7 @@ export const AgentTurnRow = React.memo(function AgentTurnRow(props: {
     createdAt: number;
     /** Present for an injected turn; absent for a turn a user prompt opened. */
     origin?: string;
-    traces?: { hidden: boolean; toolCount: number; onToggle: () => void };
+    traces?: { hidden: boolean; toolCount: number; totalTokens?: number; onToggle: () => void };
 }) {
     const styles = stylesheet;
     const { theme } = useUnistyles();
@@ -129,7 +129,7 @@ export const AgentTurnRow = React.memo(function AgentTurnRow(props: {
             )}
             <View testID="agent-turn-meta" style={[styles.meta, { opacity: showMeta ? 1 : 0 }]}>
                 {traces && (() => {
-                    const { accessibilityLabel } = traceControlText(traces.hidden, traces.toolCount);
+                    const { accessibilityLabel } = traceControlText(traces.hidden, traces.toolCount, traces.totalTokens);
                     return (
                         <Pressable
                             testID="agent-turn-traces"
@@ -141,7 +141,7 @@ export const AgentTurnRow = React.memo(function AgentTurnRow(props: {
                         >
                             {({ pressed }) => (
                                 <View style={{ opacity: pressed ? 0.5 : 1 }}>
-                                    <TraceControlContent hidden={traces.hidden} toolCount={traces.toolCount} />
+                                    <TraceControlContent hidden={traces.hidden} toolCount={traces.toolCount} totalTokens={traces.totalTokens} />
                                 </View>
                             )}
                         </Pressable>

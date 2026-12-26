@@ -23,6 +23,7 @@ import { TurnSummary } from './TurnSummary';
 import { LiveTurnSummary } from './LiveTurnSummary';
 import { AgentTurnRow } from './AgentTurnRow';
 import { TraceToggle } from './TraceToggle';
+import { usageTotalTokens } from '@/utils/tokenCount';
 import { t } from '@/text';
 import { Typography } from '@/constants/Typography';
 
@@ -63,7 +64,7 @@ type AgentTurnRowNode = {
     flavor: string | null | undefined;
     /** Why an injected turn exists; the identity row marks it with the origin's icon. */
     origin?: string;
-    traces?: { hidden: boolean; toolCount: number; onToggle: () => void };
+    traces?: { hidden: boolean; toolCount: number; totalTokens?: number; onToggle: () => void };
 };
 
 /**
@@ -662,6 +663,26 @@ const ChatListInternal = React.memo((props: {
             const traces = settled && hasTraces
                 ? { hidden: !shownTurns.has(anchorId), toolCount, onToggle: () => toggleTraces(anchorId) }
                 : undefined;
+            /**
+             * Turn-end usage rollup for the trace control's token stat. The
+             * ready event carries it; prefer the boundary named for this turn,
+             * then fall back to any ready row that reported usage.
+             */
+            const readyWithUsage = replies.find((node) =>
+                node.kind === 'agent-event'
+                && node.event.type === 'ready'
+                && node.usage !== undefined
+                && (turnId === undefined || node.meta?.turn === turnId))
+                ?? replies.find((node) =>
+                    node.kind === 'agent-event'
+                    && node.event.type === 'ready'
+                    && node.usage !== undefined);
+            const totalTokens = readyWithUsage?.kind === 'agent-event'
+                ? usageTotalTokens(readyWithUsage.usage)
+                : 0;
+            const desktopTraces = traces && totalTokens > 0
+                ? { ...traces, totalTokens }
+                : traces;
             let header: AgentTurnRowNode | undefined;
             let trace: TraceRow | undefined;
             if (!isIOS) {
@@ -673,7 +694,7 @@ const ChatListInternal = React.memo((props: {
                     createdAt: anchor.createdAt,
                     flavor: props.metadata?.flavor,
                     ...(origin ? { origin } : {}),
-                    traces,
+                    traces: desktopTraces,
                 };
             } else if (origin) {
                 // An injected turn keeps its origin line; the native design

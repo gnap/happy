@@ -830,7 +830,9 @@ test('turn fold baseline matches the settled-turn rendering contract', async ({ 
     await expect(page.getByText('Claude', { exact: true })).toBeVisible();
     await expect(page.getByText('View traces', { exact: true })).toHaveCount(1);
     await expect(page.getByText('3 tools', { exact: true })).toBeVisible();
-    await expect(page.getByTestId('agent-turn-traces')).toHaveAttribute('aria-label', 'View traces, 3 tools');
+    await expect(page.getByText('3.4k tokens', { exact: true })).toBeVisible();
+    await expect(page.getByTestId('agent-turn-traces-tokens')).toHaveText('3.4k tokens');
+    await expect(page.getByTestId('agent-turn-traces')).toHaveAttribute('aria-label', 'View traces, 3 tools · 3.4k tokens');
     await expect(page.getByTestId('turn-summary-copy')).toHaveCount(1);
 
     // The prose stays readable while the turn's work is folded. The baseline
@@ -875,7 +877,8 @@ test('turn fold baseline matches the settled-turn rendering contract', async ({ 
     await page.getByTestId('agent-turn-traces').click();
     await expect(page.getByText('Hide traces', { exact: true })).toBeVisible();
     await expect(page.getByText('3 tools', { exact: true })).toBeVisible();
-    await expect(page.getByTestId('agent-turn-traces')).toHaveAttribute('aria-label', 'Hide traces, 3 tools');
+    await expect(page.getByText('3.4k tokens', { exact: true })).toBeVisible();
+    await expect(page.getByTestId('agent-turn-traces')).toHaveAttribute('aria-label', 'Hide traces, 3 tools · 3.4k tokens');
     await expect(page.getByTestId('tool-call-baseline-t1')).toBeVisible();
     await expect(page.getByTestId('tool-call-baseline-t2')).toBeVisible();
     await expect(page.getByTestId('tool-call-baseline-t3')).toBeVisible();
@@ -912,7 +915,8 @@ test('turn fold baseline keeps tool-only and running turns from collapsing', asy
     await expect(page.getByTestId('turn-summary-copy')).toHaveCount(0);
     await expect(page.getByText('View traces', { exact: true })).toHaveCount(1);
     await expect(page.getByText('2 tools', { exact: true })).toBeVisible();
-    await expect(page.getByTestId('agent-turn-traces')).toHaveAttribute('aria-label', 'View traces, 2 tools');
+    await expect(page.getByText('2.1k tokens', { exact: true })).toBeVisible();
+    await expect(page.getByTestId('agent-turn-traces')).toHaveAttribute('aria-label', 'View traces, 2 tools · 2.1k tokens');
     // No final answer: the last step stands for the turn, with the earlier
     // Bash call still folded behind the trace control.
     await expect(page.getByTestId('tool-call-tool-only-test')).toHaveCount(0);
@@ -923,7 +927,7 @@ test('turn fold baseline keeps tool-only and running turns from collapsing', asy
     await screenshot(page, 'turnfold-baseline-web-tool-only-closed');
 
     await page.getByTestId('agent-turn-traces').click();
-    await expect(page.getByTestId('agent-turn-traces')).toHaveAttribute('aria-label', 'Hide traces, 2 tools');
+    await expect(page.getByTestId('agent-turn-traces')).toHaveAttribute('aria-label', 'Hide traces, 2 tools · 2.1k tokens');
     await expect(page.getByTestId('tool-call-tool-only-test')).toBeVisible();
     await expect(page.getByTestId('tool-call-tool-only-read')).toBeVisible();
     await expect(page.getByTestId('tool-run')).toBeVisible();

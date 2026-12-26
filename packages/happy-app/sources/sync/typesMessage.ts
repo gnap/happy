@@ -1,4 +1,4 @@
-import { AgentEvent, NormalizedFileBlock } from "./typesRaw";
+import { AgentEvent, NormalizedFileBlock, UsageData } from "./typesRaw";
 import { MessageMeta } from "./typesMessageMeta";
 
 export type MessageFile = {
@@ -58,6 +58,8 @@ export type ModeSwitchMessage = {
     seq?: number;
     event: AgentEvent;
     meta?: MessageMeta;
+    /** Turn-end usage rollup, kept per boundary so the trace control can report turn totals. */
+    usage?: UsageData;
 }
 
 export type AgentTextMessage = {

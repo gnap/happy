@@ -10,7 +10,7 @@ vault profile live lane（真实 daemon + 本地 TLS relay + 加密 profile vaul
 DeepSeek 真实模型输出分布回归，以及 iOS/Desktop TurnFold 渲染验收基准；
 并已按该基准完成 trace 控制（`View traces, N tools` + 首个可见 agent 行）、
 tool-only last-step anchor、iOS 中间 assistant 文本折叠（按平台决定：iOS 折叠、
-Web/Desktop 保留）以及 file_diff 统一折叠策略。
+Web/Desktop 保留）、file_diff 统一折叠策略，以及 Desktop trace 控制的 token 总数统计。
 App 渲染/协议迁移与其他 Phase 5 验证项仍按后续排期。
 `@slopus/happy-agent-modules` 未发布，暂不引入；`@slopus/happy-providers` 升级评估后暂缓。**
 
@@ -500,8 +500,13 @@ tool-only turn 未保留最后 step、iOS settled turn 缺状态行/copy、trace
 - 决定 `file_diff` 策略：统一折叠（对齐官方 Desktop 与官方 iOS 默认 grouped
   `groupsToolCalls = true`）；当前无 ungrouped 模式，不单独保留 Edit；Web/iOS baseline
   断言 closed 时 Edit 不可见、open 恢复。
-- 仍未完成：token 总数统计、官方 iOS failure 保留与 tool section 汇总、未来 ungrouped 模式
-  下的 `file_diff` 保留。
+- 补齐 token 总数统计：把 turn-end ready 的 `usage` 保留在 reducer message / hot cache 中，
+  ChatList 按 turn 汇总 input+output+cache read/write；Web/Desktop trace 控制显示
+  `N tools · X tokens`（官方 Desktop 形态），iOS 保持 `N tools`（官方 iOS `TraceLayout`
+  不显示 token）。`tokenCount.ts` + 3 个单测覆盖汇总和 `840 / 3.4k / 12k / 1.2M` 格式；
+  Web baseline 断言 `3.4k tokens` / `2.1k tokens`，iOS flow 断言无 token 文本。
+- 仍未完成：官方 iOS failure 保留与 tool section 汇总、未来 ungrouped 模式下的
+  `file_diff` 保留。
 
 其余 Phase 5 项暂无待排期条目。
 

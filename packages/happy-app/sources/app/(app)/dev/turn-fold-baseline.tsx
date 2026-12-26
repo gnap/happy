@@ -61,6 +61,8 @@ const settledMessages: Message[] = [
         kind: 'agent-event', id: 'baseline-ready', createdAt: now - 5_000,
         event: { type: 'ready' },
         meta: { turnReason: 'completed' },
+        // 3.4k tokens: input + cache read + output, the turn-end rollup shape.
+        usage: { input_tokens: 2_000, output_tokens: 400, cache_read_input_tokens: 1_000 },
     },
     {
         kind: 'agent-text', id: 'baseline-final', localId: null, createdAt: now - 6_000,
@@ -89,6 +91,8 @@ const toolOnlyMessages: Message[] = [
         kind: 'agent-event', id: 'tool-only-ready', createdAt: now - 5_000,
         event: { type: 'ready' },
         meta: { turnReason: 'completed' },
+        // 2.1k tokens for the tool-only turn's trace control.
+        usage: { input_tokens: 2_000, output_tokens: 100 },
     },
     tool('tool-only-read', 'Read', now - 6_500, { file_path: '/demo/Cache.swift' }),
     tool('tool-only-test', 'Bash', now - 7_000, { command: 'npm test' }),

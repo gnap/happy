@@ -3058,6 +3058,30 @@ describe('reducer', () => {
             expect(result.hasReadyEvent).toBe(true);
         });
 
+        it('keeps the turn-end usage rollup on the boundary row', () => {
+            const state = createReducer();
+            const usage = {
+                input_tokens: 2_000,
+                output_tokens: 400,
+                cache_read_input_tokens: 1_000,
+            };
+            const result = reducer(state, [{
+                id: 'ready-usage-1',
+                localId: null,
+                createdAt: 1000,
+                role: 'event',
+                content: { type: 'ready' },
+                usage,
+                isSidechain: false,
+            }]);
+
+            expect(result.messages).toHaveLength(1);
+            expect(result.messages[0].kind).toBe('agent-event');
+            if (result.messages[0].kind === 'agent-event') {
+                expect(result.messages[0].usage).toEqual(usage);
+            }
+        });
+
         it('hides turn-start lifecycle messages', () => {
             const state = createReducer();
             const result = reducer(state, [{

@@ -133,6 +133,8 @@ type ReducerMessage = {
     writer?: { site: string; n: number };
     meta?: MessageMeta;
     files?: { name: string; size: number; mimeType: string; data: string; width?: number; height?: number }[];
+    /** Turn-end usage rollup on a ready event, kept in reducer state/cache for trace totals. */
+    usage?: UsageData;
 }
 
 type StoredPermission = {
@@ -427,6 +429,7 @@ export function reducer(state: ReducerState, messages: NormalizedMessage[], agen
                 tool: null,
                 text: null,
                 meta: msg.meta,
+                ...(msg.usage ? { usage: msg.usage } : {}),
             });
             state.messageIds.set(msg.id, mid);
             changed.add(mid);
@@ -1666,6 +1669,7 @@ export function reducer(state: ReducerState, messages: NormalizedMessage[], agen
                 tool: null,
                 text: null,
                 meta: msg.meta,
+                ...(msg.usage ? { usage: msg.usage } : {}),
             });
             changed.add(mid);
         }
@@ -1951,7 +1955,8 @@ function convertReducerMessageToMessage(
             event: reducerMsg.event,
             ...withWriter,
             ...withSeq,
-            meta: reducerMsg.meta
+            meta: reducerMsg.meta,
+            ...(reducerMsg.usage ? { usage: reducerMsg.usage } : {})
         };
     }
 
