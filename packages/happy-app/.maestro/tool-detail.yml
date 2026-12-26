@@ -162,3 +162,39 @@ appId: ${APP_ID}
 - assertVisible:
     id: "view-image-preview"
 - takeScreenshot: "tool-detail-view-image"
+# TodoWrite renders its checklist with completed and open items.
+- tapOn: "Back|返回"
+- scrollUntilVisible:
+    element:
+      id: "dev-tool-detail-todo"
+    direction: DOWN
+    timeout: 60000
+- tapOn:
+    id: "dev-tool-detail-todo"
+- extendedWaitUntil:
+    visible:
+      id: "todo-view"
+    timeout: 30000
+- waitForAnimationToEnd
+- assertVisible:
+    id: "todo-item-0"
+- assertVisible:
+    id: "todo-item-1"
+- assertVisible:
+    id: "todo-item-2"
+- takeScreenshot: "tool-detail-todo"
+# ExitPlanMode renders the plan markdown instead of raw JSON.
+- tapOn: "Back|返回"
+- scrollUntilVisible:
+    element:
+      id: "dev-tool-detail-plan"
+    direction: DOWN
+    timeout: 60000
+- tapOn:
+    id: "dev-tool-detail-plan"
+- extendedWaitUntil:
+    visible:
+      id: "exit-plan-view"
+    timeout: 30000
+- waitForAnimationToEnd
+- takeScreenshot: "tool-detail-plan"

@@ -2277,6 +2277,24 @@ test('Read, Glob and Grep details show structured arguments and results', async 
     await screenshot(page, 'tool-detail-web-grep');
 });
 
+test('TodoWrite and ExitPlanMode details render checklists and plans', async ({ context, page }) => {
+    await page.setViewportSize({ width: 1400, height: 900 });
+    await seedIsolatedAuth(context);
+
+    await page.goto('/dev/tool-detail?kind=todo');
+    await expect(page.getByTestId('todo-view')).toBeVisible({ timeout: 60_000 });
+    await expect(page.getByTestId('todo-item-0')).toContainText('☑ Write tests');
+    await expect(page.getByTestId('todo-item-1')).toContainText('☐ Fix cache');
+    await expect(page.getByTestId('todo-item-2')).toContainText('☐ Ship it');
+    await screenshot(page, 'tool-detail-web-todo');
+
+    await page.goto('/dev/tool-detail?kind=plan');
+    await expect(page.getByTestId('exit-plan-view')).toBeVisible({ timeout: 60_000 });
+    await expect(page.getByTestId('exit-plan-view')).toContainText('Migration plan');
+    await expect(page.getByTestId('exit-plan-view')).toContainText('Update the schema');
+    await screenshot(page, 'tool-detail-web-plan');
+});
+
 test('legacy Happy Harness snake-case tools open structured detail views', async ({ context, page }) => {
     await page.setViewportSize({ width: 1400, height: 900 });
     await seedIsolatedAuth(context);

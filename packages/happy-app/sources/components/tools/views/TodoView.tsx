@@ -2,7 +2,7 @@ import * as React from 'react';
 import { View, Text, StyleSheet } from 'react-native';
 import { ToolViewProps } from "./_all";
 import { knownTools } from '../../tools/knownTools';
-import { ToolSectionView } from '../../tools/ToolSectionView';
+import { toolFullViewStyles } from '../ToolFullView';
 
 export interface Todo {
     content: string;
@@ -11,7 +11,7 @@ export interface Todo {
     id?: string;
 }
 
-export const TodoView = React.memo<ToolViewProps>(({ tool }) => {
+export const TodoView = React.memo<ToolViewProps>(({ tool, compact }) => {
     let todosList: Todo[] = [];
     
     // Try to get todos from input first
@@ -29,7 +29,7 @@ export const TodoView = React.memo<ToolViewProps>(({ tool }) => {
     // If we have todos to display, show them
     if (todosList.length > 0) {
         return (
-            <ToolSectionView>
+            <View testID="todo-view" style={compact ? styles.container : toolFullViewStyles.section}>
                 <View style={styles.container}>
                     {todosList.map((todo, index) => {
                         const isCompleted = todo.status === 'completed';
@@ -51,14 +51,14 @@ export const TodoView = React.memo<ToolViewProps>(({ tool }) => {
 
                         return (
                             <View key={todo.id || `todo-${index}`} style={styles.todoItem}>
-                                <Text style={textStyle}>
+                                <Text testID={`todo-item-${index}`} style={textStyle}>
                                     {icon} {todo.content}
                                 </Text>
                             </View>
                         );
                     })}
                 </View>
-            </ToolSectionView>
+            </View>
         )
     }
 

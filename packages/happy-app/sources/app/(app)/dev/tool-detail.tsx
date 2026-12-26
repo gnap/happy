@@ -144,6 +144,42 @@ const fixtures: Record<string, ToolCall> = {
         description: null,
         result: { pattern: 'TODO', matches: ['src/a.ts:10:TODO first'], truncated: false },
     },
+    todo: {
+        name: 'TodoWrite',
+        callId: 'fixture-todo-1',
+        state: 'completed',
+        input: {
+            todos: [
+                { id: '1', content: 'Write tests', status: 'pending' },
+                { id: '2', content: 'Fix cache', status: 'in_progress' },
+                { id: '3', content: 'Ship it', status: 'pending' },
+            ],
+        },
+        createdAt: now - 3_000,
+        startedAt: now - 2_900,
+        completedAt: now - 2_000,
+        description: null,
+        result: {
+            newTodos: [
+                { id: '1', content: 'Write tests', status: 'completed' },
+                { id: '2', content: 'Fix cache', status: 'in_progress' },
+                { id: '3', content: 'Ship it', status: 'pending' },
+            ],
+        },
+    },
+    plan: {
+        name: 'ExitPlanMode',
+        callId: 'fixture-plan-1',
+        state: 'completed',
+        input: {
+            plan: '# Migration plan\n\n1. Update the schema\n2. Run the cache checks',
+        },
+        createdAt: now - 3_000,
+        startedAt: now - 2_900,
+        completedAt: now - 2_000,
+        description: null,
+        result: 'Plan approved',
+    },
     grep: {
         name: 'Grep',
         callId: 'fixture-grep-1',

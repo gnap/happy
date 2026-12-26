@@ -548,6 +548,20 @@ export default function DevScreen() {
                     testID="dev-tool-detail-grep"
                 />
                 <Item
+                    title="Tool Detail: TodoWrite"
+                    subtitle="Structured todo checklist with statuses"
+                    icon={<Ionicons name="checkbox-outline" size={28} color="#007AFF" />}
+                    onPress={() => router.push('/dev/tool-detail?kind=todo')}
+                    testID="dev-tool-detail-todo"
+                />
+                <Item
+                    title="Tool Detail: ExitPlanMode"
+                    subtitle="Plan proposal rendered as markdown"
+                    icon={<Ionicons name="map-outline" size={28} color="#007AFF" />}
+                    onPress={() => router.push('/dev/tool-detail?kind=plan')}
+                    testID="dev-tool-detail-plan"
+                />
+                <Item
                     title="Session Status Fixture"
                     subtitle="Live title sheen, background glyph and goal-free rows"
                     icon={<Ionicons name="pulse-outline" size={28} color="#007AFF" />}

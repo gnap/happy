@@ -105,6 +105,9 @@ export const toolFullViewRegistry: Record<string, ToolViewComponent> = {
     apply_patch: ApplyPatchFull,
     view_image: ViewImageFull,
     CodexDiff: CodexDiffView,
+    TodoWrite: TodoView,
+    ExitPlanMode: ExitPlanToolView,
+    exit_plan_mode: ExitPlanToolView,
     // The answer is the content: on the message page there is no card header to carry it, and the
     // generic body would render the structured result as raw JSON (or, when the card reads as an
     // error, as "[object Object]").

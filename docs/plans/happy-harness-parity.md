@@ -641,6 +641,14 @@ tool-only turn 未保留最后 step、iOS settled turn 缺状态行/copy、trace
   `humanizeToolName`，无已知标题/描述的工具把 `send_agent_message` 显示为
   `Send agent message` 而不是 `Used send_agent_message`）。`/dev/tools2` Activity Verbs
   fixture 增加 unknown tool 行，Web/iOS 断言更新；截图已刷新。
+- 对齐 TodoWrite / ExitPlanMode 详情：此前 compact 行点击进入详情页时因
+  `toolFullViewRegistry` 未注册而回退 raw JSON；现注册既有 `TodoView` /
+  `ExitPlanToolView`，分别展示按状态着色的 ☑/☐ 清单（completed 删除线、in_progress 蓝色、
+  pending 灰色，优先使用 result.newTodos）与 Markdown 计划。新增
+  `/dev/tool-detail?kind=todo|plan` fixture、Developer Tools 入口、Web 测试与
+  `.maestro/tool-detail.yml` 断言，截图见
+  `.dev-loop/artifacts/tool-detail-web-{todo,plan}.png` 与
+  `.dev-loop/artifacts/tool-detail-ios-{todo,plan}.png`。
 - 对齐结构化工具详情：新增 `ReadViewFull` / `SearchViewFull` 与 `toolResultParsing.ts`，
   覆盖 Happy Harness 结构化结果、Gemini `file` wrapper、`{ success, result }` wrapper 和
   文本 footer；展示文件/行范围/truncation/pattern/path/glob/file type/output mode/文件数/
