@@ -361,7 +361,9 @@ location ~ "^/r/[0-9a-f]{32}/agentwire/" {
 - 新增 `packages/happy-app/sources/sync/lan/agentwire.ts`：
   - 增量 `text/event-stream` 解析器，支持 CRLF/分块边界、注释/keepalive、多行 data、`id:`、
     `retry:`，以及 `ready` 握手校验（只接受 `agentwire-sse-v1`）。
-  - `AgentWireStream`：使用 Bearer token 打开
+  - `AgentWireStream`：先对 relay base URL 查 `<origin>/health` 的
+    `features` 是否包含 `agentwire-sse`（按 origin 缓存 60s；旧 relay 缺 feature 直接
+    回退，5xx/网络失败按退避重试，LAN 跳过此步），再使用 Bearer token 打开
     `GET <baseUrl>/agentwire/v1/sessions/:sessionId/events`；每次重连重新取 token（401 时
     invalidate 后重试一次）；发送 `Last-Event-ID` 续传；45s 无数据（含 15s keepalive）或
     握手超时断开重连；指数退避（2s → 30s）；400/403/404/405/426/501 视为能力不支持，
@@ -383,13 +385,19 @@ location ~ "^/r/[0-9a-f]{32}/agentwire/" {
     后有 60s 冷却再重试，不阻塞 legacy 通道。
 - 验证：
   - `yarn typecheck` 通过；新增 `agentwire.test.ts`、`agentWireConnections.test.ts` —
-    17 passed；LAN/channel 回归 28 files / 342 passed。
+    20 passed；LAN/channel 回归 28 files / 342 passed。
   - 隔离 dev-loop（server 3305、web 8082、iOS Metro 8083、dev daemon 55682/55683）真实
     happy-agent 会话：Web 与 iOS 模拟器打开会话均出现 daemon 日志
     `[agentwire] sse open session=cmy3y37in000hog80a6yoywva resumed=false`；发送消息后
     `📡 LAN entries applied ... (batched)` + `log-grew ... already covered` 说明日志条目通过
     SSE 到达且 legacy 重复帧被抑制。测试后已归档临时会话、停止隔离 daemon/server/web/Metro
     并关闭模拟器；稳定 daemon（55672/55673）与 Metro（8081）未受影响。
+  - 另起本地 TLS relay（feature/cursor-agent `happy-relay`，`/health` 返回
+    `features: ["agentwire-sse"]`）+ 隔离 daemon 真实 happy-agent 会话：App 强制
+    `channelPriority: ['relay', 'server']`，浏览器捕获到
+    `GET /health` → `GET /r/<tag>/agentwire/v1/sessions/cmy3zh8g6000hog3e9rzgb6qw/events`，
+    App 日志 `[agentwire] live ... route=relay` / `[agentwire] ready ...`，daemon 日志
+    `[agentwire] sse open ... from=::ffff:127.0.0.1`，发送消息后 SSE 批次已应用。
 
 如果以上边界无法同时成立，则保持选项 A：不引入共享协议迁移，只在 Happy Harness 内部和
 其 mapper 上做增量对齐，避免影响 Happy Harness 之外的任何行为。

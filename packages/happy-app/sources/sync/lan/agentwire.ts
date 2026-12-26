@@ -272,6 +272,97 @@ const DEFAULT_READY_TIMEOUT_MS = 10_000;
 const DEFAULT_IDLE_TIMEOUT_MS = 45_000;
 const DEFAULT_RECONNECT_MIN_MS = 2_000;
 const DEFAULT_RECONNECT_MAX_MS = 30_000;
+const RELAY_FEATURE_TTL_MS = 60_000;
+const RELAY_HEALTH_TIMEOUT_MS = 5_000;
+
+type RelayCapability = 'supported' | 'unsupported' | 'unavailable';
+
+/** Cached `/health.features` answer per relay origin, so a session open does not probe twice. */
+const relayCapabilityCache = new Map<string, { supported: boolean; expiresAt: number }>();
+
+/** Test seam: the capability cache is module state and must not leak across relay tests. */
+export function resetAgentWireRelayCapabilityCacheForTests(): void {
+    relayCapabilityCache.clear();
+}
+
+/** `https://host/r/<tag>` → `https://host`; null for a direct LAN base URL. */
+function relayOriginFor(baseUrl: string): string | null {
+    const match = /^(https?:\/\/[^/]+)\/r\/[0-9a-f]{32}\/?$/.exec(baseUrl.replace(/\/+$/, ''));
+    return match ? match[1] : null;
+}
+
+/**
+ * Ask a relay whether it advertises AgentWire SSE before opening a stream.
+ *
+ * The relay enforces the same capability on `/agentwire/...` (501 when the daemon or relay lacks
+ * it), but checking `/health` first keeps an old deployment from receiving a stream attempt every
+ * time a session opens. Direct LAN has no relay to ask and skips this.
+ */
+async function relayCapabilityFor(
+    baseUrl: string,
+    fetchImpl: AgentWireFetch,
+    signal: AbortSignal | undefined,
+): Promise<RelayCapability> {
+    const origin = relayOriginFor(baseUrl);
+    if (!origin) {
+        return 'supported';
+    }
+    const cached = relayCapabilityCache.get(origin);
+    if (cached && cached.expiresAt > Date.now()) {
+        return cached.supported ? 'supported' : 'unsupported';
+    }
+
+    const controller = new AbortController();
+    const onAbort = () => controller.abort();
+    if (signal) {
+        if (signal.aborted) {
+            controller.abort();
+        } else {
+            signal.addEventListener('abort', onAbort, { once: true });
+        }
+    }
+    const timer = setTimeout(() => controller.abort(), RELAY_HEALTH_TIMEOUT_MS);
+    unrefTimer(timer);
+    try {
+        const response = await fetchImpl(`${origin}/health`, {
+            method: 'GET',
+            headers: { accept: 'application/json' },
+            signal: controller.signal,
+        });
+        if (!response.ok) {
+            if (response.status >= 500) {
+                return 'unavailable';
+            }
+            const capability: RelayCapability = 'unsupported';
+            relayCapabilityCache.set(origin, {
+                supported: false,
+                expiresAt: Date.now() + RELAY_FEATURE_TTL_MS,
+            });
+            return capability;
+        }
+        let parsed: unknown;
+        try {
+            parsed = JSON.parse(await response.text());
+        } catch {
+            return 'unsupported';
+        }
+        const features = parsed && typeof parsed === 'object' && !Array.isArray(parsed)
+            ? (parsed as { features?: unknown }).features
+            : undefined;
+        const supported = Array.isArray(features) && features.includes(AGENTWIRE_SSE_FEATURE);
+        relayCapabilityCache.set(origin, {
+            supported,
+            expiresAt: Date.now() + RELAY_FEATURE_TTL_MS,
+        });
+        return supported ? 'supported' : 'unsupported';
+    } catch {
+        // A transport failure says nothing about capability; let the ordinary backoff retry it.
+        return 'unavailable';
+    } finally {
+        clearTimeout(timer);
+        signal?.removeEventListener('abort', onAbort);
+    }
+}
 
 function unrefTimer(timer: ReturnType<typeof setTimeout>): void {
     (timer as unknown as { unref?: () => void }).unref?.();
@@ -508,6 +599,23 @@ export class AgentWireStream {
         const controller = new AbortController();
         this.abortController = controller;
         try {
+            const relayCapability = await relayCapabilityFor(
+                this.options.baseUrl,
+                this.options.fetchImpl,
+                controller.signal,
+            );
+            if (!this.isCurrent(seq)) {
+                return;
+            }
+            if (relayCapability === 'unsupported') {
+                this.handleUnsupported('relay does not advertise agentwire-sse');
+                return;
+            }
+            if (relayCapability === 'unavailable') {
+                this.scheduleRetry('relay health check failed');
+                return;
+            }
+
             const url = agentWireEventsUrl(this.options.baseUrl, this.options.sessionId);
             let credential = await this.options.getToken(this.options.baseUrl, this.options.machineKey);
             if (!this.isCurrent(seq)) {
