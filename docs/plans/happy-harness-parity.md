@@ -585,6 +585,12 @@ tool-only turn 未保留最后 step、iOS settled turn 缺状态行/copy、trace
   调整 inverted list offset。Web Playwright 断言长 transcript（`state=anchor`）开/关后控制
   y 误差 ≤1px；iOS Maestro/hierarchy 实测开/关后控制 y 不变，截图见
   `.dev-loop/artifacts/turnfold-baseline-{web,ios}-anchor*.png`。
+- 对齐结构化工具详情：新增 `ReadViewFull` / `SearchViewFull` 与 `toolResultParsing.ts`，
+  覆盖 Happy Harness 结构化结果、Gemini `file` wrapper、`{ success, result }` wrapper 和
+  文本 footer；展示文件/行范围/truncation/pattern/path/glob/file type/output mode/文件数/
+  匹配数及结果正文。新增 `/dev/tool-detail?kind=read|glob|grep` fixture 与 Developer Tools
+  入口；Web Playwright 与 iOS `.maestro/tool-detail.yml` 均通过，截图见
+  `.dev-loop/artifacts/tool-detail-{web,ios}-*.png`。
 
 其余 Phase 5 项暂无待排期条目。
 

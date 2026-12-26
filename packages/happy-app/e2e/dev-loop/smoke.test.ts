@@ -2103,6 +2103,37 @@ test('the Codex tool fixture keeps command, patch, and image rows readable', asy
     await screenshot(page, 'codex-tool-views');
 });
 
+test('Read, Glob and Grep details show structured arguments and results', async ({ context, page }) => {
+    await page.setViewportSize({ width: 1400, height: 900 });
+    await seedIsolatedAuth(context);
+
+    await page.goto('/dev/tool-detail?kind=read');
+    await expect(page.getByTestId('read-tool-full')).toBeVisible({ timeout: 60_000 });
+    await expect(page.getByTestId('read-tool-file')).toContainText('Cache.swift');
+    await expect(page.getByTestId('read-tool-lines')).toHaveText('100–102 / 240');
+    await expect(page.getByTestId('read-tool-content')).toContainText('let cache = Cache()');
+    await expect(page.getByTestId('read-tool-truncated')).toBeVisible();
+    await screenshot(page, 'tool-detail-web-read');
+
+    await page.goto('/dev/tool-detail?kind=glob');
+    await expect(page.getByTestId('search-tool-full')).toBeVisible({ timeout: 60_000 });
+    await expect(page.getByTestId('search-tool-pattern')).toContainText('src/**/*.ts');
+    await expect(page.getByTestId('search-tool-facts')).toContainText('/demo');
+    await expect(page.getByTestId('search-tool-facts')).toContainText('2');
+    await expect(page.getByTestId('search-tool-found')).toContainText('/demo/src/a.ts');
+    await expect(page.getByTestId('search-tool-truncated')).toHaveCount(0);
+    await screenshot(page, 'tool-detail-web-glob');
+
+    await page.goto('/dev/tool-detail?kind=grep');
+    await expect(page.getByTestId('search-tool-full')).toBeVisible({ timeout: 60_000 });
+    await expect(page.getByTestId('search-tool-pattern')).toContainText('TODO');
+    await expect(page.getByTestId('search-tool-facts')).toContainText('*.ts');
+    await expect(page.getByTestId('search-tool-facts')).toContainText('content');
+    await expect(page.getByTestId('search-tool-found')).toContainText('src/a.ts:10:TODO first');
+    await expect(page.getByTestId('search-tool-truncated')).toBeVisible();
+    await screenshot(page, 'tool-detail-web-grep');
+});
+
 test('the in-app test page keeps its layout', async ({ context, page }) => {
     await seedIsolatedAuth(context);
     await page.goto('/dev/tests');

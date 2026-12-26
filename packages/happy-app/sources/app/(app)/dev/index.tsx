@@ -449,6 +449,27 @@ export default function DevScreen() {
                     onPress={() => router.push('/dev/tools2')}
                 />
                 <Item
+                    title="Tool Detail: Read"
+                    subtitle="Structured file read with lines and truncation"
+                    icon={<Ionicons name="document-text-outline" size={28} color="#007AFF" />}
+                    onPress={() => router.push('/dev/tool-detail?kind=read')}
+                    testID="dev-tool-detail-read"
+                />
+                <Item
+                    title="Tool Detail: Glob"
+                    subtitle="Structured file search results"
+                    icon={<Ionicons name="search-outline" size={28} color="#007AFF" />}
+                    onPress={() => router.push('/dev/tool-detail?kind=glob')}
+                    testID="dev-tool-detail-glob"
+                />
+                <Item
+                    title="Tool Detail: Grep"
+                    subtitle="Structured content search results"
+                    icon={<Ionicons name="search-outline" size={28} color="#007AFF" />}
+                    onPress={() => router.push('/dev/tool-detail?kind=grep')}
+                    testID="dev-tool-detail-grep"
+                />
+                <Item
                     title="Session Status Fixture"
                     subtitle="Live title sheen, background glyph and goal-free rows"
                     icon={<Ionicons name="pulse-outline" size={28} color="#007AFF" />}

@@ -1,0 +1,77 @@
+appId: ${APP_ID}
+---
+# Structured Read / Glob / Grep tool details on the native iOS lane: each view
+# keeps the search or read arguments and the result readable without raw JSON.
+- stopApp
+- launchApp:
+    stopApp: true
+- extendedWaitUntil:
+    visible:
+      id: "home-settings"
+    timeout: 120000
+- tapOn:
+    id: "home-settings"
+- scrollUntilVisible:
+    element:
+      id: "settings-developer-tools"
+    direction: DOWN
+    timeout: 60000
+- tapOn:
+    id: "settings-developer-tools"
+- scrollUntilVisible:
+    element:
+      id: "dev-tool-detail-read"
+    direction: DOWN
+    timeout: 60000
+- tapOn:
+    id: "dev-tool-detail-read"
+- extendedWaitUntil:
+    visible:
+      id: "read-tool-full"
+    timeout: 30000
+- waitForAnimationToEnd
+- assertVisible:
+    id: "read-tool-file"
+- assertVisible:
+    id: "read-tool-lines"
+- assertVisible:
+    id: "read-tool-truncated"
+- takeScreenshot: "tool-detail-read"
+- tapOn: "Back|返回"
+- scrollUntilVisible:
+    element:
+      id: "dev-tool-detail-glob"
+    direction: DOWN
+    timeout: 60000
+- tapOn:
+    id: "dev-tool-detail-glob"
+- extendedWaitUntil:
+    visible:
+      id: "search-tool-full"
+    timeout: 30000
+- waitForAnimationToEnd
+- assertVisible:
+    id: "search-tool-pattern"
+- assertVisible:
+    id: "search-tool-facts"
+- assertVisible:
+    id: "search-tool-found"
+- takeScreenshot: "tool-detail-glob"
+- tapOn: "Back|返回"
+- scrollUntilVisible:
+    element:
+      id: "dev-tool-detail-grep"
+    direction: DOWN
+    timeout: 60000
+- tapOn:
+    id: "dev-tool-detail-grep"
+- extendedWaitUntil:
+    visible:
+      id: "search-tool-full"
+    timeout: 30000
+- waitForAnimationToEnd
+- assertVisible:
+    id: "search-tool-pattern"
+- assertVisible:
+    id: "search-tool-truncated"
+- takeScreenshot: "tool-detail-grep"

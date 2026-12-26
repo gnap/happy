@@ -29,6 +29,8 @@ import { SkillView } from './SkillView';
 import { SendMessageView } from './SendMessageView';
 import { ListAgentsView } from './ListAgentsView';
 import { ScheduleWakeupView } from './ScheduleWakeupView';
+import { ReadViewFull } from './ReadViewFull';
+import { SearchViewFull } from './SearchViewFull';
 
 export type ToolViewProps = {
     tool: ToolCall;
@@ -84,6 +86,12 @@ export const toolFullViewRegistry: Record<string, ToolViewComponent> = {
     CursorWrite: CursorWriteViewFull,
     Edit: EditViewFull,
     Write: WriteViewFull,
+    Read: ReadViewFull,
+    read: ReadViewFull,
+    Glob: SearchViewFull,
+    Grep: SearchViewFull,
+    grep: SearchViewFull,
+    LS: SearchViewFull,
     MultiEdit: MultiEditViewFull,
     CodexDiff: CodexDiffView,
     // The answer is the content: on the message page there is no card header to carry it, and the
