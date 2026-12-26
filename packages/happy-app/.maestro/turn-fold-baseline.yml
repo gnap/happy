@@ -64,7 +64,7 @@ appId: ${APP_ID}
     id: "tool-call-baseline-t2"
 - assertVisible:
     id: "tool-call-baseline-t3"
-- assertVisible:
+- assertNotVisible:
     id: "tool-section-summary"
 - assertVisible:
     id: "agent-message-block-baseline-inspect"
@@ -120,7 +120,7 @@ appId: ${APP_ID}
     id: "tool-call-tool-only-test"
 - assertVisible:
     id: "tool-call-tool-only-read"
-- assertVisible:
+- assertNotVisible:
     id: "tool-section-summary"
 - assertVisible:
     id: "agent-failure-tool-only-error"
@@ -140,7 +140,17 @@ appId: ${APP_ID}
     timeout: 60000
 - waitForAnimationToEnd
 - assertVisible:
+    id: "tool-section-summary"
+- assertVisible:
+    id: "agent-message-block-running-note"
+- assertNotVisible:
+    id: "tool-call-running-read"
+- assertNotVisible:
+    id: "tool-call-running-bash"
+- assertNotVisible:
     id: "tool-call-running-test"
+- assertVisible:
+    id: "tool-call-running-live-read"
 - assertNotVisible:
     id: "agent-turn-traces"
 - takeScreenshot: "turnfold-baseline-ios-running"

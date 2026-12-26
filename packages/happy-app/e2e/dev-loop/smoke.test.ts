@@ -883,9 +883,9 @@ test('turn fold baseline matches the settled-turn rendering contract', async ({ 
     await expect(page.getByTestId('tool-call-baseline-t2')).toBeVisible();
     await expect(page.getByTestId('tool-call-baseline-t3')).toBeVisible();
     await expect(page.getByTestId('tool-run')).toBeVisible();
-    // An ended run of more than one call summarizes its kinds and duration
-    // before the detailed rows: Edit + Read over 1.8s.
-    await expect(page.getByTestId('tool-section-summary')).toContainText('Edit · Read · 1s');
+    // Opening the trace disables grouping for this settled turn: Edit and
+    // Read are rows of their own, with no section summary replacing them.
+    await expect(page.getByTestId('tool-section-summary')).toHaveCount(0);
     // The inverted list anchors its bottom edge, so opening moves the rows
     // above it; measure the open layout after the toggle.
     const rOpen = await center(turnRow);
@@ -939,7 +939,9 @@ test('turn fold baseline keeps tool-only and running turns from collapsing', asy
     await expect(page.getByTestId('tool-call-tool-only-test')).toBeVisible();
     await expect(page.getByTestId('tool-call-tool-only-read')).toBeVisible();
     await expect(page.getByTestId('tool-run')).toBeVisible();
-    await expect(page.getByTestId('tool-section-summary')).toContainText('Bash · Read');
+    // Opened turns are ungrouped; the summary only belongs to a closed
+    // grouping, never to the rows the reader asked to see.
+    await expect(page.getByTestId('tool-section-summary')).toHaveCount(0);
     await expect(failure).toBeVisible();
     const openRun = page.getByTestId('tool-run');
     expect((await page.getByTestId('agent-turn-row').boundingBox())!.y).toBeLessThan((await openRun.boundingBox())!.y);
@@ -951,7 +953,14 @@ test('turn fold baseline keeps tool-only and running turns from collapsing', asy
     await expect(page.getByTestId('turn-summary')).toHaveCount(0);
     await expect(page.getByText('View traces', { exact: true })).toHaveCount(0);
     await expect(page.getByText('3 tools', { exact: true })).toHaveCount(0);
-    await expect(page.getByTestId('tool-call-running-test')).toBeVisible();
+    // Grouped live: the earlier Bash+Read run is one ended summary line,
+    // and the still-running Bash run shows only its latest call.
+    await expect(page.getByTestId('tool-section-summary')).toContainText('Bash · Read');
+    await expect(page.getByText('Running the suite now.', { exact: true })).toBeVisible();
+    await expect(page.getByTestId('tool-call-running-read')).toHaveCount(0);
+    await expect(page.getByTestId('tool-call-running-bash')).toHaveCount(0);
+    await expect(page.getByTestId('tool-call-running-test')).toHaveCount(0);
+    await expect(page.getByTestId('tool-call-running-live-read')).toBeVisible();
     await screenshot(page, 'turnfold-baseline-web-running');
 
     // A plain answer has nothing to fold and therefore no trace control.

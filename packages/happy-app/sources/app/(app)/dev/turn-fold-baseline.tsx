@@ -106,11 +106,22 @@ const toolOnlyMessages: Message[] = [
     },
 ];
 
-/** A live turn shows its work and has no fold. */
+/**
+ * A live turn shows its work and has no fold: the earlier Bash+Read run has
+ * ended and summarizes as one line, while the still-running Bash call is the
+ * live section's latest (and only visible) call.
+ */
 const runningMessages: Message[] = [
+    tool('running-live-read', 'Read', now - 800, { file_path: '/demo/Cache.swift' }, 'running'),
     tool('running-test', 'Bash', now - 1_000, { command: 'npm test' }, 'running'),
     {
-        kind: 'user-text', id: 'running-user', localId: null, createdAt: now - 2_000,
+        kind: 'agent-text', id: 'running-note', localId: null, createdAt: now - 1_500,
+        text: 'Running the suite now.',
+    },
+    tool('running-read', 'Read', now - 2_000, { file_path: '/demo/Cache.swift' }),
+    tool('running-bash', 'Bash', now - 2_500, { command: 'npm test' }),
+    {
+        kind: 'user-text', id: 'running-user', localId: null, createdAt: now - 3_000,
         text: 'Run the tests while I watch.',
     },
 ];

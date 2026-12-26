@@ -79,8 +79,10 @@ type ToolRunRow = {
     messages: Array<Extract<Message, { kind: 'tool-call' }>>;
     /** Only the running turn clips; history keeps its height so paging works. */
     clipped: boolean;
-    /** A run in the open turn is live: it shows calls, not an ended summary. */
+    /** A run in the open turn is live: it shows its latest call, not an ended summary. */
     live: boolean;
+    /** False for an opened settled turn (and history without a turn anchor): every call is a row. */
+    grouped: boolean;
 };
 
 type ChatRowNode = Message | TaskClusterMessage | TraceRow | TurnSummaryRow | ToolRunRow | AgentTurnRowNode;
@@ -122,15 +124,20 @@ const ToolRun = React.memo(function ToolRun(props: {
     sessionId: string;
     clipped: boolean;
     live: boolean;
+    grouped: boolean;
 }) {
     const { theme } = useUnistyles();
     const [expanded, setExpanded] = React.useState(false);
     const ordered = React.useMemo(() => [...props.messages].reverse(), [props.messages]);
-    const visible = props.clipped && !expanded ? ordered.slice(-TOOL_RUN_VISIBLE) : ordered;
-    const earlier = ordered.length - visible.length;
-    /** An ended run of more than one call is one summary line above its rows. */
+    /**
+     * Structured grouped semantics:
+     * - a live grouped run is its latest call, one line;
+     * - an ended grouped run of more than one call is its summary, one line;
+     * - an opened settled turn (and history without a turn anchor) is not
+     *   grouped, so every call remains a row of its own.
+     */
     const summary = React.useMemo(() => {
-        if (props.live || props.messages.length < 2) return null;
+        if (!props.grouped || props.live || props.messages.length < 2) return null;
         const { kinds, rest } = toolSectionKinds(ordered.map((message) => message.tool.name));
         const parts = kinds.map(({ name, count }) => count > 1 ? `${name} ${count}` : name);
         if (rest > 0) parts.push(t('session.toolSectionMore', { count: rest }));
@@ -141,7 +148,14 @@ const ToolRun = React.memo(function ToolRun(props: {
         }))));
         if (duration) parts.push(duration);
         return parts.length > 0 ? parts.join(' · ') : null;
-    }, [ordered, props.live, props.messages.length]);
+    }, [ordered, props.grouped, props.live, props.messages.length]);
+    const collapsedToLatest = props.grouped && props.live;
+    const visible = summary !== null
+        ? []
+        : collapsedToLatest
+            ? ordered.slice(-1)
+            : props.clipped && !expanded ? ordered.slice(-TOOL_RUN_VISIBLE) : ordered;
+    const earlier = summary !== null || collapsedToLatest ? 0 : ordered.length - visible.length;
 
     return (
         <View testID="tool-run">
@@ -880,6 +894,8 @@ const ChatListInternal = React.memo((props: {
         // Consecutive tool calls become one capped, internally scrolling run.
         const out: ChatRow[] = [];
         let run: ChatRow[] = [];
+        /** Turns that already have a newer agent-owned row in the newest-first walk. */
+        const newerAgentRowsByTurn = new Set<string>();
         const flush = () => {
             if (run.length === 0) return;
             if (run.length === 1) {
@@ -888,9 +904,13 @@ const ChatListInternal = React.memo((props: {
                 const messages = run.map((row) =>
                     row.node as Extract<Message, { kind: 'tool-call' }>);
                 const runTurnId = run[0].turnId;
-                const live = runTurnId !== undefined
-                    ? !settledTurnIds.has(runTurnId)
-                    : messages.some((message) => message.tool.state === 'running');
+                const grouped = runTurnId !== undefined
+                    && !(settledTurnIds.has(runTurnId) && shownTurns.has(runTurnId));
+                const hasRunningTool = messages.some((message) => message.tool.state === 'running');
+                const live = grouped
+                    && runTurnId !== undefined
+                    && !settledTurnIds.has(runTurnId)
+                    && (hasRunningTool || !newerAgentRowsByTurn.has(runTurnId));
                 out.push({
                     node: {
                         kind: 'tool-run',
@@ -899,6 +919,7 @@ const ChatListInternal = React.memo((props: {
                         messages,
                         clipped: messages.some((message) => clippedToolIds.has(message.id)),
                         live,
+                        grouped,
                     },
                     turnId: runTurnId,
                 });
@@ -912,6 +933,9 @@ const ChatListInternal = React.memo((props: {
             }
             flush();
             out.push(row);
+            if (row.turnId && isAgentOwnedRow(row.node)) {
+                newerAgentRowsByTurn.add(row.turnId);
+            }
         }
         flush();
 
@@ -1008,6 +1032,7 @@ const ChatListInternal = React.memo((props: {
                     sessionId={props.sessionId}
                     clipped={item.clipped}
                     live={item.live}
+                    grouped={item.grouped}
                 />
             );
         }

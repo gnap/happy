@@ -10,8 +10,8 @@ vault profile live lane（真实 daemon + 本地 TLS relay + 加密 profile vaul
 DeepSeek 真实模型输出分布回归，以及 iOS/Desktop TurnFold 渲染验收基准；
 并已按该基准完成 trace 控制（`View traces, N tools` + 首个可见 agent 行）、
 tool-only last-step anchor、iOS 中间 assistant 文本折叠（按平台决定：iOS 折叠、
-Web/Desktop 保留）、file_diff 统一折叠策略、Desktop trace 控制的 token 总数统计，以及
-failure 保留与 tool section 汇总行。
+Web/Desktop 保留）、file_diff 统一折叠策略、Desktop trace 控制的 token 总数统计、
+failure 保留与 tool section 汇总行，以及严格 grouped / live 单行语义。
 App 渲染/协议迁移与其他 Phase 5 验证项仍按后续排期。
 `@slopus/happy-agent-modules` 未发布，暂不引入；`@slopus/happy-providers` 升级评估后暂缓。**
 
@@ -509,11 +509,14 @@ tool-only turn 未保留最后 step、iOS settled turn 缺状态行/copy、trace
 - 对齐 failure 与 tool section 汇总：session service `Error:` 事件渲染为 failure 卡片，
   折叠后仍保留并位于最后 step 与 status 之间；结束的多调用 tool run 增加
   `tool-section-summary`（kinds 按频率/首次运行排序、最多列 3 类 + 剩余计数、duration
-  `12s`/`3m 7s`），如 baseline 的 `Edit · Read · 1s` 与 tool-only 的 `Bash · Read`。
-  新增 `toolSectionSummary.ts` + 4 个单测；tool-only fixture 增加 failure 事件，Web/iOS
-  baseline 均覆盖 closed/open 两态并刷新截图。
-- 仍未完成：tool section 的严格 grouped/live 替换语义、future ungrouped 模式下的
-  `file_diff` 保留、failure 卡片的 retry/new-chat 动作映射。
+  `12s`/`3m 7s`）。新增 `toolSectionSummary.ts` + 4 个单测；tool-only fixture 增加 failure
+  事件，Web/iOS baseline 均覆盖 closed/open 两态并刷新截图。
+- 完成严格 grouped / live 单行语义：grouped run 在 live 时只绘制最新调用（如 running fixture
+  的 `tool-call-running-live-read`），ended 多调用 run 只绘制 `kinds · duration` 汇总行；
+  通过 `View traces` 打开的 settled turn 按官方 `opened` 语义取消分组，逐条显示每个调用。
+  baseline fixture 增加 ended run + live run 的 running case，Web/iOS 断言与截图已刷新。
+- 仍未完成：future ungrouped 模式下的 `file_diff` 保留与 Group tool calls 设置、
+  failure 卡片的 retry/new-chat 动作映射、orphan 历史 run 的汇总策略。
 
 其余 Phase 5 项暂无待排期条目。
 
