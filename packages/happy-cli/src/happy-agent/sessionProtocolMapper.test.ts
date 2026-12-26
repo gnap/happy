@@ -121,6 +121,29 @@ describe('HappyHarnessSessionMapper', () => {
         expect(finished.at(-1)?.ev).toEqual({ t: 'tool-call-end', call: 'call-1', result: 'found' });
     });
 
+    it('carries image output as a structured media tool result', () => {
+        const mapper = new HappyHarnessSessionMapper();
+        mapper.startTurn();
+        mapper.mapEvent({ type: 'toolcall_start', callId: 'img-1', name: 'view_image' });
+        mapper.mapEvent({ type: 'toolcall_delta', callId: 'img-1', delta: '{"path":"/demo/pixel.png"}' });
+        mapper.mapEvent({ type: 'toolcall_end', callId: 'img-1', arguments: '{"path":"/demo/pixel.png"}' });
+        const finished = mapper.toolResult('img-1', [
+            { type: 'text', text: 'Image: /demo/pixel.png (68 bytes)' },
+            { type: 'image', mimeType: 'image/png', data: 'AAAA' },
+        ]);
+        expect(finished.at(-1)?.ev).toEqual({
+            t: 'tool-call-end',
+            call: 'img-1',
+            result: {
+                path: '/demo/pixel.png',
+                mime_type: 'image/png',
+                data: 'AAAA',
+                bytes: 68,
+                text: 'Image: /demo/pixel.png (68 bytes)',
+            },
+        });
+    });
+
     it('keeps freeform apply_patch input intact and names its first target file', () => {
         const mapper = new HappyHarnessSessionMapper();
         mapper.startTurn();

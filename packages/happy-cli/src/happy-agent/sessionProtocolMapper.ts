@@ -108,6 +108,25 @@ function resultFromBlocks(blocks: readonly SessionOutputBlock[]): string | undef
     return text.length > 0 ? text : undefined;
 }
 
+function imagePayloadFromBlocks(blocks: readonly SessionOutputBlock[]): {
+    mime_type: string;
+    data: string;
+    bytes: number;
+    text?: string;
+} | undefined {
+    const image = blocks.find((block): block is Extract<SessionOutputBlock, { type: 'image' }> => block.type === 'image');
+    if (!image) return undefined;
+    const text = resultFromBlocks(blocks);
+    const bytesMatch = text?.match(/\((\d+) bytes\)/);
+    const bytes = bytesMatch ? Number(bytesMatch[1]) : Math.floor(image.data.length * 3 / 4);
+    return {
+        mime_type: image.mimeType,
+        data: image.data,
+        bytes,
+        ...(text === undefined ? {} : { text }),
+    };
+}
+
 /**
  * Translates Agent Base's provider events into the Happy session protocol.
  *
@@ -361,7 +380,7 @@ export class HappyHarnessSessionMapper {
             if (when === null) {
                 return flushed;
             }
-            const result = resultFromBlocks(event.content);
+            const result = this.resultPayload(event.callId, event.content);
             return [
                 ...flushed,
                 createEnvelope('agent', {
@@ -441,6 +460,34 @@ export class HappyHarnessSessionMapper {
         ];
     }
 
+    /**
+     * The legacy protocol carries tool results as one value. Text-only results keep their
+     * string; image output (view_image / media tools) becomes the structured media shape the
+     * App's media card reads, with the call's path attached when its arguments named one.
+     */
+    private resultPayload(
+        callId: string,
+        content: readonly SessionOutputBlock[],
+        isError?: boolean,
+    ): unknown {
+        const image = imagePayloadFromBlocks(content);
+        if (image !== undefined) {
+            const name = this.toolNames.get(callId) ?? 'tool';
+            const args = parseToolArguments(this.toolArguments.get(callId) ?? '', name);
+            const path = typeof args.path === 'string' && args.path.length > 0 ? args.path : undefined;
+            const result = {
+                ...(path === undefined ? {} : { path }),
+                ...image,
+            };
+            return isError ? { isError: true, result } : result;
+        }
+        const result = resultFromBlocks(content);
+        if (result === undefined) {
+            return isError ? { isError: true } : undefined;
+        }
+        return isError ? { isError: true, result } : result;
+    }
+
     /** Emit the result half of a client-owned tool call once Base has committed it. */
     toolResult(callId: string, content: readonly SessionOutputBlock[], isError?: boolean): SessionEnvelope[] {
         const flushed = this.flush();
@@ -449,10 +496,7 @@ export class HappyHarnessSessionMapper {
         if (when === null) {
             return flushed;
         }
-        const result = resultFromBlocks(content);
-        const payload = result === undefined
-            ? (isError ? { isError: true } : undefined)
-            : (isError ? { isError: true, result } : result);
+        const payload = this.resultPayload(callId, content, isError);
         return [
             ...flushed,
             createEnvelope('agent', {
