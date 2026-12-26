@@ -1,0 +1,41 @@
+appId: ${APP_ID}
+---
+- stopApp
+- launchApp:
+    stopApp: true
+- extendedWaitUntil:
+    visible:
+      id: "home-settings"
+    timeout: 120000
+- tapOn:
+    id: "home-settings"
+- scrollUntilVisible:
+    element:
+      id: "settings-developer-tools"
+    direction: DOWN
+    timeout: 60000
+- tapOn:
+    id: "settings-developer-tools"
+- scrollUntilVisible:
+    element:
+      id: "dev-turn-fold-baseline"
+    direction: DOWN
+    timeout: 60000
+- tapOn:
+    id: "dev-turn-fold-baseline"
+- extendedWaitUntil:
+    visible:
+      id: "agent-turn-traces"
+    timeout: 60000
+- waitForAnimationToEnd
+- tapOn:
+    id: "agent-turn-traces"
+- waitForAnimationToEnd
+- longPressOn:
+    id: "tool-call-baseline-t3"
+- extendedWaitUntil:
+    visible:
+      id: "message-lift-card"
+    timeout: 30000
+- waitForAnimationToEnd
+- takeScreenshot: "turnfold-baseline-ios-tool-hold"

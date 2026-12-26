@@ -31,6 +31,8 @@ interface ToolViewProps {
     sessionId?: string;
     messageId?: string;
     compact?: boolean;
+    /** Hold-to-copy from the transcript row, mirroring the official client's tool-row long press. */
+    onLongPressCopy?: (text: string, event: any) => void;
 }
 
 export const ToolView = ((props: ToolViewProps) => {
@@ -154,6 +156,15 @@ export const ToolView = ((props: ToolViewProps) => {
     const activityMono = toolActivityMono(tool.name);
     const activityStats = isCompact ? toolActivityStats(tool) : {};
     const partTestID = (part: string) => rowTestID ? `${rowTestID}-${part}` : undefined;
+    const compactSubject = description ?? toolTitle;
+    const compactAccessibilityLabel = isCompact
+        ? [
+            activityVerb,
+            compactSubject,
+            activityStats.added !== undefined ? `+${formatToolActivityCount(activityStats.added)}` : null,
+            activityStats.deleted !== undefined ? `−${formatToolActivityCount(activityStats.deleted)}` : null,
+        ].filter((value): value is string => value !== null && value.length > 0).join(' ')
+        : undefined;
 
     // Special handling for CodexBash to determine icon based on parsed_cmd
     if (tool.name === 'CodexBash' && tool.input?.parsed_cmd && Array.isArray(tool.input.parsed_cmd) && tool.input.parsed_cmd.length > 0) {
@@ -262,7 +273,7 @@ export const ToolView = ((props: ToolViewProps) => {
                             style={[styles.activityLabel, activityMono && styles.activityMono]}
                             numberOfLines={1}
                         >
-                            {description ?? toolTitle}
+                            {compactSubject}
                         </Text>
                         {activityStats.added !== undefined ? (
                             <Text testID={partTestID('added')} style={styles.activityAdded} numberOfLines={1}>
@@ -302,6 +313,10 @@ export const ToolView = ((props: ToolViewProps) => {
                     testID={rowTestID}
                     style={isCompact ? styles.compactHeader : styles.header}
                     onPress={handlePress}
+                    onLongPress={isCompact && props.onLongPressCopy && compactSubject.length > 0
+                        ? (event) => props.onLongPressCopy!(compactSubject, event)
+                        : undefined}
+                    accessibilityLabel={compactAccessibilityLabel}
                     activeOpacity={isCompact ? 0.6 : 0.8}
                 >
                     {headerBody}

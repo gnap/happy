@@ -916,6 +916,26 @@ test('turn fold baseline matches the settled-turn rendering contract', async ({ 
     await expect(final).toBeVisible();
 });
 
+test('holding a compact tool row lifts its subject for copy', async ({ context, page }) => {
+    await page.setViewportSize({ width: 1400, height: 900 });
+    await seedIsolatedAuth(context);
+    await page.goto('/dev/turn-fold-baseline');
+    await expect(page.getByTestId('agent-turn-traces')).toBeVisible({ timeout: 60_000 });
+    await page.getByTestId('agent-turn-traces').click();
+    const row = page.getByTestId('tool-call-baseline-t3');
+    await expect(row).toBeVisible();
+    await expect(row).toHaveAttribute('aria-label', 'Read CacheTests.swift');
+    const box = await row.boundingBox();
+    expect(box).not.toBeNull();
+    await page.mouse.move(box!.x + box!.width / 2, box!.y + box!.height / 2);
+    await page.mouse.down();
+    await page.waitForTimeout(700);
+    await page.mouse.up();
+    await expect(page.getByTestId('message-lift-card')).toBeVisible({ timeout: 5_000 });
+    await expect(page.getByTestId('message-lift-card')).toContainText('CacheTests.swift');
+    await screenshot(page, 'turnfold-baseline-web-tool-hold');
+});
+
 test('turn fold baseline keeps tool-only and running turns from collapsing', async ({ context, page }) => {
     await page.setViewportSize({ width: 1400, height: 900 });
     await seedIsolatedAuth(context);

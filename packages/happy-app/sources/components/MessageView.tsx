@@ -186,6 +186,7 @@ function RenderBlock(props: {
         metadata={props.metadata}
         sessionId={props.sessionId}
         getMessageById={props.getMessageById}
+        onLongPressCopy={props.onLongPressCopy}
       />;
 
     case 'agent-event':
@@ -742,6 +743,7 @@ function ToolCallBlock(props: {
   metadata: Metadata | null;
   sessionId: string;
   getMessageById?: (id: string) => Message | null;
+  onLongPressCopy?: (text: string, event: any) => void;
 }) {
   if (!props.message.tool) {
     return null;
@@ -754,6 +756,7 @@ function ToolCallBlock(props: {
         messages={props.message.children}
         sessionId={props.sessionId}
         messageId={props.message.id}
+        onLongPressCopy={props.onLongPressCopy}
       />
     </View>
   );
