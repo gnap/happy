@@ -305,13 +305,14 @@ token 总数的决定（2026-12-26）：
    `retryFailedTurn` / `switchAndContinue` RPC；Happy Harness 的 typed failure 元数据已随
    `Error:` service 事件提供 `kind`/`retryable`/`providerId`/`modelId`。failure 卡片按这些
    字段与当前 composer 模型决定 Retry 或 `Switch to <model> and continue`（context 溢出为
-   `New chat`）；Retry/Switch 通过按当前模型重发失败 turn 起始 prompt 实现（会产生新的
-   用户消息），并把 `failureResolution` 随消息 meta 交给 CLI，由 CLI 写入 session metadata
-   的 `failureResolutions`（按稳定 envelope id 键控），其他设备从 metadata 读取并显示
-   `Retried` / `Switched to X`；`New chat` 改为调用 session RPC `failureResolution`
-   （`action: 'handled'`）写入同一 metadata，不向旧会话发送用户消息，并在 App 端
-   best-effort 失败时仍可正常跳转。`retried` / `{ switchedTo }` / `handled` 同时保留本地
-   MMKV 缓存（`failure-resolutions-v1`）。
+   `New chat`）；Retry 优先走 session RPC `retryFailedTurn`（CLI 写入 metadata 后用 system
+   nudge 继续原失败 turn，不产生新的用户消息；旧 CLI 回退到重发 prompt + meta）；
+   Switch 通过按当前模型重发失败 turn 起始 prompt 实现，并把 `failureResolution` 随消息
+   meta 交给 CLI，由 CLI 写入 session metadata 的 `failureResolutions`（按稳定 envelope id
+   键控），其他设备从 metadata 读取并显示 `Retried` / `Switched to X`；`New chat` 改为调用
+   session RPC `failureResolution`（`action: 'handled'`）写入同一 metadata，不向旧会话发送
+   用户消息，并在 App 端 best-effort 失败时仍可正常跳转。`retried` / `{ switchedTo }` /
+   `handled` 同时保留本地 MMKV 缓存（`failure-resolutions-v1`）。
 3. **compaction 的 token 估算**：官方 Agent API 的 `tokensAfter` 由 daemon 估算；当前
    legacy mapper 在 compaction 完成后按 replacement context 的可见文本/工具参数长度 / 4
    粗略估算，仅用于 activity 行的区间显示，不代表下一次 provider 实测的完整 context。

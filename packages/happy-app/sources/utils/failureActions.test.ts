@@ -27,6 +27,7 @@ import {
     isFailureMessageText,
     newChatParams,
     resetFailureResolutionCacheForTests,
+    retryFailedTurn,
     setFailureResolution,
     shareFailureResolution,
 } from './failureActions';
@@ -122,6 +123,27 @@ describe('legacy failure actions', () => {
             async () => { throw new Error('offline'); },
             'session-a',
             { messageId: 'failure-2', action: 'switched', model: 'Astra' },
+        )).toBe(false);
+    });
+
+    it('uses the session retry RPC and falls back when it is unavailable', async () => {
+        const calls: Array<[string, string, unknown]> = [];
+        expect(await retryFailedTurn(
+            async (sessionId, method, params) => {
+                calls.push([sessionId, method, params]);
+                return { success: true };
+            },
+            'session-a',
+            'failure-1',
+        )).toBe(true);
+        expect(calls).toEqual([['session-a', 'retryFailedTurn', {
+            messageId: 'failure-1',
+            action: 'retried',
+        }]]);
+        expect(await retryFailedTurn(
+            async () => { throw new Error('Method not found'); },
+            'session-a',
+            'failure-2',
         )).toBe(false);
     });
 

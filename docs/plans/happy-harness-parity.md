@@ -593,8 +593,10 @@ tool-only turn 未保留最后 step、iOS settled turn 缺状态行/copy、trace
   随 reducer cache 序列化。新增 CLI mapper/integration 测试、App reducer/typesRaw/cache 测试与
   `/dev/streaming-fixture`，Web Playwright 与 iOS `.maestro/streaming-fixture.yml` 通过，截图见
   `.dev-loop/artifacts/streaming-fixture-{web,ios}.png`。
-- 对齐 failure resolution 跨设备共享：App failure card 的 Retry / Switch 把
-  `failureResolution` 随重发 prompt 的 meta 发给 CLI；CLI 将其写入 session metadata 的
+- 对齐 failure resolution 跨设备共享：App failure card 的 Retry 优先走 session RPC
+  `retryFailedTurn`（CLI 写入 metadata 后用 system nudge 继续原失败 turn，不产生第二条
+  App 用户气泡；旧 CLI 回退到随重发 prompt 的 meta）；Switch 仍把 `failureResolution` 随
+  重发 prompt 的 meta 发给 CLI；CLI 将其写入 session metadata 的
   `failureResolutions`（保留最近 250 条）；App `MessageView` 读取 metadata 并显示
   `Retried` / `Switched to X`，action 随之隐藏。失败卡 resolution key 使用稳定 envelope id
   （`Message.realId`），避免 reducer 内部 id 在不同设备/冷启动变化。`New chat` 不向旧会话发

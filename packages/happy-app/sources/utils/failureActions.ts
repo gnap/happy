@@ -16,6 +16,23 @@ export type SharedFailureResolution = {
     at?: number;
 };
 
+/**
+ * Ask the session to continue a settled failed turn without sending another visible user prompt.
+ * Older sessions have no such RPC; the caller falls back to resending the failed prompt.
+ */
+export async function retryFailedTurn(
+    rpc: (sessionId: string, method: string, params: unknown) => Promise<unknown>,
+    sessionId: string,
+    messageId: string,
+): Promise<boolean> {
+    try {
+        await rpc(sessionId, 'retryFailedTurn', { messageId, action: 'retried' });
+        return true;
+    } catch {
+        return false;
+    }
+}
+
 export type SharedFailureResolutionRequest = {
     messageId: string;
     action: 'retried' | 'switched' | 'handled';

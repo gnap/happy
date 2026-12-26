@@ -36,6 +36,7 @@ import {
     failureSwitchTargetForSession,
     isFailureMessageText,
     newChatParams,
+    retryFailedTurn,
     shareFailureResolution,
     type FailureActionContext,
 } from '@/utils/failureActions';
@@ -355,11 +356,17 @@ export const ChatList = React.memo((props: {
             await props.onFailureRetry(failure);
             return;
         }
-        await resendFailurePrompt(failure.prompt, {
-            messageId: failure.resolutionId ?? failure.messageId,
-            action: 'retried',
-        });
-    }, [props.onFailureRetry, resendFailurePrompt]);
+        const messageId = failure.resolutionId ?? failure.messageId;
+        // Prefer the session's retry RPC (continues the failed turn without a second user
+        // bubble); older machines fall back to resending the opening prompt.
+        const retried = await retryFailedTurn(
+            (sessionId, method, params) => sync.sessionRpc<unknown, unknown>(sessionId, method, params),
+            props.session.id,
+            messageId,
+        );
+        if (retried) return;
+        await resendFailurePrompt(failure.prompt, { messageId, action: 'retried' });
+    }, [props.onFailureRetry, props.session.id, resendFailurePrompt]);
     const switchFailure = React.useCallback(async (failure: FailureActionContext) => {
         if (props.onFailureSwitch) {
             await props.onFailureSwitch(failure);
