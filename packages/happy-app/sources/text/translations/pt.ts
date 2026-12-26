@@ -342,6 +342,7 @@ export const pt: TranslationStructure = {
         hideTraces: 'Ocultar passos',
         viewTraces: 'Ver passos',
         tracesToolCount: ({ count }: { count: number }) => `${count} ${count === 1 ? 'ferramenta' : 'ferramentas'}`,
+        toolSectionMore: ({ count }: { count: number }) => `+${count} mais`,
         subagents: "Subagentes",
         subagentStream: "Subagente",
         noSubagents: "Ainda não há subagentes",

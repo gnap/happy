@@ -12,6 +12,8 @@ trace 控制挂在它之前，其余工具仍折叠；展开恢复完整工具�
 当前 App 没有 ungrouped 模式，不单独把 Edit 留在 closed 视图里。
 并补齐 Desktop trace 控制的 token 总数统计（`N tools · X tokens`），数据来自 turn-end
 usage rollup；iOS 按官方 iOS `TraceLayout` 保持 `View traces · N tools`，不显示 token。
+随后对齐 failure 与 tool section 汇总：服务 `Error:` 事件渲染为保留的 failure 卡片，折叠时
+不消失；结束的多调用 tool run 增加 `kinds · duration` 汇总行（如 `Edit · Read · 1s`）。
 其余差异仍按后续排期；本文既是当前验收基准，也是后续对齐官方 `TurnFold` 的差异清单。**
 
 相关文档：`docs/plans/happy-harness-parity.md`、`docs/upstream-visual-reference.md`、
@@ -95,7 +97,7 @@ fixture 把上游 `AgentTurnsTests` 的条目形状映射到当前 session envel
 | case | 内容 | 固定预期 |
 |---|---|---|
 | `settled`（默认） | `Fix the failing cache test.` → Bash `npm test` → 中间文本 `Looking at the cache first.` → Edit `Cache.swift` → Read `CacheTests.swift` → 最终回答 `The cache test passes now.` → completed 12s | closed/ open / 顺序 / 折叠范围 / status / copy；Edit（file_diff）在 closed 随工具折叠，open 恢复 |
-| `tool-only` | `Run the checks.` → Bash + Read → completed 4s，无最终回答 | closed 保留最后的 Read step，Bash 隐藏；open 恢复两者；无可复制文本 |
+| `tool-only` | `Run the checks.` → Bash + Read → `Error: test runner crashed` → completed 4s，无最终回答 | closed 保留最后的 Read step 与 failure 卡片，Bash 隐藏；open 恢复两者并显示 `Bash · Read` 汇总；无可复制文本 |
 | `running` | `Run the tests while I watch.` → 正在运行的 Bash `npm test` | 不折叠、保留 running tool、live line |
 | `plain` | `Is CI green?` → 单条回答 → completed 4s，无工具 | 无 trace 控制 |
 
@@ -128,14 +130,15 @@ fixture 把上游 `AgentTurnsTests` 的条目形状映射到当前 session envel
     hover 后 1；
   - 断言 prompt / identity / 中间文本 / 最终回答 / summary 的纵向顺序；
   - 断言 closed 下三个 tool 行不渲染且 Web/Desktop 仍显示中间文本（`baseline-inspect`）；
-    open 后 `tool-call-baseline-t1/2/3` 与 `tool-run` 可见，且 identity/控制行移到首个 tool
-    行上方，顺序为 `identity < t1 < 中间文本 < t2 < t3 < 最终回答`；再次折叠只隐藏 tool，
-    Web/Desktop 正文仍在。
+    open 后 `tool-call-baseline-t1/2/3` 与 `tool-run` 可见，`tool-section-summary` 显示
+    `Edit · Read · 1s`，且 identity/控制行移到首个 tool 行上方，顺序为
+    `identity < t1 < 中间文本 < t2 < t3 < 最终回答`；再次折叠只隐藏 tool，Web/Desktop 正文仍在。
 - `turn fold baseline keeps tool-only and running turns from collapsing`
   - `tool-only`：`Completed in 4s`、无 copy、`2 tools` / `2.1k tokens` 与
     `View traces, 2 tools · 2.1k tokens`；closed 保留最后一步 `Read`
-    （`tool-call-tool-only-read`）在 trace 控制下方、隐藏较早的 Bash，open 后 Bash 与 Read
-    都恢复并组成 `tool-run`；
+    （`tool-call-tool-only-read`）在 trace 控制下方、隐藏较早的 Bash，failure 卡片
+    （`agent-failure-tool-only-error`）在 Read 下方保持可见；open 后 Bash 与 Read 都恢复并
+    组成 `tool-run`，汇总行显示 `Bash · Read`，failure 仍在；
   - `running`：`live-turn-summary` 可见、无 `turn-summary` / `View traces`、running tool 可见；
   - `plain`：`Completed in 4s`、identity row 存在但无 trace 控制。
 
@@ -154,10 +157,12 @@ fixture 把上游 `AgentTurnsTests` 的条目形状映射到当前 session envel
 - settled closed：`agent-turn-traces` / label / count 与 `turn-summary` 可见，最终回答可见，
   中间文本与 `tool-call-baseline-t1` 不可见；`agent-turn-traces-tokens` 不存在（对齐官方
   iOS 不显示 token）→ 截图；
-- 点击 `agent-turn-traces`：t1/t2/t3、中间文本与最终回答全部可见，label/count 仍在 → 截图；
+- 点击 `agent-turn-traces`：t1/t2/t3、`tool-section-summary`、中间文本与最终回答全部可见，
+  label/count 仍在 → 截图；
 - 再次点击：工具行与中间文本重新隐藏 → 截图；
 - 返回 Developer Tools 进入 tool-only：断言 prompt、trace count、`turn-summary`、最后的
-  Read step 可见、较早的 Bash 隐藏 → 截图；点击 trace 控制后两者都可见 → 截图；
+  Read step 与 failure 卡片可见、较早的 Bash 隐藏 → 截图；点击 trace 控制后两者都可见，
+  并出现 `tool-section-summary`，failure 仍可见 → 截图；
 - 进入 running：`live-turn-summary` 与 `tool-call-running-test` 可见，且
   `agent-turn-traces` 不存在 → 截图。
 
@@ -209,7 +214,9 @@ PATH="$JAVA_HOME/bin:$PATH" \
 | trace 控制位置（open） | 首个 step 之前 | 首个 agent-owned 行 | 首个可见 agent-owned 行上方（tool-first 时即首个 tool 前） | 同左 | tool-first 场景对齐 |
 | author/identity 行 | 新设计不在每个普通 turn 前画 identity | 每 turn 一个 author header，控制附着其上 | identity 行移到首个可见 agent 行正上方；仍是独立行，未并入 message 结构 | 普通 prompt 无 identity 行；仅 injected turn 保留 origin 行 | Desktop 视觉位置对齐，DOM 结构仍有差异 |
 | 状态行 + copy | `Completed in 12s` + copy | `Completed in 12s` + copy | `Completed in 12s` + copy | `Completed in 12s` + copy（新增） | 已对齐（iOS 本轮随 trace 控制移除 `Worked for` 后补齐） |
-| tool-only turn | 保留最后 step + trace + status | 保留 last activity/child，不伪造回答 | 最后一条 tool/task step 保留在 trace 控制下方，其余 token 折叠；展开恢复整组 | 同左 | 已对齐 last-step anchor；官方 iOS failure 保留和 tool section 汇总尚未对齐 |
+| tool-only turn | 保留最后 step + trace + status | 保留 last activity/child，不伪造回答 | 最后一条 tool/task step 保留在 trace 控制下方，其余 token 折叠；展开恢复整组 | 同左 | 已对齐 last-step anchor |
+| failure 保留 | failure 永不折叠并在 status 前保留 | 非 informational notice 保留 | `Error:` service event 渲染为 failure 卡片，折叠后仍保留 | 同左 | 已对齐保留与位置；重试/新会话动作未映射（session envelope 无该数据） |
+| tool section 汇总 | grouped：live 显示最新 call；ended 显示 kinds + duration；opened 拆为单行 | grouped 可选：ended 汇总 `Read 4 · Edit 2 · …` | ended 的多调用 run 在详情行上方显示 `kinds · duration` 汇总行（如 `Edit · Read · 1s`） | 同左 | 汇总文案/排序/时长已对齐；当前是“汇总 + 详情行”，未替换详情行；live run 仍显示详情行 |
 | running turn | 不折叠，显示工作 | 不折叠，显示工作 | 不折叠，tool 可见 + live line | 不折叠，tool 可见 + live line | 一致 |
 | answered question | 永不折叠 | 保留 request | 保留 `AskUserQuestion` / `request_user_input` / `create_agent` / pending approval | 同上 | 基本一致 |
 | 打开/关闭滚动锚点 | 保持 | 保持，且不留底部空白 | 反序列表底边锚定；本次只验证顺序/几何，未单列断言 | 同 Web 分支机制 | 后续对齐时补验 |
@@ -260,6 +267,9 @@ token 总数的决定（2026-12-26）：
 
 剩余差异：
 
-1. **失败/工具 section 汇总**：官方 iOS tool-only 保留 failure，官方 ToolSections 对多个
-   tool 调用有 section 汇总行；当前 App 使用 `tool-run` 原始行展示，failure 卡片尚未映射。
+1. **tool section 的严格替换语义**：当前 ended run 是“汇总行 + 详情行”，官方 grouped 是
+   用汇总行替换 call 行（live 时只显示 latest call）；当前展开 traces 仍保留全部详情，便于
+   查看工具结果。若后续引入分组开关，再决定严格 grouped/live 只显示一行。
 2. **ungrouped 模式**：若未来增加分组开关，需要按官方 iOS ungrouped 保留 `file_diff`。
+3. **failure 卡片动作**：官方 iOS/Desktop 的 failure 卡片有 retry / new chat 等动作；当前
+   session envelope 只有 `Error:` 文本，卡片只负责保留与展示。

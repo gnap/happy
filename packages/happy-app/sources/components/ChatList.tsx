@@ -24,6 +24,7 @@ import { LiveTurnSummary } from './LiveTurnSummary';
 import { AgentTurnRow } from './AgentTurnRow';
 import { TraceToggle } from './TraceToggle';
 import { usageTotalTokens } from '@/utils/tokenCount';
+import { formatToolSectionDuration, toolSectionDurationMs, toolSectionKinds } from '@/utils/toolSectionSummary';
 import { t } from '@/text';
 import { Typography } from '@/constants/Typography';
 
@@ -78,6 +79,8 @@ type ToolRunRow = {
     messages: Array<Extract<Message, { kind: 'tool-call' }>>;
     /** Only the running turn clips; history keeps its height so paging works. */
     clipped: boolean;
+    /** A run in the open turn is live: it shows calls, not an ended summary. */
+    live: boolean;
 };
 
 type ChatRowNode = Message | TaskClusterMessage | TraceRow | TurnSummaryRow | ToolRunRow | AgentTurnRowNode;
@@ -118,14 +121,38 @@ const ToolRun = React.memo(function ToolRun(props: {
     metadata: Metadata | null;
     sessionId: string;
     clipped: boolean;
+    live: boolean;
 }) {
+    const { theme } = useUnistyles();
     const [expanded, setExpanded] = React.useState(false);
     const ordered = React.useMemo(() => [...props.messages].reverse(), [props.messages]);
     const visible = props.clipped && !expanded ? ordered.slice(-TOOL_RUN_VISIBLE) : ordered;
     const earlier = ordered.length - visible.length;
+    /** An ended run of more than one call is one summary line above its rows. */
+    const summary = React.useMemo(() => {
+        if (props.live || props.messages.length < 2) return null;
+        const { kinds, rest } = toolSectionKinds(ordered.map((message) => message.tool.name));
+        const parts = kinds.map(({ name, count }) => count > 1 ? `${name} ${count}` : name);
+        if (rest > 0) parts.push(t('session.toolSectionMore', { count: rest }));
+        const duration = formatToolSectionDuration(toolSectionDurationMs(ordered.map((message) => ({
+            createdAt: message.createdAt,
+            startedAt: message.tool.startedAt,
+            completedAt: message.tool.completedAt,
+        }))));
+        if (duration) parts.push(duration);
+        return parts.length > 0 ? parts.join(' · ') : null;
+    }, [ordered, props.live, props.messages.length]);
 
     return (
         <View testID="tool-run">
+            {summary !== null && (
+                <View testID="tool-section-summary" style={styles.toolSectionSummary}>
+                    <View style={styles.toolSectionSummaryIcon}>
+                        <Ionicons name="flash-outline" size={13} color={theme.colors.textSecondary} />
+                    </View>
+                    <Text style={styles.toolSectionSummaryText} numberOfLines={1}>{summary}</Text>
+                </View>
+            )}
             {earlier > 0 ? (
                 <Pressable
                     testID="tool-run-expand"
@@ -860,6 +887,10 @@ const ChatListInternal = React.memo((props: {
             } else {
                 const messages = run.map((row) =>
                     row.node as Extract<Message, { kind: 'tool-call' }>);
+                const runTurnId = run[0].turnId;
+                const live = runTurnId !== undefined
+                    ? !settledTurnIds.has(runTurnId)
+                    : messages.some((message) => message.tool.state === 'running');
                 out.push({
                     node: {
                         kind: 'tool-run',
@@ -867,8 +898,9 @@ const ChatListInternal = React.memo((props: {
                         createdAt: messages[0].createdAt,
                         messages,
                         clipped: messages.some((message) => clippedToolIds.has(message.id)),
+                        live,
                     },
-                    turnId: run[0].turnId,
+                    turnId: runTurnId,
                 });
             }
             run = [];
@@ -975,6 +1007,7 @@ const ChatListInternal = React.memo((props: {
                     metadata={props.metadata}
                     sessionId={props.sessionId}
                     clipped={item.clipped}
+                    live={item.live}
                 />
             );
         }
@@ -1239,6 +1272,28 @@ const styles = StyleSheet.create((theme) => ({
     queuedPrompts: {
         marginTop: 8,
         marginBottom: 4,
+    },
+    toolSectionSummary: {
+        flexDirection: 'row',
+        alignItems: 'center',
+        gap: 10,
+        minHeight: 28,
+        paddingVertical: 4,
+        marginLeft: 16,
+        marginRight: (Platform.OS === 'web' || Platform.OS === 'macos') ? 50 : 16,
+    },
+    toolSectionSummaryIcon: {
+        width: 20,
+        height: 20,
+        alignItems: 'center',
+        justifyContent: 'center',
+    },
+    toolSectionSummaryText: {
+        flex: 1,
+        fontSize: 14,
+        lineHeight: 20,
+        color: theme.colors.textSecondary,
+        ...Typography.ui('regular'),
     },
     toolRunExpand: {
         marginLeft: 16,

@@ -341,6 +341,7 @@ export const en = {
         hideTraces: 'Hide traces',
         viewTraces: 'View traces',
         tracesToolCount: ({ count }: { count: number }) => `${count} ${count === 1 ? 'tool' : 'tools'}`,
+        toolSectionMore: ({ count }: { count: number }) => `+${count} more`,
         subagents: "Sub-agents",
         subagentStream: "Sub-agent",
         noSubagents: "No sub-agents yet",

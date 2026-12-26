@@ -883,6 +883,9 @@ test('turn fold baseline matches the settled-turn rendering contract', async ({ 
     await expect(page.getByTestId('tool-call-baseline-t2')).toBeVisible();
     await expect(page.getByTestId('tool-call-baseline-t3')).toBeVisible();
     await expect(page.getByTestId('tool-run')).toBeVisible();
+    // An ended run of more than one call summarizes its kinds and duration
+    // before the detailed rows: Edit + Read over 1.8s.
+    await expect(page.getByTestId('tool-section-summary')).toContainText('Edit · Read · 1s');
     // The inverted list anchors its bottom edge, so opening moves the rows
     // above it; measure the open layout after the toggle.
     const rOpen = await center(turnRow);
@@ -918,12 +921,17 @@ test('turn fold baseline keeps tool-only and running turns from collapsing', asy
     await expect(page.getByText('2.1k tokens', { exact: true })).toBeVisible();
     await expect(page.getByTestId('agent-turn-traces')).toHaveAttribute('aria-label', 'View traces, 2 tools · 2.1k tokens');
     // No final answer: the last step stands for the turn, with the earlier
-    // Bash call still folded behind the trace control.
+    // Bash call still folded behind the trace control. The service failure
+    // stays visible below the step even while folded.
     await expect(page.getByTestId('tool-call-tool-only-test')).toHaveCount(0);
     const closedRead = page.getByTestId('tool-call-tool-only-read');
+    const failure = page.getByTestId('agent-failure-tool-only-error');
     await expect(closedRead).toBeVisible();
+    await expect(failure).toBeVisible();
+    await expect(failure).toContainText('Error: test runner crashed');
     const closedRow = page.getByTestId('agent-turn-row');
     expect((await closedRow.boundingBox())!.y).toBeLessThan((await closedRead.boundingBox())!.y);
+    expect((await closedRead.boundingBox())!.y).toBeLessThan((await failure.boundingBox())!.y);
     await screenshot(page, 'turnfold-baseline-web-tool-only-closed');
 
     await page.getByTestId('agent-turn-traces').click();
@@ -931,6 +939,8 @@ test('turn fold baseline keeps tool-only and running turns from collapsing', asy
     await expect(page.getByTestId('tool-call-tool-only-test')).toBeVisible();
     await expect(page.getByTestId('tool-call-tool-only-read')).toBeVisible();
     await expect(page.getByTestId('tool-run')).toBeVisible();
+    await expect(page.getByTestId('tool-section-summary')).toContainText('Bash · Read');
+    await expect(failure).toBeVisible();
     const openRun = page.getByTestId('tool-run');
     expect((await page.getByTestId('agent-turn-row').boundingBox())!.y).toBeLessThan((await openRun.boundingBox())!.y);
     await screenshot(page, 'turnfold-baseline-web-tool-only-open');

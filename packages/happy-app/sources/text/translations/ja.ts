@@ -478,6 +478,7 @@ export const ja: TranslationStructure = {
         hideTraces: 'トレースを隠す',
         viewTraces: 'トレースを表示',
         tracesToolCount: ({ count }: { count: number }) => `${count} 個のツール`,
+        toolSectionMore: ({ count }: { count: number }) => `ほか ${count} 件`,
         subagents: "サブエージェント",
         subagentStream: "サブエージェント",
         noSubagents: "サブエージェントはまだありません",

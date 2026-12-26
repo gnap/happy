@@ -94,6 +94,10 @@ const toolOnlyMessages: Message[] = [
         // 2.1k tokens for the tool-only turn's trace control.
         usage: { input_tokens: 2_000, output_tokens: 100 },
     },
+    {
+        kind: 'agent-event', id: 'tool-only-error', createdAt: now - 6_000,
+        event: { type: 'message', message: 'Error: test runner crashed' },
+    },
     tool('tool-only-read', 'Read', now - 6_500, { file_path: '/demo/Cache.swift' }),
     tool('tool-only-test', 'Bash', now - 7_000, { command: 'npm test' }),
     {

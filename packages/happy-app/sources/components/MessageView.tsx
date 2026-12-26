@@ -164,7 +164,7 @@ function RenderBlock(props: {
       />;
 
     case 'agent-event':
-      return <AgentEventBlock event={props.message.event} metadata={props.metadata} />;
+      return <AgentEventBlock event={props.message.event} metadata={props.metadata} messageId={props.message.id} />;
 
 
     default:
@@ -442,7 +442,9 @@ function AgentTextBlock(props: {
 function AgentEventBlock(props: {
   event: AgentEvent;
   metadata: Metadata | null;
+  messageId: string;
 }) {
+  const { theme } = useUnistyles();
   // Turn boundaries are grouping data, not rows of their own.
   if (props.event.type === 'ready' || props.event.type === 'turn-start' || props.event.type === 'queue' || props.event.type === 'prompt-state') {
     return null;
@@ -455,6 +457,21 @@ function AgentEventBlock(props: {
     );
   }
   if (props.event.type === 'message') {
+    // Session service `Error:` events are the legacy failure card: keep them
+    // distinct and always visible when their turn folds.
+    if (/^Error:/i.test(props.event.message.trim())) {
+      return (
+        <View testID={`agent-failure-${props.messageId}`} style={styles.failureCard}>
+          <Ionicons
+            name="alert-circle-outline"
+            size={16}
+            color={theme.colors.box.error.text}
+            style={styles.failureIcon}
+          />
+          <Text selectable style={styles.failureText}>{props.event.message}</Text>
+        </View>
+      );
+    }
     return (
       <View style={styles.agentEventContainer}>
         <Text style={styles.agentEventText}>{props.event.message}</Text>
@@ -660,6 +677,30 @@ const styles = StyleSheet.create((theme) => ({
     marginHorizontal: 8,
     alignItems: 'center',
     paddingVertical: 8,
+  },
+  failureCard: {
+    flexDirection: 'row',
+    alignItems: 'flex-start',
+    gap: 8,
+    marginLeft: 16,
+    marginRight: (Platform.OS === 'web' || Platform.OS === 'macos') ? 50 : 16,
+    marginVertical: 4,
+    paddingHorizontal: 12,
+    paddingVertical: 10,
+    borderRadius: 10,
+    borderWidth: 1,
+    borderColor: theme.colors.box.error.border,
+    backgroundColor: theme.colors.box.error.background,
+  },
+  failureIcon: {
+    marginTop: 2,
+  },
+  failureText: {
+    flex: 1,
+    fontSize: 14,
+    lineHeight: 20,
+    color: theme.colors.box.error.text,
+    ...Typography.ui('regular'),
   },
   agentEventText: {
     color: theme.colors.agentEventText,

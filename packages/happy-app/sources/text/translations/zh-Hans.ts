@@ -344,6 +344,7 @@ export const zhHans: TranslationStructure = {
         hideTraces: '隐藏过程',
         viewTraces: '查看过程',
         tracesToolCount: ({ count }: { count: number }) => `${count} 个工具`,
+        toolSectionMore: ({ count }: { count: number }) => `还有 ${count} 项`,
         subagents: "子代理",
         subagentStream: "子代理",
         noSubagents: "还没有子代理",

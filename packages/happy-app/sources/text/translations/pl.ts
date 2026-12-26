@@ -353,6 +353,7 @@ export const pl: TranslationStructure = {
         hideTraces: 'Ukryj kroki',
         viewTraces: 'Pokaż kroki',
         tracesToolCount: ({ count }: { count: number }) => `${count} ${count === 1 ? 'narzędzie' : (count % 10 >= 2 && count % 10 <= 4 && !(count % 100 >= 12 && count % 100 <= 14)) ? 'narzędzia' : 'narzędzi'}`,
+        toolSectionMore: ({ count }: { count: number }) => `+${count} więcej`,
         subagents: "Subagenci",
         subagentStream: "Subagent",
         noSubagents: "Nie ma jeszcze subagentów",
