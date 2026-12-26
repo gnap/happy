@@ -573,6 +573,29 @@ describe('runHappyAgent integration', () => {
         expect(configIndex).toBeLessThan(textIndex);
     });
 
+    it('records failure-card actions in shared session metadata while still sending the retry prompt', async () => {
+        startAgent();
+        await waitForReady();
+        session.sendUserMessage({ type: 'text', text: 'retry this turn' }, {
+            permissionMode: 'bypassPermissions',
+            failureResolution: { messageId: 'failure-env-1', action: 'retried' },
+        });
+        await waitForText(session, 'retry this turn:model-a');
+        expect(session.metadata.failureResolutions?.['failure-env-1']).toMatchObject({
+            action: 'retried',
+            at: expect.any(Number),
+        });
+        session.sendUserMessage({ type: 'text', text: 'switch this turn' }, {
+            permissionMode: 'bypassPermissions',
+            failureResolution: { messageId: 'failure-env-2', action: 'switched', model: 'Astra' },
+        });
+        await waitForText(session, 'switch this turn:model-a');
+        expect(session.metadata.failureResolutions?.['failure-env-2']).toMatchObject({
+            action: 'switched',
+            model: 'Astra',
+        });
+    });
+
     it('keeps the selected abstract tier across profile switches and maps it through the new env', async () => {
         startAgent();
         await waitForReady();

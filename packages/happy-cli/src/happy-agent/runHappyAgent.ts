@@ -1131,6 +1131,29 @@ export async function runHappyAgent(opts: RunHappyAgentOptions): Promise<void> {
 
     const handleUserMessage = async (message: UserMessage): Promise<void> => {
         if (!harnessAgent) return;
+        const failureResolution = message.meta?.failureResolution;
+        if (failureResolution) {
+            void session.updateMetadata((currentMetadata) => {
+                const existing = currentMetadata.failureResolutions ?? {};
+                const next = {
+                    ...existing,
+                    [failureResolution.messageId]: {
+                        action: failureResolution.action,
+                        ...(failureResolution.model ? { model: failureResolution.model } : {}),
+                        at: Date.now(),
+                    },
+                };
+                const entries = Object.entries(next);
+                if (entries.length > 250) {
+                    entries.sort((left, right) => (left[1].at ?? 0) - (right[1].at ?? 0));
+                    return {
+                        ...currentMetadata,
+                        failureResolutions: Object.fromEntries(entries.slice(-250)),
+                    };
+                }
+                return { ...currentMetadata, failureResolutions: next };
+            }).catch((error) => logger.debug('[happy-agent] failure resolution metadata update failed:', error));
+        }
         if (isA2ATriggerMessage(message.meta)) {
             logger.debug('[happy-agent] A2A trigger received; poking inbox');
             inboxScheduler?.peekInbox();

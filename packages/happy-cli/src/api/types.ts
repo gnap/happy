@@ -244,6 +244,11 @@ export const MessageMetaSchema = z.object({
   appMessageId: z.string().optional(), // App→CLI: carried through for outbox pop echo
   echoedMessageId: z.string().optional(), // CLI→App: outbox entry to remove on pop echo
   displayText: z.string().optional(), // Optional display text
+  failureResolution: z.object({
+    messageId: z.string().min(1),
+    action: z.enum(['retried', 'switched', 'handled']),
+    model: z.string().optional(),
+  }).optional(), // Failure-card action performed by the App, applied to shared metadata
 }).passthrough()
 
 export type MessageMeta = z.infer<typeof MessageMetaSchema>
@@ -404,6 +409,12 @@ export type Metadata = {
   expectedStatus?: 'online' | 'offline',
   expectedStatusSince?: number,
   flavor?: string
+  /** Per-message failure-card resolutions shared across devices in session metadata. */
+  failureResolutions?: Record<string, {
+    action: 'retried' | 'switched' | 'handled';
+    model?: string;
+    at: number;
+  }>
   /** Active environment profile ID (synced from App message meta, persisted to session metadata). */
   profileId?: string | null
   /**
