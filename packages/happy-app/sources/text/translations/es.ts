@@ -822,6 +822,8 @@ export const es: TranslationStructure = {
         },
         askUserQuestion: {
             submit: 'Enviar respuesta',
+            chooseOne: 'Elige una',
+            chooseAny: 'Elige varias',
             notAnswered: 'Sin respuesta',
             multipleQuestions: ({ count }: { count: number }) => `${count} ${plural({ count, singular: 'pregunta', plural: 'preguntas' })}`,
             other: 'Otro',

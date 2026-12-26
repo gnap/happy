@@ -832,6 +832,8 @@ export const ru: TranslationStructure = {
         },
         askUserQuestion: {
             submit: 'Отправить ответ',
+            chooseOne: 'Выберите один',
+            chooseAny: 'Можно несколько',
             notAnswered: 'Нет ответа',
             multipleQuestions: ({ count }: { count: number }) => `${count} ${plural({ count, one: 'вопрос', few: 'вопроса', many: 'вопросов' })}`,
             other: 'Другое',

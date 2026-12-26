@@ -249,7 +249,7 @@ PATH="$JAVA_HOME/bin:$PATH" \
 | tool section 汇总 | grouped：live 显示最新 call；ended 显示 kinds + duration；opened 逐条显示 | grouped 可选：live 最新 call / ended 汇总 `Read 4 · Edit 2 · …` | grouped live 只渲染最新调用；ended 多调用 run 只渲染 `kinds · duration` 汇总行；kind 名称使用本地化 verb key；opened settled turn 不分组，逐条渲染 | 同左 | 已对齐严格 grouped / live / opened 语义与本地化 kind |
 | running turn | 不折叠，显示工作 | 不折叠，显示工作 | 不折叠，tool 可见 + live line | 不折叠，tool 可见 + live line | 一致 |
 | compaction 行 | 活动行显示 Compacting/Compacted context 与 token 区间；standalone manual compaction 后接 summary | 同左，`ActivityRow` 展示 token 主体并可展开 failure reason | 按 `compactionId` 原地更新的左对齐 activity 行：funnel-outline 图标（失败改为 alert + error 色），`Compacting context` / `Compacted context` / `Compaction cancelled` / `Compaction failed` + `from 249k tokens` / `249k → 5.3k tokens` + failure detail；独立 manual compaction 后接 `Worked for 27s` | 同左 | 文案、token 格式、状态原地更新、左对齐 tool 行与图标对齐；失败原因直接显示，未做折叠交互 |
-| answered question | 永不折叠 | 保留 request | 保留 `AskUserQuestion` / `request_user_input` / `ask_user_question` / `create_agent` / pending approval | 同上 | 已对齐（三种 question 工具名共用同一卡片与保留规则） |
+| answered question | 永不折叠；已回答问题保持填写后的表单尺寸与选项勾选，只读，保留 Choose one / Choose any 规则 | grouped 下可折叠为单行 evidence；展开保留 request | 保留 `AskUserQuestion` / `request_user_input` / `ask_user_question` / `create_agent` / pending approval；已回答问题渲染只读完整表单：规则文案、选项、已选 radio/checkbox 与禁用 Submit | 同左 | 已对齐 answered 表单外观与三种 question 工具名共用卡片/保留规则 |
 | 打开/关闭滚动锚点 | 保持 | 保持，且不留底部空白 | 已实现：点击 trace 控制时记录其屏幕位置，行布局变化后按 measured delta 调整 inverted list offset；长 transcript Web 断言开/关后控制 y 误差 ≤1px | 同左（iOS hierarchy 实测开/关后控制 y 不变） | 已对齐可滚动 transcript 的折叠锚点；短于视口的 transcript 仍保持底部锚定 |
 
 ## 5. 验收结论与后续决策

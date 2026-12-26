@@ -304,7 +304,15 @@ appId: ${APP_ID}
 - assertVisible:
     id: "ask-user-question-answers"
 - assertVisible:
+    id: "ask-user-question-rule-0"
+- assertVisible:
+    id: "ask-user-question-option-0-0"
+- assertVisible:
+    id: "ask-user-question-option-0-1"
+- assertVisible:
     id: "ask-user-question-answer-0"
+- assertVisible:
+    id: "ask-user-question-submit"
 - takeScreenshot: "turnfold-baseline-ios-question-alias"
 # A failure resolution shared through session metadata settles the card on this device.
 - tapOn: "Back|返回"

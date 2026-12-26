@@ -824,6 +824,8 @@ export const zhHans: TranslationStructure = {
         },
         askUserQuestion: {
             submit: '提交答案',
+            chooseOne: '选择一项',
+            chooseAny: '可多选',
             notAnswered: '未作答',
             multipleQuestions: ({ count }: { count: number }) => `${count} 个问题`,
             other: '其他',

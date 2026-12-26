@@ -806,6 +806,8 @@ export const zhHant: TranslationStructure = {
         },
         askUserQuestion: {
             submit: '提交答案',
+            chooseOne: '選擇一項',
+            chooseAny: '可多選',
             notAnswered: '未作答',
             multipleQuestions: ({ count }: { count: number }) => `${count} 個問題`,
             other: '其他',

@@ -883,6 +883,8 @@ export const ja: TranslationStructure = {
         },
         askUserQuestion: {
             submit: '回答を送信',
+            chooseOne: '1 つ選択',
+            chooseAny: '複数選択可',
             notAnswered: '未回答',
             multipleQuestions: ({ count }: { count: number }) => `${count}件の質問`,
             other: 'その他',

@@ -48,6 +48,11 @@ const styles = StyleSheet.create((theme) => ({
         color: theme.colors.textSecondary,
         textTransform: 'uppercase',
     },
+    ruleText: {
+        fontSize: 12,
+        color: theme.colors.textSecondary,
+        marginBottom: 4,
+    },
     questionText: {
         fontSize: 15,
         fontWeight: '500',
@@ -252,8 +257,10 @@ export const AskUserQuestionView = React.memo<ToolViewProps>(({ tool, sessionId,
     // 2. It wasn't already submitted locally
     // 3. Either has a permission id (CLI flow) or the tool is still running
     //    (Cursor / agent-state flow where permission may not be set).
-    const hasAnswers = askUserQuestionAnswers(tool.result) !== null;
+    const storedAnswers = askUserQuestionAnswers(tool.result);
+    const hasAnswers = storedAnswers !== null;
     const canInteract = !isSubmitted && !hasAnswers && (!!tool.permission?.id || tool.state === 'running');
+    const isAnsweredView = isSubmitted || hasAnswers;
 
     // Check if all questions have at least one selection
     const allQuestionsAnswered = questions.every((_, qIndex) => {
@@ -335,37 +342,19 @@ export const AskUserQuestionView = React.memo<ToolViewProps>(({ tool, sessionId,
         }
     }, [sessionId, questions, selections, allQuestionsAnswered, isSubmitting, tool.permission?.id]);
 
-    // Once a question is no longer answerable — submitted, answered, canceled, or otherwise past
-    // — what is left to read is the question and its answer, one line each. Rendering the form
-    // (all options and their descriptions, merely disabled) made every historical question take
-    // a card's worth of space to say "this happened".
-    if (isSubmitted || !canInteract) {
-        // The stored answer is the authority when it arrived with the result; the local
-        // selections only know about options that were still in the input.
-        const storedAnswers = askUserQuestionAnswers(tool.result);
+    // A question that was canceled before any answer is still readable as an unanswered note.
+    // Questions that were answered keep the filled-in form, read-only, as the official client does.
+    if (!canInteract && !isAnsweredView) {
         const unanswered = t('tools.askUserQuestion.notAnswered');
         return (
             <ToolSectionView>
                 <View testID="ask-user-question-answers" style={styles.submittedContainer}>
-                    {questions.map((q, qIndex) => {
-                        const selected = selections.get(qIndex);
-                        const fromSelections = selected && Array.isArray(q.options)
-                            ? Array.from(selected)
-                                .map(optIndex => q.options[optIndex]?.label)
-                                .filter((label): label is string => typeof label === 'string' && label.length > 0)
-                            : [];
-                        const labels = fromSelections.length > 0
-                            ? fromSelections
-                            : answerLabels(storedAnswers?.[q.question]);
-                        return (
-                            <View key={qIndex} style={styles.submittedItem}>
-                                <Text style={styles.submittedHeader}>{q.header || q.question}:</Text>
-                                <Text testID={`ask-user-question-answer-${qIndex}`} style={[styles.submittedValue, labels.length === 0 && styles.submittedValueMuted]}>
-                                    {labels.length > 0 ? labels.join(', ') : unanswered}
-                                </Text>
-                            </View>
-                        );
-                    })}
+                    {questions.map((q, qIndex) => (
+                        <View key={qIndex} style={styles.submittedItem}>
+                            <Text style={styles.submittedHeader}>{q.header || q.question}:</Text>
+                            <Text style={styles.submittedValueMuted}>{unanswered}</Text>
+                        </View>
+                    ))}
                 </View>
             </ToolSectionView>
         );
@@ -373,15 +362,28 @@ export const AskUserQuestionView = React.memo<ToolViewProps>(({ tool, sessionId,
 
     return (
         <ToolSectionView>
-            <View style={styles.container}>
+            <View testID={isAnsweredView ? 'ask-user-question-answers' : undefined} style={styles.container}>
                 {questions.map((question, qIndex) => {
-                    const selectedOptions = selections.get(qIndex) || new Set();
+                    const localSelection = selections.get(qIndex);
+                    let selectedOptions = localSelection && localSelection.size > 0 ? localSelection : new Set<number>();
+                    if (selectedOptions.size === 0 && hasAnswers && Array.isArray(question.options)) {
+                        const labels = answerLabels(storedAnswers?.[question.question]);
+                        question.options.forEach((option, optionIndex) => {
+                            if (labels.includes(option.label)) selectedOptions.add(optionIndex);
+                        });
+                    }
+                    const firstSelected = Array.from(selectedOptions).sort((a, b) => a - b)[0];
 
                     return (
                         <View key={qIndex} style={styles.questionSection}>
                             <View style={styles.headerChip}>
                                 <Text style={styles.headerText}>{question.header}</Text>
                             </View>
+                            <Text testID={`ask-user-question-rule-${qIndex}`} style={styles.ruleText}>
+                                {question.multiSelect
+                                    ? t('tools.askUserQuestion.chooseAny')
+                                    : t('tools.askUserQuestion.chooseOne')}
+                            </Text>
                             <Text style={styles.questionText}>{question.question}</Text>
                             <View style={styles.optionsContainer}>
                                 {question.options.map((option, oIndex) => {
@@ -390,11 +392,13 @@ export const AskUserQuestionView = React.memo<ToolViewProps>(({ tool, sessionId,
                                     return (
                                         <TouchableOpacity
                                             key={oIndex}
+                                            testID={`ask-user-question-option-${qIndex}-${oIndex}`}
                                             style={[
                                                 styles.optionButton,
                                                 isSelected && styles.optionButtonSelected,
                                             ]}
                                             onPress={() => handleOptionToggle(qIndex, oIndex, question.multiSelect)}
+                                            disabled={!canInteract}
                                             activeOpacity={0.7}
                                         >
                                             {question.multiSelect ? (
@@ -415,7 +419,14 @@ export const AskUserQuestionView = React.memo<ToolViewProps>(({ tool, sessionId,
                                                 </View>
                                             )}
                                             <View style={styles.optionContent}>
-                                                <Text style={styles.optionLabel}>{option.label}</Text>
+                                                <Text
+                                                    testID={isAnsweredView && oIndex === firstSelected
+                                                        ? `ask-user-question-answer-${qIndex}`
+                                                        : undefined}
+                                                    style={styles.optionLabel}
+                                                >
+                                                    {option.label}
+                                                </Text>
                                                 {option.description && (
                                                     <Text style={styles.optionDescription}>{option.description}</Text>
                                                 )}
@@ -428,15 +439,16 @@ export const AskUserQuestionView = React.memo<ToolViewProps>(({ tool, sessionId,
                     );
                 })}
 
-                {canInteract && (
+                {(canInteract || isAnsweredView) && (
                     <View style={styles.actionsContainer}>
                         <TouchableOpacity
+                            testID="ask-user-question-submit"
                             style={[
                                 styles.submitButton,
-                                (!allQuestionsAnswered || isSubmitting) && styles.submitButtonDisabled,
+                                (!canInteract || !allQuestionsAnswered || isSubmitting) && styles.submitButtonDisabled,
                             ]}
                             onPress={handleSubmit}
-                            disabled={!allQuestionsAnswered || isSubmitting}
+                            disabled={!canInteract || !allQuestionsAnswered || isSubmitting}
                             activeOpacity={0.7}
                         >
                             {isSubmitting ? (

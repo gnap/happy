@@ -820,6 +820,8 @@ export const en: TranslationStructure = {
         },
         askUserQuestion: {
             submit: 'Submit Answer',
+            chooseOne: 'Choose one',
+            chooseAny: 'Choose any',
             notAnswered: 'Not answered',
             multipleQuestions: ({ count }: { count: number }) => `${count} questions`,
             other: 'Other',

@@ -1190,7 +1190,11 @@ test('request_user_input renders the question card without folding', async ({ co
     await expect(row).toBeVisible({ timeout: 60_000 });
     await expect(row).toContainText('Deploy');
     await expect(page.getByTestId('ask-user-question-answers')).toBeVisible();
+    await expect(page.getByTestId('ask-user-question-rule-0')).toHaveText('Choose one');
+    await expect(page.getByTestId('ask-user-question-option-0-0')).toBeVisible();
+    await expect(page.getByTestId('ask-user-question-option-0-1')).toBeVisible();
     await expect(page.getByTestId('ask-user-question-answer-0')).toHaveText('Canary');
+    await expect(page.getByTestId('ask-user-question-submit')).toBeVisible();
     await screenshot(page, 'turnfold-baseline-web-question-alias');
 });
 

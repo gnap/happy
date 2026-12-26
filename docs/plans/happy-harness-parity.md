@@ -605,7 +605,8 @@ tool-only turn 未保留最后 step、iOS settled turn 缺状态行/copy、trace
 - 对齐问题卡命名：`request_user_input` 与 `ask_user_question` 统一复用
   `AskUserQuestionView` / knownTools / fold 保留语义；此前只有 `request_user_input` 在折叠判断中
   出现，实际 ToolView 与 detail registry 未注册，导致视图缺失。新增 `/dev/turn-fold-baseline?state=question`
-  fixture、Web 测试与 iOS baseline 断言。
+  fixture、Web 测试与 iOS baseline 断言。随后补 answered 表单：保留完整问题/选项与选中
+  radio/checkbox，只读禁用 Submit，并新增本地化 `Choose one` / `Choose any` 规则行。
 - 对齐 configuration 变更通知：session protocol 新增 `configuration` 事件（`changes` 含
   `field` / `before` / `after`）；CLI `handleUserMessage` 在 profile / 模型 / effort / 权限变化时、
   发送 reply 前发出通知；App normalizer 归一化为 `agent-event`，`MessageView` 按编译进 metadata 的
