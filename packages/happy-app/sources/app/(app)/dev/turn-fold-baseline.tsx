@@ -22,6 +22,8 @@ import type { Session } from '@/sync/storageTypes';
  * - `context-failure`: an error whose context overflow maps to "New chat".
  * - `switch-failure`: another composer model turns a retryable failure into
  *   "Switch to <model> and continue".
+ * - `anchor`: a tall transcript for holding the tapped trace control's place
+ *   while a turn opens and folds.
  *
  * A development page, not a product surface.
  */
@@ -192,6 +194,28 @@ const switchFailureMessages: Message[] = [
     },
 ];
 
+/** Enough settled turns to scroll, for trace-toggle scroll anchoring. */
+const anchorMessages: Message[] = Array.from({ length: 8 }, (_, turn) => {
+    const base = now - turn * 30_000;
+    return [
+        {
+            kind: 'agent-event' as const, id: `anchor-ready-${turn}`, createdAt: base,
+            event: { type: 'ready' as const }, meta: { turnReason: 'completed' as const },
+        },
+        {
+            kind: 'agent-text' as const, id: `anchor-final-${turn}`, localId: null, createdAt: base - 1_000,
+            text: `Turn ${turn + 1} is finished.`,
+        },
+        tool(`anchor-${turn}-t3`, 'Read', base - 2_000, { file_path: `/demo/file-${turn}.ts` }),
+        tool(`anchor-${turn}-t2`, 'Read', base - 2_500, { file_path: `/demo/cache-${turn}.ts` }),
+        tool(`anchor-${turn}-t1`, 'Bash', base - 3_000, { command: `npm test -- turn ${turn}` }),
+        {
+            kind: 'user-text' as const, id: `anchor-user-${turn}`, localId: null, createdAt: base - 4_000,
+            text: `Check turn ${turn + 1}.`,
+        },
+    ];
+}).flat();
+
 export default React.memo(function TurnFoldBaselineDemo() {
     const { theme } = useUnistyles();
     const { state } = useLocalSearchParams<{ state?: string }>();
@@ -207,7 +231,9 @@ export default React.memo(function TurnFoldBaselineDemo() {
                         ? contextFailureMessages
                         : state === 'switch-failure'
                             ? switchFailureMessages
-                            : settledMessages),
+                            : state === 'anchor'
+                                ? anchorMessages
+                                : settledMessages),
         [state],
     );
     const sessionId = useDemoMessages(messages);

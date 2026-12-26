@@ -580,6 +580,11 @@ tool-only turn 未保留最后 step、iOS settled turn 缺状态行/copy、trace
   Web Playwright 与 iOS `.maestro/turn-fold-ungrouped.yml` 通过，截图见
   `.dev-loop/artifacts/turnfold-baseline-*-ungrouped*.png`。
 - failure 的 `Retried`/`Handled` resolution 已本地持久化到 MMKV，同设备重启保留。
+- 对齐打开/关闭 trace 的滚动锚点：`DisclosureAnchorContext` 让 `AgentTurnRow` /
+  `TraceToggle` 在点击时记录控制节点与屏幕 y，`ChatList` 在行布局稳定后按 measured delta
+  调整 inverted list offset。Web Playwright 断言长 transcript（`state=anchor`）开/关后控制
+  y 误差 ≤1px；iOS Maestro/hierarchy 实测开/关后控制 y 不变，截图见
+  `.dev-loop/artifacts/turnfold-baseline-{web,ios}-anchor*.png`。
 
 其余 Phase 5 项暂无待排期条目。
 

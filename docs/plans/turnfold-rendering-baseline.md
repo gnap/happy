@@ -248,7 +248,7 @@ PATH="$JAVA_HOME/bin:$PATH" \
 | tool section 汇总 | grouped：live 显示最新 call；ended 显示 kinds + duration；opened 逐条显示 | grouped 可选：live 最新 call / ended 汇总 `Read 4 · Edit 2 · …` | grouped live 只渲染最新调用；ended 多调用 run 只渲染 `kinds · duration` 汇总行；opened settled turn 不分组，逐条渲染 | 同左 | 已对齐严格 grouped / live / opened 语义 |
 | running turn | 不折叠，显示工作 | 不折叠，显示工作 | 不折叠，tool 可见 + live line | 不折叠，tool 可见 + live line | 一致 |
 | answered question | 永不折叠 | 保留 request | 保留 `AskUserQuestion` / `request_user_input` / `create_agent` / pending approval | 同上 | 基本一致 |
-| 打开/关闭滚动锚点 | 保持 | 保持，且不留底部空白 | 反序列表底边锚定；本次只验证顺序/几何，未单列断言 | 同 Web 分支机制 | 后续对齐时补验 |
+| 打开/关闭滚动锚点 | 保持 | 保持，且不留底部空白 | 已实现：点击 trace 控制时记录其屏幕位置，行布局变化后按 measured delta 调整 inverted list offset；长 transcript Web 断言开/关后控制 y 误差 ≤1px | 同左（iOS hierarchy 实测开/关后控制 y 不变） | 已对齐可滚动 transcript 的折叠锚点；短于视口的 transcript 仍保持底部锚定 |
 
 ## 5. 验收结论与后续决策
 

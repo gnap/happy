@@ -1,6 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { expect, test, type Page } from '@playwright/test';
+import { expect, test, type ElementHandle, type Page } from '@playwright/test';
 import nacl from 'tweetnacl';
 import { devLoopAccount, seedIsolatedAuth } from './auth';
 
@@ -1057,6 +1057,54 @@ test('turn fold failure actions switch to the composer model and continue', asyn
         .toHaveText('switch:switch-error:Continue the migration.:Astra');
     await expect(page.getByTestId('agent-failure-resolution-switch-error')).toContainText('Switched to Astra');
     await expect(page.getByTestId('agent-failure-action-switch-error')).toHaveCount(0);
+});
+
+test('opening and folding a trace keeps the tapped control in place', async ({ context, page }) => {
+    await page.setViewportSize({ width: 1400, height: 900 });
+    await seedIsolatedAuth(context);
+    await page.goto('/dev/turn-fold-baseline?state=anchor');
+
+    const controls = page.getByTestId('agent-turn-traces');
+    await controls.first().waitFor({ timeout: 60_000 });
+    await page.waitForTimeout(1_200);
+    const list = page.getByTestId('chat-list');
+    await expect.poll(() => list.evaluate((el) => el.scrollHeight - el.clientHeight)).toBeGreaterThan(400);
+    await list.evaluate((el) => {
+        el.scrollTop = 500;
+        el.dispatchEvent(new Event('scroll'));
+    });
+    await page.waitForTimeout(800);
+    expect(await list.evaluate((el) => el.scrollTop)).toBeGreaterThan(100);
+
+    // Pick a trace control in the middle of the viewport so the list can hold
+    // its place in both directions; use its element handle across both toggles
+    // because opening rows can change the rendered order of turns.
+    let handle: ElementHandle<SVGElement | HTMLElement> | null = null;
+    const count = await controls.count();
+    for (let i = 0; i < count; i += 1) {
+        const box = await controls.nth(i).boundingBox();
+        if (box && box.y > 200 && box.y < 700) {
+            handle = await controls.nth(i).elementHandle();
+            break;
+        }
+    }
+    expect(handle).not.toBeNull();
+    const read = () => handle!.evaluate((el: Element) => {
+        const rect = el.getBoundingClientRect();
+        return { y: rect.top, text: el.textContent };
+    });
+    const before = await read();
+    expect(before.text).toContain('View traces');
+
+    await handle!.click();
+    await expect.poll(async () => (await read()).text).toContain('Hide traces');
+    await expect.poll(async () => Math.abs((await read()).y - before.y)).toBeLessThanOrEqual(1);
+    await screenshot(page, 'turnfold-baseline-web-anchor-open');
+
+    await handle!.click();
+    await expect.poll(async () => (await read()).text).toContain('View traces');
+    await expect.poll(async () => Math.abs((await read()).y - before.y)).toBeLessThanOrEqual(1);
+    await screenshot(page, 'turnfold-baseline-web-anchor-folded');
 });
 
 test('a finished turn still closes when a tool row is stuck running', async ({ context, page }) => {

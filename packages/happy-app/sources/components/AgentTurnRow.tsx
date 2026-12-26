@@ -7,6 +7,7 @@ import { Typography } from '@/constants/Typography';
 import { formatMessageTime } from '@/sync/messageDividers';
 import { t } from '@/text';
 import { TraceControlContent, traceControlText } from './TraceToggle';
+import { measureDisclosureTop, useDisclosureAnchor } from './disclosureAnchor';
 
 /**
  * Which harness produced a turn. The icon is that harness's own mark, so a
@@ -94,6 +95,20 @@ export const AgentTurnRow = React.memo(function AgentTurnRow(props: {
     // author. A phone has no hover, so both stay in place.
     const showMeta = Platform.OS !== 'web' || hovered;
     const traces = props.traces;
+    const holdPlace = useDisclosureAnchor();
+    const containerRef = React.useRef<View>(null);
+    const toggleTraces = React.useCallback(() => {
+        if (!traces) return;
+        const node = containerRef.current;
+        if (!holdPlace || !node) {
+            traces.onToggle();
+            return;
+        }
+        measureDisclosureTop(node, (top) => {
+            if (top !== null) holdPlace(node, top);
+            traces.onToggle();
+        });
+    }, [holdPlace, traces]);
     const hoverProps = Platform.OS === 'web'
         ? ({
             onPointerEnter: () => setHovered(true),
@@ -102,7 +117,7 @@ export const AgentTurnRow = React.memo(function AgentTurnRow(props: {
         : undefined;
 
     return (
-        <View testID="agent-turn-row" style={styles.container} {...hoverProps}>
+        <View ref={containerRef} testID="agent-turn-row" style={styles.container} {...hoverProps}>
             <View style={styles.iconBox}>
                 {agent.icon !== null ? (
                     <Image
@@ -133,7 +148,7 @@ export const AgentTurnRow = React.memo(function AgentTurnRow(props: {
                     return (
                         <Pressable
                             testID="agent-turn-traces"
-                            onPress={traces.onToggle}
+                            onPress={toggleTraces}
                             hitSlop={8}
                             accessibilityRole="button"
                             accessibilityLabel={accessibilityLabel}

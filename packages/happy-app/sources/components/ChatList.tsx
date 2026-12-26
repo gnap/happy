@@ -23,6 +23,7 @@ import { TurnSummary } from './TurnSummary';
 import { LiveTurnSummary } from './LiveTurnSummary';
 import { AgentTurnRow } from './AgentTurnRow';
 import { TraceToggle } from './TraceToggle';
+import { DisclosureAnchorContext, type DisclosureAnchor } from './disclosureAnchor';
 import { usageTotalTokens } from '@/utils/tokenCount';
 import { formatToolSectionDuration, toolSectionDurationMs, toolSectionKinds } from '@/utils/toolSectionSummary';
 import { keepsClosedToolResult } from '@/utils/turnFoldPolicy';
@@ -413,6 +414,9 @@ const ChatListInternal = React.memo((props: {
     const { theme } = useUnistyles();
     const composerInset = React.useContext(ComposerInsetContext);
     const flatListRef = useRef<FlatList<ChatRow>>(null);
+    /** The last reported scroll offset, used to hold a disclosure in place. */
+    const scrollOffsetRef = useRef(0);
+    const pendingDisclosureAnchorRef = useRef<{ node: unknown; top: number } | null>(null);
     /**
      * Settled turns whose traces the reader chose to show. Settled turns hide
      * their tool rows by default, as desktop does; this set is the exception.
@@ -440,6 +444,12 @@ const ChatListInternal = React.memo((props: {
      */
     const followNewestRef = useRef(true);
     const [awayFromLatest, setAwayFromLatest] = React.useState(false);
+    const holdDisclosurePlace = React.useCallback<DisclosureAnchor>((node, top) => {
+        pendingDisclosureAnchorRef.current = { node, top };
+        // A disclosure the reader opened or folded is their place in the
+        // transcript, not a request to follow the newest row again.
+        followNewestRef.current = false;
+    }, []);
     const prevMessagesLengthRef = useRef(props.messages.length);
     /**
      * Whether the keyboard is up. A new message triggers a scroll to the newest row; doing that
@@ -1108,6 +1118,77 @@ const ChatListInternal = React.memo((props: {
     const rows = view.rows;
     const liveTurn = view.liveTurn;
 
+    // Opening or folding traces changes the height of rows around the control
+    // the reader tapped. Keep that control at the same screen position by
+    // adjusting the inverted list offset once the new rows have laid out.
+    // List cells settle a few frames after the state change, especially when
+    // folding shrinks content back under the scroll offset, so watch until the
+    // anchored row actually moves (or a bounded window passes).
+    React.useEffect(() => {
+        const pending = pendingDisclosureAnchorRef.current;
+        if (!pending) return;
+        let cancelled = false;
+        let frame = 0;
+        let attempts = 0;
+        let corrections = 0;
+        const expire = setTimeout(() => {
+            if (pendingDisclosureAnchorRef.current === pending) {
+                pendingDisclosureAnchorRef.current = null;
+            }
+        }, 1_200);
+        const measure = () => {
+            if (cancelled || pendingDisclosureAnchorRef.current !== pending) return;
+            const node = pending.node as {
+                measureInWindow?: (callback: (x: number, y: number, width: number, height: number) => void) => void;
+                isConnected?: boolean;
+            } | null;
+            if (!node || typeof node.measureInWindow !== 'function'
+                || (typeof node.isConnected === 'boolean' && !node.isConnected)) {
+                pendingDisclosureAnchorRef.current = null;
+                return;
+            }
+            node.measureInWindow((_x, y) => {
+                if (cancelled || pendingDisclosureAnchorRef.current !== pending) return;
+                if (!Number.isFinite(y)) {
+                    pendingDisclosureAnchorRef.current = null;
+                    return;
+                }
+                const delta = y - pending.top;
+                if (Math.abs(delta) >= 0.5) {
+                    if (corrections >= 4) {
+                        pendingDisclosureAnchorRef.current = null;
+                        return;
+                    }
+                    corrections += 1;
+                    attempts = 0;
+                    // Read the offset after the height change: the list may have
+                    // clamped it when shrinking before this frame. In an inverted
+                    // list increasing offset moves content down, so subtracting
+                    // the measured move restores the anchored row. Re-measure
+                    // after adjusting because cell heights can settle in stages.
+                    const nextOffset = Math.max(0, scrollOffsetRef.current - delta);
+                    scrollOffsetRef.current = nextOffset;
+                    flatListRef.current?.scrollToOffset({ offset: nextOffset, animated: false });
+                    frame = requestAnimationFrame(() => {
+                        frame = requestAnimationFrame(measure);
+                    });
+                    return;
+                }
+                if (++attempts >= 30) {
+                    pendingDisclosureAnchorRef.current = null;
+                    return;
+                }
+                frame = requestAnimationFrame(measure);
+            });
+        };
+        frame = requestAnimationFrame(measure);
+        return () => {
+            cancelled = true;
+            clearTimeout(expire);
+            cancelAnimationFrame(frame);
+        };
+    }, [rows]);
+
     const keyExtractor = useCallback((row: ChatRow) => row.node.id, []);
     const renderItem = useCallback(({ item: row }: { item: ChatRow }) => {
         const item = row.node;
@@ -1241,9 +1322,11 @@ const ChatListInternal = React.memo((props: {
     // which is what cache hydration uses to reveal older rows.
     const handleScrollBeginDrag = useCallback(() => {
         followNewestRef.current = false;
+        pendingDisclosureAnchorRef.current = null;
     }, []);
     const handleScroll = useCallback((event: NativeSyntheticEvent<NativeScrollEvent>) => {
         const offset = event.nativeEvent.contentOffset.y;
+        scrollOffsetRef.current = offset;
         const atBottom = offset <= BOTTOM_FOLLOW_SLOP;
         followNewestRef.current = atBottom;
         setAwayFromLatest((previous) => previous === !atBottom ? previous : !atBottom);
@@ -1312,6 +1395,7 @@ const ChatListInternal = React.memo((props: {
 
     return (
         <View style={styles.root}>
+            <DisclosureAnchorContext.Provider value={holdDisclosurePlace}>
             <FlatList<ChatRow>
             ref={flatListRef}
             testID="chat-list"
@@ -1364,6 +1448,7 @@ const ChatListInternal = React.memo((props: {
             updateCellsBatchingPeriod={100}
             windowSize={7}
             />
+            </DisclosureAnchorContext.Provider>
             {awayFromLatest && props.messages.length > 0 ? (
                 <View pointerEvents="box-none" style={[styles.jumpLayer, { paddingBottom: composerInset + 12 }]}>
                     <Pressable
