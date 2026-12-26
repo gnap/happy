@@ -356,6 +356,41 @@ location ~ "^/r/[0-9a-f]{32}/agentwire/" {
 - 另修复 `packages/happy-cli/tsup.config.ts` ESM banner 的 `createRequire` 命名冲突，避免
   构建包在 Node/Bun 加载时出现重复声明（影响完整 CLI 端到端测试）。
 
+#### Phase 4 本轮落地（2026-12-26，App 客户端接入 AgentWire SSE）
+
+- 新增 `packages/happy-app/sources/sync/lan/agentwire.ts`：
+  - 增量 `text/event-stream` 解析器，支持 CRLF/分块边界、注释/keepalive、多行 data、`id:`、
+    `retry:`，以及 `ready` 握手校验（只接受 `agentwire-sse-v1`）。
+  - `AgentWireStream`：使用 Bearer token 打开
+    `GET <baseUrl>/agentwire/v1/sessions/:sessionId/events`；每次重连重新取 token（401 时
+    invalidate 后重试一次）；发送 `Last-Event-ID` 续传；45s 无数据（含 15s keepalive）或
+    握手超时断开重连；指数退避（2s → 30s）；400/403/404/405/426/501 视为能力不支持，
+    停止重试并交给 legacy 通道。
+  - 原生使用 `expo/fetch` 的流式 response（RN 默认 fetch 不暴露可读流），Web/Tauri 使用
+    浏览器全局 fetch；客户端不发送不在 daemon/relay CORS 允许列表内的 `cache-control` 头。
+  - 只处理 `update` / `ephemeral` 事件并沿用现有 `handleUpdate` / `handleEphemeralUpdate`
+    路径；未知事件名安全忽略。写入和 `delivered` 结论仍走现有 legacy 写通道。
+- 新增 `packages/happy-app/sources/sync/lan/agentWireConnections.ts` + `sync.ts` 接入：
+  - 仅对当前可见、`agent === 'happy-agent'` 或 `metadata.flavor === 'happy-agent'`、且
+    channel resolver 选中的是 LAN/relay 的会话打开 SSE（走该通道的 endpoint，relay 即
+    `/r/<tag>/agentwire/...`）。
+  - 断线期间立即退出 live 状态，legacy machine socket 恢复投递；重连带 cursor。若重连收到
+    `resumed: false` / `cursor_expired`，调度一次会话读取补齐消息日志。
+  - AgentWire live 期间忽略 legacy socket 上同一会话的重复 `update` / `ephemeral` 帧
+    （`log-entry` / `log-grew` / `update-session` / `activity`）；machine-wide `lifecycle` /
+    `memory.changed` 和其他 session 不受影响。SSE 断开或能力不支持时自动回退。
+  - App 恢复、网络切换时强制带 cursor 重连；会话隐藏/删除、热重载停止时关闭 SSE。能力拒绝
+    后有 60s 冷却再重试，不阻塞 legacy 通道。
+- 验证：
+  - `yarn typecheck` 通过；新增 `agentwire.test.ts`、`agentWireConnections.test.ts` —
+    17 passed；LAN/channel 回归 28 files / 342 passed。
+  - 隔离 dev-loop（server 3305、web 8082、iOS Metro 8083、dev daemon 55682/55683）真实
+    happy-agent 会话：Web 与 iOS 模拟器打开会话均出现 daemon 日志
+    `[agentwire] sse open session=cmy3y37in000hog80a6yoywva resumed=false`；发送消息后
+    `📡 LAN entries applied ... (batched)` + `log-grew ... already covered` 说明日志条目通过
+    SSE 到达且 legacy 重复帧被抑制。测试后已归档临时会话、停止隔离 daemon/server/web/Metro
+    并关闭模拟器；稳定 daemon（55672/55673）与 Metro（8081）未受影响。
+
 如果以上边界无法同时成立，则保持选项 A：不引入共享协议迁移，只在 Happy Harness 内部和
 其 mapper 上做增量对齐，避免影响 Happy Harness 之外的任何行为。
 
