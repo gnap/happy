@@ -1,0 +1,38 @@
+appId: ${APP_ID}
+---
+- stopApp
+- launchApp:
+    stopApp: true
+- extendedWaitUntil:
+    visible:
+      id: "home-settings"
+    timeout: 120000
+- tapOn:
+    id: "home-settings"
+- scrollUntilVisible:
+    element:
+      id: "settings-developer-tools"
+    direction: DOWN
+    timeout: 60000
+- tapOn:
+    id: "settings-developer-tools"
+- scrollUntilVisible:
+    element:
+      id: "dev-tools2"
+    direction: DOWN
+    timeout: 60000
+- tapOn:
+    id: "dev-tools2"
+- extendedWaitUntil:
+    visible:
+      id: "tool-views-demo"
+    timeout: 30000
+- scrollUntilVisible:
+    element:
+      id: "tool-call-codex-image-1"
+    direction: DOWN
+    timeout: 60000
+- waitForAnimationToEnd
+- assertVisible:
+    id: "tool-call-codex-image-1-image-preview"
+- takeScreenshot: "tool-views-image-preview"

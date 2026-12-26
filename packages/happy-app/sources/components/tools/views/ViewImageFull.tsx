@@ -9,45 +9,20 @@ import { useLazyToolInput } from './useLazyToolInput';
 import { resolvePath } from '@/utils/pathUtils';
 import { t } from '@/text';
 import { toolErrorMessage } from '../toolErrorText';
-
-type ImageResult = {
-    path?: unknown;
-    mime_type?: unknown;
-    mimeType?: unknown;
-    data?: unknown;
-    bytes?: unknown;
-};
+import { parseViewImagePayload } from './viewImagePayload';
 
 export const ViewImageFull = React.memo<ToolViewProps>(({ tool, metadata, sessionId, messageId }) => {
     const { theme } = useUnistyles();
     const { width: screenWidth } = useWindowDimensions();
     const { loading, resolvedInput, resolvedResult } = useLazyToolInput(tool, sessionId, messageId);
-    const input = (resolvedInput ?? tool.input ?? {}) as Record<string, unknown>;
+    const input = resolvedInput ?? tool.input;
     const result = resolvedResult !== undefined ? resolvedResult : tool.result;
-    const record = result && typeof result === 'object' && !Array.isArray(result)
-        ? result as ImageResult
-        : null;
     const errorText = tool.state === 'error' ? toolErrorMessage(result) : null;
-
-    const rawPath = typeof record?.path === 'string' && record.path.length > 0
-        ? record.path
-        : typeof input.path === 'string' && input.path.length > 0
-            ? input.path
-            : null;
-    const path = rawPath ? resolvePath(rawPath, metadata) : null;
-    const mimeType = typeof record?.mime_type === 'string'
-        ? record.mime_type
-        : typeof record?.mimeType === 'string'
-            ? record.mimeType
-            : typeof input.mime_type === 'string'
-                ? input.mime_type
-                : null;
-    const data = typeof record?.data === 'string' && record.data.length > 0 ? record.data : null;
-    const bytes = typeof record?.bytes === 'number' && Number.isFinite(record.bytes)
-        ? Math.max(0, Math.round(record.bytes))
-        : data
-            ? Math.max(0, Math.floor(data.length * 3 / 4))
-            : null;
+    const payload = parseViewImagePayload(input, result);
+    const path = payload.path ? resolvePath(payload.path, metadata) : null;
+    const mimeType = payload.mimeType;
+    const data = payload.data;
+    const bytes = payload.bytes;
 
     return (
         <View testID="view-image-full" style={toolFullViewStyles.section}>

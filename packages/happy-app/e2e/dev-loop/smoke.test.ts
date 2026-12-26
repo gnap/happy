@@ -2201,6 +2201,9 @@ test('the Codex tool fixture keeps command, patch, and image rows readable', asy
     await expect(command).toContainText('printf codex-ok');
     await expect(patch).toContainText('src/a.ts +1');
     await expect(image).toContainText('/tmp/pixel.png');
+    const imagePreview = page.getByTestId('tool-call-codex-image-1-image-preview');
+    await expect(imagePreview).toBeVisible();
+    await imagePreview.scrollIntoViewIfNeeded();
 
     for (const row of [command, patch, image]) {
         const box = await row.boundingBox();

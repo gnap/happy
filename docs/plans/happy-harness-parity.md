@@ -630,7 +630,8 @@ tool-only turn 未保留最后 step、iOS settled turn 缺状态行/copy、trace
   `matches` 数组；新增 `/dev/tool-detail?kind=read|glob|grep|read-file|edit-file|write-file|list-files|search-files`
   fixture 与 Developer Tools 入口；新增 `ViewImageFull` 展示 `view_image` 的路径 / MIME /
   字节数并渲染 base64 图片（`/dev/tool-detail?kind=view-image`）；CLI mapper 将 image output
-  block 转为结构化 `{ path, mime_type, data, bytes }` 工具结果，真实会话也能展示；`apply_patch` 解析
+  block 转为结构化 `{ path, mime_type, data, bytes }` 工具结果，真实会话也能展示，并在 transcript
+  的 compact tool 行下方内联预览图片；`apply_patch` 解析
   `*** Add/Update/Delete File` 为逐文件 diff 视图（`/dev/tool-detail?kind=apply-patch`）。
   Web Playwright 与 iOS `.maestro/tool-detail.yml` 均通过，截图见
   `.dev-loop/artifacts/tool-detail-{web,ios}-*.png`。

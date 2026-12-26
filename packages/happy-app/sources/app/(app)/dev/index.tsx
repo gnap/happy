@@ -475,6 +475,7 @@ export default function DevScreen() {
                     subtitle="Tool call visualization components"
                     icon={<Ionicons name="construct-outline" size={28} color="#007AFF" />}
                     onPress={() => router.push('/dev/tools2')}
+                    testID="dev-tools2"
                 />
                 <Item
                     title="Streaming Fixture"

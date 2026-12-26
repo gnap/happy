@@ -1,7 +1,8 @@
 import * as React from 'react';
-import { Text, View, TouchableOpacity, ActivityIndicator } from 'react-native';
+import { Text, View, TouchableOpacity, ActivityIndicator, useWindowDimensions } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { Ionicons, Octicons } from '@expo/vector-icons';
+import { Image } from 'expo-image';
 import { getToolViewComponent } from './views/_all';
 import { Message, ToolCall } from '@/sync/typesMessage';
 import { CodeView } from '../CodeView';
@@ -10,6 +11,7 @@ import { useElapsedTime } from '@/hooks/useElapsedTime';
 import { ToolError } from './ToolError';
 import { knownTools } from '@/components/tools/knownTools';
 import { formatToolActivityCount, toolActivityMono, toolActivityStats, toolActivityVerbKey } from './toolActivity';
+import { parseViewImagePayload } from './views/viewImagePayload';
 import { Metadata } from '@/sync/storageTypes';
 import { useRouter } from 'expo-router';
 import { PermissionFooter } from './PermissionFooter';
@@ -39,6 +41,7 @@ export const ToolView = ((props: ToolViewProps) => {
     const { tool, onPress, sessionId, messageId, compact } = props;
     const router = useRouter();
     const { theme } = useUnistyles();
+    const { width: screenWidth } = useWindowDimensions();
     const session = useSession(sessionId ?? '');
 
     // Create default onPress handler for navigation
@@ -332,7 +335,28 @@ export const ToolView = ((props: ToolViewProps) => {
                 // A compact row is its label; its detail lives on the tool's
                 // own screen, which pressing the row opens.
                 if (isCompact) {
-                    return null;
+                    if (tool.name !== 'view_image') {
+                        return null;
+                    }
+                    const image = parseViewImagePayload(tool.input, tool.result);
+                    if (!image.data) {
+                        return null;
+                    }
+                    const imageWidth = Math.min(320, Math.max(140, screenWidth - 96));
+                    return (
+                        <View
+                            testID={partTestID('image-preview')}
+                            style={[styles.compactImagePreview, { backgroundColor: theme.colors.surfaceHigh }]}
+                        >
+                            <Image
+                                testID={partTestID('image-preview-image')}
+                                source={{ uri: `data:${image.mimeType ?? 'image/png'};base64,${image.data}` }}
+                                style={{ width: imageWidth, height: 180, borderRadius: 8 }}
+                                contentFit="contain"
+                                accessibilityLabel={image.path ?? t('tools.fullView.file')}
+                            />
+                        </View>
+                    );
                 }
 
                 if (isForeignPermission) {
@@ -472,6 +496,15 @@ const styles = StyleSheet.create((theme) => ({
         height: 20,
         alignItems: 'center',
         justifyContent: 'center',
+    },
+    compactImagePreview: {
+        marginTop: 6,
+        marginLeft: 28,
+        marginRight: 8,
+        padding: 6,
+        borderRadius: 10,
+        alignItems: 'flex-start',
+        overflow: 'hidden',
     },
     compactSpinner: {
         width: 20,
