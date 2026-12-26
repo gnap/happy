@@ -644,6 +644,7 @@ function AgentEventBlock(props: {
   }
   if (props.event.type === 'compaction') {
     const ev = props.event;
+    const failed = ev.status === 'failed';
     const label = ev.status === 'running'
       ? t('session.compaction.running')
       : ev.status === 'completed'
@@ -659,21 +660,33 @@ function AgentEventBlock(props: {
         : subject.kind === 'from'
           ? t('session.compaction.fromTokens', { tokens: subject.before })
           : t('session.compaction.toTokens', { tokens: subject.after });
+    const ink = failed ? theme.colors.box.error.text : theme.colors.textSecondary;
     return (
-      <View testID={`agent-compaction-${props.messageId}`} style={styles.agentEventContainer}>
-        <Text testID={`agent-compaction-${props.messageId}-label`} style={styles.agentEventText}>
-          {label}
-        </Text>
-        {subjectText !== null ? (
-          <Text testID={`agent-compaction-${props.messageId}-subject`} style={styles.agentEventDetail}>
-            {subjectText}
-          </Text>
-        ) : null}
-        {ev.status === 'failed' && ev.failureReason ? (
-          <Text testID={`agent-compaction-${props.messageId}-failure`} style={styles.agentEventDetail}>
-            {ev.failureReason}
-          </Text>
-        ) : null}
+      <View testID={`agent-compaction-${props.messageId}`} style={styles.compactionRow}>
+        <View testID={`agent-compaction-${props.messageId}-icon`} style={styles.compactionIcon}>
+          <Ionicons
+            name={failed ? 'alert-circle-outline' : 'funnel-outline'}
+            size={16}
+            color={ink}
+          />
+        </View>
+        <View style={styles.compactionBody}>
+          <View style={styles.compactionHeadline}>
+            <Text testID={`agent-compaction-${props.messageId}-label`} style={[styles.compactionVerb, { color: ink }]}>
+              {label}
+            </Text>
+            {subjectText !== null ? (
+              <Text testID={`agent-compaction-${props.messageId}-subject`} style={[styles.compactionSubject, { color: ink }]}>
+                {subjectText}
+              </Text>
+            ) : null}
+          </View>
+          {failed && ev.failureReason ? (
+            <Text testID={`agent-compaction-${props.messageId}-failure`} style={styles.compactionFailure}>
+              {ev.failureReason}
+            </Text>
+          ) : null}
+        </View>
       </View>
     );
   }
@@ -940,6 +953,49 @@ const styles = StyleSheet.create((theme) => ({
     marginTop: 4,
     textAlign: 'center',
     opacity: 0.75,
+  },
+  compactionRow: {
+    marginLeft: 16,
+    marginRight: (Platform.OS === 'web' || Platform.OS === 'macos') ? 50 : 16,
+    marginVertical: 4,
+    flexDirection: 'row',
+    alignItems: 'flex-start',
+    gap: 8,
+  },
+  compactionIcon: {
+    width: 20,
+    height: 20,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  compactionBody: {
+    flex: 1,
+    minHeight: 20,
+    justifyContent: 'center',
+  },
+  compactionHeadline: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    alignItems: 'baseline',
+    columnGap: 6,
+  },
+  compactionVerb: {
+    fontSize: 14,
+    lineHeight: 20,
+    ...Typography.ui('medium'),
+  },
+  compactionSubject: {
+    fontSize: 14,
+    lineHeight: 20,
+    flexShrink: 1,
+    ...Typography.ui('regular'),
+  },
+  compactionFailure: {
+    color: theme.colors.box.error.text,
+    fontSize: 12,
+    lineHeight: 17,
+    marginTop: 2,
+    ...Typography.ui('regular'),
   },
   toolContainer: {
     marginLeft: 8,

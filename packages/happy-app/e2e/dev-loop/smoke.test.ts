@@ -1128,6 +1128,11 @@ test('compaction renders one activity row with token counts and a worked-for sum
     await expect(row).toBeVisible({ timeout: 60_000 });
     await expect(page.getByTestId('agent-compaction-compaction-event-label')).toHaveText('Compacted context');
     await expect(page.getByTestId('agent-compaction-compaction-event-subject')).toHaveText('249k → 5.3k tokens');
+    const iconBox = await page.getByTestId('agent-compaction-compaction-event-icon').boundingBox();
+    const labelBox = await page.getByTestId('agent-compaction-compaction-event-label').boundingBox();
+    expect(iconBox).not.toBeNull();
+    expect(labelBox).not.toBeNull();
+    expect(iconBox!.x).toBeLessThan(labelBox!.x);
     await expect(page.getByTestId('turn-summary')).toContainText('Worked for 27s');
     await screenshot(page, 'turnfold-baseline-web-compaction');
 });

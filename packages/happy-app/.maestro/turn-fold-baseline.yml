@@ -316,6 +316,8 @@ appId: ${APP_ID}
     timeout: 30000
 - waitForAnimationToEnd
 - assertVisible:
+    id: "agent-compaction-compaction-event-icon"
+- assertVisible:
     id: "agent-compaction-compaction-event-subject"
 - assertVisible:
     id: "turn-summary"

@@ -626,8 +626,9 @@ tool-only turn 未保留最后 step、iOS settled turn 缺状态行/copy、trace
   `knownModels.autoCompactWindow` 在 `prepareInference` 自动压缩；完成后用 replacement
   context 粗略估算 `tokensAfter`。App normalizer 归一化为 `agent-event`，reducer 按
   `compactionId` 原地更新同一行（`compactionMessages` 随热缓存序列化），completed 清空
-  context usage 但保留 provider model；`MessageView` 渲染本地化 `Compacting context` /
-  `Compacted context` / `Compaction failed` 与 `249k → 5.3k tokens` token 区间。新增
+  context usage 但保留 provider model；`MessageView` 以官方 tool activity 行风格渲染本地化
+  `Compacting context` / `Compacted context` / `Compaction failed` 与
+  `249k → 5.3k tokens` token 区间（funnel-outline 图标，失败用 alert 图标与 error 色）。新增
   `/dev/turn-fold-baseline?state=compaction` fixture、Web Playwright 与 iOS baseline Maestro
   断言，截图见 `.dev-loop/artifacts/turnfold-baseline-{web,ios}-compaction.png`。
 
