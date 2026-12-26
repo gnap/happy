@@ -105,6 +105,9 @@ type ChildAgentEntry = {
     error: string | undefined;
 };
 
+/** Flush streamed assistant text at this cadence instead of one envelope per token. */
+const STREAM_FLUSH_INTERVAL_MS = 80;
+
 function errorMessage(error: unknown): string {
     return error instanceof Error ? error.message : String(error);
 }
@@ -215,6 +218,7 @@ export async function runHappyAgent(opts: RunHappyAgentOptions): Promise<void> {
     };
 
     let reportToDaemonInterval: ReturnType<typeof setInterval> | null = null;
+    let textFlushInterval: ReturnType<typeof setInterval> | null = null;
     const reportSessionToDaemon = (sessionId: string) => {
         notifyDaemonSessionStarted(sessionId, daemonMetadata, reportIdentity).catch((err) =>
             logger.debug('[happy-agent] Failed to report session to daemon:', err),
@@ -298,6 +302,16 @@ export async function runHappyAgent(opts: RunHappyAgentOptions): Promise<void> {
         }
         if (envelopes.length > 0) {
             void session.flush().catch((error) => logger.debug('[happy-agent] flush failed:', error));
+        }
+    };
+
+    const flushBufferedText = () => {
+        const envelopes = [
+            ...mapper.flushText(),
+            ...[...childAgents.values()].flatMap((entry) => entry.mapper.flushText()),
+        ];
+        if (envelopes.length > 0) {
+            sendEnvelopes(envelopes);
         }
     };
 
@@ -1273,6 +1287,7 @@ export async function runHappyAgent(opts: RunHappyAgentOptions): Promise<void> {
 
     sendEnvelopes(mapper.startSession());
     session.sendSessionEvent({ type: 'ready' });
+    textFlushInterval = setInterval(flushBufferedText, STREAM_FLUSH_INTERVAL_MS);
 
     try {
         await exitPromise;
@@ -1292,6 +1307,10 @@ export async function runHappyAgent(opts: RunHappyAgentOptions): Promise<void> {
         }
         if (reportToDaemonInterval !== null) {
             clearInterval(reportToDaemonInterval);
+        }
+        if (textFlushInterval !== null) {
+            clearInterval(textFlushInterval);
+            textFlushInterval = null;
         }
         reconnectionHandle?.cancel();
 

@@ -131,6 +131,10 @@ export class HappyHarnessSessionMapper {
     private lastTime = 0;
     private outputText = '';
     private thinkingText = '';
+    private outputStream: string | null = null;
+    private thinkingStream: string | null = null;
+    private outputFlushed = false;
+    private thinkingFlushed = false;
     private readonly toolNames = new Map<string, string>();
     private readonly toolArguments = new Map<string, string>();
     private readonly announcedTools = new Set<string>();
@@ -191,7 +195,23 @@ export class HappyHarnessSessionMapper {
         this.toolNames.clear();
         this.toolArguments.clear();
         this.announcedTools.clear();
+        this.closeStreams();
         return [createEnvelope('agent', { t: 'turn-start' }, this.envelopeOptions(this.turnId, this.nextTime()))];
+    }
+
+    private closeOutputStream(): void {
+        this.outputStream = null;
+        this.outputFlushed = false;
+    }
+
+    private closeThinkingStream(): void {
+        this.thinkingStream = null;
+        this.thinkingFlushed = false;
+    }
+
+    private closeStreams(): void {
+        this.closeOutputStream();
+        this.closeThinkingStream();
     }
 
     hasOpenTurn(): boolean {
@@ -209,21 +229,38 @@ export class HappyHarnessSessionMapper {
         if (when === null) {
             this.outputText = '';
             this.thinkingText = '';
+            this.closeStreams();
             return [];
         }
         const envelopes: SessionEnvelope[] = [];
         if (this.thinkingText.length > 0) {
-            envelopes.push(createEnvelope('agent', { t: 'text', text: this.thinkingText, thinking: true }, when));
+            this.thinkingStream ??= createId();
+            envelopes.push(createEnvelope('agent', {
+                t: 'text',
+                text: this.thinkingText,
+                thinking: true,
+                stream: this.thinkingStream,
+            }, when));
             this.thinkingText = '';
+            this.thinkingFlushed = true;
         }
         if (this.outputText.length > 0) {
-            envelopes.push(createEnvelope('agent', { t: 'text', text: this.outputText }, when));
+            this.outputStream ??= createId();
+            envelopes.push(createEnvelope('agent', {
+                t: 'text',
+                text: this.outputText,
+                stream: this.outputStream,
+            }, when));
             this.outputText = '';
+            this.outputFlushed = true;
         }
         return envelopes;
     }
 
-    /** Flush buffered text; used by the runner's periodic text timer. */
+    /**
+     * Flush buffered text tentatively; used by the runner's periodic text timer.
+     * A later `block_reset` can replace the stream's text with the committed prefix.
+     */
     flushText(): SessionEnvelope[] {
         return this.flush();
     }
@@ -236,23 +273,53 @@ export class HappyHarnessSessionMapper {
             return [];
         }
         if (event.type === 'text_end') {
-            return this.flush();
+            const flushed = this.flush();
+            this.closeOutputStream();
+            return flushed;
         }
         if (event.type === 'reasoning_delta') {
             this.thinkingText += event.delta;
             return [];
         }
         if (event.type === 'reasoning_end') {
-            return this.flush();
+            const flushed = this.flush();
+            this.closeThinkingStream();
+            return flushed;
         }
         if (event.type === 'block_reset') {
-            // A provider retry rewinds tentative output; drop what has not been sent yet.
+            // A provider retry rewinds tentative output. If the periodic timer
+            // already streamed some of this block, clear that stream first so
+            // the retry replaces it instead of appending to stale text.
+            const when = this.whenTurnStarted();
+            const envelopes: SessionEnvelope[] = [];
+            if (when !== null) {
+                if (this.thinkingFlushed && this.thinkingStream !== null) {
+                    envelopes.push(createEnvelope('agent', {
+                        t: 'text',
+                        text: '',
+                        thinking: true,
+                        stream: this.thinkingStream,
+                        reset: true,
+                    }, when));
+                }
+                if (this.outputFlushed && this.outputStream !== null) {
+                    envelopes.push(createEnvelope('agent', {
+                        t: 'text',
+                        text: '',
+                        stream: this.outputStream,
+                        reset: true,
+                    }, when));
+                }
+            }
             this.outputText = '';
             this.thinkingText = '';
-            return [];
+            this.outputFlushed = false;
+            this.thinkingFlushed = false;
+            return envelopes;
         }
         if (event.type === 'toolcall_start') {
             const flushed = this.flush();
+            this.closeStreams();
             this.toolNames.set(event.callId, event.name);
             this.toolArguments.set(event.callId, '');
             return flushed;
@@ -263,6 +330,7 @@ export class HappyHarnessSessionMapper {
         }
         if (event.type === 'toolcall_end') {
             const flushed = this.flush();
+            this.closeStreams();
             const when = this.whenTurnStarted();
             if (when === null) {
                 return flushed;
@@ -288,6 +356,7 @@ export class HappyHarnessSessionMapper {
         }
         if (event.type === 'toolcall_result_end') {
             const flushed = this.flush();
+            this.closeStreams();
             const when = this.whenTurnStarted();
             if (when === null) {
                 return flushed;
@@ -305,6 +374,7 @@ export class HappyHarnessSessionMapper {
         if (event.type === 'done') {
             if (event.state === 'error') {
                 const flushed = this.flush();
+                this.closeStreams();
                 const when = this.whenTurnStarted();
                 if (when === null) {
                     return flushed;
@@ -329,6 +399,7 @@ export class HappyHarnessSessionMapper {
     /** Emit the result half of a client-owned tool call once Base has committed it. */
     toolResult(callId: string, content: readonly SessionOutputBlock[], isError?: boolean): SessionEnvelope[] {
         const flushed = this.flush();
+        this.closeStreams();
         const when = this.whenTurnStarted();
         if (when === null) {
             return flushed;
@@ -352,6 +423,7 @@ export class HappyHarnessSessionMapper {
         options?: { reason?: SessionTurnEndReason; usage?: SessionTokens },
     ): SessionEnvelope[] {
         const flushed = this.flush();
+        this.closeStreams();
         if (this.turnId === null) {
             return flushed;
         }

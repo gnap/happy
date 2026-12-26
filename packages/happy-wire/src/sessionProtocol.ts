@@ -8,6 +8,13 @@ export const sessionTextEventSchema = z.object({
   t: z.literal('text'),
   text: z.string(),
   thinking: z.boolean().optional(),
+  /**
+   * One streamed block's update channel. Chunks with the same `stream` accumulate into one
+   * assistant row; `reset` replaces what that stream showed so far (a provider retry can rewind
+   * tentative text without erasing earlier committed blocks).
+   */
+  stream: z.string().min(1).optional(),
+  reset: z.boolean().optional(),
 });
 
 /** Optional structured failure details beside a service `Error:` message (Happy Harness today). */

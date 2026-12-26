@@ -176,6 +176,19 @@ class FakeBaseSession extends BaseSession {
     }
 
     async *run(_ctx: any, request: SessionRunRequest): AsyncIterable<SessionEvent> {
+        const user = lastUserMessage(request);
+        if (user && messageText(user).includes('stream slowly')) {
+            yield { type: 'block_start' };
+            yield { type: 'text_start' };
+            yield { type: 'text_delta', delta: 'Hel' };
+            await new Promise((resolve) => setTimeout(resolve, 160));
+            yield { type: 'text_delta', delta: 'lo' };
+            await new Promise((resolve) => setTimeout(resolve, 160));
+            yield { type: 'text_end' };
+            yield { type: 'block_stop' };
+            yield { type: 'done', state: 'normal', tokens: { input: 10, output: 5 }, endTurn: true };
+            return;
+        }
         const events = await this.onRun(request, this.options);
         for (const event of events) yield event;
     }
@@ -513,6 +526,27 @@ describe('runHappyAgent integration', () => {
             expect.objectContaining({ type: 'image', mimeType: 'image/png', data: PNG_DATA }),
             expect.objectContaining({ type: 'text', text: 'look at this' }),
         ]));
+    });
+
+    it('streams assistant text chunks with one stream id before the turn ends', async () => {
+        startAgent();
+        await waitForReady();
+        session.sendUserMessage({ type: 'text', text: 'stream slowly' }, { permissionMode: 'bypassPermissions' });
+        await waitForText(session, 'lo');
+        const endedAt = Date.now();
+        while (!session.envelopes.some((envelope) => envelope.role === 'agent' && envelope.ev?.t === 'turn-end')) {
+            if (Date.now() - endedAt > 5_000) throw new Error('turn did not end');
+            await new Promise((resolve) => setTimeout(resolve, 10));
+        }
+        const textEnvelopes = session.envelopes
+            .filter((envelope) => envelope.role === 'agent' && envelope.ev?.t === 'text')
+            .map((envelope) => envelope.ev as { text: string; stream?: string; reset?: boolean });
+        expect(textEnvelopes.length).toBeGreaterThanOrEqual(2);
+        const stream = textEnvelopes[0]?.stream;
+        expect(stream).toEqual(expect.any(String));
+        expect(textEnvelopes.every((event) => event.stream === stream)).toBe(true);
+        expect(textEnvelopes.map((event) => event.text).join('')).toBe('Hello');
+        expect(textEnvelopes.some((event) => event.reset === true)).toBe(false);
     });
 
     it('keeps the selected abstract tier across profile switches and maps it through the new env', async () => {

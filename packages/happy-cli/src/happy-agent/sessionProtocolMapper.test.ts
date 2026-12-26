@@ -18,7 +18,7 @@ describe('HappyHarnessSessionMapper', () => {
         const flushed = mapper.flushText();
         expect(flushed).toHaveLength(1);
         expect(flushed[0].role).toBe('agent');
-        expect(flushed[0].ev).toEqual({ t: 'text', text: 'Hello world' });
+        expect(flushed[0].ev).toMatchObject({ t: 'text', text: 'Hello world', stream: expect.any(String) });
         expect(flushed[0].turn).toBe(turnStarted[0].turn);
 
         const ended = mapper.endTurn('completed', { usage: { input: 10, output: 5 } });
@@ -35,15 +35,22 @@ describe('HappyHarnessSessionMapper', () => {
         mapper.startTurn();
         mapper.mapEvent({ type: 'text_delta', delta: 'first block' });
         const first = mapper.mapEvent({ type: 'text_end' });
-        expect(first.map((envelope) => envelope.ev)).toEqual([{ t: 'text', text: 'first block' }]);
+        expect(first.map((envelope) => envelope.ev)).toEqual([
+            { t: 'text', text: 'first block', stream: expect.any(String) },
+        ]);
         mapper.mapEvent({ type: 'reasoning_delta', delta: 'a thought' });
         const reasoning = mapper.mapEvent({ type: 'reasoning_end' });
         expect(reasoning.map((envelope) => envelope.ev)).toEqual([
-            { t: 'text', text: 'a thought', thinking: true },
+            { t: 'text', text: 'a thought', thinking: true, stream: expect.any(String) },
         ]);
         mapper.mapEvent({ type: 'text_delta', delta: 'second block' });
         const second = mapper.mapEvent({ type: 'text_end' });
-        expect(second.map((envelope) => envelope.ev)).toEqual([{ t: 'text', text: 'second block' }]);
+        expect(second.map((envelope) => envelope.ev)).toEqual([
+            { t: 'text', text: 'second block', stream: expect.any(String) },
+        ]);
+        const firstEv = first[0]?.ev as { stream?: string };
+        const secondEv = second[0]?.ev as { stream?: string };
+        expect(secondEv.stream).not.toBe(firstEv.stream);
         expect(second[0]?.turn).toBe(first[0]?.turn);
         expect(second[0]?.time).toBeGreaterThan(first[0]?.time ?? 0);
     });
@@ -56,8 +63,8 @@ describe('HappyHarnessSessionMapper', () => {
         mapper.mapEvent({ type: 'text_delta', delta: 'answer' });
         const flushed = mapper.flushText();
         expect(flushed.map((envelope) => envelope.ev)).toEqual([
-            { t: 'text', text: 'thinking', thinking: true },
-            { t: 'text', text: 'answer' },
+            { t: 'text', text: 'thinking', thinking: true, stream: expect.any(String) },
+            { t: 'text', text: 'answer', stream: expect.any(String) },
         ]);
     });
 
@@ -67,7 +74,35 @@ describe('HappyHarnessSessionMapper', () => {
         mapper.mapEvent({ type: 'text_delta', delta: 'broken' });
         mapper.mapEvent({ type: 'block_reset' });
         mapper.mapEvent({ type: 'text_delta', delta: 'fixed' });
-        expect(mapper.flushText().map((envelope) => envelope.ev)).toEqual([{ t: 'text', text: 'fixed' }]);
+        expect(mapper.flushText().map((envelope) => envelope.ev)).toEqual([
+            { t: 'text', text: 'fixed', stream: expect.any(String) },
+        ]);
+    });
+
+    it('keeps one stream across timer flushes and resets it after tentative text was sent', () => {
+        const mapper = new HappyHarnessSessionMapper();
+        mapper.startTurn();
+        mapper.mapEvent({ type: 'text_delta', delta: 'bro' });
+        const first = mapper.flushText();
+        const stream = (first[0]?.ev as { stream?: string }).stream;
+        expect(stream).toEqual(expect.any(String));
+        mapper.mapEvent({ type: 'text_delta', delta: 'ken' });
+        expect(mapper.flushText().map((envelope) => envelope.ev)).toEqual([
+            { t: 'text', text: 'ken', stream },
+        ]);
+        const reset = mapper.mapEvent({ type: 'block_reset' });
+        expect(reset.map((envelope) => envelope.ev)).toEqual([
+            { t: 'text', text: '', stream, reset: true },
+        ]);
+        mapper.mapEvent({ type: 'text_delta', delta: 'fixed' });
+        expect(mapper.flushText().map((envelope) => envelope.ev)).toEqual([
+            { t: 'text', text: 'fixed', stream },
+        ]);
+        mapper.mapEvent({ type: 'text_end' });
+        mapper.mapEvent({ type: 'text_delta', delta: 'next block' });
+        const nextStream = (mapper.flushText()[0]?.ev as { stream?: string }).stream;
+        expect(nextStream).toEqual(expect.any(String));
+        expect(nextStream).not.toBe(stream);
     });
 
     it('announces a tool call with parsed arguments and its committed result', () => {
@@ -108,7 +143,11 @@ describe('HappyHarnessSessionMapper', () => {
         expect(started[0]).toMatchObject({ subagent, taskCall: 'call-parent', ev: { t: 'turn-start' } });
         mapper.mapEvent({ type: 'text_delta', delta: 'child' });
         const flushed = mapper.flushText();
-        expect(flushed[0]).toMatchObject({ subagent, taskCall: 'call-parent', ev: { t: 'text', text: 'child' } });
+        expect(flushed[0]).toMatchObject({
+            subagent,
+            taskCall: 'call-parent',
+            ev: { t: 'text', text: 'child', stream: expect.any(String) },
+        });
     });
 
     it('emits a service Error message when a provider turn fails', () => {
@@ -122,7 +161,7 @@ describe('HappyHarnessSessionMapper', () => {
             message: 'provider refused the request',
         }, { providerId: 'deepseek', modelId: 'deepseek-v4-flash' });
         expect(envelopes.map((envelope) => envelope.ev)).toEqual([
-            { t: 'text', text: 'partial answer' },
+            { t: 'text', text: 'partial answer', stream: expect.any(String) },
             {
                 t: 'service',
                 text: 'Error: provider refused the request',
