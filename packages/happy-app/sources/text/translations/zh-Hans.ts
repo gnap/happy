@@ -343,6 +343,7 @@ export const zhHans: TranslationStructure = {
         callingTools: '正在调用工具',
         hideTraces: '隐藏过程',
         viewTraces: '查看过程',
+        tracesToolCount: ({ count }: { count: number }) => `${count} 个工具`,
         subagents: "子代理",
         subagentStream: "子代理",
         noSubagents: "还没有子代理",

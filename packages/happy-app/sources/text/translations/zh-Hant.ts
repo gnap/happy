@@ -342,6 +342,7 @@ export const zhHant: TranslationStructure = {
         callingTools: '正在呼叫工具',
         hideTraces: '隱藏過程',
         viewTraces: '檢視過程',
+        tracesToolCount: ({ count }: { count: number }) => `${count} 個工具`,
         subagents: "子代理",
         subagentStream: "子代理",
         noSubagents: "還沒有子代理",

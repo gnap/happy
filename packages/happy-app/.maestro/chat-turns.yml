@@ -1,8 +1,8 @@
 appId: ${APP_ID}
 ---
-# The new iOS settled-turn fold: one Worked for line per turn, expanded in
-# place; the final answer is never inside it. Reached through Settings →
-# Developer Tools.
+# The new iOS settled-turn fold: one View traces / Hide traces + tool-count
+# control per turn, with the closing status below the answer. Reached through
+# Settings → Developer Tools.
 - stopApp
 - launchApp:
     stopApp: true
@@ -30,17 +30,17 @@ appId: ${APP_ID}
     id: "dev-chat-turns"
 - extendedWaitUntil:
     visible:
-      id: "work-group-header"
+      id: "agent-turn-traces"
     timeout: 60000
 - waitForAnimationToEnd
 # Settled turns hide their intermediate work by default.
 - takeScreenshot: "chat-turns-work-hidden"
 # Opening the fold brings back only the turn's hidden rows.
 - tapOn:
-    id: "work-group-header"
+    id: "agent-turn-traces"
 - waitForAnimationToEnd
 - takeScreenshot: "chat-turns-work-shown"
 - tapOn:
-    id: "work-group-header"
+    id: "agent-turn-traces"
 - waitForAnimationToEnd
 - takeScreenshot: "chat-turns-work-hidden-again"

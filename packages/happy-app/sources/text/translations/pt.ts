@@ -341,6 +341,7 @@ export const pt: TranslationStructure = {
         callingTools: 'Chamando ferramentas',
         hideTraces: 'Ocultar passos',
         viewTraces: 'Ver passos',
+        tracesToolCount: ({ count }: { count: number }) => `${count} ${count === 1 ? 'ferramenta' : 'ferramentas'}`,
         subagents: "Subagentes",
         subagentStream: "Subagente",
         noSubagents: "Ainda não há subagentes",

@@ -341,6 +341,7 @@ export const ca: TranslationStructure = {
         callingTools: 'Cridant eines',
         hideTraces: 'Amaga els passos',
         viewTraces: 'Mostra els passos',
+        tracesToolCount: ({ count }: { count: number }) => `${count} ${count === 1 ? 'eina' : 'eines'}`,
         subagents: "Subagents",
         subagentStream: "Subagent",
         noSubagents: "Encara no hi ha subagents",

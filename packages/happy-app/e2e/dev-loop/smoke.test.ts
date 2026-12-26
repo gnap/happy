@@ -829,6 +829,8 @@ test('turn fold baseline matches the settled-turn rendering contract', async ({ 
     await expect(page.getByTestId('agent-turn-row')).toHaveCount(1);
     await expect(page.getByText('Claude', { exact: true })).toBeVisible();
     await expect(page.getByText('View traces', { exact: true })).toHaveCount(1);
+    await expect(page.getByText('3 tools', { exact: true })).toBeVisible();
+    await expect(page.getByTestId('agent-turn-traces')).toHaveAttribute('aria-label', 'View traces, 3 tools');
     await expect(page.getByTestId('turn-summary-copy')).toHaveCount(1);
 
     // The prose stays readable while the turn's work is folded. The baseline
@@ -870,17 +872,21 @@ test('turn fold baseline matches the settled-turn rendering contract', async ({ 
     // two-call Edit/Read run, in that order, before the final answer.
     await page.getByTestId('agent-turn-traces').click();
     await expect(page.getByText('Hide traces', { exact: true })).toBeVisible();
+    await expect(page.getByText('3 tools', { exact: true })).toBeVisible();
+    await expect(page.getByTestId('agent-turn-traces')).toHaveAttribute('aria-label', 'Hide traces, 3 tools');
     await expect(page.getByTestId('tool-call-baseline-t1')).toBeVisible();
     await expect(page.getByTestId('tool-call-baseline-t2')).toBeVisible();
     await expect(page.getByTestId('tool-call-baseline-t3')).toBeVisible();
     await expect(page.getByTestId('tool-run')).toBeVisible();
     // The inverted list anchors its bottom edge, so opening moves the rows
     // above it; measure the open layout after the toggle.
+    const rOpen = await center(turnRow);
     const t1 = await center(page.getByTestId('tool-call-baseline-t1'));
     const iOpen = await center(inspect);
     const t2 = await center(page.getByTestId('tool-call-baseline-t2'));
     const t3 = await center(page.getByTestId('tool-call-baseline-t3'));
     const fOpen = await center(final);
+    expect(rOpen).toBeLessThan(t1);
     expect(t1).toBeLessThan(iOpen);
     expect(iOpen).toBeLessThan(t2);
     expect(t2).toBeLessThan(t3);
@@ -903,10 +909,13 @@ test('turn fold baseline keeps tool-only and running turns from collapsing', asy
     await expect(page.getByText('Completed in 4s', { exact: true })).toBeVisible();
     await expect(page.getByTestId('turn-summary-copy')).toHaveCount(0);
     await expect(page.getByText('View traces', { exact: true })).toHaveCount(1);
+    await expect(page.getByText('2 tools', { exact: true })).toBeVisible();
+    await expect(page.getByTestId('agent-turn-traces')).toHaveAttribute('aria-label', 'View traces, 2 tools');
     await expect(page.getByTestId('tool-call-tool-only-test')).toHaveCount(0);
     await screenshot(page, 'turnfold-baseline-web-tool-only-closed');
 
     await page.getByTestId('agent-turn-traces').click();
+    await expect(page.getByTestId('agent-turn-traces')).toHaveAttribute('aria-label', 'Hide traces, 2 tools');
     await expect(page.getByTestId('tool-call-tool-only-test')).toBeVisible();
     await expect(page.getByTestId('tool-call-tool-only-read')).toBeVisible();
     await screenshot(page, 'turnfold-baseline-web-tool-only-open');
@@ -916,6 +925,7 @@ test('turn fold baseline keeps tool-only and running turns from collapsing', asy
     await expect(page.getByTestId('live-turn-summary')).toBeVisible({ timeout: 60_000 });
     await expect(page.getByTestId('turn-summary')).toHaveCount(0);
     await expect(page.getByText('View traces', { exact: true })).toHaveCount(0);
+    await expect(page.getByText('3 tools', { exact: true })).toHaveCount(0);
     await expect(page.getByTestId('tool-call-running-test')).toBeVisible();
     await screenshot(page, 'turnfold-baseline-web-running');
 

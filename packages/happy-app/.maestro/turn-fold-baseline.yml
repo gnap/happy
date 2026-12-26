@@ -32,7 +32,7 @@ appId: ${APP_ID}
     id: "dev-turn-fold-baseline"
 - extendedWaitUntil:
     visible:
-      id: "work-group-header"
+      id: "agent-turn-traces"
     timeout: 60000
 - waitForAnimationToEnd
 - assertVisible:
@@ -41,11 +41,17 @@ appId: ${APP_ID}
     id: "agent-message-block-baseline-inspect"
 - assertVisible:
     id: "agent-message-block-baseline-final"
+- assertVisible:
+    id: "agent-turn-traces-label"
+- assertVisible:
+    id: "agent-turn-traces-count"
+- assertVisible:
+    id: "turn-summary"
 - assertNotVisible:
     id: "tool-call-baseline-t1"
 - takeScreenshot: "turnfold-baseline-ios-closed"
 - tapOn:
-    id: "work-group-header"
+    id: "agent-turn-traces"
 - waitForAnimationToEnd
 - assertVisible:
     id: "tool-call-baseline-t1"
@@ -57,15 +63,20 @@ appId: ${APP_ID}
     id: "agent-message-block-baseline-inspect"
 - assertVisible:
     id: "agent-message-block-baseline-final"
+- assertVisible:
+    id: "agent-turn-traces-label"
+- assertVisible:
+    id: "agent-turn-traces-count"
 - takeScreenshot: "turnfold-baseline-ios-open"
 - tapOn:
-    id: "work-group-header"
+    id: "agent-turn-traces"
 - waitForAnimationToEnd
 - assertNotVisible:
     id: "tool-call-baseline-t1"
 - takeScreenshot: "turnfold-baseline-ios-closed-again"
 # Tool-only: no final answer, so the last step is the only thing that could
-# stand for the turn. The current native fold leaves the prompt and header.
+# stand for the turn. Its trace control and closing status stay reachable
+# even while the work is folded.
 - tapOn: "Back|返回"
 - scrollUntilVisible:
     element:
@@ -76,11 +87,15 @@ appId: ${APP_ID}
     id: "dev-turn-fold-tool-only"
 - extendedWaitUntil:
     visible:
-      id: "work-group-header"
+      id: "agent-turn-traces"
     timeout: 60000
 - waitForAnimationToEnd
 - assertVisible:
     id: "user-message-bubble-tool-only-user"
+- assertVisible:
+    id: "agent-turn-traces-count"
+- assertVisible:
+    id: "turn-summary"
 - takeScreenshot: "turnfold-baseline-ios-tool-only"
 # Running: the live turn keeps its running tool and has no fold control.
 - tapOn: "Back|返回"
@@ -98,4 +113,6 @@ appId: ${APP_ID}
 - waitForAnimationToEnd
 - assertVisible:
     id: "tool-call-running-test"
+- assertNotVisible:
+    id: "agent-turn-traces"
 - takeScreenshot: "turnfold-baseline-ios-running"

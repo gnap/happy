@@ -340,6 +340,7 @@ export const en = {
         callingTools: 'Calling tools',
         hideTraces: 'Hide traces',
         viewTraces: 'View traces',
+        tracesToolCount: ({ count }: { count: number }) => `${count} ${count === 1 ? 'tool' : 'tools'}`,
         subagents: "Sub-agents",
         subagentStream: "Sub-agent",
         noSubagents: "No sub-agents yet",

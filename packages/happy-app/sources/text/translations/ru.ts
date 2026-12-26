@@ -479,6 +479,7 @@ export const ru: TranslationStructure = {
         callingTools: 'Вызов инструментов',
         hideTraces: 'Скрыть шаги',
         viewTraces: 'Показать шаги',
+        tracesToolCount: ({ count }: { count: number }) => `${count} ${count % 10 === 1 && count % 100 !== 11 ? 'инструмент' : (count % 10 >= 2 && count % 10 <= 4 && !(count % 100 >= 12 && count % 100 <= 14)) ? 'инструмента' : 'инструментов'}`,
         subagents: "Субагенты",
         subagentStream: "Субагент",
         noSubagents: "Субагентов пока нет",

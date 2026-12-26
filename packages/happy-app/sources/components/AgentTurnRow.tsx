@@ -6,6 +6,7 @@ import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { Typography } from '@/constants/Typography';
 import { formatMessageTime } from '@/sync/messageDividers';
 import { t } from '@/text';
+import { TraceControlContent, traceControlText } from './TraceToggle';
 
 /**
  * Which harness produced a turn. The icon is that harness's own mark, so a
@@ -81,7 +82,7 @@ export const AgentTurnRow = React.memo(function AgentTurnRow(props: {
     createdAt: number;
     /** Present for an injected turn; absent for a turn a user prompt opened. */
     origin?: string;
-    traces?: { hidden: boolean; onToggle: () => void };
+    traces?: { hidden: boolean; toolCount: number; onToggle: () => void };
 }) {
     const styles = stylesheet;
     const { theme } = useUnistyles();
@@ -127,21 +128,25 @@ export const AgentTurnRow = React.memo(function AgentTurnRow(props: {
                 </View>
             )}
             <View testID="agent-turn-meta" style={[styles.meta, { opacity: showMeta ? 1 : 0 }]}>
-                {traces && (
-                    <Pressable
-                        testID="agent-turn-traces"
-                        onPress={traces.onToggle}
-                        hitSlop={8}
-                        accessibilityRole="button"
-                        accessibilityLabel={traces.hidden ? t('session.viewTraces') : t('session.hideTraces')}
-                    >
-                        {({ pressed }) => (
-                            <Text style={[styles.metaLabel, { opacity: pressed ? 0.5 : 1 }]}>
-                                {traces.hidden ? t('session.viewTraces') : t('session.hideTraces')}
-                            </Text>
-                        )}
-                    </Pressable>
-                )}
+                {traces && (() => {
+                    const { accessibilityLabel } = traceControlText(traces.hidden, traces.toolCount);
+                    return (
+                        <Pressable
+                            testID="agent-turn-traces"
+                            onPress={traces.onToggle}
+                            hitSlop={8}
+                            accessibilityRole="button"
+                            accessibilityLabel={accessibilityLabel}
+                            accessibilityState={{ expanded: !traces.hidden }}
+                        >
+                            {({ pressed }) => (
+                                <View style={{ opacity: pressed ? 0.5 : 1 }}>
+                                    <TraceControlContent hidden={traces.hidden} toolCount={traces.toolCount} />
+                                </View>
+                            )}
+                        </Pressable>
+                    );
+                })()}
                 {traces && <View style={styles.dot} />}
                 <Text style={styles.metaLabel}>{formatMessageTime(props.createdAt, undefined, t('time.yesterday'))}</Text>
             </View>
