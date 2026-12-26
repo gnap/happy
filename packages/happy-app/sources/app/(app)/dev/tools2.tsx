@@ -411,6 +411,18 @@ export function formatTime(date: Date): string {
             },
             children: []
         },
+        activitySpawned: {
+            name: 'Task',
+            callId: 'activity-spawn',
+            state: 'completed' as const,
+            input: { description: 'Explore the cache', subagent_type: 'Explore', prompt: 'Find the cache bug.' },
+            createdAt: Date.now() - 9000,
+            startedAt: Date.now() - 9000,
+            completedAt: Date.now() - 8000,
+            description: null,
+            result: 'Found it.',
+            children: []
+        },
         activityUnknown: {
             name: 'send_agent_message',
             callId: 'activity-unknown',
@@ -629,6 +641,7 @@ export function formatTime(date: Date): string {
                                 {renderExample('activitySearched', examples.activitySearched)}
                                 {renderExample('activityFetched', examples.activityFetched)}
                                 {renderExample('activityStopped', examples.activityStopped)}
+                                {renderExample('activitySpawned', examples.activitySpawned)}
                                 {renderExample('activityUnknown', examples.activityUnknown)}
                             </>
                         ) : null}

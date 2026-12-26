@@ -88,13 +88,17 @@ export const knownTools = {
     'Task': {
         title: (opts: { metadata: Metadata | null, tool: ToolCall }) => {
             const input = opts.tool.input as Record<string, unknown> | undefined;
-            const subagentType = input?.subagent_type;
-            if (subagentType && typeof subagentType === 'string' && subagentType.trim()) {
-                return subagentType;
-            }
+            // Official knownTitle names a task by the description its own arguments carry; the
+            // agent type is metadata, not the task's name.
             const description = input?.description;
             if (description && typeof description === 'string' && description.trim()) {
                 return description;
+            }
+            if (opts.tool.title?.trim()) return opts.tool.title.trim();
+            if (opts.tool.description?.trim()) return opts.tool.description.trim();
+            const subagentType = input?.subagent_type;
+            if (subagentType && typeof subagentType === 'string' && subagentType.trim()) {
+                return subagentType;
             }
             return t('tools.names.task');
         },
@@ -128,10 +132,15 @@ export const knownTools = {
     },
     'Agent': {
         title: (opts: { metadata: Metadata | null, tool: ToolCall }) => {
-            // Prefer top-level title/description from CLI envelope over raw args
+            // Prefer top-level title/description from CLI envelope over raw args; otherwise the
+            // task description names the delegated work, as official knownTitle does.
             if (opts.tool.title && opts.tool.title.trim()) return opts.tool.title;
             if (opts.tool.description && opts.tool.description.trim()) return opts.tool.description;
             const input = opts.tool.input as Record<string, unknown> | undefined;
+            const description = input?.description;
+            if (description && typeof description === 'string' && description.trim()) {
+                return description;
+            }
             const subagentType = input?.subagent_type;
             if (subagentType && typeof subagentType === 'string' && subagentType.trim()) {
                 return subagentType;

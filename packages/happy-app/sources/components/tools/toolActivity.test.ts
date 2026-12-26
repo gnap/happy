@@ -32,6 +32,11 @@ describe('toolActivity', () => {
         expect(toolActivityVerbKey('Grep', 'completed')).toBe('tools.activity.explored');
         expect(toolActivityVerbKey('create_agent', 'running')).toBe('tools.activity.spawning');
         expect(toolActivityVerbKey('create_agent', 'error')).toBe('tools.activity.failedToSpawn');
+        expect(toolActivityVerbKey('Task', 'running')).toBe('tools.activity.spawning');
+        expect(toolActivityVerbKey('Task', 'completed')).toBe('tools.activity.spawned');
+        expect(toolActivityVerbKey('Agent', 'error')).toBe('tools.activity.failedToSpawn');
+        expect(toolActivityVerbKey('Task', 'error', { stopped: true }))
+            .toBe('tools.activity.stoppedSpawning');
         expect(toolActivityVerbKey('mystery', 'completed')).toBe('tools.activity.used');
         // Stops describe what happened instead of claiming the tool's action.
         expect(toolActivityVerbKey('Read', 'error', { stopped: true })).toBe('tools.activity.stopped');

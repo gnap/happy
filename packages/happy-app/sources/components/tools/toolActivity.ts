@@ -28,7 +28,7 @@ export type ToolActivityVerbKey =
     | 'tools.activity.tool'
     | 'tools.activity.used';
 
-const SPAWN_TOOL = /^(create_agent|spawn_agent|create_subtask|create_task|create_bot)$/;
+const SPAWN_TOOL = /^(task|agent|create_agent|spawn_agent|create_subtask|create_task|create_bot)$/;
 const WAITING_TOOL = /^(wait|wait_until|wait_agent|wait_workflow|wait_for_workflow)$/;
 const TERMINAL_INPUT_TOOL = /stdin|terminal_?input|taskinput|^bashinput$|^send_command_input$/;
 const WEB_SEARCH_TOOL = /^(websearch|web_search|search|bedrock_web_search|claude_web_search|codex_web_search|gemini_web_search|grok_web_search|grok_x_search)$/;

@@ -641,6 +641,11 @@ tool-only turn 未保留最后 step、iOS settled turn 缺状态行/copy、trace
   `humanizeToolName`，无已知标题/描述的工具把 `send_agent_message` 显示为
   `Send agent message` 而不是 `Used send_agent_message`）。`/dev/tools2` Activity Verbs
   fixture 增加 unknown tool 行，Web/iOS 断言更新；截图已刷新。
+- 对齐 Task/Agent compact 行：把 `Task` / `Agent` 纳入 agent-spawn 动词族（`Spawning` /
+  `Spawned` / `Failed to spawn` / `Stopped spawning`），并让 `knownTools` 的标题优先使用任务
+  `input.description`（与官方 knownTitle 一致，subagent_type 只作回退），不再显示
+  `Used Explore`。`/dev/tools2` Activity Verbs fixture 增加 Task 行，Web/iOS 断言更新，
+  截图见 `.dev-loop/artifacts/tool-views-activity-verbs-lower-ios.png`。
 - 对齐 TodoWrite / ExitPlanMode 详情：此前 compact 行点击进入详情页时因
   `toolFullViewRegistry` 未注册而回退 raw JSON；现注册既有 `TodoView` /
   `ExitPlanToolView`，分别展示按状态着色的 ☑/☐ 清单（completed 删除线、in_progress 蓝色、

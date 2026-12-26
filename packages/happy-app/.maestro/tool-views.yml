@@ -41,6 +41,7 @@ appId: ${APP_ID}
       id: "dev-tool-activity-verbs"
     direction: UP
     timeout: 60000
+    centerElement: true
 - waitForAnimationToEnd
 - tapOn:
     id: "dev-tool-activity-verbs"
@@ -55,16 +56,55 @@ appId: ${APP_ID}
     id: "tool-call-activity-wait-still-glyph"
 - assertNotVisible:
     id: "tool-call-activity-wait-spinner"
+- takeScreenshot: "tool-views-activity-verbs"
+- scrollUntilVisible:
+    element:
+      id: "tool-call-activity-typed-verb"
+    direction: DOWN
+    timeout: 60000
+    centerElement: true
 - assertVisible:
     id: "tool-call-activity-typed-verb"
+- scrollUntilVisible:
+    element:
+      id: "tool-call-activity-searched-verb"
+    direction: DOWN
+    timeout: 60000
+    centerElement: true
 - assertVisible:
     id: "tool-call-activity-searched-verb"
+- scrollUntilVisible:
+    element:
+      id: "tool-call-activity-fetched-verb"
+    direction: DOWN
+    timeout: 60000
+    centerElement: true
 - assertVisible:
     id: "tool-call-activity-fetched-verb"
+- scrollUntilVisible:
+    element:
+      id: "tool-call-activity-stopped-verb"
+    direction: DOWN
+    timeout: 60000
+    centerElement: true
 - assertVisible:
     id: "tool-call-activity-stopped-verb"
 - assertVisible:
     id: "tool-call-activity-stopped-status-glyph"
+- scrollUntilVisible:
+    element:
+      id: "tool-call-activity-spawn-verb"
+    direction: DOWN
+    timeout: 60000
+    centerElement: true
+- assertVisible:
+    id: "tool-call-activity-spawn-verb"
+- scrollUntilVisible:
+    element:
+      id: "tool-call-activity-unknown-verb"
+    direction: DOWN
+    timeout: 60000
+    centerElement: true
 - assertVisible:
     id: "tool-call-activity-unknown-verb"
-- takeScreenshot: "tool-views-activity-verbs"
+- takeScreenshot: "tool-views-activity-verbs-lower"

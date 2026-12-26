@@ -2227,6 +2227,7 @@ test('compact tool activity verbs follow stopped, input, wait and web states', a
     const searched = page.getByTestId('tool-call-activity-searched');
     const fetched = page.getByTestId('tool-call-activity-fetched');
     const stopped = page.getByTestId('tool-call-activity-stopped');
+    const spawned = page.getByTestId('tool-call-activity-spawn');
     const unknown = page.getByTestId('tool-call-activity-unknown');
     await expect(wait).toContainText('Waiting');
     await expect(wait).toContainText('for 30 seconds');
@@ -2241,6 +2242,8 @@ test('compact tool activity verbs follow stopped, input, wait and web states', a
     await expect(stopped).toContainText('Stopped');
     await expect(stopped).toContainText('/demo/secret.txt');
     await expect(page.getByTestId('tool-call-activity-stopped-status-glyph')).toBeVisible();
+    await expect(spawned).toContainText('Spawned');
+    await expect(spawned).toContainText('Explore the cache');
     await expect(unknown).toContainText('Send agent message');
     await expect(unknown).not.toContainText('Used');
     await screenshot(page, 'activity-verbs');
