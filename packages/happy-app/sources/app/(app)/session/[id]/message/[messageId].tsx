@@ -2,6 +2,7 @@ import * as React from 'react';
 import { useLocalSearchParams, Stack, useRouter } from "expo-router";
 import { Text, View, ActivityIndicator } from "react-native";
 import { useMessage, useSession, useSessionMessages } from "@/sync/storage";
+import type { Session } from "@/sync/storageTypes";
 import { sync } from '@/sync/sync';
 import { Deferred } from "@/components/Deferred";
 import { CompactionFullView, CompactionStatusIndicator } from '@/components/tools/CompactionFullView';
@@ -101,7 +102,7 @@ export default React.memo(() => {
             {message && message.kind === 'tool-call' && message.tool && (
                 <Stack.Screen
                     options={{
-                        headerTitle: () => <ToolHeader tool={message.tool} />,
+                        headerTitle: () => <ToolHeader tool={message.tool} metadata={session.metadata} />,
                         headerRight: () => <ToolStatusIndicator tool={message.tool} />,
                         headerStyle: {
                             backgroundColor: theme.colors.header.background,
@@ -112,18 +113,18 @@ export default React.memo(() => {
                 />
             )}
             <Deferred>
-                <FullView message={message} sessionId={sessionId!} />
+                <FullView message={message} sessionId={sessionId!} metadata={session.metadata} />
             </Deferred>
         </>
     );
 });
 
-function FullView(props: { message: Message; sessionId: string }) {
+function FullView(props: { message: Message; sessionId: string; metadata: Session['metadata'] }) {
     const { theme } = useUnistyles();
     const styles = stylesheet;
     
     if (props.message.kind === 'tool-call') {
-        return <ToolFullView tool={props.message.tool} messages={props.message.children} sessionId={props.sessionId} messageId={props.message.id} />
+        return <ToolFullView tool={props.message.tool} metadata={props.metadata} messages={props.message.children} sessionId={props.sessionId} messageId={props.message.id} />
     }
     if (props.message.kind === 'agent-event' && props.message.event.type === 'compaction') {
         return <CompactionFullView event={props.message.event} />

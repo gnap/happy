@@ -2,21 +2,23 @@ import * as React from 'react';
 import { Text, View } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import { ToolCall } from '@/sync/typesMessage';
+import { Metadata } from '@/sync/storageTypes';
 import { knownTools } from '@/components/tools/knownTools';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 
 interface ToolHeaderProps {
     tool: ToolCall;
+    metadata?: Metadata | null;
 }
 
-export function ToolHeader({ tool }: ToolHeaderProps) {
+export function ToolHeader({ tool, metadata = null }: ToolHeaderProps) {
     const { theme } = useUnistyles();
     const knownTool = knownTools[tool.name as keyof typeof knownTools] as any;
 
     // Extract status first for Bash tool to potentially use as title
     let status: string | null = null;
     if (knownTool && typeof knownTool.extractStatus === 'function') {
-        const extractedStatus = knownTool.extractStatus({ tool, metadata: null });
+        const extractedStatus = knownTool.extractStatus({ tool, metadata });
         if (typeof extractedStatus === 'string' && extractedStatus) {
             status = extractedStatus;
         }
@@ -31,7 +33,7 @@ export function ToolHeader({ tool }: ToolHeaderProps) {
     let toolTitle = tool.title?.trim() || tool.description?.trim() || argTitle || argDescription || tool.name;
     if (knownTool?.title) {
         if (typeof knownTool.title === 'function') {
-            toolTitle = knownTool.title({ tool, metadata: null });
+            toolTitle = knownTool.title({ tool, metadata });
         } else {
             toolTitle = knownTool.title;
         }
@@ -42,7 +44,7 @@ export function ToolHeader({ tool }: ToolHeaderProps) {
     // Extract subtitle using the same logic as ToolView
     let subtitle = null;
     if (knownTool && typeof knownTool.extractSubtitle === 'function') {
-        const extractedSubtitle = knownTool.extractSubtitle({ tool, metadata: null });
+        const extractedSubtitle = knownTool.extractSubtitle({ tool, metadata });
         if (typeof extractedSubtitle === 'string' && extractedSubtitle) {
             subtitle = extractedSubtitle;
         }
@@ -53,10 +55,10 @@ export function ToolHeader({ tool }: ToolHeaderProps) {
             <View style={styles.titleContainer}>
                 <View style={styles.titleRow}>
                     {icon}
-                    <Text style={styles.title} numberOfLines={1}>{toolTitle}</Text>
+                    <Text testID="tool-header-title" style={styles.title} numberOfLines={1}>{toolTitle}</Text>
                 </View>
                 {subtitle && (
-                    <Text style={styles.subtitle} numberOfLines={1}>{subtitle}</Text>
+                    <Text testID="tool-header-subtitle" style={styles.subtitle} numberOfLines={1}>{subtitle}</Text>
                 )}
             </View>
         </View>

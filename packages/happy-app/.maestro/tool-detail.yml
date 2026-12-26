@@ -198,3 +198,19 @@ appId: ${APP_ID}
     timeout: 30000
 - waitForAnimationToEnd
 - takeScreenshot: "tool-detail-plan"
+- tapOn: "Back|返回"
+- scrollUntilVisible:
+    element:
+      id: "dev-tool-detail-read-root"
+    direction: UP
+    timeout: 60000
+- tapOn:
+    id: "dev-tool-detail-read-root"
+- extendedWaitUntil:
+    visible:
+      id: "read-tool-full"
+    timeout: 30000
+- waitForAnimationToEnd
+- assertVisible:
+    id: "read-tool-file"
+- takeScreenshot: "tool-detail-read-root"

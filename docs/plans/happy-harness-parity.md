@@ -641,6 +641,13 @@ tool-only turn 未保留最后 step、iOS settled turn 缺状态行/copy、trace
   `humanizeToolName`，无已知标题/描述的工具把 `send_agent_message` 显示为
   `Send agent message` 而不是 `Used send_agent_message`）。`/dev/tools2` Activity Verbs
   fixture 增加 unknown tool 行，Web/iOS 断言更新；截图已刷新。
+- 对齐工具详情页的 session root 路径：消息详情页把 `session.metadata` 传给 `ToolHeader`
+  与 `ToolFullView`，`ToolHeader` 接收 metadata 并用 `resolvePath` 显示相对 session root 的
+  Read/Edit 标题（seeded fixture 的 `/tmp/happy-dev-session/demo.ts` 显示为 `demo.ts`），
+  `ToolFullView` 的子视图同样拿到 metadata。新增 `/dev/tool-detail?kind=read-absolute&root=/demo`
+  fixture 与 `read-tool-file` 断言、`tool-header-title` testID，Web 既有 tool-row-detail 测试和
+  iOS `.maestro/tool-detail.yml` 覆盖，截图见
+  `.dev-loop/artifacts/tool-detail-read-root-ios.png`。
 - 对齐 Task/Agent compact 行：把 `Task` / `Agent` 纳入 agent-spawn 动词族（`Spawning` /
   `Spawned` / `Failed to spawn` / `Stopped spawning`），并让 `knownTools` 的标题优先使用任务
   `input.description`（与官方 knownTitle 一致，subagent_type 只作回退），不再显示

@@ -2171,6 +2171,7 @@ test('a tool row opens its diff detail', async ({ context, page }) => {
     // The row opens the message detail, whose Edit view is the full diff frame.
     const detail = page.getByTestId('diff-detail');
     await expect(detail).toBeVisible({ timeout: 30_000 });
+    await expect(page.getByTestId('tool-header-title')).toHaveText('demo.ts');
     const oldNumbers = page.locator('[data-testid^="diffview-old-"]');
     const newNumbers = page.locator('[data-testid^="diffview-new-"]');
     await expect(oldNumbers.first()).toBeVisible();
@@ -2278,6 +2279,10 @@ test('Read, Glob and Grep details show structured arguments and results', async 
     await expect(page.getByTestId('search-tool-found')).toContainText('src/a.ts:10:TODO first');
     await expect(page.getByTestId('search-tool-truncated')).toBeVisible();
     await screenshot(page, 'tool-detail-web-grep');
+
+    await page.goto('/dev/tool-detail?kind=read-absolute&root=/demo');
+    await expect(page.getByTestId('read-tool-full')).toBeVisible({ timeout: 60_000 });
+    await expect(page.getByTestId('read-tool-file')).toHaveText('Cache.swift');
 });
 
 test('TodoWrite and ExitPlanMode details render checklists and plans', async ({ context, page }) => {

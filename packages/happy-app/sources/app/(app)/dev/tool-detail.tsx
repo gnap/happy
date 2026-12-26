@@ -3,6 +3,7 @@ import { View } from 'react-native';
 import { Stack, useLocalSearchParams } from 'expo-router';
 import { ToolFullView } from '@/components/tools/ToolFullView';
 import type { ToolCall } from '@/sync/typesMessage';
+import type { Metadata } from '@/sync/storageTypes';
 
 const now = Date.now();
 
@@ -38,6 +39,24 @@ const fixtures: Record<string, ToolCall> = {
             text: '/demo/src/a.ts\n/demo/src/b.ts',
             numFiles: 2,
             files: ['/demo/src/a.ts', '/demo/src/b.ts'],
+            truncated: false,
+        },
+    },
+    'read-absolute': {
+        name: 'Read',
+        callId: 'fixture-read-absolute-1',
+        state: 'completed',
+        input: { file_path: '/demo/Cache.swift', offset: 1, limit: 2 },
+        createdAt: now - 3_000,
+        startedAt: now - 2_900,
+        completedAt: now - 2_000,
+        description: null,
+        result: {
+            path: '/demo/Cache.swift',
+            content: 'let cache = Cache()\nreturn cache.load()',
+            start_line: 1,
+            returned_lines: 2,
+            total_lines: 2,
             truncated: false,
         },
     },
@@ -200,13 +219,16 @@ const fixtures: Record<string, ToolCall> = {
 };
 
 export default React.memo(function ToolDetailFixture() {
-    const { kind = 'read' } = useLocalSearchParams<{ kind?: string }>();
+    const { kind = 'read', root } = useLocalSearchParams<{ kind?: string; root?: string }>();
     const tool = fixtures[typeof kind === 'string' ? kind : 'read'] ?? fixtures.read!;
+    const metadata = typeof root === 'string' && root.length > 0
+        ? ({ path: root, host: 'demo', flavor: 'claude' } as Metadata)
+        : null;
     return (
         <>
             <Stack.Screen options={{ headerTitle: `Tool Detail: ${String(kind)}` }} />
             <View testID={`tool-detail-fixture-${String(kind)}`} style={{ flex: 1 }}>
-                <ToolFullView tool={tool} messages={[]} />
+                <ToolFullView tool={tool} metadata={metadata} messages={[]} />
             </View>
         </>
     );

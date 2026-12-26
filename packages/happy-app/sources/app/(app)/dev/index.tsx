@@ -492,6 +492,13 @@ export default function DevScreen() {
                     testID="dev-tool-detail-read"
                 />
                 <Item
+                    title="Tool Detail: Read (session root)"
+                    subtitle="Absolute file path resolved against the session root"
+                    icon={<Ionicons name="document-text-outline" size={28} color="#007AFF" />}
+                    onPress={() => router.push('/dev/tool-detail?kind=read-absolute&root=/demo')}
+                    testID="dev-tool-detail-read-root"
+                />
+                <Item
                     title="Tool Detail: read_file"
                     subtitle="Legacy Happy Harness structured read"
                     icon={<Ionicons name="document-text-outline" size={28} color="#007AFF" />}
