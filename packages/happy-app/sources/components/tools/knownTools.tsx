@@ -47,6 +47,43 @@ const ICON_DESIGN = (size: number = 24, color: string = '#000') => <Ionicons nam
     const ICON_SCHEDULE = (size: number = 24, color: string = '#000') => <Ionicons name="time-outline" size={size} color={color} />;
     const ICON_MONITOR = (size: number = 24, color: string = '#000') => <Ionicons name="pulse-outline" size={size} color={color} />;
 
+const askUserQuestionConfig = {
+        title: (opts: { metadata: Metadata | null, tool: ToolCall }) => {
+            // Use first question header as title if available
+            if (opts.tool.input?.questions && Array.isArray(opts.tool.input.questions) && opts.tool.input.questions.length > 0) {
+                const firstQuestion = opts.tool.input.questions[0];
+                if (firstQuestion.header) {
+                    return firstQuestion.header;
+                }
+            }
+            return t('tools.names.question');
+        },
+        icon: ICON_QUESTION,
+        minimal: false,  // Always show expanded to display options
+        noStatus: true,
+        input: z.object({
+            questions: z.array(z.object({
+                question: z.string().describe('The question to ask'),
+                header: z.string().describe('Short label for the question'),
+                options: z.array(z.object({
+                    label: z.string().describe('Option label'),
+                    description: z.string().describe('Option description')
+                })).describe('Available choices'),
+                multiSelect: z.boolean().describe('Allow multiple selections')
+            })).describe('Questions to ask the user')
+        }).partial().passthrough(),
+        extractSubtitle: (opts: { metadata: Metadata | null, tool: ToolCall }) => {
+            if (opts.tool.input?.questions && Array.isArray(opts.tool.input.questions)) {
+                const count = opts.tool.input.questions.length;
+                if (count === 1) {
+                    return opts.tool.input.questions[0].question;
+                }
+                return t('tools.askUserQuestion.multipleQuestions', { count });
+            }
+            return null;
+        }
+    };
+
 export const knownTools = {
     'Task': {
         title: (opts: { metadata: Metadata | null, tool: ToolCall }) => {
@@ -1108,42 +1145,9 @@ export const knownTools = {
             return t('tools.desc.showingDiff');
         }
     },
-    'AskUserQuestion': {
-        title: (opts: { metadata: Metadata | null, tool: ToolCall }) => {
-            // Use first question header as title if available
-            if (opts.tool.input?.questions && Array.isArray(opts.tool.input.questions) && opts.tool.input.questions.length > 0) {
-                const firstQuestion = opts.tool.input.questions[0];
-                if (firstQuestion.header) {
-                    return firstQuestion.header;
-                }
-            }
-            return t('tools.names.question');
-        },
-        icon: ICON_QUESTION,
-        minimal: false,  // Always show expanded to display options
-        noStatus: true,
-        input: z.object({
-            questions: z.array(z.object({
-                question: z.string().describe('The question to ask'),
-                header: z.string().describe('Short label for the question'),
-                options: z.array(z.object({
-                    label: z.string().describe('Option label'),
-                    description: z.string().describe('Option description')
-                })).describe('Available choices'),
-                multiSelect: z.boolean().describe('Allow multiple selections')
-            })).describe('Questions to ask the user')
-        }).partial().passthrough(),
-        extractSubtitle: (opts: { metadata: Metadata | null, tool: ToolCall }) => {
-            if (opts.tool.input?.questions && Array.isArray(opts.tool.input.questions)) {
-                const count = opts.tool.input.questions.length;
-                if (count === 1) {
-                    return opts.tool.input.questions[0].question;
-                }
-                return t('tools.askUserQuestion.multipleQuestions', { count });
-            }
-            return null;
-        }
-    },
+    'AskUserQuestion': askUserQuestionConfig,
+    'request_user_input': askUserQuestionConfig,
+    'ask_user_question': askUserQuestionConfig,
     'Workflow': {
         title: (opts: { metadata: Metadata | null, tool: ToolCall }) => {
             const input = opts.tool.input as Record<string, unknown> | undefined;

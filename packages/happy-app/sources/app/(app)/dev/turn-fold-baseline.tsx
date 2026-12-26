@@ -25,6 +25,7 @@ import type { Session } from '@/sync/storageTypes';
  * - `anchor`: a tall transcript for holding the tapped trace control's place
  *   while a turn opens and folds.
  * - `configuration`: durable mode-change notices before the answer.
+ * - `question`: an answered request_user_input question alias stays unfolded.
  *
  * A development page, not a product surface.
  */
@@ -244,6 +245,43 @@ const configurationMessages: Message[] = [
     },
 ];
 
+/** AgentWire's request_user_input alias renders the question card and never folds away. */
+const questionMessages: Message[] = [
+    {
+        kind: 'agent-event', id: 'question-ready', createdAt: now - 5_000,
+        event: { type: 'ready' }, meta: { turnReason: 'completed' },
+    },
+    {
+        kind: 'tool-call', id: 'question-tool', localId: null, createdAt: now - 6_000,
+        tool: {
+            name: 'request_user_input',
+            callId: 'question-request-user-input',
+            state: 'completed',
+            input: {
+                questions: [{
+                    question: 'Pick a deployment',
+                    header: 'Deploy',
+                    options: [
+                        { label: 'Canary', description: 'Roll out to one machine first' },
+                        { label: 'Stable', description: 'Roll out everywhere' },
+                    ],
+                    multiSelect: false,
+                }],
+            },
+            createdAt: now - 6_000,
+            startedAt: now - 5_900,
+            completedAt: now - 5_000,
+            description: null,
+            result: { answers: { 'Pick a deployment': 'Canary' } },
+        },
+        children: [],
+    },
+    {
+        kind: 'user-text', id: 'question-user', localId: null, createdAt: now - 9_000,
+        text: 'Which rollout?',
+    },
+];
+
 export default React.memo(function TurnFoldBaselineDemo() {
     const { theme } = useUnistyles();
     const { state } = useLocalSearchParams<{ state?: string }>();
@@ -263,7 +301,9 @@ export default React.memo(function TurnFoldBaselineDemo() {
                                 ? anchorMessages
                                 : state === 'configuration'
                                     ? configurationMessages
-                                    : settledMessages),
+                                    : state === 'question'
+                                        ? questionMessages
+                                        : settledMessages),
         [state],
     );
     const sessionId = useDemoMessages(messages);
@@ -287,7 +327,9 @@ export default React.memo(function TurnFoldBaselineDemo() {
             }
             : state === 'configuration'
                 ? { path: '/demo', host: 'demo', flavor: 'happy-agent' }
-                : { path: '/demo', host: 'demo', flavor: 'claude' }) as Session['metadata'],
+                : state === 'question'
+                    ? { path: '/demo', host: 'demo', flavor: 'happy-agent' }
+                    : { path: '/demo', host: 'demo', flavor: 'claude' }) as Session['metadata'],
         metadataVersion: 0,
         agentState: null,
         agentStateVersion: 0,

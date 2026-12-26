@@ -949,6 +949,7 @@ const ChatListInternal = React.memo((props: {
                 if (node.kind === 'tool-call'
                     && (node.tool?.name === 'AskUserQuestion'
                         || node.tool?.name === 'request_user_input'
+                        || node.tool?.name === 'ask_user_question'
                         || node.tool?.name === 'create_agent'
                         || node.tool?.permission?.status === 'pending')) {
                     continue;

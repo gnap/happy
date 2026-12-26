@@ -67,6 +67,8 @@ export const toolViewRegistry: Record<string, ToolViewComponent> = {
     TaskCreate: TaskTrackerView,
     TaskUpdate: TaskTrackerView,
     AskUserQuestion: AskUserQuestionView,
+    request_user_input: AskUserQuestionView,
+    ask_user_question: AskUserQuestionView,
     Skill: SkillView,
     SendMessage: SendMessageView,
     ListAgents: ListAgentsView,
@@ -98,6 +100,8 @@ export const toolFullViewRegistry: Record<string, ToolViewComponent> = {
     // generic body would render the structured result as raw JSON (or, when the card reads as an
     // error, as "[object Object]").
     AskUserQuestion: AskUserQuestionView,
+    request_user_input: AskUserQuestionView,
+    ask_user_question: AskUserQuestionView,
     // Gemini
     edit: GeminiEditView,
     execute: GeminiExecuteView,

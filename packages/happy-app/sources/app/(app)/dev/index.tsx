@@ -403,6 +403,13 @@ export default function DevScreen() {
                     testID="dev-turn-fold-switch-failure"
                 />
                 <Item
+                    title="TurnFold Question Alias"
+                    subtitle="request_user_input renders and never folds"
+                    icon={<Ionicons name="layers-outline" size={28} color="#5856D6" />}
+                    onPress={() => router.push('/dev/turn-fold-baseline?state=question')}
+                    testID="dev-turn-fold-question"
+                />
+                <Item
                     title="TurnFold Configuration"
                     subtitle="Mode-change notices before the answer"
                     icon={<Ionicons name="layers-outline" size={28} color="#5856D6" />}

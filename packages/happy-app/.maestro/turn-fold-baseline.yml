@@ -263,3 +263,22 @@ appId: ${APP_ID}
 - assertVisible:
     id: "agent-configuration-configuration-event-permissions"
 - takeScreenshot: "turnfold-baseline-ios-configuration"
+# AgentWire's request_user_input alias renders the question card and stays visible.
+- tapOn: "Back|返回"
+- scrollUntilVisible:
+    element:
+      id: "dev-turn-fold-question"
+    direction: DOWN
+    timeout: 60000
+- tapOn:
+    id: "dev-turn-fold-question"
+- extendedWaitUntil:
+    visible:
+      id: "tool-call-question-request-user-input"
+    timeout: 30000
+- waitForAnimationToEnd
+- assertVisible:
+    id: "ask-user-question-answers"
+- assertVisible:
+    id: "ask-user-question-answer-0"
+- takeScreenshot: "turnfold-baseline-ios-question-alias"

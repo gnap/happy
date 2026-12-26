@@ -346,7 +346,7 @@ export const AskUserQuestionView = React.memo<ToolViewProps>(({ tool, sessionId,
         const unanswered = t('tools.askUserQuestion.notAnswered');
         return (
             <ToolSectionView>
-                <View style={styles.submittedContainer}>
+                <View testID="ask-user-question-answers" style={styles.submittedContainer}>
                     {questions.map((q, qIndex) => {
                         const selected = selections.get(qIndex);
                         const fromSelections = selected && Array.isArray(q.options)
@@ -360,7 +360,7 @@ export const AskUserQuestionView = React.memo<ToolViewProps>(({ tool, sessionId,
                         return (
                             <View key={qIndex} style={styles.submittedItem}>
                                 <Text style={styles.submittedHeader}>{q.header || q.question}:</Text>
-                                <Text style={[styles.submittedValue, labels.length === 0 && styles.submittedValueMuted]}>
+                                <Text testID={`ask-user-question-answer-${qIndex}`} style={[styles.submittedValue, labels.length === 0 && styles.submittedValueMuted]}>
                                     {labels.length > 0 ? labels.join(', ') : unanswered}
                                 </Text>
                             </View>

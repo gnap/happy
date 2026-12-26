@@ -1119,6 +1119,19 @@ test('configuration changes render as notices before the answer', async ({ conte
     await screenshot(page, 'turnfold-baseline-web-configuration');
 });
 
+test('request_user_input renders the question card without folding', async ({ context, page }) => {
+    await page.setViewportSize({ width: 1400, height: 900 });
+    await seedIsolatedAuth(context);
+    await page.goto('/dev/turn-fold-baseline?state=question');
+
+    const row = page.getByTestId('tool-call-question-request-user-input');
+    await expect(row).toBeVisible({ timeout: 60_000 });
+    await expect(row).toContainText('Deploy');
+    await expect(page.getByTestId('ask-user-question-answers')).toBeVisible();
+    await expect(page.getByTestId('ask-user-question-answer-0')).toHaveText('Canary');
+    await screenshot(page, 'turnfold-baseline-web-question-alias');
+});
+
 test('a finished turn still closes when a tool row is stuck running', async ({ context, page }) => {
     await seedIsolatedAuth(context);
     await page.goto('/dev/chat-turns?stale=1');

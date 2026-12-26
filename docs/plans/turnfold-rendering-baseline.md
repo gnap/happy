@@ -247,7 +247,7 @@ PATH="$JAVA_HOME/bin:$PATH" \
 | failure 保留与动作 | failure 永不折叠并在 status 前保留；retryable 在 composer 仍用失败模型时显示 Retry，换到另一模型显示 `Switch to <model> and continue`，context too long 显示 New chat；动作后显示 Retried/Switched/Handled | 同上，Retry 走 daemon `retryFailedTurn`，Switch 走 `switchAndContinue`，New chat 打开新会话 | failure 卡片保留；默认 `Retry` 重发失败 turn 起始 prompt，composer 已换模型时显示 `Switch to <model> and continue` 并按当前模型重发，context 溢出显示 `New chat` 并带 prompt/machine/path 跳转 `/new`；动作后本地记录 `Retried`/`Switched to X`/`Handled` | 同左 | 已映射 retry/switch/new-chat 与分辨率；legacy session protocol 无 retryFailedTurn/switchAndContinue RPC/resolution envelope，动作通过按当前 composer 模型重发 prompt 实现，resolution 仅本地持久化 |
 | tool section 汇总 | grouped：live 显示最新 call；ended 显示 kinds + duration；opened 逐条显示 | grouped 可选：live 最新 call / ended 汇总 `Read 4 · Edit 2 · …` | grouped live 只渲染最新调用；ended 多调用 run 只渲染 `kinds · duration` 汇总行；opened settled turn 不分组，逐条渲染 | 同左 | 已对齐严格 grouped / live / opened 语义 |
 | running turn | 不折叠，显示工作 | 不折叠，显示工作 | 不折叠，tool 可见 + live line | 不折叠，tool 可见 + live line | 一致 |
-| answered question | 永不折叠 | 保留 request | 保留 `AskUserQuestion` / `request_user_input` / `create_agent` / pending approval | 同上 | 基本一致 |
+| answered question | 永不折叠 | 保留 request | 保留 `AskUserQuestion` / `request_user_input` / `ask_user_question` / `create_agent` / pending approval | 同上 | 已对齐（三种 question 工具名共用同一卡片与保留规则） |
 | 打开/关闭滚动锚点 | 保持 | 保持，且不留底部空白 | 已实现：点击 trace 控制时记录其屏幕位置，行布局变化后按 measured delta 调整 inverted list offset；长 transcript Web 断言开/关后控制 y 误差 ≤1px | 同左（iOS hierarchy 实测开/关后控制 y 不变） | 已对齐可滚动 transcript 的折叠锚点；短于视口的 transcript 仍保持底部锚定 |
 
 ## 5. 验收结论与后续决策

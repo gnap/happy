@@ -593,6 +593,10 @@ tool-only turn 未保留最后 step、iOS settled turn 缺状态行/copy、trace
   随 reducer cache 序列化。新增 CLI mapper/integration 测试、App reducer/typesRaw/cache 测试与
   `/dev/streaming-fixture`，Web Playwright 与 iOS `.maestro/streaming-fixture.yml` 通过，截图见
   `.dev-loop/artifacts/streaming-fixture-{web,ios}.png`。
+- 对齐问题卡命名：`request_user_input` 与 `ask_user_question` 统一复用
+  `AskUserQuestionView` / knownTools / fold 保留语义；此前只有 `request_user_input` 在折叠判断中
+  出现，实际 ToolView 与 detail registry 未注册，导致视图缺失。新增 `/dev/turn-fold-baseline?state=question`
+  fixture、Web 测试与 iOS baseline 断言。
 - 对齐 configuration 变更通知：session protocol 新增 `configuration` 事件（`changes` 含
   `field` / `before` / `after`）；CLI `handleUserMessage` 在模型 / effort / 权限变化时、发送
   reply 前发出通知；App normalizer 归一化为 `agent-event`，`MessageView` 按编译进 metadata 的

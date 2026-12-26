@@ -142,7 +142,9 @@ export const ToolView = ((props: ToolViewProps) => {
     // tool's own screen behind a press. A pending approval and the question
     // form keep their own surface because they are asking, not reporting.
     const pendingApproval = tool.permission?.status === 'pending';
-    const isQuestion = tool.name === 'AskUserQuestion' || tool.name === 'request_user_input';
+    const isQuestion = tool.name === 'AskUserQuestion'
+        || tool.name === 'request_user_input'
+        || tool.name === 'ask_user_question';
     const isAttachment = tool.name === 'file';
     const isCompact = !pendingApproval && !isQuestion && !isAttachment;
 
@@ -178,7 +180,7 @@ export const ToolView = ((props: ToolViewProps) => {
     // shows it. If the card later reads as canceled/error (a restart racing the answer), the
     // result object must not also be shown as a failure line — `String(object)` is the
     // "[object Object]" that tells the reader nothing.
-    const answeredQuestion = tool.name === 'AskUserQuestion' && askUserQuestionAnswers(tool.result) !== null;
+    const answeredQuestion = isQuestion && askUserQuestionAnswers(tool.result) !== null;
     const errorText = tool.state === 'error' ? toolErrorMessage(tool.result) : null;
 
     // Check permission status first for denied/canceled states
@@ -290,6 +292,8 @@ export const ToolView = ((props: ToolViewProps) => {
                     // answer (a countdown), not a list of child calls. A card that hid it would
                     // leave the reader with a title and no idea when anything happens.
                     const drawsOwnContent = tool.name === 'AskUserQuestion'
+                        || tool.name === 'request_user_input'
+                        || tool.name === 'ask_user_question'
                         || tool.name === 'ListAgents'
                         || tool.name === 'ScheduleWakeup'
                         || tool.name === 'CronCreate'
@@ -343,7 +347,7 @@ export const ToolView = ((props: ToolViewProps) => {
 
             {/* Permission footer - always renders when permission exists to maintain consistent height */}
             {/* AskUserQuestion has its own Submit button UI - no permission footer needed */}
-            {tool.permission && sessionId && tool.name !== 'AskUserQuestion' && (
+            {tool.permission && sessionId && tool.name !== 'AskUserQuestion' && tool.name !== 'request_user_input' && tool.name !== 'ask_user_question' && (
                 <PermissionFooter permission={tool.permission} sessionId={sessionId} toolName={tool.name} toolInput={tool.input} metadata={props.metadata} />
             )}
         </View>
