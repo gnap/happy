@@ -5,7 +5,8 @@
 CLI commit `8f0cb84da`（feature/cursor-agent）、App commit `055131038`。
 2026-12-26 完成 Phase 4 的 Happy Harness 独立 Agent API/SSE 兼容层
 （daemon + relay，CLI/relay commits `bf968b795`、`977ec966e`，feature/cursor-agent）；
-并完成 Phase 5 中的真实反向代理、断线重连与版本混跑 SSE 回归。
+并完成 Phase 5 中的真实反向代理、断线重连、版本混跑 SSE 回归与
+vault profile live lane（真实 daemon + 本地 TLS relay + 加密 profile vault）。
 App 渲染/协议迁移与其他 Phase 5 验证项仍按后续排期。
 `@slopus/happy-agent-modules` 未发布，暂不引入；`@slopus/happy-providers` 升级评估后暂缓。**
 
@@ -397,9 +398,27 @@ location ~ "^/r/[0-9a-f]{32}/agentwire/" {
    `/agentwire/...` 流关闭 idle timeout，legacy 路由保持默认；`977ec966e` 增加 11s 空闲
    流回归测试。
 
+#### 已完成（2026-12-26）：vault profile live lane
+
+使用当前 `feature/cursor-agent` CLI bundle（`977ec966e` 后构建）、隔离 dev-loop
+server/account/CLI home、本地 HTTPS relay（自签证书，daemon/test 通过
+`NODE_EXTRA_CA_CERTS` 信任）与真实 `happy-agent` 会话补跑
+`happy-agent-live.test.ts > runs create_agent with a vault profile and uses its model`：
+
+- 隔离账户 settings 临时写入 2 个 profile（含 `Vault DeepSeek Pro`，模型
+  `deepseek-v4-pro`）；App 通过 relay hub 发现 daemon 的 vault public key，发布
+  `profiles=2` snapshot（relay log：`profile vault published v1 profiles=2 machines=1`）。
+- daemon 拉取并在内存解密 vault（daemon log：`[profile-vault] loaded version=1 profiles=2`）。
+- 主 Happy Harness 会话调用 `create_agent` 指定该 vault profile；子代理状态记录
+  `model=deepseek-v4-pro`，回复 `VAULT-PROFILE-OK`，主会话回复 `VAULT-PARENT-DONE`，
+  子代理卡片模型展示通过。
+- Playwright：**1 passed (6.1s)**；截图：
+  `.dev-loop/artifacts/happy-agent-live-vault-profile.png`（约 103 KiB）。
+- 测试后已归档两条 lane 会话、停止临时 daemon/relay/web/server，并恢复隔离账户原有
+  settings（profiles 恢复为 0）；稳定 daemon（55672/55673）与 Metro（8081）未受影响。
+
 其余 Phase 5 项仍待排期：
 
-- 补跑 vault profile live lane（需要隔离 relay/vault 配置）。
 - 增加 DeepSeek 真实模型的输出分布回归：统计 tool call 次数与最终 assistant 文本长度，
   对比新 prompt/tools 前后的变化。
 - 对比官方 iOS / Desktop 的 turn folding 截图，形成渲染验收基准。
