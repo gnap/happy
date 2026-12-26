@@ -470,6 +470,30 @@ export async function runHappyAgent(opts: RunHappyAgentOptions): Promise<void> {
             }, currentMessageOptions());
             return { success: true };
         });
+        target.rpcHandlerManager.registerHandler('switchAndContinue', async (params: unknown) => {
+            const resolution = parseFailureResolutionUpdate(params);
+            if (!resolution || resolution.action !== 'switched') throw new Error('Invalid switch request');
+            const raw = params as Record<string, unknown>;
+            const modelCode = typeof raw.modelCode === 'string' ? raw.modelCode.trim() : '';
+            await applyFailureResolution(target, resolution);
+            if (!harnessAgent) throw new Error('Agent is not ready');
+            if (modelCode.length > 0) {
+                const selected = selectHappyModelCode(runtime, modelCode, currentModelCode);
+                const requestedModel = resolveHappyHarnessModel(runtime, selected);
+                currentModel = requestedModel;
+                currentModelCode = selected;
+                void target.updateMetadata((currentMetadata) => ({
+                    ...currentMetadata,
+                    currentModelCode: selected,
+                    sessionModel: modelLabel(requestedModel),
+                })).catch((error) => logger.debug('[happy-agent] switch metadata update failed:', error));
+            }
+            await harnessAgent.send(agentSystemCtx, {
+                role: 'system',
+                content: [{ type: 'text', text: 'The previous turn failed. Continue the request on the selected model now.' }],
+            }, currentMessageOptions());
+            return { success: true };
+        });
         registerKillSessionHandler(target.rpcHandlerManager, async () => {
             triggerExit('kill');
             await handleAbort();

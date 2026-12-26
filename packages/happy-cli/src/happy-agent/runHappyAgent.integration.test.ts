@@ -684,6 +684,40 @@ describe('runHappyAgent integration', () => {
         expect(retryMessages.at(-1)?.role).toBe('system');
     });
 
+    it('switches models and continues a failed turn through session RPC without another prompt', async () => {
+        process.env.ANTHROPIC_DEFAULT_OPUS_MODEL = 'model-opus';
+        startAgent();
+        await waitForReady();
+        session.sendUserMessage({ type: 'text', text: 'fail once' }, { permissionMode: 'bypassPermissions' });
+        const started = Date.now();
+        while (!session.envelopes.some((envelope) =>
+            envelope.role === 'agent' && envelope.ev?.t === 'service' && envelope.ev.text.includes('provider refused'))) {
+            if (Date.now() - started > 5_000) throw new Error('failure service event did not arrive');
+            await new Promise((resolve) => setTimeout(resolve, 10));
+        }
+        const result = await session.rpcHandlerManager.handleRequest({
+            method: `${session.sessionId}:switchAndContinue`,
+            params: JSON.stringify({
+                messageId: 'failure-switch-rpc-1',
+                action: 'switched',
+                model: 'Opus',
+                modelCode: 'opus',
+            }),
+        });
+        expect(result).toEqual({ success: true });
+        await waitForText(session, 'fail once:model-opus');
+        expect(session.metadata.currentModelCode).toBe('opus');
+        expect(session.metadata.sessionModel).toBe('model-opus');
+        expect(session.metadata.failureResolutions?.['failure-switch-rpc-1']).toMatchObject({
+            action: 'switched',
+            model: 'Opus',
+            at: expect.any(Number),
+        });
+        expect(state.mainRequests).toHaveLength(2);
+        expect(state.mainRequests[1]?.model).toBe('model-opus');
+        expect(state.mainRequests[1]!.context.messages.filter((message) => message.role === 'user')).toHaveLength(1);
+    });
+
     it('keeps the selected abstract tier across profile switches and maps it through the new env', async () => {
         startAgent();
         await waitForReady();
