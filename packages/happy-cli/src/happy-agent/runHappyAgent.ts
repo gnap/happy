@@ -1191,6 +1191,34 @@ export async function runHappyAgent(opts: RunHappyAgentOptions): Promise<void> {
             ?? normalizeHappyAgentEffort(message.meta?.model)
             ?? runtime.defaultEffort;
         const permissionMode = toAgentPermissionMode(message.meta?.permissionMode);
+        const configurationChanges: Array<{
+            field: 'model' | 'effort' | 'permissions';
+            before: string;
+            after: string;
+        }> = [];
+        if (requestedModel !== currentModel) {
+            configurationChanges.push({
+                field: 'model',
+                before: modelLabel(currentModel),
+                after: modelLabel(requestedModel),
+            });
+        }
+        if (requestedEffort !== currentEffort) {
+            configurationChanges.push({
+                field: 'effort',
+                before: effortLabel(currentEffort),
+                after: effortLabel(requestedEffort),
+            });
+        }
+        const previousPermission = currentPermissionMode ?? 'auto';
+        const nextPermission = permissionMode ?? currentPermissionMode ?? 'auto';
+        if (nextPermission !== previousPermission) {
+            configurationChanges.push({
+                field: 'permissions',
+                before: toAppPermissionMode(previousPermission),
+                after: toAppPermissionMode(nextPermission),
+            });
+        }
 
         const modelChanged = requestedModel !== currentModel;
         const modelCodeChanged = selectedModelCode !== currentModelCode;
@@ -1227,6 +1255,7 @@ export async function runHappyAgent(opts: RunHappyAgentOptions): Promise<void> {
         };
         const queued = { role: 'user' as const, content: blocks };
         const steering = (message.meta as { steering?: boolean } | undefined)?.steering === true;
+        sendEnvelopes(mapper.configuration(configurationChanges));
         if (steering && harnessAgent.active) {
             await harnessAgent.steer(agentSystemCtx, queued, options);
         } else {

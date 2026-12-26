@@ -246,6 +246,23 @@ export const sessionSafeguardEventSchema = z.object({
   detail: z.string().optional(),
 });
 
+/**
+ * One durable execution-mode change a turn ran under, so the App can draw the
+ * same configuration notices desktop projects from AgentWire configuration blocks.
+ */
+export const sessionConfigurationChangeSchema = z.object({
+  field: z.enum(['model', 'effort', 'permissions', 'provider', 'account', 'speed']),
+  before: z.string().optional(),
+  after: z.string().optional(),
+});
+export type SessionConfigurationChange = z.infer<typeof sessionConfigurationChangeSchema>;
+
+export const sessionConfigurationEventSchema = z.object({
+  t: z.literal('configuration'),
+  changes: z.array(sessionConfigurationChangeSchema).min(1),
+});
+export type SessionConfigurationEvent = z.infer<typeof sessionConfigurationEventSchema>;
+
 export const sessionEventSchema = z.discriminatedUnion('t', [
   sessionTextEventSchema,
   sessionServiceMessageEventSchema,
@@ -261,6 +278,7 @@ export const sessionEventSchema = z.discriminatedUnion('t', [
   sessionPermissionRequestEventSchema,
   sessionGoalStatusEventSchema,
   sessionSafeguardEventSchema,
+  sessionConfigurationEventSchema,
 ]);
 
 export type SessionEvent = z.infer<typeof sessionEventSchema>;

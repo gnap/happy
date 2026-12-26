@@ -549,6 +549,28 @@ describe('runHappyAgent integration', () => {
         expect(textEnvelopes.some((event) => event.reset === true)).toBe(false);
     });
 
+    it('emits configuration changes before the reply when a message changes mode', async () => {
+        process.env.ANTHROPIC_DEFAULT_SONNET_MODEL = 'model-sonnet';
+        startAgent();
+        await waitForReady();
+        session.sendUserMessage({ type: 'text', text: 'switch modes' }, {
+            model: 'sonnet',
+            effort: 'high',
+            permissionMode: 'bypassPermissions',
+        });
+        await waitForText(session, 'switch modes:model-sonnet');
+        const configuration = session.envelopes.find((envelope) => envelope.role === 'agent' && envelope.ev?.t === 'configuration');
+        expect(configuration?.ev.changes).toEqual([
+            { field: 'model', before: 'model-a', after: 'model-sonnet' },
+            { field: 'effort', before: 'Medium', after: 'High' },
+            { field: 'permissions', before: 'default', after: 'bypassPermissions' },
+        ]);
+        const configIndex = session.envelopes.indexOf(configuration);
+        const textIndex = session.envelopes.findIndex((envelope) => envelope.ev?.t === 'text');
+        expect(configIndex).toBeGreaterThanOrEqual(0);
+        expect(configIndex).toBeLessThan(textIndex);
+    });
+
     it('keeps the selected abstract tier across profile switches and maps it through the new env', async () => {
         startAgent();
         await waitForReady();

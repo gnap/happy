@@ -1,5 +1,5 @@
 import { createId } from '@paralleldrive/cuid2';
-import { createEnvelope, type SessionEnvelope, type SessionTurnEndReason, type SessionTurnEndStatus } from '@slopus/happy-wire';
+import { createEnvelope, type SessionConfigurationChange, type SessionEnvelope, type SessionTurnEndReason, type SessionTurnEndStatus } from '@slopus/happy-wire';
 import type { SessionEvent, SessionOutputBlock, SessionTokens } from '@slopus/happy-providers';
 
 const MAX_PREFLIGHT_ARGUMENT_LENGTH = 2000;
@@ -394,6 +394,18 @@ export class HappyHarnessSessionMapper {
             return [];
         }
         return [];
+    }
+
+    /** Emit the durable mode changes a turn ran under, before its reply starts. */
+    configuration(changes: readonly SessionConfigurationChange[]): SessionEnvelope[] {
+        if (changes.length === 0) {
+            return [];
+        }
+        const when = this.whenTurnStarted();
+        return [createEnvelope('agent', {
+            t: 'configuration',
+            changes: [...changes],
+        }, when ?? { time: this.nextTime() })];
     }
 
     /** Emit the result half of a client-owned tool call once Base has committed it. */

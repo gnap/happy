@@ -150,6 +150,22 @@ describe('HappyHarnessSessionMapper', () => {
         });
     });
 
+    it('emits configuration changes as one envelope', () => {
+        const mapper = new HappyHarnessSessionMapper();
+        const envelopes = mapper.configuration([
+            { field: 'model', before: 'Sonnet', after: 'Opus' },
+            { field: 'permissions', before: 'default', after: 'bypassPermissions' },
+        ]);
+        expect(envelopes).toHaveLength(1);
+        expect(envelopes[0]?.ev).toEqual({
+            t: 'configuration',
+            changes: [
+                { field: 'model', before: 'Sonnet', after: 'Opus' },
+                { field: 'permissions', before: 'default', after: 'bypassPermissions' },
+            ],
+        });
+    });
+
     it('emits a service Error message when a provider turn fails', () => {
         const mapper = new HappyHarnessSessionMapper();
         mapper.startTurn();
