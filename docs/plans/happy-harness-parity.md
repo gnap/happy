@@ -9,8 +9,8 @@ CLI commit `8f0cb84da`（feature/cursor-agent）、App commit `055131038`。
 vault profile live lane（真实 daemon + 本地 TLS relay + 加密 profile vault）、
 DeepSeek 真实模型输出分布回归，以及 iOS/Desktop TurnFold 渲染验收基准；
 并已按该基准完成 trace 控制（`View traces, N tools` + 首个可见 agent 行）、
-tool-only last-step anchor，以及 iOS 中间 assistant 文本折叠（按平台决定：iOS 折叠、
-Web/Desktop 保留）对齐。
+tool-only last-step anchor、iOS 中间 assistant 文本折叠（按平台决定：iOS 折叠、
+Web/Desktop 保留）以及 file_diff 统一折叠策略。
 App 渲染/协议迁移与其他 Phase 5 验证项仍按后续排期。
 `@slopus/happy-agent-modules` 未发布，暂不引入；`@slopus/happy-providers` 升级评估后暂缓。**
 
@@ -497,7 +497,11 @@ tool-only turn 未保留最后 step、iOS settled turn 缺状态行/copy、trace
 - 随后决定并对齐 iOS 中间 assistant 文本：iOS 跟随官方 iOS，closed 折叠中间回复、只保留
   最终回答（trace 控制回到最终回答前）；Web/Desktop 跟随官方 Desktop，保留全部 agent
   回复。iOS baseline flow 已断言 closed 隐藏中间文本、open 恢复，截图已刷新。
-- 仍未完成：`file_diff` 折叠策略、token 总数统计、官方 iOS failure 保留与 tool section 汇总。
+- 决定 `file_diff` 策略：统一折叠（对齐官方 Desktop 与官方 iOS 默认 grouped
+  `groupsToolCalls = true`）；当前无 ungrouped 模式，不单独保留 Edit；Web/iOS baseline
+  断言 closed 时 Edit 不可见、open 恢复。
+- 仍未完成：token 总数统计、官方 iOS failure 保留与 tool section 汇总、未来 ungrouped 模式
+  下的 `file_diff` 保留。
 
 其余 Phase 5 项暂无待排期条目。
 

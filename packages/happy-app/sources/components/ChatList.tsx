@@ -734,6 +734,9 @@ const ChatListInternal = React.memo((props: {
             // tool calls, task clusters and intermediate assistant prose
             // (all replies but the final answer). Desktop keeps the prose;
             // the iOS branch is the only one that reaches this pass.
+            // File edits fold with that work too: this matches Desktop and
+            // iOS's default grouped tool calls (only an ungrouped iOS mode
+            // would leave a file_diff result standing on its own).
             const hidden: number[] = [];
             const retainedStepId = retainedStepByTurn.get(anchorId);
             for (let offset = 0; offset < replies.length; offset++) {

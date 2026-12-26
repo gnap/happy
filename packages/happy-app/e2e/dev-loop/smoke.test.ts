@@ -843,6 +843,8 @@ test('turn fold baseline matches the settled-turn rendering contract', async ({ 
     for (const block of [user, inspect, final, summary]) {
         await expect(block).toBeVisible();
     }
+    // All three calls fold, including the Edit (file_diff); only the
+    // expanded trace brings the diff back.
     await expect(page.getByTestId('tool-call-baseline-t1')).toHaveCount(0);
     await expect(page.getByTestId('tool-call-baseline-t2')).toHaveCount(0);
     await expect(page.getByTestId('tool-call-baseline-t3')).toHaveCount(0);

@@ -8,6 +8,8 @@
 trace 控制挂在它之前，其余工具仍折叠；展开恢复完整工具运行。
 同日决定并对齐 iOS 中间 assistant 文本：iOS 遵循官方 iOS，closed 折叠中间回复、只保留最终
 回答（trace 控制因此落在最终回答前）；Web/Desktop 遵循官方 Desktop，保留全部 agent 回复。
+另决定 `file_diff` 与其他工具一起折叠：对齐官方 Desktop 与官方 iOS 默认 grouped 模式，
+当前 App 没有 ungrouped 模式，不单独把 Edit 留在 closed 视图里。
 其余差异仍按后续排期；本文既是当前验收基准，也是后续对齐官方 `TurnFold` 的差异清单。**
 
 相关文档：`docs/plans/happy-harness-parity.md`、`docs/upstream-visual-reference.md`、
@@ -71,9 +73,11 @@ UI：`packages/happy-desktop-ui/src/ConversationTraceFolding.test.tsx`、
 1. **中间 assistant 文本**（**已决定，2026-12-26**）：官方 iOS `TurnFold` 默认隐藏中间
    `.agent`，只留最终回答；官方 Desktop 当前源码保留每一条 agent 回复。当前 App 按平台分别
    跟随：iOS 折叠，Web/Desktop 保留。
-2. **file edit 折叠**：官方 iOS ungrouped 保留 `file_diff`（`tool.isResult`），官方 iOS
-   grouped / `HostedAgentTurnsTests` 会把它折叠；官方 Desktop 明确把 `file_diff` 当 step 折叠。
-   当前 App 仍统一折叠，待决策。
+2. **file edit 折叠**（**已决定，2026-12-26**）：官方 iOS ungrouped 保留 `file_diff`
+   （`tool.isResult`），官方 iOS grouped / `HostedAgentTurnsTests` 会把它折叠；官方 Desktop
+   明确把 `file_diff` 当 step 折叠。当前 App 采用**统一折叠**：对齐官方 Desktop 与官方 iOS
+   默认 grouped（`groupsToolCalls` 默认 true）；只有未来增加 iOS ungrouped 模式时才需要让
+   `file_diff` 独立保留。
 3. **trace 控制位置**：iOS closed 在最终回答前，open 在首个 step 前；Desktop 跟随首个
    agent-owned 行的 meta。当前 App 以“首个可见 agent 行”统一实现，并随 iOS prose 折叠
    自然得到与官方 iOS closed 一致的 answer-anchor。
@@ -88,7 +92,7 @@ fixture 把上游 `AgentTurnsTests` 的条目形状映射到当前 session envel
 
 | case | 内容 | 固定预期 |
 |---|---|---|
-| `settled`（默认） | `Fix the failing cache test.` → Bash `npm test` → 中间文本 `Looking at the cache first.` → Edit `Cache.swift` → Read `CacheTests.swift` → 最终回答 `The cache test passes now.` → completed 12s | closed/ open / 顺序 / 折叠范围 / status / copy |
+| `settled`（默认） | `Fix the failing cache test.` → Bash `npm test` → 中间文本 `Looking at the cache first.` → Edit `Cache.swift` → Read `CacheTests.swift` → 最终回答 `The cache test passes now.` → completed 12s | closed/ open / 顺序 / 折叠范围 / status / copy；Edit（file_diff）在 closed 随工具折叠，open 恢复 |
 | `tool-only` | `Run the checks.` → Bash + Read → completed 4s，无最终回答 | closed 保留最后的 Read step，Bash 隐藏；open 恢复两者；无可复制文本 |
 | `running` | `Run the tests while I watch.` → 正在运行的 Bash `npm test` | 不折叠、保留 running tool、live line |
 | `plain` | `Is CI green?` → 单条回答 → completed 4s，无工具 | 无 trace 控制 |
@@ -190,7 +194,7 @@ PATH="$JAVA_HOME/bin:$PATH" \
 |---|---|---|---|---|---|
 | closed 隐藏 tool work | 是 | 是 | 是 | 是 | 一致 |
 | closed 中间 assistant 文本 | **隐藏**（只留最终回答） | **保留全部回复** | 保留全部回复 | 隐藏（只留最终回答） | 已按平台决定并对齐（iOS 跟官方 iOS，Web/Desktop 跟官方 Desktop） |
-| file edit 折叠 | ungrouped 保留；grouped 折叠 | 折叠 | 折叠（普通 tool） | 折叠（普通 tool） | 需按平台决定 |
+| file edit 折叠 | ungrouped 保留；grouped 折叠 | 折叠 | 折叠（含 Edit/file_diff） | 折叠（含 Edit/file_diff） | 已决定统一折叠（官方 Desktop + iOS 默认 grouped）；无 ungrouped 模式 |
 | trace 控制文案 | `View traces` + `N tools` | `View traces` + `N tools · X tokens` | `View traces` + `N tools`（无 token 统计） | `View traces` + `N tools` | 已对齐文案/数量；session envelope 暂无 token 总数 |
 | trace 控制位置（closed） | 最终回答之前 | 首个 agent-owned 行 meta | 首个可见 agent-owned 行上方（中间 prose 保留） | 最终回答之前（中间 prose 折叠后首个可见行即最终回答） | 双端均已对齐 |
 | trace 控制位置（open） | 首个 step 之前 | 首个 agent-owned 行 | 首个可见 agent-owned 行上方（tool-first 时即首个 tool 前） | 同左 | tool-first 场景对齐 |
@@ -223,11 +227,19 @@ PATH="$JAVA_HOME/bin:$PATH" \
 - 结果是 iOS closed 的 trace 控制自然落在最终回答之前，与官方 iOS 的 answer-anchor 一致；
   Web/Desktop 的 trace 控制仍落在首个可见 agent 回复（中间 prose）上方。
 
+`file_diff` 的决定（2026-12-26）：
+
+- **统一折叠**，不因工具名/输入是 Edit/Write/apply_patch 而在 closed 时单独保留。
+- 依据：官方 Desktop 明确把 `file_diff` 当 step 折叠；官方 iOS 默认 `groupsToolCalls = true`
+  的 grouped 路径也会把 file_diff 折叠，只有非默认 ungrouped 才保留。
+- 当前 App 的 `tool-run` 就是 grouped 语义，且没有 ungrouped 设置；若未来增加
+  Appearance 级 “Group tool calls” 开关，再在 ungrouped 模式下把 `file_diff` 作为 result 保留。
+- 基线断言：closed 时 `tool-call-baseline-t2`（Edit `Cache.swift`）不可见，open 后恢复。
+
 剩余差异：
 
-1. **file edit 结果**：决定 `Edit` / `file_diff` 是否像官方 iOS ungrouped 一样保留，还是像
-   Desktop / iOS grouped 一样折叠。
-2. **trace 统计 token 总量**：官方 Desktop 还显示 token 统计；当前 session envelope 没有
+1. **trace 统计 token 总量**：官方 Desktop 还显示 token 统计；当前 session envelope 没有
    对应 turn token 总数，需先决定是否从 session usage 汇总。
-3. **失败/工具 section 汇总**：官方 iOS tool-only 保留 failure，官方 ToolSections 对多个
+2. **失败/工具 section 汇总**：官方 iOS tool-only 保留 failure，官方 ToolSections 对多个
    tool 调用有 section 汇总行；当前 App 使用 `tool-run` 原始行展示，failure 卡片尚未映射。
+3. **ungrouped 模式**：若未来增加分组开关，需要按官方 iOS ungrouped 保留 `file_diff`。
