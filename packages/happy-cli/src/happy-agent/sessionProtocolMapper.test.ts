@@ -111,6 +111,45 @@ describe('HappyHarnessSessionMapper', () => {
         expect(flushed[0]).toMatchObject({ subagent, taskCall: 'call-parent', ev: { t: 'text', text: 'child' } });
     });
 
+    it('emits a service Error message when a provider turn fails', () => {
+        const mapper = new HappyHarnessSessionMapper();
+        mapper.startTurn();
+        mapper.mapEvent({ type: 'text_delta', delta: 'partial answer' });
+        const envelopes = mapper.mapEvent({
+            type: 'done',
+            state: 'error',
+            kind: 'unknown',
+            message: 'provider refused the request',
+        });
+        expect(envelopes.map((envelope) => envelope.ev)).toEqual([
+            { t: 'text', text: 'partial answer' },
+            { t: 'service', text: 'Error: provider refused the request' },
+        ]);
+    });
+
+    it('uses the context-overflow wording the App maps to New chat', () => {
+        const mapper = new HappyHarnessSessionMapper();
+        mapper.startTurn();
+        const envelopes = mapper.mapEvent({
+            type: 'done',
+            state: 'error',
+            kind: 'context_overflow',
+            message: 'prompt exceeds window',
+        });
+        expect(envelopes.map((envelope) => envelope.ev)).toEqual([
+            {
+                t: 'service',
+                text: 'Error: This conversation is too long for the selected model, even after a reset.',
+            },
+        ]);
+    });
+
+    it('does not emit a failure message for a cancelled turn', () => {
+        const mapper = new HappyHarnessSessionMapper();
+        mapper.startTurn();
+        expect(mapper.mapEvent({ type: 'done', state: 'cancelled' })).toEqual([]);
+    });
+
     it('ends an open turn as failed when settlement reports an error', () => {
         const mapper = new HappyHarnessSessionMapper();
         mapper.startTurn();

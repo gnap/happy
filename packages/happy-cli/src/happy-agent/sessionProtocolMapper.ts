@@ -10,6 +10,22 @@ function oneLine(value: string): string {
 }
 
 /**
+ * The legacy session protocol has no typed failure field, so a provider error reaches
+ * the App as a service `Error:` message. Keep the context-overflow wording in the
+ * class the App recognizes as non-retryable ("New chat" instead of "Retry").
+ */
+function happyErrorText(event: Extract<SessionEvent, { type: 'done'; state: 'error' }>): string {
+    if (event.kind === 'context_overflow') {
+        return 'Error: This conversation is too long for the selected model, even after a reset.';
+    }
+    const message = event.message.trim();
+    if (!message) {
+        return 'Error: The model request failed.';
+    }
+    return /^Error:/i.test(message) ? message : `Error: ${message}`;
+}
+
+/**
  * The one-line title a tool card shows. Happy Agent's tools name their subject in an argument
  * (`command`, `path`, `pattern`, or the sub-agent description) rather than in a description
  * field, so the bare tool name is not enough for a reader.
@@ -265,7 +281,18 @@ export class HappyHarnessSessionMapper {
             ];
         }
         if (event.type === 'done') {
-            if (event.state !== 'cancelled' && event.state !== 'error') {
+            if (event.state === 'error') {
+                const flushed = this.flush();
+                const when = this.whenTurnStarted();
+                if (when === null) {
+                    return flushed;
+                }
+                return [
+                    ...flushed,
+                    createEnvelope('agent', { t: 'service', text: happyErrorText(event) }, when),
+                ];
+            }
+            if (event.state !== 'cancelled') {
                 this.noteInferenceTokens(event.tokens);
             }
             return [];
