@@ -40,6 +40,9 @@ describe('legacy failure actions', () => {
         expect(failureActionForMessage('Error: test runner crashed')).toBe('retry');
         expect(failureActionForMessage('Error: This conversation is too long for model-x, even after a reset.')).toBe('newChat');
         expect(failureActionForMessage('Error: maximum context length exceeded')).toBe('newChat');
+        expect(failureActionForMessage('Error: provider failed', { kind: 'context_too_long', retryable: false })).toBe('newChat');
+        expect(failureActionForMessage('Error: provider failed', { kind: 'context_overflow', retryable: false })).toBe('newChat');
+        expect(failureActionForMessage('Error: provider failed', { kind: 'network', retryable: true })).toBe('retry');
     });
 
     it('builds new-chat params with the prompt and session target', () => {

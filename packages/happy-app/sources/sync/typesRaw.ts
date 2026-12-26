@@ -70,12 +70,27 @@ function isSessionProtocolSendEnabled(): boolean {
     }
 }
 
+/**
+ * Structured failure details attached to a session service `Error:` message.
+ *
+ * Optional so legacy envelopes still parse; Happy Harness fills it from the provider's terminal
+ * error so the App can classify Retry / New chat (and later Switch) without guessing from text.
+ */
+const agentEventFailureSchema = z.object({
+    kind: z.string().optional(),
+    retryable: z.boolean().optional(),
+    providerId: z.string().optional(),
+    modelId: z.string().optional(),
+}).partial().passthrough();
+export type AgentEventFailure = z.infer<typeof agentEventFailureSchema>;
+
 const agentEventSchema = z.discriminatedUnion('type', [z.object({
     type: z.literal('switch'),
     mode: z.enum(['local', 'remote'])
 }), z.object({
     type: z.literal('message'),
     message: z.string(),
+    failure: agentEventFailureSchema.optional(),
 }), z.object({
     type: z.literal('limit-reached'),
     endsAt: z.number(),
@@ -128,6 +143,7 @@ const sessionTextEventSchema = z.object({
 const sessionServiceMessageEventSchema = z.object({
     t: z.literal('service'),
     text: z.string(),
+    failure: agentEventFailureSchema.optional(),
 });
 
 const sessionToolCallStartEventSchema = z.object({
@@ -1016,7 +1032,11 @@ function normalizeSessionEnvelopeContent(
                 createdAt: messageCreatedAt,
                 role: 'event',
                 isSidechain: false,
-                content: { type: 'message', message: envelope.ev.text },
+                content: {
+                    type: 'message',
+                    message: envelope.ev.text,
+                    ...(envelope.ev.failure ? { failure: envelope.ev.failure } : {}),
+                },
                 meta
             } satisfies NormalizedMessage;
         }

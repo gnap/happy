@@ -470,7 +470,9 @@ function AgentEventBlock(props: {
   const failureText = props.event.type === 'message' && isFailureMessageText(props.event.message)
     ? props.event.message
     : null;
-  const actionKind = failureText !== null ? failureActionForMessage(failureText) : 'retry';
+  const actionKind = failureText !== null
+    ? failureActionForMessage(failureText, props.event.type === 'message' ? props.event.failure : undefined)
+    : 'retry';
   const [resolution, setResolution] = React.useState<FailureResolution | undefined>(() =>
     failureText !== null ? getFailureResolution(props.sessionId, props.messageId) : undefined);
   const onFailureAction = failureText === null

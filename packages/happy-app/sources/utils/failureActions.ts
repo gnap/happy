@@ -1,4 +1,5 @@
 import type { UserTextMessage } from '@/sync/typesMessage';
+import type { AgentEventFailure } from '@/sync/typesRaw';
 import { loadFailureResolutions, saveFailureResolutions } from '@/sync/persistence';
 
 export type FailureActionKind = 'retry' | 'newChat';
@@ -15,7 +16,10 @@ export function isFailureMessageText(text: string): boolean {
  * which offers "New chat" instead of "Retry"; recognize its usual wordings at
  * this external-protocol boundary and default everything else to retry.
  */
-export function failureActionForMessage(text: string): FailureActionKind {
+export function failureActionForMessage(text: string, failure?: AgentEventFailure): FailureActionKind {
+    if (failure?.kind === 'context_too_long' || failure?.kind === 'context_overflow') {
+        return 'newChat';
+    }
     const contextTooLong =
         /conversation[^.\n]*too long/i.test(text)
         || /context[^.\n]*(too long|length|limit|window|exceed)/i.test(text)

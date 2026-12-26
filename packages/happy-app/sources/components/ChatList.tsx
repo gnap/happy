@@ -1137,7 +1137,7 @@ const ChatListInternal = React.memo((props: {
             // Legacy failure text decides Retry vs New chat; a retry needs the
             // turn's opening prompt to send again, while New chat can always
             // open a fresh session.
-            const actionKind = failureActionForMessage(item.event.message);
+            const actionKind = failureActionForMessage(item.event.message, item.event.failure);
             return (
                 <MessageView
                     message={item}
