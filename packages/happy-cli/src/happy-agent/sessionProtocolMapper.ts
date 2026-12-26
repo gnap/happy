@@ -25,6 +25,28 @@ function happyErrorText(event: Extract<SessionEvent, { type: 'done'; state: 'err
     return /^Error:/i.test(message) ? message : `Error: ${message}`;
 }
 
+export type HappyHarnessFailureContext = {
+    providerId?: string;
+    modelId?: string;
+};
+
+function happyFailure(
+    event: Extract<SessionEvent, { type: 'done'; state: 'error' }>,
+    context: HappyHarnessFailureContext,
+): {
+    kind: string;
+    retryable: boolean;
+    providerId?: string;
+    modelId?: string;
+} {
+    return {
+        kind: event.kind === 'context_overflow' ? 'context_too_long' : event.kind,
+        retryable: event.kind !== 'context_overflow',
+        ...(context.providerId ? { providerId: context.providerId } : {}),
+        ...(context.modelId ? { modelId: context.modelId } : {}),
+    };
+}
+
 /**
  * The one-line title a tool card shows. Happy Agent's tools name their subject in an argument
  * (`command`, `path`, `pattern`, or the sub-agent description) rather than in a description
@@ -206,7 +228,7 @@ export class HappyHarnessSessionMapper {
         return this.flush();
     }
 
-    mapEvent(event: SessionEvent): SessionEnvelope[] {
+    mapEvent(event: SessionEvent, failureContext: HappyHarnessFailureContext = {}): SessionEnvelope[] {
         if (event.type === 'text_delta') {
             if (event.delta.length > 0) {
                 this.outputText += event.delta;
@@ -289,7 +311,11 @@ export class HappyHarnessSessionMapper {
                 }
                 return [
                     ...flushed,
-                    createEnvelope('agent', { t: 'service', text: happyErrorText(event) }, when),
+                    createEnvelope('agent', {
+                        t: 'service',
+                        text: happyErrorText(event),
+                        failure: happyFailure(event, failureContext),
+                    }, when),
                 ];
             }
             if (event.state !== 'cancelled') {

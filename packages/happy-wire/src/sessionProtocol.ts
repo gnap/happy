@@ -10,9 +10,18 @@ export const sessionTextEventSchema = z.object({
   thinking: z.boolean().optional(),
 });
 
+/** Optional structured failure details beside a service `Error:` message (Happy Harness today). */
+export const sessionServiceFailureSchema = z.object({
+  kind: z.string().optional(),
+  retryable: z.boolean().optional(),
+  providerId: z.string().optional(),
+  modelId: z.string().optional(),
+}).partial().passthrough();
+
 export const sessionServiceMessageEventSchema = z.object({
   t: z.literal('service'),
   text: z.string(),
+  failure: sessionServiceFailureSchema.optional(),
 });
 
 export const sessionToolCallStartEventSchema = z.object({

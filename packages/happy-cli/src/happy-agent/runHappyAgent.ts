@@ -583,7 +583,10 @@ export async function runHappyAgent(opts: RunHappyAgentOptions): Promise<void> {
                 if (route.child && event.type === 'text_delta') {
                     route.child.text += event.delta;
                 }
-                sendEnvelopes(route.target.mapEvent(event));
+                sendEnvelopes(route.target.mapEvent(event, {
+                    providerId: scope.agent.provider,
+                    modelId: scope.agent.model,
+                }));
             },
             messageAccepted: (_hookCtx, _scope, accepted) => {
                 const msgId = accepted.metadata?.bridgeTurnMsgId;

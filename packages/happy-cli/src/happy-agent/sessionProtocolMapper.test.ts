@@ -120,10 +120,19 @@ describe('HappyHarnessSessionMapper', () => {
             state: 'error',
             kind: 'unknown',
             message: 'provider refused the request',
-        });
+        }, { providerId: 'deepseek', modelId: 'deepseek-v4-flash' });
         expect(envelopes.map((envelope) => envelope.ev)).toEqual([
             { t: 'text', text: 'partial answer' },
-            { t: 'service', text: 'Error: provider refused the request' },
+            {
+                t: 'service',
+                text: 'Error: provider refused the request',
+                failure: {
+                    kind: 'unknown',
+                    retryable: true,
+                    providerId: 'deepseek',
+                    modelId: 'deepseek-v4-flash',
+                },
+            },
         ]);
     });
 
@@ -140,6 +149,10 @@ describe('HappyHarnessSessionMapper', () => {
             {
                 t: 'service',
                 text: 'Error: This conversation is too long for the selected model, even after a reset.',
+                failure: {
+                    kind: 'context_too_long',
+                    retryable: false,
+                },
             },
         ]);
     });
