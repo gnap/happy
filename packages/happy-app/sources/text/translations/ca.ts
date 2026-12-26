@@ -348,6 +348,8 @@ export const ca: TranslationStructure = {
         failureTitle: 'Error',
         failureRetried: 'Reintentat',
         failureHandled: 'Gestionat',
+        failureSwitchTo: ({ model }: { model: string }) => `Canvia a ${model} i continua`,
+        failureSwitched: ({ model }: { model: string }) => `S'ha canviat a ${model}`,
         subagents: "Subagents",
         subagentStream: "Subagent",
         noSubagents: "Encara no hi ha subagents",

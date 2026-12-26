@@ -909,7 +909,7 @@ function SessionViewLoaded({ sessionId, session, activityInRail, onOpenActivity,
     let content = (
         <>
             {messages.length > 0 && (
-                <ChatList session={session} onScrollOffset={onScrollOffset} topExtra={topExtra} />
+                <ChatList session={session} modelMode={modelMode} onScrollOffset={onScrollOffset} topExtra={topExtra} />
             )}
         </>
     );

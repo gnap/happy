@@ -570,7 +570,7 @@ tool-only turn 未保留最后 step、iOS settled turn 缺状态行/copy、trace
   New chat 带 prompt/machineId/path 跳转 `/new`；`MessageView` 动作后本地记录
   `Retried`/`Handled` 并移除动作。fixture 新增 `context-failure` 与 `dev-turn-fold-context-failure`
   入口，Web 3 tests 与 iOS baseline flow 覆盖两种动作点击；截图已刷新。
-- 仍待完成/决定：failure 的 Switch 动作（跨设备 resolution 需 typed 协议）。
+- failure Switch 动作已映射：composer 模型与失败模型不同时显示 `Switch to <model> and continue`，按当前模型重发失败 turn 的 prompt，并在本地记录 `Switched to <model>`；跨设备 resolution 仍需 typed 协议。
 - 已补齐：orphan / prompt 不在加载窗口的历史 run 现在合成 orphan turn：turn-end 照常闭合，
   closed 保留最后 step 并挂 trace 控制，打开后恢复逐条调用详情；Web Playwright 与
   `.maestro/orphan-turn.yml` 通过。

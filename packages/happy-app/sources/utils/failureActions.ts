@@ -1,9 +1,81 @@
 import type { UserTextMessage } from '@/sync/typesMessage';
 import type { AgentEventFailure } from '@/sync/typesRaw';
-import { loadFailureResolutions, saveFailureResolutions } from '@/sync/persistence';
+import type { Metadata } from '@/sync/storageTypes';
+import {
+    loadFailureResolutions,
+    saveFailureResolutions,
+    type PersistedFailureResolution,
+} from '@/sync/persistence';
 
-export type FailureActionKind = 'retry' | 'newChat';
-export type FailureResolution = 'retried' | 'handled';
+export type FailureActionKind = 'retry' | 'newChat' | 'switch';
+export type FailureResolution = PersistedFailureResolution;
+
+/**
+ * The model the composer will send with, when a failure card may offer to continue there.
+ *
+ * `modelId` is the concrete model the selected tier last resolved to; `changed` means the
+ * composer was moved off the tier that produced `currentModelCode`, so the concrete target is
+ * not known until the CLI resolves it on the next message.
+ */
+export type FailureSwitchTarget = {
+    label: string;
+    providerId?: string;
+    modelId?: string;
+    changed?: boolean;
+};
+
+function comparableModelId(value: string): string {
+    const normalized = value.trim().toLowerCase();
+    const slash = normalized.lastIndexOf('/');
+    return slash >= 0 && slash < normalized.length - 1 ? normalized.slice(slash + 1) : normalized;
+}
+
+/**
+ * Whether continuing on the composer's selected model is a switch from the model that failed.
+ * Unknown identities default to Retry rather than promising a switch that may change nothing.
+ */
+export function failureSwitchesTo(
+    failure: AgentEventFailure | undefined,
+    target: FailureSwitchTarget | null | undefined,
+): boolean {
+    if (!failure || !target || failure.retryable === false) {
+        return false;
+    }
+    if (!failure.providerId && !failure.modelId) {
+        return false;
+    }
+    const failedProvider = failure.providerId?.trim();
+    const targetProvider = target.providerId?.trim();
+    if (failedProvider && targetProvider && failedProvider !== targetProvider) {
+        return true;
+    }
+    const failedModel = failure.modelId?.trim();
+    const targetModel = target.modelId?.trim();
+    if (failedModel && targetModel) {
+        return comparableModelId(failedModel) !== comparableModelId(targetModel);
+    }
+    return target.changed === true;
+}
+
+/** The failure card's switch target for the model the session's composer currently holds. */
+export function failureSwitchTargetForSession(
+    session: { metadata?: Metadata | null },
+    modelMode: { key: string; name: string } | null | undefined,
+): FailureSwitchTarget | null {
+    if (!modelMode) {
+        return null;
+    }
+    const reportedTier = session.metadata?.currentModelCode?.trim();
+    const tierChanged = !!reportedTier && reportedTier !== modelMode.key;
+    const providerId = session.metadata?.currentModelProviderId?.trim();
+    const modelId = tierChanged ? undefined : session.metadata?.sessionModel?.trim();
+    return {
+        label: modelMode.name,
+        ...(providerId ? { providerId } : {}),
+        ...(modelId ? { modelId } : {}),
+        ...(tierChanged ? { changed: true } : {}),
+    };
+}
 
 /** Session service errors arrive as `Error:` agent-event messages. */
 export function isFailureMessageText(text: string): boolean {
@@ -11,12 +83,17 @@ export function isFailureMessageText(text: string): boolean {
 }
 
 /**
- * Legacy session-envelope failures carry only their text, not AgentWire's
- * typed failure kind. The one non-retryable upstream kind is context too long,
- * which offers "New chat" instead of "Retry"; recognize its usual wordings at
- * this external-protocol boundary and default everything else to retry.
+ * Happy Harness fills typed failure metadata on its `Error:` service message; older and
+ * external envelopes carry only text. Context too long is the one non-retryable kind and offers
+ * "New chat"; otherwise a different composer model offers Switch, and everything else Retry.
+ * Legacy text-only failures still classify their usual context-overflow wordings at this
+ * external-protocol boundary.
  */
-export function failureActionForMessage(text: string, failure?: AgentEventFailure): FailureActionKind {
+export function failureActionForMessage(
+    text: string,
+    failure?: AgentEventFailure,
+    switchTarget?: FailureSwitchTarget | null,
+): FailureActionKind {
     if (failure?.kind === 'context_too_long' || failure?.kind === 'context_overflow') {
         return 'newChat';
     }
@@ -24,17 +101,22 @@ export function failureActionForMessage(text: string, failure?: AgentEventFailur
         /conversation[^.\n]*too long/i.test(text)
         || /context[^.\n]*(too long|length|limit|window|exceed)/i.test(text)
         || /maximum context|too many tokens|token limit|prompt[^.\n]*too long/i.test(text);
-    return contextTooLong ? 'newChat' : 'retry';
+    if (contextTooLong) {
+        return 'newChat';
+    }
+    return failureSwitchesTo(failure, switchTarget) ? 'switch' : 'retry';
 }
 
 export type FailureActionContext = {
     sessionId: string;
     messageId: string;
     prompt: UserTextMessage | null;
+    switchTarget?: FailureSwitchTarget | null;
 };
 
 export type FailureActionHandlers = {
     onRetry?: () => void | Promise<void>;
+    onSwitch?: () => void | Promise<void>;
     onNewChat?: () => void | Promise<void>;
 };
 

@@ -74,7 +74,7 @@ function isSessionProtocolSendEnabled(): boolean {
  * Structured failure details attached to a session service `Error:` message.
  *
  * Optional so legacy envelopes still parse; Happy Harness fills it from the provider's terminal
- * error so the App can classify Retry / New chat (and later Switch) without guessing from text.
+ * error so the App can classify Retry / Switch / New chat without guessing from text.
  */
 const agentEventFailureSchema = z.object({
     kind: z.string().optional(),

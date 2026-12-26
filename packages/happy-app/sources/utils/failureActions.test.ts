@@ -21,6 +21,7 @@ vi.mock('react-native-mmkv', () => ({
 
 import {
     failureActionForMessage,
+    failureSwitchTargetForSession,
     getFailureResolution,
     isFailureMessageText,
     newChatParams,
@@ -45,6 +46,53 @@ describe('legacy failure actions', () => {
         expect(failureActionForMessage('Error: provider failed', { kind: 'network', retryable: true })).toBe('retry');
     });
 
+    it('offers Switch only when the composer model differs from the failed model', () => {
+        const failure = {
+            kind: 'usage_limit',
+            retryable: true,
+            providerId: 'happy',
+            modelId: 'anthropic/sonnet-5',
+        };
+        expect(failureActionForMessage('Error: usage limit', failure, { label: 'Opus', modelId: 'sonnet-5' }))
+            .toBe('retry');
+        expect(failureActionForMessage('Error: usage limit', failure, { label: 'Opus', modelId: 'opus-5' }))
+            .toBe('switch');
+        expect(failureActionForMessage('Error: usage limit', failure, { label: 'Opus', providerId: 'codex', modelId: 'sonnet-5' }))
+            .toBe('switch');
+        expect(failureActionForMessage('Error: usage limit', failure, { label: 'Opus', changed: true }))
+            .toBe('switch');
+        // Unknown identities cannot prove a switch, and a non-retryable failure never offers one.
+        expect(failureActionForMessage('Error: usage limit', failure, { label: 'Opus' })).toBe('retry');
+        expect(failureActionForMessage('Error: usage limit', undefined, { label: 'Opus', changed: true })).toBe('retry');
+        expect(failureActionForMessage('Error: usage limit', { ...failure, retryable: false }, { label: 'Opus', changed: true }))
+            .toBe('retry');
+        // Context overflow keeps New chat as its single action.
+        expect(failureActionForMessage(
+            'Error: context too long',
+            { kind: 'context_too_long', retryable: false, providerId: 'happy', modelId: 'sonnet-5' },
+            { label: 'Opus', changed: true },
+        )).toBe('newChat');
+    });
+
+    it('derives the switch target from the composer model and last reported model', () => {
+        const metadata = {
+            currentModelCode: 'sonnet',
+            sessionModel: 'sonnet-5',
+            currentModelProviderId: 'happy',
+        } as any;
+        expect(failureSwitchTargetForSession({ metadata }, null)).toBeNull();
+        expect(failureSwitchTargetForSession({ metadata }, { key: 'sonnet', name: 'Sonnet' })).toEqual({
+            label: 'Sonnet',
+            providerId: 'happy',
+            modelId: 'sonnet-5',
+        });
+        expect(failureSwitchTargetForSession({ metadata }, { key: 'opus', name: 'Opus' })).toEqual({
+            label: 'Opus',
+            providerId: 'happy',
+            changed: true,
+        });
+    });
+
     it('builds new-chat params with the prompt and session target', () => {
         expect(newChatParams({ prompt: 'fix the test', machineId: 'm1', path: '/tmp/a b' }))
             .toEqual({ prompt: 'fix the test', machineId: 'm1', path: '/tmp/a b' });
@@ -59,17 +107,23 @@ describe('legacy failure actions', () => {
 
     it('restores a resolution after a cold start on the same device', () => {
         setFailureResolution('session-a', 'failure-1', 'retried');
+        setFailureResolution('session-a', 'failure-2', { switchedTo: 'Opus' });
         resetFailureResolutionCacheForTests();
         expect(getFailureResolution('session-a', 'failure-1')).toBe('retried');
+        expect(getFailureResolution('session-a', 'failure-2')).toEqual({ switchedTo: 'Opus' });
     });
 
     it('ignores malformed persisted resolutions instead of guessing', () => {
         store.set('failure-resolutions-v1', JSON.stringify({
             'session-a:failure-1': 'switched',
             'session-a:failure-2': 'handled',
+            'session-a:failure-3': { switchedTo: '' },
+            'session-a:failure-4': { switchedTo: 'Opus' },
         }));
         resetFailureResolutionCacheForTests();
         expect(getFailureResolution('session-a', 'failure-1')).toBeUndefined();
         expect(getFailureResolution('session-a', 'failure-2')).toBe('handled');
+        expect(getFailureResolution('session-a', 'failure-3')).toBeUndefined();
+        expect(getFailureResolution('session-a', 'failure-4')).toEqual({ switchedTo: 'Opus' });
     });
 });

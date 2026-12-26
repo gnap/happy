@@ -1040,6 +1040,25 @@ test('turn fold failure actions map context overflow to New chat', async ({ cont
     await expect(page.getByTestId('agent-failure-action-context-error')).toHaveCount(0);
 });
 
+test('turn fold failure actions switch to the composer model and continue', async ({ context, page }) => {
+    await page.setViewportSize({ width: 1400, height: 900 });
+    await seedIsolatedAuth(context);
+    await page.goto('/dev/turn-fold-baseline?state=switch-failure');
+
+    const failure = page.getByTestId('agent-failure-switch-error');
+    await expect(failure).toBeVisible({ timeout: 60_000 });
+    await expect(failure).toContainText('Codex usage limit reached');
+    const action = page.getByTestId('agent-failure-action-switch-error');
+    await expect(action).toHaveText('Switch to Astra and continue');
+    await screenshot(page, 'turnfold-baseline-web-switch-failure');
+
+    await action.click();
+    await expect(page.getByTestId('turn-fold-baseline-last-action'))
+        .toHaveText('switch:switch-error:Continue the migration.:Astra');
+    await expect(page.getByTestId('agent-failure-resolution-switch-error')).toContainText('Switched to Astra');
+    await expect(page.getByTestId('agent-failure-action-switch-error')).toHaveCount(0);
+});
+
 test('a finished turn still closes when a tool row is stuck running', async ({ context, page }) => {
     await seedIsolatedAuth(context);
     await page.goto('/dev/chat-turns?stale=1');

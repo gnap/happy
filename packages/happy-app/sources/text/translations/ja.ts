@@ -484,6 +484,8 @@ export const ja: TranslationStructure = {
         failureTitle: '失敗',
         failureRetried: '再試行済み',
         failureHandled: '処理済み',
+        failureSwitchTo: ({ model }: { model: string }) => `${model} に切り替えて続行`,
+        failureSwitched: ({ model }: { model: string }) => `${model} に切り替えました`,
         subagents: "サブエージェント",
         subagentStream: "サブエージェント",
         noSubagents: "サブエージェントはまだありません",

@@ -349,6 +349,8 @@ export const zhHant: TranslationStructure = {
         failureTitle: '失敗',
         failureRetried: '已重試',
         failureHandled: '已處理',
+        failureSwitchTo: ({ model }: { model: string }) => `切換到 ${model} 並繼續`,
+        failureSwitched: ({ model }: { model: string }) => `已切換到 ${model}`,
         subagents: "子代理",
         subagentStream: "子代理",
         noSubagents: "還沒有子代理",

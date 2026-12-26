@@ -190,3 +190,29 @@ appId: ${APP_ID}
 - assertNotVisible:
     id: "agent-failure-action-context-error"
 - takeScreenshot: "turnfold-baseline-ios-context-failure-handled"
+# A different composer model turns a retryable failure into Switch; tapping it
+# resolves in place and records the selected model.
+- tapOn: "Back|返回"
+- scrollUntilVisible:
+    element:
+      id: "dev-turn-fold-switch-failure"
+    direction: DOWN
+    timeout: 60000
+- tapOn:
+    id: "dev-turn-fold-switch-failure"
+- extendedWaitUntil:
+    visible:
+      id: "agent-failure-switch-error"
+    timeout: 30000
+- waitForAnimationToEnd
+- assertVisible:
+    id: "agent-failure-action-switch-error"
+- takeScreenshot: "turnfold-baseline-ios-switch-failure"
+- tapOn:
+    id: "agent-failure-action-switch-error"
+- waitForAnimationToEnd
+- assertVisible:
+    id: "agent-failure-resolution-switch-error"
+- assertNotVisible:
+    id: "agent-failure-action-switch-error"
+- takeScreenshot: "turnfold-baseline-ios-switch-failure-switched"

@@ -31,6 +31,7 @@ import { Typography } from '@/constants/Typography';
 import { useRouter } from 'expo-router';
 import {
     failureActionForMessage,
+    failureSwitchTargetForSession,
     isFailureMessageText,
     newChatParams,
     type FailureActionContext,
@@ -306,8 +307,11 @@ export const ChatList = React.memo((props: {
     session: Session;
     onScrollOffset?: (offset: number) => void;
     topExtra?: number;
+    /** The composer's selected model; a failure card offers Switch when it differs. */
+    modelMode?: { key: string; name: string } | null;
     /** Test/owner overrides for failure-card actions; defaults act on this session. */
     onFailureRetry?: (failure: FailureActionContext) => void | Promise<void>;
+    onFailureSwitch?: (failure: FailureActionContext) => void | Promise<void>;
     onFailureNewChat?: (failure: FailureActionContext) => void;
 }) => {
     const { messages, hasOlderMessages, isLoadingOlder, isFetching, olderError, olderPaused } = useSessionMessages(props.session.id);
@@ -316,15 +320,15 @@ export const ChatList = React.memo((props: {
     // the old process's flag while it is restarting.
     const status = useSessionStatus(props.session);
     const router = useRouter();
-    const retryFailure = React.useCallback(async (failure: FailureActionContext) => {
-        if (props.onFailureRetry) {
-            await props.onFailureRetry(failure);
-            return;
-        }
-        const prompt = failure.prompt;
+    const failureSwitchTarget = React.useMemo(
+        () => failureSwitchTargetForSession({ metadata: props.session.metadata }, props.modelMode),
+        [props.session.metadata, props.modelMode],
+    );
+    const resendFailurePrompt = React.useCallback(async (prompt: FailureActionContext['prompt']) => {
         if (!prompt) return;
-        // Legacy session protocol has no retryFailedTurn RPC: retry by sending
-        // the failed turn's opening prompt again, with its attachments.
+        // Legacy session protocol has no retryFailedTurn/switchAndContinue RPC: both actions send
+        // the failed turn's opening prompt again, with its attachments, using the session's
+        // current composer model. A switch therefore has to happen before the prompt is sent.
         await sync.sendMessage(
             props.session.id,
             prompt.text,
@@ -332,7 +336,21 @@ export const ChatList = React.memo((props: {
             undefined,
             prompt.files && prompt.files.length > 0 ? prompt.files : undefined,
         );
-    }, [props.onFailureRetry, props.session.id]);
+    }, [props.session.id]);
+    const retryFailure = React.useCallback(async (failure: FailureActionContext) => {
+        if (props.onFailureRetry) {
+            await props.onFailureRetry(failure);
+            return;
+        }
+        await resendFailurePrompt(failure.prompt);
+    }, [props.onFailureRetry, resendFailurePrompt]);
+    const switchFailure = React.useCallback(async (failure: FailureActionContext) => {
+        if (props.onFailureSwitch) {
+            await props.onFailureSwitch(failure);
+            return;
+        }
+        await resendFailurePrompt(failure.prompt);
+    }, [props.onFailureSwitch, resendFailurePrompt]);
     const newChatFailure = React.useCallback((failure: FailureActionContext) => {
         if (props.onFailureNewChat) {
             props.onFailureNewChat(failure);
@@ -364,7 +382,9 @@ export const ChatList = React.memo((props: {
             onScrollOffset={props.onScrollOffset}
             topExtra={props.topExtra}
             onFailureRetry={retryFailure}
+            onFailureSwitch={switchFailure}
             onFailureNewChat={newChatFailure}
+            failureSwitchTarget={failureSwitchTarget}
         />
     );
 });
@@ -384,7 +404,9 @@ const ChatListInternal = React.memo((props: {
     onScrollOffset?: (offset: number) => void,
     topExtra?: number,
     onFailureRetry?: (failure: FailureActionContext) => void | Promise<void>,
+    onFailureSwitch?: (failure: FailureActionContext) => void | Promise<void>,
     onFailureNewChat?: (failure: FailureActionContext) => void,
+    failureSwitchTarget?: ReturnType<typeof failureSwitchTargetForSession>,
 }) => {
     useChatFrameProbe(props.sessionId);
     const groupToolCalls = useLocalSetting('groupToolCalls');
@@ -1129,23 +1151,29 @@ const ChatListInternal = React.memo((props: {
             && item.event.type === 'message'
             && isFailureMessageText(item.event.message)) {
             const prompt = view.failurePrompts.get(item.id) ?? null;
+            const switchTarget = props.failureSwitchTarget ?? null;
             const context: FailureActionContext = {
                 sessionId: props.sessionId,
                 messageId: item.id,
                 prompt,
+                ...(switchTarget ? { switchTarget } : {}),
             };
-            // Legacy failure text decides Retry vs New chat; a retry needs the
-            // turn's opening prompt to send again, while New chat can always
-            // open a fresh session.
-            const actionKind = failureActionForMessage(item.event.message, item.event.failure);
+            // Typed failure metadata decides New chat vs Switch vs Retry. Switch
+            // and Retry both need the turn's opening prompt, while New chat can
+            // always open a fresh session.
+            const actionKind = failureActionForMessage(item.event.message, item.event.failure, switchTarget);
             return (
                 <MessageView
                     message={item}
                     metadata={props.metadata}
                     sessionId={props.sessionId}
+                    failureSwitchTarget={switchTarget}
                     failureAction={{
                         onRetry: actionKind === 'retry' && prompt !== null && props.onFailureRetry
                             ? () => props.onFailureRetry!(context)
+                            : undefined,
+                        onSwitch: actionKind === 'switch' && prompt !== null && props.onFailureSwitch
+                            ? () => props.onFailureSwitch!(context)
                             : undefined,
                         onNewChat: actionKind === 'newChat' && props.onFailureNewChat
                             ? () => props.onFailureNewChat!(context)
@@ -1155,7 +1183,7 @@ const ChatListInternal = React.memo((props: {
             );
         }
         return <MessageView message={item} metadata={props.metadata} sessionId={props.sessionId} />;
-    }, [props.metadata, props.sessionId, props.onFailureRetry, props.onFailureNewChat, view.queuedPromptIds, view.failurePrompts]);
+    }, [props.metadata, props.sessionId, props.onFailureRetry, props.onFailureSwitch, props.onFailureNewChat, props.failureSwitchTarget, view.queuedPromptIds, view.failurePrompts]);
 
     const handleEndReached = useCallback(() => {
         if (props.hasOlderMessages && !props.isLoadingOlder && !props.olderPaused) {

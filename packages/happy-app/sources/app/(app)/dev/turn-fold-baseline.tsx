@@ -20,6 +20,8 @@ import type { Session } from '@/sync/storageTypes';
  * - `running`: a turn still in progress; nothing may fold (`testARunningTurnAndAPlainAnswerAreLeftAlone`).
  * - `plain`: an answer with no tool work; it has no trace control.
  * - `context-failure`: an error whose context overflow maps to "New chat".
+ * - `switch-failure`: another composer model turns a retryable failure into
+ *   "Switch to <model> and continue".
  *
  * A development page, not a product surface.
  */
@@ -164,6 +166,32 @@ const contextFailureMessages: Message[] = [
     },
 ];
 
+/** Typed failure with the composer on another model: Switch replaces Retry. */
+const switchFailureMessages: Message[] = [
+    {
+        kind: 'agent-event', id: 'switch-ready', createdAt: now - 5_000,
+        event: { type: 'ready' },
+        meta: { turnReason: 'error' },
+    },
+    {
+        kind: 'agent-event', id: 'switch-error', createdAt: now - 6_000,
+        event: {
+            type: 'message',
+            message: 'Error: Codex usage limit reached.',
+            failure: {
+                kind: 'usage_limit',
+                retryable: true,
+                providerId: 'happy',
+                modelId: 'gpt-6.2-sol',
+            },
+        },
+    },
+    {
+        kind: 'user-text', id: 'switch-user', localId: null, createdAt: now - 9_000,
+        text: 'Continue the migration.',
+    },
+];
+
 export default React.memo(function TurnFoldBaselineDemo() {
     const { theme } = useUnistyles();
     const { state } = useLocalSearchParams<{ state?: string }>();
@@ -177,7 +205,9 @@ export default React.memo(function TurnFoldBaselineDemo() {
                     ? plainMessages
                     : state === 'context-failure'
                         ? contextFailureMessages
-                        : settledMessages),
+                        : state === 'switch-failure'
+                            ? switchFailureMessages
+                            : settledMessages),
         [state],
     );
     const sessionId = useDemoMessages(messages);
@@ -190,21 +220,34 @@ export default React.memo(function TurnFoldBaselineDemo() {
         updatedAt: now,
         active: true,
         activeAt: now,
-        metadata: { path: '/demo', host: 'demo', flavor: 'claude' } as Session['metadata'],
+        metadata: (state === 'switch-failure'
+            ? {
+                path: '/demo',
+                host: 'demo',
+                flavor: 'happy-agent',
+                currentModelCode: 'sol',
+                sessionModel: 'gpt-6.2-sol',
+                currentModelProviderId: 'happy',
+            }
+            : { path: '/demo', host: 'demo', flavor: 'claude' }) as Session['metadata'],
         metadataVersion: 0,
         agentState: null,
         agentStateVersion: 0,
         thinking: running,
         thinkingAt: running ? now : 0,
         presence: 'online',
-    }), [sessionId, messages.length, running]);
+    }), [sessionId, messages.length, running, state]);
 
     return (
         <View style={{ flex: 1, backgroundColor: theme.colors.surface }}>
             <ChatList
                 session={session}
+                modelMode={state === 'switch-failure' ? { key: 'astra', name: 'Astra' } : null}
                 onFailureRetry={(failure) => setLastFailureAction(
                     `retry:${failure.messageId}:${failure.prompt?.text ?? ''}`,
+                )}
+                onFailureSwitch={(failure) => setLastFailureAction(
+                    `switch:${failure.messageId}:${failure.prompt?.text ?? ''}:${failure.switchTarget?.label ?? ''}`,
                 )}
                 onFailureNewChat={(failure) => setLastFailureAction(
                     `newChat:${failure.messageId}:${failure.prompt?.text ?? ''}`,

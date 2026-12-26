@@ -481,6 +481,8 @@ export const it: TranslationStructure = {
         failureTitle: 'Errore',
         failureRetried: 'Nuovo tentativo',
         failureHandled: 'Gestito',
+        failureSwitchTo: ({ model }: { model: string }) => `Passa a ${model} e continua`,
+        failureSwitched: ({ model }: { model: string }) => `Passato a ${model}`,
         subagents: "Subagenti",
         subagentStream: "Subagente",
         noSubagents: "Ancora nessun subagente",

@@ -486,6 +486,8 @@ export const ru: TranslationStructure = {
         failureTitle: 'Ошибка',
         failureRetried: 'Повторено',
         failureHandled: 'Обработано',
+        failureSwitchTo: ({ model }: { model: string }) => `Переключиться на ${model} и продолжить`,
+        failureSwitched: ({ model }: { model: string }) => `Переключено на ${model}`,
         subagents: "Субагенты",
         subagentStream: "Субагент",
         noSubagents: "Субагентов пока нет",

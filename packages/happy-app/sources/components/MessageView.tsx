@@ -31,6 +31,7 @@ import {
   setFailureResolution,
   type FailureActionHandlers,
   type FailureResolution,
+  type FailureSwitchTarget,
 } from '@/utils/failureActions';
 
 /**
@@ -59,8 +60,10 @@ export const MessageView = React.memo(function MessageView(props: {
   getMessageById?: (id: string) => Message | null;
   /** The harness has accepted this prompt but its turn has not started yet. */
   queued?: boolean;
-  /** Retry / New chat actions for a legacy session service failure card. */
+  /** Retry / Switch / New chat actions for a legacy session service failure card. */
   failureAction?: FailureActionHandlers;
+  /** The composer's selected model, when a failure may offer to continue there. */
+  failureSwitchTarget?: FailureSwitchTarget | null;
 }) {
   const [hovered, setHovered] = React.useState(false);
   const [hold, setHold] = React.useState<{ text: string; anchor: HoldAnchor; snapshot?: { uri: string; width: number; height: number } } | null>(null);
@@ -124,6 +127,7 @@ export const MessageView = React.memo(function MessageView(props: {
           onLongPressCopy={onLongPressCopy}
           queued={props.queued}
           failureAction={props.failureAction}
+          failureSwitchTarget={props.failureSwitchTarget}
         />
       </View>
       <MessageHoldOverlay
@@ -148,6 +152,7 @@ function RenderBlock(props: {
   onLongPressCopy: (text: string, event: any) => void;
   queued?: boolean;
   failureAction?: FailureActionHandlers;
+  failureSwitchTarget?: FailureSwitchTarget | null;
 }): React.ReactElement {
   switch (props.message.kind) {
     case 'user-text':
@@ -183,6 +188,7 @@ function RenderBlock(props: {
           messageId={props.message.id}
           sessionId={props.sessionId}
           failureAction={props.failureAction}
+          failureSwitchTarget={props.failureSwitchTarget}
         />
       );
 
@@ -465,13 +471,16 @@ function AgentEventBlock(props: {
   messageId: string;
   sessionId: string;
   failureAction?: FailureActionHandlers;
+  failureSwitchTarget?: FailureSwitchTarget | null;
 }) {
   const { theme } = useUnistyles();
   const failureText = props.event.type === 'message' && isFailureMessageText(props.event.message)
     ? props.event.message
     : null;
+  const switchTarget = props.failureSwitchTarget ?? null;
+  const failure = props.event.type === 'message' ? props.event.failure : undefined;
   const actionKind = failureText !== null
-    ? failureActionForMessage(failureText, props.event.type === 'message' ? props.event.failure : undefined)
+    ? failureActionForMessage(failureText, failure, switchTarget)
     : 'retry';
   const [resolution, setResolution] = React.useState<FailureResolution | undefined>(() =>
     failureText !== null ? getFailureResolution(props.sessionId, props.messageId) : undefined);
@@ -479,14 +488,20 @@ function AgentEventBlock(props: {
     ? undefined
     : actionKind === 'retry'
       ? props.failureAction?.onRetry
-      : props.failureAction?.onNewChat;
+      : actionKind === 'switch'
+        ? props.failureAction?.onSwitch
+        : props.failureAction?.onNewChat;
   const motionRef = React.useRef(false);
   const handleFailureAction = React.useCallback(async () => {
     if (motionRef.current || resolution !== undefined || onFailureAction === undefined) return;
     motionRef.current = true;
     try {
       await onFailureAction();
-      const next: FailureResolution = actionKind === 'retry' ? 'retried' : 'handled';
+      const next: FailureResolution = actionKind === 'retry'
+        ? 'retried'
+        : actionKind === 'switch' && switchTarget
+          ? { switchedTo: switchTarget.label }
+          : 'handled';
       setFailureResolution(props.sessionId, props.messageId, next);
       setResolution(next);
     } catch (error) {
@@ -498,7 +513,7 @@ function AgentEventBlock(props: {
     } finally {
       motionRef.current = false;
     }
-  }, [actionKind, onFailureAction, props.messageId, props.sessionId, resolution]);
+  }, [actionKind, onFailureAction, props.messageId, props.sessionId, resolution, switchTarget]);
   // Turn boundaries are grouping data, not rows of their own.
   if (props.event.type === 'ready' || props.event.type === 'turn-start' || props.event.type === 'queue' || props.event.type === 'prompt-state') {
     return null;
@@ -512,12 +527,23 @@ function AgentEventBlock(props: {
   }
   if (props.event.type === 'message') {
     // Session service `Error:` events are the legacy failure card: keep them
-    // distinct and always visible when their turn folds. Retry and New chat
-    // map the official failure-card action; legacy envelopes have no typed
-    // failure kind or resolution, so the action is classified from its text
-    // and a local runtime memory records what the reader did.
+    // distinct and always visible when their turn folds. Typed metadata from
+    // Happy Harness picks Retry, Switch to the composer's model, or New chat;
+    // legacy envelopes fall back to their text. A local persisted record keeps
+    // what the reader did because no resolution envelope is sent back.
     if (failureText !== null) {
-      const actionLabel = actionKind === 'retry' ? t('common.retry') : t('sidebar.newChat');
+      const actionLabel = actionKind === 'retry'
+        ? t('common.retry')
+        : actionKind === 'switch' && switchTarget
+          ? t('session.failureSwitchTo', { model: switchTarget.label })
+          : t('sidebar.newChat');
+      const resolutionText = resolution === undefined
+        ? null
+        : resolution === 'retried'
+          ? t('session.failureRetried')
+          : resolution === 'handled'
+            ? t('session.failureHandled')
+            : t('session.failureSwitched', { model: resolution.switchedTo });
       return (
         <View testID={`agent-failure-${props.messageId}`} style={styles.failureCard}>
           <View style={styles.failureHeader}>
@@ -529,12 +555,14 @@ function AgentEventBlock(props: {
             <Text style={styles.failureTitle}>{t('session.failureTitle')}</Text>
           </View>
           <Text selectable style={styles.failureText}>{props.event.message}</Text>
-          {resolution !== undefined ? (
+          {resolutionText !== null ? (
             <View testID={`agent-failure-resolution-${props.messageId}`} style={styles.failureResolution}>
-              <Ionicons name="refresh-outline" size={14} color={theme.colors.textSecondary} />
-              <Text style={styles.failureResolutionText}>
-                {resolution === 'retried' ? t('session.failureRetried') : t('session.failureHandled')}
-              </Text>
+              <Ionicons
+                name={resolution === 'retried' || resolution === 'handled' ? 'refresh-outline' : 'swap-horizontal-outline'}
+                size={14}
+                color={theme.colors.textSecondary}
+              />
+              <Text style={styles.failureResolutionText}>{resolutionText}</Text>
             </View>
           ) : onFailureAction !== undefined ? (
             <Pressable
