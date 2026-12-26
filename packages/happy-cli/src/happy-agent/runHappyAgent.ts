@@ -195,6 +195,26 @@ function estimateCompactionContextTokens(context: SessionContext): number | unde
     return chars > 40 ? Math.max(1, Math.round(chars / 4)) : undefined;
 }
 
+type FailureResolutionUpdate = {
+    messageId: string;
+    action: 'retried' | 'switched' | 'handled';
+    model?: string;
+};
+
+function parseFailureResolutionUpdate(value: unknown): FailureResolutionUpdate | null {
+    if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
+    const raw = value as Record<string, unknown>;
+    const messageId = typeof raw.messageId === 'string' ? raw.messageId.trim() : '';
+    if (!messageId) return null;
+    if (raw.action !== 'retried' && raw.action !== 'switched' && raw.action !== 'handled') return null;
+    if (raw.model !== undefined && typeof raw.model !== 'string') return null;
+    return {
+        messageId,
+        action: raw.action,
+        ...(typeof raw.model === 'string' && raw.model.length > 0 ? { model: raw.model } : {}),
+    };
+}
+
 async function readMainAgentId(file: string): Promise<string | undefined> {
     try {
         const value = (await readFile(file, 'utf8')).trim();
@@ -402,8 +422,40 @@ export async function runHappyAgent(opts: RunHappyAgentOptions): Promise<void> {
         });
     }
 
+    const applyFailureResolution = async (
+        target: ApiSessionClient,
+        resolution: FailureResolutionUpdate,
+    ): Promise<void> => {
+        await target.updateMetadata((currentMetadata) => {
+            const existing = currentMetadata.failureResolutions ?? {};
+            const next = {
+                ...existing,
+                [resolution.messageId]: {
+                    action: resolution.action,
+                    ...(resolution.model ? { model: resolution.model } : {}),
+                    at: Date.now(),
+                },
+            };
+            const entries = Object.entries(next);
+            if (entries.length > 250) {
+                entries.sort((left, right) => (left[1].at ?? 0) - (right[1].at ?? 0));
+                return {
+                    ...currentMetadata,
+                    failureResolutions: Object.fromEntries(entries.slice(-250)),
+                };
+            }
+            return { ...currentMetadata, failureResolutions: next };
+        });
+    };
+
     const registerSessionHandlers = (target: ApiSessionClient) => {
         target.rpcHandlerManager.registerHandler('abort', handleAbort);
+        target.rpcHandlerManager.registerHandler('failureResolution', async (params: unknown) => {
+            const resolution = parseFailureResolutionUpdate(params);
+            if (!resolution) throw new Error('Invalid failure resolution');
+            await applyFailureResolution(target, resolution);
+            return { success: true };
+        });
         registerKillSessionHandler(target.rpcHandlerManager, async () => {
             triggerExit('kill');
             await handleAbort();
@@ -1289,28 +1341,11 @@ export async function runHappyAgent(opts: RunHappyAgentOptions): Promise<void> {
 
     const handleUserMessage = async (message: UserMessage): Promise<void> => {
         if (!harnessAgent) return;
-        const failureResolution = message.meta?.failureResolution;
+        const failureResolution = parseFailureResolutionUpdate(message.meta?.failureResolution);
         if (failureResolution) {
-            void session.updateMetadata((currentMetadata) => {
-                const existing = currentMetadata.failureResolutions ?? {};
-                const next = {
-                    ...existing,
-                    [failureResolution.messageId]: {
-                        action: failureResolution.action,
-                        ...(failureResolution.model ? { model: failureResolution.model } : {}),
-                        at: Date.now(),
-                    },
-                };
-                const entries = Object.entries(next);
-                if (entries.length > 250) {
-                    entries.sort((left, right) => (left[1].at ?? 0) - (right[1].at ?? 0));
-                    return {
-                        ...currentMetadata,
-                        failureResolutions: Object.fromEntries(entries.slice(-250)),
-                    };
-                }
-                return { ...currentMetadata, failureResolutions: next };
-            }).catch((error) => logger.debug('[happy-agent] failure resolution metadata update failed:', error));
+            void applyFailureResolution(session, failureResolution).catch((error) => {
+                logger.debug('[happy-agent] failure resolution metadata update failed:', error);
+            });
         }
         if (isA2ATriggerMessage(message.meta)) {
             logger.debug('[happy-agent] A2A trigger received; poking inbox');

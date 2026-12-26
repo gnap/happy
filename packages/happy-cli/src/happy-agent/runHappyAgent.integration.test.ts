@@ -629,6 +629,26 @@ describe('runHappyAgent integration', () => {
         });
     });
 
+    it('updates shared failure metadata through the failureResolution RPC without a user message', async () => {
+        startAgent();
+        await waitForReady();
+        const method = `${session.sessionId}:failureResolution`;
+        const result = await session.rpcHandlerManager.handleRequest({
+            method,
+            params: JSON.stringify({ messageId: 'failure-rpc-1', action: 'handled' }),
+        });
+        expect(result).toEqual({ success: true });
+        expect(session.metadata.failureResolutions?.['failure-rpc-1']).toMatchObject({
+            action: 'handled',
+            at: expect.any(Number),
+        });
+        await expect(session.rpcHandlerManager.handleRequest({
+            method,
+            params: JSON.stringify({ messageId: '', action: 'handled' }),
+        })).rejects.toThrow('Invalid failure resolution');
+        expect(state.mainRequests).toHaveLength(0);
+    });
+
     it('keeps the selected abstract tier across profile switches and maps it through the new env', async () => {
         startAgent();
         await waitForReady();
