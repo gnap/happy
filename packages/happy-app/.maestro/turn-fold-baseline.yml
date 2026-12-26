@@ -61,9 +61,25 @@ appId: ${APP_ID}
 - assertVisible:
     id: "tool-call-baseline-t1"
 - assertVisible:
+    id: "tool-call-baseline-t1-verb"
+- assertVisible:
+    id: "tool-call-baseline-t1-subject"
+- assertVisible:
     id: "tool-call-baseline-t2"
 - assertVisible:
+    id: "tool-call-baseline-t2-verb"
+- assertVisible:
+    id: "tool-call-baseline-t2-subject"
+- assertVisible:
+    id: "tool-call-baseline-t2-added"
+- assertVisible:
+    id: "tool-call-baseline-t2-deleted"
+- assertVisible:
     id: "tool-call-baseline-t3"
+- assertVisible:
+    id: "tool-call-baseline-t3-verb"
+- assertVisible:
+    id: "tool-call-baseline-t3-subject"
 - assertNotVisible:
     id: "tool-section-summary"
 - assertVisible:

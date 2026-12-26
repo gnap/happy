@@ -882,6 +882,14 @@ test('turn fold baseline matches the settled-turn rendering contract', async ({ 
     await expect(page.getByTestId('tool-call-baseline-t1')).toBeVisible();
     await expect(page.getByTestId('tool-call-baseline-t2')).toBeVisible();
     await expect(page.getByTestId('tool-call-baseline-t3')).toBeVisible();
+    await expect(page.getByTestId('tool-call-baseline-t1-verb')).toHaveText('Bash');
+    await expect(page.getByTestId('tool-call-baseline-t1-subject')).toHaveText('npm test');
+    await expect(page.getByTestId('tool-call-baseline-t2-verb')).toHaveText('Edited');
+    await expect(page.getByTestId('tool-call-baseline-t2-subject')).toHaveText('Cache.swift');
+    await expect(page.getByTestId('tool-call-baseline-t2-added')).toHaveText('+1');
+    await expect(page.getByTestId('tool-call-baseline-t2-deleted')).toHaveText('−1');
+    await expect(page.getByTestId('tool-call-baseline-t3-verb')).toHaveText('Read');
+    await expect(page.getByTestId('tool-call-baseline-t3-subject')).toHaveText('CacheTests.swift');
     await expect(page.getByTestId('tool-run')).toBeVisible();
     // Opening the trace disables grouping for this settled turn: Edit and
     // Read are rows of their own, with no section summary replacing them.

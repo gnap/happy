@@ -613,6 +613,11 @@ tool-only turn 未保留最后 step、iOS settled turn 缺状态行/copy、trace
   通知行（不随 turn 折叠）。新增 mapper/integration、
   typesRaw 测试以及 `/dev/turn-fold-baseline?state=configuration` fixture，Web Playwright 与
   iOS baseline Maestro 追加断言及截图。
+- 对齐 tool compact 活动行：`ToolView` 的紧凑行按官方 `ToolWords` 语义渲染本地化 verb
+  （Read/Reading/Edit/Editing/Explore/Bash/Shell/Spawning…）+ subject（路径/命令/pattern），
+  扩展 bash/exec/shell/command/run 与 terminal input 使用 mono；`toolActivity.ts` 从
+  Edit/MultiEdit/Write/apply_patch 输入计算 `+N` / `−N` 行数并保留图标/状态。新增 helper
+  单测，Web baseline 断言 verb/subject/diff counts，iOS baseline flow 断言对应 testID。
 - 对齐结构化工具详情：新增 `ReadViewFull` / `SearchViewFull` 与 `toolResultParsing.ts`，
   覆盖 Happy Harness 结构化结果、Gemini `file` wrapper、`{ success, result }` wrapper 和
   文本 footer；展示文件/行范围/truncation/pattern/path/glob/file type/output mode/文件数/

@@ -9,6 +9,7 @@ import { ToolSectionView } from './ToolSectionView';
 import { useElapsedTime } from '@/hooks/useElapsedTime';
 import { ToolError } from './ToolError';
 import { knownTools } from '@/components/tools/knownTools';
+import { formatToolActivityCount, toolActivityMono, toolActivityStats, toolActivityVerbKey } from './toolActivity';
 import { Metadata } from '@/sync/storageTypes';
 import { useRouter } from 'expo-router';
 import { PermissionFooter } from './PermissionFooter';
@@ -147,6 +148,12 @@ export const ToolView = ((props: ToolViewProps) => {
         || tool.name === 'ask_user_question';
     const isAttachment = tool.name === 'file';
     const isCompact = !pendingApproval && !isQuestion && !isAttachment;
+    const activityVerb = isCompact && !isForeignPermission
+        ? t(toolActivityVerbKey(tool.name, tool.state))
+        : null;
+    const activityMono = toolActivityMono(tool.name);
+    const activityStats = isCompact ? toolActivityStats(tool) : {};
+    const partTestID = (part: string) => rowTestID ? `${rowTestID}-${part}` : undefined;
 
     // Special handling for CodexBash to determine icon based on parsed_cmd
     if (tool.name === 'CodexBash' && tool.input?.parsed_cmd && Array.isArray(tool.input.parsed_cmd) && tool.input.parsed_cmd.length > 0) {
@@ -214,7 +221,30 @@ export const ToolView = ((props: ToolViewProps) => {
             </View>
             <View style={styles.titleContainer}>
                 {isCompact ? (
-                    <Text style={styles.activityLabel} numberOfLines={1}>{description ?? toolTitle}</Text>
+                    <View style={styles.activityLine}>
+                        {activityVerb !== null ? (
+                            <Text testID={partTestID('verb')} style={styles.activityVerb} numberOfLines={1}>
+                                {activityVerb}
+                            </Text>
+                        ) : null}
+                        <Text
+                            testID={partTestID('subject')}
+                            style={[styles.activityLabel, activityMono && styles.activityMono]}
+                            numberOfLines={1}
+                        >
+                            {description ?? toolTitle}
+                        </Text>
+                        {activityStats.added !== undefined ? (
+                            <Text testID={partTestID('added')} style={styles.activityAdded} numberOfLines={1}>
+                                +{formatToolActivityCount(activityStats.added)}
+                            </Text>
+                        ) : null}
+                        {activityStats.deleted !== undefined ? (
+                            <Text testID={partTestID('deleted')} style={styles.activityDeleted} numberOfLines={1}>
+                                −{formatToolActivityCount(activityStats.deleted)}
+                            </Text>
+                        ) : null}
+                    </View>
                 ) : (
                     <>
                         <Text style={styles.toolName} numberOfLines={1}>{toolTitle}{status ? <Text style={styles.status}>{` ${status}`}</Text> : null}</Text>
@@ -398,12 +428,44 @@ const styles = StyleSheet.create((theme) => ({
         alignItems: 'center',
         justifyContent: 'center',
     },
-    activityLabel: {
+    activityLine: {
+        flexDirection: 'row',
+        alignItems: 'center',
+        gap: 6,
         flex: 1,
+        minWidth: 0,
+    },
+    activityVerb: {
+        flexShrink: 0,
+        fontSize: 15,
+        lineHeight: 20,
+        color: theme.colors.textSecondary,
+        ...Typography.ui('medium'),
+    },
+    activityLabel: {
+        flexShrink: 1,
         fontSize: 15,
         lineHeight: 20,
         color: theme.colors.textSecondary,
         ...Typography.ui('regular'),
+    },
+    activityMono: {
+        fontSize: 14,
+        ...Typography.mono('regular'),
+    },
+    activityAdded: {
+        flexShrink: 0,
+        fontSize: 12,
+        lineHeight: 20,
+        color: theme.colors.gitAddedText,
+        ...Typography.mono('regular'),
+    },
+    activityDeleted: {
+        flexShrink: 0,
+        fontSize: 12,
+        lineHeight: 20,
+        color: theme.colors.gitRemovedText,
+        ...Typography.mono('regular'),
     },
     header: {
         flexDirection: 'row',
