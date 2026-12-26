@@ -5,8 +5,9 @@
 CLI commit `8f0cb84da`（feature/cursor-agent）、App commit `055131038`。
 2026-12-26 完成 Phase 4 的 Happy Harness 独立 Agent API/SSE 兼容层
 （daemon + relay，CLI/relay commits `bf968b795`、`977ec966e`，feature/cursor-agent）；
-并完成 Phase 5 中的真实反向代理、断线重连、版本混跑 SSE 回归与
-vault profile live lane（真实 daemon + 本地 TLS relay + 加密 profile vault）。
+并完成 Phase 5 中的真实反向代理、断线重连、版本混跑 SSE 回归、
+vault profile live lane（真实 daemon + 本地 TLS relay + 加密 profile vault）
+以及 DeepSeek 真实模型输出分布回归。
 App 渲染/协议迁移与其他 Phase 5 验证项仍按后续排期。
 `@slopus/happy-agent-modules` 未发布，暂不引入；`@slopus/happy-providers` 升级评估后暂缓。**
 
@@ -417,10 +418,48 @@ server/account/CLI home、本地 HTTPS relay（自签证书，daemon/test 通过
 - 测试后已归档两条 lane 会话、停止临时 daemon/relay/web/server，并恢复隔离账户原有
   settings（profiles 恢复为 0）；稳定 daemon（55672/55673）与 Metro（8081）未受影响。
 
+#### 已完成（2026-12-26）：DeepSeek 真实模型输出分布回归
+
+新增可复用脚本 `packages/happy-cli/scripts/deepseek-harness-regression.mjs`
+（feature/cursor-agent `aef7fc0db`）：通过隔离 dev-loop daemon 的 LAN socket 真实驱动
+`happy-agent`，解析加密 session log，统计每个 turn 的 tool-call 次数与最终非 thinking
+assistant 文本长度。
+
+对比配置：
+
+- 旧版本：`2899527e2`（`8f0cb84da` 前，旧 system prompt + snake_case 工具 + Anthropic
+  DeepSeek 路由）bundle。
+- 新版本：当前 `977ec966e` bundle（新 prompt、native 工具面、DeepSeek OpenAI-compatible
+  路由）。
+- 模型统一 `deepseek-v4-pro`（`api.deepseek.com`），Full Access，
+  `ANTHROPIC_MODEL=deepseek-v4-pro`；4 个任务（`read_sum`、`list_ts`、
+  `fix_counter`、`exact_reply`）各跑 3 次，共 24 个独立会话，单 turn 超时 120s。
+
+结果（每版本 12 个 turn）：
+
+| 指标 | 旧版 `2899527e2` | 新版 `977ec966e` |
+|---|---|---|
+| 任务正确率 | 12/12 | 12/12 |
+| 错误 / 超时 | 0 / 0 | 0 / 0 |
+| tool call 总数 / 均值 / 中位 | 17 / 1.42 / 1 | 15 / 1.25 / 1 |
+| 最终文本长度均值 / 中位 | 36.5 / 8.5 | 37.25 / 8.5 |
+
+分任务观察：
+
+- `read_sum` / `list_ts`：两版均为 1 tool call，最终答案均为 `150` / `2`；旧版工具名
+  `read_file` / `bash`，新版为 `Read` / `Bash`。
+- `fix_counter`：旧版 tool call 均值 3.67（3、4、4，有两次先调用 `list_files`），
+  新版均值 3.0（3、3、3，`Bash → Edit → Bash`）；最终文本均值 128 vs 131、中位
+  121 vs 132，范围 115–148 vs 123–138，均 3/3 修好并打印 `COUNTER-OK`。
+- `exact_reply`：两版均 0 tool call，输出 `DEEPSEEK-READY`（14 字符）。
+- 成本观察：新版 prompt 更完整，输入上下文约 5.5–6.3k tokens，旧版约 3.6–4.2k tokens。
+- 结论：本次 4 个任务未观察到旧版“一直调工具”的退化；新版整体 tool call 略少
+  （1.42 → 1.25），`fix_counter` 不再先做 `list_files`，最终回答长度基本持平。
+
+结果 JSON：`.dev-loop/artifacts/deepseek-harness-regression-1798247129473.json`。
+
 其余 Phase 5 项仍待排期：
 
-- 增加 DeepSeek 真实模型的输出分布回归：统计 tool call 次数与最终 assistant 文本长度，
-  对比新 prompt/tools 前后的变化。
 - 对比官方 iOS / Desktop 的 turn folding 截图，形成渲染验收基准。
 
 ## 开放问题
