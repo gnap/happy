@@ -51,6 +51,24 @@ describe('session protocol schemas', () => {
         scope: 'session',
       },
       { t: 'safeguard', kind: 'stopped', detail: 'safeguards stopped the response above' },
+      {
+        t: 'compaction',
+        compactionId: 'compact-1',
+        status: 'running',
+        trigger: 'manual',
+        tokensBefore: 249_234,
+        startedAt: 1_000,
+      },
+      {
+        t: 'compaction',
+        compactionId: 'compact-1',
+        status: 'completed',
+        trigger: 'manual',
+        tokensBefore: 249_234,
+        tokensAfter: 5_330,
+        startedAt: 1_000,
+        completedAt: 2_000,
+      },
     ];
 
     for (const event of events) {
@@ -70,6 +88,10 @@ describe('session protocol schemas', () => {
     expect(sessionEventSchema.safeParse({ t: 'not-real' }).success).toBe(false);
     expect(sessionEventSchema.safeParse({ t: 'safeguard' }).success).toBe(false);
     expect(sessionEventSchema.safeParse({ t: 'safeguard', kind: 'unknown' }).success).toBe(false);
+    expect(sessionEventSchema.safeParse({ t: 'compaction' }).success).toBe(false);
+    expect(sessionEventSchema.safeParse({ t: 'compaction', compactionId: 'c', status: 'running' }).success).toBe(false);
+    expect(sessionEventSchema.safeParse({ t: 'compaction', compactionId: 'c', status: 'unknown', trigger: 'manual' }).success).toBe(false);
+    expect(sessionEventSchema.safeParse({ t: 'compaction', compactionId: 'c', status: 'running', trigger: 'manual', tokensAfter: -1 }).success).toBe(false);
   });
 
   it('validates envelopes that include turn/subagent', () => {

@@ -1,5 +1,5 @@
 import { createId } from '@paralleldrive/cuid2';
-import { createEnvelope, type SessionConfigurationChange, type SessionEnvelope, type SessionTurnEndReason, type SessionTurnEndStatus } from '@slopus/happy-wire';
+import { createEnvelope, type SessionCompactionStatus, type SessionCompactionTrigger, type SessionConfigurationChange, type SessionEnvelope, type SessionTurnEndReason, type SessionTurnEndStatus } from '@slopus/happy-wire';
 import type { SessionEvent, SessionOutputBlock, SessionTokens } from '@slopus/happy-providers';
 
 const MAX_PREFLIGHT_ARGUMENT_LENGTH = 2000;
@@ -406,6 +406,39 @@ export class HappyHarnessSessionMapper {
             t: 'configuration',
             changes: [...changes],
         }, when ?? { time: this.nextTime() })];
+    }
+
+    /**
+     * Emit one compaction attempt's lifecycle row. Status updates share `compactionId` so the
+     * App updates the same activity line instead of appending a new one.
+     */
+    compaction(compaction: {
+        compactionId: string;
+        status: SessionCompactionStatus;
+        trigger: SessionCompactionTrigger;
+        startedAt: number;
+        tokensBefore?: number;
+        tokensAfter?: number;
+        failureReason?: string;
+        completedAt?: number;
+    }): SessionEnvelope[] {
+        const flushed = this.flush();
+        this.closeStreams();
+        const when = this.whenTurnStarted();
+        return [
+            ...flushed,
+            createEnvelope('agent', {
+                t: 'compaction',
+                compactionId: compaction.compactionId,
+                status: compaction.status,
+                trigger: compaction.trigger,
+                startedAt: compaction.startedAt,
+                ...(compaction.tokensBefore === undefined ? {} : { tokensBefore: compaction.tokensBefore }),
+                ...(compaction.tokensAfter === undefined ? {} : { tokensAfter: compaction.tokensAfter }),
+                ...(compaction.failureReason === undefined ? {} : { failureReason: compaction.failureReason }),
+                ...(compaction.completedAt === undefined ? {} : { completedAt: compaction.completedAt }),
+            }, when ?? { time: this.nextTime() }),
+        ];
     }
 
     /** Emit the result half of a client-owned tool call once Base has committed it. */

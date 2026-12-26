@@ -150,6 +150,53 @@ describe('HappyHarnessSessionMapper', () => {
         });
     });
 
+    it('emits compaction lifecycle envelopes sharing one compaction id', () => {
+        const mapper = new HappyHarnessSessionMapper();
+        const turn = mapper.startTurn();
+        mapper.mapEvent({ type: 'text_delta', delta: 'before compact' });
+        const started = mapper.compaction({
+            compactionId: 'compact-1',
+            status: 'running',
+            trigger: 'manual',
+            tokensBefore: 249_234,
+            startedAt: 1_000,
+        });
+        expect(started.map((envelope) => envelope.ev)).toEqual([
+            { t: 'text', text: 'before compact', stream: expect.any(String) },
+            {
+                t: 'compaction',
+                compactionId: 'compact-1',
+                status: 'running',
+                trigger: 'manual',
+                tokensBefore: 249_234,
+                startedAt: 1_000,
+            },
+        ]);
+        expect(started[1]?.turn).toBe(turn[0]?.turn);
+        const completed = mapper.compaction({
+            compactionId: 'compact-1',
+            status: 'completed',
+            trigger: 'manual',
+            tokensBefore: 249_234,
+            tokensAfter: 5_330,
+            startedAt: 1_000,
+            completedAt: 2_000,
+        });
+        expect(completed.map((envelope) => envelope.ev)).toEqual([
+            {
+                t: 'compaction',
+                compactionId: 'compact-1',
+                status: 'completed',
+                trigger: 'manual',
+                tokensBefore: 249_234,
+                tokensAfter: 5_330,
+                startedAt: 1_000,
+                completedAt: 2_000,
+            },
+        ]);
+        expect(completed[0]?.id).not.toBe(started[1]?.id);
+    });
+
     it('emits configuration changes as one envelope', () => {
         const mapper = new HappyHarnessSessionMapper();
         const envelopes = mapper.configuration([

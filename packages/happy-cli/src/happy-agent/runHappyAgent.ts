@@ -10,6 +10,7 @@ import {
     AgentProviders,
     agentEnvironment,
     currentAgentEnvironment,
+    knownModels,
     openAgentSQLiteDatabase,
     type Agent,
     type AgentModule,
@@ -18,13 +19,13 @@ import {
     type AnyAgentTool,
 } from '@slopus/happy-agent-base';
 import { Type } from '@sinclair/typebox';
-import type { SessionInputBlock } from '@slopus/happy-providers';
+import type { SessionContext, SessionInputBlock } from '@slopus/happy-providers';
 import { createEnvelope, type SessionEnvelope } from '@slopus/happy-wire';
 import { agentPermissionMode, defineAgentTool } from '@slopus/happy-agent-base';
 
 import { ApiClient } from '@/api/api';
 import type { ApiSessionClient } from '@/api/apiSession';
-import type { Metadata, UserMessage } from '@/api/types';
+import { getUserMessageFiles, getUserMessageText, type Metadata, type UserMessage } from '@/api/types';
 import { configuration } from '@/configuration';
 import { getDaemonA2aMessageUri, notifyDaemonSessionStarted } from '@/daemon/controlClient';
 import { initialMachineMetadata } from '@/daemon/run';
@@ -145,6 +146,53 @@ function modelOptionsChanged(
             || existing.value !== model.value
             || (existing.description ?? null) !== (model.description ?? null);
     });
+}
+
+/** The model's effective window for automatic compaction, when the catalog knows it. */
+function autoCompactWindowForModel(model: string | undefined): number | undefined {
+    const normalized = model?.trim().toLowerCase() ?? '';
+    if (!normalized) return undefined;
+    const tail = normalized.includes('/') ? normalized.slice(normalized.lastIndexOf('/') + 1) : normalized;
+    const match = knownModels.find((candidate) => {
+        const id = candidate.id.toLowerCase();
+        const candidateTail = id.includes('/') ? id.slice(id.lastIndexOf('/') + 1) : id;
+        return id === normalized || candidateTail === tail;
+    });
+    return match?.autoCompactWindow;
+}
+
+/** Rough context size after a compaction, used only for the activity row's estimate. */
+function estimateCompactionContextTokens(context: SessionContext): number | undefined {
+    const contentChars = (content: readonly any[]): number => {
+        let chars = 0;
+        for (const block of content) {
+            if (!block || typeof block !== 'object') continue;
+            if (block.type === 'text' || block.type === 'reasoning') {
+                chars += typeof block.text === 'string' ? block.text.length : 0;
+            } else if (block.type === 'image') {
+                // Vision input is billed by tiles, not by the base64 payload's bytes.
+                chars += 4_000;
+            } else if (block.type === 'tool_call_request' || block.type === 'tool_call') {
+                chars += (typeof block.name === 'string' ? block.name.length : 0)
+                    + (typeof block.arguments === 'string'
+                        ? block.arguments.length
+                        : JSON.stringify(block.arguments ?? {}).length);
+            } else if (block.type === 'tool_result') {
+                chars += 40 + contentChars(Array.isArray(block.content) ? block.content : []);
+            }
+        }
+        return chars;
+    };
+    let chars = context.instructions.length + 40;
+    for (const message of context.messages) {
+        if (message.role === 'compaction') {
+            chars += message.content?.length ?? 0;
+        } else if ('content' in message && Array.isArray(message.content)) {
+            chars += contentChars(message.content as readonly any[]);
+        }
+        chars += 16;
+    }
+    return chars > 40 ? Math.max(1, Math.round(chars / 4)) : undefined;
 }
 
 async function readMainAgentId(file: string): Promise<string | undefined> {
@@ -492,6 +540,16 @@ export async function runHappyAgent(opts: RunHappyAgentOptions): Promise<void> {
     // ask before acting.
     const callPermissionModes = new Map<string, AgentPermissionMode>();
     const sessionAllowlist = new HappyToolSessionAllowlist();
+    const pendingCompactionTriggers = new Map<string, 'manual' | 'automatic'>();
+    const lastCompactionTriggers = new Map<string, 'manual' | 'automatic'>();
+    const activeCompactions = new Map<string, {
+        compactionId: string;
+        trigger: 'manual' | 'automatic';
+        tokensBefore?: number;
+        startedAt: number;
+    }>();
+    const turnAgentState = new Map<string, { hadInference: boolean; compacted: boolean }>();
+    const lastAutoCompactionTokens = new Map<string, number>();
 
     const memoryInstructions = memoryInstructionsForSession({
         sessionUid: metadata.sessionUid,
@@ -612,6 +670,7 @@ export async function runHappyAgent(opts: RunHappyAgentOptions): Promise<void> {
                 }
             },
             beforeTurn: (_hookCtx, scope) => {
+                turnAgentState.set(scope.agent.id, { hadInference: false, compacted: false });
                 const route = routeForAgent(scope.agent.id);
                 if (route) {
                     sendEnvelopes(route.target.startTurn());
@@ -619,7 +678,99 @@ export async function runHappyAgent(opts: RunHappyAgentOptions): Promise<void> {
                 }
                 return undefined;
             },
+            prepareInference: (_hookCtx, scope, preparation) => {
+                if (routeForAgent(scope.agent.id) === undefined) return undefined;
+                const contextTokens = preparation.contextTokens;
+                if (contextTokens === undefined) {
+                    lastAutoCompactionTokens.delete(scope.agent.id);
+                    return undefined;
+                }
+                const window = autoCompactWindowForModel(scope.agent.model);
+                if (window === undefined || contextTokens < window) return undefined;
+                if (lastAutoCompactionTokens.get(scope.agent.id) === contextTokens) return undefined;
+                lastAutoCompactionTokens.set(scope.agent.id, contextTokens);
+                pendingCompactionTriggers.set(scope.agent.id, 'automatic');
+                return [{ type: 'compact' as const }];
+            },
+            beforeCompaction: (_hookCtx, scope, compaction) => {
+                const route = routeForAgent(scope.agent.id);
+                if (!route) return;
+                const previous = activeCompactions.get(scope.agent.id);
+                if (previous !== undefined) {
+                    sendEnvelopes(route.target.compaction({
+                        compactionId: previous.compactionId,
+                        status: 'failed',
+                        trigger: previous.trigger,
+                        startedAt: previous.startedAt,
+                        completedAt: Date.now(),
+                        ...(previous.tokensBefore === undefined ? {} : { tokensBefore: previous.tokensBefore }),
+                    }));
+                }
+                const trigger = pendingCompactionTriggers.get(scope.agent.id)
+                    ?? lastCompactionTriggers.get(scope.agent.id)
+                    ?? 'automatic';
+                pendingCompactionTriggers.delete(scope.agent.id);
+                lastCompactionTriggers.set(scope.agent.id, trigger);
+                const startedAt = Date.now();
+                const tokensBefore = compaction.contextTokens;
+                activeCompactions.set(scope.agent.id, {
+                    compactionId: compaction.compactionId,
+                    trigger,
+                    startedAt,
+                    ...(tokensBefore === undefined ? {} : { tokensBefore }),
+                });
+                sendEnvelopes(route.target.compaction({
+                    compactionId: compaction.compactionId,
+                    status: 'running',
+                    trigger,
+                    startedAt,
+                    ...(tokensBefore === undefined ? {} : { tokensBefore }),
+                }));
+                const turn = turnAgentState.get(scope.agent.id) ?? { hadInference: false, compacted: false };
+                turn.compacted = true;
+                turnAgentState.set(scope.agent.id, turn);
+            },
+            afterCompaction: (_hookCtx, scope, compaction) => {
+                const route = routeForAgent(scope.agent.id);
+                if (!route) return;
+                const active = activeCompactions.get(scope.agent.id);
+                activeCompactions.delete(scope.agent.id);
+                const startedAt = active?.startedAt ?? Date.now();
+                const completedAt = Date.now();
+                const tokensBefore = compaction.contextTokens ?? active?.tokensBefore;
+                const base = {
+                    compactionId: compaction.compactionId,
+                    trigger: active?.trigger ?? lastCompactionTriggers.get(scope.agent.id) ?? 'automatic',
+                    startedAt,
+                    completedAt,
+                    ...(tokensBefore === undefined ? {} : { tokensBefore }),
+                };
+                if (compaction.result.status === 'completed') {
+                    lastCompactionTriggers.delete(scope.agent.id);
+                    const tokensAfter = estimateCompactionContextTokens(compaction.result.context);
+                    sendEnvelopes(route.target.compaction({
+                        ...base,
+                        status: 'completed',
+                        ...(tokensAfter === undefined ? {} : { tokensAfter }),
+                    }));
+                    const turn = turnAgentState.get(scope.agent.id) ?? { hadInference: false, compacted: false };
+                    turn.compacted = true;
+                    turnAgentState.set(scope.agent.id, turn);
+                } else if (compaction.result.status === 'cancelled') {
+                    lastCompactionTriggers.delete(scope.agent.id);
+                    sendEnvelopes(route.target.compaction({ ...base, status: 'cancelled' }));
+                } else {
+                    sendEnvelopes(route.target.compaction({
+                        ...base,
+                        status: 'failed',
+                        failureReason: compaction.result.message,
+                    }));
+                }
+            },
             afterInference: (_hookCtx, scope, inference) => {
+                const turn = turnAgentState.get(scope.agent.id) ?? { hadInference: false, compacted: false };
+                turn.hadInference = true;
+                turnAgentState.set(scope.agent.id, turn);
                 routeForAgent(scope.agent.id)?.target.noteInferenceTokens(inference.tokens);
             },
             afterToolCall: (_hookCtx, scope, outcome) => {
@@ -630,10 +781,17 @@ export async function runHappyAgent(opts: RunHappyAgentOptions): Promise<void> {
             },
             afterTurn: (_hookCtx, scope, turn) => {
                 const route = routeForAgent(scope.agent.id);
+                const turnState = turnAgentState.get(scope.agent.id);
+                turnAgentState.delete(scope.agent.id);
                 if (route) {
+                    const reason = turn.aborted
+                        ? 'aborted'
+                        : turnState?.compacted && !turnState.hadInference
+                            ? 'compaction'
+                            : 'completed';
                     sendEnvelopes(route.target.endTurn(
                         turn.aborted ? 'cancelled' : 'completed',
-                        { reason: turn.aborted ? 'aborted' : 'completed' },
+                        { reason },
                     ));
                     if (route.main) {
                         session.sendSessionEvent({ type: 'ready' });
@@ -1157,6 +1315,17 @@ export async function runHappyAgent(opts: RunHappyAgentOptions): Promise<void> {
         if (isA2ATriggerMessage(message.meta)) {
             logger.debug('[happy-agent] A2A trigger received; poking inbox');
             inboxScheduler?.peekInbox();
+            return;
+        }
+        const compactCommand = getUserMessageText(message).trim() === '/compact'
+            && (getUserMessageFiles(message)?.length ?? 0) === 0;
+        if (compactCommand) {
+            if (mainAgentId !== undefined) {
+                pendingCompactionTriggers.set(mainAgentId, 'manual');
+                await harnessAgent.compact(agentSystemCtx).catch((error) => {
+                    logger.warn(`[happy-agent] compaction request failed: ${errorMessage(error)}`);
+                });
+            }
             return;
         }
         const blocks: SessionInputBlock[] = happyUserInputBlocks(message);

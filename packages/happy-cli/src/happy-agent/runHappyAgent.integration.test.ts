@@ -193,8 +193,14 @@ class FakeBaseSession extends BaseSession {
         for (const event of events) yield event;
     }
 
-    async compact() {
-        return { status: 'failed', kind: 'inference_error', message: 'not used' } as any;
+    async compact(_ctx: any, options: any) {
+        return {
+            status: 'completed',
+            summary: 'summary',
+            preservedMessages: [],
+            usage: { input: 100, output: 10, cacheRead: 0, cacheWrite: 0, totalTokens: 110 },
+            context: options.context,
+        } as any;
     }
 
     destroy(): void {}
@@ -324,6 +330,23 @@ async function waitForText(session: FakeSession, text: string, timeoutMs = 10_00
     throw new Error(`timed out waiting for agent text "${text}" in ${JSON.stringify(last)}`);
 }
 
+async function waitForCompactionStatus(
+    session: FakeSession,
+    status: 'running' | 'completed' | 'failed',
+    timeoutMs = 10_000,
+): Promise<any[]> {
+    const started = Date.now();
+    while (Date.now() - started < timeoutMs) {
+        const rows = session.envelopes.filter((envelope) =>
+            envelope.role === 'agent'
+            && envelope.ev?.t === 'compaction'
+            && envelope.ev.status === status);
+        if (rows.length > 0) return rows;
+        await new Promise((resolve) => setTimeout(resolve, 10));
+    }
+    throw new Error(`timed out waiting for compaction ${status} in ${JSON.stringify(session.envelopes.map((envelope) => envelope.ev))}`);
+}
+
 function mainResponder(request: SessionRunRequest): SessionEvent[] {
     const user = lastUserMessage(request);
     const text = user ? messageText(user) : '';
@@ -357,6 +380,16 @@ function mainResponder(request: SessionRunRequest): SessionEvent[] {
             model: 'sonnet',
             description: 'Child Run',
         });
+    }
+    if (text.includes('measure big')) {
+        return [
+            { type: 'block_start' },
+            { type: 'text_start' },
+            { type: 'text_delta', delta: `measured:${request.model}` },
+            { type: 'text_end' },
+            { type: 'block_stop' },
+            { type: 'done', state: 'normal', tokens: { input: 400_000, output: 100 }, endTurn: true },
+        ];
     }
     const image = user?.content?.find((block: any) => block.type === 'image');
     if (image) {
@@ -741,6 +774,77 @@ describe('runHappyAgent integration', () => {
         expect(session.envelopes.some((envelope) =>
             envelope.subagent === record.id && envelope.ev?.t === 'text' && envelope.ev.text.includes('CHILD:do child thing')))
             .toBe(true);
+    });
+
+    it('runs /compact as a standalone compaction turn without calling the model', async () => {
+        startAgent();
+        await waitForReady();
+        session.sendUserMessage({ type: 'text', text: 'measure tiny' }, { permissionMode: 'bypassPermissions' });
+        await waitForText(session, 'measure tiny:model-a');
+        const modelCalls = state.mainRequests.length;
+
+        session.sendUserMessage({ type: 'text', text: '/compact' }, { permissionMode: 'bypassPermissions' });
+        await waitForCompactionStatus(session, 'completed');
+        const compactions = session.envelopes.filter((envelope) =>
+            envelope.role === 'agent' && envelope.ev?.t === 'compaction');
+        expect(compactions).toHaveLength(2);
+        const [running, completed] = compactions.map((envelope) => envelope.ev);
+        expect(running).toMatchObject({
+            t: 'compaction',
+            status: 'running',
+            trigger: 'manual',
+            startedAt: expect.any(Number),
+        });
+        expect(completed).toMatchObject({
+            t: 'compaction',
+            compactionId: running.compactionId,
+            status: 'completed',
+            trigger: 'manual',
+            startedAt: running.startedAt,
+            completedAt: expect.any(Number),
+            tokensAfter: expect.any(Number),
+        });
+        expect(completed.tokensBefore).toBe(15);
+        expect(state.mainRequests).toHaveLength(modelCalls);
+
+        const turnEnd = session.envelopes
+            .filter((envelope) => envelope.role === 'agent' && envelope.ev?.t === 'turn-end')
+            .at(-1);
+        expect(turnEnd?.ev).toMatchObject({ status: 'completed', reason: 'compaction' });
+    });
+
+    it('compacts automatically before inference when the measured context crosses the model window', async () => {
+        process.env.ANTHROPIC_MODEL = 'anthropic/opus-5';
+        startAgent();
+        await waitForReady();
+        session.sendUserMessage({ type: 'text', text: 'measure big' }, { permissionMode: 'bypassPermissions' });
+        await waitForText(session, 'measured:anthropic/opus-5');
+
+        session.sendUserMessage({ type: 'text', text: 'after compact' }, { permissionMode: 'bypassPermissions' });
+        await waitForText(session, 'after compact:anthropic/opus-5');
+        await waitForCompactionStatus(session, 'completed');
+        const compactions = session.envelopes
+            .filter((envelope) => envelope.role === 'agent' && envelope.ev?.t === 'compaction')
+            .map((envelope) => envelope.ev);
+        expect(compactions[0]).toMatchObject({
+            status: 'running',
+            trigger: 'automatic',
+            tokensBefore: 400_100,
+        });
+        expect(compactions[1]).toMatchObject({
+            compactionId: compactions[0].compactionId,
+            status: 'completed',
+            trigger: 'automatic',
+            tokensBefore: 400_100,
+            tokensAfter: expect.any(Number),
+        });
+        expect(compactions[1].tokensAfter).toBeLessThan(400_100);
+        const completedIndex = session.envelopes.findIndex((envelope) =>
+            envelope.ev?.t === 'compaction' && envelope.ev.status === 'completed');
+        const replyIndex = session.envelopes.findIndex((envelope) =>
+            envelope.ev?.t === 'text' && envelope.ev.text.includes('after compact'));
+        expect(completedIndex).toBeGreaterThanOrEqual(0);
+        expect(completedIndex).toBeLessThan(replyIndex);
     });
 
     it('starts local-first when the daemon allows it and answers without waiting for server create', async () => {

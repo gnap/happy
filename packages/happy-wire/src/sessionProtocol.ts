@@ -263,6 +263,29 @@ export const sessionConfigurationEventSchema = z.object({
 });
 export type SessionConfigurationEvent = z.infer<typeof sessionConfigurationEventSchema>;
 
+/**
+ * One context-compaction attempt. A running row is updated in place by later statuses with the
+ * same `compactionId`, so clients keep one activity line from start to outcome.
+ */
+export const sessionCompactionStatusSchema = z.enum(['running', 'completed', 'cancelled', 'failed']);
+export type SessionCompactionStatus = z.infer<typeof sessionCompactionStatusSchema>;
+
+export const sessionCompactionTriggerSchema = z.enum(['manual', 'automatic']);
+export type SessionCompactionTrigger = z.infer<typeof sessionCompactionTriggerSchema>;
+
+export const sessionCompactionEventSchema = z.object({
+  t: z.literal('compaction'),
+  compactionId: z.string().min(1),
+  status: sessionCompactionStatusSchema,
+  trigger: sessionCompactionTriggerSchema,
+  tokensBefore: z.number().int().nonnegative().optional(),
+  tokensAfter: z.number().int().nonnegative().optional(),
+  failureReason: z.string().optional(),
+  startedAt: z.number().int().nonnegative().optional(),
+  completedAt: z.number().int().nonnegative().optional(),
+});
+export type SessionCompactionEvent = z.infer<typeof sessionCompactionEventSchema>;
+
 export const sessionEventSchema = z.discriminatedUnion('t', [
   sessionTextEventSchema,
   sessionServiceMessageEventSchema,
@@ -279,6 +302,7 @@ export const sessionEventSchema = z.discriminatedUnion('t', [
   sessionGoalStatusEventSchema,
   sessionSafeguardEventSchema,
   sessionConfigurationEventSchema,
+  sessionCompactionEventSchema,
 ]);
 
 export type SessionEvent = z.infer<typeof sessionEventSchema>;
