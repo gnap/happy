@@ -258,6 +258,25 @@ describe('serializeReducerStateToJson / deserializeReducerStateFromJson', () => 
         const parsed = JSON.parse(json) as PersistedReducerState;
         expect(parsed.schemaVersion).toBe(SERIALIZER_SCHEMA_VERSION);
     });
+
+    it('round-trips the streamed block map and defaults old states to empty', () => {
+        const state = createReducer();
+        state.streamMessages.set('m:o:stream-1', 'msg1');
+        state.messages.set('msg1', {
+            id: 'msg1',
+            realID: 'env-1',
+            createdAt: 1,
+            role: 'agent',
+            text: 'partial',
+            event: null,
+            tool: null,
+        });
+        const restored = deserializeReducerState(serializeReducerState(state));
+        expect(restored.streamMessages.get('m:o:stream-1')).toBe('msg1');
+        const older = serializeReducerState(state);
+        delete older.streamMessages;
+        expect(deserializeReducerState(older).streamMessages.size).toBe(0);
+    });
 });
 
 // ---------------------------------------------------------------------------

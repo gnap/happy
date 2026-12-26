@@ -138,6 +138,12 @@ const sessionTextEventSchema = z.object({
     t: z.literal('text'),
     text: z.string(),
     thinking: z.boolean().optional(),
+    /**
+     * One streamed block's update channel. Chunks with the same `stream` accumulate into one
+     * assistant row; `reset` replaces what that stream showed so far.
+     */
+    stream: z.string().min(1).optional(),
+    reset: z.boolean().optional(),
 });
 
 const sessionServiceMessageEventSchema = z.object({
@@ -837,6 +843,9 @@ export type NormalizedMessage = ({
      * message was lost rather than merely not yet read.
      */
     writer?: { site: string; n: number },
+    /** Streamed text block identity and reset marker, when the producer chunks one. */
+    stream?: string,
+    reset?: boolean,
     meta?: MessageMeta,
     usage?: UsageData,
     /** Latest /context snapshot from CLI /context mini-turn (carried in turn-end envelope). */
@@ -1111,6 +1120,8 @@ function normalizeSessionEnvelopeContent(
                     parentUUID
                 }
             ],
+            ...(envelope.ev.stream ? { stream: envelope.ev.stream } : {}),
+            ...(envelope.ev.reset ? { reset: true } : {}),
             meta
         } satisfies NormalizedMessage;
     }

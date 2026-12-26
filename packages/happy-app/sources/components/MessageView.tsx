@@ -399,7 +399,7 @@ function AgentTextBlock(props: {
   // Thinking is private model state. The desktop client does not draw it, and a mobile client
   // must not spend a reader's screen or bandwidth on it; the transcript's status line already
   // says the turn is thinking.
-  if (props.message.isThinking) {
+  if (props.message.isThinking || props.message.text.length === 0) {
     return null;
   }
   if (isHiddenSystemToolResultText(props.message.text)) {

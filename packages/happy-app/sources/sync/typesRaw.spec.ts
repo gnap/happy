@@ -1556,6 +1556,31 @@ describe('Zod Transform - WOLOG Content Normalization', () => {
             }
         });
 
+        it('carries streamed text identity and reset markers on normalized envelopes', () => {
+            const normalized = normalizeRawMessage('db-stream-1', null, 1, {
+                ...base,
+                content: {
+                    type: 'session',
+                    data: {
+                        id: 'env-stream-1',
+                        time: 1,
+                        role: 'agent',
+                        ev: { t: 'text', text: '', stream: 'stream-abc', reset: true }
+                    }
+                }
+            });
+
+            expect(normalized).toMatchObject({
+                id: 'env-stream-1',
+                role: 'agent',
+                stream: 'stream-abc',
+                reset: true,
+            });
+            expect(normalized?.content).toEqual([
+                expect.objectContaining({ type: 'text', text: '' }),
+            ]);
+        });
+
         it('normalizes new direct session-role envelope shape', () => {
             const normalized = normalizeRawMessage('db-1-direct', null, 1, {
                 role: 'session',

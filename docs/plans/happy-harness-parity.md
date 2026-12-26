@@ -585,6 +585,14 @@ tool-only turn 未保留最后 step、iOS settled turn 缺状态行/copy、trace
   调整 inverted list offset。Web Playwright 断言长 transcript（`state=anchor`）开/关后控制
   y 误差 ≤1px；iOS Maestro/hierarchy 实测开/关后控制 y 不变，截图见
   `.dev-loop/artifacts/turnfold-baseline-{web,ios}-anchor*.png`。
+- 对齐 Happy Harness 文本流式输出：session protocol `text` 事件增加可选 `stream` /
+  `reset` 字段；CLI mapper 按块分配 stream id，runner 每 80ms flush 一次缓冲文本（thinking /
+  output 分开），provider `block_reset` 会发出 `reset: true` 清掉已 tentatively 发送的文本并
+  复用同一流。App normalizer/reducer 按 stream 合并主会话与子代理 sidechain 的 chunk，支持
+  reset 替换，空 reset 行在 ChatList / MessageView / subagent transcript 中隐藏；`streamMessages`
+  随 reducer cache 序列化。新增 CLI mapper/integration 测试、App reducer/typesRaw/cache 测试与
+  `/dev/streaming-fixture`，Web Playwright 与 iOS `.maestro/streaming-fixture.yml` 通过，截图见
+  `.dev-loop/artifacts/streaming-fixture-{web,ios}.png`。
 - 对齐结构化工具详情：新增 `ReadViewFull` / `SearchViewFull` 与 `toolResultParsing.ts`，
   覆盖 Happy Harness 结构化结果、Gemini `file` wrapper、`{ success, result }` wrapper 和
   文本 footer；展示文件/行范围/truncation/pattern/path/glob/file type/output mode/文件数/

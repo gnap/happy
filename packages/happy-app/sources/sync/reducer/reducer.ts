@@ -178,6 +178,8 @@ export type ReducerState = {
      * are internal ids, which is what lets the cache trim this map with the window.
      */
     messageLocalIds: Map<string, string>;
+    /** Streamed block id -> internal message id, for chunks that update one assistant row. */
+    streamMessages: Map<string, string>;
     /** Last message id that was a thinking message; used to merge streaming thinking chunks into one bubble */
     lastThinkingMessageId: string | null;
     /** Last message id that was a regular agent text message; used to merge consecutive text chunks into one bubble */
@@ -252,6 +254,7 @@ export function createReducer(): ReducerState {
         localIds: new Map(),
         messageIds: new Map(),
         messageLocalIds: new Map(),
+        streamMessages: new Map(),
         lastThinkingMessageId: null,
         lastAgentTextMessageId: null,
         sidechains: new Map(),
@@ -260,6 +263,38 @@ export function createReducer(): ReducerState {
 };
 
 const ENABLE_LOGGING = false;
+
+function streamKeyOf(msg: NormalizedMessage, isThinking: boolean): string | null {
+    if (!msg.stream) return null;
+    const scope = msg.isSidechain ? `s:${msg.subagent ?? ''}` : 'm';
+    return `${scope}:${isThinking ? 't' : 'o'}:${msg.stream}`;
+}
+
+/** Append or replace one streamed text/thinking chunk in its single display message. */
+function applyStreamChunk(
+    existing: ReducerMessage,
+    text: string,
+    isThinking: boolean,
+    reset: boolean,
+): void {
+    if (isThinking) {
+        if (reset) {
+            existing.text = text.length > 0 ? `*${text}*` : '**';
+            return;
+        }
+        const previous = existing.text?.endsWith('*')
+            ? existing.text.slice(0, -1)
+            : (existing.text ?? '*');
+        existing.text = `${previous}${text}*`;
+        return;
+    }
+    existing.text = reset ? text : `${existing.text ?? ''}${text}`;
+}
+
+function newStreamText(isThinking: boolean, text: string): string {
+    if (!isThinking) return text;
+    return text.length > 0 ? `*${text}*` : '**';
+}
 
 export type ReducerResult = {
     messages: Message[];
@@ -988,6 +1023,56 @@ export function reducer(state: ReducerState, messages: NormalizedMessage[], agen
                 }
                 if (c.type === 'text' || c.type === 'thinking') {
                     const isThinking = c.type === 'thinking';
+                    const streamText = isThinking ? c.thinking : c.text;
+                    const streamKey = streamKeyOf(msg, isThinking);
+                    if (streamKey !== null) {
+                        const existingStreamId = state.streamMessages.get(streamKey);
+                        if (existingStreamId !== undefined) {
+                            const existing = state.messages.get(existingStreamId);
+                            if (existing) {
+                                applyStreamChunk(existing, streamText, isThinking, msg.reset === true);
+                                state.messageIds.set(msg.id, existingStreamId);
+                                changed.add(existingStreamId);
+                                if (isThinking) {
+                                    state.lastThinkingMessageId = existingStreamId;
+                                    state.lastAgentTextMessageId = null;
+                                } else {
+                                    state.lastThinkingMessageId = null;
+                                    state.lastAgentTextMessageId = existingStreamId;
+                                }
+                                continue;
+                            }
+                            state.streamMessages.delete(streamKey);
+                        }
+                        if (msg.reset === true && streamText.length === 0) {
+                            continue;
+                        }
+                        let streamMid = allocateId();
+                        state.messages.set(streamMid, {
+                            id: streamMid,
+                            realID: msg.id,
+                            ...(msg.writer ? { writer: msg.writer } : {}),
+                            ...(msg.seq !== undefined ? { seq: msg.seq } : {}),
+                            role: 'agent',
+                            createdAt: msg.createdAt,
+                            text: newStreamText(isThinking, streamText),
+                            isThinking,
+                            tool: null,
+                            event: null,
+                            meta: msg.meta,
+                        });
+                        state.streamMessages.set(streamKey, streamMid);
+                        if (isThinking) {
+                            state.lastThinkingMessageId = streamMid;
+                            state.lastAgentTextMessageId = null;
+                        } else {
+                            state.lastThinkingMessageId = null;
+                            state.lastAgentTextMessageId = streamMid;
+                        }
+                        state.messageIds.set(msg.id, streamMid);
+                        changed.add(streamMid);
+                        continue;
+                    }
                     if (isThinking && state.lastThinkingMessageId !== null) {
                         // Merge streaming thinking into the same message (avoid one bubble per token)
                         const existing = state.messages.get(state.lastThinkingMessageId);
@@ -1446,8 +1531,31 @@ export function reducer(state: ReducerState, messages: NormalizedMessage[], agen
             // Process agent content in sidechain
             for (let c of msg.content) {
                 if (c.type === 'text' || c.type === 'thinking') {
-                    let mid = allocateId();
                     const isThinking = c.type === 'thinking';
+                    const streamText = isThinking ? c.thinking : c.text;
+                    const streamKey = streamKeyOf(msg, isThinking);
+                    if (streamKey !== null) {
+                        const existingStreamId = state.streamMessages.get(streamKey);
+                        if (existingStreamId !== undefined) {
+                            const existingMsg = existingSidechain.find((m) => m.id === existingStreamId)
+                                ?? state.messages.get(existingStreamId);
+                            if (existingMsg) {
+                                applyStreamChunk(existingMsg, streamText, isThinking, msg.reset === true);
+                                const mapped = state.messages.get(existingStreamId);
+                                if (mapped && mapped !== existingMsg) {
+                                    mapped.text = existingMsg.text;
+                                }
+                                state.messageIds.set(msg.id, existingStreamId);
+                                changed.add(existingStreamId);
+                                continue;
+                            }
+                            state.streamMessages.delete(streamKey);
+                        }
+                        if (msg.reset === true && streamText.length === 0) {
+                            continue;
+                        }
+                    }
+                    let mid = allocateId();
                     let textMsg: ReducerMessage = {
                         id: mid,
                         realID: msg.id,
@@ -1455,7 +1563,7 @@ export function reducer(state: ReducerState, messages: NormalizedMessage[], agen
                         ...(msg.seq !== undefined ? { seq: msg.seq } : {}),
                         role: 'agent',
                         createdAt: msg.createdAt,
-                        text: isThinking ? `*${c.thinking}*` : c.text,
+                        text: newStreamText(isThinking, streamText),
                         isThinking,
                         tool: null,
                         event: null,
@@ -1463,6 +1571,9 @@ export function reducer(state: ReducerState, messages: NormalizedMessage[], agen
                     };
                     state.messages.set(mid, textMsg);
                     existingSidechain.push(textMsg);
+                    if (streamKey !== null) {
+                        state.streamMessages.set(streamKey, mid);
+                    }
                 } else if (c.type === 'tool-call') {
                     // Check if there's already a permission message for this tool
                     const existingPermissionMessageId = state.toolIdToMessageId.get(c.id);

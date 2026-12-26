@@ -971,8 +971,12 @@ const ChatListInternal = React.memo((props: {
             if (summary) {
                 ordered.push({ node: summary });
             }
-            // The turn-end row is a boundary, not content.
+            // The turn-end row is a boundary, not content. A reset streaming
+            // message that has not received replacement text yet draws nothing.
             if (isReadyNode(node)) {
+                return;
+            }
+            if (node.kind === 'agent-text' && !node.isThinking && node.text.length === 0) {
                 return;
             }
             const turn = turnForIndex(index);

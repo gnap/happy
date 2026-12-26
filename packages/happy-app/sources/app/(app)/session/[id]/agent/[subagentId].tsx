@@ -241,7 +241,7 @@ export default React.memo(() => {
             <FlatList
                 testID="subagent-transcript"
                 style={stylesheet.list}
-                data={messages}
+                data={messages.filter((message) => !(message.kind === 'agent-text' && !message.isThinking && message.text.length === 0))}
                 inverted
                 keyExtractor={(message) => message.id}
                 renderItem={({ item }) => (

@@ -449,6 +449,13 @@ export default function DevScreen() {
                     onPress={() => router.push('/dev/tools2')}
                 />
                 <Item
+                    title="Streaming Fixture"
+                    subtitle="Streamed chunks merge into one bubble; reset replaces tentative text"
+                    icon={<Ionicons name="pulse-outline" size={28} color="#007AFF" />}
+                    onPress={() => router.push('/dev/streaming-fixture')}
+                    testID="dev-streaming-fixture"
+                />
+                <Item
                     title="Tool Detail: Read"
                     subtitle="Structured file read with lines and truncation"
                     icon={<Ionicons name="document-text-outline" size={28} color="#007AFF" />}

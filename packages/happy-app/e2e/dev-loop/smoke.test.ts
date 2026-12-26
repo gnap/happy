@@ -2134,6 +2134,22 @@ test('Read, Glob and Grep details show structured arguments and results', async 
     await screenshot(page, 'tool-detail-web-grep');
 });
 
+test('streamed chunks update one bubble and reset replaces tentative text', async ({ context, page }) => {
+    await page.setViewportSize({ width: 1400, height: 900 });
+    await seedIsolatedAuth(context);
+
+    await page.goto('/dev/streaming-fixture');
+    await expect(page.getByText('Streaming text into one bubble.', { exact: true }))
+        .toBeVisible({ timeout: 60_000 });
+    await expect(page.getByText('Streaming ', { exact: true })).toHaveCount(0);
+    await screenshot(page, 'streaming-fixture-web');
+
+    await page.goto('/dev/streaming-fixture?mode=reset');
+    await expect(page.getByText('Fixed answer.', { exact: true })).toBeVisible({ timeout: 60_000 });
+    await expect(page.getByText('Broken', { exact: true })).toHaveCount(0);
+    await screenshot(page, 'streaming-fixture-web-reset');
+});
+
 test('the in-app test page keeps its layout', async ({ context, page }) => {
     await seedIsolatedAuth(context);
     await page.goto('/dev/tests');
