@@ -1107,6 +1107,18 @@ test('opening and folding a trace keeps the tapped control in place', async ({ c
     await screenshot(page, 'turnfold-baseline-web-anchor-folded');
 });
 
+test('configuration changes render as notices before the answer', async ({ context, page }) => {
+    await page.setViewportSize({ width: 1400, height: 900 });
+    await seedIsolatedAuth(context);
+    await page.goto('/dev/turn-fold-baseline?state=configuration');
+
+    await expect(page.getByTestId('agent-configuration-configuration-event')).toBeVisible({ timeout: 60_000 });
+    await expect(page.getByTestId('agent-configuration-configuration-event-model')).toHaveText('Model Sonnet → Opus');
+    await expect(page.getByTestId('agent-configuration-configuration-event-effort')).toHaveText('Effort Medium → High');
+    await expect(page.getByTestId('agent-configuration-configuration-event-permissions')).toHaveText('Permissions Default → Yolo');
+    await screenshot(page, 'turnfold-baseline-web-configuration');
+});
+
 test('a finished turn still closes when a tool row is stuck running', async ({ context, page }) => {
     await seedIsolatedAuth(context);
     await page.goto('/dev/chat-turns?stale=1');

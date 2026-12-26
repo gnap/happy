@@ -593,6 +593,12 @@ tool-only turn 未保留最后 step、iOS settled turn 缺状态行/copy、trace
   随 reducer cache 序列化。新增 CLI mapper/integration 测试、App reducer/typesRaw/cache 测试与
   `/dev/streaming-fixture`，Web Playwright 与 iOS `.maestro/streaming-fixture.yml` 通过，截图见
   `.dev-loop/artifacts/streaming-fixture-{web,ios}.png`。
+- 对齐 configuration 变更通知：session protocol 新增 `configuration` 事件（`changes` 含
+  `field` / `before` / `after`）；CLI `handleUserMessage` 在模型 / effort / 权限变化时、发送
+  reply 前发出通知；App normalizer 归一化为 `agent-event`，`MessageView` 按编译进 metadata 的
+  operatingModes 解析权限名称并渲染为可见通知行（不随 turn 折叠）。新增 mapper/integration、
+  typesRaw 测试以及 `/dev/turn-fold-baseline?state=configuration` fixture，Web Playwright 与
+  iOS baseline Maestro 追加断言及截图。
 - 对齐结构化工具详情：新增 `ReadViewFull` / `SearchViewFull` 与 `toolResultParsing.ts`，
   覆盖 Happy Harness 结构化结果、Gemini `file` wrapper、`{ success, result }` wrapper 和
   文本 footer；展示文件/行范围/truncation/pattern/path/glob/file type/output mode/文件数/

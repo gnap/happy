@@ -486,6 +486,11 @@ export const ja: TranslationStructure = {
         failureHandled: '処理済み',
         failureSwitchTo: ({ model }: { model: string }) => `${model} に切り替えて続行`,
         failureSwitched: ({ model }: { model: string }) => `${model} に切り替えました`,
+        configuration: {
+            model: ({ before, after }: { before: string; after: string }) => `モデル ${before} → ${after}`,
+            effort: ({ before, after }: { before: string; after: string }) => `推論強度 ${before} → ${after}`,
+            permissions: ({ before, after }: { before: string; after: string }) => `権限 ${before} → ${after}`,
+        },
         subagents: "サブエージェント",
         subagentStream: "サブエージェント",
         noSubagents: "サブエージェントはまだありません",

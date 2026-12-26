@@ -242,3 +242,24 @@ appId: ${APP_ID}
     index: 0
 - waitForAnimationToEnd
 - takeScreenshot: "turnfold-baseline-ios-anchor-folded"
+# Configuration changes sit in the transcript before the answer as durable notices.
+- tapOn: "Back|返回"
+- scrollUntilVisible:
+    element:
+      id: "dev-turn-fold-configuration"
+    direction: DOWN
+    timeout: 60000
+- tapOn:
+    id: "dev-turn-fold-configuration"
+- extendedWaitUntil:
+    visible:
+      id: "agent-configuration-configuration-event"
+    timeout: 30000
+- waitForAnimationToEnd
+- assertVisible:
+    id: "agent-configuration-configuration-event-model"
+- assertVisible:
+    id: "agent-configuration-configuration-event-effort"
+- assertVisible:
+    id: "agent-configuration-configuration-event-permissions"
+- takeScreenshot: "turnfold-baseline-ios-configuration"

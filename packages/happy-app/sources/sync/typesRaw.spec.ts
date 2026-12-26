@@ -1662,6 +1662,33 @@ describe('Zod Transform - WOLOG Content Normalization', () => {
             });
         });
 
+        it('normalizes a configuration envelope to an event row', () => {
+            const normalized = normalizeRawMessage('db-config-1', null, 1, {
+                role: 'session',
+                content: {
+                    id: 'config-env-1',
+                    time: 1,
+                    role: 'agent',
+                    ev: {
+                        t: 'configuration',
+                        changes: [
+                            { field: 'model', before: 'Sonnet', after: 'Opus' },
+                            { field: 'permissions', before: 'default', after: 'bypassPermissions' },
+                        ],
+                    },
+                }
+            } as any);
+
+            expect(normalized?.role).toBe('event');
+            expect(normalized?.content).toEqual({
+                type: 'configuration',
+                changes: [
+                    { field: 'model', before: 'Sonnet', after: 'Opus' },
+                    { field: 'permissions', before: 'default', after: 'bypassPermissions' },
+                ],
+            });
+        });
+
         it('normalizes a safeguard fallback envelope to an event row', () => {
             const normalized = normalizeRawMessage('db-safeguard-1', null, 1, {
                 role: 'session',

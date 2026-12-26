@@ -365,6 +365,11 @@ export const en: TranslationStructure = {
         failureHandled: 'Handled',
         failureSwitchTo: ({ model }: { model: string }) => `Switch to ${model} and continue`,
         failureSwitched: ({ model }: { model: string }) => `Switched to ${model}`,
+        configuration: {
+            model: ({ before, after }: { before: string; after: string }) => `Model ${before} → ${after}`,
+            effort: ({ before, after }: { before: string; after: string }) => `Effort ${before} → ${after}`,
+            permissions: ({ before, after }: { before: string; after: string }) => `Permissions ${before} → ${after}`,
+        },
         subagents: "Sub-agents",
         subagentStream: "Sub-agent",
         noSubagents: "No sub-agents yet",

@@ -22,6 +22,7 @@ import { MessageHoldOverlay, HoldAnchor } from './MessageHoldOverlay';
 import { captureRef } from 'react-native-view-shot';
 import { codeBlockTouchedRecently } from './markdown/codeSelection';
 import { hapticsLight } from './haptics';
+import { getAvailablePermissionModes } from './modelModeOptions';
 import { Modal } from '@/modal';
 import { AttachmentPreviewModal, attachmentIcon, formatAttachmentSize, isImageAttachment } from './AttachmentPreviewModal';
 import {
@@ -581,6 +582,38 @@ function AgentEventBlock(props: {
     return (
       <View style={styles.agentEventContainer}>
         <Text style={styles.agentEventText}>{props.event.message}</Text>
+      </View>
+    );
+  }
+  if (props.event.type === 'configuration') {
+    const permissionModes = getAvailablePermissionModes(props.metadata?.flavor, props.metadata, t);
+    const permissionLabel = (value: string) =>
+      permissionModes.find((option) => option.key === value)?.name ?? value;
+    return (
+      <View testID={`agent-configuration-${props.messageId}`} style={styles.agentEventContainer}>
+        {props.event.changes.map((change, index) => {
+          const before = change.before ?? '';
+          const after = change.after ?? '';
+          const text = change.field === 'model'
+            ? t('session.configuration.model', { before, after })
+            : change.field === 'effort'
+              ? t('session.configuration.effort', { before, after })
+              : change.field === 'permissions'
+                ? t('session.configuration.permissions', {
+                    before: permissionLabel(before),
+                    after: permissionLabel(after),
+                  })
+                : `${before} → ${after}`;
+          return (
+            <Text
+              key={`${change.field}-${index}`}
+              testID={`agent-configuration-${props.messageId}-${change.field}`}
+              style={styles.agentEventText}
+            >
+              {text}
+            </Text>
+          );
+        })}
       </View>
     );
   }

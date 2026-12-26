@@ -131,6 +131,13 @@ const agentEventSchema = z.discriminatedUnion('type', [z.object({
     explanation: z.string().optional(),
     scope: z.enum(['session', 'message']).optional(),
     detail: z.string().optional(),
+}), z.object({
+    type: z.literal('configuration'),
+    changes: z.array(z.object({
+        field: z.enum(['model', 'effort', 'permissions', 'provider', 'account', 'speed']),
+        before: z.string().optional(),
+        after: z.string().optional(),
+    })),
 })]);
 export type AgentEvent = z.infer<typeof agentEventSchema>;
 
@@ -322,6 +329,15 @@ const sessionSafeguardEventSchema = z.object({
     detail: z.string().optional(),
 });
 
+const sessionConfigurationEventSchema = z.object({
+    t: z.literal('configuration'),
+    changes: z.array(z.object({
+        field: z.enum(['model', 'effort', 'permissions', 'provider', 'account', 'speed']),
+        before: z.string().optional(),
+        after: z.string().optional(),
+    })).min(1),
+});
+
 const sessionEventSchema = z.discriminatedUnion('t', [
     sessionTextEventSchema,
     sessionServiceMessageEventSchema,
@@ -337,6 +353,7 @@ const sessionEventSchema = z.discriminatedUnion('t', [
     sessionPermissionRequestEventSchema,
     sessionGoalStatusEventSchema,
     sessionSafeguardEventSchema,
+    sessionConfigurationEventSchema,
 ]);
 
 const sessionEnvelopeSchema = z.object({
@@ -382,6 +399,13 @@ const sessionEnvelopeSchema = z.object({
         ctx.addIssue({
             code: z.ZodIssueCode.custom,
             message: 'goal-status events must use role "agent"',
+            path: ['role'],
+        });
+    }
+    if (envelope.ev.t === 'configuration' && envelope.role !== 'agent') {
+        ctx.addIssue({
+            code: z.ZodIssueCode.custom,
+            message: 'configuration events must use role "agent"',
             path: ['role'],
         });
     }
@@ -1279,6 +1303,25 @@ function normalizeSessionEnvelopeContent(
                 ...(ev.explanation ? { explanation: ev.explanation } : {}),
                 ...(ev.scope ? { scope: ev.scope } : {}),
                 ...(ev.detail ? { detail: ev.detail } : {}),
+            },
+            meta,
+        } satisfies NormalizedMessage;
+    }
+
+
+    if (envelope.ev.t === 'configuration') {
+        if (envelope.role !== 'agent') {
+            return null;
+        }
+        return {
+            id: messageId,
+            localId,
+            createdAt: messageCreatedAt,
+            role: 'event',
+            isSidechain: false,
+            content: {
+                type: 'configuration',
+                changes: envelope.ev.changes,
             },
             meta,
         } satisfies NormalizedMessage;

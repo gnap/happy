@@ -24,6 +24,7 @@ import type { Session } from '@/sync/storageTypes';
  *   "Switch to <model> and continue".
  * - `anchor`: a tall transcript for holding the tapped trace control's place
  *   while a turn opens and folds.
+ * - `configuration`: durable mode-change notices before the answer.
  *
  * A development page, not a product surface.
  */
@@ -216,6 +217,33 @@ const anchorMessages: Message[] = Array.from({ length: 8 }, (_, turn) => {
     ];
 }).flat();
 
+/** Mode-change notices, as the CLI emits before a turn starts under new settings. */
+const configurationMessages: Message[] = [
+    {
+        kind: 'agent-event', id: 'configuration-ready', createdAt: now - 5_000,
+        event: { type: 'ready' }, meta: { turnReason: 'completed' },
+    },
+    {
+        kind: 'agent-text', id: 'configuration-final', localId: null, createdAt: now - 6_000,
+        text: 'Switched modes.',
+    },
+    {
+        kind: 'agent-event', id: 'configuration-event', createdAt: now - 6_500,
+        event: {
+            type: 'configuration',
+            changes: [
+                { field: 'model', before: 'Sonnet', after: 'Opus' },
+                { field: 'effort', before: 'Medium', after: 'High' },
+                { field: 'permissions', before: 'default', after: 'bypassPermissions' },
+            ],
+        },
+    },
+    {
+        kind: 'user-text', id: 'configuration-user', localId: null, createdAt: now - 9_000,
+        text: 'Use Opus for this one.',
+    },
+];
+
 export default React.memo(function TurnFoldBaselineDemo() {
     const { theme } = useUnistyles();
     const { state } = useLocalSearchParams<{ state?: string }>();
@@ -233,7 +261,9 @@ export default React.memo(function TurnFoldBaselineDemo() {
                             ? switchFailureMessages
                             : state === 'anchor'
                                 ? anchorMessages
-                                : settledMessages),
+                                : state === 'configuration'
+                                    ? configurationMessages
+                                    : settledMessages),
         [state],
     );
     const sessionId = useDemoMessages(messages);
@@ -255,7 +285,9 @@ export default React.memo(function TurnFoldBaselineDemo() {
                 sessionModel: 'gpt-6.2-sol',
                 currentModelProviderId: 'happy',
             }
-            : { path: '/demo', host: 'demo', flavor: 'claude' }) as Session['metadata'],
+            : state === 'configuration'
+                ? { path: '/demo', host: 'demo', flavor: 'happy-agent' }
+                : { path: '/demo', host: 'demo', flavor: 'claude' }) as Session['metadata'],
         metadataVersion: 0,
         agentState: null,
         agentStateVersion: 0,

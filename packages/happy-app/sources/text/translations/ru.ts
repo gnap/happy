@@ -488,6 +488,11 @@ export const ru: TranslationStructure = {
         failureHandled: 'Обработано',
         failureSwitchTo: ({ model }: { model: string }) => `Переключиться на ${model} и продолжить`,
         failureSwitched: ({ model }: { model: string }) => `Переключено на ${model}`,
+        configuration: {
+            model: ({ before, after }: { before: string; after: string }) => `Модель ${before} → ${after}`,
+            effort: ({ before, after }: { before: string; after: string }) => `Уровень усилий ${before} → ${after}`,
+            permissions: ({ before, after }: { before: string; after: string }) => `Права ${before} → ${after}`,
+        },
         subagents: "Субагенты",
         subagentStream: "Субагент",
         noSubagents: "Субагентов пока нет",

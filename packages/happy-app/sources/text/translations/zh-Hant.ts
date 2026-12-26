@@ -351,6 +351,11 @@ export const zhHant: TranslationStructure = {
         failureHandled: '已處理',
         failureSwitchTo: ({ model }: { model: string }) => `切換到 ${model} 並繼續`,
         failureSwitched: ({ model }: { model: string }) => `已切換到 ${model}`,
+        configuration: {
+            model: ({ before, after }: { before: string; after: string }) => `模型 ${before} → ${after}`,
+            effort: ({ before, after }: { before: string; after: string }) => `推理強度 ${before} → ${after}`,
+            permissions: ({ before, after }: { before: string; after: string }) => `權限 ${before} → ${after}`,
+        },
         subagents: "子代理",
         subagentStream: "子代理",
         noSubagents: "還沒有子代理",

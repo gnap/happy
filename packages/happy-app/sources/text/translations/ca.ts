@@ -350,6 +350,11 @@ export const ca: TranslationStructure = {
         failureHandled: 'Gestionat',
         failureSwitchTo: ({ model }: { model: string }) => `Canvia a ${model} i continua`,
         failureSwitched: ({ model }: { model: string }) => `S'ha canviat a ${model}`,
+        configuration: {
+            model: ({ before, after }: { before: string; after: string }) => `Model ${before} → ${after}`,
+            effort: ({ before, after }: { before: string; after: string }) => `Esforç ${before} → ${after}`,
+            permissions: ({ before, after }: { before: string; after: string }) => `Permisos ${before} → ${after}`,
+        },
         subagents: "Subagents",
         subagentStream: "Subagent",
         noSubagents: "Encara no hi ha subagents",
