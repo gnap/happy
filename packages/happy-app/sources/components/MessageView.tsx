@@ -485,6 +485,7 @@ function AgentEventBlock(props: {
   failureSwitchTarget?: FailureSwitchTarget | null;
 }) {
   const { theme } = useUnistyles();
+  const router = useRouter();
   const profiles = useSetting('profiles');
   const failureText = props.event.type === 'message' && isFailureMessageText(props.event.message)
     ? props.event.message
@@ -663,7 +664,14 @@ function AgentEventBlock(props: {
           : t('session.compaction.toTokens', { tokens: subject.after });
     const ink = failed ? theme.colors.box.error.text : theme.colors.textSecondary;
     return (
-      <View testID={`agent-compaction-${props.messageId}`} style={styles.compactionRow}>
+      <Pressable
+        testID={`agent-compaction-${props.messageId}`}
+        onPress={() => {
+          router.push(`/session/${props.sessionId}/message/${props.messageId}`);
+        }}
+        accessibilityRole="button"
+        style={({ pressed }) => [styles.compactionRow, pressed && { opacity: 0.7 }]}
+      >
         <View testID={`agent-compaction-${props.messageId}-icon`} style={styles.compactionIcon}>
           <Ionicons
             name={failed ? 'alert-circle-outline' : 'funnel-outline'}
@@ -688,7 +696,7 @@ function AgentEventBlock(props: {
             </Text>
           ) : null}
         </View>
-      </View>
+      </Pressable>
     );
   }
   if (props.event.type === 'safeguard') {

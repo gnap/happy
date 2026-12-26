@@ -705,6 +705,11 @@ export const en = {
             in: ({ time }: { time: string }) => `in ${time}`,
             due: 'due now',
         },
+        compactionDetail: {
+            title: 'Context compaction',
+            before: 'Before',
+            after: 'After',
+        },
         fullView: {
             description: 'Description',
             inputParams: 'Input Parameters',

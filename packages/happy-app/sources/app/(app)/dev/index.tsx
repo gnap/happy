@@ -505,6 +505,13 @@ export default function DevScreen() {
                     testID="dev-tool-detail-edit-file"
                 />
                 <Item
+                    title="Compaction Detail"
+                    subtitle="Context compaction before/after tokens and failure"
+                    icon={<Ionicons name="funnel-outline" size={28} color="#007AFF" />}
+                    onPress={() => router.push('/dev/compaction-detail')}
+                    testID="dev-compaction-detail"
+                />
+                <Item
                     title="Tool Detail: apply_patch"
                     subtitle="Codex-surface freeform patch as per-file diffs"
                     icon={<Ionicons name="git-compare-outline" size={28} color="#007AFF" />}

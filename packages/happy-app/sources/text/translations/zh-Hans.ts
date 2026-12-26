@@ -713,6 +713,11 @@ export const zhHans: TranslationStructure = {
             due: '即将到点',
 
         },
+        compactionDetail: {
+            title: '上下文压缩',
+            before: '压缩前',
+            after: '压缩后',
+        },
         fullView: {
             description: '描述',
             inputParams: '输入参数',

@@ -712,6 +712,11 @@ export const zhHant: TranslationStructure = {
             due: '即將到點',
 
         },
+        compactionDetail: {
+            title: '上下文壓縮',
+            before: '壓縮前',
+            after: '壓縮後',
+        },
         fullView: {
             description: '描述',
             inputParams: '輸入參數',

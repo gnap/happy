@@ -711,6 +711,11 @@ export const ca: TranslationStructure = {
             due: 'ara',
 
         },
+        compactionDetail: {
+            title: 'Compactació de context',
+            before: 'Abans',
+            after: 'Després',
+        },
         fullView: {
             description: 'Descripció',
             inputParams: 'Paràmetres d\'entrada',

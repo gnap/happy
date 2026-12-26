@@ -644,7 +644,10 @@ tool-only turn 未保留最后 step、iOS settled turn 缺状态行/copy、trace
   `Compacting context` / `Compacted context` / `Compaction failed` 与
   `249k → 5.3k tokens` token 区间（funnel-outline 图标，失败用 alert 图标与 error 色）。新增
   `/dev/turn-fold-baseline?state=compaction` fixture、Web Playwright 与 iOS baseline Maestro
-  断言，截图见 `.dev-loop/artifacts/turnfold-baseline-{web,ios}-compaction.png`。
+  断言，截图见 `.dev-loop/artifacts/turnfold-baseline-{web,ios}-compaction.png`。Compaction 行可点击
+  进入官方 `ToolDetail` 同形的 compaction 详情页，展示状态、Before/After token 区间与失败原因
+  （`CompactionFullView` / `/dev/compaction-detail`），Web 与 `.maestro/compaction-detail.yml`
+  均覆盖并截图。
 
 其余 Phase 5 项暂无待排期条目。
 

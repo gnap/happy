@@ -721,6 +721,11 @@ export const ru: TranslationStructure = {
             due: 'уже пора',
 
         },
+        compactionDetail: {
+            title: 'Сжатие контекста',
+            before: 'До',
+            after: 'После',
+        },
         fullView: {
             description: 'Описание',
             inputParams: 'Входные параметры',

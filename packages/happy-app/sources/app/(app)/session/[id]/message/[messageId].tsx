@@ -4,6 +4,8 @@ import { Text, View, ActivityIndicator } from "react-native";
 import { useMessage, useSession, useSessionMessages } from "@/sync/storage";
 import { sync } from '@/sync/sync';
 import { Deferred } from "@/components/Deferred";
+import { CompactionFullView, CompactionStatusIndicator } from '@/components/tools/CompactionFullView';
+import { t } from '@/text';
 import { ToolFullView } from '@/components/tools/ToolFullView';
 import { ToolHeader } from '@/components/tools/ToolHeader';
 import { ToolStatusIndicator } from '@/components/tools/ToolStatusIndicator';
@@ -78,8 +80,24 @@ export default React.memo(() => {
         );
     }
     
+    const compactionEvent = message.kind === 'agent-event' && message.event.type === 'compaction'
+        ? message.event
+        : null;
     return (
         <>
+            {compactionEvent && (
+                <Stack.Screen
+                    options={{
+                        headerTitle: t('tools.compactionDetail.title'),
+                        headerRight: () => <CompactionStatusIndicator status={compactionEvent.status} />,
+                        headerStyle: {
+                            backgroundColor: theme.colors.header.background,
+                        },
+                        headerTintColor: theme.colors.header.tint,
+                        headerShadowVisible: false,
+                    }}
+                />
+            )}
             {message && message.kind === 'tool-call' && message.tool && (
                 <Stack.Screen
                     options={{
@@ -106,6 +124,9 @@ function FullView(props: { message: Message; sessionId: string }) {
     
     if (props.message.kind === 'tool-call') {
         return <ToolFullView tool={props.message.tool} messages={props.message.children} sessionId={props.sessionId} messageId={props.message.id} />
+    }
+    if (props.message.kind === 'agent-event' && props.message.event.type === 'compaction') {
+        return <CompactionFullView event={props.message.event} />
     }
     if (props.message.kind === 'agent-text') {
         return (

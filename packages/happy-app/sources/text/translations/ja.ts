@@ -847,6 +847,11 @@ export const ja: TranslationStructure = {
             due: 'まもなく',
 
         },
+        compactionDetail: {
+            title: 'コンテキスト圧縮',
+            before: '圧縮前',
+            after: '圧縮後',
+        },
         fullView: {
             description: '説明',
             inputParams: '入力パラメータ',

@@ -1168,6 +1168,23 @@ test('compaction renders one activity row with token counts and a worked-for sum
     await screenshot(page, 'turnfold-baseline-web-compaction');
 });
 
+test('compaction detail shows before/after tokens and failure reason', async ({ context, page }) => {
+    await page.setViewportSize({ width: 1400, height: 900 });
+    await seedIsolatedAuth(context);
+
+    await page.goto('/dev/compaction-detail');
+    await expect(page.getByTestId('compaction-detail')).toBeVisible({ timeout: 60_000 });
+    await expect(page.getByTestId('compaction-detail-status')).toBeVisible();
+    await expect(page.getByTestId('compaction-detail-before')).toContainText('249k tokens');
+    await expect(page.getByTestId('compaction-detail-after')).toContainText('5.3k tokens');
+    await screenshot(page, 'compaction-detail-web-completed');
+
+    await page.goto('/dev/compaction-detail?status=failed');
+    await expect(page.getByTestId('compaction-detail-failure')).toBeVisible({ timeout: 60_000 });
+    await expect(page.getByTestId('compaction-detail-failure')).toContainText('provider refused');
+    await screenshot(page, 'compaction-detail-web-failed');
+});
+
 test('configuration changes render as notices before the answer', async ({ context, page }) => {
     await page.setViewportSize({ width: 1400, height: 900 });
     await seedIsolatedAuth(context);

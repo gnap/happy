@@ -711,6 +711,11 @@ export const pt: TranslationStructure = {
             due: 'agora',
 
         },
+        compactionDetail: {
+            title: 'Compactação de contexto',
+            before: 'Antes',
+            after: 'Depois',
+        },
         fullView: {
             description: 'Descrição',
             inputParams: 'Parâmetros de entrada',
