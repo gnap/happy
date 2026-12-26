@@ -295,7 +295,8 @@ token 总数的决定（2026-12-26）：
    ungrouped 保留 `file_diff`，并允许用户在 grouped/ungrouped 间切换。
 2. **legacy failure 协议限制**：当前 session envelope 只有 `Error:` 文本，没有 typed
    `kind`/`resolution`；因此动作类型靠文本分类（context 溢出识别），Retry 通过重发失败
-   turn 的起始 prompt 实现（会产生新的用户消息），resolution 只存在 App 运行期内存中，
-   冷启动或换设备不会保留；官方 `Switch` 动作也未映射。
+   turn 的起始 prompt 实现（会产生新的用户消息）。`retried` / `handled` resolution 已按
+   `session:message` 持久化到本地 MMKV（`failure-resolutions-v1`），同设备冷启动保留；
+   仍不跨设备同步，官方 `Switch` 动作也未映射。
 3. **orphan / 无 turn anchor 的历史 run**：没有 prompt/turn 锚点时仍保留逐条详情（不显示
    grouped 汇总），以避免丢失历史工具详情。

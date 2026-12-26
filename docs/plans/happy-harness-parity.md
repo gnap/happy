@@ -565,7 +565,8 @@ tool-only turn 未保留最后 step、iOS settled turn 缺状态行/copy、trace
   `Retried`/`Handled` 并移除动作。fixture 新增 `context-failure` 与 `dev-turn-fold-context-failure`
   入口，Web 3 tests 与 iOS baseline flow 覆盖两种动作点击；截图已刷新。
 - 仍未完成：future ungrouped 模式下的 `file_diff` 保留与 Group tool calls 设置、
-  failure 的 Switch 动作与跨启动 resolution 持久化、orphan 历史 run 的汇总策略。
+  failure 的 Switch 动作（跨设备 resolution 需 typed 协议）、orphan 历史 run 的汇总策略。
+  failure 的 `Retried`/`Handled` resolution 已本地持久化到 MMKV，同设备重启保留。
 
 其余 Phase 5 项暂无待排期条目。
 

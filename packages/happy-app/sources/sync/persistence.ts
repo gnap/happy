@@ -194,6 +194,38 @@ export function saveUnreadSessions(unread: Record<string, true>) {
     mmkv.set('session-unread', JSON.stringify(unread));
 }
 
+export type PersistedFailureResolution = 'retried' | 'handled';
+
+/**
+ * Failure-card resolutions remembered on this device.
+ *
+ * The legacy session protocol carries only `Error:` text, with no typed failure `resolution`
+ * envelope, so Retried/Handled cannot be read back from the session. Keeping them here lets the
+ * settled card survive an App restart on the same device; it is still local, not account-synced.
+ */
+export function loadFailureResolutions(): Record<string, PersistedFailureResolution> {
+    const raw = mmkv.getString('failure-resolutions-v1');
+    if (!raw) {
+        return {};
+    }
+    try {
+        const parsed = JSON.parse(raw) as unknown;
+        if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+            return Object.fromEntries(
+                Object.entries(parsed as Record<string, unknown>)
+                    .filter(([, value]) => value === 'retried' || value === 'handled'),
+            ) as Record<string, PersistedFailureResolution>;
+        }
+    } catch (error) {
+        console.error('Failed to parse failure resolutions', error);
+    }
+    return {};
+}
+
+export function saveFailureResolutions(resolutions: Record<string, PersistedFailureResolution>) {
+    mmkv.set('failure-resolutions-v1', JSON.stringify(resolutions));
+}
+
 /**
  * Where a session's loaded window sits in its daemon log: `cursor` is the boundary above the newest
  * message held, `floor` the one below the oldest, and `hasOlder` whether the log continues beneath

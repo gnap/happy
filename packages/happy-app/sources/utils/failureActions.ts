@@ -1,4 +1,5 @@
 import type { UserTextMessage } from '@/sync/typesMessage';
+import { loadFailureResolutions, saveFailureResolutions } from '@/sync/persistence';
 
 export type FailureActionKind = 'retry' | 'newChat';
 export type FailureResolution = 'retried' | 'handled';
@@ -35,22 +36,49 @@ export type FailureActionHandlers = {
 
 /**
  * Legacy session messages cannot be rewritten by the client (no failure
- * resolution envelope exists), so remember what the reader did in this app
- * runtime. Cell recycling and reopening the screen within the session keep
- * the settled card; a cold start forgets it.
+ * resolution envelope exists), so remember what the reader did. The map is
+ * persisted to device-local storage so a settled card survives an App restart;
+ * it remains local to this device, not synced across devices.
  */
-const resolutions = new Map<string, FailureResolution>();
+const MAX_STORED_FAILURE_RESOLUTIONS = 250;
+let resolutions: Map<string, FailureResolution> | null = null;
 
 function resolutionKey(sessionId: string, messageId: string): string {
     return `${sessionId}:${messageId}`;
 }
 
+function resolutionStore(): Map<string, FailureResolution> {
+    if (!resolutions) {
+        resolutions = new Map(
+            Object.entries(loadFailureResolutions()) as Array<[string, FailureResolution]>,
+        );
+    }
+    return resolutions;
+}
+
 export function getFailureResolution(sessionId: string, messageId: string): FailureResolution | undefined {
-    return resolutions.get(resolutionKey(sessionId, messageId));
+    return resolutionStore().get(resolutionKey(sessionId, messageId));
 }
 
 export function setFailureResolution(sessionId: string, messageId: string, resolution: FailureResolution): void {
-    resolutions.set(resolutionKey(sessionId, messageId), resolution);
+    const store = resolutionStore();
+    const key = resolutionKey(sessionId, messageId);
+    // Re-insert so the most recently handled card is the last to be evicted.
+    store.delete(key);
+    store.set(key, resolution);
+    while (store.size > MAX_STORED_FAILURE_RESOLUTIONS) {
+        const oldest = store.keys().next().value;
+        if (oldest === undefined) {
+            break;
+        }
+        store.delete(oldest);
+    }
+    saveFailureResolutions(Object.fromEntries(store));
+}
+
+/** Test seam: re-read persisted resolutions on the next lookup. */
+export function resetFailureResolutionCacheForTests(): void {
+    resolutions = null;
 }
 
 /** Route params for starting a new chat from a failed turn's prompt and target. */
