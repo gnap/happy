@@ -456,6 +456,20 @@ export async function runHappyAgent(opts: RunHappyAgentOptions): Promise<void> {
             await applyFailureResolution(target, resolution);
             return { success: true };
         });
+        target.rpcHandlerManager.registerHandler('retryFailedTurn', async (params: unknown) => {
+            const resolution = parseFailureResolutionUpdate(params);
+            if (!resolution || resolution.action !== 'retried') throw new Error('Invalid retry request');
+            await applyFailureResolution(target, resolution);
+            if (!harnessAgent) throw new Error('Agent is not ready');
+            // Continue the settled failed turn without creating another App-visible prompt
+            // bubble: the original user message remains in durable history, and this system
+            // nudge asks the model to answer it again.
+            await harnessAgent.send(agentSystemCtx, {
+                role: 'system',
+                content: [{ type: 'text', text: 'The previous turn failed. Retry the request now.' }],
+            }, currentMessageOptions());
+            return { success: true };
+        });
         registerKillSessionHandler(target.rpcHandlerManager, async () => {
             triggerExit('kill');
             await handleAbort();

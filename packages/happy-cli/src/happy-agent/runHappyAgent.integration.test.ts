@@ -26,6 +26,7 @@ const { state } = vi.hoisted(() => ({
         resolveRuntime: null as ((env: NodeJS.ProcessEnv) => any) | null,
         mainRequests: [] as SessionRunRequest[],
         childRequests: [] as SessionRunRequest[],
+        failOnceRequests: 0,
     },
 }));
 
@@ -350,6 +351,13 @@ async function waitForCompactionStatus(
 function mainResponder(request: SessionRunRequest): SessionEvent[] {
     const user = lastUserMessage(request);
     const text = user ? messageText(user) : '';
+    if (text.includes('fail once') && state.failOnceRequests === 0) {
+        state.failOnceRequests += 1;
+        return [
+            { type: 'block_start' },
+            { type: 'done', state: 'error', kind: 'unknown', message: 'provider refused the request' },
+        ];
+    }
     const messages = request.context.messages;
     const lastUserIndex = messages.lastIndexOf(user as any);
     const afterUser = lastUserIndex >= 0 ? messages.slice(lastUserIndex + 1) : [];
@@ -416,6 +424,7 @@ describe('runHappyAgent integration', () => {
         state.happyHome = tempDir;
         state.mainRequests = [];
         state.childRequests = [];
+        state.failOnceRequests = 0;
         state.foreignEnvCalls = [];
         vi.mocked(resolveDaemonProfile).mockReset();
         vi.mocked(resolveDaemonProfile).mockResolvedValue(null);
@@ -647,6 +656,32 @@ describe('runHappyAgent integration', () => {
             params: JSON.stringify({ messageId: '', action: 'handled' }),
         })).rejects.toThrow('Invalid failure resolution');
         expect(state.mainRequests).toHaveLength(0);
+    });
+
+    it('retries a failed turn through session RPC without appending another user message', async () => {
+        startAgent();
+        await waitForReady();
+        session.sendUserMessage({ type: 'text', text: 'fail once' }, { permissionMode: 'bypassPermissions' });
+        const started = Date.now();
+        while (!session.envelopes.some((envelope) =>
+            envelope.role === 'agent' && envelope.ev?.t === 'service' && envelope.ev.text.includes('provider refused'))) {
+            if (Date.now() - started > 5_000) throw new Error('failure service event did not arrive');
+            await new Promise((resolve) => setTimeout(resolve, 10));
+        }
+        const result = await session.rpcHandlerManager.handleRequest({
+            method: `${session.sessionId}:retryFailedTurn`,
+            params: JSON.stringify({ messageId: 'failure-retry-rpc-1', action: 'retried' }),
+        });
+        expect(result).toEqual({ success: true });
+        await waitForText(session, 'fail once:model-a');
+        expect(session.metadata.failureResolutions?.['failure-retry-rpc-1']).toMatchObject({
+            action: 'retried',
+            at: expect.any(Number),
+        });
+        expect(state.mainRequests).toHaveLength(2);
+        const retryMessages = state.mainRequests[1]!.context.messages;
+        expect(retryMessages.filter((message) => message.role === 'user')).toHaveLength(1);
+        expect(retryMessages.at(-1)?.role).toBe('system');
     });
 
     it('keeps the selected abstract tier across profile switches and maps it through the new env', async () => {
