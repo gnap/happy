@@ -11,7 +11,8 @@ DeepSeek 真实模型输出分布回归，以及 iOS/Desktop TurnFold 渲染验�
 并已按该基准完成 trace 控制（`View traces, N tools` + 首个可见 agent 行）、
 tool-only last-step anchor、iOS 中间 assistant 文本折叠（按平台决定：iOS 折叠、
 Web/Desktop 保留）、file_diff 统一折叠策略、Desktop trace 控制的 token 总数统计、
-failure 保留与 tool section 汇总行，以及严格 grouped / live 单行语义。
+failure 保留与 tool section 汇总行、严格 grouped / live 单行语义，以及 failure 卡片的
+retry/new-chat 动作映射。
 App 渲染/协议迁移与其他 Phase 5 验证项仍按后续排期。
 `@slopus/happy-agent-modules` 未发布，暂不引入；`@slopus/happy-providers` 升级评估后暂缓。**
 
@@ -515,8 +516,13 @@ tool-only turn 未保留最后 step、iOS settled turn 缺状态行/copy、trace
   的 `tool-call-running-live-read`），ended 多调用 run 只绘制 `kinds · duration` 汇总行；
   通过 `View traces` 打开的 settled turn 按官方 `opened` 语义取消分组，逐条显示每个调用。
   baseline fixture 增加 ended run + live run 的 running case，Web/iOS 断言与截图已刷新。
+- 映射 failure 卡片动作：`failureActions.ts` 分类 legacy `Error:` 文本（context 溢出 →
+  New chat，其余 → Retry）；`ChatList` 默认 Retry 重发失败 turn 的起始 prompt（含附件），
+  New chat 带 prompt/machineId/path 跳转 `/new`；`MessageView` 动作后本地记录
+  `Retried`/`Handled` 并移除动作。fixture 新增 `context-failure` 与 `dev-turn-fold-context-failure`
+  入口，Web 3 tests 与 iOS baseline flow 覆盖两种动作点击；截图已刷新。
 - 仍未完成：future ungrouped 模式下的 `file_diff` 保留与 Group tool calls 设置、
-  failure 卡片的 retry/new-chat 动作映射、orphan 历史 run 的汇总策略。
+  failure 的 Switch 动作与跨启动 resolution 持久化、orphan 历史 run 的汇总策略。
 
 其余 Phase 5 项暂无待排期条目。
 

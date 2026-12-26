@@ -1,5 +1,5 @@
 import * as React from 'react';
-import { View } from 'react-native';
+import { Text, View } from 'react-native';
 import { useUnistyles } from 'react-native-unistyles';
 import { useLocalSearchParams } from 'expo-router';
 import { ChatList } from '@/components/ChatList';
@@ -19,6 +19,7 @@ import type { Session } from '@/sync/storageTypes';
  *   step instead of leaving only the prompt (`testAToolOnlyTurnKeepsItsLastStepAndItsFailure`).
  * - `running`: a turn still in progress; nothing may fold (`testARunningTurnAndAPlainAnswerAreLeftAlone`).
  * - `plain`: an answer with no tool work; it has no trace control.
+ * - `context-failure`: an error whose context overflow maps to "New chat".
  *
  * A development page, not a product surface.
  */
@@ -143,9 +144,30 @@ const plainMessages: Message[] = [
     },
 ];
 
+/** Context overflow: the failure card offers New chat instead of Retry. */
+const contextFailureMessages: Message[] = [
+    {
+        kind: 'agent-event', id: 'context-ready', createdAt: now - 5_000,
+        event: { type: 'ready' },
+        meta: { turnReason: 'completed' },
+    },
+    {
+        kind: 'agent-event', id: 'context-error', createdAt: now - 6_000,
+        event: {
+            type: 'message',
+            message: 'Error: This conversation is too long for deepseek-v4-pro, even after a reset.',
+        },
+    },
+    {
+        kind: 'user-text', id: 'context-user', localId: null, createdAt: now - 9_000,
+        text: 'Rewrite the entire repository.',
+    },
+];
+
 export default React.memo(function TurnFoldBaselineDemo() {
     const { theme } = useUnistyles();
     const { state } = useLocalSearchParams<{ state?: string }>();
+    const [lastFailureAction, setLastFailureAction] = React.useState<string | null>(null);
     const messages = React.useMemo(
         () => (state === 'tool-only'
             ? toolOnlyMessages
@@ -153,7 +175,9 @@ export default React.memo(function TurnFoldBaselineDemo() {
                 ? runningMessages
                 : state === 'plain'
                     ? plainMessages
-                    : settledMessages),
+                    : state === 'context-failure'
+                        ? contextFailureMessages
+                        : settledMessages),
         [state],
     );
     const sessionId = useDemoMessages(messages);
@@ -177,7 +201,23 @@ export default React.memo(function TurnFoldBaselineDemo() {
 
     return (
         <View style={{ flex: 1, backgroundColor: theme.colors.surface }}>
-            <ChatList session={session} />
+            <ChatList
+                session={session}
+                onFailureRetry={(failure) => setLastFailureAction(
+                    `retry:${failure.messageId}:${failure.prompt?.text ?? ''}`,
+                )}
+                onFailureNewChat={(failure) => setLastFailureAction(
+                    `newChat:${failure.messageId}:${failure.prompt?.text ?? ''}`,
+                )}
+            />
+            {lastFailureAction !== null && (
+                <Text
+                    testID="turn-fold-baseline-last-action"
+                    style={{ position: 'absolute', width: 1, height: 1, opacity: 0 }}
+                >
+                    {lastFailureAction}
+                </Text>
+            )}
         </View>
     );
 });

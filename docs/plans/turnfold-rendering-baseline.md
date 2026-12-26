@@ -17,6 +17,8 @@ usage rollup；iOS 按官方 iOS `TraceLayout` 保持 `View traces · N tools`�
 再完成严格 grouped / live 单行语义：grouped 的 live run 只显示最新调用，ended 多调用 run 只
 显示汇总行；用户通过 View traces 打开的 settled turn 按官方 opened 语义取消分组，所有调用
 逐条显示。
+随后映射 failure 卡片动作：默认 `Retry`（重发失败 turn 的起始 prompt），context 溢出显示
+`New chat`（带原 prompt 与 machine/path 跳转 `/new`），动作后卡片记录 `Retried` / `Handled`。
 其余差异仍按后续排期；本文既是当前验收基准，也是后续对齐官方 `TurnFold` 的差异清单。**
 
 相关文档：`docs/plans/happy-harness-parity.md`、`docs/upstream-visual-reference.md`、
@@ -93,14 +95,16 @@ UI：`packages/happy-desktop-ui/src/ConversationTraceFolding.test.tsx`、
 
 页面：`packages/happy-app/sources/app/(app)/dev/turn-fold-baseline.tsx`。
 入口：`Developer Tools` 的 `dev-turn-fold-baseline`、`dev-turn-fold-tool-only`、
-`dev-turn-fold-running`；Web 也可直接访问 `/dev/turn-fold-baseline?state=...`。
+`dev-turn-fold-running`、`dev-turn-fold-context-failure`；Web 也可直接访问
+`/dev/turn-fold-baseline?state=...`。
 
 fixture 把上游 `AgentTurnsTests` 的条目形状映射到当前 session envelope：
 
 | case | 内容 | 固定预期 |
 |---|---|---|
 | `settled`（默认） | `Fix the failing cache test.` → Bash `npm test` → 中间文本 `Looking at the cache first.` → Edit `Cache.swift` → Read `CacheTests.swift` → 最终回答 `The cache test passes now.` → completed 12s | closed/ open / 顺序 / 折叠范围 / status / copy；Edit（file_diff）在 closed 随工具折叠，open 恢复 |
-| `tool-only` | `Run the checks.` → Bash + Read → `Error: test runner crashed` → completed 4s，无最终回答 | closed 保留最后的 Read step 与 failure 卡片，Bash 隐藏；open 恢复两者并显示 `Bash · Read` 汇总；无可复制文本 |
+| `tool-only` | `Run the checks.` → Bash + Read → `Error: test runner crashed` → completed 4s，无最终回答 | closed 保留最后的 Read step 与 failure 卡片，Bash 隐藏；open 恢复两者并显示 `Bash · Read` 汇总；failure 卡片提供 `Retry`，点击后记录 `Retried`；无可复制文本 |
+| `context-failure` | `Rewrite the entire repository.` → `Error: This conversation is too long …` → completed 4s | failure 卡片提供 `New chat`，点击后记录 `Handled`；不显示 trace 控制 |
 | `running` | `Run the tests while I watch.` → 已结束的 Bash+Read run → 文本 `Running the suite now.` → 正在运行的 Bash + Read run | 不折叠；ended run 显示 `Bash · Read` 汇总；live run 只显示最新调用 `Read Cache.swift`；live line 保留 |
 | `plain` | `Is CI green?` → 单条回答 → completed 4s，无工具 | 无 trace 控制 |
 
@@ -141,13 +145,18 @@ fixture 把上游 `AgentTurnsTests` 的条目形状映射到当前 session envel
   - `tool-only`：`Completed in 4s`、无 copy、`2 tools` / `2.1k tokens` 与
     `View traces, 2 tools · 2.1k tokens`；closed 保留最后一步 `Read`
     （`tool-call-tool-only-read`）在 trace 控制下方、隐藏较早的 Bash，failure 卡片
-    （`agent-failure-tool-only-error`）在 Read 下方保持可见；open 后 Bash 与 Read 都恢复，
-    opened turn 无 `tool-section-summary`，failure 仍在；
+    （`agent-failure-tool-only-error`）在 Read 下方保持可见并提供 `Retry`；open 后 Bash 与
+    Read 都恢复，opened turn 无 `tool-section-summary`，failure 仍在；点击 `Retry` 后 fixture
+    记录 `retry:tool-only-error:Run the checks.`，卡片变为 `Retried` 且按钮消失；
   - `running`：`live-turn-summary` 可见、无 `turn-summary` / `View traces`；较早的
     Bash+Read run 只显示 `tool-section-summary`（`Bash · Read`），`Running the suite now.`
     可见；当前 live run 只显示最新调用 `tool-call-running-live-read`，较早的
     Bash/Read 调用不渲染；
   - `plain`：`Completed in 4s`、identity row 存在但无 trace 控制。
+- `turn fold failure actions map context overflow to New chat`
+  - 打开 `?state=context-failure`，failure 卡片动作文案为 `New chat`；
+  - 点击后 fixture 记录 `newChat:context-error:Rewrite the entire repository.`，卡片显示
+    `Handled` 且按钮消失；截图 `turnfold-baseline-web-context-failure.png`。
 
 截图（`.dev-loop/artifacts/`）：
 
@@ -156,6 +165,7 @@ fixture 把上游 `AgentTurnsTests` 的条目形状映射到当前 session envel
 - `turnfold-baseline-web-open.png` — settled open（Bash / 中间文本 / Edit+Read / 最终回答）
 - `turnfold-baseline-web-tool-only-closed.png` / `turnfold-baseline-web-tool-only-open.png`
 - `turnfold-baseline-web-running.png`
+- `turnfold-baseline-web-context-failure.png`
 
 ### 原生 iOS（Maestro）
 
@@ -169,17 +179,23 @@ fixture 把上游 `AgentTurnsTests` 的条目形状映射到当前 session envel
 - 再次点击：工具行与中间文本重新隐藏 → 截图；
 - 返回 Developer Tools 进入 tool-only：断言 prompt、trace count、`turn-summary`、最后的
   Read step 与 failure 卡片可见、较早的 Bash 隐藏 → 截图；点击 trace 控制后两者都可见，
-  仍无 `tool-section-summary`，failure 仍可见 → 截图；
+  仍无 `tool-section-summary`，failure 仍可见 → 截图；点击 `Retry` 后断言 `Retried`
+  出现、按钮消失 → 截图；
 - 进入 running：`live-turn-summary` 与 `tool-section-summary` 可见，较早的
   Bash/Read 调用隐藏，live run 只显示最新 `tool-call-running-live-read`，且
-  `agent-turn-traces` 不存在 → 截图。
+  `agent-turn-traces` 不存在 → 截图；
+- 进入 context-failure：断言 failure 卡片与 `New chat` 动作可见 → 截图；点击后断言
+  `Handled` 出现、按钮消失 → 截图。
 
 截图（`.dev-loop/artifacts/`）：
 
 - `turnfold-baseline-ios-closed.png` / `turnfold-baseline-ios-closed-again.png`
 - `turnfold-baseline-ios-open.png`
-- `turnfold-baseline-ios-tool-only.png` / `turnfold-baseline-ios-tool-only-open.png`
+- `turnfold-baseline-ios-tool-only.png` / `turnfold-baseline-ios-tool-only-open.png` /
+  `turnfold-baseline-ios-tool-only-retried.png`
 - `turnfold-baseline-ios-running.png`
+- `turnfold-baseline-ios-context-failure.png` /
+  `turnfold-baseline-ios-context-failure-handled.png`
 
 参考旧截图仍保留：
 
@@ -223,7 +239,7 @@ PATH="$JAVA_HOME/bin:$PATH" \
 | author/identity 行 | 新设计不在每个普通 turn 前画 identity | 每 turn 一个 author header，控制附着其上 | identity 行移到首个可见 agent 行正上方；仍是独立行，未并入 message 结构 | 普通 prompt 无 identity 行；仅 injected turn 保留 origin 行 | Desktop 视觉位置对齐，DOM 结构仍有差异 |
 | 状态行 + copy | `Completed in 12s` + copy | `Completed in 12s` + copy | `Completed in 12s` + copy | `Completed in 12s` + copy（新增） | 已对齐（iOS 本轮随 trace 控制移除 `Worked for` 后补齐） |
 | tool-only turn | 保留最后 step + trace + status | 保留 last activity/child，不伪造回答 | 最后一条 tool/task step 保留在 trace 控制下方，其余 token 折叠；展开恢复整组 | 同左 | 已对齐 last-step anchor |
-| failure 保留 | failure 永不折叠并在 status 前保留 | 非 informational notice 保留 | `Error:` service event 渲染为 failure 卡片，折叠后仍保留 | 同左 | 已对齐保留与位置；重试/新会话动作未映射（session envelope 无该数据） |
+| failure 保留与动作 | failure 永不折叠并在 status 前保留；retryable 显示 Retry，context too long 显示 New chat；动作后显示 Retried/Handled | 同上，Retry 走 daemon `retryFailedTurn`，New chat 打开新会话 | failure 卡片保留；默认 `Retry` 重发失败 turn 起始 prompt，context 溢出显示 `New chat` 并带 prompt/machine/path 跳转 `/new`；动作后本地记录 `Retried`/`Handled` | 同左 | 已映射 retry/new-chat 与分辨率；legacy session protocol 无 retryFailedTurn RPC/resolution envelope，重试为客户端重发 prompt，resolution 仅进程内保存 |
 | tool section 汇总 | grouped：live 显示最新 call；ended 显示 kinds + duration；opened 逐条显示 | grouped 可选：live 最新 call / ended 汇总 `Read 4 · Edit 2 · …` | grouped live 只渲染最新调用；ended 多调用 run 只渲染 `kinds · duration` 汇总行；opened settled turn 不分组，逐条渲染 | 同左 | 已对齐严格 grouped / live / opened 语义 |
 | running turn | 不折叠，显示工作 | 不折叠，显示工作 | 不折叠，tool 可见 + live line | 不折叠，tool 可见 + live line | 一致 |
 | answered question | 永不折叠 | 保留 request | 保留 `AskUserQuestion` / `request_user_input` / `create_agent` / pending approval | 同上 | 基本一致 |
@@ -277,7 +293,9 @@ token 总数的决定（2026-12-26）：
 
 1. **ungrouped 模式**：当前没有 Group tool calls 设置；若未来增加开关，需要按官方 iOS
    ungrouped 保留 `file_diff`，并允许用户在 grouped/ungrouped 间切换。
-2. **failure 卡片动作**：官方 iOS/Desktop 的 failure 卡片有 retry / new chat 等动作；当前
-   session envelope 只有 `Error:` 文本，卡片只负责保留与展示。
+2. **legacy failure 协议限制**：当前 session envelope 只有 `Error:` 文本，没有 typed
+   `kind`/`resolution`；因此动作类型靠文本分类（context 溢出识别），Retry 通过重发失败
+   turn 的起始 prompt 实现（会产生新的用户消息），resolution 只存在 App 运行期内存中，
+   冷启动或换设备不会保留；官方 `Switch` 动作也未映射。
 3. **orphan / 无 turn anchor 的历史 run**：没有 prompt/turn 锚点时仍保留逐条详情（不显示
    grouped 汇总），以避免丢失历史工具详情。

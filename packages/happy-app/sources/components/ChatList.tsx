@@ -27,6 +27,13 @@ import { usageTotalTokens } from '@/utils/tokenCount';
 import { formatToolSectionDuration, toolSectionDurationMs, toolSectionKinds } from '@/utils/toolSectionSummary';
 import { t } from '@/text';
 import { Typography } from '@/constants/Typography';
+import { useRouter } from 'expo-router';
+import {
+    failureActionForMessage,
+    isFailureMessageText,
+    newChatParams,
+    type FailureActionContext,
+} from '@/utils/failureActions';
 
 /** One row of the list: a message, a tool run, or a turn's closing line. */
 /**
@@ -294,12 +301,52 @@ const NewerMessagesLoader = React.memo(() => {
     );
 });
 
-export const ChatList = React.memo((props: { session: Session; onScrollOffset?: (offset: number) => void; topExtra?: number }) => {
+export const ChatList = React.memo((props: {
+    session: Session;
+    onScrollOffset?: (offset: number) => void;
+    topExtra?: number;
+    /** Test/owner overrides for failure-card actions; defaults act on this session. */
+    onFailureRetry?: (failure: FailureActionContext) => void | Promise<void>;
+    onFailureNewChat?: (failure: FailureActionContext) => void;
+}) => {
     const { messages, hasOlderMessages, isLoadingOlder, isFetching, olderError, olderPaused } = useSessionMessages(props.session.id);
     // The durable session state can still say thinking while the machine is replacing the
     // process. The runtime status knows that period; a transcript must not draw a live turn from
     // the old process's flag while it is restarting.
     const status = useSessionStatus(props.session);
+    const router = useRouter();
+    const retryFailure = React.useCallback(async (failure: FailureActionContext) => {
+        if (props.onFailureRetry) {
+            await props.onFailureRetry(failure);
+            return;
+        }
+        const prompt = failure.prompt;
+        if (!prompt) return;
+        // Legacy session protocol has no retryFailedTurn RPC: retry by sending
+        // the failed turn's opening prompt again, with its attachments.
+        await sync.sendMessage(
+            props.session.id,
+            prompt.text,
+            prompt.displayText,
+            undefined,
+            prompt.files && prompt.files.length > 0 ? prompt.files : undefined,
+        );
+    }, [props.onFailureRetry, props.session.id]);
+    const newChatFailure = React.useCallback((failure: FailureActionContext) => {
+        if (props.onFailureNewChat) {
+            props.onFailureNewChat(failure);
+            return;
+        }
+        const prompt = failure.prompt;
+        router.push({
+            pathname: '/new',
+            params: newChatParams({
+                prompt: prompt?.text ?? prompt?.displayText,
+                machineId: props.session.metadata?.machineId,
+                path: props.session.metadata?.path,
+            }),
+        });
+    }, [props.onFailureNewChat, props.session.metadata, router]);
     return (
         <ChatListInternal
             metadata={props.session.metadata}
@@ -315,6 +362,8 @@ export const ChatList = React.memo((props: { session: Session; onScrollOffset?: 
             working={status.state === 'working'}
             onScrollOffset={props.onScrollOffset}
             topExtra={props.topExtra}
+            onFailureRetry={retryFailure}
+            onFailureNewChat={newChatFailure}
         />
     );
 });
@@ -333,6 +382,8 @@ const ChatListInternal = React.memo((props: {
     working: boolean,
     onScrollOffset?: (offset: number) => void,
     topExtra?: number,
+    onFailureRetry?: (failure: FailureActionContext) => void | Promise<void>,
+    onFailureNewChat?: (failure: FailureActionContext) => void,
 }) => {
     useChatFrameProbe(props.sessionId);
     const { theme } = useUnistyles();
@@ -399,6 +450,7 @@ const ChatListInternal = React.memo((props: {
         liveTurn: { startedAt: number; label: string } | null;
         queuedPromptIds: Set<string>;
         queuedPrompts: Message[];
+        failurePrompts: Map<string, Extract<Message, { kind: 'user-text' }> | null>;
     }>(() => {
         const clustered = computeMessageClusters(props.messages, clusterOptions);
 
@@ -556,6 +608,7 @@ const ChatListInternal = React.memo((props: {
             trace?: TraceRow;
         };
         const chromeByTurn = new Map<string, TurnChrome>();
+        const failurePrompts = new Map<string, Extract<Message, { kind: 'user-text' }> | null>();
         /**
          * A finished turn with work but no final answer keeps its last step
          * standing for it (the upstream fold's last-step anchor). Earlier
@@ -571,6 +624,13 @@ const ChatListInternal = React.memo((props: {
             const start = newerAnchorIndex === undefined ? 0 : newerAnchorIndex + 1;
             if (start > anchorIndex - 1) continue; // the turn has no reply yet
             const replies = clustered.slice(start, anchorIndex);
+            for (const reply of replies) {
+                if (reply.kind === 'agent-event'
+                    && reply.event.type === 'message'
+                    && isFailureMessageText(reply.event.message)) {
+                    failurePrompts.set(reply.id, isUserAnchor && anchor.kind === 'user-text' ? anchor : null);
+                }
+            }
             const newestReply = replies[0];
             // Only a turn-end that is still the newest message closes the
             // turn. Codex ends a model task between tool rounds; a later tool
@@ -1006,7 +1066,7 @@ const ChatListInternal = React.memo((props: {
 
         // The prompt-state events name which sends are still waiting; a bare queue depth with
         // no matching message is not enough to draw a queued bubble of its own.
-        return { rows: rowsWithChrome, liveTurn, queuedPromptIds: pendingIds, queuedPrompts };
+        return { rows: rowsWithChrome, liveTurn, queuedPromptIds: pendingIds, queuedPrompts, failurePrompts };
     }, [props.messages, clusterOptions, props.working, shownTurns, settleTick]);
     const rows = view.rows;
     const liveTurn = view.liveTurn;
@@ -1050,8 +1110,37 @@ const ChatListInternal = React.memo((props: {
                 </View>
             );
         }
+        if (item.kind === 'agent-event'
+            && item.event.type === 'message'
+            && isFailureMessageText(item.event.message)) {
+            const prompt = view.failurePrompts.get(item.id) ?? null;
+            const context: FailureActionContext = {
+                sessionId: props.sessionId,
+                messageId: item.id,
+                prompt,
+            };
+            // Legacy failure text decides Retry vs New chat; a retry needs the
+            // turn's opening prompt to send again, while New chat can always
+            // open a fresh session.
+            const actionKind = failureActionForMessage(item.event.message);
+            return (
+                <MessageView
+                    message={item}
+                    metadata={props.metadata}
+                    sessionId={props.sessionId}
+                    failureAction={{
+                        onRetry: actionKind === 'retry' && prompt !== null && props.onFailureRetry
+                            ? () => props.onFailureRetry!(context)
+                            : undefined,
+                        onNewChat: actionKind === 'newChat' && props.onFailureNewChat
+                            ? () => props.onFailureNewChat!(context)
+                            : undefined,
+                    }}
+                />
+            );
+        }
         return <MessageView message={item} metadata={props.metadata} sessionId={props.sessionId} />;
-    }, [props.metadata, props.sessionId, view.queuedPromptIds]);
+    }, [props.metadata, props.sessionId, props.onFailureRetry, props.onFailureNewChat, view.queuedPromptIds, view.failurePrompts]);
 
     const handleEndReached = useCallback(() => {
         if (props.hasOlderMessages && !props.isLoadingOlder && !props.olderPaused) {

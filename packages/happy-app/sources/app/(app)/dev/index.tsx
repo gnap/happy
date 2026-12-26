@@ -382,6 +382,13 @@ export default function DevScreen() {
                     testID="dev-turn-fold-running"
                 />
                 <Item
+                    title="TurnFold Context Failure"
+                    subtitle="Context overflow with the New chat action"
+                    icon={<Ionicons name="layers-outline" size={28} color="#5856D6" />}
+                    onPress={() => router.push('/dev/turn-fold-baseline?state=context-failure')}
+                    testID="dev-turn-fold-context-failure"
+                />
+                <Item
                     title="Composer Status"
                     subtitle="Permission, activity badges and the context bar"
                     icon={<Ionicons name="options-outline" size={28} color="#007AFF" />}

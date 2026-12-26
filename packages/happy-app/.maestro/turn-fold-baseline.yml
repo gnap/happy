@@ -125,6 +125,16 @@ appId: ${APP_ID}
 - assertVisible:
     id: "agent-failure-tool-only-error"
 - takeScreenshot: "turnfold-baseline-ios-tool-only-open"
+- assertVisible:
+    id: "agent-failure-action-tool-only-error"
+- tapOn:
+    id: "agent-failure-action-tool-only-error"
+- waitForAnimationToEnd
+- assertVisible:
+    id: "agent-failure-resolution-tool-only-error"
+- assertNotVisible:
+    id: "agent-failure-action-tool-only-error"
+- takeScreenshot: "turnfold-baseline-ios-tool-only-retried"
 # Running: the live turn keeps its running tool and has no fold control.
 - tapOn: "Back|返回"
 - scrollUntilVisible:
@@ -154,3 +164,29 @@ appId: ${APP_ID}
 - assertNotVisible:
     id: "agent-turn-traces"
 - takeScreenshot: "turnfold-baseline-ios-running"
+# Context overflow: the failure card's action is New chat and resolves in
+# place when tapped; the fixture records the callback without navigating.
+- tapOn: "Back|返回"
+- scrollUntilVisible:
+    element:
+      id: "dev-turn-fold-context-failure"
+    direction: DOWN
+    timeout: 60000
+- tapOn:
+    id: "dev-turn-fold-context-failure"
+- extendedWaitUntil:
+    visible:
+      id: "agent-failure-context-error"
+    timeout: 30000
+- waitForAnimationToEnd
+- assertVisible:
+    id: "agent-failure-action-context-error"
+- takeScreenshot: "turnfold-baseline-ios-context-failure"
+- tapOn:
+    id: "agent-failure-action-context-error"
+- waitForAnimationToEnd
+- assertVisible:
+    id: "agent-failure-resolution-context-error"
+- assertNotVisible:
+    id: "agent-failure-action-context-error"
+- takeScreenshot: "turnfold-baseline-ios-context-failure-handled"

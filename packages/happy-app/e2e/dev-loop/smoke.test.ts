@@ -929,6 +929,9 @@ test('turn fold baseline keeps tool-only and running turns from collapsing', asy
     await expect(closedRead).toBeVisible();
     await expect(failure).toBeVisible();
     await expect(failure).toContainText('Error: test runner crashed');
+    const retryAction = page.getByTestId('agent-failure-action-tool-only-error');
+    await expect(retryAction).toBeVisible();
+    await expect(retryAction).toHaveText('Retry');
     const closedRow = page.getByTestId('agent-turn-row');
     expect((await closedRow.boundingBox())!.y).toBeLessThan((await closedRead.boundingBox())!.y);
     expect((await closedRead.boundingBox())!.y).toBeLessThan((await failure.boundingBox())!.y);
@@ -946,6 +949,14 @@ test('turn fold baseline keeps tool-only and running turns from collapsing', asy
     const openRun = page.getByTestId('tool-run');
     expect((await page.getByTestId('agent-turn-row').boundingBox())!.y).toBeLessThan((await openRun.boundingBox())!.y);
     await screenshot(page, 'turnfold-baseline-web-tool-only-open');
+
+    // Retry maps to the failed turn's opening prompt and records its
+    // resolution in place, replacing the action.
+    await page.getByTestId('agent-failure-action-tool-only-error').click();
+    await expect(page.getByTestId('turn-fold-baseline-last-action'))
+        .toHaveText('retry:tool-only-error:Run the checks.');
+    await expect(page.getByTestId('agent-failure-resolution-tool-only-error')).toContainText('Retried');
+    await expect(page.getByTestId('agent-failure-action-tool-only-error')).toHaveCount(0);
 
     // A running turn has no fold and its live line stays at the end.
     await page.goto('/dev/turn-fold-baseline?state=running');
@@ -970,6 +981,25 @@ test('turn fold baseline keeps tool-only and running turns from collapsing', asy
     await expect(page.getByTestId('agent-turn-row')).toHaveCount(1);
     await expect(page.getByText('View traces', { exact: true })).toHaveCount(0);
     await expect(page.getByTestId('agent-message-block-plain-answer')).toBeVisible();
+});
+
+test('turn fold failure actions map context overflow to New chat', async ({ context, page }) => {
+    await page.setViewportSize({ width: 1400, height: 900 });
+    await seedIsolatedAuth(context);
+    await page.goto('/dev/turn-fold-baseline?state=context-failure');
+
+    const failure = page.getByTestId('agent-failure-context-error');
+    await expect(failure).toBeVisible({ timeout: 60_000 });
+    await expect(failure).toContainText('This conversation is too long');
+    const action = page.getByTestId('agent-failure-action-context-error');
+    await expect(action).toHaveText('New chat');
+    await screenshot(page, 'turnfold-baseline-web-context-failure');
+
+    await action.click();
+    await expect(page.getByTestId('turn-fold-baseline-last-action'))
+        .toHaveText('newChat:context-error:Rewrite the entire repository.');
+    await expect(page.getByTestId('agent-failure-resolution-context-error')).toContainText('Handled');
+    await expect(page.getByTestId('agent-failure-action-context-error')).toHaveCount(0);
 });
 
 test('a finished turn still closes when a tool row is stuck running', async ({ context, page }) => {
