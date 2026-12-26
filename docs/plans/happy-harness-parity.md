@@ -6,8 +6,8 @@ CLI commit `8f0cb84da`（feature/cursor-agent）、App commit `055131038`。
 2026-12-26 完成 Phase 4 的 Happy Harness 独立 Agent API/SSE 兼容层
 （daemon + relay，CLI/relay commits `bf968b795`、`977ec966e`，feature/cursor-agent）；
 并完成 Phase 5 中的真实反向代理、断线重连、版本混跑 SSE 回归、
-vault profile live lane（真实 daemon + 本地 TLS relay + 加密 profile vault）
-以及 DeepSeek 真实模型输出分布回归。
+vault profile live lane（真实 daemon + 本地 TLS relay + 加密 profile vault）、
+DeepSeek 真实模型输出分布回归，以及 iOS/Desktop TurnFold 渲染验收基准。
 App 渲染/协议迁移与其他 Phase 5 验证项仍按后续排期。
 `@slopus/happy-agent-modules` 未发布，暂不引入；`@slopus/happy-providers` 升级评估后暂缓。**
 
@@ -458,9 +458,27 @@ assistant 文本长度。
 
 结果 JSON：`.dev-loop/artifacts/deepseek-harness-regression-1798247129473.json`。
 
-其余 Phase 5 项仍待排期：
+#### 已完成（2026-12-26）：iOS/Desktop TurnFold 渲染验收基准
 
-- 对比官方 iOS / Desktop 的 turn folding 截图，形成渲染验收基准。
+新增基准文档 `docs/plans/turnfold-rendering-baseline.md`，把官方 iOS
+`TurnFold`/`ToolSections` 与官方 Desktop `ConversationTraceFolding` 的语义和上游内部差异
+固化成对照表，并建立可重复的双端验收：
+
+- fixture：`packages/happy-app/sources/app/(app)/dev/turn-fold-baseline.tsx`
+  （settled / tool-only / running / plain 四种 case），Developer Tools 入口
+  `dev-turn-fold-baseline` / `dev-turn-fold-tool-only` / `dev-turn-fold-running`；
+- Web/Desktop：`e2e/dev-loop/smoke.test.ts` 新增 2 个测试（共 2 passed），断言 settled
+  turn 的正文/工具折叠与展开顺序、tool-only、running、plain 以及 trace 控制；
+- 原生 iOS：新增 `.maestro/turn-fold-baseline.yml`，在隔离模拟器上通过，覆盖 settled
+  closed/open/再次 closed、tool-only 与 running；
+- 截图：`.dev-loop/artifacts/turnfold-baseline-web-*.png`（5 张）与
+  `turnfold-baseline-ios-*.png`（5 张）。
+
+本轮只建立基线并记录差异，**未改变现有 App 阅读行为**。基准文档明确列出的待决差异：
+tool-only turn 未保留最后 step、iOS settled turn 缺状态行/copy、trace 控制文案与位置
+未对齐，以及中间 assistant 文本是否在 iOS 折叠（开放问题 #4）。
+
+其余 Phase 5 项暂无待排期条目。
 
 ## 开放问题
 
@@ -468,4 +486,6 @@ assistant 文本长度。
 2. 是否愿意引入 `@slopus/happy-agent-modules` 完整模块，还是继续精简自研工具？
 3. DeepSeek 的图片输入能力是否所有模型/endpoint 都支持，必要时是否需要按模型声明
    `inputTypes`？
-4. 是否将官方 `TurnFold` 的“默认折叠中间文本”行为同步到 App（会改变现有阅读体验）？
+4. 是否将官方 iOS `TurnFold` 的“默认折叠中间文本”行为同步到 App（会改变现有阅读体验）？
+   官方 Desktop 源码当前保留全部 agent 回复，二者本身存在差异；差异对照与当前验证结果见
+   `docs/plans/turnfold-rendering-baseline.md`。

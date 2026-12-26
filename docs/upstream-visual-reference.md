@@ -76,6 +76,10 @@ surfaces) and Batch C (visual foundations).
 - Isolated web loop: 17/17 Playwright tests green after the changes below.
 - Isolated iOS simulator: `.maestro/home-layout.yml` passes in portrait, landscape and session;
   the session page and its inspector are captured there.
+- Turn-fold acceptance baseline (2026-12-26): fixture `/dev/turn-fold-baseline`, Web assertions
+  in `smoke.test.ts`, native flow `.maestro/turn-fold-baseline.yml`, and screenshots
+  `.dev-loop/artifacts/turnfold-baseline-{web,ios}-*.png`; semantics and known deltas are in
+  `docs/plans/turnfold-rendering-baseline.md`.
 
 ### Reproduction notes
 
