@@ -10,6 +10,22 @@ import {
 export type FailureActionKind = 'retry' | 'newChat' | 'switch';
 export type FailureResolution = PersistedFailureResolution;
 
+export type SharedFailureResolution = {
+    action: 'retried' | 'switched' | 'handled';
+    model?: string;
+    at?: number;
+};
+
+/** Read a failure resolution shared through session metadata into the card's view model. */
+export function failureResolutionFromMetadata(
+    entry: SharedFailureResolution | null | undefined,
+): FailureResolution | undefined {
+    if (!entry) return undefined;
+    if (entry.action === 'retried') return 'retried';
+    if (entry.action === 'switched') return entry.model ? { switchedTo: entry.model } : 'handled';
+    return 'handled';
+}
+
 /**
  * The model the composer will send with, when a failure card may offer to continue there.
  *
@@ -110,6 +126,8 @@ export function failureActionForMessage(
 export type FailureActionContext = {
     sessionId: string;
     messageId: string;
+    /** Stable envelope id used for cross-device resolution metadata. */
+    resolutionId?: string;
     prompt: UserTextMessage | null;
     switchTarget?: FailureSwitchTarget | null;
 };

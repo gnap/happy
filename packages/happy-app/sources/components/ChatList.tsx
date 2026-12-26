@@ -325,17 +325,23 @@ export const ChatList = React.memo((props: {
         () => failureSwitchTargetForSession({ metadata: props.session.metadata }, props.modelMode),
         [props.session.metadata, props.modelMode],
     );
-    const resendFailurePrompt = React.useCallback(async (prompt: FailureActionContext['prompt']) => {
+    const resendFailurePrompt = React.useCallback(async (
+        prompt: FailureActionContext['prompt'],
+        resolution?: { messageId: string; action: 'retried' | 'switched'; model?: string },
+    ) => {
         if (!prompt) return;
         // Legacy session protocol has no retryFailedTurn/switchAndContinue RPC: both actions send
         // the failed turn's opening prompt again, with its attachments, using the session's
         // current composer model. A switch therefore has to happen before the prompt is sent.
+        // The CLI records the failure-card action into shared session metadata so other devices
+        // show the same Retried / Switched resolution.
         await sync.sendMessage(
             props.session.id,
             prompt.text,
             prompt.displayText,
             undefined,
             prompt.files && prompt.files.length > 0 ? prompt.files : undefined,
+            resolution ? { failureResolution: resolution } : undefined,
         );
     }, [props.session.id]);
     const retryFailure = React.useCallback(async (failure: FailureActionContext) => {
@@ -343,14 +349,22 @@ export const ChatList = React.memo((props: {
             await props.onFailureRetry(failure);
             return;
         }
-        await resendFailurePrompt(failure.prompt);
+        await resendFailurePrompt(failure.prompt, {
+            messageId: failure.resolutionId ?? failure.messageId,
+            action: 'retried',
+        });
     }, [props.onFailureRetry, resendFailurePrompt]);
     const switchFailure = React.useCallback(async (failure: FailureActionContext) => {
         if (props.onFailureSwitch) {
             await props.onFailureSwitch(failure);
             return;
         }
-        await resendFailurePrompt(failure.prompt);
+        const model = failure.switchTarget?.label;
+        await resendFailurePrompt(failure.prompt, {
+            messageId: failure.resolutionId ?? failure.messageId,
+            action: 'switched',
+            ...(model ? { model } : {}),
+        });
     }, [props.onFailureSwitch, resendFailurePrompt]);
     const newChatFailure = React.useCallback((failure: FailureActionContext) => {
         if (props.onFailureNewChat) {
@@ -1238,9 +1252,11 @@ const ChatListInternal = React.memo((props: {
             && isFailureMessageText(item.event.message)) {
             const prompt = view.failurePrompts.get(item.id) ?? null;
             const switchTarget = props.failureSwitchTarget ?? null;
+            const resolutionId = item.realId ?? item.id;
             const context: FailureActionContext = {
                 sessionId: props.sessionId,
                 messageId: item.id,
+                resolutionId,
                 prompt,
                 ...(switchTarget ? { switchTarget } : {}),
             };
@@ -1253,6 +1269,7 @@ const ChatListInternal = React.memo((props: {
                     message={item}
                     metadata={props.metadata}
                     sessionId={props.sessionId}
+                    failureResolutionId={resolutionId}
                     failureSwitchTarget={switchTarget}
                     failureAction={{
                         onRetry: actionKind === 'retry' && prompt !== null && props.onFailureRetry

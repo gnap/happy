@@ -87,6 +87,8 @@ export type ToolCallMessage = {
 }
 
 export type Message = (UserTextMessage | AgentTextMessage | ToolCallMessage | ModeSwitchMessage) & {
+    /** Stable wire envelope id, when it differs from the local display id. */
+    realId?: string;
     /**
      * The producer's identity for this message — the same value every channel carries, which is
      * what lets the same message delivered by two of them collapse to one bubble.

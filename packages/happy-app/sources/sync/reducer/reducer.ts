@@ -2061,6 +2061,7 @@ function convertReducerMessageToMessage(
     } else if (reducerMsg.role === 'agent' && reducerMsg.event !== null) {
         return {
             id: reducerMsg.id,
+            ...(reducerMsg.realID ? { realId: reducerMsg.realID } : {}),
             createdAt: reducerMsg.createdAt,
             kind: 'agent-event',
             event: reducerMsg.event,

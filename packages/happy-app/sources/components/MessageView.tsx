@@ -28,6 +28,7 @@ import { Modal } from '@/modal';
 import { AttachmentPreviewModal, attachmentIcon, formatAttachmentSize, isImageAttachment } from './AttachmentPreviewModal';
 import {
   failureActionForMessage,
+  failureResolutionFromMetadata,
   getFailureResolution,
   isFailureMessageText,
   setFailureResolution,
@@ -64,6 +65,8 @@ export const MessageView = React.memo(function MessageView(props: {
   queued?: boolean;
   /** Retry / Switch / New chat actions for a legacy session service failure card. */
   failureAction?: FailureActionHandlers;
+  /** Stable failure message identifier for local and shared resolution records. */
+  failureResolutionId?: string;
   /** The composer's selected model, when a failure may offer to continue there. */
   failureSwitchTarget?: FailureSwitchTarget | null;
 }) {
@@ -129,6 +132,7 @@ export const MessageView = React.memo(function MessageView(props: {
           onLongPressCopy={onLongPressCopy}
           queued={props.queued}
           failureAction={props.failureAction}
+          failureResolutionId={props.failureResolutionId}
           failureSwitchTarget={props.failureSwitchTarget}
         />
       </View>
@@ -154,6 +158,7 @@ function RenderBlock(props: {
   onLongPressCopy: (text: string, event: any) => void;
   queued?: boolean;
   failureAction?: FailureActionHandlers;
+  failureResolutionId?: string;
   failureSwitchTarget?: FailureSwitchTarget | null;
 }): React.ReactElement {
   switch (props.message.kind) {
@@ -190,6 +195,7 @@ function RenderBlock(props: {
           messageId={props.message.id}
           sessionId={props.sessionId}
           failureAction={props.failureAction}
+          failureResolutionId={props.failureResolutionId}
           failureSwitchTarget={props.failureSwitchTarget}
         />
       );
@@ -473,6 +479,7 @@ function AgentEventBlock(props: {
   messageId: string;
   sessionId: string;
   failureAction?: FailureActionHandlers;
+  failureResolutionId?: string;
   failureSwitchTarget?: FailureSwitchTarget | null;
 }) {
   const { theme } = useUnistyles();
@@ -482,11 +489,16 @@ function AgentEventBlock(props: {
     : null;
   const switchTarget = props.failureSwitchTarget ?? null;
   const failure = props.event.type === 'message' ? props.event.failure : undefined;
+  const resolutionId = props.failureResolutionId ?? props.messageId;
   const actionKind = failureText !== null
     ? failureActionForMessage(failureText, failure, switchTarget)
     : 'retry';
   const [resolution, setResolution] = React.useState<FailureResolution | undefined>(() =>
-    failureText !== null ? getFailureResolution(props.sessionId, props.messageId) : undefined);
+    failureText !== null ? getFailureResolution(props.sessionId, resolutionId) : undefined);
+  const sharedResolution = failureText !== null
+    ? failureResolutionFromMetadata(props.metadata?.failureResolutions?.[resolutionId])
+    : undefined;
+  const activeResolution = resolution ?? sharedResolution;
   const onFailureAction = failureText === null
     ? undefined
     : actionKind === 'retry'
@@ -496,7 +508,7 @@ function AgentEventBlock(props: {
         : props.failureAction?.onNewChat;
   const motionRef = React.useRef(false);
   const handleFailureAction = React.useCallback(async () => {
-    if (motionRef.current || resolution !== undefined || onFailureAction === undefined) return;
+    if (motionRef.current || activeResolution !== undefined || onFailureAction === undefined) return;
     motionRef.current = true;
     try {
       await onFailureAction();
@@ -505,7 +517,7 @@ function AgentEventBlock(props: {
         : actionKind === 'switch' && switchTarget
           ? { switchedTo: switchTarget.label }
           : 'handled';
-      setFailureResolution(props.sessionId, props.messageId, next);
+      setFailureResolution(props.sessionId, resolutionId, next);
       setResolution(next);
     } catch (error) {
       Modal.alert(
@@ -516,7 +528,7 @@ function AgentEventBlock(props: {
     } finally {
       motionRef.current = false;
     }
-  }, [actionKind, onFailureAction, props.messageId, props.sessionId, resolution, switchTarget]);
+  }, [actionKind, activeResolution, onFailureAction, props.sessionId, resolutionId, switchTarget]);
   // Turn boundaries are grouping data, not rows of their own.
   if (props.event.type === 'ready' || props.event.type === 'turn-start' || props.event.type === 'queue' || props.event.type === 'prompt-state') {
     return null;
@@ -540,13 +552,13 @@ function AgentEventBlock(props: {
         : actionKind === 'switch' && switchTarget
           ? t('session.failureSwitchTo', { model: switchTarget.label })
           : t('sidebar.newChat');
-      const resolutionText = resolution === undefined
+      const resolutionText = activeResolution === undefined
         ? null
-        : resolution === 'retried'
+        : activeResolution === 'retried'
           ? t('session.failureRetried')
-          : resolution === 'handled'
+          : activeResolution === 'handled'
             ? t('session.failureHandled')
-            : t('session.failureSwitched', { model: resolution.switchedTo });
+            : t('session.failureSwitched', { model: activeResolution.switchedTo });
       return (
         <View testID={`agent-failure-${props.messageId}`} style={styles.failureCard}>
           <View style={styles.failureHeader}>
@@ -561,7 +573,7 @@ function AgentEventBlock(props: {
           {resolutionText !== null ? (
             <View testID={`agent-failure-resolution-${props.messageId}`} style={styles.failureResolution}>
               <Ionicons
-                name={resolution === 'retried' || resolution === 'handled' ? 'refresh-outline' : 'swap-horizontal-outline'}
+                name={activeResolution === 'retried' || activeResolution === 'handled' ? 'refresh-outline' : 'swap-horizontal-outline'}
                 size={14}
                 color={theme.colors.textSecondary}
               />

@@ -2048,7 +2048,7 @@ class Sync {
         this.backgroundSendStartedAt = null;
     }
 
-    async sendMessage(sessionId: string, text: string, displayText?: string, existingLocalId?: string, files?: { name: string; size: number; mimeType: string; data: string; width?: number; height?: number }[]) {
+    async sendMessage(sessionId: string, text: string, displayText?: string, existingLocalId?: string, files?: { name: string; size: number; mimeType: string; data: string; width?: number; height?: number }[], extraMeta?: Record<string, unknown>) {
 
         // Get encryption
         const encryption = this.encryption.getSessionEncryption(sessionId);
@@ -2151,6 +2151,7 @@ class Sync {
                 ...(proxyViaRelay !== undefined ? { proxyViaRelay } : {}),
                 ...(displayText && { displayText }), // Add displayText if provided
                 appMessageId: localId, // Carried through CLI round-trip for O(1) dedup
+                ...(extraMeta ?? {}),
             }
         };
 

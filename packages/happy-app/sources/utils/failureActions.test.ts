@@ -21,6 +21,7 @@ vi.mock('react-native-mmkv', () => ({
 
 import {
     failureActionForMessage,
+    failureResolutionFromMetadata,
     failureSwitchTargetForSession,
     getFailureResolution,
     isFailureMessageText,
@@ -91,6 +92,15 @@ describe('legacy failure actions', () => {
             providerId: 'happy',
             changed: true,
         });
+    });
+
+    it('maps shared metadata resolutions back to card resolutions', () => {
+        expect(failureResolutionFromMetadata(undefined)).toBeUndefined();
+        expect(failureResolutionFromMetadata({ action: 'retried', at: 1 })).toBe('retried');
+        expect(failureResolutionFromMetadata({ action: 'handled', at: 1 })).toBe('handled');
+        expect(failureResolutionFromMetadata({ action: 'switched', model: 'Astra', at: 1 }))
+            .toEqual({ switchedTo: 'Astra' });
+        expect(failureResolutionFromMetadata({ action: 'switched', at: 1 })).toBe('handled');
     });
 
     it('builds new-chat params with the prompt and session target', () => {

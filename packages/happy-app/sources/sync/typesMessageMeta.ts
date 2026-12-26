@@ -39,6 +39,12 @@ export const MessageMetaSchema = z.object({
     turn: z.string().optional(),
     /** Why the turn ended, on the ready boundary a turn-end produces. */
     turnReason: z.enum(['completed', 'steering', 'aborted', 'error', 'compaction']).optional(),
+    /** Failure-card action the App performed, carried to the CLI for shared metadata. */
+    failureResolution: z.object({
+        messageId: z.string().min(1),
+        action: z.enum(['retried', 'switched', 'handled']),
+        model: z.string().optional(),
+    }).optional(),
 }).passthrough();
 
 export type MessageMeta = z.infer<typeof MessageMetaSchema>;

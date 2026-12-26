@@ -304,8 +304,10 @@ token 总数的决定（2026-12-26）：
    `Error:` service 事件提供 `kind`/`retryable`/`providerId`/`modelId`。failure 卡片按这些
    字段与当前 composer 模型决定 Retry 或 `Switch to <model> and continue`（context 溢出为
    `New chat`）；Retry/Switch 通过按当前模型重发失败 turn 起始 prompt 实现（会产生新的
-   用户消息）。`retried` / `{ switchedTo }` / `handled` resolution 已按 `session:message`
-   持久化到本地 MMKV（`failure-resolutions-v1`），同设备冷启动保留；仍不跨设备同步。
+   用户消息），并把 `failureResolution` 随消息 meta 交给 CLI，由 CLI 写入 session metadata
+   的 `failureResolutions`（按稳定 envelope id 键控），其他设备从 metadata 读取并显示
+   `Retried` / `Switched to X`。`retried` / `{ switchedTo }` / `handled` 同时保留本地 MMKV
+   缓存（`failure-resolutions-v1`）；`New chat` 的 `handled` 仍只在本设备记录。
 3. **orphan / 无 turn anchor 的历史 run**：已用合成 orphan turn（无用户气泡）处理加载窗口
    从 turn 中间开始的情况：ready/turn-end 仍闭合该 run；closed 保留最后 step 与 trace 控制、
    隐藏其余调用，打开 trace 后恢复完整逐条详情（Desktop 按 identity 行、iOS 按 standalone

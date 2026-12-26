@@ -1107,6 +1107,18 @@ test('opening and folding a trace keeps the tapped control in place', async ({ c
     await screenshot(page, 'turnfold-baseline-web-anchor-folded');
 });
 
+test('a failure resolution shared in session metadata settles the card', async ({ context, page }) => {
+    await page.setViewportSize({ width: 1400, height: 900 });
+    await seedIsolatedAuth(context);
+    await page.goto('/dev/turn-fold-baseline?state=shared-failure');
+
+    const failure = page.getByTestId('agent-failure-shared-failure-error');
+    await expect(failure).toBeVisible({ timeout: 60_000 });
+    await expect(page.getByTestId('agent-failure-resolution-shared-failure-error')).toContainText('Switched to Astra');
+    await expect(page.getByTestId('agent-failure-action-shared-failure-error')).toHaveCount(0);
+    await screenshot(page, 'turnfold-baseline-web-shared-failure');
+});
+
 test('configuration changes render as notices before the answer', async ({ context, page }) => {
     await page.setViewportSize({ width: 1400, height: 900 });
     await seedIsolatedAuth(context);

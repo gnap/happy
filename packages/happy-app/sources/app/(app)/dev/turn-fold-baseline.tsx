@@ -26,6 +26,7 @@ import type { Session } from '@/sync/storageTypes';
  *   while a turn opens and folds.
  * - `configuration`: durable mode-change notices before the answer.
  * - `question`: an answered request_user_input question alias stays unfolded.
+ * - `shared-failure`: another device's failure resolution arrives in session metadata.
  *
  * A development page, not a product surface.
  */
@@ -283,6 +284,26 @@ const questionMessages: Message[] = [
     },
 ];
 
+/** A failure settled by another device, carried in the session's shared metadata. */
+const sharedFailureMessages: Message[] = [
+    {
+        kind: 'agent-event', id: 'shared-failure-ready', createdAt: now - 5_000,
+        event: { type: 'ready' }, meta: { turnReason: 'error' },
+    },
+    {
+        kind: 'agent-event', id: 'shared-failure-error', createdAt: now - 6_000,
+        event: {
+            type: 'message',
+            message: 'Error: Codex usage limit reached.',
+            failure: { kind: 'usage_limit', retryable: true, providerId: 'happy', modelId: 'gpt-6.2-sol' },
+        },
+    },
+    {
+        kind: 'user-text', id: 'shared-failure-user', localId: null, createdAt: now - 9_000,
+        text: 'Continue the migration.',
+    },
+];
+
 export default React.memo(function TurnFoldBaselineDemo() {
     const { theme } = useUnistyles();
     const { state } = useLocalSearchParams<{ state?: string }>();
@@ -304,7 +325,9 @@ export default React.memo(function TurnFoldBaselineDemo() {
                                     ? configurationMessages
                                     : state === 'question'
                                         ? questionMessages
-                                        : settledMessages),
+                                        : state === 'shared-failure'
+                                            ? sharedFailureMessages
+                                            : settledMessages),
         [state],
     );
     const sessionId = useDemoMessages(messages);
@@ -330,7 +353,18 @@ export default React.memo(function TurnFoldBaselineDemo() {
                 ? { path: '/demo', host: 'demo', flavor: 'happy-agent' }
                 : state === 'question'
                     ? { path: '/demo', host: 'demo', flavor: 'happy-agent' }
-                    : { path: '/demo', host: 'demo', flavor: 'claude' }) as Session['metadata'],
+                    : state === 'shared-failure'
+                        ? {
+                            path: '/demo',
+                            host: 'demo',
+                            flavor: 'happy-agent',
+                            currentModelCode: 'sol',
+                            sessionModel: 'gpt-6.2-sol',
+                            failureResolutions: {
+                                'shared-failure-error': { action: 'switched', model: 'Astra', at: now },
+                            },
+                        }
+                        : { path: '/demo', host: 'demo', flavor: 'claude' }) as Session['metadata'],
         metadataVersion: 0,
         agentState: null,
         agentStateVersion: 0,
