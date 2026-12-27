@@ -2377,6 +2377,24 @@ test('CodexPatch details show each file as a diff', async ({ context, page }) =>
     await screenshot(page, 'tool-detail-web-codex-patch');
 });
 
+test('ExitPlanMode permissions offer allow everything', async ({ context, page }) => {
+    await page.setViewportSize({ width: 1400, height: 900 });
+    await seedIsolatedAuth(context);
+    await page.goto('/dev/tools2');
+
+    await expect(page.getByTestId('tool-views-demo')).toBeVisible({ timeout: 60_000 });
+    await page.getByTestId('dev-tool-filter-permissions').click();
+    const plan = page.getByTestId('tool-call-plan-perm');
+    await expect(plan).toBeVisible();
+    await expect(page.getByTestId('permission-approve-plan-perm')).toBeVisible();
+    await expect(page.getByTestId('permission-approve-all-edits-plan-perm')).toBeVisible();
+    await expect(page.getByTestId('permission-approve-everything-plan-perm')).toBeVisible();
+    await expect(page.getByTestId('exit-plan-view')).toBeVisible();
+    await expect(page.getByTestId('exit-plan-view')).toContainText('Update the schema');
+    await plan.scrollIntoViewIfNeeded();
+    await screenshot(page, 'exit-plan-permissions');
+});
+
 test('CodexBash details show the command with stdout and stderr', async ({ context, page }) => {
     await page.setViewportSize({ width: 1400, height: 900 });
     await seedIsolatedAuth(context);

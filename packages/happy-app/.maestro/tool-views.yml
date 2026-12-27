@@ -134,3 +134,26 @@ appId: ${APP_ID}
 - assertVisible:
     id: "tool-call-activity-unknown-verb"
 - takeScreenshot: "tool-views-activity-verbs-lower"
+- scrollUntilVisible:
+    element:
+      id: "dev-tool-filter-permissions"
+    direction: UP
+    timeout: 60000
+    centerElement: true
+- waitForAnimationToEnd
+- tapOn:
+    id: "dev-tool-filter-permissions"
+- scrollUntilVisible:
+    element:
+      id: "permission-approve-everything-plan-perm"
+    direction: DOWN
+    timeout: 60000
+- assertVisible:
+    id: "permission-approve-plan-perm"
+- assertVisible:
+    id: "permission-approve-all-edits-plan-perm"
+- assertVisible:
+    id: "permission-approve-everything-plan-perm"
+- assertVisible:
+    id: "exit-plan-view"
+- takeScreenshot: "exit-plan-permissions"

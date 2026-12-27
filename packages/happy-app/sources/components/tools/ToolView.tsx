@@ -424,7 +424,9 @@ export const ToolView = ((props: ToolViewProps) => {
                         || tool.name === 'ScheduleWakeup'
                         || tool.name === 'CronCreate'
                         || tool.name === 'Monitor';
-                    if (!hasChildren && !drawsOwnContent && tool.state !== 'error') {
+                    // A pending permission shows what the reader is deciding on (official
+                    // awaitingDecision body = full.inputOnly), even when the call has no output yet.
+                    if (!hasChildren && !drawsOwnContent && tool.state !== 'error' && tool.permission?.status !== 'pending') {
                         return null;
                     }
                     return (

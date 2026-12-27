@@ -528,6 +528,21 @@ export function formatTime(date: Date): string {
                 reason: 'User denied access to system files'
             }
         },
+        toolPlanPending: {
+            name: 'ExitPlanMode',
+            callId: 'plan-perm',
+            state: 'running' as const,
+            input: { plan: '1. Update the schema\n2. Run the checks' },
+            createdAt: Date.now(),
+            startedAt: Date.now(),
+            completedAt: null,
+            description: null,
+            permission: {
+                id: 'plan-perm',
+                status: 'pending' as const,
+                reason: 'Approve the plan'
+            }
+        },
         toolCanceled: {
             name: 'Bash',
             state: 'error' as const,
@@ -551,6 +566,7 @@ export function formatTime(date: Date): string {
     const renderExample = (key: string, example: any) => {
         const groupedSelection = (selectedExample === 'codex' && key.startsWith('codex'))
             || (selectedExample === 'activity' && key.startsWith('activity'))
+            || (selectedExample === 'permissions' && key.startsWith('tool'))
             || (selectedExample === 'other' && (key === 'search' || key === 'write'));
         if (selectedExample !== 'all' && selectedExample !== key && !groupedSelection) {
             return null;
@@ -562,6 +578,7 @@ export function formatTime(date: Date): string {
                 <ToolView 
                     tool={example} 
                     metadata={null}
+                    sessionId={example?.permission ? 'dev-tools2' : undefined}
                     onPress={() => console.log(`Pressed tool: ${key}`)}
                 />
             </View>
@@ -622,6 +639,7 @@ export function formatTime(date: Date): string {
                         />
                         <Item
                             title="Permission States"
+                            testID="dev-tool-filter-permissions"
                             selected={selectedExample === 'permissions'}
                             onPress={() => setSelectedExample('permissions')}
                         />
@@ -696,6 +714,7 @@ export function formatTime(date: Date): string {
                                 {renderExample('toolApproved', examples.toolApproved)}
                                 {renderExample('toolDenied', examples.toolDenied)}
                                 {renderExample('toolCanceled', examples.toolCanceled)}
+                                {renderExample('toolPlanPending', examples.toolPlanPending)}
                             </>
                         ) : null}
 

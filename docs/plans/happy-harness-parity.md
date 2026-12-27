@@ -641,6 +641,16 @@ tool-only turn 未保留最后 step、iOS settled turn 缺状态行/copy、trace
   `humanizeToolName`，无已知标题/描述的工具把 `send_agent_message` 显示为
   `Send agent message` 而不是 `Used send_agent_message`）。`/dev/tools2` Activity Verbs
   fixture 增加 unknown tool 行，Web/iOS 断言更新；截图已刷新。
+- 对齐 ExitPlanMode 权限决策：PermissionFooter 为 plan 工具新增
+  `Yes, allow everything during this session`（`sessionAllow(..., 'bypassPermissions')` 并更新
+  本地 permission mode，按钮 testID `permission-approve-everything-<id>`），`Yes` 对 plan
+  工具传 `mode: 'default'`；pending permission 现在展示待决策的 input body（如计划 markdown /
+  edit diff），对应官方 `awaitingDecision body = full.inputOnly`。新增
+  `ExitPlanMode` pending fixture、Web 断言与 iOS `.maestro/tool-views.yml` 权限步骤，
+  同时修复 dev `Permission States` 过滤不显示权限 fixture 的问题。新增
+  `claude.permissions.yesAllowEverything` 全部 locale 文案；截图见
+  `.dev-loop/artifacts/exit-plan-permissions-ios.png` /
+  `exit-plan-permissions-web.png`。
 - 对齐 media 行内预览：`ToolView` compact 行不再只给 `view_image` 显示预览，只要工具结果
   带结构化 image payload（CLI mapper 对任意带 image block 的工具都会输出
   `{path, mime_type, data, bytes}`）就在行下渲染图片预览；Activity Verbs fixture 增加
