@@ -261,15 +261,17 @@ const questionMessages: Message[] = [
             callId: 'question-request-user-input',
             state: 'completed',
             input: {
-                questions: [{
-                    question: 'Pick a deployment',
-                    header: 'Deploy',
-                    options: [
-                        { label: 'Canary', description: 'Roll out to one machine first' },
-                        { label: 'Stable', description: 'Roll out everywhere' },
-                    ],
-                    multiSelect: false,
-                }],
+                input: {
+                    questions: [{
+                        question: 'Pick a deployment',
+                        header: 'Deploy',
+                        options: [
+                            { label: 'Canary', description: 'Roll out to one machine first' },
+                            { label: 'Stable', description: 'Roll out everywhere' },
+                        ],
+                        multiSelect: false,
+                    }],
+                },
             },
             createdAt: now - 6_000,
             startedAt: now - 5_900,

@@ -641,6 +641,11 @@ tool-only turn 未保留最后 step、iOS settled turn 缺状态行/copy、trace
   `humanizeToolName`，无已知标题/描述的工具把 `send_agent_message` 显示为
   `Send agent message` 而不是 `Used send_agent_message`）。`/dev/tools2` Activity Verbs
   fixture 增加 unknown tool 行，Web/iOS 断言更新；截图已刷新。
+- 对齐 `request_user_input` 嵌套 input 结构：新增 `askUserQuestionQuestions`
+  读取 `{ questions }` 与 `{ input: { questions } }` 两种形状，`AskUserQuestionView` 与
+  `knownTools` title/subtitle 共用；question fixture 改为官方嵌套 shape，helper 单测 + Web
+  `request_user_input renders the question card without folding` 与 iOS 定向 Maestro 均通过；
+  同时给 `.maestro/turn-fold-baseline.yml` 的 question 入口加 `centerElement` 稳定滚动点击。
 - 对齐 prompt 不在加载窗口内的 failure 动作：`ChatList` 不再要求 `prompt !== null` 才显示
   Retry / Switch；Happy Harness 的 retryFailedTurn / switchAndContinue session RPC 不依赖
   App 里的原始 prompt，旧 CLI 回退 resend 无 prompt 时自然无操作。新增

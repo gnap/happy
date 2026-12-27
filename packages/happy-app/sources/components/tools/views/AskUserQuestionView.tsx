@@ -5,7 +5,7 @@ import { ToolViewProps } from './_all';
 import { ToolSectionView } from '../ToolSectionView';
 import { sessionAllow } from '@/sync/ops';
 import { sync } from '@/sync/sync';
-import { askUserQuestionAnswers, answerLabels } from '../askUserQuestionResult';
+import { askUserQuestionQuestions, askUserQuestionAnswers, answerLabels } from '../askUserQuestionResult';
 import { t } from '@/text';
 import { Ionicons } from '@expo/vector-icons';
 
@@ -200,8 +200,9 @@ export const AskUserQuestionView = React.memo<ToolViewProps>(({ tool, sessionId,
     // its `arguments` as well.
     const input = tool.input as AskUserQuestionInput | undefined;
     const resultQuestions = (tool.result as { questions?: unknown } | undefined)?.questions;
-    const questions: Question[] | undefined = Array.isArray(input?.questions)
-        ? input.questions
+    const inputQuestions = askUserQuestionQuestions(input);
+    const questions: Question[] | undefined = inputQuestions
+        ? inputQuestions as Question[]
         : Array.isArray(resultQuestions)
             ? resultQuestions as Question[]
             : undefined;

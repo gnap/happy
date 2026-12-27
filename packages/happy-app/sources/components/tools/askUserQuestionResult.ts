@@ -20,6 +20,20 @@ export function askUserQuestionAnswers(result: unknown): Record<string, unknown>
         : null;
 }
 
+/**
+ * The question list from an AskUserQuestion-shaped input. Some surfaces wrap the form in a
+ * nested `input` object (`{ input: { questions } }`); the direct shape stays supported.
+ */
+export function askUserQuestionQuestions(input: unknown): unknown[] | undefined {
+    if (!input || typeof input !== 'object' || Array.isArray(input)) return undefined;
+    const record = input as Record<string, unknown>;
+    const nested = record.input;
+    const body = nested && typeof nested === 'object' && !Array.isArray(nested)
+        ? nested as Record<string, unknown>
+        : record;
+    return Array.isArray(body.questions) ? body.questions : undefined;
+}
+
 /** One answer arrives as a comma-separated string; an older shape used an array. */
 export function answerLabels(answer: unknown): string[] {
     if (Array.isArray(answer)) {

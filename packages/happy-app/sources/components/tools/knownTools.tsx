@@ -5,6 +5,7 @@ import * as z from 'zod';
 import { Ionicons, Octicons } from '@expo/vector-icons';
 import React from 'react';
 import { t } from '@/text';
+import { askUserQuestionQuestions } from '@/components/tools/askUserQuestionResult';
 import {
     sendMessageOutcome,
     sendMessageRecipient,
@@ -50,9 +51,10 @@ const ICON_DESIGN = (size: number = 24, color: string = '#000') => <Ionicons nam
 const askUserQuestionConfig = {
         title: (opts: { metadata: Metadata | null, tool: ToolCall }) => {
             // Use first question header as title if available
-            if (opts.tool.input?.questions && Array.isArray(opts.tool.input.questions) && opts.tool.input.questions.length > 0) {
-                const firstQuestion = opts.tool.input.questions[0];
-                if (firstQuestion.header) {
+            const questions = askUserQuestionQuestions(opts.tool.input);
+            if (questions && questions.length > 0) {
+                const firstQuestion = questions[0] as { header?: unknown };
+                if (typeof firstQuestion?.header === 'string' && firstQuestion.header) {
                     return firstQuestion.header;
                 }
             }
@@ -73,12 +75,13 @@ const askUserQuestionConfig = {
             })).describe('Questions to ask the user')
         }).partial().passthrough(),
         extractSubtitle: (opts: { metadata: Metadata | null, tool: ToolCall }) => {
-            if (opts.tool.input?.questions && Array.isArray(opts.tool.input.questions)) {
-                const count = opts.tool.input.questions.length;
-                if (count === 1) {
-                    return opts.tool.input.questions[0].question;
+            const questions = askUserQuestionQuestions(opts.tool.input);
+            if (questions) {
+                if (questions.length === 1) {
+                    const first = questions[0] as { question?: unknown };
+                    return typeof first?.question === 'string' ? first.question : null;
                 }
-                return t('tools.askUserQuestion.multipleQuestions', { count });
+                return t('tools.askUserQuestion.multipleQuestions', { count: questions.length });
             }
             return null;
         }

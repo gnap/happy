@@ -294,6 +294,7 @@ appId: ${APP_ID}
       id: "dev-turn-fold-question"
     direction: DOWN
     timeout: 60000
+    centerElement: true
 - waitForAnimationToEnd
 - tapOn:
     id: "dev-turn-fold-question"
