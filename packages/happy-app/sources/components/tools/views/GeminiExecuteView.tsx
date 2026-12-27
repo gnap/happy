@@ -4,7 +4,7 @@ import { StyleSheet } from 'react-native-unistyles';
 import { ToolSectionView } from '../../tools/ToolSectionView';
 import { ToolViewProps } from './_all';
 import { CommandView } from '@/components/CommandView';
-import { toolActivityTerminalCommand } from '../toolActivity';
+import { toolActivityTerminalCommand, toolActivityTrailingParenthesis } from '../toolActivity';
 import { useLazyToolInput } from './useLazyToolInput';
 
 /**
@@ -35,10 +35,7 @@ function extractExecuteInfo(input: any): { command: string; description: string;
         }
         
         // Extract description from (...)
-        const descMatch = fullTitle.match(/\(([^)]+)\)$/);
-        if (descMatch) {
-            description = descMatch[1];
-        }
+        description = toolActivityTrailingParenthesis(fullTitle) ?? '';
     }
     
     return { command, description, cwd };

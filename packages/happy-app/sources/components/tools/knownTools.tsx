@@ -6,6 +6,7 @@ import { Ionicons, Octicons } from '@expo/vector-icons';
 import React from 'react';
 import { t } from '@/text';
 import { askUserQuestionQuestions } from '@/components/tools/askUserQuestionResult';
+import { toolActivityTrailingParenthesis } from '@/components/tools/toolActivity';
 import {
     sendMessageOutcome,
     sendMessageRecipient,
@@ -950,11 +951,7 @@ export const knownTools = {
         extractSubtitle: (opts: { metadata: Metadata | null, tool: ToolCall }) => {
             // Extract description from parentheses at the end
             if (opts.tool.input?.toolCall?.title) {
-                const title = opts.tool.input.toolCall.title;
-                const parenMatch = title.match(/\(([^)]+)\)$/);
-                if (parenMatch) {
-                    return parenMatch[1];
-                }
+                return toolActivityTrailingParenthesis(opts.tool.input.toolCall.title);
             }
             return null;
         }

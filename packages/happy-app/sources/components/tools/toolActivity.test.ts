@@ -6,6 +6,7 @@ import {
     toolActivityStats,
     toolActivityStillGlyph,
     toolActivityTerminalCommand,
+    toolActivityTrailingParenthesis,
     toolActivityVerbKey,
     toolActivityWaitSubject,
     toolSectionVerbKey,
@@ -94,6 +95,14 @@ describe('toolActivity', () => {
             input: { toolCall: { title: 'rm a [cwd /w]' } },
         })).toBe('rm a');
         expect(toolActivityTerminalCommand({ name: 'Read', input: { file_path: '/a' } })).toBeNull();
+    });
+
+    it('reads the description parenthetical that closes an execute title', () => {
+        expect(toolActivityTrailingParenthesis('rm a [cwd /w] (Remove it)')).toBe('Remove it');
+        expect(toolActivityTrailingParenthesis('rm a (x (y)')).toBe('x (y');
+        expect(toolActivityTrailingParenthesis('rm a [cwd /w] (Remove (old) file)')).toBeNull();
+        expect(toolActivityTrailingParenthesis('rm a ()')).toBeNull();
+        expect(toolActivityTrailingParenthesis('plain')).toBeNull();
     });
 
     it('humanizes unknown tool names instead of showing snake_case', () => {

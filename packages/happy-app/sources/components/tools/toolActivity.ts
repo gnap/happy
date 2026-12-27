@@ -322,6 +322,22 @@ export function toolActivityStats(tool: ToolCall): { added?: number; deleted?: n
     return {};
 }
 
+/**
+ * The text inside parentheses closing a title (official Desktop `trailingParenthesis`),
+ * including nested parentheses: `rm a (x (y)` -> `x (y`; a title ending in `(Remove (old) file)`
+ * has no trailing parenthetical.
+ */
+export function toolActivityTrailingParenthesis(title: string): string | null {
+    if (!title.endsWith(')')) return null;
+    const body = title.slice(0, -1);
+    const lastClose = body.lastIndexOf(')');
+    const tail = lastClose >= 0 ? body.slice(lastClose + 1) : body;
+    const open = tail.indexOf('(');
+    if (open < 0) return null;
+    const inner = tail.slice(open + 1);
+    return inner.length > 0 ? inner : null;
+}
+
 /** The localized verb key for a grouped section's canonical kind name. */
 export function toolSectionVerbKey(kindName: string): ToolActivityVerbKey | null {
     switch (kindName) {

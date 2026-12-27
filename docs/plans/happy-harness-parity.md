@@ -641,6 +641,10 @@ tool-only turn 未保留最后 step、iOS settled turn 缺状态行/copy、trace
   `humanizeToolName`，无已知标题/描述的工具把 `send_agent_message` 显示为
   `Send agent message` 而不是 `Used send_agent_message`）。`/dev/tools2` Activity Verbs
   fixture 增加 unknown tool 行，Web/iOS 断言更新；截图已刷新。
+- 对齐 Gemini `execute` 标题描述解析：新增 `toolActivityTrailingParenthesis`
+  按官方 `trailingParenthesis` 语义读取末尾括号（支持嵌套 `rm a (x (y)` → `x (y`，
+  结尾 `(Remove (old) file)` 返回 nil），`knownTools.execute` 与 `GeminiExecuteView` 共用；
+  fixture 改为嵌套括号样例，helper 单测与 Web/iOS 断言通过。
 - 对齐 CodexPatch/GeminiPatch diff stats：`toolActivityStats` 解析 `changes` 结构的
   add/modify/delete 计算 `+N` / `−N`，compact 行与 `apply_patch` 一样显示增删行数；新增
   helper 单测与 Activity Verbs CodexPatch fixture，Web/iOS 断言与截图刷新。

@@ -219,7 +219,7 @@ const fixtures: Record<string, ToolCall> = {
         callId: 'fixture-execute-1',
         state: 'completed',
         input: {
-            toolCall: { title: 'rm a [current working directory /w] (Remove it)' },
+            toolCall: { title: 'rm a [current working directory /w] (x (y)' },
         },
         createdAt: now - 3_000,
         startedAt: now - 2_900,

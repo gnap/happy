@@ -2365,7 +2365,7 @@ test('Gemini execute details show the command, output, stderr and cwd', async ({
     await expect(view).toContainText('removed');
     await expect(view).toContainText('warning: x');
     await expect(view).toContainText('/w');
-    await expect(view).toContainText('Remove it');
+    await expect(view).toContainText('x (y');
     await screenshot(page, 'tool-detail-web-execute');
 });
 
