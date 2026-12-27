@@ -778,6 +778,8 @@ export async function startLanServer(opts: LanServerOptions): Promise<LanServerH
   const agentApiSseSubscribers = new Set<AgentApiSseSubscriber>();
   const agentApiEventHistory: AgentApiBufferedEvent[] = [];
   const agentApiLastSeq = new Map<string, number>();
+  /** Child agent id -> the Happy Harness session process that owns it (learned from reads/events). */
+  const agentChildOwners = new Map<string, string>();
   let agentApiEventSeq = 0;
   let agentApiEventBytes = 0;
   let agentApiDroppedBefore = 1;
@@ -1064,9 +1066,13 @@ export async function startLanServer(opts: LanServerOptions): Promise<LanServerH
     return reply.send({ token: issueToken(nonce, record.expiresAt), expiresAt: record.expiresAt });
   });
 
-  const resolveAgentApiSession = (agentId: string): { sessionId: string } | { status: number; error: string } => {
+  const resolveAgentApiSession = (
+    agentId: string,
+  ): { sessionId: string; subagent?: string } | { status: number; error: string } => {
     const sessions = opts.getSessions();
-    const summary = findAgentWireSummary(sessions, agentId);
+    const childOwner = agentChildOwners.get(agentId);
+    const directSummary = findAgentWireSummary(sessions, agentId);
+    const summary = directSummary ?? (childOwner ? findAgentWireSummary(sessions, childOwner) : undefined);
     if (!summary) {
       const exists = sessions.some((candidate) => (
         candidate.happySessionId === agentId
@@ -1078,9 +1084,30 @@ export async function startLanServer(opts: LanServerOptions): Promise<LanServerH
         ? { status: 403, error: 'agent api is only available for happy-agent sessions' }
         : { status: 404, error: 'no such session' };
     }
+    const sessionId = summary.happySessionId ?? summary.serverSessionId ?? summary.sessionUid ?? summary.tag ?? agentId;
     return {
-      sessionId: summary.happySessionId ?? summary.serverSessionId ?? summary.sessionUid ?? summary.tag ?? agentId,
+      sessionId,
+      ...(directSummary === undefined && childOwner !== undefined ? { subagent: agentId } : {}),
     };
+  };
+
+  const rememberAgentApiChildren = (owner: string, result: unknown): void => {
+    if (!result || typeof result !== 'object') return;
+    const subagents = (result as { subagents?: unknown }).subagents;
+    if (!Array.isArray(subagents)) return;
+    for (const raw of subagents) {
+      const id = raw && typeof raw === 'object' && typeof (raw as { id?: unknown }).id === 'string'
+        ? (raw as { id: string }).id
+        : null;
+      if (id) agentChildOwners.set(id, owner);
+    }
+  };
+
+  const withSubagentQuery = (request: { query: unknown }): { subagent?: string } => {
+    const query = request.query as { subagent?: string };
+    return typeof query.subagent === 'string' && query.subagent.length > 0
+      ? { subagent: query.subagent }
+      : {};
   };
 
   const callAgentApi = async (agentId: string, request: AgentApiRequest): Promise<AgentApiResponse> => {
@@ -1091,7 +1118,14 @@ export async function startLanServer(opts: LanServerOptions): Promise<LanServerH
     if ('error' in resolved) {
       return { ok: false, error: resolved.error, reason: resolved.status === 403 ? 'forbidden' : 'absent' };
     }
-    return await opts.onAgentApiRequest({ sessionId: resolved.sessionId, request });
+    const targeted = resolved.subagent !== undefined
+      ? { ...request, subagent: (request as { subagent?: string }).subagent ?? resolved.subagent }
+      : request;
+    const answer = await opts.onAgentApiRequest({ sessionId: resolved.sessionId, request: targeted });
+    if (answer.ok && (request.op === 'bootstrap' || request.op === 'messages')) {
+      rememberAgentApiChildren(resolved.sessionId, answer.result);
+    }
+    return answer;
   };
 
   const agentApiCursorFor = (agentId: string): string => {
@@ -1171,9 +1205,10 @@ export async function startLanServer(opts: LanServerOptions): Promise<LanServerH
       return reply.code(401).send({ error: 'unauthorized' });
     }
     const { agentId } = request.params as { agentId: string };
-    const answer = await callAgentApi(agentId, { op: 'send', body: request.body });
+    const cursor = agentApiCursorFor(agentId);
+    const answer = await callAgentApi(agentId, { op: 'send', body: request.body, ...withSubagentQuery(request) });
     if (!answer.ok) return sendAgentApiFailure(reply, answer);
-    return reply.send(answer.result ?? {});
+    return reply.send(withAgentApiCursor(answer.result ?? {}, cursor));
   });
 
   app.post('/v0/agents/:agentId/abort', async (request, reply) => {
@@ -1181,20 +1216,126 @@ export async function startLanServer(opts: LanServerOptions): Promise<LanServerH
       return reply.code(401).send({ error: 'unauthorized' });
     }
     const { agentId } = request.params as { agentId: string };
-    const answer = await callAgentApi(agentId, { op: 'abort' });
+    const body = request.body && typeof request.body === 'object'
+      ? request.body as { expectedRunId?: unknown }
+      : {};
+    const answer = await callAgentApi(agentId, {
+      op: 'abort',
+      ...withSubagentQuery(request),
+      ...(typeof body.expectedRunId === 'string' ? { expectedRunId: body.expectedRunId } : {}),
+    });
     if (!answer.ok) return sendAgentApiFailure(reply, answer);
     return reply.send(answer.result ?? {});
   });
 
+  app.get('/v0/agents/:agentId/question', async (request, reply) => {
+    if (!requireToken(request)) {
+      return reply.code(401).send({ error: 'unauthorized' });
+    }
+    const { agentId } = request.params as { agentId: string };
+    const answer = await callAgentApi(agentId, { op: 'getPendingQuestion', ...withSubagentQuery(request) });
+    if (!answer.ok) return sendAgentApiFailure(reply, answer);
+    return reply.send(answer.result ?? { question: null });
+  });
+
+  // Agent API question answering. The older flat `/question` route stays for existing App
+  // builds; the nested path matches the official client contract and is what new clients use.
   app.post('/v0/agents/:agentId/question', { bodyLimit: AGENT_API_BODY_LIMIT_BYTES }, async (request, reply) => {
     if (!requireToken(request)) {
       return reply.code(401).send({ error: 'unauthorized' });
     }
     const { agentId } = request.params as { agentId: string };
     const cursor = agentApiCursorFor(agentId);
-    const answer = await callAgentApi(agentId, { op: 'answerQuestion', body: request.body });
+    const answer = await callAgentApi(agentId, { op: 'answerQuestion', body: request.body, ...withSubagentQuery(request) });
     if (!answer.ok) return sendAgentApiFailure(reply, answer);
     return reply.send(withAgentApiCursor(answer.result ?? {}, cursor));
+  });
+
+  app.post('/v0/agents/:agentId/question/:questionId/answer', { bodyLimit: AGENT_API_BODY_LIMIT_BYTES }, async (request, reply) => {
+    if (!requireToken(request)) {
+      return reply.code(401).send({ error: 'unauthorized' });
+    }
+    const { agentId, questionId } = request.params as { agentId: string; questionId: string };
+    const body = request.body && typeof request.body === 'object'
+      ? request.body as { answers?: unknown }
+      : {};
+    const answer = await callAgentApi(agentId, {
+      op: 'answerQuestion',
+      body: { questionId, answers: body.answers },
+      ...withSubagentQuery(request),
+    });
+    if (!answer.ok) return sendAgentApiFailure(reply, answer);
+    return reply.send(answer.result ?? {});
+  });
+
+  app.get('/v0/agents/:agentId/draft', async (request, reply) => {
+    if (!requireToken(request)) {
+      return reply.code(401).send({ error: 'unauthorized' });
+    }
+    const { agentId } = request.params as { agentId: string };
+    const answer = await callAgentApi(agentId, { op: 'getDraft', ...withSubagentQuery(request) });
+    if (!answer.ok) return sendAgentApiFailure(reply, answer);
+    return reply.send(answer.result ?? { draft: null });
+  });
+
+  app.put('/v0/agents/:agentId/draft', { bodyLimit: AGENT_API_BODY_LIMIT_BYTES }, async (request, reply) => {
+    if (!requireToken(request)) {
+      return reply.code(401).send({ error: 'unauthorized' });
+    }
+    const { agentId } = request.params as { agentId: string };
+    const answer = await callAgentApi(agentId, { op: 'saveDraft', body: request.body, ...withSubagentQuery(request) });
+    if (!answer.ok) return sendAgentApiFailure(reply, answer);
+    return reply.send(answer.result ?? { draft: null });
+  });
+
+  app.get('/v0/agents/:agentId/mode', async (request, reply) => {
+    if (!requireToken(request)) {
+      return reply.code(401).send({ error: 'unauthorized' });
+    }
+    const { agentId } = request.params as { agentId: string };
+    const answer = await callAgentApi(agentId, { op: 'getMode', ...withSubagentQuery(request) });
+    if (!answer.ok) return sendAgentApiFailure(reply, answer);
+    return reply.send(answer.result ?? { mode: null });
+  });
+
+  app.post('/v0/agents/:agentId/messages/:messageId/retry', async (request, reply) => {
+    if (!requireToken(request)) {
+      return reply.code(401).send({ error: 'unauthorized' });
+    }
+    const { agentId, messageId } = request.params as { agentId: string; messageId: string };
+    const answer = await callAgentApi(agentId, {
+      op: 'retryFailedTurn',
+      messageId: decodeURIComponent(messageId),
+      body: request.body,
+      ...withSubagentQuery(request),
+    });
+    if (!answer.ok) return sendAgentApiFailure(reply, answer);
+    return reply.send(answer.result ?? {});
+  });
+
+  app.post('/v0/agents/:agentId/messages/:messageId/switch', async (request, reply) => {
+    if (!requireToken(request)) {
+      return reply.code(401).send({ error: 'unauthorized' });
+    }
+    const { agentId, messageId } = request.params as { agentId: string; messageId: string };
+    const answer = await callAgentApi(agentId, {
+      op: 'switchAndContinue',
+      messageId: decodeURIComponent(messageId),
+      body: request.body,
+      ...withSubagentQuery(request),
+    });
+    if (!answer.ok) return sendAgentApiFailure(reply, answer);
+    return reply.send(answer.result ?? {});
+  });
+
+  app.post('/v0/agents/:agentId/compact', async (request, reply) => {
+    if (!requireToken(request)) {
+      return reply.code(401).send({ error: 'unauthorized' });
+    }
+    const { agentId } = request.params as { agentId: string };
+    const answer = await callAgentApi(agentId, { op: 'compact', ...withSubagentQuery(request) });
+    if (!answer.ok) return sendAgentApiFailure(reply, answer);
+    return reply.send(answer.result ?? {});
   });
 
   const sendAgentApiEventToSubscriber = (
@@ -1225,7 +1366,9 @@ export async function startLanServer(opts: LanServerOptions): Promise<LanServerH
     let sessionKey: string | null = null;
     let aliases = new Set<string>();
     if (typeof query.agentId === 'string' && query.agentId.length > 0) {
-      const summary = findAgentWireSummary(sessions, query.agentId);
+      const childOwner = agentChildOwners.get(query.agentId);
+      const summary = findAgentWireSummary(sessions, query.agentId)
+        ?? (childOwner ? findAgentWireSummary(sessions, childOwner) : undefined);
       if (!summary) {
         const exists = sessions.some((candidate) => (
           candidate.happySessionId === query.agentId
@@ -1237,7 +1380,7 @@ export async function startLanServer(opts: LanServerOptions): Promise<LanServerH
           error: exists ? 'agent api is only available for happy-agent sessions' : 'no such session',
         });
       }
-      sessionKey = agentWireSessionKey(summary, query.agentId);
+      sessionKey = agentWireSessionKey(summary, childOwner ?? query.agentId);
       aliases = new Set(agentWireSessionAliases(summary));
     }
 
@@ -1321,6 +1464,18 @@ export async function startLanServer(opts: LanServerOptions): Promise<LanServerH
       ? event.type
       : null;
     if (!type) return;
+    const payload = event.payload && typeof event.payload === 'object' && !Array.isArray(event.payload)
+      ? event.payload as Record<string, unknown>
+      : null;
+    if (payload && typeof payload.agentId === 'string' && payload.agentId.length > 0 && payload.agentId !== sessionId) {
+      agentChildOwners.set(payload.agentId, sessionId);
+    }
+    if (event.type === 'question.created' && payload?.question && typeof payload.question === 'object') {
+      const questionAgentId = (payload.question as { agentId?: unknown }).agentId;
+      if (typeof questionAgentId === 'string' && questionAgentId.length > 0 && questionAgentId !== sessionId) {
+        agentChildOwners.set(questionAgentId, sessionId);
+      }
+    }
     const sessions = opts.getSessions();
     const summary = findAgentWireSummary(sessions, sessionId);
     if (!summary) {

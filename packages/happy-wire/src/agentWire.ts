@@ -647,6 +647,13 @@ export const agentWireQuestionSchema = z.object({
     status: z.string(),
     questions: z.array(agentWireQuestionPromptSchema),
     answers: z.record(z.string(), z.array(z.string())).nullish(),
+    /** Shared Markdown background the agent gave for the questions, when it gave one. */
+    context: z.string().nullish(),
+    /** When the agent proceeds on its own; null waits indefinitely. */
+    autoResolveAt: z.number().nullish(),
+    createdAt: z.number().nullish(),
+    answeredAt: z.number().nullish(),
+    version: z.string().nullish(),
     /** Tool-approval questions carry the tool identity alongside the choice prompts. */
     permission: agentWireQuestionPermissionSchema.nullish(),
 }).passthrough();
@@ -662,6 +669,16 @@ export type AgentWireMessagesResponse = z.infer<typeof agentWireMessagesResponse
 /** Payload for POST /v0/agents/:id/question. Answers are keyed by prompt id. */
 export const agentWireQuestionAnswerSchema = z.object({
     questionId: z.string(),
+    answers: z.record(z.string(), z.array(z.string())),
+}).passthrough();
+
+/** GET /v0/agents/:id/question — the open question, or null. */
+export const agentWirePendingQuestionResponseSchema = z.object({
+    question: agentWireQuestionSchema.nullable(),
+}).passthrough();
+
+/** POST /v0/agents/:id/question/:questionId/answer */
+export const agentWireAnswerQuestionRequestSchema = z.object({
     answers: z.record(z.string(), z.array(z.string())),
 }).passthrough();
 export type AgentWireQuestionAnswer = z.infer<typeof agentWireQuestionAnswerSchema>;
@@ -685,6 +702,22 @@ export const agentWireDraftSchema = z.object({
     updatedAt: z.number().nullish(),
 }).passthrough();
 export type AgentWireDraft = z.infer<typeof agentWireDraftSchema>;
+
+export const agentWireDraftResponseSchema = z.object({
+    draft: agentWireDraftSchema,
+}).passthrough();
+export type AgentWireDraftResponse = z.infer<typeof agentWireDraftResponseSchema>;
+
+export const agentWireModeResponseSchema = z.object({
+    mode: agentWireModeSchema.nullable(),
+}).passthrough();
+export type AgentWireModeResponse = z.infer<typeof agentWireModeResponseSchema>;
+
+export const agentWireSendResponseSchema = z.object({
+    message: agentWireMessageSchema.optional(),
+    cursor: z.string().nullish(),
+}).passthrough();
+export type AgentWireSendResponse = z.infer<typeof agentWireSendResponseSchema>;
 
 export const agentWireBootstrapSchema = z.object({
     agent: agentWireAgentSchema,
@@ -771,9 +804,11 @@ export const agentWireKnownEventSchema = z.discriminatedUnion('type', [
         changes: z.record(z.string(), z.unknown()),
     }).passthrough() }).passthrough(),
     z.object({ type: z.literal('agent.context.updated'), cursor: z.string().nullish(), payload: z.object({
+        agentId: z.string().optional(),
         context: agentWireContextUsageSchema.nullable(),
     }).passthrough() }).passthrough(),
     z.object({ type: z.literal('agent.draft.updated'), cursor: z.string().nullish(), payload: z.object({
+        agentId: z.string().optional(),
         draft: agentWireDraftSchema.nullable(),
     }).passthrough() }).passthrough(),
     z.object({ type: z.literal('agent.slash_commands.updated'), cursor: z.string().nullish(), payload: z.object({

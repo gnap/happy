@@ -166,4 +166,36 @@ describe('HappyHarnessAgentApiEventProducer', () => {
     });
     expect(events.find((event) => event.type === 'message.created')!.payload).toMatchObject({ agentId: 'child-1' });
   });
+
+  it('keeps pending child follow-ups addressed to the child and emits collaboration events', () => {
+    const { instance, events } = producer();
+    const mode = {
+      providerId: 'happy',
+      modelId: 'deepseek-flash',
+      effort: 'medium',
+      serviceTier: null,
+      permissionMode: 'auto' as const,
+    };
+    const emitted = instance.onUserMessage({
+      role: 'user',
+      localKey: 'child-local-1',
+      content: { type: 'text', text: 'follow up' },
+      meta: { steering: true } as never,
+    }, 'child-1', { delivery: 'steer', mode });
+    expect(emitted).toMatchObject({ id: 'child-local-1', status: 'pending', delivery: 'steer', mode });
+    instance.onAgentUpdated({ status: 'working' }, 'child-1');
+    instance.onContextUpdated({ approximate: true, contextTokens: 42, contextWindow: null, modelId: 'm', providerId: 'p' }, 'child-1');
+    instance.onDraftUpdated('agent-1', { value: { ...mode, text: 'draft' }, updatedAt: 10 });
+    instance.onEnvelope(envelope('e1', 100, { t: 'turn-start' }, { turn: 't1', subagent: 'child-1' }));
+    validate(events);
+    expect(events[0]).toMatchObject({
+      type: 'message.created',
+      payload: { agentId: 'child-1', message: { id: 'child-local-1', status: 'pending', delivery: 'steer' } },
+    });
+    expect(events[1]).toMatchObject({ type: 'agent.updated', payload: { agentId: 'child-1', changes: { status: 'working' } } });
+    expect(events[2]).toMatchObject({ type: 'agent.context.updated', payload: { agentId: 'child-1', context: { contextTokens: 42 } } });
+    expect(events[3]).toMatchObject({ type: 'agent.draft.updated', payload: { agentId: 'agent-1', draft: { value: { text: 'draft' } } } });
+    const started = events.find((event) => event.type === 'run.started');
+    expect(started).toMatchObject({ payload: { agentId: 'child-1', acceptedMessageIds: ['child-local-1'] } });
+  });
 });

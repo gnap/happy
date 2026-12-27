@@ -151,4 +151,24 @@ describe('HappyAgentPermissionHandler questions', () => {
       changes: { status: 'answered', answers: { q0: ['Kirill'] } },
     }]);
   });
+
+  it('scopes child questions away from the main transcript and cancels them when the child aborts', async () => {
+    const { session } = createMockSession();
+    const created: any[] = [];
+    const updated: Array<{ id: string; changes: unknown }> = [];
+    const handler = new HappyAgentPermissionHandler(session, {
+      onQuestion: (question) => created.push(question),
+      onQuestionUpdated: (id, changes) => updated.push({ id, changes }),
+    });
+    const pending = handler.requestPermission('call-child-q', 'AskUserQuestion', questionsInput, 'child-1');
+    expect(created[0]).toMatchObject({ id: 'call-child-q', agentId: 'child-1' });
+    expect(typeof created[0].createdAt).toBe('number');
+    expect(handler.getPendingQuestions()).toEqual([]);
+    expect(handler.getPendingQuestions('child-1')).toHaveLength(1);
+    await expect(handler.answerQuestion('call-child-q', { q0: [] })).rejects.toThrow('requires an answer');
+    await handler.cancelQuestionsForAgent('child-1');
+    await expect(pending).resolves.toMatchObject({ decision: 'abort' });
+    expect(handler.getPendingQuestions('child-1')).toEqual([]);
+    expect(updated).toEqual([{ id: 'call-child-q', changes: { status: 'cancelled', answers: null } }]);
+  });
 });

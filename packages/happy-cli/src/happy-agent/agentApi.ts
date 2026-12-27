@@ -1,9 +1,12 @@
 import { randomUUID } from 'node:crypto';
 import {
+  agentWireDraftValueSchema,
   projectLegacySessionToAgentWire,
   type AgentWireAgent,
   type AgentWireBootstrap,
   type AgentWireContextUsage,
+  type AgentWireDraft,
+  type AgentWireDraftValue,
   type AgentWireMessagesResponse,
   type AgentWireMode,
   type AgentWireQuestion,
@@ -11,25 +14,46 @@ import {
   type AgentWireSlashCommand,
   type LegacySessionProjectionEntry,
 } from '@slopus/happy-wire';
+import { agentWireUserMessageFromUserMessage } from './agentApiEvents';
 import { collapseSessionLogEntries, readSessionLogPage, type SessionLogEntry } from '@/api/sessionLog';
 import { decodeBase64, decrypt } from '@/api/encryption';
 import type { MessageMeta, UserMessage } from '@/api/types';
+import type { AgentWireMessage } from '@slopus/happy-wire';
 import type { AgentApiRequest, AgentApiResponse } from '@/daemon/agentApiTypes';
 
 export type HappyHarnessAgentApiOptions = {
   sessionId: string;
   workspaceId: string;
   getTitle?: () => string | null;
-  getMode: () => AgentWireMode;
-  isWorking: () => boolean;
+  getMode: (agentId?: string) => AgentWireMode;
+  isWorking: (agentId?: string) => boolean;
   getSubagents?: () => AgentWireAgent[];
-  getContext?: () => AgentWireContextUsage | null;
-  getSlashCommands?: () => AgentWireSlashCommand[];
-  getQuestions?: () => AgentWireQuestion[];
-  answerQuestion?: (questionId: string, answers: Record<string, string[]>) => Promise<AgentWireQuestion>;
+  getContext?: (agentId?: string) => AgentWireContextUsage | null;
+  getDraft?: () => AgentWireDraft | null;
+  saveDraft?: (draft: AgentWireDraftValue | null, updatedAt?: number) => Promise<AgentWireDraft>;
+  getSlashCommands?: (agentId?: string) => AgentWireSlashCommand[];
+  getQuestions?: (subagent?: string) => AgentWireQuestion[];
+  answerQuestion?: (questionId: string, answers: Record<string, string[]>, subagent?: string) => Promise<AgentWireQuestion>;
   readEntries: (subagent?: string) => Promise<LegacySessionProjectionEntry[]>;
-  deliverUserMessage: (message: UserMessage) => Promise<void>;
-  abort: () => Promise<void>;
+  deliverUserMessage: (
+    message: UserMessage,
+    options?: { delivery?: 'queue' | 'steer'; mode?: AgentWireMode | null },
+  ) => Promise<AgentWireMessage | void>;
+  deliverSubagentMessage?: (
+    subagentId: string,
+    message: UserMessage,
+    options?: { delivery?: 'queue' | 'steer'; mode?: AgentWireMode | null },
+  ) => Promise<AgentWireMessage | void>;
+  abort: (subagent?: string) => Promise<void>;
+  retryFailedTurn?: (messageId: string, subagent?: string) => Promise<void>;
+  switchAndContinue?: (
+    messageId: string,
+    providerId: string,
+    modelId: string,
+    subagent?: string,
+    modelLabel?: string,
+  ) => Promise<void>;
+  compact?: (subagent?: string) => Promise<void>;
   now?: () => number;
 };
 
@@ -135,14 +159,36 @@ function userMessageFromSendBody(input: unknown): UserMessage | null {
         ],
       };
   const mode = asRecord(body.mode);
-  const meta: MessageMeta & { steering?: boolean } = {};
+  const meta: MessageMeta & { steering?: boolean; [key: string]: unknown } = {};
   if (mode) {
     if (typeof mode.modelId === 'string') meta.model = mode.modelId;
     if (typeof mode.effort === 'string') meta.effort = mode.effort;
+    if (typeof mode.serviceTier === 'string') meta.serviceTier = mode.serviceTier;
     const permissionMode = appPermissionMode(mode.permissionMode);
     if (permissionMode) meta.permissionMode = permissionMode;
   }
   if (body.delivery === 'steer') meta.steering = true;
+  const clientMetadata = asRecord((body as Record<string, unknown>).clientMetadata);
+  const metadataSource: Record<string, unknown> = {
+    ...(clientMetadata ?? {}),
+    ...(Object.prototype.hasOwnProperty.call(body, 'profileId') ? { profileId: (body as Record<string, unknown>).profileId } : {}),
+    ...(Object.prototype.hasOwnProperty.call(body, 'profile') ? { profileId: (body as Record<string, unknown>).profile } : {}),
+    ...(Object.prototype.hasOwnProperty.call(body, 'environmentVariables')
+      ? { environmentVariables: (body as Record<string, unknown>).environmentVariables }
+      : {}),
+    ...(Object.prototype.hasOwnProperty.call(body, 'proxyViaRelay')
+      ? { proxyViaRelay: (body as Record<string, unknown>).proxyViaRelay }
+      : {}),
+  };
+  for (const key of [
+    'displayText', 'profileId', 'environmentVariables', 'proxyViaRelay', 'maxMode',
+    'sandboxIsolation', 'sentFrom', 'failureResolution',
+  ]) {
+    if (Object.prototype.hasOwnProperty.call(metadataSource, key)) {
+      const value = metadataSource[key];
+      if (value !== undefined) meta[key] = value;
+    }
+  }
   const localKey = typeof body.id === 'string' && body.id.length > 0 ? body.id : randomUUID();
   return {
     role: 'user',
@@ -172,6 +218,27 @@ function questionAnswerFromBody(input: unknown): { questionId: string; answers: 
     }
   }
   return { questionId, answers };
+}
+
+function draftFromBody(input: unknown): { draft: AgentWireDraftValue | null; updatedAt?: number } | null {
+  const body = asRecord(input);
+  if (!body || !Object.prototype.hasOwnProperty.call(body, 'draft')) return null;
+  let draft: AgentWireDraftValue | null = null;
+  if (body.draft !== null) {
+    const parsed = agentWireDraftValueSchema.safeParse(body.draft);
+    if (!parsed.success) return null;
+    draft = parsed.data;
+  }
+  const updatedAt = typeof body.updatedAt === 'number' && Number.isFinite(body.updatedAt)
+    ? Math.floor(body.updatedAt)
+    : undefined;
+  return { draft, ...(updatedAt !== undefined ? { updatedAt } : {}) };
+}
+
+function retryMessageId(request: { messageId?: unknown }): string | null {
+  return typeof request.messageId === 'string' && request.messageId.length > 0
+    ? request.messageId
+    : null;
 }
 
 function stripToolData(run: AgentWireRun): AgentWireRun {
@@ -258,15 +325,49 @@ export class HappyHarnessAgentApi {
       case 'messages':
         return { ok: true, result: await this.messages(request) };
       case 'send': {
+        const body = asRecord(request.body);
         const message = userMessageFromSendBody(request.body);
         if (!message) {
           return { ok: false, error: 'send requires text or content blocks', reason: 'invalid' };
         }
+        const delivery = body?.delivery === 'steer' ? 'steer' as const : 'queue' as const;
+        const rawMode = asRecord(body?.mode);
+        const mode: AgentWireMode | null = rawMode && typeof rawMode.providerId === 'string' && typeof rawMode.modelId === 'string'
+          && typeof rawMode.effort === 'string'
+          && (rawMode.permissionMode === 'read_only' || rawMode.permissionMode === 'workspace_write'
+            || rawMode.permissionMode === 'auto' || rawMode.permissionMode === 'full_access')
+          ? {
+              providerId: rawMode.providerId,
+              modelId: rawMode.modelId,
+              effort: rawMode.effort,
+              serviceTier: typeof rawMode.serviceTier === 'string' ? rawMode.serviceTier : null,
+              permissionMode: rawMode.permissionMode as AgentWireMode['permissionMode'],
+            }
+          : null;
         try {
-          await this.options.deliverUserMessage(message);
-          return { ok: true, result: {} };
+          const delivered = request.subagent
+            ? await (() => {
+                if (!this.options.deliverSubagentMessage) {
+                  throw new Error('sub-agent messaging is unavailable');
+                }
+                return this.options.deliverSubagentMessage(request.subagent, message, { delivery, mode });
+              })()
+            : await this.options.deliverUserMessage(message, { delivery, mode });
+          const resultMessage = delivered
+            ?? agentWireUserMessageFromUserMessage(message, {
+              id: message.localKey,
+              createdAt: this.now(),
+              delivery,
+              mode,
+            });
+          return { ok: true, result: { message: resultMessage } };
         } catch (error) {
-          return { ok: false, error: error instanceof Error ? error.message : String(error), reason: 'error' };
+          const text = error instanceof Error ? error.message : String(error);
+          return {
+            ok: false,
+            error: text,
+            reason: /not found|no such sub-?agent/i.test(text) ? 'absent' : 'error',
+          };
         }
       }
       case 'answerQuestion': {
@@ -278,7 +379,9 @@ export class HappyHarnessAgentApi {
           return { ok: false, error: 'question answering is unavailable', reason: 'error' };
         }
         try {
-          const question = await this.options.answerQuestion(parsed.questionId, parsed.answers);
+          const question = request.subagent !== undefined
+            ? await this.options.answerQuestion(parsed.questionId, parsed.answers, request.subagent)
+            : await this.options.answerQuestion(parsed.questionId, parsed.answers);
           return { ok: true, result: { question } };
         } catch (error) {
           const message = error instanceof Error ? error.message : String(error);
@@ -291,7 +394,73 @@ export class HappyHarnessAgentApi {
       }
       case 'abort':
         try {
-          await this.options.abort();
+          await this.options.abort(request.subagent);
+          return { ok: true, result: {} };
+        } catch (error) {
+          const text = error instanceof Error ? error.message : String(error);
+          return {
+            ok: false,
+            error: text,
+            reason: /not found|no such sub-?agent/i.test(text) ? 'absent' : 'error',
+          };
+        }
+      case 'getDraft':
+        return { ok: true, result: { draft: this.options.getDraft?.() ?? null } };
+      case 'saveDraft': {
+        const parsed = draftFromBody(request.body);
+        if (!parsed) {
+          return { ok: false, error: 'draft requires a draft value or null', reason: 'invalid' };
+        }
+        if (!this.options.saveDraft) {
+          return { ok: false, error: 'draft saving is unavailable', reason: 'error' };
+        }
+        try {
+          const draft = await this.options.saveDraft(parsed.draft, parsed.updatedAt);
+          return { ok: true, result: { draft } };
+        } catch (error) {
+          return { ok: false, error: error instanceof Error ? error.message : String(error), reason: 'error' };
+        }
+      }
+      case 'getMode':
+        return { ok: true, result: { mode: this.options.getMode(request.subagent) } };
+      case 'getPendingQuestion': {
+        const questions = this.options.getQuestions?.(request.subagent) ?? [];
+        return { ok: true, result: { question: questions[0] ?? null } };
+      }
+      case 'retryFailedTurn': {
+        const messageId = retryMessageId(request);
+        if (!messageId) return { ok: false, error: 'messageId is required', reason: 'invalid' };
+        if (!this.options.retryFailedTurn) {
+          return { ok: false, error: 'retry is unavailable', reason: 'error' };
+        }
+        try {
+          await this.options.retryFailedTurn(messageId, request.subagent);
+          return { ok: true, result: {} };
+        } catch (error) {
+          return { ok: false, error: error instanceof Error ? error.message : String(error), reason: 'error' };
+        }
+      }
+      case 'switchAndContinue': {
+        const messageId = retryMessageId(request);
+        if (!messageId) return { ok: false, error: 'messageId is required', reason: 'invalid' };
+        if (!this.options.switchAndContinue) {
+          return { ok: false, error: 'model switch is unavailable', reason: 'error' };
+        }
+        const body = asRecord(request.body);
+        const providerId = typeof body?.providerId === 'string' ? body.providerId : '';
+        const modelId = typeof body?.modelId === 'string' ? body.modelId : '';
+        try {
+          const modelLabel = typeof body?.model === 'string' && body.model.length > 0 ? body.model : undefined;
+          await this.options.switchAndContinue(messageId, providerId, modelId, request.subagent, modelLabel);
+          return { ok: true, result: {} };
+        } catch (error) {
+          return { ok: false, error: error instanceof Error ? error.message : String(error), reason: 'error' };
+        }
+      }
+      case 'compact':
+        try {
+          if (!this.options.compact) throw new Error('compaction is unavailable');
+          await this.options.compact(request.subagent);
           return { ok: true, result: {} };
         } catch (error) {
           return { ok: false, error: error instanceof Error ? error.message : String(error), reason: 'error' };
@@ -303,7 +472,7 @@ export class HappyHarnessAgentApi {
 
   private bootstrap(subagentId?: string): AgentWireBootstrap | null {
     const now = this.now();
-    const questions = subagentId ? [] : (this.options.getQuestions?.() ?? []);
+    const questions = this.options.getQuestions?.(subagentId) ?? [];
     let agent: AgentWireAgent;
     if (subagentId) {
       const child = this.options.getSubagents?.().find((candidate) => candidate.id === subagentId);
@@ -311,8 +480,9 @@ export class HappyHarnessAgentApi {
       agent = {
         ...child,
         parentAgentId: child.parentAgentId ?? this.options.sessionId,
-        canSendMessages: false,
-        pendingQuestionId: null,
+        canSendMessages: child.canSendMessages ?? true,
+        pendingQuestionId: questions[0]?.id ?? null,
+        status: this.options.isWorking(subagentId) ? 'working' : (child.status ?? 'idle'),
         updatedAt: child.updatedAt ?? now,
       };
     } else {
@@ -329,11 +499,11 @@ export class HappyHarnessAgentApi {
     }
     return {
       agent,
-      mode: this.options.getMode(),
-      draft: null,
+      mode: this.options.getMode(subagentId),
+      draft: subagentId ? null : (this.options.getDraft?.() ?? null),
       pending: [],
       subagents: subagentId ? [] : (this.options.getSubagents?.() ?? []),
-      context: this.options.getContext?.() ?? null,
+      context: this.options.getContext?.(subagentId) ?? null,
       slashCommands: subagentId ? [] : (this.options.getSlashCommands?.() ?? []),
       questions,
     };

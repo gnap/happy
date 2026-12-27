@@ -13,6 +13,7 @@ import {
     knownModels,
     openAgentSQLiteDatabase,
     type Agent,
+    type AgentBaseMessageOptions,
     type AgentModule,
     type AgentModuleScope,
     type AgentPermissionMode,
@@ -20,7 +21,15 @@ import {
 } from '@slopus/happy-agent-base';
 import { Type } from '@sinclair/typebox';
 import type { SessionContext, SessionInputBlock } from '@slopus/happy-providers';
-import { createEnvelope, type SessionEnvelope } from '@slopus/happy-wire';
+import {
+    createEnvelope,
+    type AgentWireContextUsage,
+    type AgentWireDraft,
+    type AgentWireDraftValue,
+    type AgentWireMessage,
+    type AgentWireMode,
+    type SessionEnvelope,
+} from '@slopus/happy-wire';
 import { agentPermissionMode, defineAgentTool } from '@slopus/happy-agent-base';
 
 import { ApiClient } from '@/api/api';
@@ -70,7 +79,7 @@ import {
 import { happyUserInputBlocks } from './attachments';
 import { createHappyPlatformTools } from './platformTools';
 import { HappyHarnessAgentApi, readLegacyAgentProjectionEntries } from './agentApi';
-import { HappyHarnessAgentApiEventProducer } from './agentApiEvents';
+import { agentWireUserMessageFromUserMessage, HappyHarnessAgentApiEventProducer } from './agentApiEvents';
 import type { AgentApiRequest, AgentApiResponse } from '@/daemon/agentApiTypes';
 import { reconcileSubagentRecords } from './subagentReconcile';
 import { createHappyToolSandbox, type HappyToolSandbox } from './toolSandbox';
@@ -100,6 +109,7 @@ export interface RunHappyAgentOptions {
 type ChildAgentEntry = {
     readonly mapper: HappyHarnessSessionMapper;
     readonly harness: string;
+    /** Provider id the child resolves (for example `happy` or `claude-code`). */
     readonly model: string;
     readonly modelLabel: string;
     readonly description: string;
@@ -107,6 +117,15 @@ type ChildAgentEntry = {
     readonly startedAt: number;
     text: string;
     error: string | undefined;
+    /** Live base agent once the child has run; retained so follow-ups keep its history. */
+    agent: Agent<AnyAgentTool, any> | null;
+    providerId: string;
+    effort: NonNullable<AgentBaseMessageOptions['effort']>;
+    permissionMode: AgentPermissionMode;
+    /** Cancels the currently running child turn; installed by the create_agent closure. */
+    abort: (() => void) | null;
+    abortRequested: boolean;
+    contextTokens: number | null;
 };
 
 /** Flush streamed assistant text at this cadence instead of one envelope per token. */
@@ -420,13 +439,27 @@ export async function runHappyAgent(opts: RunHappyAgentOptions): Promise<void> {
             : Promise.resolve<AgentApiResponse>({ ok: false, error: 'agent api is not ready', reason: 'error' }));
     };
 
-    function handleAbort(): Promise<void> {
+    async function handleAbort(subagent?: string): Promise<void> {
+        if (subagent !== undefined) {
+            const entry = childAgents.get(subagent);
+            if (!entry) throw new Error(`Sub-agent ${subagent} not found`);
+            entry.abortRequested = true;
+            await permissionHandler?.cancelQuestionsForAgent(subagent);
+            if (entry.abort) {
+                entry.abort();
+            } else if (entry.agent) {
+                await entry.agent.abort(agentSystemCtx).catch((error) => {
+                    logger.debug('[happy-agent] child abort failed:', error);
+                });
+            }
+            return;
+        }
         permissionHandler?.reset();
         backgroundSubagents.abortAll();
         if (!harnessAgent) {
-            return Promise.resolve();
+            return;
         }
-        return harnessAgent.abort(agentSystemCtx).catch((error) => {
+        await harnessAgent.abort(agentSystemCtx).catch((error) => {
             logger.debug('[happy-agent] abort failed:', error);
         });
     }
@@ -457,8 +490,59 @@ export async function runHappyAgent(opts: RunHappyAgentOptions): Promise<void> {
         });
     };
 
+    const updateSubagentStatus = (
+        id: string,
+        status: 'running' | 'completed' | 'failed' | 'interrupted' | 'pending' | 'paused',
+    ): void => {
+        const existing = session.getAgentState()?.subagents?.find((candidate) => candidate.id === id);
+        if (!existing) return;
+        if (existing.status === status) return;
+        session.updateSubagent({ ...existing, status, updatedAt: Date.now() });
+    };
+
+    const retryFailedTurnForMessage = async (messageId: string): Promise<void> => {
+        await applyFailureResolution(session, { messageId, action: 'retried' });
+        if (!harnessAgent) throw new Error('Agent is not ready');
+        // Continue the settled failed turn without creating another App-visible prompt
+        // bubble: the original user message remains in durable history, and this system
+        // nudge asks the model to answer it again.
+        await harnessAgent.send(agentSystemCtx, {
+            role: 'system',
+            content: [{ type: 'text', text: 'The previous turn failed. Retry the request now.' }],
+        }, currentMessageOptions());
+    };
+
+    const switchFailedTurnForMessage = async (
+        messageId: string,
+        modelCode: string,
+        modelLabelValue?: string,
+    ): Promise<void> => {
+        const resolutionModel = modelLabelValue && modelLabelValue.length > 0 ? modelLabelValue : modelCode;
+        await applyFailureResolution(session, {
+            messageId,
+            action: 'switched',
+            ...(resolutionModel.length > 0 ? { model: resolutionModel } : {}),
+        });
+        if (!harnessAgent) throw new Error('Agent is not ready');
+        if (modelCode.length > 0) {
+            const selected = selectHappyModelCode(runtime, modelCode, currentModelCode);
+            const requestedModel = resolveHappyHarnessModel(runtime, selected);
+            currentModel = requestedModel;
+            currentModelCode = selected;
+            void session.updateMetadata((currentMetadata) => ({
+                ...currentMetadata,
+                currentModelCode: selected,
+                sessionModel: modelLabel(requestedModel),
+            })).catch((error) => logger.debug('[happy-agent] switch metadata update failed:', error));
+        }
+        await harnessAgent.send(agentSystemCtx, {
+            role: 'system',
+            content: [{ type: 'text', text: 'The previous turn failed. Continue the request on the selected model now.' }],
+        }, currentMessageOptions());
+    };
+
     const registerSessionHandlers = (target: ApiSessionClient) => {
-        target.rpcHandlerManager.registerHandler('abort', handleAbort);
+        target.rpcHandlerManager.registerHandler('abort', () => handleAbort());
         target.rpcHandlerManager.registerHandler('failureResolution', async (params: unknown) => {
             const resolution = parseFailureResolutionUpdate(params);
             if (!resolution) throw new Error('Invalid failure resolution');
@@ -468,15 +552,7 @@ export async function runHappyAgent(opts: RunHappyAgentOptions): Promise<void> {
         target.rpcHandlerManager.registerHandler('retryFailedTurn', async (params: unknown) => {
             const resolution = parseFailureResolutionUpdate(params);
             if (!resolution || resolution.action !== 'retried') throw new Error('Invalid retry request');
-            await applyFailureResolution(target, resolution);
-            if (!harnessAgent) throw new Error('Agent is not ready');
-            // Continue the settled failed turn without creating another App-visible prompt
-            // bubble: the original user message remains in durable history, and this system
-            // nudge asks the model to answer it again.
-            await harnessAgent.send(agentSystemCtx, {
-                role: 'system',
-                content: [{ type: 'text', text: 'The previous turn failed. Retry the request now.' }],
-            }, currentMessageOptions());
+            await retryFailedTurnForMessage(resolution.messageId);
             return { success: true };
         });
         target.rpcHandlerManager.registerHandler('switchAndContinue', async (params: unknown) => {
@@ -484,23 +560,7 @@ export async function runHappyAgent(opts: RunHappyAgentOptions): Promise<void> {
             if (!resolution || resolution.action !== 'switched') throw new Error('Invalid switch request');
             const raw = params as Record<string, unknown>;
             const modelCode = typeof raw.modelCode === 'string' ? raw.modelCode.trim() : '';
-            await applyFailureResolution(target, resolution);
-            if (!harnessAgent) throw new Error('Agent is not ready');
-            if (modelCode.length > 0) {
-                const selected = selectHappyModelCode(runtime, modelCode, currentModelCode);
-                const requestedModel = resolveHappyHarnessModel(runtime, selected);
-                currentModel = requestedModel;
-                currentModelCode = selected;
-                void target.updateMetadata((currentMetadata) => ({
-                    ...currentMetadata,
-                    currentModelCode: selected,
-                    sessionModel: modelLabel(requestedModel),
-                })).catch((error) => logger.debug('[happy-agent] switch metadata update failed:', error));
-            }
-            await harnessAgent.send(agentSystemCtx, {
-                role: 'system',
-                content: [{ type: 'text', text: 'The previous turn failed. Continue the request on the selected model now.' }],
-            }, currentMessageOptions());
+            await switchFailedTurnForMessage(resolution.messageId, modelCode, resolution.model);
             return { success: true };
         });
         registerKillSessionHandler(target.rpcHandlerManager, async () => {
@@ -658,6 +718,7 @@ export async function runHappyAgent(opts: RunHappyAgentOptions): Promise<void> {
     }>();
     const turnAgentState = new Map<string, { hadInference: boolean; compacted: boolean }>();
     const lastAutoCompactionTokens = new Map<string, number>();
+    const contextByAgent = new Map<string, { tokens: number; modelId: string; providerId: string }>();
 
     const memoryInstructions = memoryInstructionsForSession({
         sessionUid: metadata.sessionUid,
@@ -752,7 +813,8 @@ export async function runHappyAgent(opts: RunHappyAgentOptions): Promise<void> {
                         if (!permissionHandler) {
                             throw new Error('Permission handler is not ready');
                         }
-                        return await permissionHandler.requestPermission(callId, toolName, input);
+                        const ownerAgentId = scope.agent.id === mainAgentId ? undefined : scope.agent.id;
+                        return await permissionHandler.requestPermission(callId, toolName, input, ownerAgentId);
                     },
                     sessionAllowlist,
                 );
@@ -880,11 +942,24 @@ export async function runHappyAgent(opts: RunHappyAgentOptions): Promise<void> {
                 turn.hadInference = true;
                 turnAgentState.set(scope.agent.id, turn);
                 const route = routeForAgent(scope.agent.id);
-                route?.target.noteInferenceTokens(inference.tokens);
-                if (route?.main && inference.tokens) {
+                if (!route) return;
+                route.target.noteInferenceTokens(inference.tokens);
+                if (inference.tokens) {
                     const total = inference.tokens.input + inference.tokens.output;
                     if (Number.isFinite(total) && total > 0) {
-                        currentContextTokens = total;
+                        const agentKey = route.main ? session.sessionId : scope.agent.id;
+                        contextByAgent.set(agentKey, {
+                            tokens: total,
+                            modelId: scope.agent.model ?? currentModel,
+                            providerId: scope.agent.provider ?? HAPPY_AGENT_PROVIDER_ID,
+                        });
+                        if (route.main) {
+                            currentContextTokens = total;
+                            agentApiEvents?.onContextUpdated(agentContextFor(session.sessionId), session.sessionId);
+                        } else if (route.child) {
+                            route.child.contextTokens = total;
+                            agentApiEvents?.onContextUpdated(agentContextFor(scope.agent.id), scope.agent.id);
+                        }
                     }
                 }
             },
@@ -925,6 +1000,22 @@ export async function runHappyAgent(opts: RunHappyAgentOptions): Promise<void> {
                         settlement.error ? 'failed' : 'completed',
                         { reason: settlement.error ? 'error' : 'completed' },
                     ));
+                }
+                if (route.child) {
+                    const nextStatus = settlement.error
+                        ? 'failed'
+                        : route.child.abortRequested
+                            ? 'interrupted'
+                            : 'completed';
+                    route.child.abort = null;
+                    updateSubagentStatus(scope.agent.id, nextStatus);
+                    const record = backgroundSubagents.get(scope.agent.id);
+                    if (record) {
+                        record.status = nextStatus;
+                        record.updatedAt = Date.now();
+                    }
+                    agentApiEvents?.onAgentUpdated({ status: 'idle' }, scope.agent.id);
+                    route.child.abortRequested = false;
                 }
                 if (route.main) {
                     if (settlement.error) {
@@ -1101,6 +1192,8 @@ export async function runHappyAgent(opts: RunHappyAgentOptions): Promise<void> {
                 || args.prompt.trim().split(/\r?\n/)[0]?.slice(0, 80)
                 || `${harnessLabel} sub-agent`;
             const childMapper = new HappyHarnessSessionMapper({ subagent: childId, taskCall });
+            const initialEffort = normalizeHappyAgentEffort(args.effort) ?? defaultEffort;
+            const initialPermissionMode = callPermissionModes.get(call.id) ?? agentPermissionMode(toolCtx);
             const childEntry: ChildAgentEntry = {
                 mapper: childMapper,
                 harness: harnessLabel,
@@ -1111,6 +1204,13 @@ export async function runHappyAgent(opts: RunHappyAgentOptions): Promise<void> {
                 startedAt: Date.now(),
                 text: '',
                 error: undefined,
+                agent: null,
+                providerId,
+                effort: initialEffort,
+                permissionMode: initialPermissionMode,
+                abort: null,
+                abortRequested: false,
+                contextTokens: null,
             };
             const modelId = modelLabel(model);
             childAgents.set(childId, childEntry);
@@ -1133,10 +1233,13 @@ export async function runHappyAgent(opts: RunHappyAgentOptions): Promise<void> {
             let abortedByCaller = false;
             const abortChild = () => {
                 abortedByCaller = true;
-                if (child) {
-                    void child.abort(agentSystemCtx).catch(() => {});
+                childEntry.abortRequested = true;
+                const live = child ?? childEntry.agent;
+                if (live) {
+                    void live.abort(agentSystemCtx).catch(() => {});
                 }
             };
+            childEntry.abort = abortChild;
             const lifetime = background ? undefined : toolCtx.lifetime;
             const onAbort = () => abortChild();
             lifetime?.addEventListener('abort', onAbort, { once: true });
@@ -1146,7 +1249,7 @@ export async function runHappyAgent(opts: RunHappyAgentOptions): Promise<void> {
                     taskCall,
                     agentType: harnessLabel,
                     description,
-                    status: 'completed',
+                    status: abortedByCaller || childEntry.abortRequested ? 'interrupted' : 'completed',
                     startedAt: childEntry.startedAt,
                     updatedAt: Date.now(),
                     prompt: args.prompt,
@@ -1181,11 +1284,9 @@ export async function runHappyAgent(opts: RunHappyAgentOptions): Promise<void> {
 
             const cleanupChild = async () => {
                 lifetime?.removeEventListener('abort', onAbort);
-                childAgents.delete(childId);
-                if (child) {
-                    await child.abort(agentSystemCtx).catch(() => {});
-                }
-                await system.delete(agentSystemCtx, childId).catch(() => {});
+                childEntry.abort = null;
+                // The child stays in the collection so a follow-up keeps its conversation.
+                // Session shutdown closes every agent and releases the store.
             };
 
             const runChild = async (): Promise<string> => {
@@ -1198,14 +1299,15 @@ export async function runHappyAgent(opts: RunHappyAgentOptions): Promise<void> {
                     id: childId,
                     ...(mainAgentId !== undefined ? { parent: mainAgentId } : {}),
                 });
-                const effort = normalizeHappyAgentEffort(args.effort) ?? defaultEffort;
-                const permissionMode = callPermissionModes.get(call.id) ?? agentPermissionMode(toolCtx);
+                childEntry.agent = child;
+                const effort = childEntry.effort;
+                const permissionMode = childEntry.permissionMode;
                 await child.send(agentSystemCtx, {
                     role: 'user',
                     content: [{ type: 'text', text: args.prompt }],
                 }, {
-                    provider: providerId,
-                    model,
+                    provider: childEntry.providerId,
+                    model: childEntry.modelLabel,
                     effort,
                     permissionMode,
                 });
@@ -1334,9 +1436,9 @@ export async function runHappyAgent(opts: RunHappyAgentOptions): Promise<void> {
             host: metadata.host,
         })),
         getMainAgentId: () => mainAgentId,
-        requestPermission: async (callId, toolName, input) => {
+        requestPermission: async (callId, toolName, input, ownerAgentId) => {
             if (!permissionHandler) throw new Error('Permission handler is not ready');
-            return await permissionHandler.requestPermission(callId, toolName, input);
+            return await permissionHandler.requestPermission(callId, toolName, input, ownerAgentId);
         },
     });
     for (const tools of Object.values(happyToolSets)) {
@@ -1350,6 +1452,31 @@ export async function runHappyAgent(opts: RunHappyAgentOptions): Promise<void> {
     let currentEffort = runtime.defaultEffort;
     let currentPermissionMode: AgentPermissionMode | undefined;
     let currentContextTokens: number | null = null;
+    let currentDraft: AgentWireDraft | null = null;
+    const agentContextFor = (agentId?: string): AgentWireContextUsage | null => {
+        if (agentId !== undefined && agentId !== session.sessionId) {
+            const entry = childAgents.get(agentId);
+            if (!entry || entry.contextTokens === null) return null;
+            return {
+                approximate: true,
+                contextTokens: entry.contextTokens,
+                contextWindow: null,
+                modelId: entry.modelLabel,
+                providerId: entry.model,
+            };
+        }
+        if (currentContextTokens === null) return null;
+        const model = knownModels.find((candidate) => (
+            candidate.id === currentModel || candidate.id.toLowerCase() === currentModel.toLowerCase()
+        ));
+        return {
+            approximate: true,
+            contextTokens: currentContextTokens,
+            contextWindow: model?.contextWindow ?? null,
+            modelId: currentModel,
+            providerId: HAPPY_AGENT_PROVIDER_ID,
+        };
+    };
     let messageDeliveryChain = Promise.resolve();
 
     function currentMessageOptions() {
@@ -1429,7 +1556,6 @@ export async function runHappyAgent(opts: RunHappyAgentOptions): Promise<void> {
         }
         const blocks: SessionInputBlock[] = happyUserInputBlocks(message);
         if (blocks.length === 0) return;
-        agentApiEvents?.onUserMessage(message);
 
         let profileChanged = false;
         const profileIdProvided = message.meta !== undefined
@@ -1564,6 +1690,17 @@ export async function runHappyAgent(opts: RunHappyAgentOptions): Promise<void> {
         };
         const queued = { role: 'user' as const, content: blocks };
         const steering = (message.meta as { steering?: boolean } | undefined)?.steering === true;
+        const messageMode: AgentWireMode = {
+            providerId: HAPPY_AGENT_PROVIDER_ID,
+            modelId: currentModel,
+            effort: currentEffort,
+            serviceTier: null,
+            permissionMode: currentPermissionMode ?? 'auto',
+        };
+        agentApiEvents?.onUserMessage(message, session.sessionId, {
+            delivery: steering ? 'steer' : 'queue',
+            mode: messageMode,
+        });
         sendEnvelopes(mapper.configuration(configurationChanges));
         if (steering && harnessAgent.active) {
             await harnessAgent.steer(agentSystemCtx, queued, options);
@@ -1571,51 +1708,154 @@ export async function runHappyAgent(opts: RunHappyAgentOptions): Promise<void> {
             await harnessAgent.send(agentSystemCtx, queued, options);
         }
     };
+    const subagentDeliveryChains = new Map<string, Promise<void>>();
+    const deliverSubagentMessage = async (
+        subagentId: string,
+        message: UserMessage,
+        options: { delivery?: 'queue' | 'steer'; mode?: AgentWireMode | null } = {},
+    ): Promise<AgentWireMessage> => {
+        const entry = childAgents.get(subagentId);
+        if (!entry) throw new Error(`Sub-agent ${subagentId} not found`);
+        if (!system) throw new Error('Agent system is not ready');
+        const blocks = happyUserInputBlocks(message);
+        if (blocks.length === 0) throw new Error('Sub-agent message is empty');
+        const localId = message.localKey ?? randomUUID();
+        const delivery = options.delivery
+            ?? ((message.meta as { steering?: boolean } | undefined)?.steering === true ? 'steer' : 'queue');
+        const previous = subagentDeliveryChains.get(subagentId) ?? Promise.resolve();
+        let outcome: AgentWireMessage = agentWireUserMessageFromUserMessage(message, {
+            id: localId,
+            delivery,
+            mode: options.mode ?? null,
+        });
+        const run = previous.then(async () => {
+            const childAgent = entry.agent ?? await system!.resolve(agentSystemCtx, subagentId);
+            if (!childAgent) throw new Error(`Sub-agent ${subagentId} not found`);
+            entry.agent = childAgent;
+            entry.abortRequested = false;
+            const effort = normalizeHappyAgentEffort(message.meta?.effort) ?? entry.effort;
+            const permissionMode = toAgentPermissionMode(message.meta?.permissionMode) ?? entry.permissionMode;
+            entry.effort = effort;
+            entry.permissionMode = permissionMode;
+            const mode: AgentWireMode = {
+                providerId: entry.providerId,
+                modelId: entry.modelLabel,
+                effort,
+                serviceTier: null,
+                permissionMode,
+            };
+            session.deliverHarnessSubagentUserMessage(subagentId, entry.taskCall, message, localId);
+            const emitted = agentApiEvents?.onUserMessage(message, subagentId, {
+                delivery,
+                mode: options.mode ?? mode,
+            });
+            if (emitted) outcome = emitted;
+            updateSubagentStatus(subagentId, 'running');
+            const record = backgroundSubagents.get(subagentId);
+            if (record) {
+                record.status = 'running';
+                record.updatedAt = Date.now();
+            }
+            agentApiEvents?.onAgentUpdated({ status: 'working' }, subagentId);
+            const queued = { role: 'user' as const, content: blocks };
+            const sendOptions = {
+                provider: entry.providerId,
+                model: entry.modelLabel,
+                effort,
+                permissionMode,
+            };
+            if (delivery === 'steer') {
+                await childAgent.steer(agentSystemCtx, queued, sendOptions);
+            } else {
+                await childAgent.send(agentSystemCtx, queued, sendOptions);
+            }
+        });
+        subagentDeliveryChains.set(subagentId, run.then(() => undefined, () => undefined));
+        await run;
+        return outcome;
+    };
+
     userMessageHandler = (message) => {
         messageDeliveryChain = messageDeliveryChain
             .then(() => handleUserMessage(message))
             .catch((error) => logger.warn(`[happy-agent] message delivery failed: ${errorMessage(error)}`));
     };
     session.onUserMessage(userMessageHandler);
+    const mainAgentMode = (): AgentWireMode => ({
+        providerId: HAPPY_AGENT_PROVIDER_ID,
+        modelId: currentModel,
+        effort: currentEffort,
+        serviceTier: null,
+        permissionMode: currentPermissionMode ?? 'auto',
+    });
+    const childAgentMode = (entry: ChildAgentEntry): AgentWireMode => ({
+        providerId: entry.providerId,
+        modelId: entry.modelLabel,
+        effort: entry.effort,
+        serviceTier: null,
+        permissionMode: entry.permissionMode,
+    });
     const happyHarnessAgentApi = new HappyHarnessAgentApi({
         sessionId: session.sessionId,
         workspaceId: metadata.path,
         getTitle: () => session.getMetadata()?.name ?? null,
-        getMode: () => ({
-            providerId: HAPPY_AGENT_PROVIDER_ID,
-            modelId: currentModel,
-            effort: currentEffort,
-            serviceTier: null,
-            permissionMode: currentPermissionMode ?? 'auto',
-        }),
-        isWorking: () => harnessAgent?.active === true,
-        getSubagents: () => (session.getAgentState()?.subagents ?? []).map((record) => ({
-            id: record.id,
-            workspaceId: metadata.path,
-            parentAgentId: mainAgentId ?? null,
-            title: record.description,
-            status: record.status === 'running' || record.status === 'pending' ? 'working' : 'idle',
-            updatedAt: record.updatedAt,
-        })),
-        getContext: () => {
-            if (currentContextTokens === null) return null;
-            const model = knownModels.find((candidate) => (
-                candidate.id === currentModel || candidate.id.toLowerCase() === currentModel.toLowerCase()
-            ));
-            return {
-                approximate: true,
-                contextTokens: currentContextTokens,
-                contextWindow: model?.contextWindow ?? null,
-                modelId: currentModel,
-                providerId: HAPPY_AGENT_PROVIDER_ID,
-            };
+        getMode: (agentId) => {
+            if (agentId !== undefined && agentId !== session.sessionId) {
+                const entry = childAgents.get(agentId);
+                if (entry) return childAgentMode(entry);
+            }
+            return mainAgentMode();
         },
-        getSlashCommands: () => [
-            { name: 'compact', hasArguments: false, description: 'Compact the conversation context' },
-        ],
-        getQuestions: () => permissionHandler?.getPendingQuestions() ?? [],
-        answerQuestion: async (questionId, answers) => {
+        isWorking: (agentId) => {
+            if (agentId !== undefined && agentId !== session.sessionId) {
+                const entry = childAgents.get(agentId);
+                if (!entry) return false;
+                return entry.agent?.active === true || backgroundSubagents.get(agentId)?.status === 'running';
+            }
+            return harnessAgent?.active === true;
+        },
+        getSubagents: () => (session.getAgentState()?.subagents ?? []).map((record) => {
+            const child = childAgents.get(record.id);
+            const working = child !== undefined
+                && (child.agent?.active === true || backgroundSubagents.get(record.id)?.status === 'running');
+            return {
+                id: record.id,
+                workspaceId: metadata.path,
+                parentAgentId: mainAgentId ?? null,
+                title: record.description,
+                status: working || record.status === 'running' || record.status === 'pending' ? 'working' : 'idle',
+                canSendMessages: child !== undefined,
+                updatedAt: record.updatedAt,
+            };
+        }),
+        getContext: (agentId) => agentContextFor(agentId),
+        getDraft: () => currentDraft,
+        saveDraft: async (value: AgentWireDraftValue | null, updatedAt?: number) => {
+            const currentAt = currentDraft?.updatedAt ?? null;
+            if (updatedAt !== undefined && currentAt !== null && updatedAt < currentAt) {
+                return currentDraft!;
+            }
+            const at = updatedAt ?? Date.now();
+            if (currentAt !== null && at < currentAt) {
+                return currentDraft!;
+            }
+            const next: AgentWireDraft = { value, updatedAt: at };
+            currentDraft = next;
+            agentApiEvents?.onDraftUpdated(session.sessionId, next);
+            return next;
+        },
+        getSlashCommands: (agentId) => agentId !== undefined && agentId !== session.sessionId
+            ? []
+            : [{ name: 'compact', hasArguments: false, description: 'Compact the conversation context' }],
+        getQuestions: (subagent) => permissionHandler?.getPendingQuestions(subagent) ?? [],
+        answerQuestion: async (questionId, answers, subagent) => {
             if (!permissionHandler) throw new Error('question answering is unavailable');
+            if (subagent !== undefined) {
+                const owned = permissionHandler.getPendingQuestions(subagent);
+                if (!owned.some((question) => question.id === questionId)) {
+                    throw new Error('Question not found or already resolved');
+                }
+            }
             return await permissionHandler.answerQuestion(questionId, answers);
         },
         readEntries: (subagent) => readLegacyAgentProjectionEntries({
@@ -1634,7 +1874,27 @@ export async function runHappyAgent(opts: RunHappyAgentOptions): Promise<void> {
                 throw new Error('session rejected the Agent API user message');
             }
         },
+        deliverSubagentMessage: deliverSubagentMessage,
         abort: handleAbort,
+        retryFailedTurn: async (messageId, subagent) => {
+            if (subagent !== undefined) throw new Error('Sub-agent retry is not available');
+            await retryFailedTurnForMessage(messageId);
+        },
+        switchAndContinue: async (messageId, _providerId, modelId, subagent, modelLabelValue) => {
+            if (subagent !== undefined) throw new Error('Sub-agent model switch is not available');
+            await switchFailedTurnForMessage(messageId, modelId, modelLabelValue);
+        },
+        compact: async (subagent) => {
+            if (subagent !== undefined) {
+                const entry = childAgents.get(subagent);
+                if (!entry?.agent) throw new Error(`Sub-agent ${subagent} not found`);
+                await entry.agent.compact(agentSystemCtx);
+                return;
+            }
+            if (!harnessAgent) throw new Error('Agent is not ready');
+            if (mainAgentId !== undefined) pendingCompactionTriggers.set(mainAgentId, 'manual');
+            await harnessAgent.compact(agentSystemCtx);
+        },
     });
     agentApiHandler = (request) => happyHarnessAgentApi.handle(request);
     happyServer = await startHappyServer(() => session, {

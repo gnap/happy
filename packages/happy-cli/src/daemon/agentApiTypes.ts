@@ -2,9 +2,16 @@
 export type AgentApiRequest =
   | { op: 'bootstrap'; subagent?: string }
   | { op: 'messages'; before?: string; after?: string; limit?: number; omitToolData?: boolean; subagent?: string }
-  | { op: 'send'; body: unknown }
-  | { op: 'answerQuestion'; body: unknown }
-  | { op: 'abort' };
+  | { op: 'send'; body: unknown; subagent?: string }
+  | { op: 'answerQuestion'; body: unknown; subagent?: string }
+  | { op: 'abort'; subagent?: string; expectedRunId?: string }
+  | { op: 'getDraft'; subagent?: string }
+  | { op: 'saveDraft'; body: unknown; subagent?: string }
+  | { op: 'getMode'; subagent?: string }
+  | { op: 'getPendingQuestion'; subagent?: string }
+  | { op: 'retryFailedTurn'; subagent?: string; messageId: string; body?: unknown }
+  | { op: 'switchAndContinue'; subagent?: string; messageId: string; body?: unknown }
+  | { op: 'compact'; subagent?: string };
 
 export type AgentApiResponse =
   | { ok: true; result?: unknown }

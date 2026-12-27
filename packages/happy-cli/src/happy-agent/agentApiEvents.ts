@@ -1,8 +1,11 @@
 import {
   type AgentWireBlock,
+  type AgentWireContextUsage,
+  type AgentWireDraft,
   type AgentWireEventEnvelope,
   type AgentWireKnownEvent,
   type AgentWireMessage,
+  type AgentWireMode,
   type AgentWireQuestion,
   type AgentWireRun,
   type AgentWireToolCallBlock,
@@ -56,6 +59,27 @@ function resultValue(result: unknown): unknown {
   return result;
 }
 
+export function agentWireUserMessageFromUserMessage(
+  message: UserMessage,
+  options: { id?: string; delivery?: 'queue' | 'steer'; mode?: AgentWireMode | null; createdAt?: number } = {},
+): AgentWireMessage {
+  const blocks = userBlocksFromMessage(message);
+  const id = options.id ?? message.localKey ?? `user:${options.createdAt ?? Date.now()}`;
+  return {
+    id,
+    role: 'user',
+    createdAt: options.createdAt ?? Date.now(),
+    metadata: {},
+    content: blocks,
+    status: 'pending',
+    delivery: options.delivery
+      ?? ((message.meta as { steering?: boolean } | undefined)?.steering === true ? 'steer' : 'queue'),
+    mode: options.mode ?? null,
+    runId: null,
+    profile: null,
+  } as AgentWireMessage;
+}
+
 function userBlocksFromMessage(message: UserMessage): AgentWireBlock[] {
   const content = message.content;
   if (content.type === 'text') {
@@ -104,7 +128,9 @@ function userBlocksFromMessage(message: UserMessage): AgentWireBlock[] {
 export class HappyHarnessAgentApiEventProducer {
   private readonly turns = new Map<string, TurnState>();
   private readonly compactions = new Map<string, AgentWireMessage>();
-  private readonly pendingUserMessageIds: string[] = [];
+  /** Pending user message ids keyed by the agent that will accept them. */
+  private readonly pendingUserMessageIds = new Map<string, string[]>();
+  private readonly questionOwners = new Map<string, string>();
   private readonly now: () => number;
 
   constructor(private readonly options: HappyHarnessAgentApiEventProducerOptions) {
@@ -145,9 +171,13 @@ export class HappyHarnessAgentApiEventProducer {
         payload: {
           agentId: this.turnAgentId(envelope),
           run: snapshotRun(run),
-          acceptedMessageIds: !envelope.subagent && this.pendingUserMessageIds.length > 0
-            ? this.pendingUserMessageIds.splice(0)
-            : null,
+          acceptedMessageIds: (() => {
+            const owner = this.turnAgentId(envelope);
+            const pending = this.pendingUserMessageIds.get(owner);
+            if (!pending || pending.length === 0) return null;
+            this.pendingUserMessageIds.delete(owner);
+            return pending;
+          })(),
         },
       });
       if (!envelope.subagent) {
@@ -192,59 +222,75 @@ export class HappyHarnessAgentApiEventProducer {
     });
   }
 
-  private emitAgentUpdated(changes: Record<string, unknown>): void {
+  private emitAgentUpdated(changes: Record<string, unknown>, agentId = this.options.sessionId): void {
     this.emit({
       type: 'agent.updated',
-      payload: { agentId: this.options.sessionId, changes },
+      payload: { agentId, changes },
     });
   }
 
   /** Public for mode/config updates that do not arrive as a session envelope. */
-  onAgentUpdated(changes: Record<string, unknown>): void {
+  onAgentUpdated(changes: Record<string, unknown>, agentId?: string): void {
     if (Object.keys(changes).length === 0) return;
-    this.emitAgentUpdated(changes);
+    this.emitAgentUpdated(changes, agentId);
+  }
+
+  onContextUpdated(context: AgentWireContextUsage | null, agentId?: string): void {
+    this.emit({
+      type: 'agent.context.updated',
+      payload: { ...(agentId ? { agentId } : {}), context },
+    });
+  }
+
+  onDraftUpdated(agentId: string, draft: AgentWireDraft | null): void {
+    this.emit({
+      type: 'agent.draft.updated',
+      payload: { agentId, draft },
+    });
   }
 
   onQuestionCreated(question: AgentWireQuestion): void {
+    const owner = question.agentId ?? this.options.sessionId;
+    this.questionOwners.set(question.id, owner);
     this.emit({ type: 'question.created', payload: { question } });
-    this.emitAgentUpdated({ pendingQuestionId: question.id });
+    this.emitAgentUpdated({ pendingQuestionId: question.id }, owner);
   }
 
   onQuestionUpdated(
     questionId: string,
     changes: { status?: string; answers?: Record<string, string[]> | null },
   ): void {
+    const owner = this.questionOwners.get(questionId) ?? this.options.sessionId;
     this.emit({ type: 'question.updated', payload: { questionId, changes } });
     if (changes.status !== undefined && changes.status !== 'pending') {
-      this.emitAgentUpdated({ pendingQuestionId: null });
+      this.questionOwners.delete(questionId);
+      this.emitAgentUpdated({ pendingQuestionId: null }, owner);
     }
   }
 
-  onUserMessage(message: UserMessage): void {
-    const blocks = userBlocksFromMessage(message);
-    if (blocks.length === 0) return;
-    const id = message.localKey ?? `user:${this.now()}`;
-    const agentMessage: AgentWireMessage = {
-      id,
-      role: 'user',
+  onUserMessage(
+    message: UserMessage,
+    agentId = this.options.sessionId,
+    options: { delivery?: 'queue' | 'steer'; mode?: AgentWireMode | null } = {},
+  ): AgentWireMessage | null {
+    const agentMessage = agentWireUserMessageFromUserMessage(message, {
+      id: message.localKey,
       createdAt: this.now(),
-      metadata: {},
-      content: blocks,
-      status: 'accepted',
-      delivery: (message.meta as { steering?: boolean } | undefined)?.steering === true ? 'steer' : 'queue',
-      mode: null,
-      runId: null,
-      profile: null,
-    } as AgentWireMessage;
-    this.pendingUserMessageIds.push(id);
+      ...options,
+    });
+    if (agentMessage.content.length === 0) return null;
+    const pending = this.pendingUserMessageIds.get(agentId);
+    if (pending) pending.push(agentMessage.id);
+    else this.pendingUserMessageIds.set(agentId, [agentMessage.id]);
     this.emit({
       type: 'message.created',
       payload: {
-        agentId: this.options.sessionId,
+        agentId,
         runId: null,
         message: snapshotMessage(agentMessage),
       },
     });
+    return agentMessage;
   }
 
   onEnvelope(envelope: SessionEnvelope): void {
@@ -456,7 +502,9 @@ export class HappyHarnessAgentApiEventProducer {
         runId: null,
         profile: null,
       } as AgentWireMessage;
-      this.pendingUserMessageIds.push(message.id);
+      const pendingForAgent = this.pendingUserMessageIds.get(agentId);
+      if (pendingForAgent) pendingForAgent.push(message.id);
+      else this.pendingUserMessageIds.set(agentId, [message.id]);
       this.emit({
         type: 'message.created',
         payload: { agentId, runId: null, message: snapshotMessage(message) },

@@ -141,7 +141,7 @@ describe('HappyHarnessAgentApi', () => {
             expect((bootstrap.result as any).agent).toMatchObject({
                 id: 'child-1',
                 parentAgentId: 'agent-main',
-                canSendMessages: false,
+                canSendMessages: true,
                 title: 'Explore',
             });
             expect((bootstrap.result as any).subagents).toEqual([]);
@@ -244,5 +244,105 @@ describe('HappyHarnessAgentApi', () => {
         const aborted = await api.handle({ op: 'abort' });
         expect(aborted.ok).toBe(true);
         expect(abort).toHaveBeenCalledTimes(1);
+    });
+
+    it('serves draft/mode state, updates drafts with last-write-wins stamps, and emits no stale write', async () => {
+        let draft: any = null;
+        const saved: any[] = [];
+        const { api } = makeApi({
+            getDraft: () => draft,
+            saveDraft: async (value, updatedAt) => {
+                if (draft && updatedAt !== undefined && updatedAt < draft.updatedAt) return draft;
+                draft = { value, updatedAt: updatedAt ?? 500 };
+                saved.push(draft);
+                return draft;
+            },
+        });
+        expect(await api.handle({ op: 'getDraft' })).toMatchObject({ ok: true, result: { draft: null } });
+        const draftValue = { ...mode, text: 'half typed' };
+        const first = await api.handle({ op: 'saveDraft', body: { draft: draftValue, updatedAt: 100 } });
+        expect(first.ok).toBe(true);
+        if (first.ok) expect((first.result as any).draft).toEqual({ value: draftValue, updatedAt: 100 });
+        const stale = await api.handle({ op: 'saveDraft', body: { draft: { ...draftValue, text: 'old' }, updatedAt: 90 } });
+        expect(stale.ok).toBe(true);
+        if (stale.ok) expect((stale.result as any).draft.value.text).toBe('half typed');
+        const cleared = await api.handle({ op: 'saveDraft', body: { draft: null, updatedAt: 101 } });
+        expect(cleared.ok).toBe(true);
+        if (cleared.ok) expect((cleared.result as any).draft.value).toBeNull();
+        expect(saved).toHaveLength(2);
+        expect(await api.handle({ op: 'saveDraft', body: {} })).toMatchObject({ ok: false, reason: 'invalid' });
+        expect(await api.handle({ op: 'getMode' })).toMatchObject({ ok: true, result: { mode } });
+        const bootstrap = await api.handle({ op: 'bootstrap' });
+        expect(bootstrap.ok).toBe(true);
+        if (bootstrap.ok) expect((bootstrap.result as any).draft).toEqual({ value: null, updatedAt: 101 });
+    });
+
+    it('serves child questions scoped to that child and forwards sub-agent send/abort', async () => {
+        const childQuestion = {
+            id: 'child-q1',
+            agentId: 'child-1',
+            status: 'pending',
+            questions: [{ id: 'q0', question: 'Proceed?', options: [{ label: 'Yes' }] }],
+            answers: null,
+        };
+        const delivered: any[] = [];
+        const deliverSubagentMessage = vi.fn(async (subagentId: string, message: any, options: any) => {
+            delivered.push({ subagentId, message, options });
+            return {
+                id: message.localKey,
+                role: 'user' as const,
+                createdAt: 1,
+                metadata: {},
+                content: [{ type: 'text' as const, text: 'follow up' }],
+                status: 'pending' as const,
+                delivery: options.delivery,
+                mode: options.mode,
+                runId: null,
+                profile: null,
+            };
+        });
+        const abort = vi.fn(async () => {});
+        const { api } = makeApi({
+            getQuestions: (subagent) => subagent === 'child-1' ? [childQuestion] : [],
+            deliverSubagentMessage,
+            abort,
+        });
+        const mainBootstrap = await api.handle({ op: 'bootstrap' });
+        expect((mainBootstrap as any).result.questions).toEqual([]);
+        const childBootstrap = await api.handle({ op: 'bootstrap', subagent: 'child-1' });
+        expect((childBootstrap as any).result.questions).toEqual([childQuestion]);
+        expect((childBootstrap as any).result.agent.pendingQuestionId).toBe('child-q1');
+        const sent = await api.handle({
+            op: 'send',
+            subagent: 'child-1',
+            body: { id: 'follow-1', text: 'follow up', delivery: 'steer', mode: { ...mode, permissionMode: 'workspace_write' } },
+        });
+        expect(sent.ok).toBe(true);
+        expect(deliverSubagentMessage).toHaveBeenCalledWith('child-1', expect.objectContaining({ localKey: 'follow-1' }), {
+            delivery: 'steer',
+            mode: { ...mode, permissionMode: 'workspace_write' },
+        });
+        if (sent.ok) expect((sent.result as any).message).toMatchObject({ id: 'follow-1', delivery: 'steer' });
+        await api.handle({ op: 'abort', subagent: 'child-1' });
+        expect(abort).toHaveBeenCalledWith('child-1');
+        const pending = await api.handle({ op: 'getPendingQuestion', subagent: 'child-1' });
+        expect((pending as any).result.question).toEqual(childQuestion);
+    });
+
+    it('forwards retry and switch failure resolutions through the Agent API', async () => {
+        const retryFailedTurn = vi.fn(async () => {});
+        const switchAndContinue = vi.fn(async () => {});
+        const { api } = makeApi({ retryFailedTurn, switchAndContinue });
+        const retried = await api.handle({ op: 'retryFailedTurn', messageId: 'm1' });
+        expect(retried.ok).toBe(true);
+        expect(retryFailedTurn).toHaveBeenCalledWith('m1', undefined);
+        const switched = await api.handle({
+            op: 'switchAndContinue',
+            messageId: 'm2',
+            body: { providerId: 'happy', modelId: 'opus' },
+        });
+        expect(switched.ok).toBe(true);
+        expect(switchAndContinue).toHaveBeenCalledWith('m2', 'happy', 'opus', undefined, undefined);
+        expect(await api.handle({ op: 'retryFailedTurn', messageId: '' })).toMatchObject({ ok: false, reason: 'invalid' });
     });
 });

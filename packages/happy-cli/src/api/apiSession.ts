@@ -1159,7 +1159,44 @@ export class ApiSessionClient extends EventEmitter {
      * path (so the session log, legacy log-entry mirror and agent delivery all see it), and
      * queues the ciphertext for the server so older clients keep receiving the conversation.
      */
-    deliverApiUserMessage(message: UserMessage, localId: string): boolean {
+    /**
+   * A follow-up user message for one Happy Harness child agent.
+   *
+   * It is written to the same durable local log under the child's plaintext `subagent` tag so
+   * the Agent API's child history projects it after a reload. It deliberately does not enter the
+   * server outbox: the child stream is local Happy Harness data and must not surface as a main
+   * conversation row in a legacy client.
+   */
+  deliverHarnessSubagentUserMessage(
+    subagent: string,
+    taskCall: string | undefined,
+    message: UserMessage,
+    localId: string,
+  ): void {
+    const raw: UserMessage = {
+      ...message,
+      role: 'user',
+      localKey: localId,
+    };
+    const ct = encodeBase64(encrypt(this.encryptionKey, this.encryptionVariant, raw));
+    this.routedMessageIds.add(`local:${localId}`);
+    const entry: SessionLogEntry = {
+      id: localId,
+      localId,
+      dir: 'in',
+      at: Date.now(),
+      c: ct,
+      subagent,
+      ...(taskCall ? { taskCall } : {}),
+      ...(this.subagents.logMetadata(subagent) ?? {}),
+    };
+    const anchor = appendSessionLog(this.sid, this.site, entry);
+    this.noteLogHead(anchor);
+    forwardSessionEventToDaemon({ t: 'log-entry', id: this.sessionId, entry, anchor });
+    this.announceLogGrowth();
+  }
+
+  deliverApiUserMessage(message: UserMessage, localId: string): boolean {
         const alreadySeen = this.routedMessageIds.has(`local:${localId}`);
         const raw: UserMessage = {
             ...message,

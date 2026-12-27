@@ -126,6 +126,7 @@ function questionFromPermission(callId: string, toolName: string, input: unknown
     return {
         id: callId,
         status: 'pending',
+        ...(typeof record.context === 'string' && record.context.trim().length > 0 ? { context: record.context } : {}),
         questions,
         answers: null,
     };
@@ -172,21 +173,39 @@ export class HappyAgentPermissionHandler extends BasePermissionHandler {
         this.options = options;
     }
 
-    requestPermission(callId: string, toolName: string, input: unknown): Promise<PermissionResult> {
+    requestPermission(
+        callId: string,
+        toolName: string,
+        input: unknown,
+        ownerAgentId?: string,
+    ): Promise<PermissionResult> {
         this.addPendingRequestToState(callId, toolName, input);
         const pending = new Promise<PermissionResult>((resolve, reject) => {
             this.pendingRequests.set(callId, { resolve, reject, toolName, input });
         });
-        const question = questionFromPermission(callId, toolName, input);
-        if (question) {
+        const base = questionFromPermission(callId, toolName, input);
+        if (base) {
+            const question: AgentWireQuestion = ownerAgentId
+                ? { ...base, agentId: ownerAgentId, createdAt: Date.now() }
+                : base;
             this.questions.set(callId, question);
             this.options.onQuestion?.(question);
         }
         return pending;
     }
 
-    getPendingQuestions(): AgentWireQuestion[] {
-        return [...this.questions.values()].filter((question) => this.pendingRequests.has(question.id));
+    /**
+     * Pending questions belonging to the main agent (no argument) or one child agent.
+     * The parent transcript never receives a child's open question, and a child view sees
+     * only its own prompt.
+     */
+    getPendingQuestions(ownerAgentId?: string): AgentWireQuestion[] {
+        return [...this.questions.values()].filter((question) =>
+            this.pendingRequests.has(question.id)
+            && (ownerAgentId === undefined
+                ? question.agentId === undefined || question.agentId === null
+                : question.agentId === ownerAgentId),
+        );
     }
 
     async answerQuestion(
@@ -213,7 +232,10 @@ export class HappyAgentPermissionHandler extends BasePermissionHandler {
         const legacyAnswers: Record<string, string> = {};
         for (const prompt of question.questions) {
             const values = answers[prompt.id] ?? answers[prompt.question] ?? answers[prompt.header ?? ''] ?? [];
-            if (values.length > 0) legacyAnswers[prompt.question] = values.join(', ');
+            if (values.length === 0) {
+                throw new Error(`Question "${prompt.id}" requires an answer`);
+            }
+            legacyAnswers[prompt.question] = values.join(', ');
         }
         const input = asRecord(pending.input);
         const response: PermissionResponse = {
@@ -261,6 +283,21 @@ export class HappyAgentPermissionHandler extends BasePermissionHandler {
             status: updated.status ?? 'answered',
             answers: updated.answers ?? null,
         });
+    }
+
+    /** Cancel every open question belonging to one child agent, leaving the main prompt alone. */
+    async cancelQuestionsForAgent(ownerAgentId: string): Promise<void> {
+        const ids = [...this.questions.values()]
+            .filter((question) => question.agentId === ownerAgentId && this.pendingRequests.has(question.id))
+            .map((question) => question.id);
+        await Promise.all(ids.map(async (id) => {
+            await this.handlePermissionResponse({
+                id,
+                approved: false,
+                decision: 'abort',
+                reason: 'Sub-agent aborted',
+            }).catch(() => undefined);
+        }));
     }
 
     reset(): void {

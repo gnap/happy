@@ -67,8 +67,9 @@ vi.mock('@/daemon/run', () => ({
 
 vi.mock('@/daemon/unixSocketClient', () => ({
     reportLanDelivery: vi.fn(),
-    startUnixSocketClient: vi.fn(() => ({ stop: vi.fn() })),
+    startUnixSocketClient: vi.fn(() => vi.fn()),
     forwardSessionEventToDaemon: vi.fn(() => false),
+    forwardAgentApiEventToDaemon: vi.fn(() => false),
     listDaemonProfiles: vi.fn(async () => []),
     resolveDaemonProfile: vi.fn(async () => null),
 }));
@@ -213,6 +214,7 @@ class FakeSession extends EventEmitter {
     state: any = { requests: {}, completedRequests: {} };
     metadata: any = {};
     subagents: any[] = [];
+    subagentUserMessages: Array<{ subagent: string; taskCall?: string; localId: string; message: any }> = [];
     envelopes: any[] = [];
     sessionEvents: any[] = [];
     thinking: boolean[] = [];
@@ -261,6 +263,7 @@ class FakeSession extends EventEmitter {
         const index = this.subagents.findIndex((item) => item.id === record.id);
         if (index >= 0) this.subagents[index] = record;
         else this.subagents.push(record);
+        this.state = { ...this.state, subagents: [...this.subagents] };
     }
     updateSubagentByTaskCall(): void {}
     sendSessionProtocolMessage(envelope: any): void { this.envelopes.push(envelope); }
@@ -270,6 +273,13 @@ class FakeSession extends EventEmitter {
     flush(): Promise<void> { return Promise.resolve(); }
     close(): Promise<void> { return Promise.resolve(); }
     deliverLanUserMessage(): boolean { return false; }
+    deliverApiUserMessage(message: any, localId: string): boolean {
+        this.messageHandler?.({ ...message, role: 'user', localKey: localId });
+        return true;
+    }
+    deliverHarnessSubagentUserMessage(subagent: string, taskCall: string | undefined, message: any, localId: string): void {
+        this.subagentUserMessages.push({ subagent, taskCall, localId, message });
+    }
     getPresence(): any { return { thinking: false }; }
     getA2AInbox(): any { return { messages: [], unreadCount: 0 }; }
     shouldEnqueueA2AInboxTurn(): boolean { return false; }
@@ -863,6 +873,41 @@ describe('runHappyAgent integration', () => {
         expect(session.envelopes.some((envelope) =>
             envelope.subagent === record.id && envelope.ev?.t === 'text' && envelope.ev.text.includes('CHILD:do child thing')))
             .toBe(true);
+
+        const agentApi = vi.mocked(startUnixSocketClient).mock.calls.at(-1)?.[6] as
+            | ((request: any) => Promise<any>)
+            | undefined;
+        expect(agentApi).toBeTypeOf('function');
+        const childBootstrap = await agentApi!({ op: 'bootstrap', subagent: record.id });
+        expect(childBootstrap).toMatchObject({
+            ok: true,
+            result: { agent: { id: record.id, canSendMessages: true } },
+        });
+        const followUp = await agentApi!({
+            op: 'send',
+            subagent: record.id,
+            body: {
+                id: 'child-follow-1',
+                text: 'follow up',
+                delivery: 'steer',
+                mode: {
+                    providerId: 'claude-code',
+                    modelId: 'sonnet',
+                    effort: 'medium',
+                    serviceTier: null,
+                    permissionMode: 'auto',
+                },
+            },
+        });
+        expect(followUp.ok).toBe(true);
+        await waitForText(session, 'CHILD:follow up:claude-code/sonnet');
+        expect(session.subagentUserMessages).toHaveLength(1);
+        expect(session.subagentUserMessages[0]).toMatchObject({
+            subagent: record.id,
+            localId: 'child-follow-1',
+            message: { role: 'user', content: { type: 'text', text: 'follow up' } },
+        });
+        expect(session.subagents.find((item) => item.id === record.id)?.status).toBe('completed');
     });
 
     it('runs /compact as a standalone compaction turn without calling the model', async () => {
@@ -974,5 +1019,26 @@ describe('runHappyAgent integration', () => {
 
         session.sendUserMessage({ type: 'text', text: 'offline' }, { permissionMode: 'bypassPermissions' });
         await waitForText(session, 'offline:model-a');
+    });
+
+    it('persists shared drafts through the Agent API with last-write-wins timestamps', async () => {
+        startAgent();
+        await waitForReady();
+        const agentApi = vi.mocked(startUnixSocketClient).mock.calls.at(-1)?.[6] as (request: any) => Promise<any>;
+        const mode = {
+            providerId: 'happy',
+            modelId: 'model-a',
+            effort: 'medium',
+            serviceTier: null,
+            permissionMode: 'auto',
+        };
+        const initial = await agentApi({ op: 'getDraft' });
+        expect(initial).toEqual({ ok: true, result: { draft: null } });
+        const saved = await agentApi({ op: 'saveDraft', body: { draft: { text: 'shared text', ...mode }, updatedAt: 120 } });
+        expect(saved).toMatchObject({ ok: true, result: { draft: { value: { text: 'shared text' }, updatedAt: 120 } } });
+        const stale = await agentApi({ op: 'saveDraft', body: { draft: { text: 'older', ...mode }, updatedAt: 100 } });
+        expect(stale).toMatchObject({ ok: true, result: { draft: { value: { text: 'shared text' }, updatedAt: 120 } } });
+        const bootstrap = await agentApi({ op: 'bootstrap' });
+        expect(bootstrap).toMatchObject({ ok: true, result: { draft: { value: { text: 'shared text' }, updatedAt: 120 } } });
     });
 });

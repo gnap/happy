@@ -2309,6 +2309,126 @@ describe('lanServer Happy Harness Agent API', () => {
         }
     });
 
+    it('forwards draft, mode, official question, retry/switch and sub-agent addressed operations', async () => {
+        SESSIONS.push(HAPPY_SESSION);
+        const calls: Array<{ sessionId: string; request: any }> = [];
+        agentApiHandler = async ({ sessionId, request }) => {
+            calls.push({ sessionId, request });
+            if (request.op === 'bootstrap' && !request.subagent) {
+                return {
+                    ok: true,
+                    result: {
+                        agent: { id: sessionId, workspaceId: '/work/happy', status: 'working' },
+                        draft: { value: null, updatedAt: null },
+                        subagents: [{ id: 'child-1', workspaceId: '/work/happy', status: 'working' }],
+                    },
+                };
+            }
+            if (request.op === 'getDraft' || request.op === 'saveDraft') {
+                return { ok: true, result: { draft: request.op === 'saveDraft' ? (request.body as { draft?: unknown }).draft ?? null : null } };
+            }
+            if (request.op === 'getMode') return { ok: true, result: { mode: request.subagent ? {} : null } };
+            if (request.op === 'getPendingQuestion') return { ok: true, result: { question: null } };
+            if (request.op === 'answerQuestion') return { ok: true, result: { question: { id: 'q1', status: 'answered' } } };
+            if (request.op === 'send' || request.op === 'abort' || request.op === 'retryFailedTurn'
+                || request.op === 'switchAndContinue' || request.op === 'compact') {
+                return { ok: true, result: {} };
+            }
+            return { ok: true, result: {} };
+        };
+        const jsonHeaders = (token: string) => ({
+            authorization: `Bearer ${token}`,
+            'content-type': 'application/json',
+        });
+        try {
+            await start();
+            const token = await getToken();
+            // Reading the parent bootstrap teaches the daemon which process owns the child.
+            expect((await fetch(url('/v0/agents/happy-1/bootstrap'), authorized(token))).status).toBe(200);
+            const directChild = await fetch(url('/v0/agents/child-1/send'), {
+                ...authorized(token),
+                method: 'POST',
+                headers: jsonHeaders(token),
+                body: JSON.stringify({ text: 'follow up', delivery: 'steer' }),
+            });
+            expect(directChild.status).toBe(200);
+            const queriedSend = await fetch(url('/v0/agents/happy-1/send?subagent=child-1'), {
+                ...authorized(token),
+                method: 'POST',
+                headers: jsonHeaders(token),
+                body: JSON.stringify({ text: 'again' }),
+            });
+            expect(queriedSend.status).toBe(200);
+            expect((await fetch(url('/v0/agents/child-1/abort'), {
+                ...authorized(token),
+                method: 'POST',
+                headers: jsonHeaders(token),
+                body: JSON.stringify({ expectedRunId: 'run-1' }),
+            })).status).toBe(200);
+            expect((await fetch(url('/v0/agents/happy-1/draft'), authorized(token))).status).toBe(200);
+            expect((await fetch(url('/v0/agents/happy-1/draft'), {
+                ...authorized(token),
+                method: 'PUT',
+                headers: jsonHeaders(token),
+                body: JSON.stringify({ draft: null, updatedAt: 10 }),
+            })).status).toBe(200);
+            expect((await fetch(url('/v0/agents/happy-1/mode'), authorized(token))).status).toBe(200);
+            expect((await fetch(url('/v0/agents/happy-1/question'), authorized(token))).status).toBe(200);
+            expect((await fetch(url('/v0/agents/happy-1/question/q1/answer'), {
+                ...authorized(token),
+                method: 'POST',
+                headers: jsonHeaders(token),
+                body: JSON.stringify({ answers: { q0: ['Steve'] } }),
+            })).status).toBe(200);
+            expect((await fetch(url('/v0/agents/happy-1/messages/msg-1/retry'), {
+                ...authorized(token),
+                method: 'POST',
+            })).status).toBe(200);
+            expect((await fetch(url('/v0/agents/happy-1/messages/msg-2/switch'), {
+                ...authorized(token),
+                method: 'POST',
+                headers: jsonHeaders(token),
+                body: JSON.stringify({ providerId: 'happy', modelId: 'opus' }),
+            })).status).toBe(200);
+            expect((await fetch(url('/v0/agents/happy-1/compact'), {
+                ...authorized(token),
+                method: 'POST',
+            })).status).toBe(200);
+
+            expect(calls[1]).toEqual({
+                sessionId: 'happy-1',
+                request: { op: 'send', subagent: 'child-1', body: { text: 'follow up', delivery: 'steer' } },
+            });
+            expect(calls[2]).toEqual({
+                sessionId: 'happy-1',
+                request: { op: 'send', subagent: 'child-1', body: { text: 'again' } },
+            });
+            expect(calls[3]).toMatchObject({
+                sessionId: 'happy-1',
+                request: { op: 'abort', subagent: 'child-1', expectedRunId: 'run-1' },
+            });
+            expect(calls[4]).toEqual({ sessionId: 'happy-1', request: { op: 'getDraft' } });
+            expect(calls[5]).toEqual({
+                sessionId: 'happy-1',
+                request: { op: 'saveDraft', body: { draft: null, updatedAt: 10 } },
+            });
+            expect(calls[6]).toEqual({ sessionId: 'happy-1', request: { op: 'getMode' } });
+            expect(calls[7]).toEqual({ sessionId: 'happy-1', request: { op: 'getPendingQuestion' } });
+            expect(calls[8]).toEqual({
+                sessionId: 'happy-1',
+                request: { op: 'answerQuestion', body: { questionId: 'q1', answers: { q0: ['Steve'] } } },
+            });
+            expect(calls[9]).toEqual({ sessionId: 'happy-1', request: { op: 'retryFailedTurn', messageId: 'msg-1', body: undefined } });
+            expect(calls[10]).toMatchObject({
+                sessionId: 'happy-1',
+                request: { op: 'switchAndContinue', messageId: 'msg-2', body: { providerId: 'happy', modelId: 'opus' } },
+            });
+            expect(calls[11]).toEqual({ sessionId: 'happy-1', request: { op: 'compact' } });
+        } finally {
+            SESSIONS.pop();
+        }
+    });
+
     it('maps invalid and unsupported Agent API answers to HTTP failures', async () => {
         SESSIONS.push(HAPPY_SESSION);
         agentApiHandler = async () => ({ ok: false, error: 'send requires text', reason: 'invalid' });
