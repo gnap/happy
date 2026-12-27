@@ -88,7 +88,8 @@ import { getFriendsList, getUserProfile } from './apiFriends';
 import { fetchFeed } from './apiFeed';
 import { FeedItem } from './feedTypes';
 import { UserProfile } from './friendTypes';
-import { resolveMessageModeMeta, resolveMessageProfileEnv, resolveMessageProxyViaRelay } from './messageMeta';
+import { permissionModeToAgentWire, resolveMessageModeMeta, resolveMessageProfileEnv, resolveMessageProxyViaRelay } from './messageMeta';
+import type { AgentWireMode } from '@slopus/happy-wire';
 import {
     buildVaultSnapshot,
     decideVaultConflict,
@@ -2071,20 +2072,36 @@ class Sync {
         this.backgroundSendStartedAt = null;
     }
 
-    async sendMessage(sessionId: string, text: string, displayText?: string, existingLocalId?: string, files?: { name: string; size: number; mimeType: string; data: string; width?: number; height?: number }[], extraMeta?: Record<string, unknown>) {
+    async sendMessage(sessionId: string, text: string, displayText?: string, existingLocalId?: string, files?: { name: string; size: number; mimeType: string; data: string; width?: number; height?: number }[], extraMeta?: Record<string, unknown>): Promise<boolean> {
 
         // Get encryption
         const encryption = this.encryption.getSessionEncryption(sessionId);
         if (!encryption) { // Should never happen
             console.error(`Session ${sessionId} not found`);
-            return;
+            return false;
         }
 
         // Get session data from storage
         const session = getSession(sessionId);
         if (!session) {
             console.error(`Session ${sessionId} not found in storage`);
-            return;
+            return false;
+        }
+
+        // Happy Harness writes go through its own Agent API when the daemon serves `/v0`;
+        // the CLI mirrors the message into the legacy log/outbox so old clients keep seeing it.
+        // Other harnesses never have a controller and stay on the original legacy send path.
+        const agentApiController = session.metadata?.flavor === 'happy-agent'
+            ? this.getAgentApiSession(sessionId)
+            : undefined;
+        if (agentApiController && agentApiController.store.getState().availability === 'available') {
+            try {
+                await this.sendHappyHarnessMessage(agentApiController, session, sessionId, text, displayText, existingLocalId, files, extraMeta);
+                return true;
+            } catch (error) {
+                log.log(`📤 Happy Harness Agent API send failed for ${sessionId.slice(-8)}: ${error instanceof Error ? error.message : String(error)}`);
+                return false;
+            }
         }
 
         const { permissionMode, model, modelProviderId, maxMode, effort, serviceTier, sandboxIsolation } = resolveMessageModeMeta(session);
@@ -2234,12 +2251,95 @@ class Sync {
         } catch (err) {
             console.warn(`📤 sendMessage encrypt failed for ${sessionId.slice(-8)}: ${err instanceof Error ? err.message : String(err)}`);
             storage.getState().failOutboxEntries([localId], 'Encryption failed');
-            return;
+            return false;
         }
 
         this.getSendSync(sessionId).invalidate();
         this.maybeStartBackgroundSendWatchdog();
         this.scheduleReplyReconcile(sessionId);
+        return true;
+    }
+
+    /**
+     * Build the official send body from the session's composer state and hand it to the Agent
+     * API. The selected model tier rides `mode.modelId` so the CLI resolves it through the
+     * profile exactly like a legacy message; the profile env/failure metadata rides the opaque
+     * clientMetadata side channel the CLI maps back into its existing message meta.
+     */
+    private async sendHappyHarnessMessage(
+        controller: AgentApiSessionController,
+        session: Session,
+        sessionId: string,
+        text: string,
+        displayText: string | undefined,
+        existingLocalId: string | undefined,
+        files: { name: string; size: number; mimeType: string; data: string; width?: number; height?: number }[] | undefined,
+        extraMeta: Record<string, unknown> | undefined,
+    ): Promise<void> {
+        const state = controller.store.getState();
+        const draft = state.bootstrap?.draft?.value ?? null;
+        const appliedMode = state.bootstrap?.mode ?? null;
+        const { permissionMode, model, effort, serviceTier, maxMode, sandboxIsolation } = resolveMessageModeMeta(session);
+        const settings = storage.getState().settings;
+        const environmentVariables = resolveMessageProfileEnv(session, settings.profiles ?? []);
+        const proxyViaRelay = resolveMessageProxyViaRelay(session, settings.profiles ?? []);
+        const mode: AgentWireMode = {
+            providerId: draft?.providerId ?? appliedMode?.providerId ?? 'happy',
+            modelId: model ?? draft?.modelId ?? appliedMode?.modelId ?? session.metadata?.sessionModel ?? '',
+            effort: effort ?? draft?.effort ?? appliedMode?.effort ?? session.metadata?.currentThoughtLevelCode ?? '',
+            serviceTier: serviceTier !== undefined ? serviceTier : (draft?.serviceTier ?? appliedMode?.serviceTier ?? null),
+            permissionMode: permissionModeToAgentWire(permissionMode),
+        };
+        const content: Record<string, unknown>[] = [];
+        if (text.trim().length > 0) content.push({ type: 'text', text });
+        for (const file of files ?? []) {
+            if (file.mimeType.toLowerCase().startsWith('image/')) {
+                content.push({
+                    type: 'image',
+                    mimeType: file.mimeType,
+                    data: file.data,
+                    ...(file.width !== undefined ? { width: file.width } : {}),
+                    ...(file.height !== undefined ? { height: file.height } : {}),
+                });
+            } else {
+                content.push({
+                    type: 'file',
+                    name: file.name,
+                    size: file.size,
+                    mimeType: file.mimeType,
+                    data: file.data,
+                    ...(file.width !== undefined ? { width: file.width } : {}),
+                    ...(file.height !== undefined ? { height: file.height } : {}),
+                });
+            }
+        }
+        const localId = existingLocalId ?? randomUUID();
+        const sentFrom = Platform.OS === 'web'
+            ? 'web'
+            : Platform.OS === 'android'
+                ? 'android'
+                : Platform.OS === 'ios'
+                    ? (isRunningOnMac() ? 'mac' : 'ios')
+                    : 'web';
+        await controller.send({
+            id: localId,
+            text,
+            ...(content.length > 0 ? { content } : {}),
+            // Mid-run sends steer; on an idle agent the CLI treats steer and queue identically.
+            delivery: 'steer',
+            mode,
+            profile: session.profileId ?? null,
+            clientMetadata: {
+                sentFrom,
+                ...(displayText ? { displayText } : {}),
+                profileId: session.profileId ?? null,
+                ...(environmentVariables ? { environmentVariables } : {}),
+                ...(proxyViaRelay !== undefined ? { proxyViaRelay } : {}),
+                ...(maxMode !== undefined ? { maxMode } : {}),
+                ...(sandboxIsolation !== undefined ? { sandboxIsolation } : {}),
+                ...(extraMeta ?? {}),
+            },
+        });
     }
 
     /**

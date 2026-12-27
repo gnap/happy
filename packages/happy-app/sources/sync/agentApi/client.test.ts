@@ -160,8 +160,58 @@ describe('HappyAgentApiClient', () => {
         const { client } = makeClient(fetchImpl);
         const answer = await client.answerQuestion('agent-1', 'q1', { q0: ['Yes'] });
         expect(answer.question).toMatchObject({ id: 'q1', status: 'answered', answers: { q0: ['Yes'] } });
-        expect(calls[0]!.url).toBe('http://10.0.0.2:55673/v0/agents/agent-1/question');
-        expect(JSON.parse(String(calls[0]!.init?.body))).toEqual({ questionId: 'q1', answers: { q0: ['Yes'] } });
+        expect(calls[0]!.url).toBe('http://10.0.0.2:55673/v0/agents/agent-1/question/q1/answer');
+        expect(JSON.parse(String(calls[0]!.init?.body))).toEqual({ answers: { q0: ['Yes'] } });
+    });
+
+    it('falls back to the flat question route for daemons without the nested answer path', async () => {
+        const calls: string[] = [];
+        const fetchImpl = vi.fn(async (url: string) => {
+            calls.push(url);
+            if (url.includes('/question/q1/answer')) return new Response('{}', { status: 404 });
+            return new Response(JSON.stringify({ question: { id: 'q1', status: 'answered', questions: [], answers: { q0: ['Yes'] } } }), { status: 200 });
+        }) as unknown as AgentApiFetch;
+        const { client } = makeClient(fetchImpl);
+        const answer = await client.answerQuestion('agent-1', 'q1', { q0: ['Yes'] });
+        expect(answer.question?.status).toBe('answered');
+        expect(calls).toEqual([
+            'http://10.0.0.2:55673/v0/agents/agent-1/question/q1/answer',
+            'http://10.0.0.2:55673/v0/agents/agent-1/question',
+        ]);
+    });
+
+    it('builds draft, mode, retry, switch and sub-agent mutation paths', async () => {
+        const calls: Array<{ url: string; method: string; body?: unknown }> = [];
+        const fetchImpl = vi.fn(async (url: string, init?: RequestInit) => {
+            calls.push({ url, method: init?.method ?? 'GET', body: init?.body ? JSON.parse(String(init.body)) : undefined });
+            if (url.includes('/draft') && init?.method === 'PUT') {
+                const body = JSON.parse(String(init.body));
+                return new Response(JSON.stringify({ draft: { value: body.draft, updatedAt: body.updatedAt } }), { status: 200 });
+            }
+            if (url.includes('/draft')) return new Response(JSON.stringify({ draft: null }), { status: 200 });
+            if (url.includes('/mode')) return new Response(JSON.stringify({ mode }), { status: 200 });
+            if (url.includes('/question')) return new Response(JSON.stringify({ question: null }), { status: 200 });
+            return new Response('{}', { status: 200 });
+        }) as unknown as AgentApiFetch;
+        const { client } = makeClient(fetchImpl, { subagentId: 'child-1' });
+        await client.saveDraft('agent-1', { text: 'draft', ...mode }, 77);
+        await client.getDraft('agent-1');
+        await client.getMode('agent-1');
+        await client.getPendingQuestion('agent-1');
+        await client.retryFailedTurn('agent-1', 'msg-1');
+        await client.switchAndContinue('agent-1', 'msg-2', { providerId: 'happy', modelId: 'opus' });
+        await client.compact('agent-1');
+        expect(calls.map((call) => call.url)).toEqual([
+            'http://10.0.0.2:55673/v0/agents/agent-1/draft?subagent=child-1',
+            'http://10.0.0.2:55673/v0/agents/agent-1/draft?subagent=child-1',
+            'http://10.0.0.2:55673/v0/agents/agent-1/mode?subagent=child-1',
+            'http://10.0.0.2:55673/v0/agents/agent-1/question?subagent=child-1',
+            'http://10.0.0.2:55673/v0/agents/agent-1/messages/msg-1/retry?subagent=child-1',
+            'http://10.0.0.2:55673/v0/agents/agent-1/messages/msg-2/switch?subagent=child-1',
+            'http://10.0.0.2:55673/v0/agents/agent-1/compact?subagent=child-1',
+        ]);
+        expect(calls[0]).toMatchObject({ method: 'PUT', body: { draft: { text: 'draft', ...mode }, updatedAt: 77 } });
+        expect(calls[5]).toMatchObject({ method: 'POST', body: { providerId: 'happy', modelId: 'opus' } });
     });
 
     it('sends messages and aborts through POST with the agent id', async () => {

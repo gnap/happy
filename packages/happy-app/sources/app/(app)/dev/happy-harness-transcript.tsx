@@ -42,6 +42,7 @@ const state: AgentApiSessionState = {
         slashCommands: [],
         cursor: '5',
     },
+    pending: [],
     runs: [
         {
             id: 'turn:t1',

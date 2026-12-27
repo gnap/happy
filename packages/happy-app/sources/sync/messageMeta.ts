@@ -1,3 +1,4 @@
+import type { AgentWirePermissionMode } from '@slopus/happy-wire';
 import type { Session } from './storageTypes';
 import type { PermissionModeKey } from '@/components/PermissionModeSelector';
 import type { AIBackendProfile } from './settings';
@@ -141,4 +142,25 @@ export function resolveMessageModeMeta(
         ...(effort !== undefined ? { effort } : {}),
         ...(sandboxIsolation !== undefined ? { sandboxIsolation } : {}),
     };
+}
+
+/** Map the App's permission selector keys onto the official AgentWire mode enum. */
+export function permissionModeToAgentWire(mode: string | null | undefined): AgentWirePermissionMode {
+    switch (mode) {
+        case 'plan':
+        case 'read-only':
+        case 'read_only':
+            return 'read_only';
+        case 'acceptEdits':
+        case 'workspace-write':
+        case 'workspace_write':
+            return 'workspace_write';
+        case 'bypassPermissions':
+        case 'yolo':
+        case 'force':
+        case 'full_access':
+            return 'full_access';
+        default:
+            return 'auto';
+    }
 }

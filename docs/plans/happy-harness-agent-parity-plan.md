@@ -1,6 +1,6 @@
 # Happy Harness Agent API / 执行 / 渲染 Parity 计划
 
-**状态：2026-12-27 Phase 0、Phase 1 与 Phase 2 renderer v1 完成；Phase 3 已开始：AskUserQuestion pending/answer 事件与专用 question card 已接入 Agent API，下一步补齐剩余协作与运行生命周期。**
+**状态：2026-12-27 Phase 0、Phase 1、Phase 2 renderer v1 与 Phase 3 协作/运行生命周期里程碑完成；下一步进入 Phase 4 rich output/presentation 深化。**
 
 ## 1. 范围与边界
 
@@ -80,16 +80,16 @@
 | 优先级 | 领域 | 当前差距 | 目标阶段 | 状态 |
 |---|---|---|---|---|
 | P0 | 协议契约 | 官方 AgentWire MessageSchema / presentations / block 约束未共享建模 | Phase 0 | 已完成（`agentWire.ts` + 官方 fixtures） |
-| P0 | 协议通道 | 现有 `/agentwire/v1/sessions/:id/events` 只转发 legacy `update`/`ephemeral`，没有官方 `/v0/agents` bootstrap/messages/send/abort/question/draft/slash/context 与 run/message/block/delta 事件 | Phase 1 | 进行中：已实现 `/v0/health`、`/v0/agents/:id/{bootstrap,messages,send,abort}`、`/v0/events/stream`、daemon/relay 转发与 App controller 影子接入；question 作答与写入切换待做 |
+| P0 | 协议通道 | 现有 `/agentwire/v1/sessions/:id/events` 只转发 legacy `update`/`ephemeral`，没有官方 `/v0/agents` bootstrap/messages/send/abort/question/draft/slash/context 与 run/message/block/delta 事件 | Phase 1/3 | 已完成：`/v0/health`、`/v0/agents/:id/{bootstrap,messages,send,abort,question,question/:qid/answer,draft,mode,compact,messages/:mid/retry,messages/:mid/switch}`、`/v0/events/stream`、daemon/relay 转发、App client/store/controller 与 Happy Harness 写入切换（legacy fallback 保留） |
 | P0 | 协议模型 | 官方 Agent API 实体与事件共享契约（Agent/Run/Bootstrap/MessagesResponse/Question/Draft/SlashCommand/Context/Event） | Phase 1 | 已完成共享契约（`agentWire.ts`） |
-| P0 | 协议模型 | 客户端/daemon 实际消费这些实体与事件；runs/delta/partial/subagent/question 流 | Phase 1–3 | 进行中：CLI 从 legacy envelope 产生 run/message/delta/tool/compaction/failure/subagent 事件；App reducer 消费；renderer 未接入 |
+| P0 | 协议模型 | 客户端/daemon 实际消费这些实体与事件；runs/delta/partial/subagent/question 流 | Phase 1–3 | 进行中：CLI 从 legacy envelope 产生 run/message/delta/tool/compaction/failure/subagent/context/draft 事件；App reducer 与专用 renderer 消费；partial 帧与完整 usage/task 事件仍待 Phase 4 |
 | P0 | 渲染 | Happy Harness 没有专用 renderer；当前共享 `ToolView`/`ChatList` 用 tool name + raw input 近似 | Phase 2 | 已完成 v1：Agent API adapter + 专用 `HappyHarnessChatList`，SessionView 按 happy-agent/API 可用性切换，旧 renderer fallback |
 | P0 | 渲染 | tool row/card/detail 的官方 `ToolWords`/`ToolDetail`/`ToolFullPresentation` 语义仅在共享 legacy 渲染里零散补丁 | Phase 2 | 待开始 |
 | P1 | 渲染 | turn/run 折叠与 tool section 例外（media/artifact/gen_ui/file_diff/question/delegation/compaction）不完整 | Phase 2 | 已完成 v1：run/turn summary、tool section 折叠/live 单行、settled turn trace fold、question/agent_spawn 常显、tool-only 保留最后步骤、iOS 中间 assistant 文本折叠、Desktop 保留 prose |
 | P1 | 渲染 | 11 种 typed presentation（另 2 种 retired opaque）缺完整视图；file_diff/exploration/search/media/exec/background terminal/agent_spawn 等 | Phase 2/4 | 进行中：11 种 known presentation 已有专用卡片 + detail/header 基础视图；artifact/page 打开动作、完整 media 图片/视频与 Gen UI 渲染待深化 |
-| P1 | 协作 | question lifecycle（pending/answer/cancel、自由文本/required/context、提交中/失败重试）缺失 | Phase 3 | 进行中：AskUserQuestion 与普通工具 approval 均映射 AgentWireQuestion，`POST /v0/agents/:id/question`、bootstrap.questions、question.created/updated SSE、新 renderer question/permission card、自由文本/多选/权限模式选择/错误重试已接；draft/slash/context/子代理协作待续 |
-| P1 | 协作 | draft/slash/context/mode 更新、子代理 follow-up/steer/abort/permission 缺失 | Phase 3 | 待开始 |
-| P1 | 运行态 | failure typed taxonomy/recovery、compaction/config/service、live phase、运行中 delta/partial 语义不完整 | Phase 1–3 | 待开始 |
+| P1 | 协作 | question lifecycle（pending/answer/cancel、自由文本/required/context、提交中/失败重试）缺失 | Phase 3 | 已完成：AskUserQuestion/普通工具 approval 映射 AgentWireQuestion；official nested answer route + flat compatibility；required 校验、context、owner 隔离（main/child）、cancel/error retry、pendingQuestionId SSE、App question/permission card |
+| P1 | 协作 | draft/slash/context/mode 更新、子代理 follow-up/steer/abort/permission 缺失 | Phase 3 | 已完成：shared draft LWW GET/PUT + debounce collaboration + mode selector sync；slash/context/mode bootstrap/GET + SSE；子代理按 id/query 读取/写入、follow-up/steer/abort、owner-scoped question/permission、retained child agent 上下文；App 子代理 composer、pending steering bubble、官方失败 retry/switch |
+| P1 | 运行态 | failure typed taxonomy/recovery、compaction/config/service、live phase、运行中 delta/partial 语义不完整 | Phase 1–3 | 进行中：failure typed 映射与 retry/switch Agent API、compaction/configuration/service 行、context 更新、live phase 已接；partial 帧、完整 usage/task/service 状态仍待 Phase 4 |
 | P1 | 输出 | artifact / Gen UI / page 输出的新模型与渲染缺失 | Phase 4 | 待开始 |
 | P2 | 输出 | media/video/audio、媒体网格、动态附件 outbox/下载状态、image before/after diff、文件 diff 高亮/折叠/行链接 | Phase 4 | 待开始 |
 | P1/P2 | Harness 能力 | MCP、skills/slash、goals/tasks、web search/fetch、artifact/media/Gen UI 等 runtime 工具面低于官方 | Phase 5 | 待开始 |
@@ -294,3 +294,10 @@
     tool detail route 携带 `subagent` 查询并在子代理 store 中解析消息。子代理 live 事件不再混入主 transcript。
   - 验证：App typecheck；App full unit 1552 passed / 57 skipped；happy-wire 35 tests；CLI 相关 4 文件 131 passed /
     1 skipped；Web Happy Harness 5 cases 回归通过。
+- 2026-12-27：Phase 3 协作与运行生命周期里程碑整批完成：
+  - Agent API 扩展到 official 路由：`GET/PUT /v0/agents/:id/draft`、`GET /mode`、`GET /question`、`POST /question/:questionId/answer`（保留 flat `/question` 兼容）、`POST /messages/:messageId/{retry,switch}`、`POST /compact`；daemon 支持 `?subagent=` 与读取父 bootstrap 后按子 agent id 直接寻址，SSE 支持子 agent id 订阅；relay 通用代理无需改动。
+  - CLI `HappyHarnessAgentApi`/event producer/runner：shared draft LWW 与 `agent.draft.updated`、context `agent.context.updated`、pending user message/`acceptedMessageIds`/subagent-addressed user events、子 agent retained Agent Base 实例与 follow-up/steer/abort/owner-scoped question/permission、subagent log mirror、`AskUserQuestion` context、required 校验、rewrite retry/switch shared helper；子代理 `canSendMessages=true`（resume 支持）。
+  - App Agent API client/store/controller：official answer path with flat fallback、draft/mode/pendingQuestion/retry/switch/compact、subagent query on all mutations、pending steering state（`message.created pending` → `run.started acceptedMessageIds` 迁移到 run）、LWW draft reducer、失败不把 session 标成 unavailable。
+  - App 写入/协作切换：happy-agent API available 时 `sync.sendMessage` 走 Agent API（mode/profile/env/failure metadata 保留，legacy fallback 保留），失败恢复 composer；SessionView 用 `useHappyHarnessDraftSync` 双向同步 draft/mode（本地输入优先、远端较新才采纳）；子代理 screen 新增 `HappyHarnessSubagentComposer`（follow-up/steer + stop）与新 renderer；failure card 优先走 Agent API retry/switch；pending steering 行渲染在 transcript 底部。
+  - 协议/UI：AgentWireQuestion 增加 context/autoResolveAt/createdAt/answeredAt/version 与 draft/mode/send response schemas；question card 渲染 context；新增 `/dev/happy-harness-subagent` fixture、`happy-harness-subagent.yml`、Playwright subagent case。
+  - 验证：App typecheck；App full unit 1558 passed / 57 skipped；Web Happy Harness 7 cases 通过（`.dev-loop/artifacts/happy-harness-subagent.png`）；iOS `happy-harness-subagent.yml` 通过（`.dev-loop/artifacts/ios-happy-harness-subagent{,-sent}.png`）；CLI 11 个相关测试文件 213 passed / 1 skipped（含 runHappyAgent integration 15 tests，覆盖 subagent follow-up 与 draft LWW）；happy-wire 35 passed；relay 40 passed。

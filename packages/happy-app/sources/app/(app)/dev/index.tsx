@@ -527,6 +527,13 @@ export default function DevScreen() {
                     testID="dev-happy-harness-permission"
                 />
                 <Item
+                    title="Happy Harness Subagent"
+                    subtitle="Child transcript with pending steer and follow-up composer"
+                    icon={<Ionicons name="git-branch-outline" size={28} color="#5856D6" />}
+                    onPress={() => router.push('/dev/happy-harness-subagent')}
+                    testID="dev-happy-harness-subagent"
+                />
+                <Item
                     title="Streaming Fixture"
                     subtitle="Streamed chunks merge into one bubble; reset replaces tentative text"
                     icon={<Ionicons name="pulse-outline" size={28} color="#007AFF" />}

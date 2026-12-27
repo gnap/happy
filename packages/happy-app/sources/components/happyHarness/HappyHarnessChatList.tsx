@@ -27,6 +27,7 @@ import {
 } from '@/utils/failureActions';
 import type { Session } from '@/sync/storageTypes';
 import type { AgentApiSessionState } from '@/sync/agentApi/store';
+import type { AgentApiSessionController } from '@/sync/agentApi/controller';
 import type { Message, UserTextMessage } from '@/sync/typesMessage';
 import {
     formatToolSectionDuration,
@@ -57,6 +58,8 @@ export const HappyHarnessChatList = React.memo((props: {
     state: AgentApiSessionState;
     /** The composer's selected model; a failure card offers Switch when it differs. */
     modelMode?: { key: string; name: string } | null;
+    /** The Agent API controller for this transcript; child screens pass their own. */
+    agentApiController?: AgentApiSessionController | null;
     /** Read a child agent's transcript; tool detail routes carry this query parameter. */
     subagentId?: string;
     /** The sub-agent screen owns its header/meta band; do not reserve a stack header again. */
@@ -206,6 +209,16 @@ export const HappyHarnessChatList = React.memo((props: {
 
     const retryFailure = React.useCallback(async (failure: FailureActionContext) => {
         const messageId = failure.resolutionId ?? failure.messageId;
+        const controller = props.agentApiController ?? sync.getAgentApiSession(props.session.id);
+        if (controller && controller.store.getState().availability === 'available') {
+            try {
+                await controller.retryFailedTurn(messageId);
+                return;
+            } catch {
+                // Fall back to the legacy session RPC: the action must still work if the new
+                // endpoint refused a message id from an older daemon projection.
+            }
+        }
         const retried = await retryFailedTurn(
             (sessionId, method, params) => sync.sessionRpc<unknown, unknown>(sessionId, method, params),
             props.session.id,
@@ -213,11 +226,28 @@ export const HappyHarnessChatList = React.memo((props: {
         );
         if (retried) return;
         await resendFailurePrompt(failure.prompt, { messageId, action: 'retried' });
-    }, [props.session.id, resendFailurePrompt]);
+    }, [props.session.id, props.agentApiController, resendFailurePrompt]);
 
     const switchFailure = React.useCallback(async (failure: FailureActionContext) => {
         const messageId = failure.resolutionId ?? failure.messageId;
         const target = failure.switchTarget;
+        const controller = props.agentApiController ?? sync.getAgentApiSession(props.session.id);
+        if (target && controller && controller.store.getState().availability === 'available') {
+            const providerId = target.providerId
+                ?? controller.store.getState().bootstrap?.mode?.providerId
+                ?? 'happy';
+            try {
+                await controller.switchAndContinue(
+                    messageId,
+                    providerId,
+                    target.code ?? target.modelId ?? target.label,
+                    target.label,
+                );
+                return;
+            } catch {
+                // Fall through to the legacy session RPC / prompt resend.
+            }
+        }
         if (target) {
             const switched = await switchAndContinue(
                 (sessionId, method, params) => sync.sessionRpc<unknown, unknown>(sessionId, method, params),
@@ -233,7 +263,7 @@ export const HappyHarnessChatList = React.memo((props: {
             action: 'switched',
             ...(model ? { model } : {}),
         });
-    }, [props.session.id, resendFailurePrompt]);
+    }, [props.session.id, props.agentApiController, resendFailurePrompt]);
 
     const newChatFailure = React.useCallback(async (failure: FailureActionContext) => {
         const messageId = failure.resolutionId ?? failure.messageId;
@@ -289,7 +319,8 @@ export const HappyHarnessChatList = React.memo((props: {
             && isFailureMessageText(item.message.event.message)
         ) {
             const prompt = failurePrompts.get(item.id) ?? null;
-            const resolutionId = item.id;
+            const eventMarker = item.message.id.indexOf(':event:');
+            const resolutionId = eventMarker > 0 ? item.message.id.slice(0, eventMarker) : item.message.id;
             const context: FailureActionContext = {
                 sessionId: props.session.id,
                 messageId: item.id,
@@ -315,6 +346,18 @@ export const HappyHarnessChatList = React.memo((props: {
                         onNewChat: actionKind === 'newChat' ? () => newChatFailure(context) : undefined,
                     }}
                 />
+            );
+        }
+        if (item.runId === 'pending') {
+            return (
+                <View testID="happy-harness-pending-message">
+                    <MessageView
+                        message={item.message}
+                        metadata={props.session.metadata}
+                        sessionId={props.session.id}
+                        getMessageById={getMessageById}
+                    />
+                </View>
             );
         }
         return (
@@ -350,12 +393,13 @@ export const HappyHarnessChatList = React.memo((props: {
                     key={question.id}
                     question={question}
                     sessionId={props.session.id}
+                    controller={props.agentApiController ?? sync.getAgentApiSession(props.session.id)}
                 />
             ))}
             <ChatFooter controlledByUser={props.session.agentState?.controlledByUser || false} />
             <View style={{ height: composerInset }} />
         </>
-    ), [liveRun, composerInset, props.session.agentState?.controlledByUser, props.state.bootstrap?.agent.updatedAt, pendingQuestions, props.session.id, liveLabel]);
+    ), [liveRun, composerInset, props.session.agentState?.controlledByUser, props.state.bootstrap?.agent.updatedAt, pendingQuestions, props.session.id, props.agentApiController, liveLabel]);
 
     const listFooter = React.useMemo(() => (
         props.hideTopSpacer

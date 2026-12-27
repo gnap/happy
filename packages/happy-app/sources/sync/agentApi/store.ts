@@ -3,6 +3,8 @@ import {
     type AgentWireAgent,
     type AgentWireBlock,
     type AgentWireBootstrap,
+    type AgentWireDraft,
+    type AgentWireDraftValue,
     type AgentWireEventEnvelope,
     type AgentWireKnownEvent,
     type AgentWireMessage,
@@ -25,6 +27,8 @@ export type AgentApiSessionState = {
     availability: AgentApiAvailability;
     bootstrap: AgentWireBootstrap | null;
     runs: AgentWireRun[];
+    /** User messages accepted by `send` but not yet taken by a run (queued/steering). */
+    pending: AgentWireMessage[];
     questions: Record<string, AgentWireQuestion>;
     loading: boolean;
     error: string | null;
@@ -38,6 +42,7 @@ export function createAgentApiInitialState(sessionId: string): AgentApiSessionSt
         availability: 'unknown',
         bootstrap: null,
         runs: [],
+        pending: [],
         questions: {},
         loading: false,
         error: null,
@@ -184,6 +189,55 @@ function applyDelta(
     };
 }
 
+function applyDraftSnapshot(state: AgentApiSessionState, draft: AgentWireDraft | null): AgentApiSessionState {
+    if (!state.bootstrap) return state;
+    const current = state.bootstrap.draft ?? null;
+    if (
+        draft && current
+        && typeof draft.updatedAt === 'number'
+        && typeof current.updatedAt === 'number'
+        && draft.updatedAt < current.updatedAt
+    ) {
+        return state;
+    }
+    return { ...state, bootstrap: { ...state.bootstrap, draft } };
+}
+
+function upsertPending(pending: AgentWireMessage[], message: AgentWireMessage): AgentWireMessage[] {
+    const index = pending.findIndex((item) => item.id === message.id);
+    if (index === -1) return [...pending, message];
+    const next = [...pending];
+    next[index] = { ...pending[index], ...message };
+    return next;
+}
+
+function removePending(pending: AgentWireMessage[], ids: ReadonlySet<string>): AgentWireMessage[] {
+    if (pending.length === 0) return pending;
+    const next = pending.filter((message) => !ids.has(message.id));
+    return next.length === pending.length ? pending : next;
+}
+
+function acceptPendingMessages(
+    state: AgentApiSessionState,
+    run: AgentWireRun,
+    accepted: readonly string[] | null | undefined,
+): AgentApiSessionState {
+    if (!accepted || accepted.length === 0) return state;
+    const acceptedSet = new Set(accepted);
+    const pending = removePending(state.pending, acceptedSet);
+    let runs = upsertRun(state.runs, run);
+    const target = runs.find((candidate) => candidate.id === run.id);
+    if (!target) return { ...state, pending, runs };
+    const existingIds = new Set((target.messages ?? []).map((message) => message.id));
+    const moved = state.pending
+        .filter((message) => acceptedSet.has(message.id) && !existingIds.has(message.id))
+        .map((message) => ({ ...message, status: 'accepted' as const, runId: run.id }));
+    if (moved.length > 0) {
+        runs = upsertRun(runs, { ...target, messages: [...(target.messages ?? []), ...moved] });
+    }
+    return { ...state, pending, runs };
+}
+
 function applyKnownEvent(
     state: AgentApiSessionState,
     event: AgentWireKnownEvent,
@@ -195,8 +249,22 @@ function applyKnownEvent(
         case 'message.partial': {
             if (!isMainAgentEvent(state, event.payload.agentId)) return { ...state, lastCursor: cursor };
             const { message, runId } = event.payload;
+            if (message.role === 'user' && message.status === 'pending' && !runId) {
+                const withoutRunRow = deleteMessage(state.runs, message.id);
+                return {
+                    ...state,
+                    runs: withoutRunRow,
+                    pending: upsertPending(state.pending, message),
+                    lastCursor: cursor,
+                };
+            }
             const nextMessage = (message.runId ?? runId) ? { ...message, ...(message.runId ? {} : { runId: runId ?? null }) } : message;
-            return { ...state, runs: upsertMessage(state.runs, nextMessage, runId), lastCursor: cursor };
+            return {
+                ...state,
+                runs: upsertMessage(state.runs, nextMessage, runId),
+                pending: removePending(state.pending, new Set([message.id])),
+                lastCursor: cursor,
+            };
         }
         case 'message.deleted':
             return { ...state, runs: deleteMessage(state.runs, event.payload.messageId), lastCursor: cursor };
@@ -208,6 +276,7 @@ function applyKnownEvent(
             const run = event.payload.run;
             const accepted = event.payload.acceptedMessageIds;
             let runs = upsertRun(state.runs, run);
+            const pendingLen = state.pending.length;
             if (accepted && accepted.length > 0) {
                 const acceptedSet = new Set(accepted);
                 const drained = new Set<string>();
@@ -233,7 +302,8 @@ function applyKnownEvent(
                     runs = upsertRun(runs, { ...target, messages: [...(target.messages ?? []), ...held] });
                 }
             }
-            return { ...state, runs, lastCursor: cursor };
+            const next = { ...state, runs, lastCursor: cursor };
+            return pendingLen > 0 ? acceptPendingMessages(next, run, accepted) : next;
         }
         case 'run.boundary': {
             if (!isMainAgentEvent(state, event.payload.agentId)) return { ...state, lastCursor: cursor };
@@ -241,7 +311,8 @@ function applyKnownEvent(
             if (event.payload.finishedRun) {
                 runs = upsertRun(runs, event.payload.finishedRun);
             }
-            return { ...state, runs, lastCursor: cursor };
+            const next = { ...state, runs, lastCursor: cursor };
+            return acceptPendingMessages(next, event.payload.startedRun, event.payload.acceptedMessageIds);
         }
         case 'run.finished':
             if (!isMainAgentEvent(state, event.payload.agentId)) return { ...state, lastCursor: cursor };
@@ -282,21 +353,23 @@ function applyKnownEvent(
             return { ...state, bootstrap: nextBootstrap, lastCursor: cursor };
         }
         case 'agent.context.updated':
-            if (!state.bootstrap) return { ...state, lastCursor: cursor };
+            if (!state.bootstrap || !isMainAgentEvent(state, event.payload.agentId)) {
+                return { ...state, lastCursor: cursor };
+            }
             return {
                 ...state,
                 bootstrap: { ...state.bootstrap, context: event.payload.context },
                 lastCursor: cursor,
             };
         case 'agent.draft.updated':
-            if (!state.bootstrap) return { ...state, lastCursor: cursor };
-            return {
-                ...state,
-                bootstrap: { ...state.bootstrap, draft: event.payload.draft ?? null },
-                lastCursor: cursor,
-            };
+            if (!state.bootstrap || !isMainAgentEvent(state, event.payload.agentId)) {
+                return { ...state, lastCursor: cursor };
+            }
+            return { ...applyDraftSnapshot(state, event.payload.draft ?? null), lastCursor: cursor };
         case 'agent.slash_commands.updated':
-            if (!state.bootstrap) return { ...state, lastCursor: cursor };
+            if (!state.bootstrap || !isMainAgentEvent(state, event.payload.agentId)) {
+                return { ...state, lastCursor: cursor };
+            }
             return {
                 ...state,
                 bootstrap: { ...state.bootstrap, slashCommands: event.payload.slashCommands },
@@ -364,6 +437,8 @@ export class AgentApiSessionStore {
     private state: AgentApiSessionState;
     private readonly listeners = new Set<() => void>();
     private readonly now: () => number;
+    private draftRevision = 0;
+    private localDraftAt = 0;
 
     constructor(private readonly options: AgentApiSessionStoreOptions) {
         this.state = createAgentApiInitialState(options.sessionId);
@@ -423,6 +498,7 @@ export class AgentApiSessionStore {
                 availability: 'available',
                 bootstrap,
                 runs: messages.runs,
+                pending: (bootstrap.pending ?? []).filter((message) => message.status === 'pending'),
                 questions,
                 loading: false,
                 error: null,
@@ -452,52 +528,175 @@ export class AgentApiSessionStore {
         }
     }
 
-    async send(body: AgentApiSendBody): Promise<void> {
+    async send(body: AgentApiSendBody): Promise<AgentWireMessage | null> {
         if (this.state.availability !== 'available') {
             throw new AgentApiError('Happy Harness Agent API is not available', 'unsupported');
         }
+        const optimisticId = typeof body.id === 'string' && body.id.length > 0
+            ? body.id
+            : `local-${this.now()}-${Math.random().toString(36).slice(2, 8)}`;
+        const optimistic: AgentWireMessage = {
+            id: optimisticId,
+            role: 'user',
+            createdAt: this.now(),
+            metadata: {},
+            content: this.contentBlocksForSend(body),
+            status: 'pending',
+            delivery: body.delivery === 'steer' ? 'steer' : 'queue',
+            mode: body.mode !== undefined && body.mode !== null && typeof body.mode === 'object'
+                ? body.mode as AgentWireMessage['mode']
+                : null,
+            runId: null,
+            profile: null,
+        } as AgentWireMessage;
+        const previousPending = this.state.pending;
+        this.setState({ ...this.state, pending: upsertPending(previousPending, optimistic) });
         try {
-            await this.options.client.send(this.options.sessionId, body);
+            const response = await this.options.client.send(this.options.sessionId, { ...body, id: optimisticId });
+            const accepted = response.message && response.message.role === 'user'
+                ? response.message
+                : optimistic;
+            this.setState({
+                ...this.state,
+                pending: upsertPending(this.state.pending, accepted),
+                error: null,
+            });
+            return accepted;
         } catch (error) {
-            this.markError(error);
+            // A refused send returns the pending bubble to nothing; the composer draft was
+            // already persisted separately, so the text remains recoverable.
+            this.setState({
+                ...this.state,
+                pending: removePending(this.state.pending, new Set([optimisticId])),
+            });
             throw error;
         }
+    }
+
+    private contentBlocksForSend(body: AgentApiSendBody): AgentWireBlock[] {
+        const blocks: AgentWireBlock[] = [];
+        const text = typeof body.text === 'string' ? body.text : '';
+        if (text.trim().length > 0) blocks.push({ type: 'text', text } as AgentWireBlock);
+        if (Array.isArray(body.content)) {
+            for (const raw of body.content) {
+                if (!raw || typeof raw !== 'object') continue;
+                const record = raw as Record<string, unknown>;
+                if (record.type === 'text' && typeof record.text === 'string' && record.text.trim().length > 0) {
+                    blocks.push({ type: 'text', text: record.text } as AgentWireBlock);
+                } else if (record.type === 'image' && typeof record.mimeType === 'string' && typeof record.data === 'string') {
+                    blocks.push({
+                        type: 'image',
+                        mimeType: record.mimeType,
+                        data: record.data,
+                        ...(typeof record.width === 'number' ? { width: record.width } : {}),
+                        ...(typeof record.height === 'number' ? { height: record.height } : {}),
+                    } as AgentWireBlock);
+                } else if (record.type === 'file' && typeof record.name === 'string' && typeof record.mimeType === 'string') {
+                    blocks.push({
+                        type: 'file',
+                        attachment: typeof record.attachment === 'string' ? record.attachment : record.name,
+                        name: record.name,
+                        mimeType: record.mimeType,
+                        ...(typeof record.size === 'number' ? { size: record.size } : {}),
+                    } as AgentWireBlock);
+                }
+            }
+        }
+        return blocks;
     }
 
     async answerQuestion(questionId: string, answers: Record<string, string[]>): Promise<void> {
         if (this.state.availability !== 'available') {
             throw new AgentApiError('Happy Harness Agent API is not available', 'unsupported');
         }
+        const response = await this.options.client.answerQuestion(this.options.sessionId, questionId, answers);
+        const existing = this.state.questions[questionId];
+        if (!existing) return;
+        const updated = response.question ?? {
+            ...existing,
+            status: 'answered',
+            answers,
+        };
+        this.setState({
+            ...this.state,
+            questions: { ...this.state.questions, [questionId]: updated },
+            error: null,
+        });
+    }
+
+    async saveDraft(draft: AgentWireDraftValue | null, updatedAt?: number): Promise<AgentWireDraft | null> {
+        if (this.state.availability !== 'available' || !this.state.bootstrap) {
+            throw new AgentApiError('Happy Harness Agent API is not available', 'unsupported');
+        }
+        const current = this.state.bootstrap.draft ?? null;
+        const at = updatedAt ?? Math.max(this.now(), (current?.updatedAt ?? 0) + 1, this.localDraftAt + 1);
+        this.localDraftAt = at;
+        const previous = current;
+        const optimistic: AgentWireDraft = { value: draft, updatedAt: at };
+        this.draftRevision += 1;
+        const revision = this.draftRevision;
+        this.setState({
+            ...this.state,
+            bootstrap: { ...this.state.bootstrap, draft: optimistic },
+        });
         try {
-            const response = await this.options.client.answerQuestion(this.options.sessionId, questionId, answers);
-            const existing = this.state.questions[questionId];
-            if (!existing) return;
-            const updated = response.question ?? {
-                ...existing,
-                status: 'answered',
-                answers,
-            };
-            this.setState({
-                ...this.state,
-                questions: { ...this.state.questions, [questionId]: updated },
-                error: null,
-            });
+            const response = await this.options.client.saveDraft(this.options.sessionId, draft, at);
+            if (revision === this.draftRevision && response.draft && this.state.bootstrap) {
+                const currentDraft = this.state.bootstrap.draft ?? null;
+                const responseAt = response.draft.updatedAt ?? at;
+                const currentAt = currentDraft?.updatedAt ?? at;
+                if (responseAt >= currentAt) {
+                    this.setState({
+                        ...this.state,
+                        bootstrap: { ...this.state.bootstrap, draft: response.draft },
+                    });
+                }
+            }
+            return response.draft ?? optimistic;
         } catch (error) {
-            this.markError(error);
+            if (revision === this.draftRevision && this.state.bootstrap) {
+                this.setState({
+                    ...this.state,
+                    bootstrap: { ...this.state.bootstrap, draft: previous },
+                });
+            }
             throw error;
         }
     }
 
-    async abort(): Promise<void> {
+    async abort(expectedRunId?: string): Promise<void> {
         if (this.state.availability !== 'available') {
             throw new AgentApiError('Happy Harness Agent API is not available', 'unsupported');
         }
-        try {
-            await this.options.client.abort(this.options.sessionId);
-        } catch (error) {
-            this.markError(error);
-            throw error;
+        await this.options.client.abort(
+            this.options.sessionId,
+            expectedRunId !== undefined ? { expectedRunId } : {},
+        );
+    }
+
+    async retryFailedTurn(messageId: string): Promise<void> {
+        if (this.state.availability !== 'available') {
+            throw new AgentApiError('Happy Harness Agent API is not available', 'unsupported');
         }
+        await this.options.client.retryFailedTurn(this.options.sessionId, messageId);
+    }
+
+    async switchAndContinue(messageId: string, providerId: string, modelId: string, modelLabel?: string): Promise<void> {
+        if (this.state.availability !== 'available') {
+            throw new AgentApiError('Happy Harness Agent API is not available', 'unsupported');
+        }
+        await this.options.client.switchAndContinue(this.options.sessionId, messageId, {
+            providerId,
+            modelId,
+            ...(modelLabel ? { model: modelLabel } : {}),
+        });
+    }
+
+    async compact(): Promise<void> {
+        if (this.state.availability !== 'available') {
+            throw new AgentApiError('Happy Harness Agent API is not available', 'unsupported');
+        }
+        await this.options.client.compact(this.options.sessionId);
     }
 
     applyEvent(envelope: AgentWireEventEnvelope): void {

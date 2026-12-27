@@ -291,6 +291,60 @@ describe('reduceAgentApiEvent', () => {
         expect(after.lastCursor).toBe('9');
         expect(after.runs).toBe(before.runs);
     });
+
+    it('keeps pending steering messages until a run accepts them and ignores stale drafts', () => {
+        let state: AgentApiSessionState = { ...createAgentApiInitialState('agent-1'), bootstrap: bootstrap() };
+        state = reduceAgentApiEvent(state, {
+            type: 'message.created',
+            cursor: '1',
+            payload: {
+                runId: null,
+                message: {
+                    id: 'steer-1',
+                    role: 'user',
+                    createdAt: 100,
+                    metadata: {},
+                    content: [{ type: 'text', text: 'change plan' }],
+                    status: 'pending',
+                    delivery: 'steer',
+                    mode,
+                    runId: null,
+                },
+            },
+        });
+        expect(state.pending).toHaveLength(1);
+        expect(state.runs).toEqual([]);
+        state = reduceAgentApiEvent(state, {
+            type: 'run.started',
+            cursor: '2',
+            payload: { run: run('turn:t1'), acceptedMessageIds: ['steer-1'] },
+        });
+        expect(state.pending).toEqual([]);
+        expect(state.runs[0]!.messages?.[0]).toMatchObject({ id: 'steer-1', status: 'accepted', runId: 'turn:t1' });
+
+        state = reduceAgentApiEvent(state, {
+            type: 'agent.draft.updated',
+            cursor: '3',
+            payload: { agentId: 'agent-1', draft: { value: { text: 'newer', ...mode }, updatedAt: 200 } },
+        });
+        expect(state.bootstrap!.draft?.value?.text).toBe('newer');
+        state = reduceAgentApiEvent(state, {
+            type: 'agent.draft.updated',
+            cursor: '4',
+            payload: { agentId: 'agent-1', draft: { value: { text: 'stale', ...mode }, updatedAt: 100 } },
+        });
+        expect(state.bootstrap!.draft?.value?.text).toBe('newer');
+        // A child's context/draft never replaces the main composer state.
+        state = reduceAgentApiEvent(state, {
+            type: 'agent.context.updated',
+            cursor: '5',
+            payload: {
+                agentId: 'child-1',
+                context: { approximate: true, contextTokens: 1, contextWindow: null, modelId: 'm', providerId: 'p' },
+            },
+        });
+        expect(state.bootstrap!.context).toBeNull();
+    });
 });
 
 describe('AgentApiSessionStore', () => {
@@ -331,8 +385,8 @@ describe('AgentApiSessionStore', () => {
             if (url.endsWith('/v0/health')) return new Response(JSON.stringify({ ready: true, capabilities: {} }), { status: 200 });
             if (url.endsWith('/bootstrap')) return new Response(JSON.stringify({ ...bootstrap(), questions: [pending] }), { status: 200 });
             if (url.endsWith('/messages?limit=50')) return new Response(JSON.stringify({ runs: [], hasMore: false }), { status: 200 });
-            if (url.endsWith('/question')) {
-                expect(JSON.parse(String(init?.body))).toEqual({ questionId: 'q1', answers: { q0: ['Steve'] } });
+            if (url.endsWith('/question/q1/answer')) {
+                expect(JSON.parse(String(init?.body))).toEqual({ answers: { q0: ['Steve'] } });
                 return new Response(JSON.stringify({
                     question: { ...pending, status: 'answered', answers: { q0: ['Steve'] } },
                 }), { status: 200 });
@@ -368,5 +422,64 @@ describe('AgentApiSessionStore', () => {
         expect(store.getState().runs.map((item) => item.id)).toEqual(['turn:t2']);
         expect(listener).toHaveBeenCalledTimes(1);
         expect(store.getState().lastCursor).toBe('8');
+    });
+
+    it('sends optimistically, persists drafts, and keeps API failures from hiding the session', async () => {
+        const calls: Array<{ url: string; method: string; body: unknown }> = [];
+        const fetchImpl = vi.fn(async (url: string, init?: RequestInit) => {
+            const body = init?.body ? JSON.parse(String(init.body)) : undefined;
+            calls.push({ url, method: init?.method ?? 'GET', body });
+            if (url.endsWith('/v0/health')) return new Response(JSON.stringify({ ready: true, capabilities: {} }), { status: 200 });
+            if (url.endsWith('/bootstrap')) return new Response(JSON.stringify(bootstrap()), { status: 200 });
+            if (url.endsWith('/messages?limit=50')) return new Response(JSON.stringify({ runs: [], hasMore: false, cursor: '1' }), { status: 200 });
+            if (url.endsWith('/send')) {
+                return new Response(JSON.stringify({
+                    message: {
+                        id: body.id,
+                        role: 'user',
+                        createdAt: 10,
+                        metadata: {},
+                        content: [{ type: 'text', text: 'hello' }],
+                        status: 'pending',
+                        delivery: 'steer',
+                        mode,
+                        runId: null,
+                    },
+                    cursor: '2',
+                }), { status: 200 });
+            }
+            if (url.endsWith('/draft')) {
+                return new Response(JSON.stringify({ draft: { value: body.draft, updatedAt: body.updatedAt } }), { status: 200 });
+            }
+            if (url.endsWith('/abort')) return new Response('{}', { status: 502 });
+            return new Response('{}', { status: 404 });
+        });
+        const store = makeStore(fetchImpl as unknown as (url: string, init?: RequestInit) => Promise<Response>);
+        await store.initialize();
+        const sent = await store.send({ id: 'local-1', text: 'hello', delivery: 'steer', mode });
+        expect(sent?.id).toBe('local-1');
+        expect(store.getState().pending[0]).toMatchObject({ id: 'local-1', delivery: 'steer' });
+        expect(calls.find((call) => call.url.endsWith('/send'))?.body).toMatchObject({ id: 'local-1', text: 'hello' });
+
+        const draft = await store.saveDraft({ ...mode, text: 'half typed' }, 500);
+        expect(draft?.value?.text).toBe('half typed');
+        expect(store.getState().bootstrap?.draft?.value?.text).toBe('half typed');
+        // A failed action must not flip an available session to unavailable.
+        await expect(store.abort()).rejects.toBeTruthy();
+        expect(store.getState().availability).toBe('available');
+    });
+
+    it('rolls back the optimistic pending bubble when a send is refused', async () => {
+        const fetchImpl = vi.fn(async (url: string) => {
+            if (url.endsWith('/v0/health')) return new Response(JSON.stringify({ ready: true, capabilities: {} }), { status: 200 });
+            if (url.endsWith('/bootstrap')) return new Response(JSON.stringify(bootstrap()), { status: 200 });
+            if (url.endsWith('/messages?limit=50')) return new Response(JSON.stringify({ runs: [], hasMore: false }), { status: 200 });
+            return new Response(JSON.stringify({ error: 'refused' }), { status: 400 });
+        });
+        const store = makeStore(fetchImpl as unknown as (url: string, init?: RequestInit) => Promise<Response>);
+        await store.initialize();
+        await expect(store.send({ id: 'local-2', text: 'no', delivery: 'steer', mode })).rejects.toBeTruthy();
+        expect(store.getState().pending).toEqual([]);
+        expect(store.getState().availability).toBe('available');
     });
 });

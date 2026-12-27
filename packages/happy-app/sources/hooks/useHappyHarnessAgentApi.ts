@@ -25,11 +25,11 @@ export function useHappyHarnessAgentApiState(sessionId: string): AgentApiSession
  * Subscribe to one child agent's Agent API store for the sub-agent transcript screen.
  * The controller reuses the parent session path with `?subagent=...` and filters child events.
  */
-export function useHappyHarnessSubagentAgentApiState(
+export function useHappyHarnessSubagentAgentApi(
     sessionId: string | undefined,
     subagentId: string | undefined,
     enabled: boolean,
-): AgentApiSessionState | null {
+): { controller: AgentApiSessionController | null; state: AgentApiSessionState | null } {
     const [controller, setController] = React.useState<AgentApiSessionController | null>(null);
     const [, setTick] = React.useState(0);
     React.useEffect(() => {
@@ -48,5 +48,13 @@ export function useHappyHarnessSubagentAgentApiState(
             setController((current) => current === next ? null : current);
         };
     }, [sessionId, subagentId, enabled]);
-    return controller?.store.getState() ?? null;
+    return { controller, state: controller?.store.getState() ?? null };
+}
+
+export function useHappyHarnessSubagentAgentApiState(
+    sessionId: string | undefined,
+    subagentId: string | undefined,
+    enabled: boolean,
+): AgentApiSessionState | null {
+    return useHappyHarnessSubagentAgentApi(sessionId, subagentId, enabled).state;
 }

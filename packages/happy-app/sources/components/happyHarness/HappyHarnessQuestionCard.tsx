@@ -4,6 +4,7 @@ import { Ionicons } from '@expo/vector-icons';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import type { AgentWireQuestion } from '@slopus/happy-wire';
 import { sync } from '@/sync/sync';
+import type { AgentApiSessionController } from '@/sync/agentApi/controller';
 import { storage } from '@/sync/storage';
 import { Typography } from '@/constants/Typography';
 import { t } from '@/text';
@@ -29,6 +30,8 @@ function questionOptionLabel(label: string, isPermission: boolean): string {
 export const HappyHarnessQuestionCard = React.memo(function HappyHarnessQuestionCard(props: {
     question: AgentWireQuestion;
     sessionId: string;
+    /** The controller for the agent that owns this question (main or a child transcript). */
+    controller?: AgentApiSessionController | null;
 }) {
     const { theme } = useUnistyles();
     const [selected, setSelected] = React.useState<Record<string, string[]>>(() => {
@@ -76,7 +79,7 @@ export const HappyHarnessQuestionCard = React.memo(function HappyHarnessQuestion
             answers[prompt.id] = chosen;
         }
         try {
-            const controller = sync.getAgentApiSession(props.sessionId);
+            const controller = props.controller ?? sync.getAgentApiSession(props.sessionId);
             if (!controller) throw new Error('Agent API session is not available');
             await controller.answerQuestion(props.question.id, answers);
             if (isPermission) {
@@ -92,7 +95,7 @@ export const HappyHarnessQuestionCard = React.memo(function HappyHarnessQuestion
         } finally {
             setSubmitting(false);
         }
-    }, [pending, allAnswered, submitting, props.question, props.sessionId, selected, freeText, isPermission]);
+    }, [pending, allAnswered, submitting, props.question, props.sessionId, props.controller, selected, freeText, isPermission]);
 
     if (!pending && !answered) return null;
 
@@ -112,6 +115,11 @@ export const HappyHarnessQuestionCard = React.memo(function HappyHarnessQuestion
                 </Text>
                 {submitting && <ActivityIndicator size="small" color={theme.colors.textSecondary} />}
             </View>
+            {props.question.context ? (
+                <Text testID="happy-harness-question-context" style={[styles.context, { color: theme.colors.textSecondary }]}>
+                    {props.question.context}
+                </Text>
+            ) : null}
             {props.question.questions.map((prompt) => {
                 const options = prompt.options ?? [];
                 const chosen = selected[prompt.id] ?? [];
@@ -232,6 +240,11 @@ const styles = StyleSheet.create((theme) => ({
         fontSize: 12,
         lineHeight: 16,
         ...Typography.ui('medium'),
+    },
+    context: {
+        fontSize: 13,
+        lineHeight: 18,
+        ...Typography.ui('regular'),
     },
     prompt: {
         gap: 6,

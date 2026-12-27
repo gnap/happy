@@ -1602,6 +1602,26 @@ test('Happy Harness transcript renders a pending tool permission question card',
     await screenshot(page, 'happy-harness-permission');
 });
 
+test('Happy Harness child transcript shows pending steering and accepts a follow-up', async ({ context, page }) => {
+    await seedIsolatedAuth(context);
+    await page.goto('/dev/happy-harness-subagent');
+    await expect(page.getByTestId('happy-harness-subagent-fixture')).toBeVisible({ timeout: 60_000 });
+    await expect(page.getByTestId('happy-harness-transcript')).toBeVisible();
+    await expect(page.getByTestId('happy-harness-pending-message')).toContainText('Also check the eviction path before you answer.');
+    await expect(page.getByTestId('subagent-composer')).toBeVisible();
+    await expect(page.getByTestId('subagent-composer-stop')).toBeVisible();
+    await page.getByTestId('subagent-composer-input').fill('Summarize the eviction path when you are done.');
+    await page.getByTestId('subagent-composer-send').click();
+    await expect(page.getByTestId('happy-harness-pending-message').filter({ hasText: 'Summarize the eviction path when you are done.' })).toBeVisible();
+    await expect(page.getByTestId('subagent-composer-input')).toHaveValue('');
+    await screenshot(page, 'happy-harness-subagent');
+    await page.getByTestId('subagent-composer-stop').click();
+    await expect(page.getByTestId('subagent-composer-stop')).toBeHidden();
+    await page.getByTestId('subagent-composer-input').fill('One more follow-up after the stop.');
+    await page.getByTestId('subagent-composer-send').click();
+    await expect(page.getByTestId('subagent-composer-stop')).toBeVisible();
+});
+
 test('the isolated context can open a dev page', async ({ context, page }) => {
     await seedIsolatedAuth(context);
     await page.goto('/dev/timeline-demo');

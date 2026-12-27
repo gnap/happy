@@ -472,7 +472,8 @@ export async function sessionAbort(sessionId: string): Promise<void> {
     const controller = sync.getAgentApiSession(sessionId);
     if (controller && controller.store.getState().availability === 'available') {
         try {
-            await controller.abort();
+            const running = controller.store.getState().runs.find((run) => run.status === 'running');
+            await controller.abort(running?.id);
             return;
         } catch {
             // Fall through to the legacy channel: the stop action must still work if the new

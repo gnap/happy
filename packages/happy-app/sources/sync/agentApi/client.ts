@@ -1,13 +1,20 @@
 import {
     agentWireBootstrapSchema,
+    agentWireDraftSchema,
     agentWireEventEnvelopeSchema,
     agentWireHealthSchema,
     agentWireMessagesResponseSchema,
+    agentWireModeSchema,
     agentWireQuestionSchema,
+    agentWireSendResponseSchema,
     type AgentWireBootstrap,
+    type AgentWireDraft,
+    type AgentWireDraftValue,
     type AgentWireEventEnvelope,
     type AgentWireHealth,
     type AgentWireMessagesResponse,
+    type AgentWireMode,
+    type AgentWireSendResponse,
 } from '@slopus/happy-wire';
 import { z } from 'zod';
 import { isAgentWireUnsupportedStatus } from '../lan/agentwire';
@@ -68,11 +75,17 @@ export type AgentApiSendBody = {
 };
 
 const okObjectSchema = z.object({}).passthrough();
-const agentApiSendResponseSchema = z.object({
-    message: z.unknown().optional(),
-}).passthrough();
 const agentApiQuestionResponseSchema = z.object({
     question: agentWireQuestionSchema.optional(),
+}).passthrough();
+const agentApiDraftResponseSchema = z.object({
+    draft: agentWireDraftSchema.nullable(),
+}).passthrough();
+const agentApiModeResponseSchema = z.object({
+    mode: agentWireModeSchema.nullable(),
+}).passthrough();
+const agentApiPendingQuestionResponseSchema = z.object({
+    question: agentWireQuestionSchema.nullable(),
 }).passthrough();
 
 export function agentApiUrl(baseUrl: string, path: string): string {
@@ -229,35 +242,135 @@ export class HappyAgentApiClient {
         );
     }
 
-    async send(agentId: string, body: AgentApiSendBody): Promise<z.infer<typeof agentApiSendResponseSchema>> {
+    async send(agentId: string, body: AgentApiSendBody): Promise<AgentWireSendResponse> {
         return await requestJson(
             this.options,
-            agentApiAgentPath(agentId, 'send'),
+            this.withSubagent(agentApiAgentPath(agentId, 'send')),
             { method: 'POST', body: JSON.stringify(body) },
-            agentApiSendResponseSchema,
+            agentWireSendResponseSchema as unknown as z.ZodType<AgentWireSendResponse>,
         );
     }
 
+    /**
+     * Answers a question through the official nested route. A daemon from before that route
+     * (404/405 on this path) is retried once on the flat compatibility route the previous App
+     * builds used; a real resolved-away question fails both and surfaces its own error.
+     */
     async answerQuestion(
         agentId: string,
         questionId: string,
         answers: Record<string, string[]>,
     ): Promise<z.infer<typeof agentApiQuestionResponseSchema>> {
+        try {
+            return await requestJson(
+                this.options,
+                this.withSubagent(agentApiAgentPath(agentId, `question/${encodeURIComponent(questionId)}/answer`)),
+                {
+                    method: 'POST',
+                    body: JSON.stringify({ answers }),
+                },
+                agentApiQuestionResponseSchema,
+            );
+        } catch (error) {
+            if (!(error instanceof AgentApiError) || (error.status !== 404 && error.status !== 405)) {
+                throw error;
+            }
+            return await requestJson(
+                this.options,
+                this.withSubagent(agentApiAgentPath(agentId, 'question')),
+                {
+                    method: 'POST',
+                    body: JSON.stringify({ questionId, answers }),
+                },
+                agentApiQuestionResponseSchema,
+            );
+        }
+    }
+
+    async getPendingQuestion(agentId: string): Promise<z.infer<typeof agentApiPendingQuestionResponseSchema>> {
         return await requestJson(
             this.options,
-            agentApiAgentPath(agentId, 'question'),
-            {
-                method: 'POST',
-                body: JSON.stringify({ questionId, answers }),
-            },
-            agentApiQuestionResponseSchema,
+            this.withSubagent(agentApiAgentPath(agentId, 'question')),
+            { method: 'GET' },
+            agentApiPendingQuestionResponseSchema,
         );
     }
 
-    async abort(agentId: string): Promise<Record<string, unknown>> {
+    async abort(agentId: string, options: { expectedRunId?: string } = {}): Promise<Record<string, unknown>> {
         return await requestJson(
             this.options,
-            agentApiAgentPath(agentId, 'abort'),
+            this.withSubagent(agentApiAgentPath(agentId, 'abort')),
+            {
+                method: 'POST',
+                body: JSON.stringify(options.expectedRunId ? { expectedRunId: options.expectedRunId } : {}),
+            },
+            okObjectSchema,
+        );
+    }
+
+    async getDraft(agentId: string): Promise<{ draft: AgentWireDraft | null }> {
+        return await requestJson(
+            this.options,
+            this.withSubagent(agentApiAgentPath(agentId, 'draft')),
+            { method: 'GET' },
+            agentApiDraftResponseSchema as unknown as z.ZodType<{ draft: AgentWireDraft | null }>,
+        );
+    }
+
+    async saveDraft(
+        agentId: string,
+        draft: AgentWireDraftValue | null,
+        updatedAt?: number,
+    ): Promise<{ draft: AgentWireDraft | null }> {
+        return await requestJson(
+            this.options,
+            this.withSubagent(agentApiAgentPath(agentId, 'draft')),
+            {
+                method: 'PUT',
+                body: JSON.stringify({
+                    draft,
+                    ...(updatedAt !== undefined ? { updatedAt } : {}),
+                }),
+            },
+            agentApiDraftResponseSchema as unknown as z.ZodType<{ draft: AgentWireDraft | null }>,
+        );
+    }
+
+    async getMode(agentId: string): Promise<{ mode: AgentWireMode | null }> {
+        return await requestJson(
+            this.options,
+            this.withSubagent(agentApiAgentPath(agentId, 'mode')),
+            { method: 'GET' },
+            agentApiModeResponseSchema as unknown as z.ZodType<{ mode: AgentWireMode | null }>,
+        );
+    }
+
+    async retryFailedTurn(agentId: string, messageId: string): Promise<Record<string, unknown>> {
+        return await requestJson(
+            this.options,
+            this.withSubagent(agentApiAgentPath(agentId, `messages/${encodeURIComponent(messageId)}/retry`)),
+            { method: 'POST', body: JSON.stringify({}) },
+            okObjectSchema,
+        );
+    }
+
+    async switchAndContinue(
+        agentId: string,
+        messageId: string,
+        switchTo: { providerId: string; modelId: string; model?: string },
+    ): Promise<Record<string, unknown>> {
+        return await requestJson(
+            this.options,
+            this.withSubagent(agentApiAgentPath(agentId, `messages/${encodeURIComponent(messageId)}/switch`)),
+            { method: 'POST', body: JSON.stringify(switchTo) },
+            okObjectSchema,
+        );
+    }
+
+    async compact(agentId: string): Promise<Record<string, unknown>> {
+        return await requestJson(
+            this.options,
+            this.withSubagent(agentApiAgentPath(agentId, 'compact')),
             { method: 'POST', body: JSON.stringify({}) },
             okObjectSchema,
         );

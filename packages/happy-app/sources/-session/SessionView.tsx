@@ -23,6 +23,7 @@ import { EmptyMessages } from '@/components/EmptyMessages';
 import { VoiceAssistantStatusBar } from '@/components/VoiceAssistantStatusBar';
 import { useDraft } from '@/hooks/useDraft';
 import { useHappyHarnessAgentApiState } from '@/hooks/useHappyHarnessAgentApi';
+import { useHappyHarnessDraftSync } from '@/hooks/useHappyHarnessDraft';
 import { useActivityRailVisible } from '@/hooks/useActivityRail';
 import { useStartSiblingSession } from '@/hooks/useStartSiblingSession';
 import { useArchiveCheckoutTab } from '@/hooks/useArchiveCheckoutTab';
@@ -35,6 +36,8 @@ import { useSession } from '@/sync/storage';
 import { Session } from '@/sync/storageTypes';
 import { sync } from '@/sync/sync';
 import { getProfileEnvironmentVariables } from '@/sync/settings';
+import { permissionModeToAgentWire } from '@/sync/messageMeta';
+import type { AgentWireDraftValue } from '@slopus/happy-wire';
 import { getBuiltInProfile } from '@/sync/profileUtils';
 import { t } from '@/text';
 import { useImagePicker } from '@/hooks/useImagePicker';
@@ -737,6 +740,7 @@ function SessionViewLoaded({ sessionId, session, activityInRail, onOpenActivity,
         && !hasLegacyHarnessInteraction;
     const happyHarnessMessageCount = useHappyHarnessTranscript
         ? (happyHarnessAgentApi?.runs ?? []).reduce((count, run) => count + (run.messages?.length ?? 0), 0)
+            + (happyHarnessAgentApi?.pending?.length ?? 0)
         : 0;
     const profiles = useSetting('profiles');
     const happyAgentProfileEnv = React.useMemo(() => {
@@ -850,8 +854,69 @@ function SessionViewLoaded({ sessionId, session, activityInRail, onOpenActivity,
     ]);
     const alwaysShowContextSize = useSetting('alwaysShowContextSize');
 
-    // Use draft hook for auto-saving message drafts
-    const { clearDraft } = useDraft(sessionId, message, setMessage);
+    const happyHarnessAgentApiController = useHappyHarnessTranscript
+        ? sync.getAgentApiSession(sessionId) ?? null
+        : null;
+    const happyHarnessDraftMode = React.useMemo(() => {
+        const draft = happyHarnessAgentApi?.bootstrap?.draft?.value ?? null;
+        const applied = happyHarnessAgentApi?.bootstrap?.mode ?? null;
+        return {
+            providerId: draft?.providerId ?? applied?.providerId ?? 'happy',
+            modelId: modelMode?.key ?? session.modelMode ?? draft?.modelId ?? applied?.modelId ?? '',
+            effort: thinkingLevel ?? draft?.effort ?? applied?.effort ?? '',
+            serviceTier: (session as { serviceTier?: string | null }).serviceTier
+                ?? draft?.serviceTier
+                ?? applied?.serviceTier
+                ?? null,
+            permissionMode: permissionModeToAgentWire(permissionMode?.key ?? session.permissionMode),
+        };
+    }, [
+        happyHarnessAgentApi?.bootstrap?.draft?.value,
+        happyHarnessAgentApi?.bootstrap?.mode,
+        modelMode?.key,
+        session.modelMode,
+        session,
+        thinkingLevel,
+        permissionMode?.key,
+        session.permissionMode,
+    ]);
+    const applyRemoteHappyHarnessDraftMode = React.useCallback((remote: AgentWireDraftValue) => {
+        const remotePermission = remote.permissionMode === 'read_only'
+            ? 'plan'
+            : remote.permissionMode === 'workspace_write'
+                ? 'acceptEdits'
+                : remote.permissionMode === 'full_access'
+                    ? 'bypassPermissions'
+                    : 'default';
+        storage.getState().updateSessionPermissionMode(sessionId, remotePermission);
+        if (remote.modelId && availableModels.some((candidate) => candidate.key === remote.modelId)) {
+            storage.getState().updateSessionModelMode(sessionId, remote.modelId);
+        }
+        if (remote.effort && (!availableEffortLevels || availableEffortLevels.includes(remote.effort))) {
+            storage.getState().updateSessionThinkingLevel(sessionId, remote.effort);
+        }
+    }, [sessionId, availableModels, availableEffortLevels]);
+    const draftSync = useHappyHarnessDraftSync({
+        sessionId,
+        enabled: useHappyHarnessTranscript,
+        controller: happyHarnessAgentApiController,
+        state: happyHarnessAgentApi,
+        value: message,
+        onChangeText: setMessage,
+        mode: happyHarnessDraftMode,
+        onRemoteMode: applyRemoteHappyHarnessDraftMode,
+    });
+    const markHappyHarnessDraftEdit = draftSync.markLocalEdit;
+    const handleMessageChange = React.useCallback((text: string) => {
+        if (useHappyHarnessTranscript) markHappyHarnessDraftEdit();
+        setMessage(text);
+    }, [useHappyHarnessTranscript, markHappyHarnessDraftEdit]);
+
+    // Use draft hook for auto-saving message drafts. The Agent API owns the draft when the Happy
+    // Harness session is on the new path, so the local cache only restores legacy sessions.
+    const { clearDraft } = useDraft(sessionId, message, handleMessageChange, {
+        restore: !useHappyHarnessTranscript,
+    });
 
     // Handle dismissing CLI version warning
     const handleDismissCliWarning = React.useCallback(() => {
@@ -865,25 +930,30 @@ function SessionViewLoaded({ sessionId, session, activityInRail, onOpenActivity,
         }
     }, [machineId, cliVersion, acknowledgedCliVersions]);
 
-    // Function to update permission mode
+    // Function to update permission mode; Happy Harness also persists the selected mode on the
+    // shared composer draft so another device sees it before the next message is sent.
     const updatePermissionMode = React.useCallback((mode: PermissionMode) => {
+        if (useHappyHarnessTranscript) markHappyHarnessDraftEdit();
         storage.getState().updateSessionPermissionMode(sessionId, mode.key);
-    }, [sessionId]);
+    }, [sessionId, useHappyHarnessTranscript, markHappyHarnessDraftEdit]);
 
     const updateModelMode = React.useCallback((mode: ModelMode) => {
+        if (useHappyHarnessTranscript) markHappyHarnessDraftEdit();
         storage.getState().updateSessionModelMode(sessionId, mode.key);
-    }, [sessionId]);
+    }, [sessionId, useHappyHarnessTranscript, markHappyHarnessDraftEdit]);
 
     const updateMaxMode = React.useCallback((enabled: boolean) => {
         storage.getState().updateSessionMaxMode(sessionId, enabled);
     }, [sessionId]);
 
     const updateThinkingLevel = React.useCallback((level: string | null) => {
+        if (useHappyHarnessTranscript) markHappyHarnessDraftEdit();
         storage.getState().updateSessionThinkingLevel(sessionId, level);
-    }, [sessionId]);
+    }, [sessionId, useHappyHarnessTranscript, markHappyHarnessDraftEdit]);
     const updateServiceTier = React.useCallback((tier: string | null) => {
+        if (useHappyHarnessTranscript) markHappyHarnessDraftEdit();
         storage.getState().updateSessionServiceTier(sessionId, tier);
-    }, [sessionId]);
+    }, [sessionId, useHappyHarnessTranscript, markHappyHarnessDraftEdit]);
 
     const sessionProfileId = session.profileId ?? null;
     const updateProfileId = React.useCallback((profileId: string | null) => {
@@ -924,7 +994,7 @@ function SessionViewLoaded({ sessionId, session, activityInRail, onOpenActivity,
     );
 
     const hasTranscriptContent = useHappyHarnessTranscript
-        ? happyHarnessMessageCount > 0
+        ? happyHarnessMessageCount > 0 || (happyHarnessAgentApi?.pending?.length ?? 0) > 0
         : messages.length > 0;
     let content = (
         <>
@@ -933,6 +1003,7 @@ function SessionViewLoaded({ sessionId, session, activityInRail, onOpenActivity,
                     <HappyHarnessChatList
                         session={session}
                         state={happyHarnessAgentApi}
+                        agentApiController={happyHarnessAgentApiController}
                         modelMode={modelMode}
                         onScrollOffset={onScrollOffset}
                         topExtra={topExtra}
@@ -978,7 +1049,7 @@ function SessionViewLoaded({ sessionId, session, activityInRail, onOpenActivity,
             desktopState={desktopState}
             placeholder={t('session.inputPlaceholder')}
             value={message}
-            onChangeText={setMessage}
+            onChangeText={handleMessageChange}
             sessionId={sessionId}
             permissionMode={permissionMode}
             onPermissionModeChange={canChangePermission ? updatePermissionMode : undefined}
@@ -1035,18 +1106,35 @@ function SessionViewLoaded({ sessionId, session, activityInRail, onOpenActivity,
             })()}
             onSend={() => {
                 if (message.trim() || attachments.length > 0) {
+                    const sentText = message;
+                    const sentAttachments = attachments;
+                    if (useHappyHarnessTranscript) markHappyHarnessDraftEdit();
                     setMessage('');
                     setAttachments([]);
                     clearDraft();
-                    sync.sendMessage(sessionId, message, undefined, undefined, attachments.length > 0 ? attachments.map(a => ({
+                    void sync.sendMessage(sessionId, sentText, undefined, undefined, sentAttachments.length > 0 ? sentAttachments.map(a => ({
                         name: a.name,
                         size: a.size,
                         mimeType: a.mimeType,
                         data: a.data,
                         width: a.width,
                         height: a.height,
-                    })) : undefined);
-                    trackMessageSent();
+                    })) : undefined).then((sent) => {
+                        if (sent) {
+                            trackMessageSent();
+                            return;
+                        }
+                        // A refused send gets its text and attachments back, unless the composer
+                        // has already moved on to a new message.
+                        if (useHappyHarnessTranscript) markHappyHarnessDraftEdit();
+                        setMessage((current) => current.length === 0 ? sentText : current);
+                        setAttachments((current) => current.length === 0 ? sentAttachments : current);
+                    }).catch((error) => {
+                        log.log(`chat send handler failed: ${error instanceof Error ? error.message : String(error)}`);
+                        if (useHappyHarnessTranscript) markHappyHarnessDraftEdit();
+                        setMessage((current) => current.length === 0 ? sentText : current);
+                        setAttachments((current) => current.length === 0 ? sentAttachments : current);
+                    });
                 }
             }}
             onAttach={async () => {

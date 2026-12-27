@@ -1,5 +1,6 @@
 import * as React from 'react';
 import { ActivityIndicator, FlatList, Pressable, View } from 'react-native';
+import { randomUUID } from 'expo-crypto';
 import { Stack, useFocusEffect, useLocalSearchParams } from 'expo-router';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
@@ -17,7 +18,8 @@ import type { Message } from '@/sync/typesMessage';
 import type { LanSessionRead } from '@/sync/lan/sessionChannel';
 import { useElapsedTime } from '@/hooks/useElapsedTime';
 import { HappyHarnessChatList } from '@/components/happyHarness/HappyHarnessChatList';
-import { useHappyHarnessSubagentAgentApiState } from '@/hooks/useHappyHarnessAgentApi';
+import { HappyHarnessSubagentComposer } from '@/components/happyHarness/HappyHarnessSubagentComposer';
+import { useHappyHarnessSubagentAgentApi } from '@/hooks/useHappyHarnessAgentApi';
 import { useSubagentStreams } from '@/hooks/useSubagentStreams';
 import {
     findSubagentPrompt,
@@ -50,11 +52,52 @@ export default React.memo(() => {
     const { id: sessionId, subagentId } = useLocalSearchParams<{ id: string; subagentId: string }>();
     const session = useSession(sessionId);
     const { messages: parentMessages } = useSessionMessages(sessionId);
-    const subagentAgentApi = useHappyHarnessSubagentAgentApiState(
+    const {
+        controller: subagentController,
+        state: subagentAgentApi,
+    } = useHappyHarnessSubagentAgentApi(
         sessionId,
         subagentId,
         !!session && session.metadata?.flavor === 'happy-agent',
     );
+    const [subagentDraft, setSubagentDraft] = React.useState('');
+    const [subagentSending, setSubagentSending] = React.useState(false);
+    const [subagentSendError, setSubagentSendError] = React.useState<string | null>(null);
+    const subagentCanCollaborate = subagentAgentApi?.availability === 'available'
+        && subagentAgentApi.bootstrap !== null
+        && subagentAgentApi.bootstrap.agent.canSendMessages === true
+        && subagentController !== null;
+    const subagentWorking = subagentAgentApi?.bootstrap?.agent.status === 'working'
+        || subagentAgentApi?.runs.some((run) => run.status === 'running') === true;
+    const sendSubagentDraft = React.useCallback(async () => {
+        const text = subagentDraft.trim();
+        if (!subagentController || !text || subagentSending) return;
+        setSubagentSending(true);
+        setSubagentSendError(null);
+        const mode = subagentAgentApi?.bootstrap?.mode ?? null;
+        setSubagentDraft('');
+        try {
+            await subagentController.send({
+                id: randomUUID(),
+                text,
+                delivery: 'steer',
+                ...(mode ? { mode } : {}),
+            });
+        } catch (error) {
+            setSubagentDraft(text);
+            setSubagentSendError(error instanceof Error ? error.message : String(error));
+        } finally {
+            setSubagentSending(false);
+        }
+    }, [subagentController, subagentDraft, subagentSending, subagentAgentApi?.bootstrap?.mode]);
+    const abortSubagent = React.useCallback(async () => {
+        if (!subagentController) return;
+        try {
+            await subagentController.abort();
+        } catch (error) {
+            setSubagentSendError(error instanceof Error ? error.message : String(error));
+        }
+    }, [subagentController]);
     const { theme } = useUnistyles();
     const insets = useSafeAreaInsets();
     const records = session?.agentState?.subagents;
@@ -251,6 +294,7 @@ export default React.memo(() => {
             <HappyHarnessChatList
                 session={session}
                 state={subagentAgentApi}
+                agentApiController={subagentController}
                 subagentId={subagentId}
                 hideTopSpacer
             />
@@ -316,13 +360,26 @@ export default React.memo(() => {
             <View testID="subagent-chat" style={stylesheet.root}>
                 <SubagentMetaBand info={info} prompt={prompt} />
                 <View style={stylesheet.body}>{content}</View>
-                <View
-                    testID="subagent-read-only-note"
-                    style={[stylesheet.readOnlyBar, { paddingBottom: Math.max(insets.bottom, 10) }]}
-                >
-                    <Ionicons name="lock-closed-outline" size={13} color={theme.colors.textSecondary} />
-                    <Text style={stylesheet.readOnlyText}>{t('session.subagentReadOnly')}</Text>
-                </View>
+                {subagentCanCollaborate ? (
+                    <HappyHarnessSubagentComposer
+                        value={subagentDraft}
+                        onChangeText={setSubagentDraft}
+                        onSend={() => { void sendSubagentDraft(); }}
+                        onAbort={() => { void abortSubagent(); }}
+                        sending={subagentSending}
+                        working={subagentWorking}
+                        error={subagentSendError}
+                        bottomInset={insets.bottom}
+                    />
+                ) : (
+                    <View
+                        testID="subagent-read-only-note"
+                        style={[stylesheet.readOnlyBar, { paddingBottom: Math.max(insets.bottom, 10) }]}
+                    >
+                        <Ionicons name="lock-closed-outline" size={13} color={theme.colors.textSecondary} />
+                        <Text style={stylesheet.readOnlyText}>{t('session.subagentReadOnly')}</Text>
+                    </View>
+                )}
             </View>
         </>
     );

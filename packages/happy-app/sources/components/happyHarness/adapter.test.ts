@@ -17,6 +17,7 @@ function state(runs: AgentWireRun[]): AgentApiSessionState {
         availability: 'available',
         bootstrap: null,
         runs,
+        pending: [],
         questions: {},
         loading: false,
         error: null,
@@ -339,5 +340,22 @@ describe('Happy Harness transcript adapter', () => {
         const testState = state([standalone, live]);
         expect(liveHappyHarnessRun(testState)?.id).toBe('turn:t2');
         expect(buildHappyHarnessRows(testState).some((row) => row.kind === 'turn-summary')).toBe(false);
+    });
+
+    it('renders pending steering messages after settled runs until a run accepts them', () => {
+        const fixture = state([]);
+        fixture.pending = [message({
+            id: 'pending-1',
+            role: 'user',
+            status: 'pending',
+            delivery: 'steer',
+            mode: null,
+            runId: null,
+            content: [{ type: 'text', text: 'steer now' }],
+        })];
+        const rows = buildHappyHarnessRows(fixture);
+        expect(rows).toHaveLength(1);
+        expect(rows[0]).toMatchObject({ kind: 'message', runId: 'pending', message: { kind: 'user-text', text: 'steer now' } });
+        expect(findHappyHarnessMessage(fixture, 'pending-1')?.kind).toBe('user-text');
     });
 });

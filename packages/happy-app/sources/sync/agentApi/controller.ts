@@ -1,3 +1,4 @@
+import type { AgentWireDraft, AgentWireDraftValue, AgentWireMessage } from '@slopus/happy-wire';
 import { AgentApiError, HappyAgentApiClient, type AgentApiClientOptions, type AgentApiFetch, type AgentApiSendBody } from './client';
 import { AgentApiSessionStore, type AgentApiAvailability } from './store';
 import { AgentApiEventStream, type AgentApiEventStreamOptions, type AgentApiStreamState } from './stream';
@@ -135,16 +136,32 @@ export class AgentApiSessionController {
         stream.start();
     }
 
-    async send(body: AgentApiSendBody): Promise<void> {
-        await this.store.send(body);
+    async send(body: AgentApiSendBody): Promise<AgentWireMessage | null> {
+        return await this.store.send(body);
     }
 
     async answerQuestion(questionId: string, answers: Record<string, string[]>): Promise<void> {
         await this.store.answerQuestion(questionId, answers);
     }
 
-    async abort(): Promise<void> {
-        await this.store.abort();
+    async saveDraft(draft: AgentWireDraftValue | null, updatedAt?: number): Promise<AgentWireDraft | null> {
+        return await this.store.saveDraft(draft, updatedAt);
+    }
+
+    async abort(expectedRunId?: string): Promise<void> {
+        await this.store.abort(expectedRunId);
+    }
+
+    async retryFailedTurn(messageId: string): Promise<void> {
+        await this.store.retryFailedTurn(messageId);
+    }
+
+    async switchAndContinue(messageId: string, providerId: string, modelId: string, modelLabel?: string): Promise<void> {
+        await this.store.switchAndContinue(messageId, providerId, modelId, modelLabel);
+    }
+
+    async compact(): Promise<void> {
+        await this.store.compact();
     }
 
     async refresh(): Promise<void> {

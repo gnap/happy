@@ -566,6 +566,17 @@ export function buildHappyHarnessRows(
             });
         }
     }
+    for (const pending of state.pending ?? []) {
+        for (const leaf of messageLeaves(pending)) {
+            rows.push({
+                kind: 'message',
+                id: leaf.id,
+                runId: 'pending',
+                runLive: false,
+                message: leaf,
+            });
+        }
+    }
     return rows;
 }
 
@@ -584,6 +595,11 @@ export function findHappyHarnessMessage(
             for (const leaf of leaves) {
                 if (leaf.id === messageId) return leaf;
             }
+        }
+    }
+    for (const pending of state.pending ?? []) {
+        for (const leaf of messageLeaves(pending)) {
+            if (leaf.id === messageId) return leaf;
         }
     }
     return null;
