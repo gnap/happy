@@ -12,6 +12,7 @@ import {
   type SessionEnvelope,
 } from '@slopus/happy-wire';
 import type { UserMessage } from '@/api/types';
+import { presentationForToolCall } from './toolPresentations';
 
 type DistributeWithoutCursor<T> = T extends { cursor?: unknown }
   ? Omit<T, 'cursor'>
@@ -343,12 +344,16 @@ export class HappyHarnessAgentApiEventProducer {
       const call = typeof ev.call === 'string' ? ev.call : '';
       const existing = assistant.content.find((block) => block.type === 'tool_call' && block.id === call);
       if (!existing) {
+        const name = typeof ev.name === 'string' ? ev.name : 'tool';
+        const args = ev.args ?? {};
+        const presentation = presentationForToolCall({ name, args, status: 'running' });
         assistant.content.push({
           type: 'tool_call',
           id: call,
-          name: typeof ev.name === 'string' ? ev.name : 'tool',
+          name,
           status: 'running',
-          arguments: ev.args ?? {},
+          arguments: args,
+          ...(presentation ? { presentation } : {}),
         } as AgentWireBlock);
         this.updateAssistant(turn, envelope);
       }
@@ -363,6 +368,7 @@ export class HappyHarnessAgentApiEventProducer {
       const status = resultIsError(ev.result) ? 'failed' : 'completed';
       const result = resultValue(ev.result);
       if (index === -1) {
+        const presentation = presentationForToolCall({ name: 'tool', args: {}, result, status });
         assistant.content.push({
           type: 'tool_call',
           id: call,
@@ -370,13 +376,21 @@ export class HappyHarnessAgentApiEventProducer {
           status,
           arguments: {},
           ...(result === undefined ? {} : { result }),
+          ...(presentation ? { presentation } : {}),
         } as AgentWireBlock);
       } else {
         const existing = assistant.content[index] as AgentWireToolCallBlock;
+        const presentation = presentationForToolCall({
+          name: existing.name,
+          args: existing.arguments,
+          result,
+          status,
+        });
         assistant.content[index] = {
           ...existing,
           status,
           ...(result === undefined ? {} : { result }),
+          ...(presentation ? { presentation } : {}),
         } as AgentWireBlock;
       }
       this.updateAssistant(turn, envelope);

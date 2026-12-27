@@ -81,6 +81,10 @@ describe('HappyHarnessAgentApiEventProducer', () => {
         status: 'completed',
         arguments: { path: 'README.md' },
         result: 'file text',
+        presentation: {
+          type: 'exploration',
+          operations: [{ kind: 'read', name: 'README.md' }],
+        },
       },
     ]);
     expect(events[events.length - 2]!.payload).toMatchObject({

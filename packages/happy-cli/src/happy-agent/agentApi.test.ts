@@ -86,7 +86,7 @@ describe('HappyHarnessAgentApi', () => {
         for (let index = 1; index <= 4; index += 1) {
             entries.push(
                 { id: `s${index}`, at: index * 10, body: { role: 'session', content: { id: `s${index}`, time: index * 10, role: 'agent', turn: `t${index}`, ev: { t: 'turn-start' } } } },
-                { id: `c${index}`, at: index * 10 + 1, body: { role: 'session', content: { id: `c${index}`, time: index * 10 + 1, role: 'agent', turn: `t${index}`, ev: { t: 'tool-call-start', call: `call${index}`, name: 'read_file', args: {} } } } },
+                { id: `c${index}`, at: index * 10 + 1, body: { role: 'session', content: { id: `c${index}`, time: index * 10 + 1, role: 'agent', turn: `t${index}`, ev: { t: 'tool-call-start', call: `call${index}`, name: 'read_file', args: { path: 'README.md' } } } } },
                 { id: `r${index}`, at: index * 10 + 2, body: { role: 'session', content: { id: `r${index}`, time: index * 10 + 2, role: 'agent', turn: `t${index}`, ev: { t: 'tool-call-end', call: `call${index}`, result: 'big result' } } } },
                 { id: `e${index}`, at: index * 10 + 3, body: { role: 'session', content: { id: `e${index}`, time: index * 10 + 3, role: 'agent', turn: `t${index}`, ev: { t: 'turn-end', status: 'completed' } } } },
             );
@@ -108,7 +108,11 @@ describe('HappyHarnessAgentApi', () => {
         expect((after as any).result.hasMore).toBe(true);
 
         const light = await api.handle({ op: 'messages', limit: 1, omitToolData: true });
-        expect((light as any).result.runs[0].messages[0].content[0]).toMatchObject({ type: 'tool_call', status: 'completed' });
+        expect((light as any).result.runs[0].messages[0].content[0]).toMatchObject({
+            type: 'tool_call',
+            status: 'completed',
+            presentation: { type: 'exploration', operations: [{ kind: 'read', name: 'README.md' }] },
+        });
         expect((light as any).result.runs[0].messages[0].content[0].result).toBeUndefined();
     });
 

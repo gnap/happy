@@ -15,6 +15,7 @@ import {
   type LegacySessionProjectionEntry,
 } from '@slopus/happy-wire';
 import { agentWireUserMessageFromUserMessage } from './agentApiEvents';
+import { presentationForToolCall } from './toolPresentations';
 import { collapseSessionLogEntries, readSessionLogPage, type SessionLogEntry } from '@/api/sessionLog';
 import { decodeBase64, decrypt } from '@/api/encryption';
 import type { MessageMeta, UserMessage } from '@/api/types';
@@ -239,6 +240,26 @@ function retryMessageId(request: { messageId?: unknown }): string | null {
   return typeof request.messageId === 'string' && request.messageId.length > 0
     ? request.messageId
     : null;
+}
+
+function enrichRunPresentations(run: AgentWireRun): AgentWireRun {
+  if (!run.messages) return run;
+  return {
+    ...run,
+    messages: run.messages.map((message) => ({
+      ...message,
+      content: message.content.map((block) => {
+        if (block.type !== 'tool_call' || block.presentation) return block;
+        const presentation = presentationForToolCall({
+          name: block.name,
+          args: block.arguments,
+          result: block.result,
+          status: block.status,
+        });
+        return presentation ? { ...block, presentation } as typeof block : block;
+      }),
+    })),
+  };
 }
 
 function stripToolData(run: AgentWireRun): AgentWireRun {
@@ -530,6 +551,7 @@ export class HappyHarnessAgentApi {
         runs = request.after ? runs.slice(0, limit) : runs.slice(-limit);
       }
     }
+    runs = runs.map((run) => enrichRunPresentations(run));
     if (request.omitToolData) {
       runs = runs.map((run) => stripToolData(run));
     }
