@@ -29,6 +29,8 @@ import type { AgentEvent, AgentEventFailure } from '@/sync/typesRaw';
 export type HappyHarnessToolCallMessage = ToolCallMessage & {
     /** Typed official presentation when the Agent API supplied one. */
     presentation?: AgentWirePresentation;
+    /** Retired opaque block (`ui` / `action` / `quick_replies`) kept as history. */
+    opaqueBlock?: { type: string; raw: Record<string, unknown> };
 };
 
 export type HappyHarnessToolSectionRow = {
@@ -366,8 +368,29 @@ function agentMessageLeaves(message: AgentWireMessage): Message[] {
             leaves.push(fileToolMessage(message, block, String(index)));
             continue;
         }
-        // Inline image blocks in an agent message are handled by Phase 4's media path; keep
-        // the renderer from dropping surrounding text/tool blocks in the meantime.
+        if (block.type === 'ui' || block.type === 'action' || block.type === 'quick_replies') {
+            const raw = block as unknown as Record<string, unknown>;
+            const opaqueLeaf: HappyHarnessToolCallMessage = {
+                kind: 'tool-call',
+                id: `${message.id}:opaque:${index}`,
+                localId: null,
+                createdAt: message.createdAt,
+                tool: {
+                    name: block.type,
+                    callId: `${message.id}:opaque:${index}`,
+                    state: 'completed',
+                    input: raw,
+                    description: null,
+                    createdAt: message.createdAt,
+                    startedAt: message.createdAt,
+                    completedAt: message.createdAt,
+                },
+                children: [],
+                opaqueBlock: { type: block.type, raw },
+            };
+            leaves.push(opaqueLeaf);
+            continue;
+        }
     }
     return leaves;
 }
@@ -411,6 +434,7 @@ function messageLeaves(message: AgentWireMessage): Message[] {
 }
 
 function isAlwaysVisibleTool(message: HappyHarnessToolCallMessage): boolean {
+    if (message.opaqueBlock) return true;
     const name = message.tool.name.toLowerCase();
     if (name === 'create_agent' || name === 'askuserquestion' || name === 'request_user_input' || name === 'ask_user_question') {
         return true;

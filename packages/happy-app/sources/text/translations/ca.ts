@@ -384,6 +384,13 @@ export const ca: TranslationStructure = {
 
         subagentStatusPaused: 'En pausa',
         subagentReadOnly: "Conversa només de lectura",
+        openArtifact: "Obre l'artefacte",
+        openPage: "Obre la pàgina",
+        openFile: "Obre el fitxer",
+        openLink: "Obre l'enllaç",
+        omittedFiles: ({ count }: { count: number }) => `… ${count} fitxers més`,
+        omittedLines: ({ count }: { count: number }) => `… ${count} línies més`,
+        legacyBlock: ({ type }: { type: string }) => `Bloc ${type} antic`,
         subagentModelFallback: ({ from, to }: { from: string; to: string }) => `Reserva: ${from} → ${to}`,
         subagentModelFallbackShort: 'Reserva',
         subagentEmptyTitle: "Encara no hi ha transcripció",

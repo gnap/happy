@@ -1,6 +1,6 @@
 # Happy Harness Agent API / 执行 / 渲染 Parity 计划
 
-**状态：2026-12-27 Phase 0、Phase 1、Phase 2 renderer v1 与 Phase 3 协作/运行生命周期里程碑完成；下一步进入 Phase 4 rich output/presentation 深化。**
+**状态：2026-12-27 Phase 0、Phase 1、Phase 2 renderer v1、Phase 3 协作/运行生命周期与 Phase 4 rich output/presentation v1 完成；下一步进入 Phase 4 深化项（partial/usage/task、附件 outbox 与本地 artifact 内容）及 Phase 5。**
 
 ## 1. 范围与边界
 
@@ -86,12 +86,12 @@
 | P0 | 渲染 | Happy Harness 没有专用 renderer；当前共享 `ToolView`/`ChatList` 用 tool name + raw input 近似 | Phase 2 | 已完成 v1：Agent API adapter + 专用 `HappyHarnessChatList`，SessionView 按 happy-agent/API 可用性切换，旧 renderer fallback |
 | P0 | 渲染 | tool row/card/detail 的官方 `ToolWords`/`ToolDetail`/`ToolFullPresentation` 语义仅在共享 legacy 渲染里零散补丁 | Phase 2 | 待开始 |
 | P1 | 渲染 | turn/run 折叠与 tool section 例外（media/artifact/gen_ui/file_diff/question/delegation/compaction）不完整 | Phase 2 | 已完成 v1：run/turn summary、tool section 折叠/live 单行、settled turn trace fold、question/agent_spawn 常显、tool-only 保留最后步骤、iOS 中间 assistant 文本折叠、Desktop 保留 prose |
-| P1 | 渲染 | 11 种 typed presentation（另 2 种 retired opaque）缺完整视图；file_diff/exploration/search/media/exec/background terminal/agent_spawn 等 | Phase 2/4 | 进行中：11 种 known presentation 已有专用卡片 + detail/header 基础视图；artifact/page 打开动作、完整 media 图片/视频与 Gen UI 渲染待深化 |
+| P1 | 渲染 | 11 种 typed presentation（另 2 种 retired opaque）缺完整视图；file_diff/exploration/search/media/exec/background terminal/agent_spawn 等 | Phase 2/4 | 已完成 v1：11 种 known presentation 专用卡片/详情 + retired opaque blocks；CLI tool presentation 合成、file diff hunks/文件跳转、media 图片/视频/音频、compiled Gen UI、artifact/page 打开与 search/terminal 详情已接 |
 | P1 | 协作 | question lifecycle（pending/answer/cancel、自由文本/required/context、提交中/失败重试）缺失 | Phase 3 | 已完成：AskUserQuestion/普通工具 approval 映射 AgentWireQuestion；official nested answer route + flat compatibility；required 校验、context、owner 隔离（main/child）、cancel/error retry、pendingQuestionId SSE、App question/permission card |
 | P1 | 协作 | draft/slash/context/mode 更新、子代理 follow-up/steer/abort/permission 缺失 | Phase 3 | 已完成：shared draft LWW GET/PUT + debounce collaboration + mode selector sync；slash/context/mode bootstrap/GET + SSE；子代理按 id/query 读取/写入、follow-up/steer/abort、owner-scoped question/permission、retained child agent 上下文；App 子代理 composer、pending steering bubble、官方失败 retry/switch |
 | P1 | 运行态 | failure typed taxonomy/recovery、compaction/config/service、live phase、运行中 delta/partial 语义不完整 | Phase 1–3 | 进行中：failure typed 映射与 retry/switch Agent API、compaction/configuration/service 行、context 更新、live phase 已接；partial 帧、完整 usage/task/service 状态仍待 Phase 4 |
-| P1 | 输出 | artifact / Gen UI / page 输出的新模型与渲染缺失 | Phase 4 | 待开始 |
-| P2 | 输出 | media/video/audio、媒体网格、动态附件 outbox/下载状态、image before/after diff、文件 diff 高亮/折叠/行链接 | Phase 4 | 待开始 |
+| P1 | 输出 | artifact / Gen UI / page 输出的新模型与渲染缺失 | Phase 4 | 已完成 v1：compiled Gen UI document 解析/交互、artifact 元数据与本地 artifact 打开、page 展示/打开、retired opaque 兼容块；更深 Gen UI 组件保真与本地 artifact 内容页待深化 |
+| P2 | 输出 | media/video/audio、媒体网格、动态附件 outbox/下载状态、image before/after diff、文件 diff 高亮/折叠/行链接 | Phase 4 | 进行中：media 图片/视频/音频（时长、内联 data、源文件打开）、网格布局、file diff 文件行/hunks、omitted files/lines 已接；动态附件 outbox/下载状态与 image before/after diff 待深化 |
 | P1/P2 | Harness 能力 | MCP、skills/slash、goals/tasks、web search/fetch、artifact/media/Gen UI 等 runtime 工具面低于官方 | Phase 5 | 待开始 |
 | P2 | 上下文 | Happy Harness 会话历史/滚动/共享框架整合等若影响专用 renderer 再处理；框架本身不默认改 | Phase 4/6 | 按需 review |
 
@@ -305,3 +305,10 @@
   - 重启 launchd daemon 后验证发现 daemon↔session socket 将 AgentApiResponse 二次包装；修复后 bootstrap/messages/draft/mode/question/SSE 返回正确，CLI `378bd71fa`。
   - 在 HappyMac App 实际重载并打开 `cmxrkc7a0j4d8012ab3mh5fdw` 会话时，发现 macOS React Native bundle 缺少全局 `ReadableStream`（Expo streaming fetch 报错）以及 SSE 旧 attempt 取消后会覆盖新连接；App 增加按需 `web-streams-polyfill` 和 attempt generation guard，`860a74136`。
   - 实机 App 验证：Agent API availability=`available`、streamState=`live`、bootstrap agent `dc64b042…` idle/canSendMessages、28 runs、mode deepseek-flash/medium/auto、slash compact、cursor 0、无 pending question/legacy request，`usesHappyHarnessRenderer=true`。
+- 2026-12-27：Phase 4 rich output / presentation v1：
+  - CLI 新增 `happy-agent/toolPresentations.ts`：按 tool name + args + result 合成 11 种 AgentWire presentation（exploration/exec_command/background_terminal_interaction/file_diff/search/agent_spawn/media/gen_ui/artifact/page/user_input），支持 apply_patch/unified/edit/write diff、media header/尺寸/时长/data、create_agent 元信息、显式 presentation 与未知工具回退；event producer 在 tool-call start/end 附带 presentation，历史投影 `enrichRunPresentations` 补齐旧 run。
+  - App 新增 `HappyHarnessGenUi.tsx`：解析官方 compiled `genuiRender:1` document（box/grid/scroll/switch/text/icon/pill/button/press/bar/marker/spark/plot/code/image）与 legacy flat fixture，支持 message/open/copy 动作、深度/循环保护与 opaque fallback。
+  - `HappyHarnessPresentation.tsx` 深化：file_diff 文件列表 + `DiffText` hunks + omitted files/lines + 源文件跳转；media 图片/视频/音频播放与时长、内联 base64 data、网格布局；exec/background terminal 输出；search 来源链接；artifact 标题/meta/本地 artifact 打开；page URL/打开；compiled Gen UI；retired `ui`/`action`/`quick_replies` opaque block。
+  - 协议/App 流式：`agentApi/stream.ts` 增加 attempt generation guard，修复取消旧连接后重试覆盖新连接；HappyMac/App 增加按需 `web-streams-polyfill`，修复 macOS RN bundle 缺少全局 `ReadableStream`。
+  - fixture 与测试：`/dev/happy-harness-transcript` 增加 media inline PNG/WAV、compiled Gen UI、retired blocks 与 detail 链接；新增 retired opaque adapter 单测、toolPresentations 8 tests、SSE attempt guard 测试；Web Happy Harness 8 cases 通过（`.dev-loop/artifacts/happy-harness-presentation-{gen-ui,diff}-detail.png`）；iOS `happy-harness-presentations.yml` 与其余 4 个 Happy Harness Maestro flows 全部通过（`.dev-loop/artifacts/ios-happy-harness-presentation-gen-ui-detail.png`、`ios-happy-harness-presentations-{bottom,media,middle,top}.png`）。
+  - 验证：App typecheck 通过；App full unit 150 files passed / 1 skipped，1560 passed / 57 skipped；CLI happy-agent + lanServer targeted 23 + 263 passed / 2 skipped。

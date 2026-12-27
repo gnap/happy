@@ -517,6 +517,13 @@ export const it: TranslationStructure = {
 
         subagentStatusPaused: 'In pausa',
         subagentReadOnly: "Conversazione in sola lettura",
+        openArtifact: "Apri artefatto",
+        openPage: "Apri pagina",
+        openFile: "Apri file",
+        openLink: "Apri link",
+        omittedFiles: ({ count }: { count: number }) => `… altri ${count} file`,
+        omittedLines: ({ count }: { count: number }) => `… altre ${count} righe`,
+        legacyBlock: ({ type }: { type: string }) => `Blocco ${type} legacy`,
         subagentModelFallback: ({ from, to }: { from: string; to: string }) => `Fallback: ${from} → ${to}`,
         subagentModelFallbackShort: 'Fallback',
         subagentEmptyTitle: "Ancora nessuna trascrizione",

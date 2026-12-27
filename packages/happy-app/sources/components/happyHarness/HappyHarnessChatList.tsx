@@ -36,6 +36,7 @@ import {
 } from '@/utils/toolSectionSummary';
 import { toolActivityLivePhase, toolSectionVerbKey } from '@/components/tools/toolActivity';
 import {
+    HappyHarnessOpaqueBlock,
     HappyHarnessPresentationCard,
     supportsHappyHarnessPresentation,
 } from './HappyHarnessPresentation';
@@ -471,9 +472,18 @@ const HappyHarnessToolSection = React.memo((props: {
         router.push(`/session/${props.sessionId}/message/${message.id}${props.subagentId ? `?subagent=${encodeURIComponent(props.subagentId)}` : ''}`);
     }, [props.sessionId, props.subagentId, router]);
     const renderTool = (message: HappyHarnessToolSectionRow['messages'][number]) => (
-        supportsHappyHarnessPresentation(message.presentation)
-            ? <HappyHarnessPresentationCard message={message} onPress={() => openTool(message)} />
-            : <MessageView message={message} metadata={props.metadata} sessionId={props.sessionId} />
+        message.opaqueBlock
+            ? <HappyHarnessOpaqueBlock message={message} />
+            : supportsHappyHarnessPresentation(message.presentation)
+                ? (
+                    <HappyHarnessPresentationCard
+                        message={message}
+                        onPress={() => openTool(message)}
+                        sessionId={props.sessionId}
+                        subagentId={props.subagentId}
+                    />
+                )
+                : <MessageView message={message} metadata={props.metadata} sessionId={props.sessionId} />
     );
     const [expanded, setExpanded] = React.useState(false);
     const ordered = props.row.messages;

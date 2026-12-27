@@ -385,6 +385,13 @@ export const zhHant: TranslationStructure = {
 
         subagentStatusPaused: '已暫停',
         subagentReadOnly: "唯讀對話",
+        openArtifact: "開啟 Artifact",
+        openPage: "開啟頁面",
+        openFile: "開啟檔案",
+        openLink: "開啟連結",
+        omittedFiles: ({ count }: { count: number }) => `還有 ${count} 個檔案`,
+        omittedLines: ({ count }: { count: number }) => `還有 ${count} 行`,
+        legacyBlock: ({ type }: { type: string }) => `舊版 ${type} 區塊`,
         subagentModelFallback: ({ from, to }: { from: string; to: string }) => `降級：${from} → ${to}`,
         subagentModelFallbackShort: '降級',
         subagentEmptyTitle: "尚無對話記錄",

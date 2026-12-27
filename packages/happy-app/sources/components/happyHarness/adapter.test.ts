@@ -358,4 +358,30 @@ describe('Happy Harness transcript adapter', () => {
         expect(rows[0]).toMatchObject({ kind: 'message', runId: 'pending', message: { kind: 'user-text', text: 'steer now' } });
         expect(findHappyHarnessMessage(fixture, 'pending-1')?.kind).toBe('user-text');
     });
+
+    it('keeps retired ui, action and quick_replies blocks as opaque history rows', () => {
+        const run: AgentWireRun = {
+            id: 'turn:legacy',
+            status: 'completed',
+            startedAt: 100,
+            endedAt: 200,
+            messages: [message({
+                id: 'legacy-message',
+                role: 'agent',
+                createdAt: 100,
+                runId: 'turn:legacy',
+                content: [
+                    { type: 'ui', document: { anything: true } },
+                    { type: 'action', action: 'approve' },
+                    { type: 'quick_replies', options: ['Yes', 'No'] },
+                ] as any,
+            })],
+        };
+        const rows = buildHappyHarnessRows(state([run]));
+        const opaque = rows.flatMap((row) =>
+            row.kind === 'tool-section' ? row.messages : row.kind === 'message' && row.message.kind === 'tool-call' ? [row.message] : [],
+        ).filter((leaf) => leaf.opaqueBlock);
+        expect(opaque.map((leaf) => leaf.opaqueBlock!.type)).toEqual(['ui', 'action', 'quick_replies']);
+        expect(findHappyHarnessMessage(state([run]), 'legacy-message:opaque:0')).toMatchObject({ kind: 'tool-call' });
+    });
 });

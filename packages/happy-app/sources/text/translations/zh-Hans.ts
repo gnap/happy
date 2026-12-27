@@ -386,6 +386,13 @@ export const zhHans: TranslationStructure = {
 
         subagentStatusPaused: '已暂停',
         subagentReadOnly: "只读对话",
+        openArtifact: "打开 Artifact",
+        openPage: "打开页面",
+        openFile: "打开文件",
+        openLink: "打开链接",
+        omittedFiles: ({ count }: { count: number }) => `还有 ${count} 个文件`,
+        omittedLines: ({ count }: { count: number }) => `还有 ${count} 行`,
+        legacyBlock: ({ type }: { type: string }) => `旧版 ${type} 块`,
         subagentModelFallback: ({ from, to }: { from: string; to: string }) => `降级：${from} → ${to}`,
         subagentModelFallbackShort: '降级',
         subagentEmptyTitle: "暂无对话记录",

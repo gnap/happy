@@ -384,6 +384,13 @@ export const es: TranslationStructure = {
 
         subagentStatusPaused: 'En pausa',
         subagentReadOnly: "Conversación de solo lectura",
+        openArtifact: "Abrir artefacto",
+        openPage: "Abrir página",
+        openFile: "Abrir archivo",
+        openLink: "Abrir enlace",
+        omittedFiles: ({ count }: { count: number }) => `… ${count} archivos más`,
+        omittedLines: ({ count }: { count: number }) => `… ${count} líneas más`,
+        legacyBlock: ({ type }: { type: string }) => `Bloque ${type} heredado`,
         subagentModelFallback: ({ from, to }: { from: string; to: string }) => `Respaldo: ${from} → ${to}`,
         subagentModelFallbackShort: 'Respaldo',
         subagentEmptyTitle: "Aún no hay transcripción",

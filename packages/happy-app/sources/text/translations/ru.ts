@@ -522,6 +522,13 @@ export const ru: TranslationStructure = {
 
         subagentStatusPaused: 'Приостановлено',
         subagentReadOnly: "Только чтение",
+        openArtifact: "Открыть артефакт",
+        openPage: "Открыть страницу",
+        openFile: "Открыть файл",
+        openLink: "Открыть ссылку",
+        omittedFiles: ({ count }: { count: number }) => `… ещё ${count} файлов`,
+        omittedLines: ({ count }: { count: number }) => `… ещё ${count} строк`,
+        legacyBlock: ({ type }: { type: string }) => `Устаревший блок ${type}`,
         subagentModelFallback: ({ from, to }: { from: string; to: string }) => `Резервная модель: ${from} → ${to}`,
         subagentModelFallbackShort: 'Резервная модель',
         subagentEmptyTitle: "Журнала пока нет",

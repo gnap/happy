@@ -45,8 +45,6 @@ appId: ${APP_ID}
     timeout: 30000
 - waitForAnimationToEnd
 - assertVisible:
-    id: "happy-harness-presentation-media"
-- assertVisible:
     id: "happy-harness-presentation-gen_ui"
 - assertVisible:
     id: "happy-harness-presentation-artifact"
@@ -55,6 +53,35 @@ appId: ${APP_ID}
 - assertVisible:
     id: "happy-harness-presentation-user_input"
 - takeScreenshot: "happy-harness-presentations-bottom"
+- scrollUntilVisible:
+    element:
+      id: "happy-harness-media-video"
+    direction: UP
+    timeout: 30000
+    centerElement: true
+- assertVisible:
+    id: "happy-harness-presentation-media"
+- assertVisible:
+    id: "happy-harness-media-audio"
+- assertVisible:
+    id: "happy-harness-media-video"
+- takeScreenshot: "happy-harness-presentations-media"
+- tapOn:
+    id: "happy-harness-dev-detail-gen_ui"
+- extendedWaitUntil:
+    visible:
+      id: "happy-harness-gen-ui"
+    timeout: 30000
+- waitForAnimationToEnd
+- assertVisible: "Hello"
+- assertVisible:
+    id: "happy-harness-gen-ui-button-button"
+- takeScreenshot: "happy-harness-presentation-gen-ui-detail"
+- tapOn: "Back|返回"
+- extendedWaitUntil:
+    visible:
+      id: "happy-harness-transcript"
+    timeout: 30000
 - scrollUntilVisible:
     element:
       id: "happy-harness-presentation-file_diff"

@@ -4,7 +4,7 @@ import { Text, View, ActivityIndicator } from "react-native";
 import { useMessage, useSession, useSessionMessages } from "@/sync/storage";
 import { useHappyHarnessAgentApiState, useHappyHarnessSubagentAgentApiState } from '@/hooks/useHappyHarnessAgentApi';
 import { findHappyHarnessMessage, type HappyHarnessToolCallMessage } from '@/components/happyHarness/adapter';
-import { HappyHarnessPresentationDetail, HappyHarnessPresentationHeader, supportsHappyHarnessPresentation } from '@/components/happyHarness/HappyHarnessPresentation';
+import { HappyHarnessOpaqueBlock, HappyHarnessPresentationDetail, HappyHarnessPresentationHeader, supportsHappyHarnessPresentation } from '@/components/happyHarness/HappyHarnessPresentation';
 import type { Session } from "@/sync/storageTypes";
 import { sync } from '@/sync/sync';
 import { Deferred } from "@/components/Deferred";
@@ -138,22 +138,33 @@ export default React.memo(() => {
                 />
             )}
             <Deferred>
-                <FullView message={message} sessionId={sessionId!} metadata={session.metadata} />
+                <FullView message={message} sessionId={sessionId!} subagentId={subagent} metadata={session.metadata} />
             </Deferred>
         </>
     );
 });
 
-function FullView(props: { message: Message; sessionId: string; metadata: Session['metadata'] }) {
+function FullView(props: { message: Message; sessionId: string; subagentId?: string; metadata: Session['metadata'] }) {
     const { theme } = useUnistyles();
     const styles = stylesheet;
     
     if (props.message.kind === 'tool-call') {
         const toolMessage = props.message as HappyHarnessToolCallMessage;
+        if (toolMessage.opaqueBlock) {
+            return (
+                <View style={styles.fullViewContainer}>
+                    <HappyHarnessOpaqueBlock message={toolMessage} expanded />
+                </View>
+            );
+        }
         if (supportsHappyHarnessPresentation(toolMessage.presentation)) {
             return (
                 <View style={styles.fullViewContainer}>
-                    <HappyHarnessPresentationDetail message={toolMessage} />
+                    <HappyHarnessPresentationDetail
+                        message={toolMessage}
+                        sessionId={props.sessionId}
+                        subagentId={props.subagentId}
+                    />
                 </View>
             );
         }

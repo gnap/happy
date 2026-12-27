@@ -1,12 +1,18 @@
 import * as React from 'react';
-import { ActivityIndicator, Pressable, Text, View } from 'react-native';
+import { ActivityIndicator, Platform, Pressable, ScrollView, Text, View } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import { Image } from 'expo-image';
+import { useRouter } from 'expo-router';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import type { AgentWirePresentation } from '@slopus/happy-wire';
 import type { HappyHarnessToolCallMessage } from './adapter';
+import { HappyHarnessGenUi } from './HappyHarnessGenUi';
 import { toolActivityVerbKey } from '@/components/tools/toolActivity';
 import { formatAttachmentSize } from '@/components/AttachmentPreviewModal';
+import { DiffText } from '@/components/diff/DiffText';
+import { storage } from '@/sync/storage';
+import { encodeFilePathParam } from '@/utils/filePathParam';
+import { openExternalUrl } from '@/utils/openExternalUrl';
 import { Typography } from '@/constants/Typography';
 import { t } from '@/text';
 
@@ -103,7 +109,7 @@ function presentationSubject(presentation: RecordValue): string {
   }
   if (type === 'gen_ui') {
     const document = asRecord(presentation.document);
-    return genUiTextPreview(document) ?? '';
+    return compiledGenUiPreview(document) ?? genUiTextPreview(document) ?? '';
   }
   return '';
 }
@@ -159,8 +165,227 @@ function operationIcon(kind: string | undefined): React.ComponentProps<typeof Io
   return 'search-outline';
 }
 
-function DetailBody(props: { presentation: RecordValue; expanded: boolean }): React.ReactElement | null {
+function compiledGenUiPreview(document: RecordValue | null): string | null {
+  if (!document || document.genuiRender !== 1) return null;
+  const elements = asRecord(document.elements);
+  const rootKey = asString(document.root);
+  if (!elements || !rootKey) return null;
+  const seen = new Set<string>();
+  const visit = (key: unknown, depth: number): string | null => {
+    if (typeof key !== 'string' || seen.has(key) || depth > 12) return null;
+    seen.add(key);
+    const node = asRecord(elements[key]);
+    if (!node) return null;
+    const props = asRecord(node.props) ?? {};
+    if (node.type === 'text') {
+      const spans = arrayOf(props.spans).map(asRecord).filter(Boolean) as RecordValue[];
+      const text = spans.map((span) => asString(span.text) ?? '').join('').trim();
+      if (text) return truncate(text);
+    }
+    const childKeys = Array.isArray(node.children) ? node.children : [];
+    for (const child of childKeys) {
+      const found = visit(child, depth + 1);
+      if (found) return found;
+    }
+    const slots = asRecord(node.slots);
+    if (slots) {
+      for (const slot of Object.values(slots)) {
+        const first = Array.isArray(slot) ? slot[0] : undefined;
+        const found = visit(first, depth + 1);
+        if (found) return found;
+      }
+    }
+    if (typeof node.type === 'string' && node.type.toLowerCase() === 'text' && typeof props.text === 'string') {
+      return truncate(props.text);
+    }
+    return null;
+  };
+  return visit(rootKey, 0);
+}
+
+function diffFileText(file: RecordValue): string {
+  const path = asString(file.path) ?? 'file';
+  const kind = asString(file.kind);
+  const lines: string[] = [
+    ...(kind === 'add' ? ['new file mode 100644'] : kind === 'delete' ? ['deleted file mode 100644'] : []),
+    `--- ${kind === 'add' ? '/dev/null' : `a/${path}`}`,
+    `+++ ${kind === 'delete' ? '/dev/null' : `b/${path}`}`,
+  ];
+  for (const rawHunk of arrayOf(file.hunks)) {
+    const hunk = asRecord(rawHunk) ?? {};
+    const hunkLines = arrayOf(hunk.lines).map(asRecord).filter(Boolean) as RecordValue[];
+    const oldCount = hunkLines.filter((line) => asString(line.kind) !== 'add').length;
+    const newCount = hunkLines.filter((line) => asString(line.kind) !== 'delete').length;
+    lines.push(`@@ -${asNumber(hunk.oldStart) ?? 1},${oldCount} +${asNumber(hunk.newStart) ?? 1},${newCount} @@`);
+    for (const line of hunkLines) {
+      const lineKind = asString(line.kind);
+      lines.push(`${lineKind === 'add' ? '+' : lineKind === 'delete' ? '-' : ' '}${asString(line.text) ?? ''}`);
+    }
+  }
+  return lines.join('\n');
+}
+
+function formatMediaDuration(ms: number | undefined): string | undefined {
+  if (ms === undefined || ms < 0) return undefined;
+  const seconds = Math.round(ms / 100) / 10;
+  if (seconds < 60) return `${seconds.toFixed(seconds % 1 === 0 ? 0 : 1)}s`;
+  const minutes = Math.floor(seconds / 60);
+  const rest = Math.round(seconds % 60);
+  return `${minutes}:${String(rest).padStart(2, '0')}`;
+}
+
+function MediaPlayer(props: { kind: 'video' | 'audio'; uri: string; height?: number }) {
+  const [WebViewComp, setWebViewComp] = React.useState<any>(null);
+  React.useEffect(() => {
+    if (Platform.OS === 'web') return;
+    let cancelled = false;
+    import('react-native-webview')
+      .then((module) => { if (!cancelled) setWebViewComp(() => module.WebView); })
+      .catch(() => undefined);
+    return () => { cancelled = true; };
+  }, []);
+  const html = React.useMemo(() => {
+    const tag = props.kind === 'video' ? 'video' : 'audio';
+    const attrs = props.kind === 'video'
+      ? 'playsinline controls style="width:100%;max-height:220px;border-radius:8px;background:#000"'
+      : 'controls style="width:100%"';
+    const escaped = props.uri.replace(/"/g, '&quot;');
+    return `<html><body style="margin:0;background:transparent"><${tag} ${attrs} src="${escaped}"></${tag}></body></html>`;
+  }, [props.kind, props.uri]);
+  if (Platform.OS === 'web') {
+    return React.createElement(props.kind, {
+      src: props.uri,
+      controls: true,
+      playsInline: true,
+      style: props.kind === 'video'
+        ? { width: '100%', maxHeight: props.height ?? 220, borderRadius: 8, background: '#000' }
+        : { width: '100%' },
+    });
+  }
+  if (!WebViewComp) {
+    return (
+      <View style={[styles.mediaThumb, { backgroundColor: 'transparent' }]}>
+        <ActivityIndicator size="small" />
+      </View>
+    );
+  }
+  return (
+    <WebViewComp
+      source={{ html, baseUrl: '' }}
+      originWhitelist={['*']}
+      allowsInlineMediaPlayback
+      mediaPlaybackRequiresUserAction={false}
+      style={{ height: props.kind === 'video' ? (props.height ?? 200) : 48, backgroundColor: 'transparent' }}
+    />
+  );
+}
+
+function MediaItemCard(props: { item: RecordValue; columns: number; sessionId?: string }) {
   const { theme } = useUnistyles();
+  const router = useRouter();
+  const item = props.item;
+  const kind = asString(item.kind) ?? 'file';
+  const name = asString(item.name) ?? 'file';
+  const mimeType = asString(item.mimeType) ?? 'application/octet-stream';
+  const size = asNumber(item.size);
+  const width = asNumber(item.width);
+  const height = asNumber(item.height);
+  const duration = formatMediaDuration(asNumber(item.durationMs));
+  const data = asString(item.data);
+  const url = asString(item.url) ?? asString(item.uri);
+  const uri = data ? `data:${mimeType};base64,${data}` : url;
+  const sourcePath = asString(asRecord(item.source)?.path);
+  const [playing, setPlaying] = React.useState(false);
+  return (
+    <View
+      testID={`happy-harness-media-${kind}`}
+      style={[
+        styles.mediaItem,
+        { borderColor: theme.colors.divider, backgroundColor: theme.colors.surface },
+        props.columns === 2 ? styles.mediaColumn : styles.mediaFull,
+      ]}
+    >
+      {kind === 'image' && (
+        uri ? (
+          <Image
+            source={{ uri }}
+            style={[styles.mediaImage, height && width ? { height: Math.min(220, Math.max(80, 120 * height / Math.max(1, width))) } : null]}
+            contentFit="cover"
+            accessibilityLabel={name}
+          />
+        ) : (
+          <View style={[styles.mediaThumb, { backgroundColor: theme.colors.surfaceHigh }]}>
+            <Ionicons name="image-outline" size={22} color={theme.colors.textSecondary} />
+          </View>
+        )
+      )}
+      {(kind === 'video' || kind === 'audio') && (
+        uri && playing ? (
+          <MediaPlayer
+            kind={kind}
+            uri={uri}
+            height={kind === 'video' && height && width ? Math.min(220, Math.max(120, 200 * height / Math.max(1, width))) : undefined}
+          />
+        ) : (
+          <Pressable
+            testID={`happy-harness-media-play-${kind}`}
+            accessibilityRole="button"
+            accessibilityLabel={name}
+            disabled={!uri}
+            onPress={(event) => {
+              event.stopPropagation?.();
+              setPlaying(true);
+            }}
+            style={({ pressed }) => [
+              styles.mediaPlay,
+              { backgroundColor: theme.colors.surfaceHigh, opacity: !uri ? 0.5 : pressed ? 0.75 : 1 },
+            ]}
+          >
+            <Ionicons
+              name={kind === 'video' ? 'play-circle-outline' : 'musical-notes-outline'}
+              size={28}
+              color={theme.colors.text}
+            />
+          </Pressable>
+        )
+      )}
+      <View style={styles.row}>
+        <Ionicons
+          name={kind === 'video' ? 'videocam-outline' : kind === 'audio' ? 'musical-notes-outline' : 'document-outline'}
+          size={15}
+          color={theme.colors.textSecondary}
+        />
+        <Text style={[styles.mediaName, { color: theme.colors.text }]} numberOfLines={1}>{name}</Text>
+        {sourcePath && props.sessionId ? (
+          <Pressable
+            testID="happy-harness-media-open-file"
+            accessibilityRole="button"
+            accessibilityLabel={t('session.openFile')}
+            onPress={(event) => {
+              event.stopPropagation?.();
+              router.push(`/session/${props.sessionId}/file?path=${encodeFilePathParam(sourcePath)}`);
+            }}
+            hitSlop={8}
+          >
+            <Ionicons name="open-outline" size={14} color={theme.colors.textLink} />
+          </Pressable>
+        ) : null}
+      </View>
+      <Text style={[styles.detailLine, { color: theme.colors.textSecondary }]} numberOfLines={1}>
+        {[mimeType, size !== undefined ? formatAttachmentSize(size) : undefined, duration].filter(Boolean).join(' · ')}
+      </Text>
+    </View>
+  );
+}
+
+function DetailBody(props: {
+  presentation: RecordValue;
+  expanded: boolean;
+  sessionId?: string;
+  subagentId?: string;
+}): React.ReactElement | null {
+  const { theme } = useUnistyles();
+  const router = useRouter();
   const p = props.presentation;
   const type = p.type;
   if (type === 'exploration') {
@@ -187,73 +412,89 @@ function DetailBody(props: { presentation: RecordValue; expanded: boolean }): Re
   }
   if (type === 'exec_command') {
     const output = asString(p.output);
-    if (!output) return null;
-    const lines = output.split(/\r?\n/);
+    const terminalId = p.terminalId !== null && p.terminalId !== undefined ? String(p.terminalId) : undefined;
+    if (!output && !terminalId) return null;
+    const lines = (output ?? '').split(/\r?\n/);
     const shown = props.expanded ? lines : lines.slice(0, 4);
     return (
       <View style={[styles.body, styles.codeBlock, { backgroundColor: theme.colors.surface, borderColor: theme.colors.divider }]}>
-        {shown.map((line, index) => (
+        {output ? shown.map((line, index) => (
           <Text key={index} style={[styles.mono, { color: theme.colors.text }]}>{line || ' '}</Text>
-        ))}
+        )) : null}
+        {terminalId ? (
+          <Text style={[styles.detailLine, { color: theme.colors.textSecondary }]}>terminal {terminalId}</Text>
+        ) : null}
       </View>
     );
   }
   if (type === 'background_terminal_interaction') {
     const input = asString(p.input);
-    if (!input) return null;
+    const output = asString(p.output);
+    if (!input && !output) return null;
     return (
       <View style={[styles.body, styles.codeBlock, { backgroundColor: theme.colors.surface, borderColor: theme.colors.divider }]}>
-        <Text style={[styles.mono, { color: theme.colors.text }]} numberOfLines={props.expanded ? undefined : 3}>{input.trimEnd() || ' '}</Text>
+        {input ? (
+          <Text style={[styles.mono, { color: theme.colors.text }]} numberOfLines={props.expanded ? undefined : 3}>{`> ${input.trimEnd() || ' '}`}</Text>
+        ) : null}
+        {output ? (
+          <Text style={[styles.mono, { color: theme.colors.textSecondary }]} numberOfLines={props.expanded ? undefined : 3}>{output.trimEnd() || ' '}</Text>
+        ) : null}
       </View>
     );
   }
   if (type === 'file_diff') {
     const files = arrayOf(p.files).map(asRecord).filter(Boolean) as RecordValue[];
     const shownFiles = props.expanded ? files : files.slice(0, 4);
+    const omittedFiles = asNumber(p.omittedFiles) ?? Math.max(0, files.length - shownFiles.length);
+    const openFile = (event: { stopPropagation?: () => void }, path: string) => {
+      event.stopPropagation?.();
+      if (!props.sessionId || !path) return;
+      router.push(`/session/${props.sessionId}/file?path=${encodeFilePathParam(path)}${props.subagentId ? `&subagent=${encodeURIComponent(props.subagentId)}` : ''}`);
+    };
     return (
       <View style={styles.body}>
-        {!props.expanded && shownFiles.map((file, index) => (
-          <View key={index} style={styles.row}>
-            <Text style={[styles.mono, styles.flex, { color: theme.colors.text }]} numberOfLines={1}>{asString(file.path) ?? 'file'}</Text>
-            <Text style={[styles.statAdd, { color: theme.colors.success }]}>+{asNumber(file.added) ?? 0}</Text>
-            <Text style={[styles.statDelete, { color: theme.colors.textDestructive }]}>-{asNumber(file.deleted) ?? 0}</Text>
-          </View>
-        ))}
-        {props.expanded && shownFiles.map((file, fileIndex) => (
-          <View key={fileIndex} style={[styles.diffFile, { borderColor: theme.colors.divider }]}>
-            <View style={styles.row}>
-              <Text style={[styles.mono, styles.flex, { color: theme.colors.text }]} numberOfLines={1}>{asString(file.path) ?? 'file'}</Text>
-              <Text style={[styles.statAdd, { color: theme.colors.success }]}>+{asNumber(file.added) ?? 0}</Text>
-              <Text style={[styles.statDelete, { color: theme.colors.textDestructive }]}>-{asNumber(file.deleted) ?? 0}</Text>
-            </View>
-            {arrayOf(file.hunks).map((rawHunk, hunkIndex) => {
-              const hunk = asRecord(rawHunk) ?? {};
-              return (
-                <View key={hunkIndex} style={styles.hunk}>
-                  <Text style={[styles.mono, { color: theme.colors.textSecondary }]}>
-                    @@ -{asNumber(hunk.oldStart) ?? 0} +{asNumber(hunk.newStart) ?? 0} @@
-                  </Text>
-                  {arrayOf(hunk.lines).map((rawLine, lineIndex) => {
-                    const line = asRecord(rawLine) ?? {};
-                    const kind = asString(line.kind);
-                    const prefix = kind === 'add' ? '+' : kind === 'delete' ? '-' : ' ';
-                    return (
-                      <Text
-                        key={lineIndex}
-                        style={[
-                          styles.mono,
-                          { color: kind === 'add' ? theme.colors.success : kind === 'delete' ? theme.colors.textDestructive : theme.colors.text },
-                        ]}
-                      >
-                        {prefix}{asString(line.text) ?? ''}
-                      </Text>
-                    );
-                  })}
+        {shownFiles.map((file, index) => {
+          const path = asString(file.path) ?? 'file';
+          const added = asNumber(file.added) ?? 0;
+          const deleted = asNumber(file.deleted) ?? 0;
+          const omittedLines = asNumber(file.omittedLines) ?? 0;
+          const kind = asString(file.kind);
+          const badge = kind === 'add' ? 'A' : kind === 'delete' ? 'D' : 'M';
+          return (
+            <View key={index} style={props.expanded ? [styles.diffFile, { borderColor: theme.colors.divider }] : styles.body}>
+              <Pressable
+                testID={`happy-harness-diff-file-${index}`}
+                accessibilityRole="button"
+                accessibilityLabel={t('session.openFile')}
+                onPress={(event) => openFile(event, path)}
+                style={styles.fileRow}
+              >
+                <Text style={[styles.fileBadge, { color: theme.colors.textSecondary }]}>{badge}</Text>
+                <Text style={[styles.mono, styles.flex, { color: theme.colors.text }]} numberOfLines={1}>{path}</Text>
+                <Text style={[styles.statAdd, { color: theme.colors.success }]}>+{added}</Text>
+                <Text style={[styles.statDelete, { color: theme.colors.textDestructive }]}>-{deleted}</Text>
+                {props.sessionId ? <Ionicons name="open-outline" size={13} color={theme.colors.textLink} /> : null}
+              </Pressable>
+              {props.expanded ? (
+                <View style={[styles.diffScroll, { borderColor: theme.colors.divider }]}>
+                  <ScrollView horizontal showsHorizontalScrollIndicator={false}>
+                    <DiffText diffContent={diffFileText(file)} />
+                  </ScrollView>
+                  {omittedLines > 0 ? (
+                    <Text testID="happy-harness-diff-omitted-lines" style={[styles.detailLine, { color: theme.colors.textSecondary }]}>
+                      {t('session.omittedLines', { count: omittedLines })}
+                    </Text>
+                  ) : null}
                 </View>
-              );
-            })}
-          </View>
-        ))}
+              ) : null}
+            </View>
+          );
+        })}
+        {omittedFiles > 0 ? (
+          <Text testID="happy-harness-diff-omitted-files" style={[styles.detailLine, { color: theme.colors.textSecondary }]}>
+            {t('session.omittedFiles', { count: omittedFiles })}
+          </Text>
+        ) : null}
       </View>
     );
   }
@@ -262,14 +503,31 @@ function DetailBody(props: { presentation: RecordValue; expanded: boolean }): Re
     if (sources.length === 0) return null;
     return (
       <View style={styles.body}>
-        {sources.map((source, index) => (
-          <View key={index} style={styles.sourceRow}>
-            <Text style={[styles.sourceTitle, { color: theme.colors.text }]} numberOfLines={1}>{asString(source.title) ?? asString(source.url) ?? ''}</Text>
-            {props.expanded && asString(source.url) && (
-              <Text style={[styles.sourceUrl, { color: theme.colors.textSecondary }]} numberOfLines={1}>{asString(source.url)}</Text>
-            )}
-          </View>
-        ))}
+        {sources.map((source, index) => {
+          const url = asString(source.url);
+          const content = (
+            <>
+              <Text style={[styles.sourceTitle, { color: url ? theme.colors.textLink : theme.colors.text }]} numberOfLines={1}>{asString(source.title) ?? url ?? ''}</Text>
+              {props.expanded && url && (
+                <Text style={[styles.sourceUrl, { color: theme.colors.textSecondary }]} numberOfLines={1}>{url}</Text>
+              )}
+            </>
+          );
+          return url ? (
+            <Pressable
+              key={index}
+              testID={`happy-harness-search-source-${index}`}
+              accessibilityRole="link"
+              onPress={(event) => {
+                event.stopPropagation?.();
+                void openExternalUrl(url);
+              }}
+              style={styles.sourceRow}
+            >
+              {content}
+            </Pressable>
+          ) : <View key={index} style={styles.sourceRow}>{content}</View>;
+        })}
       </View>
     );
   }
@@ -297,75 +555,75 @@ function DetailBody(props: { presentation: RecordValue; expanded: boolean }): Re
     const shown = props.expanded ? items : items.slice(0, 4);
     return (
       <View style={[styles.body, styles.mediaGrid]}>
-        {shown.map((item, index) => {
-          const kind = asString(item.kind) ?? 'file';
-          const name = asString(item.name) ?? 'file';
-          const mimeType = asString(item.mimeType);
-          const size = asNumber(item.size);
-          const data = asString(item.data);
-          return (
-            <View
-              key={index}
-              style={[
-                styles.mediaItem,
-                { borderColor: theme.colors.divider, backgroundColor: theme.colors.surface },
-                columns === 2 ? styles.mediaColumn : styles.mediaFull,
-              ]}
-            >
-              {kind === 'image' && (
-                data && mimeType ? (
-                  <Image
-                    source={{ uri: `data:${mimeType};base64,${data}` }}
-                    style={styles.mediaImage}
-                    contentFit="cover"
-                    accessibilityLabel={name}
-                  />
-                ) : (
-                  <View style={[styles.mediaThumb, { backgroundColor: theme.colors.surfaceHigh }]}>
-                    <Ionicons name="image-outline" size={22} color={theme.colors.textSecondary} />
-                  </View>
-                )
-              )}
-              <View style={styles.row}>
-                <Ionicons
-                  name={kind === 'video' ? 'videocam-outline' : kind === 'audio' ? 'musical-notes-outline' : 'document-outline'}
-                  size={15}
-                  color={theme.colors.textSecondary}
-                />
-                <Text style={[styles.mediaName, { color: theme.colors.text }]} numberOfLines={1}>{name}</Text>
-              </View>
-              <Text style={[styles.detailLine, { color: theme.colors.textSecondary }]} numberOfLines={1}>
-                {[mimeType, size !== undefined ? formatAttachmentSize(size) : undefined].filter(Boolean).join(' · ')}
-              </Text>
-            </View>
-          );
-        })}
+        {shown.map((item, index) => (
+          <MediaItemCard key={index} item={item} columns={columns} sessionId={props.sessionId} />
+        ))}
       </View>
     );
   }
   if (type === 'gen_ui') {
     const document = asRecord(p.document);
+    if (!document) return null;
     return (
-      <View style={styles.body}>
-        {genUiTextNodes(document, props.expanded ? 40 : 6)}
+      <View style={styles.body} testID="happy-harness-gen-ui">
+        <HappyHarnessGenUi document={document} expanded={props.expanded} sessionId={props.sessionId} />
       </View>
     );
   }
   if (type === 'artifact') {
+    const artifactId = asString(p.artifactId);
+    const title = asString(p.title) ?? artifactId ?? '';
+    const exists = !!(artifactId && storage.getState().artifacts[artifactId]);
+    const meta = [asString(p.artifactType), typeof p.version === 'number' ? `v${p.version}` : undefined, asString(p.shows)].filter(Boolean).join(' · ');
     return (
       <View style={styles.body}>
-        <Text style={[styles.detailLine, { color: theme.colors.textSecondary }]} numberOfLines={1}>
-          {[asString(p.artifactType), typeof p.version === 'number' ? `v${p.version}` : undefined].filter(Boolean).join(' · ')}
-        </Text>
+        {title ? <Text style={[styles.detailLine, { color: theme.colors.text }]} numberOfLines={2}>{title}</Text> : null}
+        {meta ? <Text style={[styles.detailLine, { color: theme.colors.textSecondary }]} numberOfLines={1}>{meta}</Text> : null}
+        {exists && artifactId ? (
+          <Pressable
+            testID="happy-harness-artifact-open"
+            accessibilityRole="button"
+            onPress={(event) => {
+              event.stopPropagation?.();
+              router.push(`/artifacts/${artifactId}`);
+            }}
+            style={({ pressed }) => [
+              styles.actionButton,
+              { backgroundColor: theme.colors.surface, borderColor: theme.colors.divider, opacity: pressed ? 0.75 : 1 },
+            ]}
+          >
+            <Ionicons name="open-outline" size={13} color={theme.colors.textLink} />
+            <Text style={[styles.actionLabel, { color: theme.colors.textLink }]}>{t('session.openArtifact')}</Text>
+          </Pressable>
+        ) : null}
       </View>
     );
   }
   if (type === 'page') {
     const url = asString(p.url);
     if (!url) return null;
+    const display = asString(p.display);
     return (
       <View style={styles.body}>
         <Text style={[styles.mono, { color: theme.colors.textSecondary }]} numberOfLines={props.expanded ? undefined : 1}>{url}</Text>
+        <View style={styles.row}>
+          {display ? <Text style={[styles.detailLine, { color: theme.colors.textSecondary }]}>{display.replace(/_/g, ' ')}</Text> : null}
+          <Pressable
+            testID="happy-harness-page-open"
+            accessibilityRole="link"
+            onPress={(event) => {
+              event.stopPropagation?.();
+              void openExternalUrl(url);
+            }}
+            style={({ pressed }) => [
+              styles.actionButton,
+              { backgroundColor: theme.colors.surface, borderColor: theme.colors.divider, opacity: pressed ? 0.75 : 1 },
+            ]}
+          >
+            <Ionicons name="globe-outline" size={13} color={theme.colors.textLink} />
+            <Text style={[styles.actionLabel, { color: theme.colors.textLink }]}>{t('session.openPage')}</Text>
+          </Pressable>
+        </View>
       </View>
     );
   }
@@ -395,9 +653,41 @@ function DetailBody(props: { presentation: RecordValue; expanded: boolean }): Re
   return null;
 }
 
+export const HappyHarnessOpaqueBlock = React.memo(function HappyHarnessOpaqueBlock(props: {
+    message: HappyHarnessToolCallMessage;
+    expanded?: boolean;
+}) {
+    const { theme } = useUnistyles();
+    const opaque = props.message.opaqueBlock;
+    if (!opaque) return null;
+    const preview = JSON.stringify(opaque.raw, null, props.expanded ? 2 : 0) ?? opaque.type;
+    return (
+        <View
+            testID={`happy-harness-opaque-${opaque.type}`}
+            style={[styles.card, { borderColor: theme.colors.divider, backgroundColor: theme.colors.surfaceHigh }]}
+        >
+            <View style={styles.header}>
+                <View style={[styles.iconCircle, { backgroundColor: theme.colors.surface }]}>
+                    <Ionicons name="archive-outline" size={16} color={theme.colors.textSecondary} />
+                </View>
+                <View style={styles.headerText}>
+                    <Text style={[styles.title, { color: theme.colors.textSecondary }]} numberOfLines={1}>
+                        {t('session.legacyBlock', { type: opaque.type })}
+                    </Text>
+                </View>
+            </View>
+            <Text style={[styles.mono, { color: theme.colors.textSecondary }]} numberOfLines={props.expanded ? undefined : 2}>
+                {preview}
+            </Text>
+        </View>
+    );
+});
+
 export const HappyHarnessPresentationCard = React.memo(function HappyHarnessPresentationCard(props: {
     message: HappyHarnessToolCallMessage;
     onPress?: () => void;
+    sessionId?: string;
+    subagentId?: string;
 }) {
     const { theme } = useUnistyles();
     const presentation = asRecord(props.message.presentation);
@@ -429,7 +719,9 @@ export const HappyHarnessPresentationCard = React.memo(function HappyHarnessPres
                     <Ionicons name="chevron-forward" size={15} color={theme.colors.textSecondary} />
                 )}
             </View>
-            {presentation.type !== 'gen_ui' && <DetailBody presentation={presentation} expanded={false} />}
+            {presentation.type !== 'gen_ui' && (
+                <DetailBody presentation={presentation} expanded={false} sessionId={props.sessionId} subagentId={props.subagentId} />
+            )}
         </Pressable>
     );
 });
@@ -455,6 +747,8 @@ export const HappyHarnessPresentationHeader = React.memo(function HappyHarnessPr
 
 export const HappyHarnessPresentationDetail = React.memo(function HappyHarnessPresentationDetail(props: {
     message: HappyHarnessToolCallMessage;
+    sessionId?: string;
+    subagentId?: string;
 }) {
     const { theme } = useUnistyles();
     const presentation = asRecord(props.message.presentation);
@@ -472,7 +766,7 @@ export const HappyHarnessPresentationDetail = React.memo(function HappyHarnessPr
                     {subject.length > 0 && <Text style={[styles.subject, { color: theme.colors.text }]}>{subject}</Text>}
                 </View>
             </View>
-            <DetailBody presentation={presentation} expanded={true} />
+            <DetailBody presentation={presentation} expanded={true} sessionId={props.sessionId} subagentId={props.subagentId} />
         </View>
     );
 });
@@ -565,6 +859,39 @@ const styles = StyleSheet.create((theme) => ({
         paddingTop: 6,
         gap: 4,
     },
+    fileRow: {
+        flexDirection: 'row',
+        alignItems: 'center',
+        gap: 6,
+        minHeight: 28,
+    },
+    fileBadge: {
+        width: 12,
+        fontSize: 11,
+        ...Typography.mono('semiBold'),
+    },
+    diffScroll: {
+        borderWidth: StyleSheet.hairlineWidth,
+        borderRadius: 8,
+        paddingVertical: 4,
+        overflow: 'hidden',
+    },
+    actionButton: {
+        alignSelf: 'flex-start',
+        flexDirection: 'row',
+        alignItems: 'center',
+        gap: 5,
+        paddingHorizontal: 10,
+        paddingVertical: 6,
+        borderRadius: 8,
+        borderWidth: StyleSheet.hairlineWidth,
+        minHeight: 32,
+    },
+    actionLabel: {
+        fontSize: 13,
+        lineHeight: 18,
+        ...Typography.ui('medium'),
+    },
     hunk: {
         gap: 1,
         paddingLeft: 4,
@@ -614,6 +941,12 @@ const styles = StyleSheet.create((theme) => ({
         width: '100%',
         height: 120,
         borderRadius: 6,
+    },
+    mediaPlay: {
+        height: 64,
+        borderRadius: 6,
+        alignItems: 'center',
+        justifyContent: 'center',
     },
     mediaName: {
         flex: 1,

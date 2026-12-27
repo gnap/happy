@@ -520,6 +520,13 @@ export const ja: TranslationStructure = {
 
         subagentStatusPaused: '一時停止',
         subagentReadOnly: "読み取り専用の会話",
+        openArtifact: "アーティファクトを開く",
+        openPage: "ページを開く",
+        openFile: "ファイルを開く",
+        openLink: "リンクを開く",
+        omittedFiles: ({ count }: { count: number }) => `他 ${count} ファイル`,
+        omittedLines: ({ count }: { count: number }) => `他 ${count} 行`,
+        legacyBlock: ({ type }: { type: string }) => `旧 ${type} ブロック`,
         subagentModelFallback: ({ from, to }: { from: string; to: string }) => `フォールバック: ${from} → ${to}`,
         subagentModelFallbackShort: 'フォールバック',
         subagentEmptyTitle: "トランスクリプトはまだありません",

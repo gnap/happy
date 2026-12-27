@@ -1559,7 +1559,35 @@ test('Happy Harness transcript renders all typed AgentWire presentations', async
     await expect(page.getByTestId('happy-harness-presentation-search')).toContainText('typebox value check');
     await expect(page.getByTestId('happy-harness-presentation-user_input')).toContainText('Steve');
     await expect(page.getByTestId('happy-harness-presentation-gen_ui')).toContainText('Hello');
+    await expect(page.getByTestId('happy-harness-media-image')).toBeVisible();
+    await expect(page.getByTestId('happy-harness-media-audio')).toBeVisible();
+    await expect(page.getByTestId('happy-harness-media-play-audio')).toBeVisible();
+    await page.getByTestId('happy-harness-media-play-audio').click();
+    await expect(page.locator('audio')).toBeVisible();
+    await expect(page.getByTestId('happy-harness-diff-file-0')).toContainText('src/a.ts');
+    await expect(page.getByTestId('happy-harness-opaque-ui')).toContainText('Legacy ui block');
+    await expect(page.getByTestId('happy-harness-opaque-action')).toBeVisible();
+    await expect(page.getByTestId('happy-harness-opaque-quick_replies')).toBeVisible();
     await screenshot(page, 'happy-harness-presentations');
+});
+
+test('Happy Harness rich presentation details render diff, audio and Gen UI', async ({ context, page }) => {
+    await seedIsolatedAuth(context);
+    await page.goto('/dev/happy-harness-transcript?detail=gen_ui');
+    await expect(page.getByTestId('happy-harness-presentation-detail-gen_ui')).toBeVisible({ timeout: 60_000 });
+    await expect(page.getByTestId('happy-harness-gen-ui')).toContainText('Hello');
+    await expect(page.getByTestId('happy-harness-gen-ui')).toContainText('Continue');
+    await expect(page.getByTestId('happy-harness-gen-ui')).toContainText('const ok = true;');
+    await screenshot(page, 'happy-harness-presentation-gen-ui-detail');
+    await page.goto('/dev/happy-harness-transcript?detail=file_diff');
+    await expect(page.getByTestId('happy-harness-presentation-detail-file_diff')).toBeVisible({ timeout: 60_000 });
+    await expect(page.getByTestId('diff-text')).toBeVisible();
+    await expect(page.getByTestId('happy-harness-diff-file-0')).toContainText('src/a.ts');
+    await screenshot(page, 'happy-harness-presentation-diff-detail');
+    await page.goto('/dev/happy-harness-transcript?detail=media');
+    await expect(page.getByTestId('happy-harness-media-play-audio')).toBeVisible({ timeout: 60_000 });
+    await page.getByTestId('happy-harness-media-play-audio').click();
+    await expect(page.locator('audio')).toBeVisible();
 });
 
 test('Happy Harness transcript renders a failure card with its action', async ({ context, page }) => {

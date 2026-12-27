@@ -1,8 +1,10 @@
 import * as React from 'react';
-import { View } from 'react-native';
-import { useLocalSearchParams } from 'expo-router';
+import { Pressable, ScrollView, Text, View } from 'react-native';
+import { useLocalSearchParams, useRouter } from 'expo-router';
 import { useUnistyles } from 'react-native-unistyles';
 import { HappyHarnessChatList } from '@/components/happyHarness/HappyHarnessChatList';
+import { HappyHarnessPresentationDetail } from '@/components/happyHarness/HappyHarnessPresentation';
+import type { HappyHarnessToolCallMessage } from '@/components/happyHarness/adapter';
 import type { AgentApiSessionState } from '@/sync/agentApi/store';
 import type { Session } from '@/sync/storageTypes';
 
@@ -191,8 +193,16 @@ const presentationTypes = [
         presentation: {
             type: 'media',
             items: [
-                { kind: 'image', name: 'shot.png', mimeType: 'image/png', size: 1024, width: 640, height: 480, thumbhash: '1QcSHQRnh493V4dIh4eXh1h4kJUI' },
+                {
+                    kind: 'image', name: 'shot.png', mimeType: 'image/png', size: 70, width: 1, height: 1,
+                    thumbhash: '1QcSHQRnh493V4dIh4eXh1h4kJUI',
+                    data: 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=',
+                },
                 { kind: 'video', name: 'demo.mp4', mimeType: 'video/mp4', size: 4096, width: 1280, height: 720, durationMs: 3000 },
+                {
+                    kind: 'audio', name: 'chime.wav', mimeType: 'audio/wav', size: 124, durationMs: 1200,
+                    data: 'UklGRnQAAABXQVZFZm10IBAAAAABAAEAQB8AAEAfAAABAAgAZGF0YVAAAACAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgA==',
+                },
             ],
             layout: { type: 'columns', columns: 2 },
         },
@@ -203,7 +213,17 @@ const presentationTypes = [
             type: 'gen_ui',
             document: {
                 genuiRender: 1, compiler: 'genui@1', root: 'root',
-                elements: { root: { type: 'Text', props: { text: 'Hello' } } },
+                elements: {
+                    root: { type: 'box', props: { direction: 'column', role: 'card', gap: 'related' }, children: ['title', 'row', 'note', 'code', 'bar', 'spark'] },
+                    title: { type: 'text', props: { spans: [{ text: 'Hello' }], role: 'title' } },
+                    row: { type: 'box', props: { direction: 'row', role: 'actions', gap: 'tight' }, children: ['pill', 'button'] },
+                    pill: { type: 'pill', props: { text: 'Live', tone: 'success', icon: 'check' } },
+                    button: { type: 'button', props: { label: 'Continue', variant: 'primary', icon: 'arrow-right', action: { type: 'message', text: 'Continue' } } },
+                    note: { type: 'text', props: { spans: [{ text: 'Compiled ' }, { text: 'Gen UI', code: true }], role: 'body' } },
+                    code: { type: 'code', props: { title: 'demo.ts', language: 'ts', text: 'const ok = true;' } },
+                    bar: { type: 'bar', props: { value: 0.72, tone: 'accent' } },
+                    spark: { type: 'spark', props: { values: [1, 3, 2, 5, 4], tone: 'success' } },
+                },
             },
         },
     },
@@ -270,6 +290,9 @@ const presentationsState: AgentApiSessionState = {
                         result: {},
                         presentation: item.presentation,
                     })),
+                    { type: 'ui' as const, document: { anything: true } },
+                    { type: 'action' as const, action: 'approve' },
+                    { type: 'quick_replies' as const, options: ['Yes', 'No'] },
                     { type: 'text', text: 'All typed presentations rendered.' },
                 ],
                 runId: 'turn:presentations',
@@ -423,11 +446,13 @@ const session: Session = {
 
 export default React.memo(function HappyHarnessTranscriptFixture() {
     const { theme } = useUnistyles();
-    const { presentations, failure, question, permission } = useLocalSearchParams<{
+    const router = useRouter();
+    const { presentations, failure, question, permission, detail } = useLocalSearchParams<{
         presentations?: string;
         failure?: string;
         question?: string;
         permission?: string;
+        detail?: string;
     }>();
     const fixtureState = presentations === '1'
         ? presentationsState
@@ -475,8 +500,58 @@ export default React.memo(function HappyHarnessTranscriptFixture() {
                         metadata: { ...session.metadata, flavor: 'happy-agent' } as Session['metadata'],
                     }
                     : session;
+    if (detail) {
+        const item = presentationTypes.find((candidate) => candidate.presentation.type === detail);
+        if (item) {
+            const detailMessage: HappyHarnessToolCallMessage = {
+                kind: 'tool-call',
+                id: `detail-${item.id}`,
+                localId: null,
+                createdAt: now - 1_000,
+                tool: {
+                    name: item.name,
+                    callId: item.id,
+                    state: 'completed',
+                    input: {},
+                    description: null,
+                    createdAt: now - 1_000,
+                    startedAt: now - 1_000,
+                    completedAt: now - 500,
+                },
+                children: [],
+                presentation: item.presentation as any,
+            };
+            return (
+                <ScrollView
+                    testID="happy-harness-presentation-detail-fixture"
+                    style={{ flex: 1, backgroundColor: theme.colors.surface }}
+                    contentContainerStyle={{ padding: 16 }}
+                >
+                    <HappyHarnessPresentationDetail
+                        message={detailMessage}
+                        sessionId={session.id}
+                        subagentId="child-fixture"
+                    />
+                </ScrollView>
+            );
+        }
+    }
     return (
         <View style={{ flex: 1, backgroundColor: theme.colors.surface }}>
+            {presentations === '1' && (
+                <View style={{ flexDirection: 'row', gap: 8, paddingHorizontal: 12, paddingVertical: 8 }}>
+                    {(['gen_ui', 'file_diff', 'media'] as const).map((type) => (
+                        <Pressable
+                            key={type}
+                            testID={`happy-harness-dev-detail-${type}`}
+                            onPress={() => router.push(`/dev/happy-harness-transcript?presentations=1&detail=${type}`)}
+                            style={{ paddingHorizontal: 10, paddingVertical: 6, borderRadius: 8, backgroundColor: theme.colors.surfaceHigh }}
+                        >
+                            <Text style={{ color: theme.colors.text, fontSize: 13 }}>{`Detail: ${type}`}</Text>
+                        </Pressable>
+                    ))}
+                </View>
+            )}
             <HappyHarnessChatList session={fixtureSession} state={fixtureState} />
         </View>
     );

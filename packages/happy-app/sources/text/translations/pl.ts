@@ -395,6 +395,13 @@ export const pl: TranslationStructure = {
 
         subagentStatusPaused: 'Wstrzymano',
         subagentReadOnly: "Rozmowa tylko do odczytu",
+        openArtifact: "Otwórz artefakt",
+        openPage: "Otwórz stronę",
+        openFile: "Otwórz plik",
+        openLink: "Otwórz link",
+        omittedFiles: ({ count }: { count: number }) => `… jeszcze ${count} plików`,
+        omittedLines: ({ count }: { count: number }) => `… jeszcze ${count} linii`,
+        legacyBlock: ({ type }: { type: string }) => `Starszy blok ${type}`,
         subagentModelFallback: ({ from, to }: { from: string; to: string }) => `Model zapasowy: ${from} → ${to}`,
         subagentModelFallbackShort: 'Model zapasowy',
         subagentEmptyTitle: "Brak transkrypcji",

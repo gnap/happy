@@ -399,6 +399,13 @@ export const en: TranslationStructure = {
 
         subagentStatusPaused: 'Paused',
         subagentReadOnly: "Read-only conversation",
+        openArtifact: "Open artifact",
+        openPage: "Open page",
+        openFile: "Open file",
+        openLink: "Open link",
+        omittedFiles: ({ count }: { count: number }) => `… ${count} more files`,
+        omittedLines: ({ count }: { count: number }) => `… ${count} more lines`,
+        legacyBlock: ({ type }: { type: string }) => `Legacy ${type} block`,
         subagentModelFallback: ({ from, to }: { from: string; to: string }) => `Fallback: ${from} → ${to}`,
         subagentModelFallbackShort: 'Fallback',
         subagentEmptyTitle: "No transcript yet",
