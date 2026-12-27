@@ -389,6 +389,13 @@ export default function DevScreen() {
                     testID="dev-turn-fold-running"
                 />
                 <Item
+                    title="TurnFold Waiting"
+                    subtitle="A running wait keeps the clock in the live line"
+                    icon={<Ionicons name="time-outline" size={28} color="#007AFF" />}
+                    onPress={() => router.push('/dev/turn-fold-baseline?state=waiting')}
+                    testID="dev-turn-fold-waiting"
+                />
+                <Item
                     title="TurnFold Context Failure"
                     subtitle="Context overflow with the New chat action"
                     icon={<Ionicons name="layers-outline" size={28} color="#5856D6" />}

@@ -341,6 +341,7 @@ export const ca: TranslationStructure = {
         thinking: 'Pensant',
         working: 'Treballant',
         callingTools: 'Cridant eines',
+        awaitingAnswer: 'Esperant la teva resposta',
         hideTraces: 'Amaga els passos',
         viewTraces: 'Mostra els passos',
         tracesToolCount: ({ count }: { count: number }) => `${count} ${count === 1 ? 'eina' : 'eines'}`,

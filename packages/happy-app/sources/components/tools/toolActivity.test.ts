@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import {
     formatToolActivityCount,
     humanizeToolActivityName,
+    toolActivityLivePhase,
     toolActivityMono,
     toolActivityStats,
     toolActivityStillGlyph,
@@ -59,6 +60,14 @@ describe('toolActivity', () => {
         expect(toolActivityVerbKey('WebSearch', 'completed')).toBe('tools.activity.searched');
         expect(toolActivityVerbKey('web_fetch', 'running')).toBe('tools.activity.fetching');
         expect(toolActivityVerbKey('WebFetch', 'completed')).toBe('tools.activity.fetched');
+    });
+
+    it('ranks question, wait, and ordinary running tools for the live line', () => {
+        expect(toolActivityLivePhase([{ name: 'Bash' }])).toBe('tools');
+        expect(toolActivityLivePhase([{ name: 'Bash' }, { name: 'wait' }])).toBe('wait');
+        expect(toolActivityLivePhase([{ name: 'wait_until' }, { name: 'request_user_input' }])).toBe('question');
+        expect(toolActivityLivePhase([{ name: 'Bash', state: 'completed' }])).toBeNull();
+        expect(toolActivityLivePhase([])).toBeNull();
     });
 
     it('draws a clock instead of a spinner for scheduled waits', () => {

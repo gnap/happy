@@ -341,6 +341,7 @@ export const pt: TranslationStructure = {
         thinking: 'Pensando',
         working: 'Trabalhando',
         callingTools: 'Chamando ferramentas',
+        awaitingAnswer: 'Aguardando sua resposta',
         hideTraces: 'Ocultar passos',
         viewTraces: 'Ver passos',
         tracesToolCount: ({ count }: { count: number }) => `${count} ${count === 1 ? 'ferramenta' : 'ferramentas'}`,

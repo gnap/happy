@@ -2385,6 +2385,20 @@ test('CodexPatch details show each file as a diff', async ({ context, page }) =>
     await screenshot(page, 'tool-detail-web-codex-patch');
 });
 
+test('a running wait shows Waiting in the live turn', async ({ context, page }) => {
+    await page.setViewportSize({ width: 1400, height: 900 });
+    await seedIsolatedAuth(context);
+    await page.goto('/dev/turn-fold-baseline?state=waiting');
+
+    const summary = page.getByTestId('live-turn-summary');
+    await expect(summary).toBeVisible({ timeout: 60_000 });
+    await expect(summary).toContainText('Waiting');
+    await expect(summary).not.toContainText('Calling tools');
+    await expect(page.getByTestId('tool-call-waiting-wait')).toContainText('Waiting');
+    await expect(page.getByTestId('tool-call-waiting-wait-subject')).toHaveText('for 30 seconds');
+    await screenshot(page, 'turnfold-baseline-web-waiting');
+});
+
 test('a failure whose prompt is outside the window still offers Retry', async ({ context, page }) => {
     await page.setViewportSize({ width: 1400, height: 900 });
     await seedIsolatedAuth(context);

@@ -477,6 +477,7 @@ export const ja: TranslationStructure = {
         thinking: '思考中',
         working: '作業中',
         callingTools: 'ツールを呼び出し中',
+        awaitingAnswer: '回答を待っています',
         hideTraces: 'トレースを隠す',
         viewTraces: 'トレースを表示',
         tracesToolCount: ({ count }: { count: number }) => `${count} 個のツール`,

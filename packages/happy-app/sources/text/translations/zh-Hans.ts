@@ -343,6 +343,7 @@ export const zhHans: TranslationStructure = {
         thinking: '思考中',
         working: '正在工作',
         callingTools: '正在调用工具',
+        awaitingAnswer: '等待你的回答',
         hideTraces: '隐藏过程',
         viewTraces: '查看过程',
         tracesToolCount: ({ count }: { count: number }) => `${count} 个工具`,

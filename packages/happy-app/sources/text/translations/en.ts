@@ -356,6 +356,7 @@ export const en: TranslationStructure = {
         thinking: 'Thinking',
         working: 'Working',
         callingTools: 'Calling tools',
+        awaitingAnswer: 'Waiting for your answer',
         hideTraces: 'Hide traces',
         viewTraces: 'View traces',
         tracesToolCount: ({ count }: { count: number }) => `${count} ${count === 1 ? 'tool' : 'tools'}`,

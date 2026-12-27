@@ -641,6 +641,11 @@ tool-only turn 未保留最后 step、iOS settled turn 缺状态行/copy、trace
   `humanizeToolName`，无已知标题/描述的工具把 `send_agent_message` 显示为
   `Send agent message` 而不是 `Used send_agent_message`）。`/dev/tools2` Activity Verbs
   fixture 增加 unknown tool 行，Web/iOS 断言更新；截图已刷新。
+- 对齐 live turn 的等待/提问相位：新增 `toolActivityLivePhase`（question > wait >
+  ordinary tools），`ChatList` live line 在 running wait 时显示 `Waiting`、在 pending
+  question 时显示 `Waiting for your answer`（新增 `session.awaitingAnswer` 全 locale 文案），
+  不再统一显示 `Calling tools`。新增 `waiting` baseline fixture、Web/iOS 断言与截图；
+  helper 单测覆盖优先级。
 - 对齐 ToolSummary 显示字段：新增 `toolActivitySummarySubject`，按官方 ToolSummary 的
   50 个 described 工具与 fallback 字段映射（如 `send_agent_message.explanation`、
   `read_agent_history.query`、`move_vault_file.path/toPath`）生成 compact subject；未知工具

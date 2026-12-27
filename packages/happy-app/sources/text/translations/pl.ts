@@ -352,6 +352,7 @@ export const pl: TranslationStructure = {
         thinking: 'Myśli',
         working: 'Pracuje',
         callingTools: 'Wywoływanie narzędzi',
+        awaitingAnswer: 'Oczekiwanie na Twoją odpowiedź',
         hideTraces: 'Ukryj kroki',
         viewTraces: 'Pokaż kroki',
         tracesToolCount: ({ count }: { count: number }) => `${count} ${count === 1 ? 'narzędzie' : (count % 10 >= 2 && count % 10 <= 4 && !(count % 100 >= 12 && count % 100 <= 14)) ? 'narzędzia' : 'narzędzi'}`,

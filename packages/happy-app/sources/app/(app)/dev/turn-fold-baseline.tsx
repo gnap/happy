@@ -135,6 +135,15 @@ const runningMessages: Message[] = [
     },
 ];
 
+/** A live wait: the turn holds on the clock rather than doing ordinary tool work. */
+const waitingMessages: Message[] = [
+    tool('waiting-wait', 'wait', now - 800, { seconds: 30 }, 'running'),
+    {
+        kind: 'user-text', id: 'waiting-user', localId: null, createdAt: now - 3_000,
+        text: 'Wait for the build.',
+    },
+];
+
 /** Nothing to fold: plain prose has no trace control. */
 const plainMessages: Message[] = [
     {
@@ -358,7 +367,9 @@ export default React.memo(function TurnFoldBaselineDemo() {
             ? toolOnlyMessages
             : state === 'running'
                 ? runningMessages
-                : state === 'plain'
+                : state === 'waiting'
+                    ? waitingMessages
+                    : state === 'plain'
                     ? plainMessages
                     : state === 'context-failure'
                         ? contextFailureMessages
@@ -380,7 +391,7 @@ export default React.memo(function TurnFoldBaselineDemo() {
         [state],
     );
     const sessionId = useDemoMessages(messages);
-    const running = state === 'running';
+    const running = state === 'running' || state === 'waiting';
 
     const session = React.useMemo<Session>(() => ({
         id: sessionId,

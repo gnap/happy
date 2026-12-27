@@ -461,6 +461,26 @@ export function toolActivityTrailingParenthesis(title: string): string | null {
     return inner.length > 0 ? inner : null;
 }
 
+export type ToolActivityLivePhase = 'question' | 'wait' | 'tools';
+
+/**
+ * What a running turn is doing when tool work holds it open (official Activity grouping):
+ * a question for the reader outranks a scheduled wait, which outranks ordinary running tools.
+ */
+export function toolActivityLivePhase(
+    runningTools: ReadonlyArray<{ name: string; state?: string }>,
+): ToolActivityLivePhase | null {
+    const active = runningTools.filter((tool) => tool.state === undefined || tool.state === 'running');
+    if (active.length === 0) return null;
+    if (active.some((tool) => /^(askuserquestion|request_user_input|ask_user_question)$/i.test(tool.name))) {
+        return 'question';
+    }
+    if (active.some((tool) => toolActivityStillGlyph(tool.name) === 'clock')) {
+        return 'wait';
+    }
+    return 'tools';
+}
+
 /** The localized verb key for a grouped section's canonical kind name. */
 export function toolSectionVerbKey(kindName: string): ToolActivityVerbKey | null {
     switch (kindName) {
