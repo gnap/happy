@@ -2245,6 +2245,7 @@ test('compact tool activity verbs follow stopped, input, wait and web states', a
     await expect(page.getByTestId('tool-call-activity-stopped-status-glyph')).toBeVisible();
     await expect(spawned).toContainText('Spawned');
     await expect(spawned).toContainText('Explore the cache');
+    await expect(spawned).not.toContainText('Sonnet');
     await expect(unknown).toContainText('Send agent message');
     await expect(unknown).not.toContainText('Used');
     await screenshot(page, 'activity-verbs');

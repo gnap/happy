@@ -692,6 +692,12 @@ tool-only turn 未保留最后 step、iOS settled turn 缺状态行/copy、trace
   fixture 与 `read-tool-file` 断言、`tool-header-title` testID，Web 既有 tool-row-detail 测试和
   iOS `.maestro/tool-detail.yml` 覆盖，截图见
   `.dev-loop/artifacts/tool-detail-read-root-ios.png`。
+- 对齐 Task/Agent compact 行 subject：Task/Agent 带 `input.model` 时，`extractSubtitle`
+  返回模型名，原先 compact 行会把 subject 覆盖成 `Sonnet` 而丢失任务描述；现将
+  spawn 工具族的 compact subject 固定优先 `toolTitle`（任务 description），模型只留在详情
+  页 subtitle，与官方 compact label 以 description 为准一致。fixture 为 Task 加上
+  `model: claude-sonnet-4-6`，Web 断言 subject 为 `Explore the cache` 且不含 `Sonnet`，
+  iOS Maestro 增加同一文本断言；截图已刷新。
 - 对齐 Task/Agent compact 行：把 `Task` / `Agent` 纳入 agent-spawn 动词族（`Spawning` /
   `Spawned` / `Failed to spawn` / `Stopped spawning`），并让 `knownTools` 的标题优先使用任务
   `input.description`（与官方 knownTitle 一致，subagent_type 只作回退），不再显示

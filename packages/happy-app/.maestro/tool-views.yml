@@ -99,6 +99,7 @@ appId: ${APP_ID}
     centerElement: true
 - assertVisible:
     id: "tool-call-activity-spawn-verb"
+- assertVisible: "Explore the cache"
 - scrollUntilVisible:
     element:
       id: "tool-call-activity-unknown-verb"

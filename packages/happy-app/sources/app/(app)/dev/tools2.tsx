@@ -415,7 +415,7 @@ export function formatTime(date: Date): string {
             name: 'Task',
             callId: 'activity-spawn',
             state: 'completed' as const,
-            input: { description: 'Explore the cache', subagent_type: 'Explore', prompt: 'Find the cache bug.' },
+            input: { description: 'Explore the cache', subagent_type: 'Explore', model: 'claude-sonnet-4-6', prompt: 'Find the cache bug.' },
             createdAt: Date.now() - 9000,
             startedAt: Date.now() - 9000,
             completedAt: Date.now() - 8000,

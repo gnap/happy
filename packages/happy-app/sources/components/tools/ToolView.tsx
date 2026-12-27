@@ -181,7 +181,12 @@ export const ToolView = ((props: ToolViewProps) => {
     const activityStats = isCompact ? toolActivityStats(tool) : {};
     const partTestID = (part: string) => rowTestID ? `${rowTestID}-${part}` : undefined;
     const waitSubject = isCompact ? toolActivityWaitSubject(tool) : null;
-    const compactSubject = waitSubject ?? (genericToolVerb ? '' : (description ?? toolTitle));
+    const spawnTool = /^(task|agent|create_agent|spawn_agent|create_subtask|create_task|create_bot)$/.test(tool.name.toLowerCase());
+    const compactSubject = waitSubject ?? (genericToolVerb
+        ? ''
+        : spawnTool
+            ? (toolTitle || description || '')
+            : (description ?? toolTitle));
     const compactAccessibilityLabel = isCompact
         ? [
             activityVerb,
