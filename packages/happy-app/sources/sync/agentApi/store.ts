@@ -401,11 +401,16 @@ export class AgentApiSessionStore {
                 this.options.client.bootstrap(this.options.sessionId),
                 this.options.client.messages(this.options.sessionId, { limit: 50 }),
             ]);
+            const questions: Record<string, AgentWireQuestion> = {};
+            for (const question of bootstrap.questions ?? []) {
+                questions[question.id] = question;
+            }
             this.setState({
                 ...this.state,
                 availability: 'available',
                 bootstrap,
                 runs: messages.runs,
+                questions,
                 loading: false,
                 error: null,
                 lastCursor: snapshotCursor(bootstrap.cursor, messages.cursor) ?? this.state.lastCursor,
@@ -440,6 +445,30 @@ export class AgentApiSessionStore {
         }
         try {
             await this.options.client.send(this.options.sessionId, body);
+        } catch (error) {
+            this.markError(error);
+            throw error;
+        }
+    }
+
+    async answerQuestion(questionId: string, answers: Record<string, string[]>): Promise<void> {
+        if (this.state.availability !== 'available') {
+            throw new AgentApiError('Happy Harness Agent API is not available', 'unsupported');
+        }
+        try {
+            const response = await this.options.client.answerQuestion(this.options.sessionId, questionId, answers);
+            const existing = this.state.questions[questionId];
+            if (!existing) return;
+            const updated = response.question ?? {
+                ...existing,
+                status: 'answered',
+                answers,
+            };
+            this.setState({
+                ...this.state,
+                questions: { ...this.state.questions, [questionId]: updated },
+                error: null,
+            });
         } catch (error) {
             this.markError(error);
             throw error;

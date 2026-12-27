@@ -8,6 +8,7 @@ import { MessageView } from '@/components/MessageView';
 import { TurnSummary } from '@/components/TurnSummary';
 import { LiveTurnSummary } from '@/components/LiveTurnSummary';
 import { TraceToggle } from '@/components/TraceToggle';
+import { HappyHarnessQuestionCard } from './HappyHarnessQuestionCard';
 import { ChatFooter } from '@/components/ChatFooter';
 import { ComposerInsetContext } from '@/components/ComposerInsetContext';
 import { useHeaderHeight } from '@/utils/responsive';
@@ -81,6 +82,10 @@ export const HappyHarnessChatList = React.memo((props: {
     );
     const displayRows = React.useMemo(() => [...rows].reverse(), [rows]);
     const liveRun = React.useMemo(() => liveHappyHarnessRun(props.state), [props.state]);
+    const pendingQuestions = React.useMemo(
+        () => Object.values(props.state.questions).filter((question) => question.status === 'pending'),
+        [props.state.questions],
+    );
     const messagesById = React.useMemo(() => {
         const map = new Map<string, Message>();
         for (const row of rows) {
@@ -301,10 +306,17 @@ export const HappyHarnessChatList = React.memo((props: {
                     label={t('session.working')}
                 />
             )}
+            {pendingQuestions.map((question) => (
+                <HappyHarnessQuestionCard
+                    key={question.id}
+                    question={question}
+                    sessionId={props.session.id}
+                />
+            ))}
             <ChatFooter controlledByUser={props.session.agentState?.controlledByUser || false} />
             <View style={{ height: composerInset }} />
         </>
-    ), [liveRun, composerInset, props.session.agentState?.controlledByUser, props.state.bootstrap?.agent.updatedAt]);
+    ), [liveRun, composerInset, props.session.agentState?.controlledByUser, props.state.bootstrap?.agent.updatedAt, pendingQuestions, props.session.id]);
 
     const listFooter = React.useMemo(() => (
         <HappyHarnessListTop topExtra={props.topExtra} />

@@ -252,6 +252,41 @@ describe('AgentApiSessionStore', () => {
         expect(oldDaemon.getState().availability).toBe('unsupported');
     });
 
+    it('loads pending questions from bootstrap and answers them through the question endpoint', async () => {
+        const pending = {
+            id: 'q1',
+            status: 'pending',
+            questions: [{
+                id: 'q0',
+                header: 'Reviewer',
+                question: 'Who should review?',
+                multiSelect: false,
+                options: [{ label: 'Steve' }, { label: 'Kirill' }],
+            }],
+            answers: null,
+        };
+        const fetchImpl = vi.fn(async (url: string, init?: RequestInit) => {
+            if (url.endsWith('/v0/health')) return new Response(JSON.stringify({ ready: true, capabilities: {} }), { status: 200 });
+            if (url.endsWith('/bootstrap')) return new Response(JSON.stringify({ ...bootstrap(), questions: [pending] }), { status: 200 });
+            if (url.endsWith('/messages?limit=50')) return new Response(JSON.stringify({ runs: [], hasMore: false }), { status: 200 });
+            if (url.endsWith('/question')) {
+                expect(JSON.parse(String(init?.body))).toEqual({ questionId: 'q1', answers: { q0: ['Steve'] } });
+                return new Response(JSON.stringify({
+                    question: { ...pending, status: 'answered', answers: { q0: ['Steve'] } },
+                }), { status: 200 });
+            }
+            return new Response('{}', { status: 404 });
+        });
+        const store = makeStore(fetchImpl as unknown as (url: string, init?: RequestInit) => Promise<Response>);
+        await store.initialize();
+        expect(store.getState().questions.q1).toMatchObject({ id: 'q1', status: 'pending' });
+        await store.answerQuestion('q1', { q0: ['Steve'] });
+        expect(store.getState().questions.q1).toMatchObject({
+            status: 'answered',
+            answers: { q0: ['Steve'] },
+        });
+    });
+
     it('applies live events and notifies subscribers', async () => {
         const fetchImpl = vi.fn(async (url: string) => {
             if (url.endsWith('/v0/health')) return new Response(JSON.stringify({ ready: true, capabilities: {} }), { status: 200 });

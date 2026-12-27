@@ -3,6 +3,7 @@ import {
     agentWireEventEnvelopeSchema,
     agentWireHealthSchema,
     agentWireMessagesResponseSchema,
+    agentWireQuestionSchema,
     type AgentWireBootstrap,
     type AgentWireEventEnvelope,
     type AgentWireHealth,
@@ -67,6 +68,9 @@ export type AgentApiSendBody = {
 const okObjectSchema = z.object({}).passthrough();
 const agentApiSendResponseSchema = z.object({
     message: z.unknown().optional(),
+}).passthrough();
+const agentApiQuestionResponseSchema = z.object({
+    question: agentWireQuestionSchema.optional(),
 }).passthrough();
 
 export function agentApiUrl(baseUrl: string, path: string): string {
@@ -223,6 +227,22 @@ export class HappyAgentApiClient {
             agentApiAgentPath(agentId, 'send'),
             { method: 'POST', body: JSON.stringify(body) },
             agentApiSendResponseSchema,
+        );
+    }
+
+    async answerQuestion(
+        agentId: string,
+        questionId: string,
+        answers: Record<string, string[]>,
+    ): Promise<z.infer<typeof agentApiQuestionResponseSchema>> {
+        return await requestJson(
+            this.options,
+            agentApiAgentPath(agentId, 'question'),
+            {
+                method: 'POST',
+                body: JSON.stringify({ questionId, answers }),
+            },
+            agentApiQuestionResponseSchema,
         );
     }
 

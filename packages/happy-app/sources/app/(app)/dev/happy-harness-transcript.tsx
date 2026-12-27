@@ -314,6 +314,65 @@ const failureState: AgentApiSessionState = {
     }],
 };
 
+const questionState: AgentApiSessionState = {
+    ...state,
+    sessionId: 'happy-harness-question',
+    bootstrap: {
+        ...state.bootstrap!,
+        agent: {
+            ...state.bootstrap!.agent,
+            id: 'happy-harness-question',
+            status: 'working',
+            pendingQuestionId: 'q1',
+        },
+    },
+    runs: [{
+        id: 'turn:question',
+        status: 'running',
+        startedAt: now - 3_000,
+        messages: [
+            {
+                id: 'fixture-question-user',
+                role: 'user',
+                createdAt: now - 3_000,
+                metadata: {},
+                content: [{ type: 'text', text: 'Pick a reviewer for this change.' }],
+                status: 'accepted',
+                delivery: 'queue',
+                mode: null,
+                runId: 'turn:question',
+            },
+            {
+                id: 'fixture-question-agent',
+                role: 'agent',
+                createdAt: now - 2_500,
+                metadata: {},
+                content: [{ type: 'text', text: 'I need your decision before continuing.' }],
+                runId: 'turn:question',
+            },
+        ],
+    }],
+    questions: {
+        q1: {
+            id: 'q1',
+            agentId: 'happy-harness-question',
+            runId: 'turn:question',
+            status: 'pending',
+            questions: [{
+                id: 'reviewer',
+                header: 'Reviewer',
+                question: 'Who should review this change?',
+                multiSelect: false,
+                options: [
+                    { label: 'Steve', description: 'Owns the desktop app' },
+                    { label: 'Kirill', description: '' },
+                ],
+            }],
+            answers: null,
+        },
+    },
+};
+
 const session: Session = {
     id: 'happy-harness-fixture',
     seq: 5,
@@ -332,8 +391,18 @@ const session: Session = {
 
 export default React.memo(function HappyHarnessTranscriptFixture() {
     const { theme } = useUnistyles();
-    const { presentations, failure } = useLocalSearchParams<{ presentations?: string; failure?: string }>();
-    const fixtureState = presentations === '1' ? presentationsState : failure === '1' ? failureState : state;
+    const { presentations, failure, question } = useLocalSearchParams<{
+        presentations?: string;
+        failure?: string;
+        question?: string;
+    }>();
+    const fixtureState = presentations === '1'
+        ? presentationsState
+        : failure === '1'
+            ? failureState
+            : question === '1'
+                ? questionState
+                : state;
     const fixtureSession = presentations === '1'
         ? {
             ...session,
@@ -352,7 +421,16 @@ export default React.memo(function HappyHarnessTranscriptFixture() {
                 thinkingAt: 0,
                 metadata: { ...session.metadata, flavor: 'happy-agent' } as Session['metadata'],
             }
-            : session;
+            : question === '1'
+                ? {
+                    ...session,
+                    id: 'happy-harness-question',
+                    seq: 2,
+                    thinking: true,
+                    thinkingAt: now - 3_000,
+                    metadata: { ...session.metadata, flavor: 'happy-agent' } as Session['metadata'],
+                }
+                : session;
     return (
         <View style={{ flex: 1, backgroundColor: theme.colors.surface }}>
             <HappyHarnessChatList session={fixtureSession} state={fixtureState} />

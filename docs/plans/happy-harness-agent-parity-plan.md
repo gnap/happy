@@ -1,6 +1,6 @@
 # Happy Harness Agent API / 执行 / 渲染 Parity 计划
 
-**状态：2026-12-27 Phase 0、Phase 1 与 Phase 2 renderer v1 完成（Agent API store + 独立 HappyHarnessChatList + settled turn trace fold + 11 种 typed presentation + failure action card；旧 ChatList 为其他 harness 与旧 daemon fallback）。下一步 Phase 3 协作与运行生命周期。**
+**状态：2026-12-27 Phase 0、Phase 1 与 Phase 2 renderer v1 完成；Phase 3 已开始：AskUserQuestion pending/answer 事件与专用 question card 已接入 Agent API，下一步补齐剩余协作与运行生命周期。**
 
 ## 1. 范围与边界
 
@@ -87,7 +87,7 @@
 | P0 | 渲染 | tool row/card/detail 的官方 `ToolWords`/`ToolDetail`/`ToolFullPresentation` 语义仅在共享 legacy 渲染里零散补丁 | Phase 2 | 待开始 |
 | P1 | 渲染 | turn/run 折叠与 tool section 例外（media/artifact/gen_ui/file_diff/question/delegation/compaction）不完整 | Phase 2 | 已完成 v1：run/turn summary、tool section 折叠/live 单行、settled turn trace fold、question/agent_spawn 常显、tool-only 保留最后步骤、iOS 中间 assistant 文本折叠、Desktop 保留 prose |
 | P1 | 渲染 | 11 种 typed presentation（另 2 种 retired opaque）缺完整视图；file_diff/exploration/search/media/exec/background terminal/agent_spawn 等 | Phase 2/4 | 进行中：11 种 known presentation 已有专用卡片 + detail/header 基础视图；artifact/page 打开动作、完整 media 图片/视频与 Gen UI 渲染待深化 |
-| P1 | 协作 | question lifecycle（pending/answer/cancel、自由文本/required/context、提交中/失败重试）缺失 | Phase 3 | 待开始（Phase 1 保留 bootstrap.pending 与 question 事件契约） |
+| P1 | 协作 | question lifecycle（pending/answer/cancel、自由文本/required/context、提交中/失败重试）缺失 | Phase 3 | 进行中：AskUserQuestion 已映射 AgentWireQuestion，`POST /v0/agents/:id/question`、bootstrap.questions、question.created/updated SSE、新 renderer question card、自由文本与提交错误重试已接；其他 permission/question aliases 与更完整协作待续 |
 | P1 | 协作 | draft/slash/context/mode 更新、子代理 follow-up/steer/abort/permission 缺失 | Phase 3 | 待开始 |
 | P1 | 运行态 | failure typed taxonomy/recovery、compaction/config/service、live phase、运行中 delta/partial 语义不完整 | Phase 1–3 | 待开始 |
 | P1 | 输出 | artifact / Gen UI / page 输出的新模型与渲染缺失 | Phase 4 | 待开始 |
@@ -251,3 +251,17 @@
   - 验证结果：App typecheck 通过；full unit suite 150 files passed / 1 skipped，1548 tests passed / 57 skipped；
     Web 定向 3 cases（turn fold/presentations/failure）通过；iOS Maestro
     `happy-harness-transcript.yml` 与 `happy-harness-presentations.yml` 2/2 通过。
+
+- 2026-12-27：Phase 3 question lifecycle 首版：
+  - happy-wire bootstrap 增加 additive `questions`，新增 question answer payload schema。
+  - CLI `HappyAgentPermissionHandler` 把 AskUserQuestion 映射为 AgentWireQuestion，提供 pending 查询与
+    answerQuestion，复用 BasePermissionHandler 的 permission-result/agentState 更新；新增
+    `POST /v0/agents/:id/question` 与 daemon/session socket 转发。
+  - Happy Harness producer 发出 `question.created`/`question.updated` 与 `agent.updated.pendingQuestionId`；bootstrap
+    同时返回 pending question id/列表。
+  - App Agent API client/store/controller 支持 answerQuestion；新增专用 `HappyHarnessQuestionCard`（单选/多选/自由文本/
+    提交中/错误重试），并在新 renderer 的视觉底部渲染 pending question；SessionView 只在非 question 的 legacy
+    approval 或无 Agent API question 时回退旧卡片。
+  - 验证：App typecheck；Agent API client/store tests 23 passed；Web 4 个 Happy Harness cases（含 question card）通过；
+    iOS `happy-harness-question.yml` 通过（截图 `.dev-loop/artifacts/ios-happy-harness-question.png`）；CLI touched
+    8 test files 173 passed / 1 skipped。

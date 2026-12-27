@@ -116,6 +116,26 @@ describe('HappyAgentApiClient', () => {
         await expect(malformed.client.health()).rejects.toMatchObject({ code: 'invalid' });
     });
 
+    it('answers a pending question with questionId and answers', async () => {
+        const calls: Array<{ url: string; init?: RequestInit }> = [];
+        const fetchImpl = vi.fn(async (url: string, init?: RequestInit) => {
+            calls.push({ url, init });
+            return new Response(JSON.stringify({
+                question: {
+                    id: 'q1',
+                    status: 'answered',
+                    questions: [{ id: 'q0', question: 'Proceed?', options: [] }],
+                    answers: { q0: ['Yes'] },
+                },
+            }), { status: 200 });
+        }) as unknown as AgentApiFetch;
+        const { client } = makeClient(fetchImpl);
+        const answer = await client.answerQuestion('agent-1', 'q1', { q0: ['Yes'] });
+        expect(answer.question).toMatchObject({ id: 'q1', status: 'answered', answers: { q0: ['Yes'] } });
+        expect(calls[0]!.url).toBe('http://10.0.0.2:55673/v0/agents/agent-1/question');
+        expect(JSON.parse(String(calls[0]!.init?.body))).toEqual({ questionId: 'q1', answers: { q0: ['Yes'] } });
+    });
+
     it('sends messages and aborts through POST with the agent id', async () => {
         const calls: Array<{ url: string; init?: RequestInit }> = [];
         const fetchImpl = vi.fn(async (url: string, init?: RequestInit) => {

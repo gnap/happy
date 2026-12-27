@@ -652,6 +652,13 @@ export const agentWireMessagesResponseSchema = z.object({
 }).passthrough();
 export type AgentWireMessagesResponse = z.infer<typeof agentWireMessagesResponseSchema>;
 
+/** Payload for POST /v0/agents/:id/question. Answers are keyed by prompt id. */
+export const agentWireQuestionAnswerSchema = z.object({
+    questionId: z.string(),
+    answers: z.record(z.string(), z.array(z.string())),
+}).passthrough();
+export type AgentWireQuestionAnswer = z.infer<typeof agentWireQuestionAnswerSchema>;
+
 const draftModeFields = {
     providerId: z.string(),
     modelId: z.string(),
@@ -681,6 +688,8 @@ export const agentWireBootstrapSchema = z.object({
     subagents: z.array(agentWireAgentSchema).nullish(),
     context: agentWireContextUsageSchema.nullish(),
     slashCommands: z.array(agentWireSlashCommandSchema).nullish(),
+    /** Pending questions attached to this agent at snapshot time (additive extension). */
+    questions: z.array(agentWireQuestionSchema).nullish(),
 }).passthrough();
 export type AgentWireBootstrap = z.infer<typeof agentWireBootstrapSchema>;
 

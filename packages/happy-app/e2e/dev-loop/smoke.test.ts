@@ -1572,6 +1572,20 @@ test('Happy Harness transcript renders a failure card with its action', async ({
     await screenshot(page, 'happy-harness-failure');
 });
 
+test('Happy Harness transcript renders a pending Agent API question card', async ({ context, page }) => {
+    await seedIsolatedAuth(context);
+    await page.goto('/dev/happy-harness-transcript?question=1');
+    await expect(page.getByTestId('happy-harness-transcript')).toBeVisible({ timeout: 60_000 });
+    const card = page.getByTestId('happy-harness-question-q1');
+    await expect(card).toBeVisible();
+    await expect(card).toContainText('Who should review this change?');
+    await expect(page.getByTestId('happy-harness-question-option-reviewer-0')).toBeVisible();
+    await page.getByTestId('happy-harness-question-option-reviewer-0').click();
+    await expect(page.getByTestId('happy-harness-question-option-reviewer-0')).toContainText('Steve');
+    await expect(page.getByTestId('happy-harness-question-submit')).toBeVisible();
+    await screenshot(page, 'happy-harness-question');
+});
+
 test('the isolated context can open a dev page', async ({ context, page }) => {
     await seedIsolatedAuth(context);
     await page.goto('/dev/timeline-demo');

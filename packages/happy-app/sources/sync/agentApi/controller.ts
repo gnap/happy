@@ -136,6 +136,10 @@ export class AgentApiSessionController {
         await this.store.send(body);
     }
 
+    async answerQuestion(questionId: string, answers: Record<string, string[]>): Promise<void> {
+        await this.store.answerQuestion(questionId, answers);
+    }
+
     async abort(): Promise<void> {
         await this.store.abort();
     }
