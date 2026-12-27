@@ -879,7 +879,14 @@ export async function runHappyAgent(opts: RunHappyAgentOptions): Promise<void> {
                 const turn = turnAgentState.get(scope.agent.id) ?? { hadInference: false, compacted: false };
                 turn.hadInference = true;
                 turnAgentState.set(scope.agent.id, turn);
-                routeForAgent(scope.agent.id)?.target.noteInferenceTokens(inference.tokens);
+                const route = routeForAgent(scope.agent.id);
+                route?.target.noteInferenceTokens(inference.tokens);
+                if (route?.main && inference.tokens) {
+                    const total = inference.tokens.input + inference.tokens.output;
+                    if (Number.isFinite(total) && total > 0) {
+                        currentContextTokens = total;
+                    }
+                }
             },
             afterToolCall: (_hookCtx, scope, outcome) => {
                 callPermissionModes.delete(outcome.callId);
@@ -1342,6 +1349,7 @@ export async function runHappyAgent(opts: RunHappyAgentOptions): Promise<void> {
     let currentProfileId: string | null = initialProfileIdFromEnv() ?? null;
     let currentEffort = runtime.defaultEffort;
     let currentPermissionMode: AgentPermissionMode | undefined;
+    let currentContextTokens: number | null = null;
     let messageDeliveryChain = Promise.resolve();
 
     function currentMessageOptions() {
@@ -1589,8 +1597,22 @@ export async function runHappyAgent(opts: RunHappyAgentOptions): Promise<void> {
             status: record.status === 'running' || record.status === 'pending' ? 'working' : 'idle',
             updatedAt: record.updatedAt,
         })),
-        getContext: () => null,
-        getSlashCommands: () => [],
+        getContext: () => {
+            if (currentContextTokens === null) return null;
+            const model = knownModels.find((candidate) => (
+                candidate.id === currentModel || candidate.id.toLowerCase() === currentModel.toLowerCase()
+            ));
+            return {
+                approximate: true,
+                contextTokens: currentContextTokens,
+                contextWindow: model?.contextWindow ?? null,
+                modelId: currentModel,
+                providerId: HAPPY_AGENT_PROVIDER_ID,
+            };
+        },
+        getSlashCommands: () => [
+            { name: 'compact', hasArguments: false, description: 'Compact the conversation context' },
+        ],
         getQuestions: () => permissionHandler?.getPendingQuestions() ?? [],
         answerQuestion: async (questionId, answers) => {
             if (!permissionHandler) throw new Error('question answering is unavailable');
