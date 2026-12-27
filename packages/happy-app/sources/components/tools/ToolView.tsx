@@ -181,11 +181,18 @@ export const ToolView = ((props: ToolViewProps) => {
     const partTestID = (part: string) => rowTestID ? `${rowTestID}-${part}` : undefined;
     const waitSubject = isCompact ? toolActivityWaitSubject(tool) : null;
     const spawnTool = /^(task|agent|create_agent|spawn_agent|create_subtask)$/.test(tool.name.toLowerCase());
+    const fallbackSubject = description ?? toolTitle;
+    const unknownToolSubject = isCompact
+        && !isForeignPermission
+        && !knownTool
+        && !tool.name.startsWith('mcp__')
+        && !hasExplicitToolLabel
+        && !genericToolVerb
+        ? humanizeToolActivityName(tool.name)
+        : null;
     const compactSubject = waitSubject ?? (genericToolVerb
-        ? (hasExplicitToolLabel ? (description ?? toolTitle) : '')
-        : spawnTool
-            ? (toolTitle || description || '')
-            : (description ?? toolTitle));
+        ? (hasExplicitToolLabel ? fallbackSubject : '')
+        : (unknownToolSubject ?? (spawnTool ? (toolTitle || description || '') : fallbackSubject)));
     const compactAccessibilityLabel = isCompact
         ? [
             activityVerb,

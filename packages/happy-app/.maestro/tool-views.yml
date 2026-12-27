@@ -110,6 +110,14 @@ appId: ${APP_ID}
     id: "tool-call-activity-create-task-verb"
 - scrollUntilVisible:
     element:
+      id: "tool-call-activity-list-tasks-subject"
+    direction: DOWN
+    timeout: 60000
+    centerElement: true
+- assertVisible:
+    id: "tool-call-activity-list-tasks-subject"
+- scrollUntilVisible:
+    element:
       id: "tool-call-activity-unknown-verb"
     direction: DOWN
     timeout: 60000

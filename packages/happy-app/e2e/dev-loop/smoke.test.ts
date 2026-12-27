@@ -2230,6 +2230,7 @@ test('compact tool activity verbs follow stopped, input, wait and web states', a
     const stopped = page.getByTestId('tool-call-activity-stopped');
     const spawned = page.getByTestId('tool-call-activity-spawn');
     const createTask = page.getByTestId('tool-call-activity-create-task');
+    const listTasks = page.getByTestId('tool-call-activity-list-tasks');
     const unknown = page.getByTestId('tool-call-activity-unknown');
     await expect(wait).toContainText('Waiting');
     await expect(wait).toContainText('for 30 seconds');
@@ -2249,6 +2250,8 @@ test('compact tool activity verbs follow stopped, input, wait and web states', a
     await expect(spawned).not.toContainText('Sonnet');
     await expect(createTask).toContainText('Create task');
     await expect(createTask).not.toContainText('Spawning');
+    await expect(listTasks).toContainText('List tasks');
+    await expect(listTasks).not.toContainText('list_tasks');
     await expect(unknown).toContainText('Send agent message');
     await expect(unknown).not.toContainText('Used');
     await screenshot(page, 'activity-verbs');

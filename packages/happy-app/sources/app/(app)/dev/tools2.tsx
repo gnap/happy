@@ -435,6 +435,18 @@ export function formatTime(date: Date): string {
             result: 'ok',
             children: []
         },
+        activityListTasks: {
+            name: 'list_tasks',
+            callId: 'activity-list-tasks',
+            state: 'completed' as const,
+            input: {},
+            createdAt: Date.now() - 9000,
+            startedAt: Date.now() - 9000,
+            completedAt: Date.now() - 8000,
+            description: null,
+            result: 'ok',
+            children: []
+        },
         activityUnknown: {
             name: 'send_agent_message',
             callId: 'activity-unknown',
@@ -655,6 +667,7 @@ export function formatTime(date: Date): string {
                                 {renderExample('activityStopped', examples.activityStopped)}
                                 {renderExample('activitySpawned', examples.activitySpawned)}
                                 {renderExample('activityCreateTask', examples.activityCreateTask)}
+                                {renderExample('activityListTasks', examples.activityListTasks)}
                                 {renderExample('activityUnknown', examples.activityUnknown)}
                             </>
                         ) : null}

@@ -697,6 +697,10 @@ tool-only turn 未保留最后 step、iOS settled turn 缺状态行/copy、trace
   fixture 与 `read-tool-file` 断言、`tool-header-title` testID，Web 既有 tool-row-detail 测试和
   iOS `.maestro/tool-detail.yml` 覆盖，截图见
   `.dev-loop/artifacts/tool-detail-read-root-ios.png`。
+- 对齐未知工具 compact subject：非 MCP、无 knownTools、无显式 title/description 的未知工具
+  在非 generic 动词行也使用 `humanizeToolActivityName` 作 subject（如 `list_tasks` →
+  `Explored List tasks`，不再露出 `list_tasks`），generic 动词行保持 humanize 名称作 verb。
+  Activity Verbs fixture 增加 list_tasks 行，Web/iOS 断言与截图已刷新。
 - 对齐 Happy Harness `create_task` / `create_bot` 行语义：二者不是 subagent spawn，
   从 spawn 动词族移除；未知工具在 generic verb 情况下统一用 humanize 工具名作 verb，
   若参数带 description/title 则保留为 subject（`create_task` → `Create task Track the cache fix`，
