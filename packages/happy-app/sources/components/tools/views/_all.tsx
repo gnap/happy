@@ -26,6 +26,7 @@ import { CursorEditView } from './CursorEditView';
 import { CursorWriteView } from './CursorWriteView';
 import { AgentViewFull } from './AgentViewFull';
 import { SkillView } from './SkillView';
+import { FileView } from './FileView';
 import { SendMessageView } from './SendMessageView';
 import { ListAgentsView } from './ListAgentsView';
 import { ScheduleWakeupView } from './ScheduleWakeupView';
@@ -75,6 +76,8 @@ export const toolViewRegistry: Record<string, ToolViewComponent> = {
     request_user_input: AskUserQuestionView,
     ask_user_question: AskUserQuestionView,
     Skill: SkillView,
+    // File attachment events (encrypted image/file blobs)
+    file: FileView,
     SendMessage: SendMessageView,
     ListAgents: ListAgentsView,
     Workflow: TaskView,
@@ -141,6 +144,7 @@ export const toolFullViewRegistry: Record<string, ToolViewComponent> = {
     TaskUpdate: TaskTrackerView,
     ScheduleWakeup: ScheduleWakeupView,
     Skill: SkillView,
+    file: FileView,
     Agent: AgentViewFull,
     Workflow: TaskView,
     workflow: TaskView,
@@ -182,3 +186,4 @@ export { GeminiExecuteView } from './GeminiExecuteView';
 export { CursorEditView } from './CursorEditView';
 export { CursorWriteView } from './CursorWriteView';
 export { AgentViewFull } from './AgentViewFull';
+export { FileView } from './FileView';

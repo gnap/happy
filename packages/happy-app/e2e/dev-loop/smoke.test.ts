@@ -2215,6 +2215,31 @@ test('the Codex tool fixture keeps command, patch, and image rows readable', asy
     await screenshot(page, 'codex-tool-views');
 });
 
+test('file attachment events render as bare attachments instead of tool cards', async ({ context, page }) => {
+    await page.setViewportSize({ width: 1400, height: 900 });
+    await seedIsolatedAuth(context);
+    await page.goto('/dev/tools2');
+
+    await expect(page.getByTestId('tool-views-demo')).toBeVisible({ timeout: 60_000 });
+    await page.getByTestId('dev-tool-filter-files').click();
+
+    const image = page.getByTestId('file-attachment-demo-image');
+    const imageEl = page.getByTestId('file-attachment-demo-image-image');
+    const doc = page.getByTestId('file-attachment-demo-doc');
+    await expect(image).toBeVisible();
+    await expect(page.getByTestId('file-attachment-demo-image-name')).toHaveText('photo.png');
+    await expect(page.getByTestId('file-attachment-demo-doc-name')).toHaveText('report.pdf');
+    await expect(doc).toContainText('1 KB');
+    await expect(page.getByText('demo-image-ref')).toHaveCount(0);
+
+    const box = await imageEl.boundingBox();
+    expect(box).not.toBeNull();
+    expect(Math.round(box!.width)).toBe(160);
+    expect(Math.round(box!.height)).toBe(120);
+    await doc.scrollIntoViewIfNeeded();
+    await screenshot(page, 'file-attachments');
+});
+
 test('compact tool activity verbs follow stopped, input, wait and web states', async ({ context, page }) => {
     await page.setViewportSize({ width: 1400, height: 900 });
     await seedIsolatedAuth(context);

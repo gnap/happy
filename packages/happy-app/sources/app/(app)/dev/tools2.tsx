@@ -584,6 +584,41 @@ export function formatTime(date: Date): string {
                 reason: 'Approve the plan'
             }
         },
+        fileImage: {
+            name: 'file',
+            callId: 'demo-image',
+            state: 'completed' as const,
+            input: {
+                ref: 'demo-image-ref',
+                name: 'photo.png',
+                size: 4567,
+                mimeType: 'image/png',
+                image: { width: 160, height: 120 }
+            },
+            createdAt: Date.now() - 20000,
+            startedAt: Date.now() - 20000,
+            completedAt: Date.now() - 20000,
+            description: 'Attached image: photo.png (160x120)',
+            result: null,
+            children: []
+        },
+        fileDocument: {
+            name: 'file',
+            callId: 'demo-doc',
+            state: 'completed' as const,
+            input: {
+                ref: 'demo-doc-ref',
+                name: 'report.pdf',
+                size: 1234,
+                mimeType: 'application/pdf'
+            },
+            createdAt: Date.now() - 21000,
+            startedAt: Date.now() - 21000,
+            completedAt: Date.now() - 21000,
+            description: 'Attached file: report.pdf',
+            result: null,
+            children: []
+        },
         toolCanceled: {
             name: 'Bash',
             state: 'error' as const,
@@ -608,6 +643,7 @@ export function formatTime(date: Date): string {
         const groupedSelection = (selectedExample === 'codex' && key.startsWith('codex'))
             || (selectedExample === 'activity' && key.startsWith('activity'))
             || (selectedExample === 'permissions' && key.startsWith('tool'))
+            || (selectedExample === 'files' && key.startsWith('file'))
             || (selectedExample === 'other' && (key === 'search' || key === 'write'));
         if (selectedExample !== 'all' && selectedExample !== key && !groupedSelection) {
             return null;
@@ -689,6 +725,12 @@ export function formatTime(date: Date): string {
                             selected={selectedExample === 'status'}
                             onPress={() => setSelectedExample('status')}
                         />
+                        <Item
+                            title="File Attachments"
+                            testID="dev-tool-filter-files"
+                            selected={selectedExample === 'files'}
+                            onPress={() => setSelectedExample('files')}
+                        />
                     </ItemGroup>
 
                     <View style={styles.examplesSection}>
@@ -759,6 +801,13 @@ export function formatTime(date: Date): string {
                                 {renderExample('toolDenied', examples.toolDenied)}
                                 {renderExample('toolCanceled', examples.toolCanceled)}
                                 {renderExample('toolPlanPending', examples.toolPlanPending)}
+                            </>
+                        ) : null}
+
+                        {selectedExample === 'all' || selectedExample === 'files' ? (
+                            <>
+                                {renderExample('fileImage', examples.fileImage)}
+                                {renderExample('fileDocument', examples.fileDocument)}
                             </>
                         ) : null}
 

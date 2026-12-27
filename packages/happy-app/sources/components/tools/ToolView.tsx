@@ -4,6 +4,7 @@ import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { Ionicons, Octicons } from '@expo/vector-icons';
 import { Image } from 'expo-image';
 import { getToolViewComponent } from './views/_all';
+import { FileView } from './views/FileView';
 import { Message, ToolCall } from '@/sync/typesMessage';
 import { CodeView } from '../CodeView';
 import { ToolSectionView } from './ToolSectionView';
@@ -88,6 +89,20 @@ export const ToolView = ((props: ToolViewProps) => {
     const isPressable = !!(onPress || (sessionId && messageId));
     // A stable anchor for the detail flow, keyed by the envelope's call id.
     const rowTestID = tool.callId ? `tool-call-${tool.callId}` : undefined;
+
+    // A user attachment is shown as a bare picture, not inside a tool card.
+    if (tool.name === 'file') {
+        return (
+            <View testID={rowTestID} style={styles.inlineAttachmentContainer}>
+                <FileView
+                    tool={tool}
+                    metadata={props.metadata}
+                    messages={props.messages ?? []}
+                    sessionId={sessionId}
+                />
+            </View>
+        );
+    }
 
     let knownTool = knownTools[tool.name as keyof typeof knownTools] as any;
     const foreignPermission = foreignPermissionPresentation(
@@ -501,6 +516,9 @@ const styles = StyleSheet.create((theme) => ({
         borderRadius: 8,
         marginVertical: 8,
         overflow: 'hidden'
+    },
+    inlineAttachmentContainer: {
+        marginVertical: 1,
     },
     /** A one-line activity row: transparent, quiet, 2 above and below. */
     compactContainer: {

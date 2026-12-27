@@ -838,6 +838,22 @@ tool-only turn 未保留最后 step、iOS settled turn 缺状态行/copy、trace
   （`CompactionFullView` / `/dev/compaction-detail`），Web 与 `.maestro/compaction-detail.yml`
   均覆盖并截图。
 
+- 恢复加密 `file` 附件链路并对齐官方 `FileView`：从历史实现恢复 NaCl
+  `crypto_secretbox` 二进制 blob 加解密（`encryption/blob.ts`），`Encryption` 增加
+  master / per-session blob key 派生与 `getSessionBlobKey`，新增
+  `sync/apiAttachments.downloadEncryptedAttachment`（`request-download` → 解析相对 URL →
+  loopback host 修正 → 仅本地 server URL 带 Bearer → GET 密文）与
+  `hooks/useAttachmentImage`（LRU 缓存 + in-flight 去重 + MIME 探测 → data URI），并新增
+  `views/FileView`：图片按官方尺寸规则（最大 280×360，缺省 4:3 → 280×210，且不宽于所在行）内联渲染，
+  thumbhash 作为 placeholder，失败时显示右上角 24pt 告警徽标与文件名；非图片附件显示文件
+  行（图标 + 名称 + 大小）。`ToolView` 将 `file` 作为裸附件渲染（不再落入原始 JSON 卡片），
+  `typesRaw` 归一化保留 `mimeType`。新增 `blob.test.ts`、`apiAttachments.test.ts`、
+  `encryptionBlobKey.test.ts`、`useAttachmentImage.test.ts` 与 `typesRaw` mimeType 断言，覆盖 secretbox 往返/篡改/截断、
+  legacy vs session blob key、本地与 S3 下载鉴权、相对/loopback URL；`/dev/tools2` 增加
+  File Attachments fixture，Web Playwright 与 iOS `.maestro/tool-views.yml` 覆盖裸附件渲染与
+  图片尺寸断言，截图见 `.dev-loop/artifacts/file-attachments.png` 与
+  `.dev-loop/artifacts/tool-views-file-attachments-ios.png`。
+
 其余 Phase 5 项暂无待排期条目。
 
 ## 开放问题
