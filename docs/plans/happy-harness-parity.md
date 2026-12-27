@@ -641,6 +641,15 @@ tool-only turn 未保留最后 step、iOS settled turn 缺状态行/copy、trace
   `humanizeToolName`，无已知标题/描述的工具把 `send_agent_message` 显示为
   `Send agent message` 而不是 `Used send_agent_message`）。`/dev/tools2` Activity Verbs
   fixture 增加 unknown tool 行，Web/iOS 断言更新；截图已刷新。
+- 对齐 terminal 工具详情：`toolFullViewRegistry` 增加 `CodexBash` / `GeminiBash` /
+  `shell` / `run_terminal_command` → `BashViewFull`；`BashViewFull` 用
+  `toolActivityTerminalCommand` 解析 `parsed_cmd` / command 数组（含 `bash -lc` 解包）/
+  `exec_command.cmd` / `execute.title`，并正确拆分 structured result 的
+  `{stdout, stderr}` 与 CodexBash 的 `{output, stderr}`（此前 stderr 丢失），增加
+  `bash-full` testID。新增 `/dev/tool-detail?kind=codex-bash` fixture、Web 测试与 iOS
+  `.maestro/tool-detail.yml` 断言，截图见
+  `.dev-loop/artifacts/tool-detail-codex-bash-ios.png` /
+  `tool-detail-codex-bash-web.png`。
 - 对齐未知 / MCP 工具详情命名：`ToolHeader` 在没有 provider title / knownTools 时，
   MCP 工具显示 `formatMCPTitle`（`mcp__linear__create_issue` → `MCP: Linear Create Issue`），
   其他未知工具用 `humanizeToolActivityName`（`read_agent_history` → `Read agent history`）；

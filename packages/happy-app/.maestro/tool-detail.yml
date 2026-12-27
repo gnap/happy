@@ -162,6 +162,21 @@ appId: ${APP_ID}
 - assertVisible:
     id: "view-image-preview"
 - takeScreenshot: "tool-detail-view-image"
+# CodexBash shows the command with its stdout and stderr.
+- tapOn: "Back|返回"
+- scrollUntilVisible:
+    element:
+      id: "dev-tool-detail-codex-bash"
+    direction: DOWN
+    timeout: 60000
+- tapOn:
+    id: "dev-tool-detail-codex-bash"
+- extendedWaitUntil:
+    visible:
+      id: "bash-full"
+    timeout: 30000
+- waitForAnimationToEnd
+- takeScreenshot: "tool-detail-codex-bash"
 # A running-shell control names the shell action and shows what was typed.
 - tapOn: "Back|返回"
 - scrollUntilVisible:

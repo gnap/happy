@@ -2322,6 +2322,20 @@ test('tool detail headers prefer provider titles and terminal commands', async (
     await screenshot(page, 'tool-detail-web-unknown-header');
 });
 
+test('CodexBash details show the command with stdout and stderr', async ({ context, page }) => {
+    await page.setViewportSize({ width: 1400, height: 900 });
+    await seedIsolatedAuth(context);
+
+    await page.goto('/dev/tool-detail?kind=codex-bash');
+    await expect(page.getByTestId('bash-full')).toBeVisible({ timeout: 60_000 });
+    await expect(page.getByTestId('tool-header-title')).toHaveText('make');
+    const bash = page.getByTestId('bash-full');
+    await expect(bash).toContainText('make');
+    await expect(bash).toContainText('built');
+    await expect(bash).toContainText('warning: x');
+    await screenshot(page, 'tool-detail-web-codex-bash');
+});
+
 test('TodoWrite and ExitPlanMode details render checklists and plans', async ({ context, page }) => {
     await page.setViewportSize({ width: 1400, height: 900 });
     await seedIsolatedAuth(context);

@@ -555,6 +555,13 @@ export default function DevScreen() {
                     testID="dev-tool-detail-grep"
                 />
                 <Item
+                    title="Tool Detail: CodexBash"
+                    subtitle="Terminal command with stdout and stderr"
+                    icon={<Ionicons name="terminal-outline" size={28} color="#007AFF" />}
+                    onPress={() => router.push('/dev/tool-detail?kind=codex-bash')}
+                    testID="dev-tool-detail-codex-bash"
+                />
+                <Item
                     title="Tool Detail: Shell control"
                     subtitle="Running-shell input and output"
                     icon={<Ionicons name="terminal-outline" size={28} color="#007AFF" />}

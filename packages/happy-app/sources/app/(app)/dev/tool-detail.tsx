@@ -187,6 +187,17 @@ const fixtures: Record<string, ToolCall> = {
         description: 'List files',
         result: { stdout: 'a.ts', stderr: '' },
     },
+    'codex-bash': {
+        name: 'CodexBash',
+        callId: 'fixture-codex-bash-1',
+        state: 'completed',
+        input: { parsed_cmd: [{ type: 'bash', cmd: 'make' }], command: ['bash', '-lc', 'make'] },
+        createdAt: now - 3_000,
+        startedAt: now - 2_900,
+        completedAt: now - 2_000,
+        description: null,
+        result: { output: 'built', stderr: 'warning: x' },
+    },
     mcp: {
         name: 'mcp__linear__create_issue',
         callId: 'fixture-mcp-1',

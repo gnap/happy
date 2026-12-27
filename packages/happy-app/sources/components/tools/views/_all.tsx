@@ -86,6 +86,10 @@ export const toolViewRegistry: Record<string, ToolViewComponent> = {
 export const toolFullViewRegistry: Record<string, ToolViewComponent> = {
     Bash: BashViewFull,
     exec_command: BashViewFull,
+    CodexBash: BashViewFull,
+    GeminiBash: BashViewFull,
+    shell: BashViewFull,
+    run_terminal_command: BashViewFull,
     CursorBash: CursorBashViewFull,
     CursorEdit: CursorEditViewFull,
     CursorWrite: CursorWriteViewFull,
