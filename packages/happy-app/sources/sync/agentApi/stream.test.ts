@@ -151,4 +151,37 @@ describe('AgentApiEventStream', () => {
         expect(events[1]).toMatchObject({ type: 'run.finished', cursor: '3' });
         stream.close();
     });
+
+    it('does not let an aborted attempt retry over a fresh reconnect', async () => {
+        let calls = 0;
+        const sockets: Array<ReturnType<typeof streamResponse>> = [];
+        const fetchImpl = vi.fn(async (_url: string, init?: RequestInit) => {
+            calls += 1;
+            if (calls === 1) {
+                return await new Promise<Response>((_resolve, reject) => {
+                    init?.signal?.addEventListener('abort', () => reject(new Error('Fetch request has been canceled')), { once: true });
+                });
+            }
+            const socket = streamResponse();
+            sockets.push(socket);
+            return socket.response;
+        }) as unknown as AgentApiFetch;
+        const states: string[] = [];
+        const stream = new AgentApiEventStream(options({
+            fetchImpl,
+            onState: (state) => states.push(state),
+            reconnectMaxMs: 100,
+        }));
+        stream.start();
+        await waitFor(() => calls === 1);
+        stream.reconnectNow();
+        await waitFor(() => sockets.length === 1);
+        await waitFor(() => stream['state'] === 'live');
+        // The first attempt's abort rejection must not schedule another retry after the fresh
+        // attempt already went live.
+        await new Promise((resolve) => setTimeout(resolve, 150));
+        expect(calls).toBe(2);
+        expect(states).not.toContain('retrying');
+        stream.close();
+    });
 });

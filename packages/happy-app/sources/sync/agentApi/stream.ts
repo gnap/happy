@@ -76,6 +76,8 @@ export class AgentApiEventStream {
     private everLive = false;
     private lastCursor: string | null = null;
     private attempt = 0;
+    /** Every connection attempt gets a generation so an aborted old one cannot retry over it. */
+    private attemptSeq = 0;
     private abortController: AbortController | null = null;
     private reader: ReadableStreamDefaultReader<Uint8Array> | null = null;
     private retryTimer: ReturnType<typeof setTimeout> | null = null;
@@ -89,20 +91,30 @@ export class AgentApiEventStream {
     start(): void {
         if (this.closedByUser) return;
         this.closed = false;
-        this.runConnect();
+        this.beginAttempt();
     }
 
-    private runConnect(): void {
-        void this.connectOnce().catch((error) => {
-            if (this.closedByUser) return;
+    private isCurrent(seq: number): boolean {
+        return !this.closedByUser && seq === this.attemptSeq;
+    }
+
+    private beginAttempt(): void {
+        if (this.closedByUser) return;
+        this.clearTimers();
+        this.attemptSeq += 1;
+        const seq = this.attemptSeq;
+        this.setState('connecting');
+        void this.connectOnce(seq).catch((error) => {
+            if (!this.isCurrent(seq)) return;
             this.clearConnectTimer();
-            this.scheduleRetry(error instanceof Error ? error.message : String(error));
+            this.scheduleRetry(error instanceof Error ? error.message : String(error), seq);
         });
     }
 
     close(): void {
         this.closedByUser = true;
         this.closed = true;
+        this.attemptSeq += 1;
         this.clearTimers();
         this.abortController?.abort();
         this.abortController = null;
@@ -114,11 +126,15 @@ export class AgentApiEventStream {
     /** Force a fresh connection; the last cursor is retained for replay. */
     reconnectNow(): void {
         if (this.closedByUser) return;
+        // Abort the connection being replaced and advance the generation first: its cancellation
+        // rejection must not schedule a retry that fights the fresh connection.
+        this.attemptSeq += 1;
         this.clearTimers();
         this.abortController?.abort();
         this.abortController = null;
+        this.reader = null;
         this.attempt = 0;
-        this.runConnect();
+        this.beginAttempt();
     }
 
     private get lastEventId(): string | null {
@@ -166,8 +182,8 @@ export class AgentApiEventStream {
         unrefTimer(this.idleTimer);
     }
 
-    private scheduleRetry(reason?: string): void {
-        if (this.closedByUser) return;
+    private scheduleRetry(reason: string | undefined, seq: number): void {
+        if (!this.isCurrent(seq)) return;
         this.setState('retrying');
         const min = this.options.reconnectMinMs ?? DEFAULT_RECONNECT_MIN_MS;
         const max = this.options.reconnectMaxMs ?? DEFAULT_RECONNECT_MAX_MS;
@@ -177,13 +193,15 @@ export class AgentApiEventStream {
         if (this.retryTimer !== null) clearTimeout(this.retryTimer);
         this.retryTimer = setTimeout(() => {
             this.retryTimer = null;
-            if (!this.closedByUser) this.runConnect();
+            if (this.isCurrent(seq)) this.beginAttempt();
         }, delay);
         unrefTimer(this.retryTimer);
     }
 
-    private handleUnsupported(reason: string): void {
+    private handleUnsupported(reason: string, seq: number): void {
+        if (!this.isCurrent(seq)) return;
         this.closed = true;
+        this.attemptSeq += 1;
         this.clearTimers();
         this.abortController?.abort();
         this.abortController = null;
@@ -192,14 +210,14 @@ export class AgentApiEventStream {
         this.options.onUnsupported?.(reason);
     }
 
-    private async connectOnce(): Promise<void> {
-        if (this.closedByUser) return;
+    private async connectOnce(seq: number): Promise<void> {
+        if (!this.isCurrent(seq)) return;
         this.clearTimers();
         const controller = new AbortController();
         this.abortController = controller;
         const url = agentApiStreamUrl(this.options.baseUrl, this.options.agentId);
         let credential = await this.options.getToken(this.options.baseUrl, this.options.machineKey);
-        if (this.closedByUser) return;
+        if (!this.isCurrent(seq)) return;
         const headers: Record<string, string> = {
             authorization: `Bearer ${credential.token}`,
             accept: 'text/event-stream',
@@ -209,7 +227,7 @@ export class AgentApiEventStream {
         this.armConnectTimeout(controller);
         let response = await this.options.fetchImpl(url, { method: 'GET', headers, signal: controller.signal });
         this.clearConnectTimer();
-        if (this.closedByUser) {
+        if (!this.isCurrent(seq)) {
             await discardResponse(response);
             return;
         }
@@ -217,12 +235,12 @@ export class AgentApiEventStream {
             await discardResponse(response);
             this.options.invalidateToken(this.options.baseUrl);
             credential = await this.options.getToken(this.options.baseUrl, this.options.machineKey);
-            if (this.closedByUser) return;
+            if (!this.isCurrent(seq)) return;
             headers.authorization = `Bearer ${credential.token}`;
             this.armConnectTimeout(controller);
             response = await this.options.fetchImpl(url, { method: 'GET', headers, signal: controller.signal });
             this.clearConnectTimer();
-            if (this.closedByUser) {
+            if (!this.isCurrent(seq)) {
                 await discardResponse(response);
                 return;
             }
@@ -231,18 +249,22 @@ export class AgentApiEventStream {
             const status = response.status;
             const detail = await readErrorSnippet(response);
             if (isAgentWireUnsupportedStatus(status)) {
-                this.handleUnsupported(`status ${status}${detail ? `: ${detail}` : ''}`);
+                this.handleUnsupported(`status ${status}${detail ? `: ${detail}` : ''}`, seq);
                 return;
             }
-            this.scheduleRetry(`stream answered ${status}`);
+            this.scheduleRetry(`stream answered ${status}`, seq);
             return;
         }
         const body = response.body;
         if (!body || typeof body.getReader !== 'function') {
-            this.handleUnsupported('streaming response body is unavailable');
+            this.handleUnsupported('streaming response body is unavailable', seq);
             return;
         }
         const reader = body.getReader();
+        if (!this.isCurrent(seq)) {
+            try { await reader.cancel(); } catch { /* already closed */ }
+            return;
+        }
         this.reader = reader;
         this.attempt = 0;
         this.setState('live');
@@ -253,9 +275,9 @@ export class AgentApiEventStream {
         const parser = new SseParser();
         const decoder = new TextDecoder();
         try {
-            while (!this.closedByUser && !this.closed) {
+            while (!this.closedByUser && !this.closed && this.isCurrent(seq)) {
                 const { done, value } = await reader.read();
-                if (this.closedByUser) return;
+                if (this.closedByUser || !this.isCurrent(seq)) return;
                 if (done) break;
                 this.armIdleTimeout(controller);
                 const frames = parser.feed(decoder.decode(value, { stream: true }));
@@ -282,16 +304,18 @@ export class AgentApiEventStream {
                 if (this.closed) break;
             }
         } catch (error) {
-            if (this.closedByUser) return;
+            if (this.closedByUser || !this.isCurrent(seq)) return;
             this.options.log?.(`[agent-api] stream read failed: ${error instanceof Error ? error.message : String(error)}`);
         } finally {
-            this.reader = null;
+            if (this.reader === reader) this.reader = null;
             try { await reader.cancel(); } catch { /* already closed */ }
-            this.abortController = null;
-            this.clearIdleTimer();
+            if (this.abortController === controller) {
+                this.abortController = null;
+                this.clearIdleTimer();
+            }
         }
-        if (this.closedByUser) return;
+        if (!this.isCurrent(seq)) return;
         this.closed = false;
-        this.scheduleRetry('connection ended');
+        this.scheduleRetry('connection ended', seq);
     }
 }

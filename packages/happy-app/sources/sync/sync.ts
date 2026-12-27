@@ -1,3 +1,4 @@
+import '@/polyfills/readableStream';
 import { readResponseTextCooperatively } from '@/utils/readBody';
 import { yieldTask } from '@/utils/yieldTask';
 import Constants from 'expo-constants';
