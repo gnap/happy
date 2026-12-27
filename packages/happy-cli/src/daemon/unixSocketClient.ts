@@ -192,12 +192,41 @@ function connect(client: SessionSocketState, helloPayload: Record<string, unknow
                             return;
                         }
                         void answer.then(
-                            (result) => send(socket, { type: 'agent-api-result', requestId, ok: true, result }),
+                            (value) => {
+                                // The session handler answers an AgentApiResponse ({ok,result|error});
+                                // the transport frame carries those fields itself. Wrapping that
+                                // response under `result` again made every daemon call see
+                                // `{ok:true,result:{ok:true,result:...}}` instead of the payload.
+                                const record = value && typeof value === 'object' && !Array.isArray(value)
+                                    ? value as Record<string, unknown>
+                                    : null;
+                                if (record && typeof record.ok === 'boolean') {
+                                    if (record.ok === true) {
+                                        send(socket, {
+                                            type: 'agent-api-result',
+                                            requestId,
+                                            ok: true,
+                                            ...(record.result !== undefined ? { result: record.result } : {}),
+                                        });
+                                    } else {
+                                        send(socket, {
+                                            type: 'agent-api-result',
+                                            requestId,
+                                            ok: false,
+                                            error: typeof record.error === 'string' ? record.error : 'agent api failed',
+                                            ...(typeof record.reason === 'string' ? { reason: record.reason } : {}),
+                                        });
+                                    }
+                                    return;
+                                }
+                                send(socket, { type: 'agent-api-result', requestId, ok: true, result: value });
+                            },
                             (error) => send(socket, {
                                 type: 'agent-api-result',
                                 requestId,
                                 ok: false,
                                 error: error instanceof Error ? error.message : String(error),
+                                reason: 'error',
                             }),
                         );
                     }, 0);

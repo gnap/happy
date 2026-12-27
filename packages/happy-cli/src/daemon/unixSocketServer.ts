@@ -42,6 +42,8 @@ export interface DaemonSocketMessage {
     method?: string;
     profileId?: string;
     ok?: boolean;
+    /** Agent API refusal reason carried with `agent-api-result` failures. */
+    reason?: string;
     profiles?: unknown;
     profile?: unknown;
     error?: string;
@@ -282,8 +284,13 @@ export function startUnixSocketServer(callbacks: {
                             if (!pending) break;
                             pendingAgentApi.delete(msg.requestId);
                             clearTimeout(pending.timer);
+                            const reason = msg.reason === 'absent' || msg.reason === 'forbidden'
+                                || msg.reason === 'timeout' || msg.reason === 'invalid'
+                                || msg.reason === 'error'
+                                ? msg.reason
+                                : 'error';
                             pending.resolve(msg.ok === false
-                                ? { ok: false, error: typeof msg.error === 'string' ? msg.error : 'agent api failed', reason: 'error' }
+                                ? { ok: false, error: typeof msg.error === 'string' ? msg.error : 'agent api failed', reason }
                                 : { ok: true, ...(msg.result !== undefined ? { result: msg.result } : {}) });
                             break;
                         }

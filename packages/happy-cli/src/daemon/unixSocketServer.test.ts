@@ -286,6 +286,39 @@ describe('unix socket server: Happy Harness Agent API request', () => {
     expect(answer).toMatchObject({ ok: true, result: { agent: { id: 'happy-1' } } });
   });
 
+  it('unwraps an AgentApiResponse from the session client into the transport answer', async () => {
+    const { startUnixSocketServer } = await import('./unixSocketServer');
+    const { startUnixSocketClient } = await import('./unixSocketClient');
+    const server = startUnixSocketServer({
+      onSessionHello: () => {},
+      onSessionDisconnect: () => {},
+      onSessionEvent: () => {},
+      onLanDelivery: () => {},
+    });
+    stop = server.stop;
+    await wait(50);
+    const stopClient = startUnixSocketClient(
+      { sessionId: 'happy-1', sessionTag: 'happy-tag', pid: 100 },
+      () => {},
+      () => {},
+      () => {},
+      () => null,
+      () => {},
+      async (request: any) => request.op === 'bootstrap' && !request.subagent
+        ? { ok: true, result: { agent: { id: 'happy-1' } } }
+        : { ok: false, error: 'subagent not found', reason: 'absent' },
+    );
+    try {
+      await wait(50);
+      const answer = await server.requestAgentApi('happy-1', { op: 'bootstrap' });
+      expect(answer).toEqual({ ok: true, result: { agent: { id: 'happy-1' } } });
+      const missing = await server.requestAgentApi('happy-1', { op: 'bootstrap', subagent: 'missing' });
+      expect(missing).toMatchObject({ ok: false, error: 'subagent not found', reason: 'absent' });
+    } finally {
+      stopClient();
+    }
+  });
+
   it('forwards agent-api-event frames from a registered happy-agent process', async () => {
     const { startUnixSocketServer } = await import('./unixSocketServer');
     const events: Array<{ sessionId: string | null; event: Record<string, unknown> }> = [];
