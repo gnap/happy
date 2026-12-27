@@ -899,6 +899,15 @@ tool-only turn 未保留最后 step、iOS settled turn 缺状态行/copy、trace
   `.dev-loop/artifacts/activity-tool-summary.png` 与
   `.dev-loop/artifacts/tool-views-activity-summary-ios.png`。
 
+- 对齐官方 Desktop artifact/page 动词：按 `ARTIFACT_TOOL` 规则为
+  `create_artifact`（Creating/Created）、`edit_artifact_files`（Opening/Opened）、
+  `update_artifact`（Updating/Updated）、`show_page`（Showing/Showed）提供专用 compact 动词，
+  不再落入 `Used` / humanize 名称；新增 8 个本地化 `tools.activity.*` key 覆盖全部 locale。
+  新增 `toolActivity.test.ts` 断言、Activity Verbs 的 `activityCreateArtifact` fixture，
+  Web Playwright 与 iOS `.maestro/tool-views.yml` 断言，截图见
+  `.dev-loop/artifacts/activity-artifact-verbs.png` 与
+  `.dev-loop/artifacts/tool-views-activity-artifact-ios.png`。
+
 其余 Phase 5 项暂无待排期条目。
 
 ## 开放问题

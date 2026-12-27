@@ -198,6 +198,16 @@ appId: ${APP_ID}
     id: "tool-call-activity-edit-missing-verb"
 - assertVisible: "Editing"
 - assertVisible: "a file"
+- scrollUntilVisible:
+    element:
+      id: "tool-call-activity-create-artifact"
+    direction: DOWN
+    timeout: 60000
+    centerElement: true
+- assertVisible:
+    id: "tool-call-activity-create-artifact-verb"
+- assertVisible: "Voice waveform"
+- takeScreenshot: "activity-artifact-verbs"
 - takeScreenshot: "tool-views-activity-verbs-lower"
 - scrollUntilVisible:
     element:

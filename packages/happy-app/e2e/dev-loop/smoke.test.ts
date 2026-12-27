@@ -2324,6 +2324,11 @@ test('compact tool activity verbs follow stopped, input, wait and web states', a
     await expect(editMissing).toContainText('a file');
     await editMissing.scrollIntoViewIfNeeded();
     await screenshot(page, 'activity-write-verbs');
+    const createArtifact = page.getByTestId('tool-call-activity-create-artifact');
+    await expect(createArtifact).toContainText('Created');
+    await expect(createArtifact).toContainText('Voice waveform');
+    await createArtifact.scrollIntoViewIfNeeded();
+    await screenshot(page, 'activity-artifact-verbs');
     const preview = page.getByTestId('tool-call-activity-image-image-preview');
     await expect(preview).toBeVisible();
     await preview.scrollIntoViewIfNeeded();

@@ -40,6 +40,14 @@ describe('toolActivity', () => {
         expect(toolActivityVerbKey('Write', 'completed')).toBe('tools.activity.wrote');
         expect(toolActivityVerbKey('write_file', 'completed')).toBe('tools.activity.wrote');
         expect(toolActivityVerbKey('Grep', 'completed')).toBe('tools.activity.explored');
+        expect(toolActivityVerbKey('create_artifact', 'running')).toBe('tools.activity.creating');
+        expect(toolActivityVerbKey('create_artifact', 'completed')).toBe('tools.activity.created');
+        expect(toolActivityVerbKey('edit_artifact_files', 'running')).toBe('tools.activity.opening');
+        expect(toolActivityVerbKey('edit_artifact_files', 'completed')).toBe('tools.activity.opened');
+        expect(toolActivityVerbKey('update_artifact', 'running')).toBe('tools.activity.updating');
+        expect(toolActivityVerbKey('update_artifact', 'completed')).toBe('tools.activity.updated');
+        expect(toolActivityVerbKey('show_page', 'running')).toBe('tools.activity.showing');
+        expect(toolActivityVerbKey('show_page', 'completed')).toBe('tools.activity.showed');
         expect(toolActivityVerbKey('create_agent', 'running')).toBe('tools.activity.spawning');
         expect(toolActivityVerbKey('create_agent', 'error')).toBe('tools.activity.failedToSpawn');
         expect(toolActivityVerbKey('Task', 'running')).toBe('tools.activity.spawning');

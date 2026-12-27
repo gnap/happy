@@ -10,6 +10,14 @@ export type ToolActivityVerbKey =
     | 'tools.activity.wrote'
     | 'tools.activity.writing'
     | 'tools.activity.file'
+    | 'tools.activity.creating'
+    | 'tools.activity.created'
+    | 'tools.activity.updating'
+    | 'tools.activity.updated'
+    | 'tools.activity.opening'
+    | 'tools.activity.opened'
+    | 'tools.activity.showing'
+    | 'tools.activity.showed'
     | 'tools.activity.explore'
     | 'tools.activity.exploring'
     | 'tools.activity.explored'
@@ -39,6 +47,7 @@ const WEB_SEARCH_TOOL = /^(websearch|web_search|search|bedrock_web_search|claude
 const WEB_FETCH_TOOL = /^(webfetch|web_fetch)$/;
 const FILE_WRITE_TOOL = /^(write|write_file|write_artifact_file)$/;
 const FILE_FALLBACK_TOOL = /^(read|read_file|view|edit|edit_file|multiedit|notebookedit|write|write_file)$/;
+const ARTIFACT_VERB_TOOL = /^(create_artifact|edit_artifact_files|update_artifact|show_page)$/;
 const FILE_PATH_FIELDS = ['file_path', 'filePath', 'path', 'notebook_path'] as const;
 
 /**
@@ -87,6 +96,12 @@ export function toolActivityVerbKey(
     }
     if (FILE_WRITE_TOOL.test(lower)) {
         return active ? 'tools.activity.writing' : 'tools.activity.wrote';
+    }
+    if (ARTIFACT_VERB_TOOL.test(lower)) {
+        if (lower === 'create_artifact') return active ? 'tools.activity.creating' : 'tools.activity.created';
+        if (lower === 'edit_artifact_files') return active ? 'tools.activity.opening' : 'tools.activity.opened';
+        if (lower === 'show_page') return active ? 'tools.activity.showing' : 'tools.activity.showed';
+        return active ? 'tools.activity.updating' : 'tools.activity.updated';
     }
     if (/(write|edit|patch|update|apply)/.test(lower)) {
         return active ? 'tools.activity.editing' : 'tools.activity.edited';
