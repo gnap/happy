@@ -877,6 +877,7 @@ export const ja: TranslationStructure = {
             matchesCount: '一致数',
             emptyFile: '(空のファイル)',
             truncated: '切り詰め',
+            moreLines: ({ count }: { count: number }) => `… 他 ${count} 行`,
         },
         taskView: {
             initializing: 'エージェントを初期化中...',

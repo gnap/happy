@@ -263,7 +263,7 @@ const fixtures: Record<string, ToolCall> = {
         startedAt: now - 2_900,
         completedAt: now - 2_000,
         description: null,
-        result: { id: 'LIN-1' },
+        result: Array.from({ length: 7 }, (_, index) => `result ${index}`).join('\n'),
     },
     unknown: {
         name: 'read_agent_history',

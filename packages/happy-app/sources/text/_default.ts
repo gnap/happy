@@ -735,6 +735,7 @@ export const en = {
             matchesCount: 'Matches',
             emptyFile: '(empty file)',
             truncated: 'Truncated',
+            moreLines: ({ count }: { count: number }) => `… ${count} more`,
         },
         taskView: {
             initializing: 'Initializing agent...',

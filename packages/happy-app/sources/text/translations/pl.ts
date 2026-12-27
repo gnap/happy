@@ -751,6 +751,7 @@ export const pl: TranslationStructure = {
             matchesCount: 'Dopasowań',
             emptyFile: '(pusty plik)',
             truncated: 'Obcięto',
+            moreLines: ({ count }: { count: number }) => `… jeszcze ${count}`,
         },
         taskView: {
             initializing: 'Inicjalizacja agenta...',

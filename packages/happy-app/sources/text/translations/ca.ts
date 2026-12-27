@@ -741,6 +741,7 @@ export const ca: TranslationStructure = {
             matchesCount: 'Coincidències',
             emptyFile: '(fitxer buit)',
             truncated: 'Truncat',
+            moreLines: ({ count }: { count: number }) => `… ${count} més`,
         },
         taskView: {
             initializing: 'Inicialitzant l\'agent...',

@@ -253,6 +253,7 @@ PATH="$JAVA_HOME/bin:$PATH" \
 | pending permission | 展示待决策 input body；ExitPlanMode 提供 Yes / allow all edits / allow everything / deny | 同左 | pending 时展示 input view（plan/diff 等）；ExitPlanMode 四按钮含 allow everything（bypassPermissions），Yes 传 default mode | 同左 | 已对齐 |
 | TodoWrite / ExitPlanMode 详情 | TodoView 清单 / ExitPlan 计划 markdown | 同左 | 点击 compact 行进入详情页渲染 Todo 清单（完成删除线/进行中/待办）或 Plan markdown，不再回退 raw JSON | 同左 | 已对齐 |
 | Task tracker / wakeup 详情 | TaskCreate/TaskUpdate 状态清单 / ScheduleWakeup 倒计时 | 同左 | TaskTracker 展示 `#id` + 状态图标/颜色，ScheduleWakeup 展示倒计时；Task/Agent 失败显示 error outcome | 同左 | 已对齐 |
+| MCP 详情 | server·tool 标题、参数、capped result rows | 同左 | MCPFullView 展示标题、Arguments、最多 5 行 Output + more 计数、error box | 同左 | 已对齐 |
 | 工具详情路径 | 标题/详情按 session root 相对路径 | 同左 | 消息详情页把 session metadata 传给 `ToolHeader` / `ToolFullView`，Read/Edit 等路径按 session root 解析 | 同左 | 已对齐 |
 | 工具详情标题 | shell control label / terminal 命令 / provider 显式 title / knownTools 回退 | 同左 | `ToolHeader` 按官方优先级显示标题，terminal 与 shell control 不重复显示 subtitle；未知工具用 humanize 名称、MCP 用 `MCP: ...` | 同左 | 已对齐 |
 | shell control 详情 | 终端面板显示 shell 控制 label（Stopping/Reading/Sending/Waiting）与输出，再显示 Input 区块 | 同左 | `write_stdin` / `BashInput` / `BashOutput` / `kill_session` 等详情页渲染本地化控制 label + 输出 + `Input` 代码区块 | 同左 | 已对齐 |

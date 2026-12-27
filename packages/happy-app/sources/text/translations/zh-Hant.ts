@@ -742,6 +742,7 @@ export const zhHant: TranslationStructure = {
             matchesCount: '符合數',
             emptyFile: '（空檔案）',
             truncated: '已截斷',
+            moreLines: ({ count }: { count: number }) => `… 還有 ${count} 行`,
         },
         taskView: {
             initializing: '正在初始化 agent...',

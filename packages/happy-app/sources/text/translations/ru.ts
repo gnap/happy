@@ -751,6 +751,7 @@ export const ru: TranslationStructure = {
             matchesCount: 'Совпадений',
             emptyFile: '(пустой файл)',
             truncated: 'Обрезано',
+            moreLines: ({ count }: { count: number }) => `… ещё ${count}`,
         },
         taskView: {
             initializing: 'Инициализация агента...',

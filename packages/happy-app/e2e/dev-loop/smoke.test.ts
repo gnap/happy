@@ -2335,6 +2335,12 @@ test('tool detail headers prefer provider titles and terminal commands', async (
 
     await page.goto('/dev/tool-detail?kind=mcp');
     await expect(page.getByTestId('tool-header-title')).toHaveText('MCP: Linear Create Issue');
+    await expect(page.getByTestId('mcp-full')).toBeVisible();
+    await expect(page.getByTestId('mcp-full-title')).toHaveText('MCP: Linear Create Issue');
+    await expect(page.getByTestId('mcp-full-input')).toContainText('core');
+    await expect(page.getByTestId('mcp-result-line-4')).toContainText('result 4');
+    await expect(page.getByTestId('mcp-result-line-5')).toHaveCount(0);
+    await expect(page.getByTestId('mcp-result-more')).toContainText('2');
     await page.goto('/dev/tool-detail?kind=unknown');
     await expect(page.getByTestId('tool-header-title')).toHaveText('Read agent history');
     await page.goto('/dev/tool-detail?kind=unknown-titled');

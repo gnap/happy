@@ -641,6 +641,11 @@ tool-only turn 未保留最后 step、iOS settled turn 缺状态行/copy、trace
   `humanizeToolName`，无已知标题/描述的工具把 `send_agent_message` 显示为
   `Send agent message` 而不是 `Used send_agent_message`）。`/dev/tools2` Activity Verbs
   fixture 增加 unknown tool 行，Web/iOS 断言更新；截图已刷新。
+- 对齐 MCP 详情页：新增 `MCPFullView`，展示 `MCP: Server Tool` 标题、Arguments JSON、
+  Output（最多 5 行 + `… N more` 本地化计数）与 error box；`getToolFullViewComponent` 对
+  `mcp__*` 统一分派；新增 `tools.fullView.moreLines` 文案（全 locale）、7 行结果 fixture、
+  Web 断言与 iOS `.maestro/tool-detail.yml` 步骤；同时给 tool-detail flow 的 read-file/mcp
+  滚动加 `centerElement` 稳定点击。
 - 对齐 terminal input compact subject：新增 `toolActivityTerminalInputSummary`（官方
   Desktop `terminalInputSummary` 语义），`write_stdin` / `BashInput` / `send_command_input` /
   `TaskInput` 行显示实际输入（`y`、多行折叠为 `first … +N lines`、控制字符以 `^C` 形式），

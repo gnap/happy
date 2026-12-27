@@ -741,6 +741,7 @@ export const es: TranslationStructure = {
             matchesCount: 'Coincidencias',
             emptyFile: '(archivo vacío)',
             truncated: 'Truncado',
+            moreLines: ({ count }: { count: number }) => `… ${count} más`,
         },
         taskView: {
             initializing: 'Inicializando agente...',

@@ -743,6 +743,7 @@ export const zhHans: TranslationStructure = {
             matchesCount: '匹配数',
             emptyFile: '（空文件）',
             truncated: '已截断',
+            moreLines: ({ count }: { count: number }) => `… 还有 ${count} 行`,
         },
         taskView: {
             initializing: '正在初始化 agent...',

@@ -34,6 +34,7 @@ import { SearchViewFull } from './SearchViewFull';
 import { ViewImageFull } from './ViewImageFull';
 import { ApplyPatchFull } from './ApplyPatchFull';
 import { ShellControlFull } from './ShellControlFull';
+import { MCPFullView } from './MCPFullView';
 
 export type ToolViewProps = {
     tool: ToolCall;
@@ -156,6 +157,7 @@ export function getToolViewComponent(toolName: string): ToolViewComponent | null
 
 // Helper function to get the full view component for a tool
 export function getToolFullViewComponent(toolName: string): ToolViewComponent | null {
+    if (toolName.startsWith('mcp__')) return MCPFullView;
     return toolFullViewRegistry[toolName] || null;
 }
 

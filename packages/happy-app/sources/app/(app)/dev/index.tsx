@@ -520,6 +520,13 @@ export default function DevScreen() {
                     testID="dev-tool-detail-read-root"
                 />
                 <Item
+                    title="Tool Detail: MCP"
+                    subtitle="Server, arguments and capped result rows"
+                    icon={<Ionicons name="extension-puzzle-outline" size={28} color="#007AFF" />}
+                    onPress={() => router.push('/dev/tool-detail?kind=mcp')}
+                    testID="dev-tool-detail-mcp"
+                />
+                <Item
                     title="Tool Detail: read_file"
                     subtitle="Legacy Happy Harness structured read"
                     icon={<Ionicons name="document-text-outline" size={28} color="#007AFF" />}
