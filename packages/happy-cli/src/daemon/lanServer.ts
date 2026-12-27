@@ -1160,7 +1160,7 @@ export async function startLanServer(opts: LanServerOptions): Promise<LanServerH
     if (!requireToken(request)) {
       return reply.code(401).send({ error: 'unauthorized' });
     }
-    return reply.send({ ready: true, capabilities: {} });
+    return reply.send({ ready: true, capabilities: { messagePartials: true } });
   });
 
   app.get('/v0/agents/:agentId/bootstrap', async (request, reply) => {

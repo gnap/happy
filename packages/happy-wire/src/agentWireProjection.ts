@@ -63,6 +63,7 @@ function userMessageBlocks(body: UnknownRecord): AgentWireBlock[] {
                         name: block.name,
                         mimeType: mime,
                         ...(typeof block.size === 'number' ? { size: block.size } : {}),
+                        ...(data !== undefined ? { data } : {}),
                     });
                 }
             }
@@ -358,6 +359,20 @@ export function projectLegacySessionToAgentWire(
             run.status = ev.status === 'failed' ? 'failed' : ev.status === 'cancelled' ? 'settled' : 'completed';
             run.endedAt = envelope.time;
             if (typeof ev.reason === 'string') run.reason = ev.reason;
+            if (typeof ev.usage === 'object' && ev.usage !== null) {
+                run.usage = ev.usage as Record<string, unknown>;
+            }
+            if (typeof ev.costUsd === 'number' && Number.isFinite(ev.costUsd)) {
+                run.costUsd = ev.costUsd;
+            }
+            if (typeof ev.durationMs === 'number' && Number.isFinite(ev.durationMs)) {
+                run.durationMs = Math.max(0, ev.durationMs);
+            } else if (typeof run.startedAt === 'number' && envelope.time >= run.startedAt) {
+                run.durationMs = envelope.time - run.startedAt;
+            }
+            if (typeof ev.contextUsage === 'object' && ev.contextUsage !== null) {
+                run.contextUsage = ev.contextUsage as Record<string, unknown>;
+            }
             continue;
         }
 

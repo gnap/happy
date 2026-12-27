@@ -55,6 +55,7 @@ describe('HappyHarnessAgentApiEventProducer', () => {
       'agent.updated',
       'message.created',
       'message.delta',
+      'message.partial',
       'message.delta',
       'message.updated',
       'message.updated',
@@ -201,5 +202,123 @@ describe('HappyHarnessAgentApiEventProducer', () => {
     expect(events[3]).toMatchObject({ type: 'agent.draft.updated', payload: { agentId: 'agent-1', draft: { value: { text: 'draft' } } } });
     const started = events.find((event) => event.type === 'run.started');
     expect(started).toMatchObject({ payload: { agentId: 'child-1', acceptedMessageIds: ['child-local-1'] } });
+  });
+
+  it('emits throttled partial snapshots that heal skipped deltas', () => {
+    let clock = 1000;
+    const events: HappyHarnessAgentApiOutgoingEvent[] = [];
+    const instance = new HappyHarnessAgentApiEventProducer({
+      sessionId: 'agent-1',
+      emit: (event) => { events.push(event as unknown as HappyHarnessAgentApiOutgoingEvent); },
+      now: () => clock,
+    });
+    instance.onEnvelope(envelope('e1', 100, { t: 'turn-start' }, { turn: 't1' }));
+    instance.onEnvelope(envelope('e2', 101, { t: 'text', text: 'Hel' }, { turn: 't1' }));
+    clock = 1020;
+    instance.onEnvelope(envelope('e3', 102, { t: 'text', text: 'lo' }, { turn: 't1' }));
+    clock = 1100;
+    instance.onEnvelope(envelope('e4', 103, { t: 'text', text: '!' }, { turn: 't1' }));
+    clock = 1220;
+    instance.onEnvelope(envelope('e5', 104, { t: 'text', text: '?' }, { turn: 't1' }));
+    validate(events);
+    const partials = events.filter((event) => event.type === 'message.partial');
+    expect(partials).toHaveLength(3);
+    expect(partials.map((event) => (event.payload as { message: AgentWireMessage }).message.content[0])).toEqual([
+      { type: 'text', text: 'Hel' },
+      { type: 'text', text: 'Hello!' },
+      { type: 'text', text: 'Hello!?' },
+    ]);
+    const deltas = events.filter((event) => event.type === 'message.delta');
+    expect(deltas.every((event) => typeof (event.payload as { seq?: unknown }).seq === 'number')).toBe(true);
+  });
+
+  it('carries turn usage, cost, duration and context on the finished run', () => {
+    const { instance, events } = producer();
+    instance.onEnvelope(envelope('e1', 100, { t: 'turn-start' }, { turn: 't1' }));
+    instance.onEnvelope(envelope('e2', 101, { t: 'text', text: 'done' }, { turn: 't1' }));
+    instance.onEnvelope(envelope('e3', 250, {
+      t: 'turn-end',
+      status: 'completed',
+      usage: { input_tokens: 120, output_tokens: 30, context_size: 150, context_window_tokens: 128000 },
+      costUsd: 0.012,
+      durationMs: 145,
+      contextUsage: { currentTokens: 150, maxTokens: 128000, pct: 0 },
+    }, { turn: 't1' }));
+    validate(events);
+    const finished = events.find((event) => event.type === 'run.finished');
+    expect(finished).toMatchObject({
+      payload: {
+        run: {
+          id: 'turn:t1',
+          status: 'completed',
+          endedAt: 250,
+          durationMs: 145,
+          costUsd: 0.012,
+          usage: { input_tokens: 120, output_tokens: 30, context_size: 150 },
+          contextUsage: { currentTokens: 150, maxTokens: 128000 },
+        },
+      },
+    });
+  });
+
+  it('announces child agents and keeps the parent subagent counts current', () => {
+    const { instance, events } = producer();
+    instance.onSubagentCreated({
+      id: 'child-1',
+      workspaceId: '/work/repo',
+      parentAgentId: 'agent-1',
+      title: 'Explore',
+      status: 'working',
+      canSendMessages: true,
+    });
+    instance.onSubagentCreated({
+      id: 'child-2',
+      workspaceId: '/work/repo',
+      parentAgentId: 'agent-1',
+      title: 'Review',
+      status: 'working',
+      canSendMessages: true,
+    });
+    instance.onSubagentUpdated('child-1', { status: 'idle' });
+    validate(events);
+    expect(events.filter((event) => event.type === 'agent.created').map((event) => (event.payload as { agent: { id: string } }).agent.id))
+      .toEqual(['child-1', 'child-2']);
+    const parentCounts = events
+      .filter((event) => event.type === 'agent.updated' && (event.payload as { changes: { subagents?: unknown } }).changes.subagents !== undefined)
+      .map((event) => (event.payload as { changes: { subagents?: { total: number; running: number } } }).changes.subagents);
+    expect(parentCounts).toEqual([
+      { total: 1, running: 1 },
+      { total: 2, running: 2 },
+      { total: 2, running: 1 },
+    ]);
+    expect(events.find((event) => event.type === 'agent.updated' && (event.payload as { agentId?: string }).agentId === 'child-1'))
+      .toMatchObject({ payload: { changes: { status: 'idle' } } });
+  });
+
+  it('keeps inline file bytes on user file blocks so attachments stay previewable', () => {
+    const { instance, events } = producer();
+    instance.onUserMessage({
+      role: 'user',
+      localKey: 'local-file',
+      content: {
+        type: 'content',
+        blocks: [
+          { type: 'text', text: 'notes' },
+          { type: 'file', name: 'notes.pdf', mimeType: 'application/pdf', data: 'JWx2', size: 3 },
+        ],
+      },
+      meta: {} as never,
+    });
+    validate(events);
+    expect(events[0]).toMatchObject({
+      payload: {
+        message: {
+          content: [
+            { type: 'text', text: 'notes' },
+            { type: 'file', name: 'notes.pdf', data: 'JWx2' },
+          ],
+        },
+      },
+    });
   });
 });

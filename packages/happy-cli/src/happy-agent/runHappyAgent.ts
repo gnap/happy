@@ -1014,7 +1014,7 @@ export async function runHappyAgent(opts: RunHappyAgentOptions): Promise<void> {
                         record.status = nextStatus;
                         record.updatedAt = Date.now();
                     }
-                    agentApiEvents?.onAgentUpdated({ status: 'idle' }, scope.agent.id);
+                    agentApiEvents?.onSubagentUpdated(scope.agent.id, { status: 'idle' });
                     route.child.abortRequested = false;
                 }
                 if (route.main) {
@@ -1225,6 +1225,15 @@ export async function runHappyAgent(opts: RunHappyAgentOptions): Promise<void> {
                 prompt: args.prompt,
                 startModel: modelId,
                 model: modelId,
+            });
+            agentApiEvents?.onSubagentCreated({
+                id: childId,
+                workspaceId: metadata.path,
+                parentAgentId: mainAgentId ?? null,
+                title: description,
+                status: 'working',
+                canSendMessages: true,
+                updatedAt: childEntry.startedAt,
             });
             sendEnvelopes(childMapper.startSession());
 
@@ -1756,7 +1765,7 @@ export async function runHappyAgent(opts: RunHappyAgentOptions): Promise<void> {
                 record.status = 'running';
                 record.updatedAt = Date.now();
             }
-            agentApiEvents?.onAgentUpdated({ status: 'working' }, subagentId);
+            agentApiEvents?.onSubagentUpdated(subagentId, { status: 'working' });
             const queued = { role: 'user' as const, content: blocks };
             const sendOptions = {
                 provider: entry.providerId,

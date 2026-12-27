@@ -1,4 +1,5 @@
 import {
+  type AgentWireAgent,
   type AgentWireBlock,
   type AgentWireContextUsage,
   type AgentWireDraft,
@@ -109,6 +110,7 @@ function userBlocksFromMessage(message: UserMessage): AgentWireBlock[] {
           name: block.name,
           mimeType: block.mimeType,
           size: block.size,
+          ...(typeof block.data === 'string' ? { data: block.data } : {}),
           ...(block.width !== undefined ? { width: block.width } : {}),
           ...(block.height !== undefined ? { height: block.height } : {}),
         });
@@ -132,6 +134,9 @@ export class HappyHarnessAgentApiEventProducer {
   /** Pending user message ids keyed by the agent that will accept them. */
   private readonly pendingUserMessageIds = new Map<string, string[]>();
   private readonly questionOwners = new Map<string, string>();
+  private readonly subagentStates = new Map<string, AgentWireAgent>();
+  private readonly messageSeqs = new Map<string, number>();
+  private readonly partialAt = new Map<string, number>();
   private readonly now: () => number;
 
   constructor(private readonly options: HappyHarnessAgentApiEventProducerOptions) {
@@ -211,6 +216,12 @@ export class HappyHarnessAgentApiEventProducer {
     return message;
   }
 
+  private nextMessageSeq(messageId: string): number {
+    const next = (this.messageSeqs.get(messageId) ?? 0) + 1;
+    this.messageSeqs.set(messageId, next);
+    return next;
+  }
+
   private updateAssistant(turn: TurnState, envelope: SessionEnvelope): void {
     if (!turn.assistant) return;
     this.emit({
@@ -218,6 +229,25 @@ export class HappyHarnessAgentApiEventProducer {
       payload: {
         agentId: this.turnAgentId(envelope),
         runId: turn.run.id,
+        seq: this.nextMessageSeq(turn.assistant.id),
+        message: snapshotMessage(turn.assistant),
+      },
+    });
+  }
+
+  /** A full current copy during streaming; clients use it to mend skipped deltas. */
+  private emitAssistantPartial(turn: TurnState, envelope: SessionEnvelope): void {
+    if (!turn.assistant) return;
+    const at = this.now();
+    const previous = this.partialAt.get(turn.assistant.id);
+    if (previous !== undefined && at - previous < 100) return;
+    this.partialAt.set(turn.assistant.id, at);
+    this.emit({
+      type: 'message.partial',
+      payload: {
+        agentId: this.turnAgentId(envelope),
+        runId: turn.run.id,
+        seq: this.nextMessageSeq(turn.assistant.id),
         message: snapshotMessage(turn.assistant),
       },
     });
@@ -234,6 +264,35 @@ export class HappyHarnessAgentApiEventProducer {
   onAgentUpdated(changes: Record<string, unknown>, agentId?: string): void {
     if (Object.keys(changes).length === 0) return;
     this.emitAgentUpdated(changes, agentId);
+  }
+
+  onSubagentCreated(agent: AgentWireAgent): void {
+    const normalized: AgentWireAgent = {
+      ...agent,
+      updatedAt: agent.updatedAt ?? this.now(),
+    };
+    this.subagentStates.set(normalized.id, normalized);
+    this.emit({ type: 'agent.created', payload: { agent: normalized } });
+    this.emitParentSubagentCounts();
+  }
+
+  onSubagentUpdated(agentId: string, changes: Record<string, unknown>): void {
+    if (Object.keys(changes).length === 0) return;
+    const existing = this.subagentStates.get(agentId);
+    if (existing) {
+      this.subagentStates.set(agentId, { ...existing, ...changes, updatedAt: this.now() });
+    }
+    this.emitAgentUpdated(changes, agentId);
+    if (changes.status !== undefined) this.emitParentSubagentCounts();
+  }
+
+  private emitParentSubagentCounts(): void {
+    if (this.subagentStates.size === 0) return;
+    let running = 0;
+    for (const agent of this.subagentStates.values()) {
+      if (agent.status === 'working' || agent.status === 'running') running += 1;
+    }
+    this.emitAgentUpdated({ subagents: { total: this.subagentStates.size, running } });
   }
 
   onContextUpdated(context: AgentWireContextUsage | null, agentId?: string): void {
@@ -311,6 +370,7 @@ export class HappyHarnessAgentApiEventProducer {
       const type = ev.thinking === true ? 'reasoning' : 'text';
       if (ev.reset === true) {
         assistant.content = assistant.content.filter((block) => block.type !== type);
+        this.partialAt.delete(assistant.id);
         this.updateAssistant(turn, envelope);
         return;
       }
@@ -333,8 +393,10 @@ export class HappyHarnessAgentApiEventProducer {
           blockIndex,
           offset,
           append: ev.text,
+          seq: this.nextMessageSeq(assistant.id),
         },
       });
+      this.emitAssistantPartial(turn, envelope);
       return;
     }
 
@@ -531,6 +593,15 @@ export class HappyHarnessAgentApiEventProducer {
       turn.run.status = ev.status === 'failed' ? 'failed' : ev.status === 'cancelled' ? 'settled' : 'completed';
       turn.run.endedAt = envelope.time;
       if (typeof ev.reason === 'string') turn.run.reason = ev.reason;
+      const usage = asRecord(ev.usage);
+      if (usage) turn.run.usage = usage;
+      if (typeof ev.costUsd === 'number' && Number.isFinite(ev.costUsd)) turn.run.costUsd = ev.costUsd;
+      if (typeof ev.durationMs === 'number' && Number.isFinite(ev.durationMs)) turn.run.durationMs = Math.max(0, ev.durationMs);
+      else if (typeof turn.run.startedAt === 'number' && envelope.time >= turn.run.startedAt) {
+        turn.run.durationMs = envelope.time - turn.run.startedAt;
+      }
+      const contextUsage = asRecord(ev.contextUsage);
+      if (contextUsage) turn.run.contextUsage = contextUsage;
       if (turn.assistant) this.updateAssistant(turn, envelope);
       this.emit({
         type: 'run.finished',
