@@ -7,6 +7,7 @@ import { Type, type Static, type TObject } from '@sinclair/typebox';
 import type { Context } from '@steve.kite/stdlib';
 
 import { discoverHappyHarnessSkills } from './systemPrompt';
+import type { HappyHarnessGoal, HappyHarnessGoalStatus } from './goals';
 import { imageSize } from './toolPresentations';
 import type { HappyToolSandbox } from './toolSandbox';
 
@@ -17,9 +18,41 @@ const MAX_SKILL_BYTES = 64 * 1024;
 const MAX_SEARCH_RESULTS = 10;
 const DEFAULT_SEARCH_RESULTS = 5;
 
+export type HappyHarnessGoalBridge = {
+    get: () => HappyHarnessGoal | null;
+    set: (condition: string) => HappyHarnessGoal;
+    complete: (status: HappyHarnessGoalStatus, options?: { reason?: string; iterations?: number }) => HappyHarnessGoal | null;
+    clear: () => HappyHarnessGoal | null;
+};
+
+export type HappyHarnessTodo = {
+    id: string;
+    content: string;
+    status: 'pending' | 'in_progress' | 'completed';
+    priority: 'high' | 'medium' | 'low';
+};
+
+export type HappyHarnessTodoBridge = {
+    update: (todos: HappyHarnessTodo[]) => { oldTodos: HappyHarnessTodo[]; newTodos: HappyHarnessTodo[] };
+};
+
+export type HappyHarnessCreatedArtifact = {
+    id: string;
+    title: string;
+    version: number;
+    createdAt?: number;
+};
+
+export type HappyHarnessArtifactBridge = {
+    create: (input: { title?: string; body: string }) => Promise<HappyHarnessCreatedArtifact>;
+};
+
 export interface HappyHarnessRuntimeToolsOptions {
     sandbox?: HappyToolSandbox;
     happyHomeDir?: string;
+    goal?: HappyHarnessGoalBridge;
+    todos?: HappyHarnessTodoBridge;
+    artifact?: HappyHarnessArtifactBridge;
     /** Test/embedding override for network calls. */
     fetchImpl?: typeof fetch;
     /** Test/embedding override for the web_search endpoint. */
@@ -609,5 +642,159 @@ export function createHappyHarnessRuntimeTools(options: HappyHarnessRuntimeTools
         },
     );
 
-    return [webSearch, webFetch, loadSkill, presentFiles, showPage, genUi];
+    const goalTools: AnyAgentTool[] = options.goal ? (() => {
+        const goal = options.goal!;
+        const getGoal = textTool(
+            'get_goal',
+            'Read the current session goal and its status.',
+            Type.Object({}),
+            async () => {
+                const current = goal.get();
+                return {
+                    text: current ? JSON.stringify(current) : 'No active goal.',
+                    isError: false,
+                    data: { goal: current },
+                };
+            },
+        );
+        const setGoal = textTool(
+            'set_goal',
+            'Arm or replace the session goal. Use this when the person asks for a persistent objective that should guide the work; complete_goal resolves it.',
+            Type.Object({
+                condition: Type.String({ description: 'The concrete condition that should be met.' }),
+            }),
+            async (args) => {
+                const condition = String(args.condition ?? '').trim();
+                if (!condition) return textResult('set_goal requires a non-empty condition.', true);
+                const current = goal.set(condition);
+                return {
+                    text: `Goal set: ${current.condition}`,
+                    isError: false,
+                    data: { goal: current },
+                };
+            },
+        );
+        const completeGoal = textTool(
+            'complete_goal',
+            'Resolve the active session goal as met or failed. Call this only after checking the condition.',
+            Type.Object({
+                status: Type.Union([Type.Literal('met'), Type.Literal('failed')], { description: 'Whether the goal condition is met.' }),
+                reason: Type.Optional(Type.String({ description: 'Why the goal failed or how it was met.' })),
+                iterations: Type.Optional(Type.Number({ description: 'How many work iterations were spent.' })),
+            }),
+            async (args) => {
+                const status = args.status === 'met' ? 'met' : args.status === 'failed' ? 'failed' : null;
+                if (!status) return textResult('complete_goal requires status "met" or "failed".', true);
+                const reason = typeof args.reason === 'string' && args.reason.trim().length > 0 ? args.reason.trim() : undefined;
+                const iterations = typeof args.iterations === 'number' && Number.isFinite(args.iterations)
+                    ? Math.max(0, Math.floor(args.iterations))
+                    : undefined;
+                const current = goal.complete(status, { ...(reason ? { reason } : {}), ...(iterations !== undefined ? { iterations } : {}) });
+                if (!current) return textResult('There is no active goal to complete.', true);
+                return {
+                    text: status === 'met' ? `Goal met: ${current.condition}` : `Goal failed: ${current.condition}${current.reason ? ` (${current.reason})` : ''}`,
+                    isError: false,
+                    data: { goal: current },
+                };
+            },
+        );
+        const clearGoal = textTool(
+            'clear_goal',
+            'Clear the active session goal without marking it met or failed.',
+            Type.Object({}),
+            async () => {
+                const previous = goal.clear();
+                return {
+                    text: previous ? `Cleared goal: ${previous.condition}` : 'There is no active goal.',
+                    isError: false,
+                    data: { goal: null, previousGoal: previous },
+                };
+            },
+        );
+        return [getGoal, setGoal, completeGoal, clearGoal];
+    })() : [];
+
+    const todoTools: AnyAgentTool[] = options.todos ? [textTool(
+        'TodoWrite',
+        'Replace the session task list so the person can follow multi-step work. Send the complete current list on every update.',
+        Type.Object({
+            todos: Type.Array(Type.Object({
+                content: Type.String({ description: 'What this task is.' }),
+                status: Type.Union([
+                    Type.Literal('pending'),
+                    Type.Literal('in_progress'),
+                    Type.Literal('completed'),
+                ]),
+                priority: Type.Optional(Type.Union([
+                    Type.Literal('high'),
+                    Type.Literal('medium'),
+                    Type.Literal('low'),
+                ])),
+                id: Type.Optional(Type.String()),
+            })),
+        }),
+        async (args) => {
+            const rawTodos = Array.isArray(args.todos) ? args.todos : [];
+            const todos: HappyHarnessTodo[] = rawTodos.map((raw, index) => {
+                const status: HappyHarnessTodo['status'] = raw?.status === 'in_progress' || raw?.status === 'completed'
+                    ? raw.status
+                    : 'pending';
+                const priority: HappyHarnessTodo['priority'] = raw?.priority === 'high' || raw?.priority === 'low'
+                    ? raw.priority
+                    : 'medium';
+                return {
+                    id: typeof raw?.id === 'string' && raw.id.trim().length > 0 ? raw.id.trim() : `todo-${index + 1}`,
+                    content: typeof raw?.content === 'string' ? raw.content : '',
+                    status,
+                    priority,
+                };
+            }).filter((todo) => todo.content.trim().length > 0);
+            const updated = options.todos!.update(todos);
+            const counts = {
+                pending: updated.newTodos.filter((todo) => todo.status === 'pending').length,
+                in_progress: updated.newTodos.filter((todo) => todo.status === 'in_progress').length,
+                completed: updated.newTodos.filter((todo) => todo.status === 'completed').length,
+            };
+            return {
+                text: `Updated ${updated.newTodos.length} task(s): ${counts.completed} completed, ${counts.in_progress} in progress, ${counts.pending} pending.`,
+                isError: false,
+                data: updated,
+            };
+        },
+    )] : [];
+
+    const artifactTools: AnyAgentTool[] = options.artifact ? [textTool(
+        'create_artifact',
+        'Create a markdown artifact in the person\'s Happy artifact library. Use for a durable document, report, plan or review they can open separately.',
+        Type.Object({
+            title: Type.Optional(Type.String({ description: 'Short artifact title.' })),
+            body: Type.String({ description: 'Markdown artifact body.' }),
+        }),
+        async (args) => {
+            const body = typeof args.body === 'string' ? args.body : '';
+            if (args.body === undefined || args.body === null) {
+                return textResult('create_artifact requires a body string.', true);
+            }
+            const title = typeof args.title === 'string' && args.title.trim().length > 0 ? args.title.trim() : undefined;
+            try {
+                const created = await options.artifact!.create({ ...(title ? { title } : {}), body });
+                const payload = {
+                    artifactId: created.id,
+                    version: created.version,
+                    artifactType: 'markdown',
+                    title: created.title,
+                    shows: 'latest',
+                };
+                return {
+                    text: JSON.stringify(payload),
+                    isError: false,
+                    data: payload,
+                };
+            } catch (error) {
+                return textResult(error instanceof Error ? error.message : String(error), true);
+            }
+        },
+    )] : [];
+
+    return [webSearch, webFetch, loadSkill, presentFiles, showPage, genUi, ...goalTools, ...todoTools, ...artifactTools];
 }

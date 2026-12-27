@@ -41,7 +41,19 @@ function numberValue(value: unknown): number | undefined {
 }
 
 function resultRecord(result: unknown): UnknownRecord | null {
-    return asRecord(result);
+    const record = asRecord(result);
+    if (record) return record;
+    if (typeof result === 'string') {
+        const trimmed = result.trim();
+        if (trimmed.startsWith('{') && trimmed.endsWith('}')) {
+            try {
+                return asRecord(JSON.parse(trimmed));
+            } catch {
+                return null;
+            }
+        }
+    }
+    return null;
 }
 
 function resultText(result: unknown): string {

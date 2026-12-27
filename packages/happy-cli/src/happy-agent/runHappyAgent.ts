@@ -78,8 +78,10 @@ import {
 } from './systemPrompt';
 import { happyUserInputBlocks } from './attachments';
 import { createHappyPlatformTools } from './platformTools';
-import { createHappyHarnessRuntimeTools } from './runtimeTools';
+import { createHappyHarnessRuntimeTools, type HappyHarnessTodo } from './runtimeTools';
+import { createHappyHarnessArtifactBridge } from './artifactTools';
 import { createHappyHarnessMcpRuntime, type HappyHarnessMcpRuntime } from './mcpTools';
+import { goalPromptFor, goalToActiveGoal, parseHappyGoalCommand, type HappyHarnessGoal, type HappyHarnessGoalStatus } from './goals';
 import { HappyHarnessAgentApi, readLegacyAgentProjectionEntries } from './agentApi';
 import { agentWireUserMessageFromUserMessage, HappyHarnessAgentApiEventProducer } from './agentApiEvents';
 import type { AgentApiRequest, AgentApiResponse } from '@/daemon/agentApiTypes';
@@ -364,6 +366,7 @@ export async function runHappyAgent(opts: RunHappyAgentOptions): Promise<void> {
     let databaseConnection: Awaited<ReturnType<typeof openAgentSQLiteDatabase>> | null = null;
     let sandboxCleanup: (() => Promise<void>) | null = null;
     let mcpRuntime: HappyHarnessMcpRuntime | null = null;
+    let activeGoal: HappyHarnessGoal | null = null;
     let bridgeAdapter: BridgeSessionAdapter | null = null;
     let happyServer: Awaited<ReturnType<typeof startHappyServer>> | null = null;
     const bridgeTurns = new BridgeTurnTracker(() => bridgeAdapter);
@@ -417,6 +420,100 @@ export async function runHappyAgent(opts: RunHappyAgentOptions): Promise<void> {
                 vaultProfileSummaries = profiles.map((profile) => ({ id: profile.id, name: profile.name }));
             }
         }).catch((error) => logger.debug('[happy-agent] could not list vault profiles:', error));
+    };
+
+    const sendLocalNotice = (text: string) => {
+        sendEnvelopes([createEnvelope('agent', { t: 'service', text })]);
+    };
+
+    const syncGoalState = (goal: HappyHarnessGoal | null) => {
+        const previous = activeGoal;
+        activeGoal = goal;
+        if (goal) {
+            try {
+                session.updateAgentState((state) => ({
+                    ...state,
+                    activeGoal: goalToActiveGoal(goal),
+                }));
+            } catch (error) {
+                logger.debug('[happy-agent] goal agentState update failed:', error);
+            }
+            sendEnvelopes([createEnvelope('agent', {
+                t: 'goal-status',
+                condition: goal.condition,
+                met: goal.status === 'met',
+                ...(goal.status === 'pending' ? { sentinel: true } : {}),
+                ...(goal.status === 'failed' ? { failed: true } : {}),
+                ...(goal.reason ? { reason: goal.reason } : {}),
+                ...(goal.status !== 'pending' ? { iterations: goal.iterations ?? 0 } : {}),
+            })]);
+            return;
+        }
+        try {
+            session.updateAgentState((state) => ({
+                ...state,
+                activeGoal: null,
+            }));
+        } catch (error) {
+            logger.debug('[happy-agent] goal clear agentState update failed:', error);
+        }
+        if (previous) agentApiEvents?.onAgentUpdated({ activeGoal: null });
+    };
+
+    const goalBridge = {
+        get: () => activeGoal,
+        set: (condition: string) => {
+            const now = Date.now();
+            const next: HappyHarnessGoal = {
+                condition,
+                status: 'pending',
+                iterations: 0,
+                createdAt: now,
+                updatedAt: now,
+            };
+            syncGoalState(next);
+            return next;
+        },
+        complete: (status: HappyHarnessGoalStatus, completion: { reason?: string; iterations?: number } = {}) => {
+            if (!activeGoal) return null;
+            const next: HappyHarnessGoal = {
+                ...activeGoal,
+                status,
+                ...(completion.reason !== undefined ? { reason: completion.reason } : {}),
+                ...(completion.iterations !== undefined ? { iterations: completion.iterations } : {}),
+                updatedAt: Date.now(),
+            };
+            syncGoalState(next);
+            return next;
+        },
+        clear: () => {
+            const previous = activeGoal;
+            if (previous) syncGoalState(null);
+            return previous;
+        },
+    };
+
+    let currentTodos: HappyHarnessTodo[] | null = null;
+    const getTodos = (): HappyHarnessTodo[] => {
+        if (currentTodos === null) {
+            currentTodos = (((session.getAgentState() as { todos?: HappyHarnessTodo[] } | null)?.todos) ?? []).map((todo) => ({ ...todo }));
+        }
+        return currentTodos;
+    };
+    const todoBridge = {
+        update: (todos: HappyHarnessTodo[]) => {
+            const oldTodos = getTodos().map((todo) => ({ ...todo }));
+            currentTodos = todos.map((todo) => ({ ...todo }));
+            try {
+                session.updateAgentState((state) => ({
+                    ...(state as typeof state & { todos?: HappyHarnessTodo[] }),
+                    todos: currentTodos!,
+                }));
+            } catch (error) {
+                logger.debug('[happy-agent] todo agentState update failed:', error);
+            }
+            return { oldTodos, newTodos: currentTodos.map((todo) => ({ ...todo })) };
+        },
     };
 
     const startLanSocket = () => {
@@ -781,7 +878,8 @@ export async function runHappyAgent(opts: RunHappyAgentOptions): Promise<void> {
                 const initial = stored ?? await collectAgentsMdSnapshot(options);
                 const prompt = await buildHappyHarnessSystemPrompt({ ...options, agentsMdSnapshot: initial });
                 const memory = scope.agent.id === mainAgentId ? memoryInstructions : childMemoryInstructions;
-                return memory ? `${prompt}\n\n${memory}` : prompt;
+                const goalPrompt = scope.agent.id === mainAgentId ? goalPromptFor(activeGoal) : undefined;
+                return [prompt, memory, goalPrompt].filter((section): section is string => !!section).join('\n\n');
             },
             systemNotificationsTransact: async (ctx, scope) => {
                 const options = await promptOptionsFor(ctx, scope);
@@ -990,6 +1088,13 @@ export async function runHappyAgent(opts: RunHappyAgentOptions): Promise<void> {
                         { reason },
                     ));
                     if (route.main) {
+                        if (activeGoal?.status === 'pending') {
+                            activeGoal = {
+                                ...activeGoal,
+                                iterations: (activeGoal.iterations ?? 0) + 1,
+                                updatedAt: Date.now(),
+                            };
+                        }
                         session.sendSessionEvent({ type: 'ready' });
                     }
                 }
@@ -1431,6 +1536,13 @@ export async function runHappyAgent(opts: RunHappyAgentOptions): Promise<void> {
     const runtimeTools = createHappyHarnessRuntimeTools({
         ...(toolSandbox ? { sandbox: toolSandbox } : {}),
         happyHomeDir: configuration.happyHomeDir,
+        goal: goalBridge,
+        todos: todoBridge,
+        artifact: createHappyHarnessArtifactBridge({
+            credentials: opts.credentials,
+            serverUrl: configuration.serverUrl,
+            sessionId: session.sessionId,
+        }),
     });
     try {
         mcpRuntime = await createHappyHarnessMcpRuntime({
@@ -1585,7 +1697,37 @@ export async function runHappyAgent(opts: RunHappyAgentOptions): Promise<void> {
             }
             return;
         }
-        const blocks: SessionInputBlock[] = happyUserInputBlocks(message);
+        const messageText = getUserMessageText(message);
+        const goalCommand = (getUserMessageFiles(message)?.length ?? 0) === 0
+            ? parseHappyGoalCommand(messageText)
+            : null;
+        let goalPromptOverride: string | undefined;
+        if (goalCommand) {
+            if (goalCommand.action === 'set') {
+                const goal = goalBridge.set(goalCommand.objective);
+                goalPromptOverride = `The user set a session goal: "${goal.condition}". Work toward it now. When the condition is satisfied, call complete_goal with status "met"; if it cannot be completed, call complete_goal with status "failed" and a reason.`;
+            } else if (goalCommand.action === 'show') {
+                sendLocalNotice(activeGoal
+                    ? `Active goal (${activeGoal.status}): ${activeGoal.condition}${activeGoal.reason ? ` — ${activeGoal.reason}` : ''}`
+                    : 'No active goal.');
+                return;
+            } else if (goalCommand.action === 'clear') {
+                goalBridge.clear();
+                sendLocalNotice('Goal cleared.');
+                return;
+            } else if (goalCommand.action === 'met') {
+                const goal = goalBridge.complete('met');
+                sendLocalNotice(goal ? `Goal marked met: ${goal.condition}` : 'No active goal.');
+                return;
+            } else if (goalCommand.action === 'fail') {
+                const goal = goalBridge.complete('failed', goalCommand.reason ? { reason: goalCommand.reason } : {});
+                sendLocalNotice(goal ? `Goal marked failed: ${goal.condition}` : 'No active goal.');
+                return;
+            }
+        }
+        const blocks: SessionInputBlock[] = goalPromptOverride
+            ? [{ type: 'text', text: goalPromptOverride }]
+            : happyUserInputBlocks(message);
         if (blocks.length === 0) return;
 
         let profileChanged = false;
@@ -1877,7 +2019,10 @@ export async function runHappyAgent(opts: RunHappyAgentOptions): Promise<void> {
         },
         getSlashCommands: (agentId) => agentId !== undefined && agentId !== session.sessionId
             ? []
-            : [{ name: 'compact', hasArguments: false, description: 'Compact the conversation context' }],
+            : [
+                { name: 'compact', hasArguments: false, description: 'Compact the conversation context' },
+                { name: 'goal', hasArguments: true, description: 'Arm, show, or clear a session goal' },
+            ],
         getQuestions: (subagent) => permissionHandler?.getPendingQuestions(subagent) ?? [],
         answerQuestion: async (questionId, answers, subagent) => {
             if (!permissionHandler) throw new Error('question answering is unavailable');
@@ -1974,6 +2119,10 @@ export async function runHappyAgent(opts: RunHappyAgentOptions): Promise<void> {
     process.on('SIGINT', () => triggerExit('SIGINT'));
     process.on('SIGHUP', () => triggerExit('SIGHUP'));
 
+    void session.updateMetadata((metadata) => ({
+        ...metadata,
+        slashCommands: [...new Set([...(metadata.slashCommands ?? []), 'compact', 'goal'])],
+    })).catch((error) => logger.debug('[happy-agent] slash commands metadata update failed:', error));
     sendEnvelopes(mapper.startSession());
     session.sendSessionEvent({ type: 'ready' });
     textFlushInterval = setInterval(flushBufferedText, STREAM_FLUSH_INTERVAL_MS);

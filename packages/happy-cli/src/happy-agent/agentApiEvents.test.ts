@@ -332,6 +332,31 @@ describe('HappyHarnessAgentApiEventProducer', () => {
     });
   });
 
+  it('mirrors goal-status envelopes as activeGoal updates', () => {
+    const { instance, events } = producer();
+    instance.onEnvelope(envelope('g1', 300, {
+      t: 'goal-status', condition: 'ship it', met: false, sentinel: true,
+    }));
+    instance.onEnvelope(envelope('g2', 400, {
+      t: 'goal-status', condition: 'ship it', met: true, iterations: 2,
+    }));
+    validate(events);
+    expect(events[0]).toMatchObject({
+      type: 'agent.updated',
+      payload: {
+        agentId: 'agent-1',
+        changes: { activeGoal: { condition: 'ship it', status: 'pending', updatedAt: 300 } },
+      },
+    });
+    expect(events[1]).toMatchObject({
+      type: 'agent.updated',
+      payload: {
+        agentId: 'agent-1',
+        changes: { activeGoal: { condition: 'ship it', status: 'met', iterations: 2, updatedAt: 400 } },
+      },
+    });
+  });
+
   it('keeps inline file bytes on user file blocks so attachments stay previewable', () => {
     const { instance, events } = producer();
     instance.onUserMessage({

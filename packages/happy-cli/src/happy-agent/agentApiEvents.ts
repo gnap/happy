@@ -401,6 +401,25 @@ export class HappyHarnessAgentApiEventProducer {
       return;
     }
 
+    if (ev.t === 'goal-status') {
+      const condition = typeof ev.condition === 'string' ? ev.condition : '';
+      if (!condition) return;
+      const status = ev.sentinel === true
+        ? 'pending'
+        : ev.met === true
+          ? 'met'
+          : 'failed';
+      const activeGoal = {
+        condition,
+        status,
+        ...(typeof ev.reason === 'string' ? { reason: ev.reason } : {}),
+        ...(typeof ev.iterations === 'number' ? { iterations: ev.iterations } : {}),
+        updatedAt: envelope.time,
+      };
+      this.emitAgentUpdated({ activeGoal }, envelope.subagent);
+      return;
+    }
+
     if (ev.t === 'text' && turnKey) {
       const turn = this.ensureTurn(envelope, turnKey, false);
       const assistant = this.ensureAssistant(turn, envelope);

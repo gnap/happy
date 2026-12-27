@@ -34,6 +34,12 @@ describe('authorizeHappyToolCall', () => {
         expect(happyToolAccess('present_files')).toBe('read');
         expect(happyToolAccess('show_page')).toBe('read');
         expect(happyToolAccess('gen_ui')).toBe('read');
+        expect(happyToolAccess('get_goal')).toBe('read');
+        expect(happyToolAccess('set_goal')).toBe('read');
+        expect(happyToolAccess('complete_goal')).toBe('read');
+        expect(happyToolAccess('clear_goal')).toBe('read');
+        expect(happyToolAccess('TodoWrite')).toBe('read');
+        expect(happyToolAccess('create_artifact')).toBe('write');
         expect(happyToolAccess('mcp__echo__echo')).toBe('shell');
     });
 

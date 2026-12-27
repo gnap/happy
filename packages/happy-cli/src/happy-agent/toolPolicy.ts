@@ -30,8 +30,13 @@ const READ_TOOLS = new Set([
     'present_files',
     'show_page',
     'gen_ui',
+    'get_goal',
+    'set_goal',
+    'complete_goal',
+    'clear_goal',
+    'TodoWrite',
 ]);
-const WRITE_TOOLS = new Set(['write_file', 'edit_file', 'memory_remember', 'memory_retract', 'Write', 'Edit', 'apply_patch']);
+const WRITE_TOOLS = new Set(['write_file', 'edit_file', 'memory_remember', 'memory_retract', 'Write', 'Edit', 'apply_patch', 'create_artifact']);
 
 export function happyToolAccess(toolName: string): HappyToolAccess {
     if (READ_TOOLS.has(toolName)) return 'read';

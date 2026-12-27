@@ -169,6 +169,90 @@ describe('Happy harness runtime tools', () => {
         });
     });
 
+    it('exposes goal bridge tools', async () => {
+        const root = await makeWorkspace();
+        let current: any = null;
+        const tools = createHappyHarnessRuntimeTools({
+            goal: {
+                get: () => current,
+                set: (condition) => {
+                    current = { condition, status: 'pending', iterations: 0, createdAt: 1, updatedAt: 1 };
+                    return current;
+                },
+                complete: (status, options = {}) => {
+                    if (!current) return null;
+                    current = { ...current, status, ...(options.reason ? { reason: options.reason } : {}), ...(options.iterations !== undefined ? { iterations: options.iterations } : {}), updatedAt: 2 };
+                    return current;
+                },
+                clear: () => {
+                    const previous = current;
+                    current = null;
+                    return previous;
+                },
+            },
+        });
+        const ctx = ctxFor(root);
+        expect(await run(toolNamed(tools, 'get_goal'), ctx, {})).toMatchObject({ isError: false, data: { goal: null } });
+        const set = await run(toolNamed(tools, 'set_goal'), ctx, { condition: 'ship it' });
+        expect(set).toMatchObject({ isError: false, data: { goal: { condition: 'ship it', status: 'pending' } } });
+        const complete = await run(toolNamed(tools, 'complete_goal'), ctx, { status: 'met', iterations: 3 });
+        expect(complete).toMatchObject({ isError: false, data: { goal: { status: 'met', iterations: 3 } } });
+        const cleared = await run(toolNamed(tools, 'clear_goal'), ctx, {});
+        expect(cleared).toMatchObject({ isError: false, data: { goal: null } });
+        const missing = await run(toolNamed(tools, 'complete_goal'), ctx, { status: 'failed' });
+        expect(missing.isError).toBe(true);
+    });
+
+    it('exposes TodoWrite and create_artifact bridge tools', async () => {
+        const root = await makeWorkspace();
+        let storedTodos: any[] = [];
+        const tools = createHappyHarnessRuntimeTools({
+            todos: {
+                update: (todos) => {
+                    const oldTodos = storedTodos;
+                    storedTodos = todos;
+                    return { oldTodos, newTodos: todos };
+                },
+            },
+            artifact: {
+                create: async (input) => ({ id: 'artifact-1', title: input.title ?? 'Untitled', version: 1 }),
+            },
+        });
+        const ctx = ctxFor(root);
+        const todos = await run(toolNamed(tools, 'TodoWrite'), ctx, {
+            todos: [
+                { content: 'Write tests', status: 'in_progress', priority: 'high' },
+                { content: 'Run checks', status: 'pending' },
+            ],
+        });
+        expect(todos).toMatchObject({
+            isError: false,
+            data: {
+                newTodos: [
+                    { id: 'todo-1', content: 'Write tests', status: 'in_progress', priority: 'high' },
+                    { id: 'todo-2', content: 'Run checks', status: 'pending', priority: 'medium' },
+                ],
+            },
+        });
+        const artifact = await run(toolNamed(tools, 'create_artifact'), ctx, { title: 'Notes', body: '# hi' });
+        expect(artifact.isError).toBe(false);
+        expect(JSON.parse(artifact.text)).toEqual({
+            artifactId: 'artifact-1',
+            version: 1,
+            artifactType: 'markdown',
+            title: 'Notes',
+            shows: 'latest',
+        });
+        const presentation = presentationForToolCall({
+            name: 'create_artifact',
+            args: { title: 'Notes', body: '# hi' },
+            result: artifact.text,
+            status: 'completed',
+        });
+        expect(agentWirePresentationSchema.safeParse(presentation).success).toBe(true);
+        expect(presentation).toMatchObject({ type: 'artifact', artifactId: 'artifact-1', version: 1, title: 'Notes' });
+    });
+
     it('shows pages and validates compiled Gen UI documents', async () => {
         const root = await makeWorkspace();
         const tools = createHappyHarnessRuntimeTools();

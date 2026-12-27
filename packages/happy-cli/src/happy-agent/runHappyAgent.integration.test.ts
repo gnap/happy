@@ -947,6 +947,30 @@ describe('runHappyAgent integration', () => {
         expect(turnEnd?.ev).toMatchObject({ status: 'completed', reason: 'compaction' });
     });
 
+    it('handles /goal locally, exposes the goal to the model, and resolves it', async () => {
+        startAgent();
+        await waitForReady();
+        expect(session.metadata.slashCommands).toEqual(expect.arrayContaining(['compact', 'goal']));
+
+        session.sendUserMessage({ type: 'text', text: '/goal ship the fixture' }, { permissionMode: 'bypassPermissions' });
+        await waitForText(session, 'The user set a session goal: "ship the fixture".');
+        expect(session.state.activeGoal).toMatchObject({ condition: 'ship the fixture', status: 'pending' });
+        const sentinel = session.envelopes.find((envelope) => envelope.ev?.t === 'goal-status');
+        expect(sentinel?.ev).toMatchObject({ condition: 'ship the fixture', met: false, sentinel: true });
+        expect(state.mainRequests.at(-1)?.context.instructions).toContain('Active goal (pending): ship the fixture');
+
+        session.sendUserMessage({ type: 'text', text: '/goal done' }, { permissionMode: 'bypassPermissions' });
+        await new Promise((resolve) => setTimeout(resolve, 20));
+        expect(session.state.activeGoal).toMatchObject({ condition: 'ship the fixture', status: 'met' });
+        const resolved = session.envelopes.filter((envelope) => envelope.ev?.t === 'goal-status').at(-1);
+        expect(resolved?.ev).toMatchObject({ condition: 'ship the fixture', met: true, iterations: expect.any(Number) });
+        expect(session.envelopes.some((envelope) => envelope.ev?.t === 'service' && String(envelope.ev.text).includes('Goal marked met'))).toBe(true);
+
+        session.sendUserMessage({ type: 'text', text: '/goal clear' }, { permissionMode: 'bypassPermissions' });
+        await new Promise((resolve) => setTimeout(resolve, 20));
+        expect(session.state.activeGoal).toBeNull();
+    });
+
     it('compacts automatically before inference when the measured context crosses the model window', async () => {
         process.env.ANTHROPIC_MODEL = 'anthropic/opus-5';
         startAgent();

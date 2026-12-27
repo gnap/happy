@@ -214,6 +214,8 @@ function sessionSection(): string {
         '- Use web_search for current information and web_fetch to read a public page; cite source URLs in your answer.',
         '- Use present_files to show local images, videos, audio or documents inline instead of only naming paths.',
         '- Use show_page for a live page worth opening, and gen_ui for an already-compiled genuiRender: 1 document.',
+        '- Use TodoWrite for multi-step work so the task list stays current.',
+        '- Use create_artifact for a durable markdown report, plan or document the person should open separately.',
     ].join('\n');
 }
 
