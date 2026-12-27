@@ -8,6 +8,7 @@ import {
     toolActivityStillGlyph,
     toolActivitySummarySubject,
     toolActivityTerminalCommand,
+    toolActivityTerminalInputSummary,
     toolActivityTrailingParenthesis,
     toolActivityVerbKey,
     toolActivityWaitSubject,
@@ -105,6 +106,15 @@ describe('toolActivity', () => {
             input: { toolCall: { title: 'rm a [cwd /w]' } },
         })).toBe('rm a');
         expect(toolActivityTerminalCommand({ name: 'Read', input: { file_path: '/a' } })).toBeNull();
+    });
+
+    it('summarizes terminal input on one line', () => {
+        expect(toolActivityTerminalInputSummary({ name: 'write_stdin', input: { chars: 'y\n' } })).toBe('y');
+        expect(toolActivityTerminalInputSummary({ name: 'BashInput', input: { input: 'first\nsecond\n\n' } }))
+            .toBe('first … +1 lines');
+        expect(toolActivityTerminalInputSummary({ name: 'write_stdin', input: { chars: '\u0003' } })).toBe('^C');
+        expect(toolActivityTerminalInputSummary({ name: 'write_stdin', input: {} })).toBeNull();
+        expect(toolActivityTerminalInputSummary({ name: 'Bash', input: { command: 'ls' } })).toBeNull();
     });
 
     it('reads the description parenthetical that closes an execute title', () => {

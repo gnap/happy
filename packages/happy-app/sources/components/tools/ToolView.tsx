@@ -10,7 +10,7 @@ import { ToolSectionView } from './ToolSectionView';
 import { useElapsedTime } from '@/hooks/useElapsedTime';
 import { ToolError } from './ToolError';
 import { knownTools } from '@/components/tools/knownTools';
-import { formatToolActivityCount, humanizeToolActivityName, toolActivityMono, toolActivityStats, toolActivityStillGlyph, toolActivitySummarySubject, toolActivityVerbKey, toolActivityWaitSubject } from './toolActivity';
+import { formatToolActivityCount, humanizeToolActivityName, toolActivityMono, toolActivityStats, toolActivityStillGlyph, toolActivitySummarySubject, toolActivityTerminalInputSummary, toolActivityVerbKey, toolActivityWaitSubject } from './toolActivity';
 import { parseViewImagePayload } from './views/viewImagePayload';
 import { Metadata } from '@/sync/storageTypes';
 import { useRouter } from 'expo-router';
@@ -182,6 +182,7 @@ export const ToolView = ((props: ToolViewProps) => {
     const activityStats = isCompact ? toolActivityStats(tool) : {};
     const partTestID = (part: string) => rowTestID ? `${rowTestID}-${part}` : undefined;
     const waitSubject = isCompact ? toolActivityWaitSubject(tool) : null;
+    const terminalInputSubject = isCompact ? toolActivityTerminalInputSummary(tool) : null;
     const spawnTool = /^(task|agent|create_agent|spawn_agent|create_subtask)$/.test(tool.name.toLowerCase());
     const fallbackSubject = description ?? toolTitle;
     const summarySubject = isCompact && !knownTool && !tool.name.startsWith('mcp__')
@@ -195,7 +196,7 @@ export const ToolView = ((props: ToolViewProps) => {
         && !genericToolVerb
         ? (summarySubject ?? humanizeToolActivityName(tool.name))
         : null;
-    const compactSubject = waitSubject ?? (genericToolVerb
+    const compactSubject = waitSubject ?? terminalInputSubject ?? (genericToolVerb
         ? (summarySubject ?? (hasExplicitToolLabel ? fallbackSubject : ''))
         : (unknownToolSubject ?? (spawnTool ? (toolTitle || description || '') : fallbackSubject)));
     const compactAccessibilityLabel = isCompact

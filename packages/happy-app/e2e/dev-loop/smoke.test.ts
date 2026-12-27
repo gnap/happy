@@ -2240,7 +2240,8 @@ test('compact tool activity verbs follow stopped, input, wait and web states', a
     await expect(page.getByTestId('tool-call-activity-wait-still-glyph')).toBeVisible();
     await expect(page.getByTestId('tool-call-activity-wait-spinner')).toHaveCount(0);
     await expect(typed).toContainText('Typed');
-    await expect(typed).toContainText('session 7');
+    await expect(typed).toContainText('y');
+    await expect(typed).not.toContainText('session 7');
     await expect(searched).toContainText('Searched');
     await expect(searched).toContainText('swift tool verbs');
     await expect(fetched).toContainText('Fetched');

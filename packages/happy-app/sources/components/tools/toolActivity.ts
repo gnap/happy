@@ -292,6 +292,25 @@ export function toolActivitySummarySubject(name: string, input: unknown): string
     return null;
 }
 
+/** What a terminal-input tool typed, on one line (official Desktop `terminalInputSummary`). */
+export function toolActivityTerminalInputSummary(tool: Pick<ToolCall, 'name' | 'input'>): string | null {
+    const lower = tool.name.toLowerCase();
+    if (!/stdin|terminal_?input|taskinput|^bashinput$|^send_command_input$/.test(lower)) return null;
+    const input = tool.input as Record<string, unknown> | null | undefined;
+    if (!input || typeof input !== 'object') return null;
+    const raw = lower === 'write_stdin' ? input.chars : input.input;
+    if (typeof raw !== 'string' || raw.length === 0) return null;
+    const visible = raw
+        .replaceAll('\r\n', '\n')
+        .replace(/\n+$/, '')
+        .replace(/[\u0000-\u001F\u007F]/g, (character) => character === '\n'
+            ? '\n'
+            : `^${String.fromCharCode(character.charCodeAt(0) ^ 0x40).toUpperCase()}`);
+    if (visible.length === 0) return null;
+    const lines = visible.split('\n');
+    return lines.length > 1 ? `${lines[0]} … +${lines.length - 1} lines` : lines[0]!;
+}
+
 const HUMANIZED_TOOL_NAMES: Readonly<Record<string, string>> = {
     Agent: 'Subagent',
     compact: 'Context compaction',

@@ -641,6 +641,10 @@ tool-only turn 未保留最后 step、iOS settled turn 缺状态行/copy、trace
   `humanizeToolName`，无已知标题/描述的工具把 `send_agent_message` 显示为
   `Send agent message` 而不是 `Used send_agent_message`）。`/dev/tools2` Activity Verbs
   fixture 增加 unknown tool 行，Web/iOS 断言更新；截图已刷新。
+- 对齐 terminal input compact subject：新增 `toolActivityTerminalInputSummary`（官方
+  Desktop `terminalInputSummary` 语义），`write_stdin` / `BashInput` / `send_command_input` /
+  `TaskInput` 行显示实际输入（`y`、多行折叠为 `first … +N lines`、控制字符以 `^C` 形式），
+  无输入时回退 session id；helper 单测与 Activity Verbs/Web/iOS 断言刷新。
 - 对齐 Task/Agent 失败详情 outcome：`ToolFullView` 为 Task/Agent/Workflow 在 error 时追加
   `ToolFullOutcome` 错误框（无 result 时回退通用 Error 文案），completed 时仍由 TaskView 展示
   结果；新增 `task-error` fixture、Web 断言与 iOS `.maestro/tool-detail.yml` 步骤。
