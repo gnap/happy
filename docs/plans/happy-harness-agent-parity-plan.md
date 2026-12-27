@@ -1,6 +1,6 @@
 # Happy Harness Agent API / 执行 / 渲染 Parity 计划
 
-**状态：2026-12-27/28 Phase 0–4 完成（当前 AgentWire 契约内），Phase 5 runtime 工具 v1 与 MCP runtime 完成；后续 Phase 5 继续 goals/tasks、artifact runtime 与完整 slash 命令面。**
+**状态：2026-12-27/28 Phase 0–5 在当前 AgentWire / Agent API 契约内完成（含 rich output、streaming、runtime web/skills/media/Gen UI、MCP、goals/todos、artifact create 与 slash commands）；后续按新需求迭代与 Phase 6 视觉收尾。**
 
 ## 1. 范围与边界
 
@@ -92,7 +92,7 @@
 | P1 | 运行态 | failure typed taxonomy/recovery、compaction/config/service、live phase、运行中 delta/partial 语义不完整 | Phase 1–4 | 已完成 v1：failure typed 映射与 retry/switch Agent API、compaction/configuration/service 行、context 更新、live phase、partial 快照与 delta 幂等恢复、run usage/cost/duration/contextUsage、子代理 created/status 计数已接；官方 desktop 独立 Task/Team 协作模型不在本轮 |
 | P1 | 输出 | artifact / Gen UI / page 输出的新模型与渲染缺失 | Phase 4 | 已完成 v1（当前契约）：compiled Gen UI document 解析/交互（box equal/wrap/divide/grow、grid columns align/header/density/divide、plot line/area/bar/donut、button variants、image source、retired opaque）；artifact 元数据与现有本地 artifact 路由打开、page 展示/打开；独立 artifact 列表/内容页按范围不在本轮 |
 | P2 | 输出 | media/video/audio、媒体网格、动态附件 outbox/下载状态、image before/after diff、文件 diff 高亮/折叠/行链接 | Phase 4 | 已完成 v1（当前契约）：media 图片/视频/音频（时长、内联 data、源文件打开）、columns/tree 布局；pending 消息/附件显示 sending（spinner/时间图标），附件 bytes 在 optimistic/echo/历史投影中保留；file diff 文件行/hunks/omitted；image before/after diff 在当前 AgentWire 契约无字段，暂不实现 |
-| P1/P2 | Harness 能力 | MCP、skills/slash、goals/tasks、web search/fetch、artifact/media/Gen UI 等 runtime 工具面低于官方 | Phase 5 | 进行中：runtime tools v1 已接 `web_search`/`web_fetch`/`load_skill`/`present_files`/`show_page`/`gen_ui` 与结构化 tool result presentation override；MCP runtime 已接 workspace/user `.mcp.json`/`.cursor/mcp.json`/Happy mcp.json discovery、stdio/Streamable HTTP/SSE、`{workspaceFolder}`/`${env:...}` 展开、工具命名 `mcp__server__tool`、超时隔离与 lifecycle close；goals/tasks、artifact runtime 与完整 slash 命令面待后续 |
+| P1/P2 | Harness 能力 | MCP、skills/slash、goals/tasks、web search/fetch、artifact/media/Gen UI 等 runtime 工具面低于官方 | Phase 5 | 已完成 v1（当前契约）：runtime tools `web_search`/`web_fetch`/`load_skill`/`present_files`/`show_page`/`gen_ui` + structured result presentation；MCP runtime 支持 workspace/user 配置、stdio/Streamable HTTP/SSE、占位符展开、`mcp__server__tool`、超时隔离与 close；`/goal` 生命周期 + goal tools + activeGoal mirror；`TodoWrite` 更新 agentState.todos；`create_artifact` 用 account box public key 加密并写入 `/v1/artifacts`；slash 元数据发布 `compact`/`goal`；artifact update 需要 CLI 不持有的 account 私钥，暂不支持 |
 | P2 | 上下文 | Happy Harness 会话历史/滚动/共享框架整合等若影响专用 renderer 再处理；框架本身不默认改 | Phase 4/6 | 按需 review |
 
 ## 5. 阶段与验收
@@ -334,3 +334,8 @@
   - 通过 `@modelcontextprotocol/sdk` Client 暴露 `mcp__<server>__<tool>` tools：JSON Schema → TypeBox Unsafe parameters，文本/图片/audio/resource/resource_link/structuredContent 转 LLM blocks，工具调用继承 Happy permission policy（默认 shell 审批），支持 `close()` 清理连接。
   - `runHappyAgent` 启动时连接 MCP 并注册到所有 Happy Harness 工具面，shutdown finally 关闭；`toolPolicy` 将 runtime read/presentation tools 归入 read，MCP 工具保持受控 shell 审批。
   - 验证：`mcpTools.test.ts` 3 tests（配置解析/占位符/merge/skip、stdio echo MCP server 真实 handshake/list/call、broken server 隔离）、`toolPolicy.test.ts` 10；11 个 CLI 相关测试文件 201 passed / 1 skipped。
+- 2026-12-28：Phase 5 runtime 收尾（goals / todos / artifact create / slash commands）：
+  - 新增 CLI `happy-agent/goals.ts`：`/goal <objective>`、`/goal show|status`、`/goal clear`、`/goal done|met|complete`、`/goal fail [reason]` 解析与 activeGoal/prompt 生成；`runHappyAgent` 本地处理 /goal、把 `goal-status` envelope 与 `agentState.activeGoal` 镜像，system prompt 注入 pending goal 指引与 `complete_goal` 工具；Agent API 将 goal-status 映射为 `agent.updated.activeGoal`；`/compact` 与 `/goal` 发布到 session metadata slashCommands 与 Agent API bootstrap slashCommands。
+  - runtime tools 增加 goal bridge tools（get_goal/set_goal/complete_goal/clear_goal）、`TodoWrite`（更新 agentState.todos，兼容 App TodoView）与 `create_artifact`（`artifactTools.ts`：生成 per-artifact AES key、`encryptWithDataKey` 加密 header/body、`libsodiumEncryptForPublicKey` 包裹到 account public key、POST `/v1/artifacts`、返回 artifact presentation 数据）；runtime read/write 权限表同步更新；toolPresentations 解析 JSON 文本结果以保留历史 artifact/search presentation。
+  - `runHappyAgent` 注册 runtime：todos/artifact bridges、shutdown 清理 MCP；integration 覆盖 /goal arm/model prompt/resolve/clear 与 slash metadata；artifact bridge 单测验证密钥包裹、header/body 解密与 HTTP 请求。
+  - 验证：goals 2、artifact 2、runtimeTools 7、toolPolicy 10、agentApiEvents 11、runHappyAgent integration 16 等 CLI 相关测试全通过（详见最终回归）；App 侧沿用既有 artifact 路由与 TodoView，无新增 UI 改动。
