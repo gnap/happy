@@ -165,6 +165,28 @@ appId: ${APP_ID}
     centerElement: true
 - assertVisible:
     id: "tool-call-activity-unknown-verb"
+- scrollUntilVisible:
+    element:
+      id: "tool-call-activity-write"
+    direction: DOWN
+    timeout: 60000
+    centerElement: true
+- assertVisible:
+    id: "tool-call-activity-write-verb"
+- assertVisible: "Wrote"
+- assertVisible: "new.ts"
+- assertVisible:
+    id: "tool-call-activity-write-added"
+- scrollUntilVisible:
+    element:
+      id: "tool-call-activity-edit-missing"
+    direction: DOWN
+    timeout: 60000
+    centerElement: true
+- assertVisible:
+    id: "tool-call-activity-edit-missing-verb"
+- assertVisible: "Editing"
+- assertVisible: "a file"
 - takeScreenshot: "tool-views-activity-verbs-lower"
 - scrollUntilVisible:
     element:

@@ -11,7 +11,7 @@ import { ToolSectionView } from './ToolSectionView';
 import { useElapsedTime } from '@/hooks/useElapsedTime';
 import { ToolError } from './ToolError';
 import { knownTools } from '@/components/tools/knownTools';
-import { formatToolActivityCount, humanizeToolActivityName, toolActivityMono, toolActivityStats, toolActivityStillGlyph, toolActivitySummarySubject, toolActivityTerminalInputSummary, toolActivityVerbKey, toolActivityWaitSubject } from './toolActivity';
+import { formatToolActivityCount, humanizeToolActivityName, toolActivityMissingFileSubject, toolActivityMono, toolActivityStats, toolActivityStillGlyph, toolActivitySummarySubject, toolActivityTerminalInputSummary, toolActivityVerbKey, toolActivityWaitSubject } from './toolActivity';
 import { parseViewImagePayload } from './views/viewImagePayload';
 import { Metadata } from '@/sync/storageTypes';
 import { useRouter } from 'expo-router';
@@ -211,7 +211,13 @@ export const ToolView = ((props: ToolViewProps) => {
         && !genericToolVerb
         ? (summarySubject ?? humanizeToolActivityName(tool.name))
         : null;
-    const compactSubject = waitSubject ?? terminalInputSubject ?? (genericToolVerb
+    const fileFallbackSubject = isCompact
+        && !isForeignPermission
+        && !hasExplicitToolLabel
+        && toolActivityMissingFileSubject(tool)
+        ? t('tools.activity.file')
+        : null;
+    const compactSubject = waitSubject ?? terminalInputSubject ?? fileFallbackSubject ?? (genericToolVerb
         ? (summarySubject ?? (hasExplicitToolLabel ? fallbackSubject : ''))
         : (unknownToolSubject ?? (spawnTool ? (toolTitle || description || '') : fallbackSubject)));
     const compactAccessibilityLabel = isCompact

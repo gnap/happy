@@ -3,6 +3,7 @@ import {
     formatToolActivityCount,
     humanizeToolActivityName,
     toolActivityLivePhase,
+    toolActivityMissingFileSubject,
     toolActivityMono,
     toolActivityStats,
     toolActivityStillGlyph,
@@ -34,6 +35,9 @@ describe('toolActivity', () => {
         expect(toolActivityVerbKey('Read', 'completed')).toBe('tools.activity.read');
         expect(toolActivityVerbKey('Edit', 'running')).toBe('tools.activity.editing');
         expect(toolActivityVerbKey('Edit', 'completed')).toBe('tools.activity.edited');
+        expect(toolActivityVerbKey('Write', 'running')).toBe('tools.activity.writing');
+        expect(toolActivityVerbKey('Write', 'completed')).toBe('tools.activity.wrote');
+        expect(toolActivityVerbKey('write_file', 'completed')).toBe('tools.activity.wrote');
         expect(toolActivityVerbKey('Grep', 'completed')).toBe('tools.activity.explored');
         expect(toolActivityVerbKey('create_agent', 'running')).toBe('tools.activity.spawning');
         expect(toolActivityVerbKey('create_agent', 'error')).toBe('tools.activity.failedToSpawn');
@@ -61,6 +65,17 @@ describe('toolActivity', () => {
         expect(toolActivityVerbKey('WebSearch', 'completed')).toBe('tools.activity.searched');
         expect(toolActivityVerbKey('web_fetch', 'running')).toBe('tools.activity.fetching');
         expect(toolActivityVerbKey('WebFetch', 'completed')).toBe('tools.activity.fetched');
+    });
+
+    it('uses a plain file subject for file tools whose arguments name no path', () => {
+        expect(toolActivityMissingFileSubject(tool('Write', {}))).toBe(true);
+        expect(toolActivityMissingFileSubject(tool('Write', { file_path: '/demo/new.ts' }))).toBe(false);
+        expect(toolActivityMissingFileSubject(tool('Edit', {}))).toBe(true);
+        expect(toolActivityMissingFileSubject(tool('Edit', { path: '  ' }))).toBe(true);
+        expect(toolActivityMissingFileSubject(tool('Edit', { filePath: '/demo/a.ts' }))).toBe(false);
+        expect(toolActivityMissingFileSubject(tool('read', { locations: [{ path: '/demo/a.ts' }] }))).toBe(false);
+        expect(toolActivityMissingFileSubject(tool('read', { locations: [] }))).toBe(true);
+        expect(toolActivityMissingFileSubject(tool('Bash', {}))).toBe(false);
     });
 
     it('ranks question, wait, and ordinary running tools for the live line', () => {

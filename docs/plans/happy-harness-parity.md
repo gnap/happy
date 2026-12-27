@@ -867,6 +867,17 @@ tool-only turn 未保留最后 step、iOS settled turn 缺状态行/copy、trace
   `.dev-loop/artifacts/tool-detail-web-write-new-file.png` 与
   `.dev-loop/artifacts/tool-detail-write-new-file-ios.png`。
 
+- 对齐 compact tool 行的写入动词与缺失文件 subject：`Write` / `write_file` /
+  `write_artifact_file` 按官方 Desktop `toolAction` 使用 `Writing` / `Wrote`（不再显示
+  `Editing` / `Edited`），新增本地化 `tools.activity.writing` / `wrote`；`Read` / `Edit` /
+  `MultiEdit` / `Write` 等文件工具在参数尚无路径时 subject 使用本地化 `a file`
+  （`tools.activity.file`），不再拼出 `Editing Edit File` / `Read Read File`。新增
+  `toolActivityMissingFileSubject` helper 与单测；Activity Verbs fixture 增加 Write 与
+  缺路径 Edit 行，Web Playwright 与 iOS `.maestro/tool-views.yml` 覆盖 `Wrote new.ts`、
+  `+2` 与 `Editing a file` 断言，截图见
+  `.dev-loop/artifacts/activity-write-verbs.png` 与
+  `.dev-loop/artifacts/tool-views-activity-write-ios.png`。
+
 其余 Phase 5 项暂无待排期条目。
 
 ## 开放问题

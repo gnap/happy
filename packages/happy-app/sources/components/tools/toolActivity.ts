@@ -7,6 +7,9 @@ export type ToolActivityVerbKey =
     | 'tools.activity.edit'
     | 'tools.activity.editing'
     | 'tools.activity.edited'
+    | 'tools.activity.wrote'
+    | 'tools.activity.writing'
+    | 'tools.activity.file'
     | 'tools.activity.explore'
     | 'tools.activity.exploring'
     | 'tools.activity.explored'
@@ -34,6 +37,9 @@ const WAITING_TOOL = /^(wait|wait_until|wait_agent|wait_workflow|wait_for_workfl
 const TERMINAL_INPUT_TOOL = /stdin|terminal_?input|taskinput|^bashinput$|^send_command_input$/;
 const WEB_SEARCH_TOOL = /^(websearch|web_search|search|bedrock_web_search|claude_web_search|codex_web_search|gemini_web_search|grok_web_search|grok_x_search)$/;
 const WEB_FETCH_TOOL = /^(webfetch|web_fetch)$/;
+const FILE_WRITE_TOOL = /^(write|write_file|write_artifact_file)$/;
+const FILE_FALLBACK_TOOL = /^(read|read_file|view|edit|edit_file|multiedit|notebookedit|write|write_file)$/;
+const FILE_PATH_FIELDS = ['file_path', 'filePath', 'path', 'notebook_path'] as const;
 
 /**
  * One compact tool row's verb key, as official Desktop `toolVerb` derives it from the call and
@@ -79,6 +85,9 @@ export function toolActivityVerbKey(
     if (/(read|view|cat|open|fetch|http|web|url|browser)/.test(lower)) {
         return active ? 'tools.activity.reading' : 'tools.activity.read';
     }
+    if (FILE_WRITE_TOOL.test(lower)) {
+        return active ? 'tools.activity.writing' : 'tools.activity.wrote';
+    }
     if (/(write|edit|patch|update|apply)/.test(lower)) {
         return active ? 'tools.activity.editing' : 'tools.activity.edited';
     }
@@ -116,6 +125,30 @@ export function toolActivityWaitSubject(tool: Pick<ToolCall, 'name' | 'input'>):
             : [];
     });
     return parts.length > 0 ? `for ${parts.join(' ')}` : null;
+}
+
+/**
+ * A file tool whose arguments name no path yet (a call still being written, or
+ * one that failed to carry it): its subject is "a file" / "an artifact" rather
+ * than a tool name. Mirrors official Desktop `toolAction`'s file fallback.
+ */
+export function toolActivityMissingFileSubject(tool: Pick<ToolCall, 'name' | 'input'>): boolean {
+    const lower = tool.name.toLowerCase();
+    if (!FILE_FALLBACK_TOOL.test(lower)) return false;
+    const input = tool.input as Record<string, unknown> | null | undefined;
+    if (!input || typeof input !== 'object' || Array.isArray(input)) return true;
+    for (const field of FILE_PATH_FIELDS) {
+        const value = input[field];
+        if (typeof value === 'string' && value.trim().length > 0) return false;
+    }
+    if (lower === 'read' && Array.isArray(input.locations)) {
+        const first = input.locations[0];
+        if (first && typeof first === 'object' && typeof (first as Record<string, unknown>).path === 'string'
+            && ((first as Record<string, unknown>).path as string).trim().length > 0) {
+            return false;
+        }
+    }
+    return true;
 }
 
 const TERMINAL_TOOL_NAMES = new Set([

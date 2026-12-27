@@ -2308,6 +2308,15 @@ test('compact tool activity verbs follow stopped, input, wait and web states', a
     await expect(page.getByTestId('tool-call-activity-codex-patch-deleted')).toHaveText('−1');
     await expect(unknown).toContainText('Send agent message');
     await expect(unknown).not.toContainText('Used');
+    const writeRow = page.getByTestId('tool-call-activity-write');
+    await expect(writeRow).toContainText('Wrote');
+    await expect(writeRow).toContainText('new.ts');
+    await expect(page.getByTestId('tool-call-activity-write-added')).toHaveText('+2');
+    const editMissing = page.getByTestId('tool-call-activity-edit-missing');
+    await expect(editMissing).toContainText('Editing');
+    await expect(editMissing).toContainText('a file');
+    await editMissing.scrollIntoViewIfNeeded();
+    await screenshot(page, 'activity-write-verbs');
     const preview = page.getByTestId('tool-call-activity-image-image-preview');
     await expect(preview).toBeVisible();
     await preview.scrollIntoViewIfNeeded();

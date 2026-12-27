@@ -516,6 +516,29 @@ export function formatTime(date: Date): string {
             result: 'ok',
             children: []
         },
+        activityWrite: {
+            name: 'Write',
+            callId: 'activity-write',
+            state: 'completed' as const,
+            input: { file_path: '/demo/new.ts', content: 'one\ntwo\n' },
+            createdAt: Date.now() - 9000,
+            startedAt: Date.now() - 9000,
+            completedAt: Date.now() - 8000,
+            description: null,
+            result: 'File written successfully',
+            children: []
+        },
+        activityEditMissing: {
+            name: 'Edit',
+            callId: 'activity-edit-missing',
+            state: 'running' as const,
+            input: {},
+            createdAt: Date.now() - 9000,
+            startedAt: Date.now() - 9000,
+            completedAt: null,
+            description: null,
+            children: []
+        },
         // Permission states examples
         toolPending: {
             name: 'Bash',
@@ -790,6 +813,8 @@ export function formatTime(date: Date): string {
                                 {renderExample('activityMcp', examples.activityMcp)}
                                 {renderExample('activitySendMessage', examples.activitySendMessage)}
                                 {renderExample('activityUnknown', examples.activityUnknown)}
+                                {renderExample('activityWrite', examples.activityWrite)}
+                                {renderExample('activityEditMissing', examples.activityEditMissing)}
                             </>
                         ) : null}
 
