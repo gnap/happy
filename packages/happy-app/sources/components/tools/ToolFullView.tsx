@@ -81,19 +81,23 @@ function GenericToolBody(props: { tool: ToolCall; sessionId?: string; messageId?
     const result = resolvedResult !== undefined ? resolvedResult : tool.result;
     // A structured result is not text: `String()` on it would print "[object Object]".
     const errorText = tool.state === 'error' ? toolErrorMessage(result) : null;
+    // Official ToolFullGeneric: a provider-named call stands in for a missing description.
+    const title = tool.title?.trim();
+    const description = tool.description?.trim()
+        || (title && title.toLowerCase() !== tool.name.toLowerCase() ? title : null);
     return (
         <>
             {loading && (
                 <ActivityIndicator size="small" style={styles.lazyLoading} />
             )}
             {/* Tool Description */}
-            {tool.description && (
-                <View style={styles.section}>
+            {description && (
+                <View testID="tool-full-description" style={styles.section}>
                     <View style={styles.sectionHeader}>
                         <Ionicons name="information-circle" size={20} color="#5856D6" />
                         <Text style={styles.sectionTitle}>{t('tools.fullView.description')}</Text>
                     </View>
-                    <Text style={styles.description}>{tool.description}</Text>
+                    <Text style={styles.description}>{description}</Text>
                 </View>
             )}
             {/* Input Parameters */}

@@ -641,6 +641,13 @@ tool-only turn 未保留最后 step、iOS settled turn 缺状态行/copy、trace
   `humanizeToolName`，无已知标题/描述的工具把 `send_agent_message` 显示为
   `Send agent message` 而不是 `Used send_agent_message`）。`/dev/tools2` Activity Verbs
   fixture 增加 unknown tool 行，Web/iOS 断言更新；截图已刷新。
+- 对齐未知 / MCP 工具详情命名：`ToolHeader` 在没有 provider title / knownTools 时，
+  MCP 工具显示 `formatMCPTitle`（`mcp__linear__create_issue` → `MCP: Linear Create Issue`），
+  其他未知工具用 `humanizeToolActivityName`（`read_agent_history` → `Read agent history`）；
+  空/裸 tool name 的 title 不覆盖回落。`GenericToolBody` 在有 provider title 但无 description
+  时用 title 作为 Description（对齐官方 `ToolFullGeneric`）。新增
+  `read-named` / `bash` / `mcp` / `unknown` / `unknown-titled` fixture 与 Web 断言，截图见
+  `.dev-loop/artifacts/tool-detail-web-unknown-header.png`。
 - 对齐工具详情标题：`ToolHeader` 按官方 `ToolFullPresentation.title` 取值——shell control
   显示本地化控制 label（如 `Sending input to shell (7)`），terminal 工具显示实际执行命令
   （`Bash` command / `bash -lc` 解包 / `CodexBash` parsed_cmd / `exec_command` cmd /

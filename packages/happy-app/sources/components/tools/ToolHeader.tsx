@@ -4,7 +4,8 @@ import { Ionicons } from '@expo/vector-icons';
 import { ToolCall } from '@/sync/typesMessage';
 import { Metadata } from '@/sync/storageTypes';
 import { knownTools } from '@/components/tools/knownTools';
-import { toolActivityTerminalCommand } from '@/components/tools/toolActivity';
+import { humanizeToolActivityName, toolActivityTerminalCommand } from '@/components/tools/toolActivity';
+import { formatMCPTitle } from '@/components/tools/views/MCPToolView';
 import { shellControlDetail } from '@/components/tools/shellControl';
 import { t } from '@/text';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
@@ -42,7 +43,18 @@ export function ToolHeader({ tool, metadata = null }: ToolHeaderProps) {
             ? knownTool.title({ tool, metadata })
             : knownTool.title;
     } else {
-        toolTitle = tool.title?.trim() || tool.description?.trim() || argTitle || argDescription || tool.name;
+        const useful = (value: string | null | undefined): value is string => {
+            const trimmed = value?.trim();
+            return !!trimmed
+                && trimmed.toLowerCase() !== tool.name.toLowerCase()
+                && trimmed.toLowerCase() !== humanizeToolActivityName(tool.name).toLowerCase();
+        };
+        const fallback = [tool.title, tool.description, argTitle, argDescription].find(useful);
+        toolTitle = fallback
+            ? fallback.trim()
+            : tool.name.startsWith('mcp__')
+                ? formatMCPTitle(tool.name)
+                : humanizeToolActivityName(tool.name);
     }
 
     const icon = knownTool?.icon ? knownTool.icon(18, theme.colors.header.tint) : <Ionicons name="construct-outline" size={18} color={theme.colors.header.tint} />;

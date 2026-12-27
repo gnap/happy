@@ -2311,6 +2311,15 @@ test('tool detail headers prefer provider titles and terminal commands', async (
     await expect(page.getByTestId('tool-header-title')).toHaveText('ls -la');
     await expect(page.getByTestId('tool-header-title')).not.toContainText('List files');
     await screenshot(page, 'tool-detail-web-terminal-header');
+
+    await page.goto('/dev/tool-detail?kind=mcp');
+    await expect(page.getByTestId('tool-header-title')).toHaveText('MCP: Linear Create Issue');
+    await page.goto('/dev/tool-detail?kind=unknown');
+    await expect(page.getByTestId('tool-header-title')).toHaveText('Read agent history');
+    await page.goto('/dev/tool-detail?kind=unknown-titled');
+    await expect(page.getByTestId('tool-header-title')).toHaveText('Deploy preview');
+    await expect(page.getByTestId('tool-full-description')).toContainText('Deploy preview');
+    await screenshot(page, 'tool-detail-web-unknown-header');
 });
 
 test('TodoWrite and ExitPlanMode details render checklists and plans', async ({ context, page }) => {
