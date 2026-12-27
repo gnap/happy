@@ -1556,6 +1556,31 @@ describe('Zod Transform - WOLOG Content Normalization', () => {
             }
         });
 
+        it('carries streamed text identity and reset markers on normalized envelopes', () => {
+            const normalized = normalizeRawMessage('db-stream-1', null, 1, {
+                ...base,
+                content: {
+                    type: 'session',
+                    data: {
+                        id: 'env-stream-1',
+                        time: 1,
+                        role: 'agent',
+                        ev: { t: 'text', text: '', stream: 'stream-abc', reset: true }
+                    }
+                }
+            });
+
+            expect(normalized).toMatchObject({
+                id: 'env-stream-1',
+                role: 'agent',
+                stream: 'stream-abc',
+                reset: true,
+            });
+            expect(normalized?.content).toEqual([
+                expect.objectContaining({ type: 'text', text: '' }),
+            ]);
+        });
+
         it('normalizes new direct session-role envelope shape', () => {
             const normalized = normalizeRawMessage('db-1-direct', null, 1, {
                 role: 'session',
@@ -1635,6 +1660,80 @@ describe('Zod Transform - WOLOG Content Normalization', () => {
                 contextSize: 14692,
                 context_window_tokens: 1048576,
             });
+        });
+
+        it('normalizes a configuration envelope to an event row', () => {
+            const normalized = normalizeRawMessage('db-config-1', null, 1, {
+                role: 'session',
+                content: {
+                    id: 'config-env-1',
+                    time: 1,
+                    role: 'agent',
+                    ev: {
+                        t: 'configuration',
+                        changes: [
+                            { field: 'model', before: 'Sonnet', after: 'Opus' },
+                            { field: 'permissions', before: 'default', after: 'bypassPermissions' },
+                        ],
+                    },
+                }
+            } as any);
+
+            expect(normalized?.role).toBe('event');
+            expect(normalized?.content).toEqual({
+                type: 'configuration',
+                changes: [
+                    { field: 'model', before: 'Sonnet', after: 'Opus' },
+                    { field: 'permissions', before: 'default', after: 'bypassPermissions' },
+                ],
+            });
+        });
+
+        it('normalizes a compaction lifecycle envelope to an event row', () => {
+            const normalized = normalizeRawMessage('db-compaction-1', null, 1, {
+                role: 'session',
+                content: {
+                    id: 'compaction-env-1',
+                    time: 1,
+                    role: 'agent',
+                    ev: {
+                        t: 'compaction',
+                        compactionId: 'compact-1',
+                        status: 'completed',
+                        trigger: 'automatic',
+                        tokensBefore: 249_234,
+                        tokensAfter: 5_330,
+                        startedAt: 1_000,
+                        completedAt: 2_000,
+                    },
+                }
+            } as any);
+
+            expect(normalized?.role).toBe('event');
+            expect(normalized?.content).toEqual({
+                type: 'compaction',
+                compactionId: 'compact-1',
+                status: 'completed',
+                trigger: 'automatic',
+                tokensBefore: 249_234,
+                tokensAfter: 5_330,
+                startedAt: 1_000,
+                completedAt: 2_000,
+            });
+        });
+
+        it('rejects a compaction envelope that names no compaction', () => {
+            const normalized = normalizeRawMessage('db-compaction-bad', null, 1, {
+                role: 'session',
+                content: {
+                    id: 'compaction-env-bad',
+                    time: 1,
+                    role: 'agent',
+                    ev: { t: 'compaction', status: 'running', trigger: 'manual' },
+                }
+            } as any);
+
+            expect(normalized).toBeNull();
         });
 
         it('normalizes a safeguard fallback envelope to an event row', () => {

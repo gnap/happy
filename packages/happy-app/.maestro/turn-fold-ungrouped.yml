@@ -1,0 +1,131 @@
+appId: ${APP_ID}
+---
+# Ungrouped TurnFold on the native iOS lane.
+#
+# Turning off Settings › Appearance › Group Tool Calls makes every call its own
+# row: a running turn lists all calls, closed keeps file_diff/Edit results
+# (`tool.isResult`) beside the final answer, and View traces restores the full
+# run without a tool section summary. The setting is restored at the end.
+- stopApp
+- launchApp:
+    stopApp: true
+- extendedWaitUntil:
+    visible:
+      id: "home-settings"
+    timeout: 120000
+- tapOn:
+    id: "home-settings"
+- scrollUntilVisible:
+    element:
+      id: "settings-appearance"
+    direction: DOWN
+    timeout: 60000
+- tapOn:
+    id: "settings-appearance"
+- scrollUntilVisible:
+    element:
+      id: "settings-appearance-group-tool-calls"
+    direction: DOWN
+    timeout: 60000
+- tapOn:
+    id: "settings-appearance-group-tool-calls"
+- waitForAnimationToEnd
+- takeScreenshot: "turnfold-ungrouped-setting-off"
+- tapOn:
+    id: "BackButton"
+- scrollUntilVisible:
+    element:
+      id: "settings-developer-tools"
+    direction: DOWN
+    timeout: 60000
+- tapOn:
+    id: "settings-developer-tools"
+- scrollUntilVisible:
+    element:
+      id: "dev-turn-fold-baseline"
+    direction: DOWN
+    timeout: 60000
+- tapOn:
+    id: "dev-turn-fold-baseline"
+- extendedWaitUntil:
+    visible:
+      id: "agent-turn-traces"
+    timeout: 60000
+- waitForAnimationToEnd
+# Closed: the Edit/file_diff result stays standing on its own; ordinary calls
+# and intermediate prose still fold.
+- assertVisible:
+    id: "user-message-bubble-baseline-user"
+- assertNotVisible:
+    id: "agent-message-block-baseline-inspect"
+- assertVisible:
+    id: "agent-message-block-baseline-final"
+- assertVisible:
+    id: "tool-call-baseline-t2"
+- assertNotVisible:
+    id: "tool-call-baseline-t1"
+- assertNotVisible:
+    id: "tool-call-baseline-t3"
+- assertVisible:
+    id: "agent-turn-traces"
+- takeScreenshot: "turnfold-baseline-ios-ungrouped-closed"
+- tapOn:
+    id: "agent-turn-traces"
+- waitForAnimationToEnd
+- assertVisible:
+    id: "tool-call-baseline-t1"
+- assertVisible:
+    id: "tool-call-baseline-t2"
+- assertVisible:
+    id: "tool-call-baseline-t3"
+- assertNotVisible:
+    id: "tool-section-summary"
+- assertVisible:
+    id: "agent-message-block-baseline-inspect"
+- assertVisible:
+    id: "agent-message-block-baseline-final"
+- takeScreenshot: "turnfold-baseline-ios-ungrouped-open"
+# Running: every call is its own row, with no section summary.
+- tapOn: "Back|返回"
+- scrollUntilVisible:
+    element:
+      id: "dev-turn-fold-running"
+    direction: DOWN
+    timeout: 60000
+- tapOn:
+    id: "dev-turn-fold-running"
+- extendedWaitUntil:
+    visible:
+      id: "live-turn-summary"
+    timeout: 60000
+- waitForAnimationToEnd
+- assertVisible:
+    id: "tool-call-running-read"
+- assertVisible:
+    id: "tool-call-running-bash"
+- assertVisible:
+    id: "tool-call-running-test"
+- assertVisible:
+    id: "tool-call-running-live-read"
+- assertNotVisible:
+    id: "tool-section-summary"
+- takeScreenshot: "turnfold-baseline-ios-ungrouped-running"
+# Restore the default grouping for later flows.
+- tapOn: "Back|返回"
+- tapOn:
+    id: "BackButton"
+- scrollUntilVisible:
+    element:
+      id: "settings-appearance"
+    direction: DOWN
+    timeout: 60000
+- tapOn:
+    id: "settings-appearance"
+- scrollUntilVisible:
+    element:
+      id: "settings-appearance-group-tool-calls"
+    direction: DOWN
+    timeout: 60000
+- tapOn:
+    id: "settings-appearance-group-tool-calls"
+- waitForAnimationToEnd

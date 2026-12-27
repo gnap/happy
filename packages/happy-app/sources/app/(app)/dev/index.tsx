@@ -361,6 +361,13 @@ export default function DevScreen() {
                     testID="dev-chat-turns"
                 />
                 <Item
+                    title="Orphan Turn History"
+                    subtitle="Turn whose prompt fell outside the loaded window"
+                    icon={<Ionicons name="layers-outline" size={28} color="#5856D6" />}
+                    onPress={() => router.push('/dev/chat-turns?orphan=1')}
+                    testID="dev-chat-turns-orphan"
+                />
+                <Item
                     title="TurnFold Baseline"
                     subtitle="Finished turn with tools, intermediate prose and a final answer"
                     icon={<Ionicons name="layers-outline" size={28} color="#5856D6" />}
@@ -387,6 +394,55 @@ export default function DevScreen() {
                     icon={<Ionicons name="layers-outline" size={28} color="#5856D6" />}
                     onPress={() => router.push('/dev/turn-fold-baseline?state=context-failure')}
                     testID="dev-turn-fold-context-failure"
+                />
+                <Item
+                    title="TurnFold Switch Failure"
+                    subtitle="Another composer model offers Switch and continue"
+                    icon={<Ionicons name="layers-outline" size={28} color="#5856D6" />}
+                    onPress={() => router.push('/dev/turn-fold-baseline?state=switch-failure')}
+                    testID="dev-turn-fold-switch-failure"
+                />
+                <Item
+                    title="TurnFold Shared Failure"
+                    subtitle="Resolution shared from another device via metadata"
+                    icon={<Ionicons name="layers-outline" size={28} color="#5856D6" />}
+                    onPress={() => router.push('/dev/turn-fold-baseline?state=shared-failure')}
+                    testID="dev-turn-fold-shared-failure"
+                />
+                <Item
+                    title="TurnFold Question Alias"
+                    subtitle="request_user_input renders and never folds"
+                    icon={<Ionicons name="layers-outline" size={28} color="#5856D6" />}
+                    onPress={() => router.push('/dev/turn-fold-baseline?state=question')}
+                    testID="dev-turn-fold-question"
+                />
+                <Item
+                    title="TurnFold Configuration"
+                    subtitle="Mode-change notices before the answer"
+                    icon={<Ionicons name="layers-outline" size={28} color="#5856D6" />}
+                    onPress={() => router.push('/dev/turn-fold-baseline?state=configuration')}
+                    testID="dev-turn-fold-configuration"
+                />
+                <Item
+                    title="TurnFold Compaction"
+                    subtitle="Standalone compaction activity and worked-for summary"
+                    icon={<Ionicons name="layers-outline" size={28} color="#5856D6" />}
+                    onPress={() => router.push('/dev/turn-fold-baseline?state=compaction')}
+                    testID="dev-turn-fold-compaction"
+                />
+                <Item
+                    title="Turn Fold: Failure outside window"
+                    subtitle="Retry remains available without the opening prompt"
+                    icon={<Ionicons name="alert-circle-outline" size={28} color="#007AFF" />}
+                    onPress={() => router.push('/dev/turn-fold-baseline?state=outside-failure')}
+                    testID="dev-turn-fold-outside-failure"
+                />
+                <Item
+                    title="TurnFold Scroll Anchor"
+                    subtitle="Opening a trace keeps the tapped control in place"
+                    icon={<Ionicons name="layers-outline" size={28} color="#5856D6" />}
+                    onPress={() => router.push('/dev/turn-fold-baseline?state=anchor')}
+                    testID="dev-turn-fold-anchor"
                 />
                 <Item
                     title="Composer Status"
@@ -426,6 +482,140 @@ export default function DevScreen() {
                     subtitle="Tool call visualization components"
                     icon={<Ionicons name="construct-outline" size={28} color="#007AFF" />}
                     onPress={() => router.push('/dev/tools2')}
+                    testID="dev-tools2"
+                />
+                <Item
+                    title="Streaming Fixture"
+                    subtitle="Streamed chunks merge into one bubble; reset replaces tentative text"
+                    icon={<Ionicons name="pulse-outline" size={28} color="#007AFF" />}
+                    onPress={() => router.push('/dev/streaming-fixture')}
+                    testID="dev-streaming-fixture"
+                />
+                <Item
+                    title="Tool Detail: Read"
+                    subtitle="Structured file read with lines and truncation"
+                    icon={<Ionicons name="document-text-outline" size={28} color="#007AFF" />}
+                    onPress={() => router.push('/dev/tool-detail?kind=read')}
+                    testID="dev-tool-detail-read"
+                />
+                <Item
+                    title="Tool Detail: Read (session root)"
+                    subtitle="Absolute file path resolved against the session root"
+                    icon={<Ionicons name="document-text-outline" size={28} color="#007AFF" />}
+                    onPress={() => router.push('/dev/tool-detail?kind=read-absolute&root=/demo')}
+                    testID="dev-tool-detail-read-root"
+                />
+                <Item
+                    title="Tool Detail: read_file"
+                    subtitle="Legacy Happy Harness structured read"
+                    icon={<Ionicons name="document-text-outline" size={28} color="#007AFF" />}
+                    onPress={() => router.push('/dev/tool-detail?kind=read-file')}
+                    testID="dev-tool-detail-read-file"
+                />
+                <Item
+                    title="Tool Detail: edit_file"
+                    subtitle="Legacy Happy Harness diff detail"
+                    icon={<Ionicons name="git-compare-outline" size={28} color="#007AFF" />}
+                    onPress={() => router.push('/dev/tool-detail?kind=edit-file')}
+                    testID="dev-tool-detail-edit-file"
+                />
+                <Item
+                    title="Compaction Detail"
+                    subtitle="Context compaction before/after tokens and failure"
+                    icon={<Ionicons name="funnel-outline" size={28} color="#007AFF" />}
+                    onPress={() => router.push('/dev/compaction-detail')}
+                    testID="dev-compaction-detail"
+                />
+                <Item
+                    title="Tool Detail: apply_patch"
+                    subtitle="Codex-surface freeform patch as per-file diffs"
+                    icon={<Ionicons name="git-compare-outline" size={28} color="#007AFF" />}
+                    onPress={() => router.push('/dev/tool-detail?kind=apply-patch')}
+                    testID="dev-tool-detail-apply-patch"
+                />
+                <Item
+                    title="Tool Detail: view_image"
+                    subtitle="Codex-surface image preview with file facts"
+                    icon={<Ionicons name="image-outline" size={28} color="#007AFF" />}
+                    onPress={() => router.push('/dev/tool-detail?kind=view-image')}
+                    testID="dev-tool-detail-view-image"
+                />
+                <Item
+                    title="Tool Detail: search_files"
+                    subtitle="Legacy Happy Harness search detail"
+                    icon={<Ionicons name="search-outline" size={28} color="#007AFF" />}
+                    onPress={() => router.push('/dev/tool-detail?kind=search-files')}
+                    testID="dev-tool-detail-search-files"
+                />
+                <Item
+                    title="Tool Detail: Glob"
+                    subtitle="Structured file search results"
+                    icon={<Ionicons name="search-outline" size={28} color="#007AFF" />}
+                    onPress={() => router.push('/dev/tool-detail?kind=glob')}
+                    testID="dev-tool-detail-glob"
+                />
+                <Item
+                    title="Tool Detail: Grep"
+                    subtitle="Structured content search results"
+                    icon={<Ionicons name="search-outline" size={28} color="#007AFF" />}
+                    onPress={() => router.push('/dev/tool-detail?kind=grep')}
+                    testID="dev-tool-detail-grep"
+                />
+                <Item
+                    title="Tool Detail: execute"
+                    subtitle="Gemini shell command with stdout and stderr"
+                    icon={<Ionicons name="terminal-outline" size={28} color="#007AFF" />}
+                    onPress={() => router.push('/dev/tool-detail?kind=execute')}
+                    testID="dev-tool-detail-execute"
+                />
+                <Item
+                    title="Tool Detail: CodexPatch"
+                    subtitle="Multi-file changes as per-file diffs"
+                    icon={<Ionicons name="git-compare-outline" size={28} color="#007AFF" />}
+                    onPress={() => router.push('/dev/tool-detail?kind=codex-patch')}
+                    testID="dev-tool-detail-codex-patch"
+                />
+                <Item
+                    title="Tool Detail: CodexBash"
+                    subtitle="Terminal command with stdout and stderr"
+                    icon={<Ionicons name="terminal-outline" size={28} color="#007AFF" />}
+                    onPress={() => router.push('/dev/tool-detail?kind=codex-bash')}
+                    testID="dev-tool-detail-codex-bash"
+                />
+                <Item
+                    title="Tool Detail: Task tracking"
+                    subtitle="TaskCreate/TaskUpdate checklist row"
+                    icon={<Ionicons name="checkbox-outline" size={28} color="#007AFF" />}
+                    onPress={() => router.push('/dev/tool-detail?kind=task')}
+                    testID="dev-tool-detail-task"
+                />
+                <Item
+                    title="Tool Detail: ScheduleWakeup"
+                    subtitle="Countdown to the scheduled wake"
+                    icon={<Ionicons name="time-outline" size={28} color="#007AFF" />}
+                    onPress={() => router.push('/dev/tool-detail?kind=wakeup')}
+                    testID="dev-tool-detail-wakeup"
+                />
+                <Item
+                    title="Tool Detail: Shell control"
+                    subtitle="Running-shell input and output"
+                    icon={<Ionicons name="terminal-outline" size={28} color="#007AFF" />}
+                    onPress={() => router.push('/dev/tool-detail?kind=shell-control')}
+                    testID="dev-tool-detail-shell-control"
+                />
+                <Item
+                    title="Tool Detail: TodoWrite"
+                    subtitle="Structured todo checklist with statuses"
+                    icon={<Ionicons name="checkbox-outline" size={28} color="#007AFF" />}
+                    onPress={() => router.push('/dev/tool-detail?kind=todo')}
+                    testID="dev-tool-detail-todo"
+                />
+                <Item
+                    title="Tool Detail: ExitPlanMode"
+                    subtitle="Plan proposal rendered as markdown"
+                    icon={<Ionicons name="map-outline" size={28} color="#007AFF" />}
+                    onPress={() => router.push('/dev/tool-detail?kind=plan')}
+                    testID="dev-tool-detail-plan"
                 />
                 <Item
                     title="Session Status Fixture"

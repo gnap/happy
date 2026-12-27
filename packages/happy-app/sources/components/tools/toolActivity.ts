@@ -1,0 +1,326 @@
+import type { ToolCall } from '@/sync/typesMessage';
+
+export type ToolActivityVerbKey =
+    | 'tools.activity.read'
+    | 'tools.activity.reading'
+    | 'tools.activity.edit'
+    | 'tools.activity.editing'
+    | 'tools.activity.edited'
+    | 'tools.activity.explore'
+    | 'tools.activity.exploring'
+    | 'tools.activity.explored'
+    | 'tools.activity.bash'
+    | 'tools.activity.shell'
+    | 'tools.activity.powerShell'
+    | 'tools.activity.spawned'
+    | 'tools.activity.spawning'
+    | 'tools.activity.failedToSpawn'
+    | 'tools.activity.stopped'
+    | 'tools.activity.stoppedSpawning'
+    | 'tools.activity.typing'
+    | 'tools.activity.typed'
+    | 'tools.activity.waiting'
+    | 'tools.activity.waited'
+    | 'tools.activity.searching'
+    | 'tools.activity.searched'
+    | 'tools.activity.fetching'
+    | 'tools.activity.fetched'
+    | 'tools.activity.tool'
+    | 'tools.activity.used';
+
+const SPAWN_TOOL = /^(task|agent|create_agent|spawn_agent|create_subtask)$/;
+const WAITING_TOOL = /^(wait|wait_until|wait_agent|wait_workflow|wait_for_workflow)$/;
+const TERMINAL_INPUT_TOOL = /stdin|terminal_?input|taskinput|^bashinput$|^send_command_input$/;
+const WEB_SEARCH_TOOL = /^(websearch|web_search|search|bedrock_web_search|claude_web_search|codex_web_search|gemini_web_search|grok_web_search|grok_x_search)$/;
+const WEB_FETCH_TOOL = /^(webfetch|web_fetch)$/;
+
+/**
+ * One compact tool row's verb key, as official Desktop `toolVerb` derives it from the call and
+ * its state. `stopped` covers denied/canceled calls and tool-use errors, which say Stopped rather
+ * than claiming the tool's action happened; terminal input says Typed rather than Edited.
+ */
+export function toolActivityVerbKey(
+    name: string,
+    state: ToolCall['state'],
+    options?: { stopped?: boolean },
+): ToolActivityVerbKey {
+    const lower = name.toLowerCase();
+    const active = state === 'running';
+    if (options?.stopped) {
+        return SPAWN_TOOL.test(lower)
+            ? 'tools.activity.stoppedSpawning'
+            : 'tools.activity.stopped';
+    }
+    if (SPAWN_TOOL.test(lower)) {
+        if (state === 'error') return 'tools.activity.failedToSpawn';
+        return active ? 'tools.activity.spawning' : 'tools.activity.spawned';
+    }
+    if (TERMINAL_INPUT_TOOL.test(lower)) {
+        return active ? 'tools.activity.typing' : 'tools.activity.typed';
+    }
+    if (WAITING_TOOL.test(lower)) {
+        return active ? 'tools.activity.waiting' : 'tools.activity.waited';
+    }
+    if (WEB_SEARCH_TOOL.test(lower)) {
+        return active ? 'tools.activity.searching' : 'tools.activity.searched';
+    }
+    if (WEB_FETCH_TOOL.test(lower)) {
+        return active ? 'tools.activity.fetching' : 'tools.activity.fetched';
+    }
+    if (/(bash|exec|shell|command|run)/.test(lower)) {
+        if (lower === 'powershell') return 'tools.activity.powerShell';
+        if (lower.includes('bash')) return 'tools.activity.bash';
+        return 'tools.activity.shell';
+    }
+    if (/(grep|find|glob|^ls$|list|search)/.test(lower)) {
+        return active ? 'tools.activity.exploring' : 'tools.activity.explored';
+    }
+    if (/(read|view|cat|open|fetch|http|web|url|browser)/.test(lower)) {
+        return active ? 'tools.activity.reading' : 'tools.activity.read';
+    }
+    if (/(write|edit|patch|update|apply)/.test(lower)) {
+        return active ? 'tools.activity.editing' : 'tools.activity.edited';
+    }
+    return active ? 'tools.activity.tool' : 'tools.activity.used';
+}
+
+/**
+ * Tools that hold a turn open without doing work (official `toolCallStillGlyph`): scheduled waits
+ * sit on the clock instead of spinning while they run.
+ */
+export function toolActivityStillGlyph(name: string): 'clock' | undefined {
+    return /^(wait|wait_until)$/.test(name.toLowerCase()) ? 'clock' : undefined;
+}
+
+/**
+ * What a scheduled wait is waiting for, in its own arguments' words (official Desktop
+ * `waitSubject`): `wait_until`'s date, or `wait`'s duration text or unit counts. The row's verb
+ * supplies Waiting/Waited, so this is only the subject after it.
+ */
+export function toolActivityWaitSubject(tool: Pick<ToolCall, 'name' | 'input'>): string | null {
+    const input = tool.input as Record<string, unknown> | null | undefined;
+    if (!input || typeof input !== 'object') return null;
+    if (tool.name.toLowerCase() === 'wait_until') {
+        const at = input.at;
+        return typeof at === 'string' || typeof at === 'number' ? `until ${at}` : null;
+    }
+    if (tool.name.toLowerCase() !== 'wait') return null;
+    if (typeof input.duration === 'string' && input.duration.trim().length > 0) {
+        return `for ${input.duration.trim()}`;
+    }
+    const parts = (['days', 'hours', 'minutes', 'seconds'] as const).flatMap((unit) => {
+        const count = input[unit];
+        return typeof count === 'number' && count > 0
+            ? [`${count} ${count === 1 ? unit.slice(0, -1) : unit}`]
+            : [];
+    });
+    return parts.length > 0 ? `for ${parts.join(' ')}` : null;
+}
+
+const TERMINAL_TOOL_NAMES = new Set([
+    'bash', 'codexbash', 'geminibash', 'shell', 'execute', 'exec_command', 'run_terminal_command',
+]);
+const SHELL_WRAPPERS = new Set(['bash', '/bin/bash', 'sh', '/bin/sh', 'zsh', '/bin/zsh']);
+
+function stringifyTerminalCommand(value: unknown): string | null {
+    if (typeof value === 'string') {
+        const trimmed = value.trim();
+        return trimmed.length > 0 ? trimmed : null;
+    }
+    if (!Array.isArray(value)) return null;
+    const parts = value
+        .filter((part): part is string => typeof part === 'string')
+        .map((part) => part.trim())
+        .filter((part) => part.length > 0);
+    if (parts.length === 0) return null;
+    if (parts.length >= 3 && SHELL_WRAPPERS.has(parts[0]!) && (parts[1] === '-c' || parts[1] === '-lc')) {
+        const wrapped = parts.slice(2).join(' ').trim();
+        return wrapped.length > 0 ? wrapped : null;
+    }
+    return parts.join(' ');
+}
+
+/**
+ * The command a terminal tool ran, from whichever field carried it (official `terminalCommand`).
+ * The detail header is titled by this rather than by the tool's description.
+ */
+export function toolActivityTerminalCommand(tool: Pick<ToolCall, 'name' | 'input'>): string | null {
+    const lower = tool.name.toLowerCase();
+    if (!TERMINAL_TOOL_NAMES.has(lower)) return null;
+    const input = tool.input as Record<string, unknown> | null | undefined;
+    if (!input || typeof input !== 'object') return null;
+    if (Array.isArray(input.parsed_cmd)) {
+        for (const entry of input.parsed_cmd) {
+            if (!entry || typeof entry !== 'object') continue;
+            const cmd = (entry as Record<string, unknown>).cmd;
+            if (typeof cmd === 'string' && cmd.trim()) return cmd.trim();
+        }
+    }
+    const command = stringifyTerminalCommand(input.command ?? input.cmd);
+    if (command) return command;
+    const title = (input.toolCall as Record<string, unknown> | undefined)?.title;
+    if (typeof title === 'string' && title.trim()) {
+        const trimmed = title.trim();
+        const bracket = trimmed.indexOf(' [');
+        const withoutBracket = bracket > 0 ? trimmed.slice(0, bracket) : trimmed;
+        if (withoutBracket.trim()) return withoutBracket.trim();
+    }
+    return null;
+}
+
+const HUMANIZED_TOOL_NAMES: Readonly<Record<string, string>> = {
+    Agent: 'Subagent',
+    compact: 'Context compaction',
+    create_artifact: 'artifact',
+    edit_artifact_files: 'artifact files',
+    update_artifact: 'artifact',
+    show_page: 'page',
+    TaskInput: 'Terminal input',
+    TaskList: 'Task list',
+    TaskOutput: 'Background output',
+    spawn_agent: 'Start subagent',
+    wait_agent: 'Wait for subagents',
+    workflow: 'Workflow',
+    write_stdin: 'Terminal input',
+};
+
+/**
+ * A tool with no known title or description is named by what it is, in plain words, rather than
+ * `Used <snake_case_name>` (official Desktop `humanizeToolName`).
+ */
+export function humanizeToolActivityName(name: string): string {
+    const explicit = HUMANIZED_TOOL_NAMES[name];
+    if (explicit) return explicit;
+    if (name.startsWith('mcp__')) {
+        const parts = name.split('__');
+        if (parts.length >= 3) return `${parts[1]} · ${parts.slice(2).join('__')}`;
+    }
+    return name
+        .replace(/[_-]+/g, ' ')
+        .replace(/([a-z0-9])([A-Z])/g, '$1 $2')
+        .replace(/\s+/g, ' ')
+        .trim()
+        .replace(/^./, (character) => character.toUpperCase());
+}
+
+/** Commands and terminal input read in the tool card's mono face. */
+export function toolActivityMono(name: string): boolean {
+    return /(bash|exec|shell|command|run|stdin|terminal_?input|taskinput)/.test(name.toLowerCase());
+}
+
+function splitLines(text: string): string[] {
+    if (text.length === 0) return [];
+    const normalized = text.endsWith('\n') ? text.slice(0, -1) : text;
+    return normalized.length === 0 ? [''] : normalized.split('\n');
+}
+
+/** Lines actually added/removed between two text-buffer edits. */
+function lineDelta(oldText: string, newText: string): { added?: number; deleted?: number } {
+    const oldLines = splitLines(oldText);
+    const newLines = splitLines(newText);
+    let prefix = 0;
+    while (prefix < oldLines.length && prefix < newLines.length && oldLines[prefix] === newLines[prefix]) {
+        prefix += 1;
+    }
+    let suffix = 0;
+    while (
+        suffix < oldLines.length - prefix
+        && suffix < newLines.length - prefix
+        && oldLines[oldLines.length - 1 - suffix] === newLines[newLines.length - 1 - suffix]
+    ) {
+        suffix += 1;
+    }
+    const deleted = oldLines.length - prefix - suffix;
+    const added = newLines.length - prefix - suffix;
+    return {
+        ...(added > 0 ? { added } : {}),
+        ...(deleted > 0 ? { deleted } : {}),
+    };
+}
+
+function addStats(
+    total: { added?: number; deleted?: number },
+    next: { added?: number; deleted?: number },
+): void {
+    if (next.added !== undefined) total.added = (total.added ?? 0) + next.added;
+    if (next.deleted !== undefined) total.deleted = (total.deleted ?? 0) + next.deleted;
+}
+
+function patchStats(patch: string): { added?: number; deleted?: number } {
+    let added = 0;
+    let deleted = 0;
+    for (const line of patch.split('\n')) {
+        if (line.startsWith('+++') || line.startsWith('---') || line.startsWith('@@') || line.startsWith('***')) {
+            continue;
+        }
+        if (line.startsWith('+')) added += 1;
+        else if (line.startsWith('-')) deleted += 1;
+    }
+    return {
+        ...(added > 0 ? { added } : {}),
+        ...(deleted > 0 ? { deleted } : {}),
+    };
+}
+
+/**
+ * Diff counts for an edit-like call, from the first compact argument shape that carries them.
+ * Mirrors the Desktop/iOS tool row's green +N / red −N beside the subject.
+ */
+export function toolActivityStats(tool: ToolCall): { added?: number; deleted?: number } {
+    const input = tool.input as Record<string, unknown> | undefined;
+    if (!input) return {};
+    const lower = tool.name.toLowerCase();
+    if (lower === 'edit' || lower === 'edit_file' || lower === 'str_replace') {
+        if (typeof input.old_string === 'string' && typeof input.new_string === 'string') {
+            return lineDelta(input.old_string, input.new_string);
+        }
+        return {};
+    }
+    if (lower === 'multiedit' && Array.isArray(input.edits)) {
+        const total: { added?: number; deleted?: number } = {};
+        for (const edit of input.edits) {
+            if (!edit || typeof edit !== 'object') continue;
+            const record = edit as Record<string, unknown>;
+            if (typeof record.old_string === 'string' && typeof record.new_string === 'string') {
+                addStats(total, lineDelta(record.old_string, record.new_string));
+            }
+        }
+        return total;
+    }
+    if ((lower === 'write' || lower === 'write_file') && typeof input.content === 'string') {
+        const added = splitLines(input.content).length;
+        return added > 0 ? { added } : {};
+    }
+    if (lower === 'apply_patch' || lower === 'codexpatch') {
+        const patch = typeof input.patch === 'string'
+            ? input.patch
+            : typeof input.input === 'string'
+                ? input.input
+                : undefined;
+        return patch === undefined ? {} : patchStats(patch);
+    }
+    return {};
+}
+
+/** The localized verb key for a grouped section's canonical kind name. */
+export function toolSectionVerbKey(kindName: string): ToolActivityVerbKey | null {
+    switch (kindName) {
+        case 'Bash':
+            return 'tools.activity.bash';
+        case 'Read':
+            return 'tools.activity.read';
+        case 'Edit':
+            return 'tools.activity.edit';
+        case 'Explore':
+            return 'tools.activity.explore';
+        default:
+            return null;
+    }
+}
+
+export function formatToolActivityCount(count: number): string {
+    const safe = Math.max(0, Math.round(count));
+    if (safe < 1000) return String(safe);
+    const thousands = safe / 1000;
+    return `${thousands < 100 ? thousands.toFixed(1).replace(/\.0$/, '') : String(Math.round(thousands))}k`;
+}

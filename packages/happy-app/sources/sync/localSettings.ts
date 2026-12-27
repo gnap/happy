@@ -19,6 +19,8 @@ export const LocalSettingsSchema = z.object({
     lastUsedModelMode: z.string().nullable().describe('Last selected model mode for new sessions (device-local, not synced)'),
     lastUsedMaxMode: z.boolean().describe('Last Cursor max mode toggle for new sessions (device-local, not synced)'),
     channelPriority: z.array(z.enum(['lan', 'relay', 'server'])).describe('Enabled session channels in preference order (device-local debug setting)'),
+    /** Appearance: collapse consecutive tool calls into one row (official iOS `groupsToolCalls`). */
+    groupToolCalls: z.boolean().describe('Group consecutive tool calls into one row (device-local display setting)'),
     /** Dev-only: log frame intervals while a conversation is open (the native perf lane reads them). */
     perfFrameProbe: z.boolean().describe('Log JS frame pacing while a chat is open (device-local debug setting)'),
     /** iOS/macOS: use NSURLSession policy + URLSessionWebSocketTask instead of RN defaults. Applied at launch. */
@@ -51,6 +53,7 @@ export const localSettingsDefaults: LocalSettings = {
     lastUsedModelMode: null,
     lastUsedMaxMode: false,
     channelPriority: ['lan', 'relay', 'server'],
+    groupToolCalls: true,
     perfFrameProbe: false,
     iosNativeNetwork: true,
     activityRailOpen: null,

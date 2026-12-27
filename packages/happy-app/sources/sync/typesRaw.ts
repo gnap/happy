@@ -70,12 +70,27 @@ function isSessionProtocolSendEnabled(): boolean {
     }
 }
 
+/**
+ * Structured failure details attached to a session service `Error:` message.
+ *
+ * Optional so legacy envelopes still parse; Happy Harness fills it from the provider's terminal
+ * error so the App can classify Retry / Switch / New chat without guessing from text.
+ */
+const agentEventFailureSchema = z.object({
+    kind: z.string().optional(),
+    retryable: z.boolean().optional(),
+    providerId: z.string().optional(),
+    modelId: z.string().optional(),
+}).partial().passthrough();
+export type AgentEventFailure = z.infer<typeof agentEventFailureSchema>;
+
 const agentEventSchema = z.discriminatedUnion('type', [z.object({
     type: z.literal('switch'),
     mode: z.enum(['local', 'remote'])
 }), z.object({
     type: z.literal('message'),
     message: z.string(),
+    failure: agentEventFailureSchema.optional(),
 }), z.object({
     type: z.literal('limit-reached'),
     endsAt: z.number(),
@@ -116,6 +131,23 @@ const agentEventSchema = z.discriminatedUnion('type', [z.object({
     explanation: z.string().optional(),
     scope: z.enum(['session', 'message']).optional(),
     detail: z.string().optional(),
+}), z.object({
+    type: z.literal('configuration'),
+    changes: z.array(z.object({
+        field: z.enum(['model', 'effort', 'permissions', 'profile', 'provider', 'account', 'speed']),
+        before: z.string().optional(),
+        after: z.string().optional(),
+    })),
+}), z.object({
+    type: z.literal('compaction'),
+    compactionId: z.string().min(1),
+    status: z.enum(['running', 'completed', 'cancelled', 'failed']),
+    trigger: z.enum(['manual', 'automatic']),
+    tokensBefore: z.number().int().nonnegative().optional(),
+    tokensAfter: z.number().int().nonnegative().optional(),
+    failureReason: z.string().optional(),
+    startedAt: z.number().int().nonnegative().optional(),
+    completedAt: z.number().int().nonnegative().optional(),
 })]);
 export type AgentEvent = z.infer<typeof agentEventSchema>;
 
@@ -123,11 +155,18 @@ const sessionTextEventSchema = z.object({
     t: z.literal('text'),
     text: z.string(),
     thinking: z.boolean().optional(),
+    /**
+     * One streamed block's update channel. Chunks with the same `stream` accumulate into one
+     * assistant row; `reset` replaces what that stream showed so far.
+     */
+    stream: z.string().min(1).optional(),
+    reset: z.boolean().optional(),
 });
 
 const sessionServiceMessageEventSchema = z.object({
     t: z.literal('service'),
     text: z.string(),
+    failure: agentEventFailureSchema.optional(),
 });
 
 const sessionToolCallStartEventSchema = z.object({
@@ -300,6 +339,27 @@ const sessionSafeguardEventSchema = z.object({
     detail: z.string().optional(),
 });
 
+const sessionConfigurationEventSchema = z.object({
+    t: z.literal('configuration'),
+    changes: z.array(z.object({
+        field: z.enum(['model', 'effort', 'permissions', 'profile', 'provider', 'account', 'speed']),
+        before: z.string().optional(),
+        after: z.string().optional(),
+    })).min(1),
+});
+
+const sessionCompactionEventSchema = z.object({
+    t: z.literal('compaction'),
+    compactionId: z.string().min(1),
+    status: z.enum(['running', 'completed', 'cancelled', 'failed']),
+    trigger: z.enum(['manual', 'automatic']),
+    tokensBefore: z.number().int().nonnegative().optional(),
+    tokensAfter: z.number().int().nonnegative().optional(),
+    failureReason: z.string().optional(),
+    startedAt: z.number().int().nonnegative().optional(),
+    completedAt: z.number().int().nonnegative().optional(),
+});
+
 const sessionEventSchema = z.discriminatedUnion('t', [
     sessionTextEventSchema,
     sessionServiceMessageEventSchema,
@@ -315,6 +375,8 @@ const sessionEventSchema = z.discriminatedUnion('t', [
     sessionPermissionRequestEventSchema,
     sessionGoalStatusEventSchema,
     sessionSafeguardEventSchema,
+    sessionConfigurationEventSchema,
+    sessionCompactionEventSchema,
 ]);
 
 const sessionEnvelopeSchema = z.object({
@@ -360,6 +422,20 @@ const sessionEnvelopeSchema = z.object({
         ctx.addIssue({
             code: z.ZodIssueCode.custom,
             message: 'goal-status events must use role "agent"',
+            path: ['role'],
+        });
+    }
+    if (envelope.ev.t === 'configuration' && envelope.role !== 'agent') {
+        ctx.addIssue({
+            code: z.ZodIssueCode.custom,
+            message: 'configuration events must use role "agent"',
+            path: ['role'],
+        });
+    }
+    if (envelope.ev.t === 'compaction' && envelope.role !== 'agent') {
+        ctx.addIssue({
+            code: z.ZodIssueCode.custom,
+            message: 'compaction events must use role "agent"',
             path: ['role'],
         });
     }
@@ -821,6 +897,9 @@ export type NormalizedMessage = ({
      * message was lost rather than merely not yet read.
      */
     writer?: { site: string; n: number },
+    /** Streamed text block identity and reset marker, when the producer chunks one. */
+    stream?: string,
+    reset?: boolean,
     meta?: MessageMeta,
     usage?: UsageData,
     /** Latest /context snapshot from CLI /context mini-turn (carried in turn-end envelope). */
@@ -1016,7 +1095,11 @@ function normalizeSessionEnvelopeContent(
                 createdAt: messageCreatedAt,
                 role: 'event',
                 isSidechain: false,
-                content: { type: 'message', message: envelope.ev.text },
+                content: {
+                    type: 'message',
+                    message: envelope.ev.text,
+                    ...(envelope.ev.failure ? { failure: envelope.ev.failure } : {}),
+                },
                 meta
             } satisfies NormalizedMessage;
         }
@@ -1091,6 +1174,8 @@ function normalizeSessionEnvelopeContent(
                     parentUUID
                 }
             ],
+            ...(envelope.ev.stream ? { stream: envelope.ev.stream } : {}),
+            ...(envelope.ev.reset ? { reset: true } : {}),
             meta
         } satisfies NormalizedMessage;
     }
@@ -1248,6 +1333,51 @@ function normalizeSessionEnvelopeContent(
                 ...(ev.explanation ? { explanation: ev.explanation } : {}),
                 ...(ev.scope ? { scope: ev.scope } : {}),
                 ...(ev.detail ? { detail: ev.detail } : {}),
+            },
+            meta,
+        } satisfies NormalizedMessage;
+    }
+
+
+    if (envelope.ev.t === 'configuration') {
+        if (envelope.role !== 'agent') {
+            return null;
+        }
+        return {
+            id: messageId,
+            localId,
+            createdAt: messageCreatedAt,
+            role: 'event',
+            isSidechain: false,
+            content: {
+                type: 'configuration',
+                changes: envelope.ev.changes,
+            },
+            meta,
+        } satisfies NormalizedMessage;
+    }
+
+    if (envelope.ev.t === 'compaction') {
+        if (envelope.role !== 'agent') {
+            return null;
+        }
+        const ev = envelope.ev;
+        return {
+            id: messageId,
+            localId,
+            createdAt: messageCreatedAt,
+            role: 'event',
+            isSidechain: false,
+            content: {
+                type: 'compaction',
+                compactionId: ev.compactionId,
+                status: ev.status,
+                trigger: ev.trigger,
+                ...(ev.tokensBefore === undefined ? {} : { tokensBefore: ev.tokensBefore }),
+                ...(ev.tokensAfter === undefined ? {} : { tokensAfter: ev.tokensAfter }),
+                ...(ev.failureReason === undefined ? {} : { failureReason: ev.failureReason }),
+                ...(ev.startedAt === undefined ? {} : { startedAt: ev.startedAt }),
+                ...(ev.completedAt === undefined ? {} : { completedAt: ev.completedAt }),
             },
             meta,
         } satisfies NormalizedMessage;

@@ -361,7 +361,9 @@ location ~ "^/r/[0-9a-f]{32}/agentwire/" {
 - 新增 `packages/happy-app/sources/sync/lan/agentwire.ts`：
   - 增量 `text/event-stream` 解析器，支持 CRLF/分块边界、注释/keepalive、多行 data、`id:`、
     `retry:`，以及 `ready` 握手校验（只接受 `agentwire-sse-v1`）。
-  - `AgentWireStream`：使用 Bearer token 打开
+  - `AgentWireStream`：先对 relay base URL 查 `<origin>/health` 的
+    `features` 是否包含 `agentwire-sse`（按 origin 缓存 60s；旧 relay 缺 feature 直接
+    回退，5xx/网络失败按退避重试，LAN 跳过此步），再使用 Bearer token 打开
     `GET <baseUrl>/agentwire/v1/sessions/:sessionId/events`；每次重连重新取 token（401 时
     invalidate 后重试一次）；发送 `Last-Event-ID` 续传；45s 无数据（含 15s keepalive）或
     握手超时断开重连；指数退避（2s → 30s）；400/403/404/405/426/501 视为能力不支持，
@@ -373,7 +375,8 @@ location ~ "^/r/[0-9a-f]{32}/agentwire/" {
 - 新增 `packages/happy-app/sources/sync/lan/agentWireConnections.ts` + `sync.ts` 接入：
   - 仅对当前可见、`agent === 'happy-agent'` 或 `metadata.flavor === 'happy-agent'`、且
     channel resolver 选中的是 LAN/relay 的会话打开 SSE（走该通道的 endpoint，relay 即
-    `/r/<tag>/agentwire/...`）。
+    `/r/<tag>/agentwire/...`）。打开子代理 transcript 视图时保留父会话的 SSE（子代理映射在
+    同一 session 内），不因父聊天失焦退回 legacy；子代理视图本身不改变可见/轮询会话。
   - 断线期间立即退出 live 状态，legacy machine socket 恢复投递；重连带 cursor。若重连收到
     `resumed: false` / `cursor_expired`，调度一次会话读取补齐消息日志。
   - AgentWire live 期间忽略 legacy socket 上同一会话的重复 `update` / `ephemeral` 帧
@@ -383,13 +386,24 @@ location ~ "^/r/[0-9a-f]{32}/agentwire/" {
     后有 60s 冷却再重试，不阻塞 legacy 通道。
 - 验证：
   - `yarn typecheck` 通过；新增 `agentwire.test.ts`、`agentWireConnections.test.ts` —
-    17 passed；LAN/channel 回归 28 files / 342 passed。
+    20 passed；LAN/channel 回归 28 files / 342 passed。
   - 隔离 dev-loop（server 3305、web 8082、iOS Metro 8083、dev daemon 55682/55683）真实
     happy-agent 会话：Web 与 iOS 模拟器打开会话均出现 daemon 日志
     `[agentwire] sse open session=cmy3y37in000hog80a6yoywva resumed=false`；发送消息后
     `📡 LAN entries applied ... (batched)` + `log-grew ... already covered` 说明日志条目通过
     SSE 到达且 legacy 重复帧被抑制。测试后已归档临时会话、停止隔离 daemon/server/web/Metro
     并关闭模拟器；稳定 daemon（55672/55673）与 Metro（8081）未受影响。
+  - 另起本地 TLS relay（feature/cursor-agent `happy-relay`，`/health` 返回
+    `features: ["agentwire-sse"]`）+ 隔离 daemon 真实 happy-agent 会话：App 强制
+    `channelPriority: ['relay', 'server']`，浏览器捕获到
+    `GET /health` → `GET /r/<tag>/agentwire/v1/sessions/cmy3zh8g6000hog3e9rzgb6qw/events`，
+    App 日志 `[agentwire] live ... route=relay` / `[agentwire] ready ...`，daemon 日志
+    `[agentwire] sse open ... from=::ffff:127.0.0.1`，发送消息后 SSE 批次已应用。
+  - 子代理视图验证（2026-12-26）：隔离真实 happy-agent 会话直接打开
+    `/session/<id>/agent/<subagent>`，App 日志 `[agentwire] opening/live/ready` 仍针对父会话
+    `cmy40zyc7000hogs1j9s6467t`，daemon 日志
+    `[agentwire] sse open session=cmy40zyc7000hogs1j9s6467t resumed=false`；随后已归档会话并
+    停止隔离进程。
 
 如果以上边界无法同时成立，则保持选项 A：不引入共享协议迁移，只在 Happy Harness 内部和
 其 mapper 上做增量对齐，避免影响 Happy Harness 之外的任何行为。
@@ -556,8 +570,222 @@ tool-only turn 未保留最后 step、iOS settled turn 缺状态行/copy、trace
   New chat 带 prompt/machineId/path 跳转 `/new`；`MessageView` 动作后本地记录
   `Retried`/`Handled` 并移除动作。fixture 新增 `context-failure` 与 `dev-turn-fold-context-failure`
   入口，Web 3 tests 与 iOS baseline flow 覆盖两种动作点击；截图已刷新。
-- 仍未完成：future ungrouped 模式下的 `file_diff` 保留与 Group tool calls 设置、
-  failure 的 Switch 动作与跨启动 resolution 持久化、orphan 历史 run 的汇总策略。
+- failure Switch 动作已映射：composer 模型与失败模型不同时显示 `Switch to <model> and continue`，按当前模型重发失败 turn 的 prompt，并在本地记录 `Switched to <model>`；跨设备 resolution 仍需 typed 协议。
+- 已补齐：orphan / prompt 不在加载窗口的历史 run 现在合成 orphan turn：turn-end 照常闭合，
+  closed 保留最后 step 并挂 trace 控制，打开后恢复逐条调用详情；Web Playwright 与
+  `.maestro/orphan-turn.yml` 通过。
+- 已补齐：官方 iOS 同形的 Appearance › Group Tool Calls（默认开）——关闭后不生成
+  tool-run 汇总，running/open 逐条显示；iOS closed 保留 file_diff/编辑类 result，
+  trace 控制位于最终回答或最后 step 之前；Web/Desktop 保持 closed 折叠策略。
+  Web Playwright 与 iOS `.maestro/turn-fold-ungrouped.yml` 通过，截图见
+  `.dev-loop/artifacts/turnfold-baseline-*-ungrouped*.png`。
+- failure 的 `Retried`/`Handled` resolution 已本地持久化到 MMKV，同设备重启保留。
+- 对齐打开/关闭 trace 的滚动锚点：`DisclosureAnchorContext` 让 `AgentTurnRow` /
+  `TraceToggle` 在点击时记录控制节点与屏幕 y，`ChatList` 在行布局稳定后按 measured delta
+  调整 inverted list offset。Web Playwright 断言长 transcript（`state=anchor`）开/关后控制
+  y 误差 ≤1px；iOS Maestro/hierarchy 实测开/关后控制 y 不变，截图见
+  `.dev-loop/artifacts/turnfold-baseline-{web,ios}-anchor*.png`。
+- 对齐 Happy Harness 文本流式输出：session protocol `text` 事件增加可选 `stream` /
+  `reset` 字段；CLI mapper 按块分配 stream id，runner 每 80ms flush 一次缓冲文本（thinking /
+  output 分开），provider `block_reset` 会发出 `reset: true` 清掉已 tentatively 发送的文本并
+  复用同一流。App normalizer/reducer 按 stream 合并主会话与子代理 sidechain 的 chunk，支持
+  reset 替换，空 reset 行在 ChatList / MessageView / subagent transcript 中隐藏；`streamMessages`
+  随 reducer cache 序列化。新增 CLI mapper/integration 测试、App reducer/typesRaw/cache 测试与
+  `/dev/streaming-fixture`，Web Playwright 与 iOS `.maestro/streaming-fixture.yml` 通过，截图见
+  `.dev-loop/artifacts/streaming-fixture-{web,ios}.png`。
+- 对齐 failure resolution 跨设备共享：App failure card 的 Retry 走 session RPC
+  `retryFailedTurn`（CLI 写入 metadata 后用 system nudge 继续原失败 turn，不产生第二条
+  App 用户气泡）；Switch 走 session RPC `switchAndContinue`（App 传目标 tier label/code，
+  CLI 更新当前模型、写入 `action: 'switched'` metadata，再用 system nudge 继续原失败 turn，
+  同样不产生重复用户消息/气泡）；旧 CLI 对两者回退到随重发 prompt 的 meta。CLI 将
+  `failureResolutions` 写入 session metadata（保留最近 250 条）；App `MessageView` 读取
+  metadata 并显示 `Retried` / `Switched to X`，action 随之隐藏。失败卡 resolution key 使用
+  稳定 envelope id（`Message.realId`），避免 reducer 内部 id 在不同设备/冷启动变化。
+  `New chat` 不向旧会话发 prompt，改为通过 session RPC `failureResolution`
+  （`action: 'handled'`）写入同一 metadata，App 端 best-effort 发送并正常跳转 `/new`；
+  其他设备同样显示 `Handled` 并隐藏动作。新增 CLI integration、failureActions 单测与
+  `/dev/turn-fold-baseline?state=shared-failure` fixture，Web/iOS 均覆盖。
+- 对齐问题卡命名：`request_user_input` 与 `ask_user_question` 统一复用
+  `AskUserQuestionView` / knownTools / fold 保留语义；此前只有 `request_user_input` 在折叠判断中
+  出现，实际 ToolView 与 detail registry 未注册，导致视图缺失。新增 `/dev/turn-fold-baseline?state=question`
+  fixture、Web 测试与 iOS baseline 断言。随后补 answered 表单：保留完整问题/选项与选中
+  radio/checkbox，只读禁用 Submit，并新增本地化 `Choose one` / `Choose any` 规则行。
+- 对齐 configuration 变更通知：session protocol 新增 `configuration` 事件（`changes` 含
+  `field` / `before` / `after`）；CLI `handleUserMessage` 在 profile / 模型 / effort / 权限变化时、
+  发送 reply 前发出通知；App normalizer 归一化为 `agent-event`，`MessageView` 按编译进 metadata 的
+  operatingModes 解析权限名称、按本地 profiles/built-in profiles 解析 profile 名称，并渲染为可见
+  通知行（不随 turn 折叠）。新增 mapper/integration、
+  typesRaw 测试以及 `/dev/turn-fold-baseline?state=configuration` fixture，Web Playwright 与
+  iOS baseline Maestro 追加断言及截图。
+- 对齐 tool compact 活动行：`ToolView` 的紧凑行按官方 `ToolWords` 语义渲染本地化 verb
+  （Read/Reading/Edit/Editing/Explore/Bash/Shell/Spawning…）+ subject（路径/命令/pattern），
+  扩展 bash/exec/shell/command/run 与 terminal input 使用 mono；`toolActivity.ts` 从
+  Edit/MultiEdit/Write/apply_patch 输入计算 `+N` / `−N` 行数并保留图标/状态。新增 helper
+  单测，Web baseline 断言 verb/subject/diff counts，iOS baseline flow 断言对应 testID。
+  运行中的 compact 行按官方把 spinner 放入 glyph 槽并移除 trailing elapsed/status；grouped
+  section 的 kind 名称复用本地化 verb key（如 `Bash · 读取`）。compact 行补充本地化
+  accessibilityLabel，并长按把 subject 交给消息 hold/copy overlay（对齐官方 tool row 长按复制）。
+- 对齐 compact tool 行的状态/输入/等待/Web 动词：按官方 Desktop `toolVerb` /
+  `toolCallStillGlyph`，`toolActivityVerbKey` 新增 stopped（denied/canceled/tool-use-error →
+  `Stopped`，spawn → `Stopped spawning`）、terminal input（`write_stdin`/`BashInput` 等 →
+  `Typing`/`Typed`，不再误报 `Edited`）、wait（`wait`/`wait_until`/`wait_agent` →
+  `Waiting`/`Waited`，`wait`/`wait_until` 以 clock glyph 替代 running spinner）、WebSearch →
+  `Searching`/`Searched`、WebFetch → `Fetching`/`Fetched`；新增 10 个本地化 key 覆盖全部
+  locale。`/dev/tools2` 增加 Activity Verbs fixture 与 iOS `.maestro/tool-views.yml` 断言，
+  Web Playwright 与 iOS Maestro 均通过，截图见
+  `.dev-loop/artifacts/tool-views-activity-verbs-ios.png` 与
+  `.dev-loop/artifacts/activity-verbs-web.png`。
+- 对齐 compact tool 行的 wait subject 与未知工具命名：新增 `toolActivityWaitSubject`
+  （`wait` 从 `duration` 或 days/hours/minutes/seconds 生成 `for 30 seconds`，`wait_until`
+  从 `at` 生成 `until <at>`）与 `humanizeToolActivityName`（对照官方 Desktop
+  `humanizeToolName`，无已知标题/描述的工具把 `send_agent_message` 显示为
+  `Send agent message` 而不是 `Used send_agent_message`）。`/dev/tools2` Activity Verbs
+  fixture 增加 unknown tool 行，Web/iOS 断言更新；截图已刷新。
+- 对齐 `request_user_input` 嵌套 input 结构：新增 `askUserQuestionQuestions`
+  读取 `{ questions }` 与 `{ input: { questions } }` 两种形状，`AskUserQuestionView` 与
+  `knownTools` title/subtitle 共用；question fixture 改为官方嵌套 shape，helper 单测 + Web
+  `request_user_input renders the question card without folding` 与 iOS 定向 Maestro 均通过；
+  同时给 `.maestro/turn-fold-baseline.yml` 的 question 入口加 `centerElement` 稳定滚动点击。
+- 对齐 prompt 不在加载窗口内的 failure 动作：`ChatList` 不再要求 `prompt !== null` 才显示
+  Retry / Switch；Happy Harness 的 retryFailedTurn / switchAndContinue session RPC 不依赖
+  App 里的原始 prompt，旧 CLI 回退 resend 无 prompt 时自然无操作。新增
+  `/dev/turn-fold-baseline?state=outside-failure` fixture（只有 failure 事件、无 user prompt）、
+  Web Playwright 与 iOS `.maestro/turn-fold-baseline.yml` 步骤，点击 Retry 后显示
+  `Retried` 并隐藏动作；截图见
+  `.dev-loop/artifacts/turnfold-baseline-web-outside-failure.png` 与
+  `.dev-loop/artifacts/turnfold-baseline-ios-outside-failure*.png`。
+- 对齐 ExitPlanMode 权限决策：PermissionFooter 为 plan 工具新增
+  `Yes, allow everything during this session`（`sessionAllow(..., 'bypassPermissions')` 并更新
+  本地 permission mode，按钮 testID `permission-approve-everything-<id>`），`Yes` 对 plan
+  工具传 `mode: 'default'`；pending permission 现在展示待决策的 input body（如计划 markdown /
+  edit diff），对应官方 `awaitingDecision body = full.inputOnly`。新增
+  `ExitPlanMode` pending fixture、Web 断言与 iOS `.maestro/tool-views.yml` 权限步骤，
+  同时修复 dev `Permission States` 过滤不显示权限 fixture 的问题。新增
+  `claude.permissions.yesAllowEverything` 全部 locale 文案；截图见
+  `.dev-loop/artifacts/exit-plan-permissions-ios.png` /
+  `exit-plan-permissions-web.png`。
+- 对齐 media 行内预览：`ToolView` compact 行不再只给 `view_image` 显示预览，只要工具结果
+  带结构化 image payload（CLI mapper 对任意带 image block 的工具都会输出
+  `{path, mime_type, data, bytes}`）就在行下渲染图片预览；Activity Verbs fixture 增加
+  `codex_imagegen` 图片结果行，Web/iOS 断言与截图更新（`activity-image-preview`）。
+- 对齐 task / wakeup 详情：`toolFullViewRegistry` 注册 `TaskCreate` / `TaskUpdate` →
+  `TaskTrackerView`、`ScheduleWakeup` → `ScheduleWakeupView`；TaskTracker 详情展示
+  `#taskId` + 状态图标/颜色，ScheduleWakeup 详情展示倒计时。新增
+  `/dev/tool-detail?kind=task|wakeup` fixture、Web 断言与 iOS `.maestro/tool-detail.yml`
+  步骤，截图见 `.dev-loop/artifacts/tool-detail-task-ios.png` /
+  `tool-detail-wakeup-ios.png`。
+- 对齐 Gemini `execute` 工具详情：`GeminiExecuteView` 保留 command / cwd / description，
+  并改用 `CommandView` 展示执行结果中的 stdout、stderr 与 error（此前只显示命令，不显示输出），
+  增加 `gemini-execute-full` testID、`/dev/tool-detail?kind=execute` fixture、Web 断言与 iOS
+  `.maestro/tool-detail.yml` 步骤，截图见 `.dev-loop/artifacts/tool-detail-execute-ios.png` /
+  `tool-detail-execute-web.png`。
+- 对齐 patch / diff 工具详情：`ApplyPatchFull` 同时解析 `apply_patch` 文本与
+  CodexPatch/GeminiPatch 的 `changes`（add/modify/delete → per-file old/new），新增
+  `parseCodexPatchChanges` 单测；`toolFullViewRegistry` 注册 `CodexPatch` / `GeminiPatch` →
+  `ApplyPatchFull`、`GeminiDiff` → `CodexDiffView`、`write` → `WriteViewFull`、
+  `search_replace` → `EditViewFull`。新增 `/dev/tool-detail?kind=codex-patch` fixture、
+  Web 测试与 iOS `.maestro/tool-detail.yml` 断言，截图见
+  `.dev-loop/artifacts/tool-detail-codex-patch-ios.png` /
+  `tool-detail-codex-patch-web.png`。
+- 对齐 terminal 工具详情：`toolFullViewRegistry` 增加 `CodexBash` / `GeminiBash` /
+  `shell` / `run_terminal_command` → `BashViewFull`；`BashViewFull` 用
+  `toolActivityTerminalCommand` 解析 `parsed_cmd` / command 数组（含 `bash -lc` 解包）/
+  `exec_command.cmd` / `execute.title`，并正确拆分 structured result 的
+  `{stdout, stderr}` 与 CodexBash 的 `{output, stderr}`（此前 stderr 丢失），增加
+  `bash-full` testID。新增 `/dev/tool-detail?kind=codex-bash` fixture、Web 测试与 iOS
+  `.maestro/tool-detail.yml` 断言，截图见
+  `.dev-loop/artifacts/tool-detail-codex-bash-ios.png` /
+  `tool-detail-codex-bash-web.png`。
+- 对齐未知 / MCP 工具详情命名：`ToolHeader` 在没有 provider title / knownTools 时，
+  MCP 工具显示 `formatMCPTitle`（`mcp__linear__create_issue` → `MCP: Linear Create Issue`），
+  其他未知工具用 `humanizeToolActivityName`（`read_agent_history` → `Read agent history`）；
+  空/裸 tool name 的 title 不覆盖回落。`GenericToolBody` 在有 provider title 但无 description
+  时用 title 作为 Description（对齐官方 `ToolFullGeneric`）。新增
+  `read-named` / `bash` / `mcp` / `unknown` / `unknown-titled` fixture 与 Web 断言，截图见
+  `.dev-loop/artifacts/tool-detail-web-unknown-header.png`。
+- 对齐工具详情标题：`ToolHeader` 按官方 `ToolFullPresentation.title` 取值——shell control
+  显示本地化控制 label（如 `Sending input to shell (7)`），terminal 工具显示实际执行命令
+  （`Bash` command / `bash -lc` 解包 / `CodexBash` parsed_cmd / `exec_command` cmd /
+  `execute` title），provider 显式命名的调用（非裸 tool name）保留 title，否则回退
+  `knownTools.title`；terminal / shell control 不再重复显示副标题。新增
+  `toolActivityTerminalCommand` 单测、`/dev/tool-detail?kind=read-named|bash` fixture、
+  Web 断言与 iOS `tool-header-title` 断言，截图见
+  `.dev-loop/artifacts/tool-detail-terminal-header-web.png`、`tool-detail-named-header-web.png`、
+  `tool-detail-shell-control-ios.png`。
+- 对齐 shell control 详情：新增 `shellControlDetail` 与 `ShellControlFull`，为
+  `write_stdin` / `BashInput` / `send_command_input` / `BashOutput` /
+  `get_command_or_subagent_output` / `kill_session` / `BashStop` /
+  `kill_command_or_subagent` 在详情页显示终端面板（本地化 `Stopping shell (id)` /
+  `Reading shell output (id)` / `Sending input to shell (id)` /
+  `Waiting for shell output (id)` + 输出）以及 `Input` 区块展示输入字符，与官方
+  `shellControl` / `ToolFullTerminal.controlInput` 对齐。新增 `input` 与 4 个
+  `tools.shellControl` 本地化 key（覆盖全部 locale）、helper 单测、
+  `/dev/tool-detail?kind=shell-control` fixture、Web 与 iOS `.maestro/tool-detail.yml`
+  断言；截图见 `.dev-loop/artifacts/tool-detail-shell-control-ios.png` 与
+  `.dev-loop/artifacts/tool-detail-web-shell-control.png`。
+- 对齐工具详情页的 session root 路径：消息详情页把 `session.metadata` 传给 `ToolHeader`
+  与 `ToolFullView`，`ToolHeader` 接收 metadata 并用 `resolvePath` 显示相对 session root 的
+  Read/Edit 标题（seeded fixture 的 `/tmp/happy-dev-session/demo.ts` 显示为 `demo.ts`），
+  `ToolFullView` 的子视图同样拿到 metadata。新增 `/dev/tool-detail?kind=read-absolute&root=/demo`
+  fixture 与 `read-tool-file` 断言、`tool-header-title` testID，Web 既有 tool-row-detail 测试和
+  iOS `.maestro/tool-detail.yml` 覆盖，截图见
+  `.dev-loop/artifacts/tool-detail-read-root-ios.png`。
+- 对齐未知工具 compact subject：非 MCP、无 knownTools、无显式 title/description 的未知工具
+  在非 generic 动词行也使用 `humanizeToolActivityName` 作 subject（如 `list_tasks` →
+  `Explored List tasks`，不再露出 `list_tasks`），generic 动词行保持 humanize 名称作 verb。
+  Activity Verbs fixture 增加 list_tasks 行，Web/iOS 断言与截图已刷新。
+- 对齐 Happy Harness `create_task` / `create_bot` 行语义：二者不是 subagent spawn，
+  从 spawn 动词族移除；未知工具在 generic verb 情况下统一用 humanize 工具名作 verb，
+  若参数带 description/title 则保留为 subject（`create_task` → `Create task Track the cache fix`，
+  不再显示 `Spawning create_task`）。Activity Verbs fixture 增加 create_task 行，Web/iOS 断言
+  更新，截图已刷新。
+- 对齐 Task/Agent compact 行 subject：Task/Agent 带 `input.model` 时，`extractSubtitle`
+  返回模型名，原先 compact 行会把 subject 覆盖成 `Sonnet` 而丢失任务描述；现将
+  spawn 工具族的 compact subject 固定优先 `toolTitle`（任务 description），模型只留在详情
+  页 subtitle，与官方 compact label 以 description 为准一致。fixture 为 Task 加上
+  `model: claude-sonnet-4-6`，Web 断言 subject 为 `Explore the cache` 且不含 `Sonnet`，
+  iOS Maestro 增加同一文本断言；截图已刷新。
+- 对齐 Task/Agent compact 行：把 `Task` / `Agent` 纳入 agent-spawn 动词族（`Spawning` /
+  `Spawned` / `Failed to spawn` / `Stopped spawning`），并让 `knownTools` 的标题优先使用任务
+  `input.description`（与官方 knownTitle 一致，subagent_type 只作回退），不再显示
+  `Used Explore`。`/dev/tools2` Activity Verbs fixture 增加 Task 行，Web/iOS 断言更新，
+  截图见 `.dev-loop/artifacts/tool-views-activity-verbs-lower-ios.png`。
+- 对齐 TodoWrite / ExitPlanMode 详情：此前 compact 行点击进入详情页时因
+  `toolFullViewRegistry` 未注册而回退 raw JSON；现注册既有 `TodoView` /
+  `ExitPlanToolView`，分别展示按状态着色的 ☑/☐ 清单（completed 删除线、in_progress 蓝色、
+  pending 灰色，优先使用 result.newTodos）与 Markdown 计划。新增
+  `/dev/tool-detail?kind=todo|plan` fixture、Developer Tools 入口、Web 测试与
+  `.maestro/tool-detail.yml` 断言，截图见
+  `.dev-loop/artifacts/tool-detail-web-{todo,plan}.png` 与
+  `.dev-loop/artifacts/tool-detail-ios-{todo,plan}.png`。
+- 对齐结构化工具详情：新增 `ReadViewFull` / `SearchViewFull` 与 `toolResultParsing.ts`，
+  覆盖 Happy Harness 结构化结果、Gemini `file` wrapper、`{ success, result }` wrapper 和
+  文本 footer；展示文件/行范围/truncation/pattern/path/glob/file type/output mode/文件数/
+  匹配数及结果正文。legacy snake_case 工具（`read_file` / `edit_file` / `write_file` /
+  `list_files` / `search_files`）同样映射到对应结构化详情视图，parser 支持 `entries` 与
+  `matches` 数组；新增 `/dev/tool-detail?kind=read|glob|grep|read-file|edit-file|write-file|list-files|search-files`
+  fixture 与 Developer Tools 入口；新增 `ViewImageFull` 展示 `view_image` 的路径 / MIME /
+  字节数并渲染 base64 图片（`/dev/tool-detail?kind=view-image`）；CLI mapper 将 image output
+  block 转为结构化 `{ path, mime_type, data, bytes }` 工具结果，真实会话也能展示，并在 transcript
+  的 compact tool 行下方内联预览图片；`apply_patch` 解析
+  `*** Add/Update/Delete File` 为逐文件 diff 视图（`/dev/tool-detail?kind=apply-patch`）。
+  Web Playwright 与 iOS `.maestro/tool-detail.yml` 均通过，截图见
+  `.dev-loop/artifacts/tool-detail-{web,ios}-*.png`。
+- 对齐 compaction：session protocol 新增 `compaction` 事件（`compactionId` / `status` /
+  `trigger` / `tokensBefore` / `tokensAfter` / `failureReason` / `startedAt` / `completedAt`）。
+  CLI 在 `beforeCompaction` / `afterCompaction` 发出 running → completed/cancelled/failed，
+  `/compact` 触发独立 manual compaction turn（turn reason `compaction`），并按
+  `knownModels.autoCompactWindow` 在 `prepareInference` 自动压缩；完成后用 replacement
+  context 粗略估算 `tokensAfter`。App normalizer 归一化为 `agent-event`，reducer 按
+  `compactionId` 原地更新同一行（`compactionMessages` 随热缓存序列化），completed 清空
+  context usage 但保留 provider model；`MessageView` 以官方 tool activity 行风格渲染本地化
+  `Compacting context` / `Compacted context` / `Compaction failed` 与
+  `249k → 5.3k tokens` token 区间（funnel-outline 图标，失败用 alert 图标与 error 色）。新增
+  `/dev/turn-fold-baseline?state=compaction` fixture、Web Playwright 与 iOS baseline Maestro
+  断言，截图见 `.dev-loop/artifacts/turnfold-baseline-{web,ios}-compaction.png`。Compaction 行可点击
+  进入官方 `ToolDetail` 同形的 compaction 详情页，展示状态、Before/After token 区间与失败原因
+  （`CompactionFullView` / `/dev/compaction-detail`），Web 与 `.maestro/compaction-detail.yml`
+  均覆盖并截图。
 
 其余 Phase 5 项暂无待排期条目。
 

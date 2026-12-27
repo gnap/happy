@@ -5,6 +5,7 @@ import * as z from 'zod';
 import { Ionicons, Octicons } from '@expo/vector-icons';
 import React from 'react';
 import { t } from '@/text';
+import { askUserQuestionQuestions } from '@/components/tools/askUserQuestionResult';
 import {
     sendMessageOutcome,
     sendMessageRecipient,
@@ -47,17 +48,60 @@ const ICON_DESIGN = (size: number = 24, color: string = '#000') => <Ionicons nam
     const ICON_SCHEDULE = (size: number = 24, color: string = '#000') => <Ionicons name="time-outline" size={size} color={color} />;
     const ICON_MONITOR = (size: number = 24, color: string = '#000') => <Ionicons name="pulse-outline" size={size} color={color} />;
 
+const askUserQuestionConfig = {
+        title: (opts: { metadata: Metadata | null, tool: ToolCall }) => {
+            // Use first question header as title if available
+            const questions = askUserQuestionQuestions(opts.tool.input);
+            if (questions && questions.length > 0) {
+                const firstQuestion = questions[0] as { header?: unknown };
+                if (typeof firstQuestion?.header === 'string' && firstQuestion.header) {
+                    return firstQuestion.header;
+                }
+            }
+            return t('tools.names.question');
+        },
+        icon: ICON_QUESTION,
+        minimal: false,  // Always show expanded to display options
+        noStatus: true,
+        input: z.object({
+            questions: z.array(z.object({
+                question: z.string().describe('The question to ask'),
+                header: z.string().describe('Short label for the question'),
+                options: z.array(z.object({
+                    label: z.string().describe('Option label'),
+                    description: z.string().describe('Option description')
+                })).describe('Available choices'),
+                multiSelect: z.boolean().describe('Allow multiple selections')
+            })).describe('Questions to ask the user')
+        }).partial().passthrough(),
+        extractSubtitle: (opts: { metadata: Metadata | null, tool: ToolCall }) => {
+            const questions = askUserQuestionQuestions(opts.tool.input);
+            if (questions) {
+                if (questions.length === 1) {
+                    const first = questions[0] as { question?: unknown };
+                    return typeof first?.question === 'string' ? first.question : null;
+                }
+                return t('tools.askUserQuestion.multipleQuestions', { count: questions.length });
+            }
+            return null;
+        }
+    };
+
 export const knownTools = {
     'Task': {
         title: (opts: { metadata: Metadata | null, tool: ToolCall }) => {
             const input = opts.tool.input as Record<string, unknown> | undefined;
-            const subagentType = input?.subagent_type;
-            if (subagentType && typeof subagentType === 'string' && subagentType.trim()) {
-                return subagentType;
-            }
+            // Official knownTitle names a task by the description its own arguments carry; the
+            // agent type is metadata, not the task's name.
             const description = input?.description;
             if (description && typeof description === 'string' && description.trim()) {
                 return description;
+            }
+            if (opts.tool.title?.trim()) return opts.tool.title.trim();
+            if (opts.tool.description?.trim()) return opts.tool.description.trim();
+            const subagentType = input?.subagent_type;
+            if (subagentType && typeof subagentType === 'string' && subagentType.trim()) {
+                return subagentType;
             }
             return t('tools.names.task');
         },
@@ -91,10 +135,15 @@ export const knownTools = {
     },
     'Agent': {
         title: (opts: { metadata: Metadata | null, tool: ToolCall }) => {
-            // Prefer top-level title/description from CLI envelope over raw args
+            // Prefer top-level title/description from CLI envelope over raw args; otherwise the
+            // task description names the delegated work, as official knownTitle does.
             if (opts.tool.title && opts.tool.title.trim()) return opts.tool.title;
             if (opts.tool.description && opts.tool.description.trim()) return opts.tool.description;
             const input = opts.tool.input as Record<string, unknown> | undefined;
+            const description = input?.description;
+            if (description && typeof description === 'string' && description.trim()) {
+                return description;
+            }
             const subagentType = input?.subagent_type;
             if (subagentType && typeof subagentType === 'string' && subagentType.trim()) {
                 return subagentType;
@@ -1108,42 +1157,9 @@ export const knownTools = {
             return t('tools.desc.showingDiff');
         }
     },
-    'AskUserQuestion': {
-        title: (opts: { metadata: Metadata | null, tool: ToolCall }) => {
-            // Use first question header as title if available
-            if (opts.tool.input?.questions && Array.isArray(opts.tool.input.questions) && opts.tool.input.questions.length > 0) {
-                const firstQuestion = opts.tool.input.questions[0];
-                if (firstQuestion.header) {
-                    return firstQuestion.header;
-                }
-            }
-            return t('tools.names.question');
-        },
-        icon: ICON_QUESTION,
-        minimal: false,  // Always show expanded to display options
-        noStatus: true,
-        input: z.object({
-            questions: z.array(z.object({
-                question: z.string().describe('The question to ask'),
-                header: z.string().describe('Short label for the question'),
-                options: z.array(z.object({
-                    label: z.string().describe('Option label'),
-                    description: z.string().describe('Option description')
-                })).describe('Available choices'),
-                multiSelect: z.boolean().describe('Allow multiple selections')
-            })).describe('Questions to ask the user')
-        }).partial().passthrough(),
-        extractSubtitle: (opts: { metadata: Metadata | null, tool: ToolCall }) => {
-            if (opts.tool.input?.questions && Array.isArray(opts.tool.input.questions)) {
-                const count = opts.tool.input.questions.length;
-                if (count === 1) {
-                    return opts.tool.input.questions[0].question;
-                }
-                return t('tools.askUserQuestion.multipleQuestions', { count });
-            }
-            return null;
-        }
-    },
+    'AskUserQuestion': askUserQuestionConfig,
+    'request_user_input': askUserQuestionConfig,
+    'ask_user_question': askUserQuestionConfig,
     'Workflow': {
         title: (opts: { metadata: Metadata | null, tool: ToolCall }) => {
             const input = opts.tool.input as Record<string, unknown> | undefined;

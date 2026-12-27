@@ -1,9 +1,11 @@
 import * as React from 'react';
-import { View, Text } from 'react-native';
+import { ActivityIndicator, View, Text } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
 import { ToolSectionView } from '../../tools/ToolSectionView';
 import { ToolViewProps } from './_all';
-import { CodeView } from '@/components/CodeView';
+import { CommandView } from '@/components/CommandView';
+import { toolActivityTerminalCommand } from '../toolActivity';
+import { useLazyToolInput } from './useLazyToolInput';
 
 /**
  * Extract execute command info from Gemini's nested input format.
@@ -47,17 +49,50 @@ function extractExecuteInfo(input: any): { command: string; description: string;
  * 
  * Displays shell/terminal commands from Gemini's execute tool.
  */
-export const GeminiExecuteView = React.memo<ToolViewProps>(({ tool }) => {
-    const { command, description, cwd } = extractExecuteInfo(tool.input);
+export const GeminiExecuteView = React.memo<ToolViewProps>(({ tool, sessionId, messageId }) => {
+    const { loading, resolvedResult } = useLazyToolInput(tool, sessionId, messageId);
+    const result = resolvedResult !== undefined ? resolvedResult : tool.result;
+    const { command: parsedCommand, description, cwd } = extractExecuteInfo(tool.input);
+    const command = toolActivityTerminalCommand(tool) ?? parsedCommand;
 
     if (!command) {
         return null;
     }
 
+    let stdout: string | null = null;
+    let stderr: string | null = null;
+    let error: string | null = null;
+    if (tool.state === 'error') {
+        error = typeof result === 'string'
+            ? result
+            : result && typeof result === 'object' && typeof (result as Record<string, unknown>).error === 'string'
+                ? String((result as Record<string, unknown>).error)
+                : 'Error';
+    } else if (result !== undefined && result !== null) {
+        if (typeof result === 'string') {
+            stdout = result;
+        } else if (typeof result === 'object') {
+            const record = result as Record<string, unknown>;
+            stdout = typeof record.stdout === 'string'
+                ? record.stdout
+                : typeof record.output === 'string'
+                    ? record.output
+                    : null;
+            stderr = typeof record.stderr === 'string' ? record.stderr : null;
+        }
+    }
+
     return (
-        <>
+        <View testID="gemini-execute-full">
+            {loading && <ActivityIndicator size="small" style={styles.loading} />}
             <ToolSectionView fullWidth>
-                <CodeView code={command} />
+                <CommandView
+                    command={command}
+                    stdout={stdout}
+                    stderr={stderr}
+                    error={error}
+                    fullWidth
+                />
             </ToolSectionView>
             {(description || cwd) && (
                 <View style={styles.infoContainer}>
@@ -69,11 +104,15 @@ export const GeminiExecuteView = React.memo<ToolViewProps>(({ tool }) => {
                     )}
                 </View>
             )}
-        </>
+        </View>
     );
 });
 
 const styles = StyleSheet.create((theme) => ({
+    loading: {
+        marginVertical: 8,
+        alignSelf: 'flex-start',
+    },
     infoContainer: {
         paddingHorizontal: 12,
         paddingBottom: 8,

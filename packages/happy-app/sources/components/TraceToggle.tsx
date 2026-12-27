@@ -4,6 +4,7 @@ import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { Typography } from '@/constants/Typography';
 import { t } from '@/text';
 import { formatCompactTokenCount } from '@/utils/tokenCount';
+import { measureDisclosureTop, useDisclosureAnchor } from './disclosureAnchor';
 
 /**
  * One settled turn's trace control, shared by the desktop identity row and
@@ -67,10 +68,24 @@ export const TraceToggle = React.memo(function TraceToggle(props: {
     style?: StyleProp<ViewStyle>;
 }) {
     const { accessibilityLabel } = traceControlText(props.hidden, props.toolCount);
+    const holdPlace = useDisclosureAnchor();
+    const nodeRef = React.useRef<View>(null);
+    const handleToggle = React.useCallback(() => {
+        const node = nodeRef.current;
+        if (!holdPlace || !node) {
+            props.onToggle();
+            return;
+        }
+        measureDisclosureTop(node, (top) => {
+            if (top !== null) holdPlace(node, top);
+            props.onToggle();
+        });
+    }, [holdPlace, props.onToggle]);
     return (
         <Pressable
+            ref={nodeRef}
             testID="agent-turn-traces"
-            onPress={props.onToggle}
+            onPress={handleToggle}
             hitSlop={8}
             accessibilityRole="button"
             accessibilityLabel={accessibilityLabel}

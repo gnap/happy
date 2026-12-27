@@ -1,6 +1,16 @@
 import { describe, expect, it } from 'vitest';
-import { answerLabels, askUserQuestionAnswers } from './askUserQuestionResult';
+import { answerLabels, askUserQuestionAnswers, askUserQuestionQuestions } from './askUserQuestionResult';
 import { toolErrorMessage } from './toolErrorText';
+
+describe('askUserQuestionQuestions', () => {
+    it('reads direct and nested input question lists', () => {
+        const questions = [{ question: 'Which?', options: [] }];
+        expect(askUserQuestionQuestions({ questions })).toEqual(questions);
+        expect(askUserQuestionQuestions({ input: { questions } })).toEqual(questions);
+        expect(askUserQuestionQuestions({ input: {} })).toBeUndefined();
+        expect(askUserQuestionQuestions(null)).toBeUndefined();
+    });
+});
 
 describe('askUserQuestionAnswers', () => {
     it('reads the answers out of an answered question result', () => {

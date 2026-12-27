@@ -2,47 +2,65 @@ import * as React from 'react';
 import { Text, View } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import { ToolCall } from '@/sync/typesMessage';
+import { Metadata } from '@/sync/storageTypes';
 import { knownTools } from '@/components/tools/knownTools';
+import { humanizeToolActivityName, toolActivityTerminalCommand } from '@/components/tools/toolActivity';
+import { formatMCPTitle } from '@/components/tools/views/MCPToolView';
+import { shellControlDetail } from '@/components/tools/shellControl';
+import { t } from '@/text';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 
 interface ToolHeaderProps {
     tool: ToolCall;
+    metadata?: Metadata | null;
 }
 
-export function ToolHeader({ tool }: ToolHeaderProps) {
+export function ToolHeader({ tool, metadata = null }: ToolHeaderProps) {
     const { theme } = useUnistyles();
     const knownTool = knownTools[tool.name as keyof typeof knownTools] as any;
 
-    // Extract status first for Bash tool to potentially use as title
-    let status: string | null = null;
-    if (knownTool && typeof knownTool.extractStatus === 'function') {
-        const extractedStatus = knownTool.extractStatus({ tool, metadata: null });
-        if (typeof extractedStatus === 'string' && extractedStatus) {
-            status = extractedStatus;
-        }
-    }
-
-    // A harness's own display title/description is friendlier than the
-    // internal tool name; the known-tool mapping below still wins. MCP calls
-    // sometimes carry the friendly name in their arguments.
+    // Official ToolFullPresentation.title: shell controls and terminal tools are titled by what
+    // they control/ran, a provider that named the call keeps that name, and only otherwise does
+    // the knownTools mapping supply the title.
+    const shellControl = shellControlDetail(tool);
+    const terminalCommand = shellControl ? null : toolActivityTerminalCommand(tool);
+    const providerTitle = tool.title?.trim();
+    const providerTitleIsUseful = !!providerTitle && providerTitle.toLowerCase() !== tool.name.toLowerCase();
     const titleInput = tool.input as Record<string, unknown> | undefined;
     const argTitle = typeof titleInput?.title === 'string' ? titleInput.title.trim() : '';
     const argDescription = typeof titleInput?.description === 'string' ? titleInput.description.trim() : '';
-    let toolTitle = tool.title?.trim() || tool.description?.trim() || argTitle || argDescription || tool.name;
-    if (knownTool?.title) {
-        if (typeof knownTool.title === 'function') {
-            toolTitle = knownTool.title({ tool, metadata: null });
-        } else {
-            toolTitle = knownTool.title;
-        }
+
+    let toolTitle: string;
+    let subtitle: string | null = null;
+    if (shellControl) {
+        toolTitle = t(`tools.shellControl.${shellControl.kind}` as const, { target: shellControl.target });
+    } else if (terminalCommand) {
+        toolTitle = terminalCommand;
+    } else if (providerTitleIsUseful) {
+        toolTitle = providerTitle!;
+    } else if (knownTool?.title) {
+        toolTitle = typeof knownTool.title === 'function'
+            ? knownTool.title({ tool, metadata })
+            : knownTool.title;
+    } else {
+        const useful = (value: string | null | undefined): value is string => {
+            const trimmed = value?.trim();
+            return !!trimmed
+                && trimmed.toLowerCase() !== tool.name.toLowerCase()
+                && trimmed.toLowerCase() !== humanizeToolActivityName(tool.name).toLowerCase();
+        };
+        const fallback = [tool.title, tool.description, argTitle, argDescription].find(useful);
+        toolTitle = fallback
+            ? fallback.trim()
+            : tool.name.startsWith('mcp__')
+                ? formatMCPTitle(tool.name)
+                : humanizeToolActivityName(tool.name);
     }
 
     const icon = knownTool?.icon ? knownTool.icon(18, theme.colors.header.tint) : <Ionicons name="construct-outline" size={18} color={theme.colors.header.tint} />;
 
-    // Extract subtitle using the same logic as ToolView
-    let subtitle = null;
-    if (knownTool && typeof knownTool.extractSubtitle === 'function') {
-        const extractedSubtitle = knownTool.extractSubtitle({ tool, metadata: null });
+    if (!shellControl && !terminalCommand && knownTool && typeof knownTool.extractSubtitle === 'function') {
+        const extractedSubtitle = knownTool.extractSubtitle({ tool, metadata });
         if (typeof extractedSubtitle === 'string' && extractedSubtitle) {
             subtitle = extractedSubtitle;
         }
@@ -53,10 +71,10 @@ export function ToolHeader({ tool }: ToolHeaderProps) {
             <View style={styles.titleContainer}>
                 <View style={styles.titleRow}>
                     {icon}
-                    <Text style={styles.title} numberOfLines={1}>{toolTitle}</Text>
+                    <Text testID="tool-header-title" style={styles.title} numberOfLines={1}>{toolTitle}</Text>
                 </View>
                 {subtitle && (
-                    <Text style={styles.subtitle} numberOfLines={1}>{subtitle}</Text>
+                    <Text testID="tool-header-subtitle" style={styles.subtitle} numberOfLines={1}>{subtitle}</Text>
                 )}
             </View>
         </View>

@@ -61,9 +61,25 @@ appId: ${APP_ID}
 - assertVisible:
     id: "tool-call-baseline-t1"
 - assertVisible:
+    id: "tool-call-baseline-t1-verb"
+- assertVisible:
+    id: "tool-call-baseline-t1-subject"
+- assertVisible:
     id: "tool-call-baseline-t2"
 - assertVisible:
+    id: "tool-call-baseline-t2-verb"
+- assertVisible:
+    id: "tool-call-baseline-t2-subject"
+- assertVisible:
+    id: "tool-call-baseline-t2-added"
+- assertVisible:
+    id: "tool-call-baseline-t2-deleted"
+- assertVisible:
     id: "tool-call-baseline-t3"
+- assertVisible:
+    id: "tool-call-baseline-t3-verb"
+- assertVisible:
+    id: "tool-call-baseline-t3-subject"
 - assertNotVisible:
     id: "tool-section-summary"
 - assertVisible:
@@ -161,6 +177,12 @@ appId: ${APP_ID}
     id: "tool-call-running-test"
 - assertVisible:
     id: "tool-call-running-live-read"
+- assertVisible:
+    id: "tool-call-running-live-read-verb"
+- assertVisible:
+    id: "tool-call-running-live-read-subject"
+- assertVisible:
+    id: "tool-call-running-live-read-spinner"
 - assertNotVisible:
     id: "agent-turn-traces"
 - takeScreenshot: "turnfold-baseline-ios-running"
@@ -190,3 +212,170 @@ appId: ${APP_ID}
 - assertNotVisible:
     id: "agent-failure-action-context-error"
 - takeScreenshot: "turnfold-baseline-ios-context-failure-handled"
+# A different composer model turns a retryable failure into Switch; tapping it
+# resolves in place and records the selected model.
+- tapOn: "Back|返回"
+- scrollUntilVisible:
+    element:
+      id: "dev-turn-fold-switch-failure"
+    direction: DOWN
+    timeout: 60000
+- tapOn:
+    id: "dev-turn-fold-switch-failure"
+- extendedWaitUntil:
+    visible:
+      id: "agent-failure-switch-error"
+    timeout: 30000
+- waitForAnimationToEnd
+- assertVisible:
+    id: "agent-failure-action-switch-error"
+- takeScreenshot: "turnfold-baseline-ios-switch-failure"
+- tapOn:
+    id: "agent-failure-action-switch-error"
+- waitForAnimationToEnd
+- assertVisible:
+    id: "agent-failure-resolution-switch-error"
+- assertNotVisible:
+    id: "agent-failure-action-switch-error"
+- takeScreenshot: "turnfold-baseline-ios-switch-failure-switched"
+# A tall transcript holds the tapped trace control's place while its turn opens
+# and folds back; the screenshots record the same control position in both states.
+- tapOn: "Back|返回"
+- scrollUntilVisible:
+    element:
+      id: "dev-turn-fold-anchor"
+    direction: DOWN
+    timeout: 60000
+- tapOn:
+    id: "dev-turn-fold-anchor"
+- extendedWaitUntil:
+    visible:
+      id: "agent-turn-traces"
+    timeout: 30000
+- waitForAnimationToEnd
+- takeScreenshot: "turnfold-baseline-ios-anchor"
+- tapOn:
+    id: "agent-turn-traces"
+    index: 0
+- waitForAnimationToEnd
+- takeScreenshot: "turnfold-baseline-ios-anchor-open"
+- tapOn:
+    id: "agent-turn-traces"
+    index: 0
+- waitForAnimationToEnd
+- takeScreenshot: "turnfold-baseline-ios-anchor-folded"
+# Configuration changes sit in the transcript before the answer as durable notices.
+- tapOn: "Back|返回"
+- scrollUntilVisible:
+    element:
+      id: "dev-turn-fold-configuration"
+    direction: DOWN
+    timeout: 60000
+- tapOn:
+    id: "dev-turn-fold-configuration"
+- extendedWaitUntil:
+    visible:
+      id: "agent-configuration-configuration-event"
+    timeout: 30000
+- waitForAnimationToEnd
+- assertVisible:
+    id: "agent-configuration-configuration-event-model"
+- assertVisible:
+    id: "agent-configuration-configuration-event-effort"
+- assertVisible:
+    id: "agent-configuration-configuration-event-permissions"
+- assertVisible:
+    id: "agent-configuration-configuration-event-profile"
+- takeScreenshot: "turnfold-baseline-ios-configuration"
+# AgentWire's request_user_input alias renders the question card and stays visible.
+- tapOn: "Back|返回"
+- scrollUntilVisible:
+    element:
+      id: "dev-turn-fold-question"
+    direction: DOWN
+    timeout: 60000
+    centerElement: true
+- waitForAnimationToEnd
+- tapOn:
+    id: "dev-turn-fold-question"
+- extendedWaitUntil:
+    visible:
+      id: "tool-call-question-request-user-input"
+    timeout: 30000
+- waitForAnimationToEnd
+- assertVisible:
+    id: "ask-user-question-answers"
+- assertVisible:
+    id: "ask-user-question-rule-0"
+- assertVisible:
+    id: "ask-user-question-option-0-0"
+- assertVisible:
+    id: "ask-user-question-option-0-1"
+- assertVisible:
+    id: "ask-user-question-answer-0"
+- assertVisible:
+    id: "ask-user-question-submit"
+- takeScreenshot: "turnfold-baseline-ios-question-alias"
+# A failure resolution shared through session metadata settles the card on this device.
+- tapOn: "Back|返回"
+- scrollUntilVisible:
+    element:
+      id: "dev-turn-fold-shared-failure"
+    direction: DOWN
+    timeout: 60000
+- tapOn:
+    id: "dev-turn-fold-shared-failure"
+- extendedWaitUntil:
+    visible:
+      id: "agent-failure-resolution-shared-failure-error"
+    timeout: 30000
+- waitForAnimationToEnd
+- assertNotVisible:
+    id: "agent-failure-action-shared-failure-error"
+- takeScreenshot: "turnfold-baseline-ios-shared-failure"
+# Standalone compaction shows one activity row with token counts and its summary.
+- tapOn: "Back|返回"
+- scrollUntilVisible:
+    element:
+      id: "dev-turn-fold-compaction"
+    direction: DOWN
+    timeout: 60000
+- tapOn:
+    id: "dev-turn-fold-compaction"
+- extendedWaitUntil:
+    visible:
+      id: "agent-compaction-compaction-event-label"
+    timeout: 30000
+- waitForAnimationToEnd
+- assertVisible:
+    id: "agent-compaction-compaction-event-icon"
+- assertVisible:
+    id: "agent-compaction-compaction-event-subject"
+- assertVisible:
+    id: "turn-summary"
+- takeScreenshot: "turnfold-baseline-ios-compaction"
+# A failure whose opening prompt is outside the loaded window still offers Retry.
+- tapOn: "Back|返回"
+- scrollUntilVisible:
+    element:
+      id: "dev-turn-fold-outside-failure"
+    direction: DOWN
+    timeout: 60000
+- tapOn:
+    id: "dev-turn-fold-outside-failure"
+- extendedWaitUntil:
+    visible:
+      id: "agent-failure-outside-failure-error"
+    timeout: 30000
+- waitForAnimationToEnd
+- assertVisible:
+    id: "agent-failure-action-outside-failure-error"
+- takeScreenshot: "turnfold-baseline-ios-outside-failure"
+- tapOn:
+    id: "agent-failure-action-outside-failure-error"
+- waitForAnimationToEnd
+- assertVisible:
+    id: "agent-failure-resolution-outside-failure-error"
+- assertNotVisible:
+    id: "agent-failure-action-outside-failure-error"
+- takeScreenshot: "turnfold-baseline-ios-outside-failure-retried"

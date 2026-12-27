@@ -13,7 +13,7 @@ import { AgentEvent } from "@/sync/typesRaw";
 import { sync } from '@/sync/sync';
 import * as Clipboard from 'expo-clipboard';
 import { Option } from './markdown/MarkdownView';
-import { useOutboxEntry, storage } from "@/sync/storage";
+import { useOutboxEntry, useSetting, storage } from "@/sync/storage";
 import { Ionicons } from '@expo/vector-icons';
 import { useRouter } from 'expo-router';
 import { encodeFilePathParam } from '@/utils/filePathParam';
@@ -22,15 +22,20 @@ import { MessageHoldOverlay, HoldAnchor } from './MessageHoldOverlay';
 import { captureRef } from 'react-native-view-shot';
 import { codeBlockTouchedRecently } from './markdown/codeSelection';
 import { hapticsLight } from './haptics';
+import { getAvailablePermissionModes } from './modelModeOptions';
+import { getBuiltInProfile } from '@/sync/profileUtils';
 import { Modal } from '@/modal';
+import { compactionNoticeSubject } from '@/utils/compactionNotice';
 import { AttachmentPreviewModal, attachmentIcon, formatAttachmentSize, isImageAttachment } from './AttachmentPreviewModal';
 import {
   failureActionForMessage,
+  failureResolutionFromMetadata,
   getFailureResolution,
   isFailureMessageText,
   setFailureResolution,
   type FailureActionHandlers,
   type FailureResolution,
+  type FailureSwitchTarget,
 } from '@/utils/failureActions';
 
 /**
@@ -59,8 +64,12 @@ export const MessageView = React.memo(function MessageView(props: {
   getMessageById?: (id: string) => Message | null;
   /** The harness has accepted this prompt but its turn has not started yet. */
   queued?: boolean;
-  /** Retry / New chat actions for a legacy session service failure card. */
+  /** Retry / Switch / New chat actions for a legacy session service failure card. */
   failureAction?: FailureActionHandlers;
+  /** Stable failure message identifier for local and shared resolution records. */
+  failureResolutionId?: string;
+  /** The composer's selected model, when a failure may offer to continue there. */
+  failureSwitchTarget?: FailureSwitchTarget | null;
 }) {
   const [hovered, setHovered] = React.useState(false);
   const [hold, setHold] = React.useState<{ text: string; anchor: HoldAnchor; snapshot?: { uri: string; width: number; height: number } } | null>(null);
@@ -124,6 +133,8 @@ export const MessageView = React.memo(function MessageView(props: {
           onLongPressCopy={onLongPressCopy}
           queued={props.queued}
           failureAction={props.failureAction}
+          failureResolutionId={props.failureResolutionId}
+          failureSwitchTarget={props.failureSwitchTarget}
         />
       </View>
       <MessageHoldOverlay
@@ -148,6 +159,8 @@ function RenderBlock(props: {
   onLongPressCopy: (text: string, event: any) => void;
   queued?: boolean;
   failureAction?: FailureActionHandlers;
+  failureResolutionId?: string;
+  failureSwitchTarget?: FailureSwitchTarget | null;
 }): React.ReactElement {
   switch (props.message.kind) {
     case 'user-text':
@@ -173,6 +186,7 @@ function RenderBlock(props: {
         metadata={props.metadata}
         sessionId={props.sessionId}
         getMessageById={props.getMessageById}
+        onLongPressCopy={props.onLongPressCopy}
       />;
 
     case 'agent-event':
@@ -183,6 +197,8 @@ function RenderBlock(props: {
           messageId={props.message.id}
           sessionId={props.sessionId}
           failureAction={props.failureAction}
+          failureResolutionId={props.failureResolutionId}
+          failureSwitchTarget={props.failureSwitchTarget}
         />
       );
 
@@ -393,7 +409,7 @@ function AgentTextBlock(props: {
   // Thinking is private model state. The desktop client does not draw it, and a mobile client
   // must not spend a reader's screen or bandwidth on it; the transcript's status line already
   // says the turn is thinking.
-  if (props.message.isThinking) {
+  if (props.message.isThinking || props.message.text.length === 0) {
     return null;
   }
   if (isHiddenSystemToolResultText(props.message.text)) {
@@ -465,27 +481,46 @@ function AgentEventBlock(props: {
   messageId: string;
   sessionId: string;
   failureAction?: FailureActionHandlers;
+  failureResolutionId?: string;
+  failureSwitchTarget?: FailureSwitchTarget | null;
 }) {
   const { theme } = useUnistyles();
+  const router = useRouter();
+  const profiles = useSetting('profiles');
   const failureText = props.event.type === 'message' && isFailureMessageText(props.event.message)
     ? props.event.message
     : null;
-  const actionKind = failureText !== null ? failureActionForMessage(failureText) : 'retry';
+  const switchTarget = props.failureSwitchTarget ?? null;
+  const failure = props.event.type === 'message' ? props.event.failure : undefined;
+  const resolutionId = props.failureResolutionId ?? props.messageId;
+  const actionKind = failureText !== null
+    ? failureActionForMessage(failureText, failure, switchTarget)
+    : 'retry';
   const [resolution, setResolution] = React.useState<FailureResolution | undefined>(() =>
-    failureText !== null ? getFailureResolution(props.sessionId, props.messageId) : undefined);
+    failureText !== null ? getFailureResolution(props.sessionId, resolutionId) : undefined);
+  const sharedResolution = failureText !== null
+    ? failureResolutionFromMetadata(props.metadata?.failureResolutions?.[resolutionId])
+    : undefined;
+  const activeResolution = resolution ?? sharedResolution;
   const onFailureAction = failureText === null
     ? undefined
     : actionKind === 'retry'
       ? props.failureAction?.onRetry
-      : props.failureAction?.onNewChat;
+      : actionKind === 'switch'
+        ? props.failureAction?.onSwitch
+        : props.failureAction?.onNewChat;
   const motionRef = React.useRef(false);
   const handleFailureAction = React.useCallback(async () => {
-    if (motionRef.current || resolution !== undefined || onFailureAction === undefined) return;
+    if (motionRef.current || activeResolution !== undefined || onFailureAction === undefined) return;
     motionRef.current = true;
     try {
       await onFailureAction();
-      const next: FailureResolution = actionKind === 'retry' ? 'retried' : 'handled';
-      setFailureResolution(props.sessionId, props.messageId, next);
+      const next: FailureResolution = actionKind === 'retry'
+        ? 'retried'
+        : actionKind === 'switch' && switchTarget
+          ? { switchedTo: switchTarget.label }
+          : 'handled';
+      setFailureResolution(props.sessionId, resolutionId, next);
       setResolution(next);
     } catch (error) {
       Modal.alert(
@@ -496,7 +531,7 @@ function AgentEventBlock(props: {
     } finally {
       motionRef.current = false;
     }
-  }, [actionKind, onFailureAction, props.messageId, props.sessionId, resolution]);
+  }, [actionKind, activeResolution, onFailureAction, props.sessionId, resolutionId, switchTarget]);
   // Turn boundaries are grouping data, not rows of their own.
   if (props.event.type === 'ready' || props.event.type === 'turn-start' || props.event.type === 'queue' || props.event.type === 'prompt-state') {
     return null;
@@ -510,12 +545,23 @@ function AgentEventBlock(props: {
   }
   if (props.event.type === 'message') {
     // Session service `Error:` events are the legacy failure card: keep them
-    // distinct and always visible when their turn folds. Retry and New chat
-    // map the official failure-card action; legacy envelopes have no typed
-    // failure kind or resolution, so the action is classified from its text
-    // and a local runtime memory records what the reader did.
+    // distinct and always visible when their turn folds. Typed metadata from
+    // Happy Harness picks Retry, Switch to the composer's model, or New chat;
+    // legacy envelopes fall back to their text. A local persisted record keeps
+    // what the reader did because no resolution envelope is sent back.
     if (failureText !== null) {
-      const actionLabel = actionKind === 'retry' ? t('common.retry') : t('sidebar.newChat');
+      const actionLabel = actionKind === 'retry'
+        ? t('common.retry')
+        : actionKind === 'switch' && switchTarget
+          ? t('session.failureSwitchTo', { model: switchTarget.label })
+          : t('sidebar.newChat');
+      const resolutionText = activeResolution === undefined
+        ? null
+        : activeResolution === 'retried'
+          ? t('session.failureRetried')
+          : activeResolution === 'handled'
+            ? t('session.failureHandled')
+            : t('session.failureSwitched', { model: activeResolution.switchedTo });
       return (
         <View testID={`agent-failure-${props.messageId}`} style={styles.failureCard}>
           <View style={styles.failureHeader}>
@@ -527,12 +573,14 @@ function AgentEventBlock(props: {
             <Text style={styles.failureTitle}>{t('session.failureTitle')}</Text>
           </View>
           <Text selectable style={styles.failureText}>{props.event.message}</Text>
-          {resolution !== undefined ? (
+          {resolutionText !== null ? (
             <View testID={`agent-failure-resolution-${props.messageId}`} style={styles.failureResolution}>
-              <Ionicons name="refresh-outline" size={14} color={theme.colors.textSecondary} />
-              <Text style={styles.failureResolutionText}>
-                {resolution === 'retried' ? t('session.failureRetried') : t('session.failureHandled')}
-              </Text>
+              <Ionicons
+                name={activeResolution === 'retried' || activeResolution === 'handled' ? 'refresh-outline' : 'swap-horizontal-outline'}
+                size={14}
+                color={theme.colors.textSecondary}
+              />
+              <Text style={styles.failureResolutionText}>{resolutionText}</Text>
             </View>
           ) : onFailureAction !== undefined ? (
             <Pressable
@@ -552,6 +600,103 @@ function AgentEventBlock(props: {
       <View style={styles.agentEventContainer}>
         <Text style={styles.agentEventText}>{props.event.message}</Text>
       </View>
+    );
+  }
+  if (props.event.type === 'configuration') {
+    const permissionModes = getAvailablePermissionModes(props.metadata?.flavor, props.metadata, t);
+    const permissionLabel = (value: string) =>
+      permissionModes.find((option) => option.key === value)?.name ?? value;
+    const profileLabel = (value: string) => {
+      if (!value) return t('agentInput.profile.none');
+      const profile = profiles.find((candidate) => candidate.id === value) ?? getBuiltInProfile(value);
+      return profile?.name ?? value;
+    };
+    return (
+      <View testID={`agent-configuration-${props.messageId}`} style={styles.agentEventContainer}>
+        {props.event.changes.map((change, index) => {
+          const before = change.before ?? '';
+          const after = change.after ?? '';
+          const text = change.field === 'model'
+            ? t('session.configuration.model', { before, after })
+            : change.field === 'effort'
+              ? t('session.configuration.effort', { before, after })
+              : change.field === 'permissions'
+                ? t('session.configuration.permissions', {
+                    before: permissionLabel(before),
+                    after: permissionLabel(after),
+                  })
+                : change.field === 'profile'
+                  ? t('session.configuration.profile', {
+                      before: profileLabel(before),
+                      after: profileLabel(after),
+                    })
+                  : `${before} → ${after}`;
+          return (
+            <Text
+              key={`${change.field}-${index}`}
+              testID={`agent-configuration-${props.messageId}-${change.field}`}
+              style={styles.agentEventText}
+            >
+              {text}
+            </Text>
+          );
+        })}
+      </View>
+    );
+  }
+  if (props.event.type === 'compaction') {
+    const ev = props.event;
+    const failed = ev.status === 'failed';
+    const label = ev.status === 'running'
+      ? t('session.compaction.running')
+      : ev.status === 'completed'
+        ? t('session.compaction.completed')
+        : ev.status === 'cancelled'
+          ? t('session.compaction.cancelled')
+          : t('session.compaction.failed');
+    const subject = compactionNoticeSubject(ev);
+    const subjectText = subject === null
+      ? null
+      : subject.kind === 'range'
+        ? t('session.compaction.tokenRange', { before: subject.before, after: subject.after })
+        : subject.kind === 'from'
+          ? t('session.compaction.fromTokens', { tokens: subject.before })
+          : t('session.compaction.toTokens', { tokens: subject.after });
+    const ink = failed ? theme.colors.box.error.text : theme.colors.textSecondary;
+    return (
+      <Pressable
+        testID={`agent-compaction-${props.messageId}`}
+        onPress={() => {
+          router.push(`/session/${props.sessionId}/message/${props.messageId}`);
+        }}
+        accessibilityRole="button"
+        style={({ pressed }) => [styles.compactionRow, pressed && { opacity: 0.7 }]}
+      >
+        <View testID={`agent-compaction-${props.messageId}-icon`} style={styles.compactionIcon}>
+          <Ionicons
+            name={failed ? 'alert-circle-outline' : 'funnel-outline'}
+            size={16}
+            color={ink}
+          />
+        </View>
+        <View style={styles.compactionBody}>
+          <View style={styles.compactionHeadline}>
+            <Text testID={`agent-compaction-${props.messageId}-label`} style={[styles.compactionVerb, { color: ink }]}>
+              {label}
+            </Text>
+            {subjectText !== null ? (
+              <Text testID={`agent-compaction-${props.messageId}-subject`} style={[styles.compactionSubject, { color: ink }]}>
+                {subjectText}
+              </Text>
+            ) : null}
+          </View>
+          {failed && ev.failureReason ? (
+            <Text testID={`agent-compaction-${props.messageId}-failure`} style={styles.compactionFailure}>
+              {ev.failureReason}
+            </Text>
+          ) : null}
+        </View>
+      </Pressable>
     );
   }
   if (props.event.type === 'safeguard') {
@@ -606,6 +751,7 @@ function ToolCallBlock(props: {
   metadata: Metadata | null;
   sessionId: string;
   getMessageById?: (id: string) => Message | null;
+  onLongPressCopy?: (text: string, event: any) => void;
 }) {
   if (!props.message.tool) {
     return null;
@@ -618,6 +764,7 @@ function ToolCallBlock(props: {
         messages={props.message.children}
         sessionId={props.sessionId}
         messageId={props.message.id}
+        onLongPressCopy={props.onLongPressCopy}
       />
     </View>
   );
@@ -817,6 +964,49 @@ const styles = StyleSheet.create((theme) => ({
     marginTop: 4,
     textAlign: 'center',
     opacity: 0.75,
+  },
+  compactionRow: {
+    marginLeft: 16,
+    marginRight: (Platform.OS === 'web' || Platform.OS === 'macos') ? 50 : 16,
+    marginVertical: 4,
+    flexDirection: 'row',
+    alignItems: 'flex-start',
+    gap: 8,
+  },
+  compactionIcon: {
+    width: 20,
+    height: 20,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  compactionBody: {
+    flex: 1,
+    minHeight: 20,
+    justifyContent: 'center',
+  },
+  compactionHeadline: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    alignItems: 'baseline',
+    columnGap: 6,
+  },
+  compactionVerb: {
+    fontSize: 14,
+    lineHeight: 20,
+    ...Typography.ui('medium'),
+  },
+  compactionSubject: {
+    fontSize: 14,
+    lineHeight: 20,
+    flexShrink: 1,
+    ...Typography.ui('regular'),
+  },
+  compactionFailure: {
+    color: theme.colors.box.error.text,
+    fontSize: 12,
+    lineHeight: 17,
+    marginTop: 2,
+    ...Typography.ui('regular'),
   },
   toolContainer: {
     marginLeft: 8,

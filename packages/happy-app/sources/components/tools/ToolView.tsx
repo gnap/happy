@@ -1,7 +1,8 @@
 import * as React from 'react';
-import { Text, View, TouchableOpacity, ActivityIndicator } from 'react-native';
+import { Text, View, TouchableOpacity, ActivityIndicator, useWindowDimensions } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { Ionicons, Octicons } from '@expo/vector-icons';
+import { Image } from 'expo-image';
 import { getToolViewComponent } from './views/_all';
 import { Message, ToolCall } from '@/sync/typesMessage';
 import { CodeView } from '../CodeView';
@@ -9,6 +10,8 @@ import { ToolSectionView } from './ToolSectionView';
 import { useElapsedTime } from '@/hooks/useElapsedTime';
 import { ToolError } from './ToolError';
 import { knownTools } from '@/components/tools/knownTools';
+import { formatToolActivityCount, humanizeToolActivityName, toolActivityMono, toolActivityStats, toolActivityStillGlyph, toolActivityVerbKey, toolActivityWaitSubject } from './toolActivity';
+import { parseViewImagePayload } from './views/viewImagePayload';
 import { Metadata } from '@/sync/storageTypes';
 import { useRouter } from 'expo-router';
 import { PermissionFooter } from './PermissionFooter';
@@ -30,12 +33,15 @@ interface ToolViewProps {
     sessionId?: string;
     messageId?: string;
     compact?: boolean;
+    /** Hold-to-copy from the transcript row, mirroring the official client's tool-row long press. */
+    onLongPressCopy?: (text: string, event: any) => void;
 }
 
 export const ToolView = ((props: ToolViewProps) => {
     const { tool, onPress, sessionId, messageId, compact } = props;
     const router = useRouter();
     const { theme } = useUnistyles();
+    const { width: screenWidth } = useWindowDimensions();
     const session = useSession(sessionId ?? '');
 
     // Create default onPress handler for navigation
@@ -142,9 +148,59 @@ export const ToolView = ((props: ToolViewProps) => {
     // tool's own screen behind a press. A pending approval and the question
     // form keep their own surface because they are asking, not reporting.
     const pendingApproval = tool.permission?.status === 'pending';
-    const isQuestion = tool.name === 'AskUserQuestion' || tool.name === 'request_user_input';
+    const isQuestion = tool.name === 'AskUserQuestion'
+        || tool.name === 'request_user_input'
+        || tool.name === 'ask_user_question';
     const isAttachment = tool.name === 'file';
     const isCompact = !pendingApproval && !isQuestion && !isAttachment;
+    const isToolUseError = tool.state === 'error' && !!tool.result && parseToolUseError(tool.result).isToolUseError;
+    const compactStopped = isCompact && (
+        isToolUseError
+        || tool.permission?.status === 'denied'
+        || tool.permission?.status === 'canceled'
+    );
+    const verbKey = isCompact
+        ? toolActivityVerbKey(tool.name, tool.state, { stopped: compactStopped })
+        : null;
+    const explicitToolLabel = tool.title?.trim() || tool.description?.trim() || argTitle || argDescription;
+    const hasExplicitToolLabel = !!explicitToolLabel
+        && explicitToolLabel.trim().toLowerCase() !== tool.name.toLowerCase()
+        && explicitToolLabel.trim().toLowerCase() !== humanizeToolActivityName(tool.name).toLowerCase();
+    const genericToolVerb = isCompact
+        && !isForeignPermission
+        && !knownTool
+        && !tool.name.startsWith('mcp__')
+        && (verbKey === 'tools.activity.used' || verbKey === 'tools.activity.tool')
+        ? humanizeToolActivityName(tool.name)
+        : null;
+    const activityVerb = isCompact && !isForeignPermission && verbKey
+        ? (genericToolVerb ?? t(verbKey))
+        : null;
+    const activityMono = toolActivityMono(tool.name);
+    const activityStats = isCompact ? toolActivityStats(tool) : {};
+    const partTestID = (part: string) => rowTestID ? `${rowTestID}-${part}` : undefined;
+    const waitSubject = isCompact ? toolActivityWaitSubject(tool) : null;
+    const spawnTool = /^(task|agent|create_agent|spawn_agent|create_subtask)$/.test(tool.name.toLowerCase());
+    const fallbackSubject = description ?? toolTitle;
+    const unknownToolSubject = isCompact
+        && !isForeignPermission
+        && !knownTool
+        && !tool.name.startsWith('mcp__')
+        && !hasExplicitToolLabel
+        && !genericToolVerb
+        ? humanizeToolActivityName(tool.name)
+        : null;
+    const compactSubject = waitSubject ?? (genericToolVerb
+        ? (hasExplicitToolLabel ? fallbackSubject : '')
+        : (unknownToolSubject ?? (spawnTool ? (toolTitle || description || '') : fallbackSubject)));
+    const compactAccessibilityLabel = isCompact
+        ? [
+            activityVerb,
+            compactSubject,
+            activityStats.added !== undefined ? `+${formatToolActivityCount(activityStats.added)}` : null,
+            activityStats.deleted !== undefined ? `−${formatToolActivityCount(activityStats.deleted)}` : null,
+        ].filter((value): value is string => value !== null && value.length > 0).join(' ')
+        : undefined;
 
     // Special handling for CodexBash to determine icon based on parsed_cmd
     if (tool.name === 'CodexBash' && tool.input?.parsed_cmd && Array.isArray(tool.input.parsed_cmd) && tool.input.parsed_cmd.length > 0) {
@@ -169,16 +225,11 @@ export const ToolView = ((props: ToolViewProps) => {
 
     let statusIcon = null;
 
-    let isToolUseError = false;
-    if (tool.state === 'error' && tool.result && parseToolUseError(tool.result).isToolUseError) {
-        isToolUseError = true;
-    }
-
     // A question that was answered has its answer in `result.answers`, and its own view already
     // shows it. If the card later reads as canceled/error (a restart racing the answer), the
     // result object must not also be shown as a failure line — `String(object)` is the
     // "[object Object]" that tells the reader nothing.
-    const answeredQuestion = tool.name === 'AskUserQuestion' && askUserQuestionAnswers(tool.result) !== null;
+    const answeredQuestion = isQuestion && askUserQuestionAnswers(tool.result) !== null;
     const errorText = tool.state === 'error' ? toolErrorMessage(tool.result) : null;
 
     // Check permission status first for denied/canceled states
@@ -205,14 +256,69 @@ export const ToolView = ((props: ToolViewProps) => {
         }
     }
 
+    const compactFailed = isCompact && (tool.state === 'error' || compactStopped);
+    const compactStillGlyph = isCompact && toolActivityStillGlyph(tool.name) === 'clock';
+    const compactGlyph = isCompact && tool.state === 'running' && !compactStillGlyph
+        ? (
+            <View testID={partTestID('spinner')} style={styles.compactSpinner}>
+                <ActivityIndicator
+                    size="small"
+                    color={theme.colors.textSecondary}
+                    style={{ transform: [{ scaleX: 0.6 }, { scaleY: 0.6 }] }}
+                />
+            </View>
+        )
+        : compactFailed
+            ? (
+                <Ionicons
+                    testID={partTestID('status-glyph')}
+                    name={compactStopped ? 'remove-circle-outline' : 'alert-circle-outline'}
+                    size={18}
+                    color={compactStopped ? theme.colors.textSecondary : theme.colors.warning}
+                />
+            )
+            : compactStillGlyph
+                ? (
+                    <Ionicons
+                        testID={partTestID('still-glyph')}
+                        name="time-outline"
+                        size={18}
+                        color={theme.colors.textSecondary}
+                    />
+                )
+                : icon;
+
     const headerBody = (
         <View style={isCompact ? styles.compactHeaderLeft : styles.headerLeft}>
             <View style={isCompact ? styles.compactIconContainer : styles.iconContainer}>
-                {icon}
+                {compactGlyph}
             </View>
             <View style={styles.titleContainer}>
                 {isCompact ? (
-                    <Text style={styles.activityLabel} numberOfLines={1}>{description ?? toolTitle}</Text>
+                    <View style={styles.activityLine}>
+                        {activityVerb !== null ? (
+                            <Text testID={partTestID('verb')} style={styles.activityVerb} numberOfLines={1}>
+                                {activityVerb}
+                            </Text>
+                        ) : null}
+                        <Text
+                            testID={partTestID('subject')}
+                            style={[styles.activityLabel, activityMono && styles.activityMono]}
+                            numberOfLines={1}
+                        >
+                            {compactSubject}
+                        </Text>
+                        {activityStats.added !== undefined ? (
+                            <Text testID={partTestID('added')} style={styles.activityAdded} numberOfLines={1}>
+                                +{formatToolActivityCount(activityStats.added)}
+                            </Text>
+                        ) : null}
+                        {activityStats.deleted !== undefined ? (
+                            <Text testID={partTestID('deleted')} style={styles.activityDeleted} numberOfLines={1}>
+                                −{formatToolActivityCount(activityStats.deleted)}
+                            </Text>
+                        ) : null}
+                    </View>
                 ) : (
                     <>
                         <Text style={styles.toolName} numberOfLines={1}>{toolTitle}{status ? <Text style={styles.status}>{` ${status}`}</Text> : null}</Text>
@@ -224,12 +330,12 @@ export const ToolView = ((props: ToolViewProps) => {
                     </>
                 )}
             </View>
-            {tool.state === 'running' && (
+            {!isCompact && tool.state === 'running' && (
                 <View style={styles.elapsedContainer}>
                     <ElapsedView from={tool.createdAt} />
                 </View>
             )}
-            {statusIcon}
+            {!isCompact ? statusIcon : null}
         </View>
     );
 
@@ -240,6 +346,10 @@ export const ToolView = ((props: ToolViewProps) => {
                     testID={rowTestID}
                     style={isCompact ? styles.compactHeader : styles.header}
                     onPress={handlePress}
+                    onLongPress={isCompact && props.onLongPressCopy && compactSubject.length > 0
+                        ? (event) => props.onLongPressCopy!(compactSubject, event)
+                        : undefined}
+                    accessibilityLabel={compactAccessibilityLabel}
                     activeOpacity={isCompact ? 0.6 : 0.8}
                 >
                     {headerBody}
@@ -255,7 +365,25 @@ export const ToolView = ((props: ToolViewProps) => {
                 // A compact row is its label; its detail lives on the tool's
                 // own screen, which pressing the row opens.
                 if (isCompact) {
-                    return null;
+                    const image = parseViewImagePayload(tool.input, tool.result);
+                    if (!image.data) {
+                        return null;
+                    }
+                    const imageWidth = Math.min(320, Math.max(140, screenWidth - 96));
+                    return (
+                        <View
+                            testID={partTestID('image-preview')}
+                            style={[styles.compactImagePreview, { backgroundColor: theme.colors.surfaceHigh }]}
+                        >
+                            <Image
+                                testID={partTestID('image-preview-image')}
+                                source={{ uri: `data:${image.mimeType ?? 'image/png'};base64,${image.data}` }}
+                                style={{ width: imageWidth, height: 180, borderRadius: 8 }}
+                                contentFit="contain"
+                                accessibilityLabel={image.path ?? t('tools.fullView.file')}
+                            />
+                        </View>
+                    );
                 }
 
                 if (isForeignPermission) {
@@ -290,11 +418,15 @@ export const ToolView = ((props: ToolViewProps) => {
                     // answer (a countdown), not a list of child calls. A card that hid it would
                     // leave the reader with a title and no idea when anything happens.
                     const drawsOwnContent = tool.name === 'AskUserQuestion'
+                        || tool.name === 'request_user_input'
+                        || tool.name === 'ask_user_question'
                         || tool.name === 'ListAgents'
                         || tool.name === 'ScheduleWakeup'
                         || tool.name === 'CronCreate'
                         || tool.name === 'Monitor';
-                    if (!hasChildren && !drawsOwnContent && tool.state !== 'error') {
+                    // A pending permission shows what the reader is deciding on (official
+                    // awaitingDecision body = full.inputOnly), even when the call has no output yet.
+                    if (!hasChildren && !drawsOwnContent && tool.state !== 'error' && tool.permission?.status !== 'pending') {
                         return null;
                     }
                     return (
@@ -343,7 +475,7 @@ export const ToolView = ((props: ToolViewProps) => {
 
             {/* Permission footer - always renders when permission exists to maintain consistent height */}
             {/* AskUserQuestion has its own Submit button UI - no permission footer needed */}
-            {tool.permission && sessionId && tool.name !== 'AskUserQuestion' && (
+            {tool.permission && sessionId && tool.name !== 'AskUserQuestion' && tool.name !== 'request_user_input' && tool.name !== 'ask_user_question' && (
                 <PermissionFooter permission={tool.permission} sessionId={sessionId} toolName={tool.name} toolInput={tool.input} metadata={props.metadata} />
             )}
         </View>
@@ -394,12 +526,59 @@ const styles = StyleSheet.create((theme) => ({
         alignItems: 'center',
         justifyContent: 'center',
     },
-    activityLabel: {
+    compactImagePreview: {
+        marginTop: 6,
+        marginLeft: 28,
+        marginRight: 8,
+        padding: 6,
+        borderRadius: 10,
+        alignItems: 'flex-start',
+        overflow: 'hidden',
+    },
+    compactSpinner: {
+        width: 20,
+        height: 20,
+        alignItems: 'center',
+        justifyContent: 'center',
+    },
+    activityLine: {
+        flexDirection: 'row',
+        alignItems: 'center',
+        gap: 6,
         flex: 1,
+        minWidth: 0,
+    },
+    activityVerb: {
+        flexShrink: 0,
+        fontSize: 15,
+        lineHeight: 20,
+        color: theme.colors.textSecondary,
+        ...Typography.ui('medium'),
+    },
+    activityLabel: {
+        flexShrink: 1,
         fontSize: 15,
         lineHeight: 20,
         color: theme.colors.textSecondary,
         ...Typography.ui('regular'),
+    },
+    activityMono: {
+        fontSize: 14,
+        ...Typography.mono('regular'),
+    },
+    activityAdded: {
+        flexShrink: 0,
+        fontSize: 12,
+        lineHeight: 20,
+        color: theme.colors.gitAddedText,
+        ...Typography.mono('regular'),
+    },
+    activityDeleted: {
+        flexShrink: 0,
+        fontSize: 12,
+        lineHeight: 20,
+        color: theme.colors.gitRemovedText,
+        ...Typography.mono('regular'),
     },
     header: {
         flexDirection: 'row',

@@ -1,0 +1,159 @@
+appId: ${APP_ID}
+---
+- stopApp
+- launchApp:
+    stopApp: true
+- extendedWaitUntil:
+    visible:
+      id: "home-settings"
+    timeout: 120000
+- tapOn:
+    id: "home-settings"
+- scrollUntilVisible:
+    element:
+      id: "settings-developer-tools"
+    direction: DOWN
+    timeout: 60000
+- tapOn:
+    id: "settings-developer-tools"
+- scrollUntilVisible:
+    element:
+      id: "dev-tools2"
+    direction: DOWN
+    timeout: 60000
+- tapOn:
+    id: "dev-tools2"
+- extendedWaitUntil:
+    visible:
+      id: "tool-views-demo"
+    timeout: 30000
+- scrollUntilVisible:
+    element:
+      id: "tool-call-codex-image-1"
+    direction: DOWN
+    timeout: 60000
+- waitForAnimationToEnd
+- assertVisible:
+    id: "tool-call-codex-image-1-image-preview"
+- takeScreenshot: "tool-views-image-preview"
+- scrollUntilVisible:
+    element:
+      id: "dev-tool-activity-verbs"
+    direction: UP
+    timeout: 60000
+    centerElement: true
+- waitForAnimationToEnd
+- tapOn:
+    id: "dev-tool-activity-verbs"
+- extendedWaitUntil:
+    visible:
+      id: "tool-call-activity-wait"
+    timeout: 30000
+- waitForAnimationToEnd
+- assertVisible:
+    id: "tool-call-activity-wait-verb"
+- assertVisible:
+    id: "tool-call-activity-wait-still-glyph"
+- assertNotVisible:
+    id: "tool-call-activity-wait-spinner"
+- takeScreenshot: "tool-views-activity-verbs"
+- scrollUntilVisible:
+    element:
+      id: "tool-call-activity-typed-verb"
+    direction: DOWN
+    timeout: 60000
+    centerElement: true
+- assertVisible:
+    id: "tool-call-activity-typed-verb"
+- scrollUntilVisible:
+    element:
+      id: "tool-call-activity-searched-verb"
+    direction: DOWN
+    timeout: 60000
+    centerElement: true
+- assertVisible:
+    id: "tool-call-activity-searched-verb"
+- scrollUntilVisible:
+    element:
+      id: "tool-call-activity-fetched-verb"
+    direction: DOWN
+    timeout: 60000
+    centerElement: true
+- assertVisible:
+    id: "tool-call-activity-fetched-verb"
+- scrollUntilVisible:
+    element:
+      id: "tool-call-activity-stopped-verb"
+    direction: DOWN
+    timeout: 60000
+    centerElement: true
+- assertVisible:
+    id: "tool-call-activity-stopped-verb"
+- assertVisible:
+    id: "tool-call-activity-stopped-status-glyph"
+- scrollUntilVisible:
+    element:
+      id: "tool-call-activity-spawn-verb"
+    direction: DOWN
+    timeout: 60000
+    centerElement: true
+- assertVisible:
+    id: "tool-call-activity-spawn-verb"
+- assertVisible: "Explore the cache"
+- scrollUntilVisible:
+    element:
+      id: "tool-call-activity-create-task-verb"
+    direction: DOWN
+    timeout: 60000
+    centerElement: true
+- assertVisible:
+    id: "tool-call-activity-create-task-verb"
+- scrollUntilVisible:
+    element:
+      id: "tool-call-activity-list-tasks-subject"
+    direction: DOWN
+    timeout: 60000
+    centerElement: true
+- assertVisible:
+    id: "tool-call-activity-list-tasks-subject"
+- scrollUntilVisible:
+    element:
+      id: "tool-call-activity-image-image-preview"
+    direction: DOWN
+    timeout: 60000
+    centerElement: true
+- assertVisible:
+    id: "tool-call-activity-image-image-preview"
+- takeScreenshot: "tool-views-activity-image-preview"
+- scrollUntilVisible:
+    element:
+      id: "tool-call-activity-unknown-verb"
+    direction: DOWN
+    timeout: 60000
+    centerElement: true
+- assertVisible:
+    id: "tool-call-activity-unknown-verb"
+- takeScreenshot: "tool-views-activity-verbs-lower"
+- scrollUntilVisible:
+    element:
+      id: "dev-tool-filter-permissions"
+    direction: UP
+    timeout: 60000
+    centerElement: true
+- waitForAnimationToEnd
+- tapOn:
+    id: "dev-tool-filter-permissions"
+- scrollUntilVisible:
+    element:
+      id: "permission-approve-everything-plan-perm"
+    direction: DOWN
+    timeout: 60000
+- assertVisible:
+    id: "permission-approve-plan-perm"
+- assertVisible:
+    id: "permission-approve-all-edits-plan-perm"
+- assertVisible:
+    id: "permission-approve-everything-plan-perm"
+- assertVisible:
+    id: "exit-plan-view"
+- takeScreenshot: "exit-plan-permissions"

@@ -1,5 +1,5 @@
 import * as React from 'react';
-import { useSessionMessages } from "@/sync/storage";
+import { useLocalSetting, useSessionMessages } from "@/sync/storage";
 import { log } from "@/log";
 import { ActivityIndicator, FlatList, Keyboard, NativeScrollEvent, NativeSyntheticEvent, Platform, Pressable, Text, View } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
@@ -23,15 +23,22 @@ import { TurnSummary } from './TurnSummary';
 import { LiveTurnSummary } from './LiveTurnSummary';
 import { AgentTurnRow } from './AgentTurnRow';
 import { TraceToggle } from './TraceToggle';
+import { DisclosureAnchorContext, type DisclosureAnchor } from './disclosureAnchor';
 import { usageTotalTokens } from '@/utils/tokenCount';
 import { formatToolSectionDuration, toolSectionDurationMs, toolSectionKinds } from '@/utils/toolSectionSummary';
+import { keepsClosedToolResult } from '@/utils/turnFoldPolicy';
+import { toolSectionVerbKey } from './tools/toolActivity';
 import { t } from '@/text';
 import { Typography } from '@/constants/Typography';
 import { useRouter } from 'expo-router';
 import {
     failureActionForMessage,
+    failureSwitchTargetForSession,
     isFailureMessageText,
     newChatParams,
+    retryFailedTurn,
+    switchAndContinue,
+    shareFailureResolution,
     type FailureActionContext,
 } from '@/utils/failureActions';
 
@@ -146,7 +153,11 @@ const ToolRun = React.memo(function ToolRun(props: {
     const summary = React.useMemo(() => {
         if (!props.grouped || props.live || props.messages.length < 2) return null;
         const { kinds, rest } = toolSectionKinds(ordered.map((message) => message.tool.name));
-        const parts = kinds.map(({ name, count }) => count > 1 ? `${name} ${count}` : name);
+        const kindLabel = (name: string) => {
+            const key = toolSectionVerbKey(name);
+            return key ? t(key) : name;
+        };
+        const parts = kinds.map(({ name, count }) => count > 1 ? `${kindLabel(name)} ${count}` : kindLabel(name));
         if (rest > 0) parts.push(t('session.toolSectionMore', { count: rest }));
         const duration = formatToolSectionDuration(toolSectionDurationMs(ordered.map((message) => ({
             createdAt: message.createdAt,
@@ -305,9 +316,12 @@ export const ChatList = React.memo((props: {
     session: Session;
     onScrollOffset?: (offset: number) => void;
     topExtra?: number;
+    /** The composer's selected model; a failure card offers Switch when it differs. */
+    modelMode?: { key: string; name: string } | null;
     /** Test/owner overrides for failure-card actions; defaults act on this session. */
     onFailureRetry?: (failure: FailureActionContext) => void | Promise<void>;
-    onFailureNewChat?: (failure: FailureActionContext) => void;
+    onFailureSwitch?: (failure: FailureActionContext) => void | Promise<void>;
+    onFailureNewChat?: (failure: FailureActionContext) => void | Promise<void>;
 }) => {
     const { messages, hasOlderMessages, isLoadingOlder, isFetching, olderError, olderPaused } = useSessionMessages(props.session.id);
     // The durable session state can still say thinking while the machine is replacing the
@@ -315,28 +329,84 @@ export const ChatList = React.memo((props: {
     // the old process's flag while it is restarting.
     const status = useSessionStatus(props.session);
     const router = useRouter();
-    const retryFailure = React.useCallback(async (failure: FailureActionContext) => {
-        if (props.onFailureRetry) {
-            await props.onFailureRetry(failure);
-            return;
-        }
-        const prompt = failure.prompt;
+    const failureSwitchTarget = React.useMemo(
+        () => failureSwitchTargetForSession({ metadata: props.session.metadata }, props.modelMode),
+        [props.session.metadata, props.modelMode],
+    );
+    const resendFailurePrompt = React.useCallback(async (
+        prompt: FailureActionContext['prompt'],
+        resolution?: { messageId: string; action: 'retried' | 'switched'; model?: string },
+    ) => {
         if (!prompt) return;
-        // Legacy session protocol has no retryFailedTurn RPC: retry by sending
-        // the failed turn's opening prompt again, with its attachments.
+        // Legacy session protocol has no retryFailedTurn/switchAndContinue RPC: both actions send
+        // the failed turn's opening prompt again, with its attachments, using the session's
+        // current composer model. A switch therefore has to happen before the prompt is sent.
+        // The CLI records the failure-card action into shared session metadata so other devices
+        // show the same Retried / Switched resolution.
         await sync.sendMessage(
             props.session.id,
             prompt.text,
             prompt.displayText,
             undefined,
             prompt.files && prompt.files.length > 0 ? prompt.files : undefined,
+            resolution ? { failureResolution: resolution } : undefined,
         );
-    }, [props.onFailureRetry, props.session.id]);
-    const newChatFailure = React.useCallback((failure: FailureActionContext) => {
-        if (props.onFailureNewChat) {
-            props.onFailureNewChat(failure);
+    }, [props.session.id]);
+    const retryFailure = React.useCallback(async (failure: FailureActionContext) => {
+        if (props.onFailureRetry) {
+            await props.onFailureRetry(failure);
             return;
         }
+        const messageId = failure.resolutionId ?? failure.messageId;
+        // Prefer the session's retry RPC (continues the failed turn without a second user
+        // bubble); older machines fall back to resending the opening prompt.
+        const retried = await retryFailedTurn(
+            (sessionId, method, params) => sync.sessionRpc<unknown, unknown>(sessionId, method, params),
+            props.session.id,
+            messageId,
+        );
+        if (retried) return;
+        await resendFailurePrompt(failure.prompt, { messageId, action: 'retried' });
+    }, [props.onFailureRetry, props.session.id, resendFailurePrompt]);
+    const switchFailure = React.useCallback(async (failure: FailureActionContext) => {
+        if (props.onFailureSwitch) {
+            await props.onFailureSwitch(failure);
+            return;
+        }
+        const messageId = failure.resolutionId ?? failure.messageId;
+        const target = failure.switchTarget;
+        // Prefer the session's switch RPC: it changes the CLI's current model and continues the
+        // original turn without another user bubble. Older machines fall back to resending the
+        // prompt with the current composer model and a shared resolution hint.
+        if (target) {
+            const switched = await switchAndContinue(
+                (sessionId, method, params) => sync.sessionRpc<unknown, unknown>(sessionId, method, params),
+                props.session.id,
+                messageId,
+                target,
+            );
+            if (switched) return;
+        }
+        const model = target?.label;
+        await resendFailurePrompt(failure.prompt, {
+            messageId,
+            action: 'switched',
+            ...(model ? { model } : {}),
+        });
+    }, [props.onFailureSwitch, props.session.id, resendFailurePrompt]);
+    const newChatFailure = React.useCallback(async (failure: FailureActionContext) => {
+        if (props.onFailureNewChat) {
+            await props.onFailureNewChat(failure);
+            return;
+        }
+        const messageId = failure.resolutionId ?? failure.messageId;
+        // New chat leaves this session, so the action never sends a prompt there. Tell the
+        // session process directly so other devices see the card as Handled.
+        void shareFailureResolution(
+            (sessionId, method, params) => sync.sessionRpc<unknown, unknown>(sessionId, method, params),
+            props.session.id,
+            { messageId, action: 'handled' },
+        );
         const prompt = failure.prompt;
         router.push({
             pathname: '/new',
@@ -346,7 +416,7 @@ export const ChatList = React.memo((props: {
                 path: props.session.metadata?.path,
             }),
         });
-    }, [props.onFailureNewChat, props.session.metadata, router]);
+    }, [props.onFailureNewChat, props.session.id, props.session.metadata, router]);
     return (
         <ChatListInternal
             metadata={props.session.metadata}
@@ -363,7 +433,9 @@ export const ChatList = React.memo((props: {
             onScrollOffset={props.onScrollOffset}
             topExtra={props.topExtra}
             onFailureRetry={retryFailure}
+            onFailureSwitch={switchFailure}
             onFailureNewChat={newChatFailure}
+            failureSwitchTarget={failureSwitchTarget}
         />
     );
 });
@@ -383,12 +455,18 @@ const ChatListInternal = React.memo((props: {
     onScrollOffset?: (offset: number) => void,
     topExtra?: number,
     onFailureRetry?: (failure: FailureActionContext) => void | Promise<void>,
-    onFailureNewChat?: (failure: FailureActionContext) => void,
+    onFailureSwitch?: (failure: FailureActionContext) => void | Promise<void>,
+    onFailureNewChat?: (failure: FailureActionContext) => void | Promise<void>,
+    failureSwitchTarget?: ReturnType<typeof failureSwitchTargetForSession>,
 }) => {
     useChatFrameProbe(props.sessionId);
+    const groupToolCalls = useLocalSetting('groupToolCalls');
     const { theme } = useUnistyles();
     const composerInset = React.useContext(ComposerInsetContext);
     const flatListRef = useRef<FlatList<ChatRow>>(null);
+    /** The last reported scroll offset, used to hold a disclosure in place. */
+    const scrollOffsetRef = useRef(0);
+    const pendingDisclosureAnchorRef = useRef<{ node: unknown; top: number } | null>(null);
     /**
      * Settled turns whose traces the reader chose to show. Settled turns hide
      * their tool rows by default, as desktop does; this set is the exception.
@@ -416,6 +494,12 @@ const ChatListInternal = React.memo((props: {
      */
     const followNewestRef = useRef(true);
     const [awayFromLatest, setAwayFromLatest] = React.useState(false);
+    const holdDisclosurePlace = React.useCallback<DisclosureAnchor>((node, top) => {
+        pendingDisclosureAnchorRef.current = { node, top };
+        // A disclosure the reader opened or folded is their place in the
+        // transcript, not a request to follow the newest row again.
+        followNewestRef.current = false;
+    }, []);
     const prevMessagesLengthRef = useRef(props.messages.length);
     /**
      * Whether the keyboard is up. A new message triggers a scroll to the newest row; doing that
@@ -558,8 +642,20 @@ const ChatListInternal = React.memo((props: {
             independentTurnStarts.push(turnStartIndex);
         }
         const anchorIndices = [...userIndices, ...independentTurnStarts].sort((a, b) => a - b);
+        /**
+         * A loaded window can start mid-turn: older tool entries have no prompt
+         * anchor above them because the prompt fell outside the page. Give that
+         * tail a synthetic anchor at the end so its turn-end marker still folds
+         * and reports the work, with the last step standing when no answer was
+         * loaded. It is intentionally not a user prompt: no bubble is drawn.
+         */
+        const ORPHAN_TURN_ID = 'orphan-turn';
+        if (clustered.length > 0 && (anchorIndices.length === 0 || anchorIndices[anchorIndices.length - 1] < clustered.length - 1)) {
+            anchorIndices.push(clustered.length);
+        }
         /** The origin a turn's identity row marks: an injected start, or a peer/cron user turn. */
-        const anchorOriginOf = (node: ChatRowNode): string | undefined => {
+        const anchorOriginOf = (node: ChatRowNode | undefined): string | undefined => {
+            if (!node) return undefined;
             if (node.kind === 'agent-event' && node.event.type === 'turn-start') {
                 return node.event.origin;
             }
@@ -568,7 +664,8 @@ const ChatListInternal = React.memo((props: {
             }
             return undefined;
         };
-        const anchorKeyOf = (node: ChatRowNode, index: number): string => {
+        const anchorKeyOf = (node: ChatRowNode | undefined, index: number): string => {
+            if (!node || index === clustered.length) return ORPHAN_TURN_ID;
             if (node.kind === 'user-text') return node.id;
             if (node.kind === 'agent-event' && node.event.type === 'turn-start') {
                 return node.event.turn || node.id;
@@ -606,6 +703,8 @@ const ChatListInternal = React.memo((props: {
             anchorId: string;
             header?: AgentTurnRowNode;
             trace?: TraceRow;
+            /** iOS closed: place the trace directly above the final answer/last step anchor. */
+            traceAfterId?: string;
         };
         const chromeByTurn = new Map<string, TurnChrome>();
         const failurePrompts = new Map<string, Extract<Message, { kind: 'user-text' }> | null>();
@@ -617,9 +716,10 @@ const ChatListInternal = React.memo((props: {
         const retainedStepByTurn = new Map<string, string>();
         for (const anchorIndex of anchorIndices) {
             const anchor = clustered[anchorIndex];
-            const isUserAnchor = anchor.kind === 'user-text';
-            const isTurnStartAnchor = anchor.kind === 'agent-event' && anchor.event.type === 'turn-start';
-            if (!isUserAnchor && !isTurnStartAnchor) continue;
+            const isOrphanAnchor = anchorIndex === clustered.length;
+            const isUserAnchor = anchor?.kind === 'user-text';
+            const isTurnStartAnchor = anchor?.kind === 'agent-event' && anchor.event.type === 'turn-start';
+            if (!isOrphanAnchor && !isUserAnchor && !isTurnStartAnchor) continue;
             const newerAnchorIndex = anchorIndices.filter((index) => index < anchorIndex).pop();
             const start = newerAnchorIndex === undefined ? 0 : newerAnchorIndex + 1;
             if (start > anchorIndex - 1) continue; // the turn has no reply yet
@@ -628,7 +728,7 @@ const ChatListInternal = React.memo((props: {
                 if (reply.kind === 'agent-event'
                     && reply.event.type === 'message'
                     && isFailureMessageText(reply.event.message)) {
-                    failurePrompts.set(reply.id, isUserAnchor && anchor.kind === 'user-text' ? anchor : null);
+                    failurePrompts.set(reply.id, isUserAnchor && anchor?.kind === 'user-text' ? anchor : null);
                 }
             }
             const newestReply = replies[0];
@@ -664,16 +764,16 @@ const ChatListInternal = React.memo((props: {
                 node.kind === 'agent-event'
                 && node.event.type === 'turn-start'
                 && (node.event.prompt === undefined
-                    || (isUserAnchor && anchor.kind === 'user-text'
+                    || (isUserAnchor && anchor?.kind === 'user-text'
                         && (node.event.prompt === anchor.id || node.event.prompt === anchor.localId))));
-            const turnId = isUserAnchor && anchor.kind === 'user-text'
+            const turnId = isUserAnchor && anchor?.kind === 'user-text'
                 ? (anchor.meta?.turn
                     ?? (anchor.localId ? turnState.turnByPrompt.get(anchor.localId) : undefined)
                     ?? turnState.turnByPrompt.get(anchor.id)
                     ?? (ownTurnStart?.kind === 'agent-event' && ownTurnStart.event.type === 'turn-start'
                         ? ownTurnStart.event.turn
                         : undefined))
-                : (isTurnStartAnchor && anchor.kind === 'agent-event' && anchor.event.type === 'turn-start'
+                : (isTurnStartAnchor && anchor?.kind === 'agent-event' && anchor.event.type === 'turn-start'
                     ? anchor.event.turn
                     : undefined);
             const protocolOpen = turnId !== undefined
@@ -733,7 +833,7 @@ const ChatListInternal = React.memo((props: {
                     (first, node) => first === null || node.createdAt < first.createdAt ? node : first,
                     null,
                 );
-            const steered = isUserAnchor && (steeredPrompt !== null || (() => {
+            const steered = isUserAnchor && anchor?.kind === 'user-text' && (steeredPrompt !== null || (() => {
                 const turn = anchor.meta?.turn
                     ?? turnState.turnByPrompt.get(anchor.localId ?? '')
                     ?? turnState.turnByPrompt.get(anchor.id);
@@ -784,6 +884,7 @@ const ChatListInternal = React.memo((props: {
             const desktopTraces = traces && totalTokens > 0
                 ? { ...traces, totalTokens }
                 : traces;
+            const anchorCreatedAt = anchor?.createdAt ?? newestReply?.createdAt ?? Date.now();
             let header: AgentTurnRowNode | undefined;
             let trace: TraceRow | undefined;
             if (!isIOS) {
@@ -792,7 +893,7 @@ const ChatListInternal = React.memo((props: {
                 header = {
                     kind: 'agent-turn',
                     id: `agent-turn-${anchorId}`,
-                    createdAt: anchor.createdAt,
+                    createdAt: anchorCreatedAt,
                     flavor: props.metadata?.flavor,
                     ...(origin ? { origin } : {}),
                     traces: desktopTraces,
@@ -803,7 +904,7 @@ const ChatListInternal = React.memo((props: {
                 header = {
                     kind: 'agent-turn',
                     id: `agent-turn-${anchorId}`,
-                    createdAt: anchor.createdAt,
+                    createdAt: anchorCreatedAt,
                     flavor: props.metadata?.flavor,
                     origin,
                     traces,
@@ -812,12 +913,21 @@ const ChatListInternal = React.memo((props: {
                 trace = {
                     kind: 'trace-toggle',
                     id: `trace-${anchorId}`,
-                    createdAt: anchor.createdAt,
+                    createdAt: anchorCreatedAt,
                     ...traces,
                 };
             }
             if (header || trace) {
-                chromeByTurn.set(anchorId, { anchorIndex, anchorId, ...(header ? { header } : {}), ...(trace ? { trace } : {}) });
+                const traceAfterId = isIOS && trace?.hidden
+                    ? (finalText?.id ?? retainedStepByTurn.get(anchorId))
+                    : undefined;
+                chromeByTurn.set(anchorId, {
+                    anchorIndex,
+                    anchorId,
+                    ...(header ? { header } : {}),
+                    ...(trace ? { trace } : {}),
+                    ...(trace && traceAfterId ? { traceAfterId } : {}),
+                });
             }
             if (!settled) continue;
 
@@ -840,12 +950,12 @@ const ChatListInternal = React.memo((props: {
             summariesBefore.set(start, {
                 kind: 'turn-summary',
                 id: `turn-summary-${anchorId}`,
-                createdAt: anchor.createdAt,
-                durationMs: Math.max(0, settledAt - anchor.createdAt),
+                createdAt: anchorCreatedAt,
+                ...(anchor ? { durationMs: Math.max(0, settledAt - anchor.createdAt) } : {}),
                 ...(reason !== undefined ? { reason } : {}),
                 ...(finalText !== undefined ? { copyText: finalText.text } : {}),
                 steered,
-                ...(steeredPrompt !== null
+                ...(steered && steeredPrompt !== null && anchor
                     ? { steeredAfterMs: Math.max(0, steeredPrompt.createdAt - anchor.createdAt) }
                     : {}),
             });
@@ -876,11 +986,20 @@ const ChatListInternal = React.memo((props: {
                 if (node.id === retainedStepId) {
                     continue;
                 }
+                // Ungrouped iOS follows `tool.isResult`: file_diff/result steps (our
+                // file-edit tools) stay standing after the turn folds. Grouped mode folds
+                // them with their section, and Desktop keeps folding them as work.
+                if (!groupToolCalls
+                    && node.kind === 'tool-call'
+                    && keepsClosedToolResult(node.tool.name)) {
+                    continue;
+                }
                 // A question is asking, not reporting: it stays visible.
                 // A question or a pending approval is asking, not reporting: it stays visible.
                 if (node.kind === 'tool-call'
                     && (node.tool?.name === 'AskUserQuestion'
                         || node.tool?.name === 'request_user_input'
+                        || node.tool?.name === 'ask_user_question'
                         || node.tool?.name === 'create_agent'
                         || node.tool?.permission?.status === 'pending')) {
                     continue;
@@ -894,33 +1013,6 @@ const ChatListInternal = React.memo((props: {
             }
         }
 
-        // Desktop keeps its closing line for a turn whose prompt is older
-        // than the loaded window. The new iOS fold needs the prompt's start
-        // time, so it leaves such a turn flat rather than inventing one.
-        if (!isIOS && anchorIndices.length === 0 && clustered.length > 0) {
-            const newest = clustered[0];
-            const runningTool = clustered.some(
-                (node) => node.kind === 'tool-call' && node.tool?.state === 'running',
-            );
-            const pendingApproval = clustered.some(
-                (node) => node.kind === 'tool-call' && node.tool?.permission?.status === 'pending',
-            );
-            const settled = !pendingApproval
-                && Date.now() - newest.createdAt >= TURN_END_GRACE_MS
-                && (isReadyNode(newest)
-                    || (!props.working
-                        && Date.now() - newest.createdAt >= TURN_MARKER_STALE_MS
-                        && (!runningTool || Date.now() - newest.createdAt >= TURN_STALE_TOOL_MS)));
-            if (settled) {
-                summariesBefore.set(0, {
-                    kind: 'turn-summary',
-                    id: 'turn-summary-orphan',
-                    createdAt: newest.createdAt,
-                    steered: false,
-                });
-            }
-        }
-
         const ordered: ChatRow[] = [];
         const clippedToolIds = new Set<string>();
         clustered.forEach((node, index) => {
@@ -930,8 +1022,12 @@ const ChatListInternal = React.memo((props: {
             if (summary) {
                 ordered.push({ node: summary });
             }
-            // The turn-end row is a boundary, not content.
+            // The turn-end row is a boundary, not content. A reset streaming
+            // message that has not received replacement text yet draws nothing.
             if (isReadyNode(node)) {
+                return;
+            }
+            if (node.kind === 'agent-text' && !node.isThinking && node.text.length === 0) {
                 return;
             }
             const turn = turnForIndex(index);
@@ -951,7 +1047,8 @@ const ChatListInternal = React.memo((props: {
             ordered.push({ node, ...(turn ? { turnId: turn.id } : {}) });
         });
 
-        // Consecutive tool calls become one capped, internally scrolling run.
+        // Consecutive tool calls become one capped, internally scrolling run
+        // unless the reader turned grouping off.
         const out: ChatRow[] = [];
         let run: ChatRow[] = [];
         /** Turns that already have a newer agent-owned row in the newest-first walk. */
@@ -987,7 +1084,7 @@ const ChatListInternal = React.memo((props: {
             run = [];
         };
         for (const row of ordered) {
-            if (row.node.kind === 'tool-call') {
+            if (groupToolCalls && row.node.kind === 'tool-call') {
                 run.push(row);
                 continue;
             }
@@ -1038,11 +1135,16 @@ const ChatListInternal = React.memo((props: {
         const rowsWithChrome = [...visibleRows];
         for (const chrome of chromeByTurn.values()) {
             let targetIndex = -1;
-            for (let i = rowsWithChrome.length - 1; i >= 0; i--) {
-                const row = rowsWithChrome[i];
-                if (row.turnId === chrome.anchorId && isAgentOwnedRow(row.node)) {
-                    targetIndex = i;
-                    break;
+            if (chrome.traceAfterId) {
+                targetIndex = rowsWithChrome.findIndex((row) => row.node.id === chrome.traceAfterId);
+            }
+            if (targetIndex < 0) {
+                for (let i = rowsWithChrome.length - 1; i >= 0; i--) {
+                    const row = rowsWithChrome[i];
+                    if (row.turnId === chrome.anchorId && isAgentOwnedRow(row.node)) {
+                        targetIndex = i;
+                        break;
+                    }
                 }
             }
             let insertAt = targetIndex >= 0 ? targetIndex + 1 : -1;
@@ -1067,9 +1169,80 @@ const ChatListInternal = React.memo((props: {
         // The prompt-state events name which sends are still waiting; a bare queue depth with
         // no matching message is not enough to draw a queued bubble of its own.
         return { rows: rowsWithChrome, liveTurn, queuedPromptIds: pendingIds, queuedPrompts, failurePrompts };
-    }, [props.messages, clusterOptions, props.working, shownTurns, settleTick]);
+    }, [props.messages, clusterOptions, props.working, shownTurns, settleTick, groupToolCalls]);
     const rows = view.rows;
     const liveTurn = view.liveTurn;
+
+    // Opening or folding traces changes the height of rows around the control
+    // the reader tapped. Keep that control at the same screen position by
+    // adjusting the inverted list offset once the new rows have laid out.
+    // List cells settle a few frames after the state change, especially when
+    // folding shrinks content back under the scroll offset, so watch until the
+    // anchored row actually moves (or a bounded window passes).
+    React.useEffect(() => {
+        const pending = pendingDisclosureAnchorRef.current;
+        if (!pending) return;
+        let cancelled = false;
+        let frame = 0;
+        let attempts = 0;
+        let corrections = 0;
+        const expire = setTimeout(() => {
+            if (pendingDisclosureAnchorRef.current === pending) {
+                pendingDisclosureAnchorRef.current = null;
+            }
+        }, 1_200);
+        const measure = () => {
+            if (cancelled || pendingDisclosureAnchorRef.current !== pending) return;
+            const node = pending.node as {
+                measureInWindow?: (callback: (x: number, y: number, width: number, height: number) => void) => void;
+                isConnected?: boolean;
+            } | null;
+            if (!node || typeof node.measureInWindow !== 'function'
+                || (typeof node.isConnected === 'boolean' && !node.isConnected)) {
+                pendingDisclosureAnchorRef.current = null;
+                return;
+            }
+            node.measureInWindow((_x, y) => {
+                if (cancelled || pendingDisclosureAnchorRef.current !== pending) return;
+                if (!Number.isFinite(y)) {
+                    pendingDisclosureAnchorRef.current = null;
+                    return;
+                }
+                const delta = y - pending.top;
+                if (Math.abs(delta) >= 0.5) {
+                    if (corrections >= 4) {
+                        pendingDisclosureAnchorRef.current = null;
+                        return;
+                    }
+                    corrections += 1;
+                    attempts = 0;
+                    // Read the offset after the height change: the list may have
+                    // clamped it when shrinking before this frame. In an inverted
+                    // list increasing offset moves content down, so subtracting
+                    // the measured move restores the anchored row. Re-measure
+                    // after adjusting because cell heights can settle in stages.
+                    const nextOffset = Math.max(0, scrollOffsetRef.current - delta);
+                    scrollOffsetRef.current = nextOffset;
+                    flatListRef.current?.scrollToOffset({ offset: nextOffset, animated: false });
+                    frame = requestAnimationFrame(() => {
+                        frame = requestAnimationFrame(measure);
+                    });
+                    return;
+                }
+                if (++attempts >= 30) {
+                    pendingDisclosureAnchorRef.current = null;
+                    return;
+                }
+                frame = requestAnimationFrame(measure);
+            });
+        };
+        frame = requestAnimationFrame(measure);
+        return () => {
+            cancelled = true;
+            clearTimeout(expire);
+            cancelAnimationFrame(frame);
+        };
+    }, [rows]);
 
     const keyExtractor = useCallback((row: ChatRow) => row.node.id, []);
     const renderItem = useCallback(({ item: row }: { item: ChatRow }) => {
@@ -1114,23 +1287,32 @@ const ChatListInternal = React.memo((props: {
             && item.event.type === 'message'
             && isFailureMessageText(item.event.message)) {
             const prompt = view.failurePrompts.get(item.id) ?? null;
+            const switchTarget = props.failureSwitchTarget ?? null;
+            const resolutionId = item.realId ?? item.id;
             const context: FailureActionContext = {
                 sessionId: props.sessionId,
                 messageId: item.id,
+                resolutionId,
                 prompt,
+                ...(switchTarget ? { switchTarget } : {}),
             };
-            // Legacy failure text decides Retry vs New chat; a retry needs the
-            // turn's opening prompt to send again, while New chat can always
-            // open a fresh session.
-            const actionKind = failureActionForMessage(item.event.message);
+            // Typed failure metadata decides New chat vs Switch vs Retry. Switch
+            // and Retry both need the turn's opening prompt, while New chat can
+            // always open a fresh session.
+            const actionKind = failureActionForMessage(item.event.message, item.event.failure, switchTarget);
             return (
                 <MessageView
                     message={item}
                     metadata={props.metadata}
                     sessionId={props.sessionId}
+                    failureResolutionId={resolutionId}
+                    failureSwitchTarget={switchTarget}
                     failureAction={{
-                        onRetry: actionKind === 'retry' && prompt !== null && props.onFailureRetry
+                        onRetry: actionKind === 'retry' && props.onFailureRetry
                             ? () => props.onFailureRetry!(context)
+                            : undefined,
+                        onSwitch: actionKind === 'switch' && props.onFailureSwitch
+                            ? () => props.onFailureSwitch!(context)
                             : undefined,
                         onNewChat: actionKind === 'newChat' && props.onFailureNewChat
                             ? () => props.onFailureNewChat!(context)
@@ -1140,7 +1322,7 @@ const ChatListInternal = React.memo((props: {
             );
         }
         return <MessageView message={item} metadata={props.metadata} sessionId={props.sessionId} />;
-    }, [props.metadata, props.sessionId, props.onFailureRetry, props.onFailureNewChat, view.queuedPromptIds, view.failurePrompts]);
+    }, [props.metadata, props.sessionId, props.onFailureRetry, props.onFailureSwitch, props.onFailureNewChat, props.failureSwitchTarget, view.queuedPromptIds, view.failurePrompts]);
 
     const handleEndReached = useCallback(() => {
         if (props.hasOlderMessages && !props.isLoadingOlder && !props.olderPaused) {
@@ -1198,9 +1380,11 @@ const ChatListInternal = React.memo((props: {
     // which is what cache hydration uses to reveal older rows.
     const handleScrollBeginDrag = useCallback(() => {
         followNewestRef.current = false;
+        pendingDisclosureAnchorRef.current = null;
     }, []);
     const handleScroll = useCallback((event: NativeSyntheticEvent<NativeScrollEvent>) => {
         const offset = event.nativeEvent.contentOffset.y;
+        scrollOffsetRef.current = offset;
         const atBottom = offset <= BOTTOM_FOLLOW_SLOP;
         followNewestRef.current = atBottom;
         setAwayFromLatest((previous) => previous === !atBottom ? previous : !atBottom);
@@ -1269,6 +1453,7 @@ const ChatListInternal = React.memo((props: {
 
     return (
         <View style={styles.root}>
+            <DisclosureAnchorContext.Provider value={holdDisclosurePlace}>
             <FlatList<ChatRow>
             ref={flatListRef}
             testID="chat-list"
@@ -1321,6 +1506,7 @@ const ChatListInternal = React.memo((props: {
             updateCellsBatchingPeriod={100}
             windowSize={7}
             />
+            </DisclosureAnchorContext.Provider>
             {awayFromLatest && props.messages.length > 0 ? (
                 <View pointerEvents="box-none" style={[styles.jumpLayer, { paddingBottom: composerInset + 12 }]}>
                     <Pressable

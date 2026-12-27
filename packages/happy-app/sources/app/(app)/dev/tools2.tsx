@@ -342,8 +342,137 @@ export function formatTime(date: Date): string {
             result: {
                 path: '/tmp/pixel.png',
                 mime_type: 'image/png',
-                bytes: 68,
+                bytes: 448,
+                data: 'iVBORw0KGgoAAAANSUhEUgAAABgAAAAYCAIAAABvFaqvAAAAgklEQVR42q3VDQqAIAyG4feU0cm7jkWSiD9z7ksK08mDaE7SW87jEh/SV1ToeX+xyJVuUb5Ei7qhWDTtsEXfFbMY9gYsZoFdCyO2ZWGH/RbLEU4Lz7Q9Fs61XFr4N9i22PrrDIvdozCzCJzPoUUsafQW4UzWWCjptbYQc36x0C+iDN3cudBEn2JJPwAAAABJRU5ErkJggg==',
             },
+            children: []
+        },
+        activityWaitRunning: {
+            name: 'wait',
+            callId: 'activity-wait',
+            state: 'running' as const,
+            input: { seconds: 30 },
+            createdAt: Date.now() - 1000,
+            startedAt: Date.now() - 1000,
+            completedAt: null,
+            description: null,
+            children: []
+        },
+        activityTyped: {
+            name: 'write_stdin',
+            callId: 'activity-typed',
+            state: 'completed' as const,
+            input: { session_id: 7, chars: 'y\n' },
+            createdAt: Date.now() - 5000,
+            startedAt: Date.now() - 5000,
+            completedAt: Date.now() - 4000,
+            description: null,
+            result: 'ok',
+            children: []
+        },
+        activitySearched: {
+            name: 'WebSearch',
+            callId: 'activity-searched',
+            state: 'completed' as const,
+            input: { query: 'swift tool verbs' },
+            createdAt: Date.now() - 6000,
+            startedAt: Date.now() - 6000,
+            completedAt: Date.now() - 5000,
+            description: null,
+            result: 'ok',
+            children: []
+        },
+        activityFetched: {
+            name: 'WebFetch',
+            callId: 'activity-fetched',
+            state: 'completed' as const,
+            input: { url: 'https://example.com/docs' },
+            createdAt: Date.now() - 7000,
+            startedAt: Date.now() - 7000,
+            completedAt: Date.now() - 6000,
+            description: null,
+            result: 'ok',
+            children: []
+        },
+        activityStopped: {
+            name: 'Read',
+            callId: 'activity-stopped',
+            state: 'error' as const,
+            input: { file_path: '/demo/secret.txt' },
+            createdAt: Date.now() - 8000,
+            startedAt: Date.now() - 8000,
+            completedAt: Date.now() - 7000,
+            description: null,
+            result: 'Permission denied by user',
+            permission: {
+                id: 'activity-perm-denied',
+                status: 'denied' as const,
+                reason: 'User denied access'
+            },
+            children: []
+        },
+        activitySpawned: {
+            name: 'Task',
+            callId: 'activity-spawn',
+            state: 'completed' as const,
+            input: { description: 'Explore the cache', subagent_type: 'Explore', model: 'claude-sonnet-4-6', prompt: 'Find the cache bug.' },
+            createdAt: Date.now() - 9000,
+            startedAt: Date.now() - 9000,
+            completedAt: Date.now() - 8000,
+            description: null,
+            result: 'Found it.',
+            children: []
+        },
+        activityCreateTask: {
+            name: 'create_task',
+            callId: 'activity-create-task',
+            state: 'completed' as const,
+            input: { subject: 'Fix cache', description: 'Track the cache fix' },
+            createdAt: Date.now() - 9000,
+            startedAt: Date.now() - 9000,
+            completedAt: Date.now() - 8000,
+            description: null,
+            result: 'ok',
+            children: []
+        },
+        activityListTasks: {
+            name: 'list_tasks',
+            callId: 'activity-list-tasks',
+            state: 'completed' as const,
+            input: {},
+            createdAt: Date.now() - 9000,
+            startedAt: Date.now() - 9000,
+            completedAt: Date.now() - 8000,
+            description: null,
+            result: 'ok',
+            children: []
+        },
+        activityImage: {
+            name: 'codex_imagegen',
+            callId: 'activity-image',
+            state: 'completed' as const,
+            input: { prompt: 'Draw a pixel' },
+            createdAt: Date.now() - 9000,
+            startedAt: Date.now() - 9000,
+            completedAt: Date.now() - 8000,
+            description: null,
+            result: {
+                path: '/tmp/generated.png',
+                mime_type: 'image/png',
+                bytes: 448,
+                data: 'iVBORw0KGgoAAAANSUhEUgAAABgAAAAYCAIAAABvFaqvAAAAgklEQVR42q3VDQqAIAyG4feU0cm7jkWSiD9z7ksK08mDaE7SW87jEh/SV1ToeX+xyJVuUb5Ei7qhWDTtsEXfFbMY9gYsZoFdCyO2ZWGH/RbLEU4Lz7Q9Fs61XFr4N9i22PrrDIvdozCzCJzPoUUsafQW4UzWWCjptbYQc36x0C+iDN3cudBEn2JJPwAAAABJRU5ErkJggg==' },
+            children: []
+        },
+        activityUnknown: {
+            name: 'send_agent_message',
+            callId: 'activity-unknown',
+            state: 'completed' as const,
+            input: { agent_id: 'reviewer', message: 'Please check CI' },
+            createdAt: Date.now() - 9000,
+            startedAt: Date.now() - 9000,
+            completedAt: Date.now() - 8000,
+            description: null,
+            result: 'ok',
             children: []
         },
         // Permission states examples
@@ -399,6 +528,21 @@ export function formatTime(date: Date): string {
                 reason: 'User denied access to system files'
             }
         },
+        toolPlanPending: {
+            name: 'ExitPlanMode',
+            callId: 'plan-perm',
+            state: 'running' as const,
+            input: { plan: '1. Update the schema\n2. Run the checks' },
+            createdAt: Date.now(),
+            startedAt: Date.now(),
+            completedAt: null,
+            description: null,
+            permission: {
+                id: 'plan-perm',
+                status: 'pending' as const,
+                reason: 'Approve the plan'
+            }
+        },
         toolCanceled: {
             name: 'Bash',
             state: 'error' as const,
@@ -421,6 +565,8 @@ export function formatTime(date: Date): string {
 
     const renderExample = (key: string, example: any) => {
         const groupedSelection = (selectedExample === 'codex' && key.startsWith('codex'))
+            || (selectedExample === 'activity' && key.startsWith('activity'))
+            || (selectedExample === 'permissions' && key.startsWith('tool'))
             || (selectedExample === 'other' && (key === 'search' || key === 'write'));
         if (selectedExample !== 'all' && selectedExample !== key && !groupedSelection) {
             return null;
@@ -432,6 +578,7 @@ export function formatTime(date: Date): string {
                 <ToolView 
                     tool={example} 
                     metadata={null}
+                    sessionId={example?.permission ? 'dev-tools2' : undefined}
                     onPress={() => console.log(`Pressed tool: ${key}`)}
                 />
             </View>
@@ -485,7 +632,14 @@ export function formatTime(date: Date): string {
                             onPress={() => setSelectedExample('other')}
                         />
                         <Item
+                            title="Activity Verbs"
+                            testID="dev-tool-activity-verbs"
+                            selected={selectedExample === 'activity'}
+                            onPress={() => setSelectedExample('activity')}
+                        />
+                        <Item
                             title="Permission States"
+                            testID="dev-tool-filter-permissions"
                             selected={selectedExample === 'permissions'}
                             onPress={() => setSelectedExample('permissions')}
                         />
@@ -538,6 +692,21 @@ export function formatTime(date: Date): string {
                             </>
                         ) : null}
 
+                        {selectedExample === 'all' || selectedExample === 'activity' ? (
+                            <>
+                                {renderExample('activityWaitRunning', examples.activityWaitRunning)}
+                                {renderExample('activityTyped', examples.activityTyped)}
+                                {renderExample('activitySearched', examples.activitySearched)}
+                                {renderExample('activityFetched', examples.activityFetched)}
+                                {renderExample('activityStopped', examples.activityStopped)}
+                                {renderExample('activitySpawned', examples.activitySpawned)}
+                                {renderExample('activityCreateTask', examples.activityCreateTask)}
+                                {renderExample('activityListTasks', examples.activityListTasks)}
+                                {renderExample('activityImage', examples.activityImage)}
+                                {renderExample('activityUnknown', examples.activityUnknown)}
+                            </>
+                        ) : null}
+
                         {selectedExample === 'all' || selectedExample === 'permissions' ? (
                             <>
                                 <Text style={styles.subsectionTitle}>Permission States</Text>
@@ -545,6 +714,7 @@ export function formatTime(date: Date): string {
                                 {renderExample('toolApproved', examples.toolApproved)}
                                 {renderExample('toolDenied', examples.toolDenied)}
                                 {renderExample('toolCanceled', examples.toolCanceled)}
+                                {renderExample('toolPlanPending', examples.toolPlanPending)}
                             </>
                         ) : null}
 

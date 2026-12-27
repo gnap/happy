@@ -76,6 +76,12 @@ export const MetadataSchema = z.object({
         scope: z.string().optional(),
     }).passthrough().optional(),
     projectPath: z.string().optional(), // Main repo path (worktree: main repo; main repo: own cwd)
+    /** Failure-card actions shared across devices through session metadata. */
+    failureResolutions: z.record(z.string(), z.object({
+        action: z.enum(['retried', 'switched', 'handled']),
+        model: z.string().optional(),
+        at: z.number().optional(),
+    }).passthrough()).optional(),
     /** Happy Agent's project catalog record, carried on every session of the project. */
     project: z.object({
         id: z.string(),

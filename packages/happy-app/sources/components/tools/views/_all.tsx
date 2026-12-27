@@ -29,6 +29,11 @@ import { SkillView } from './SkillView';
 import { SendMessageView } from './SendMessageView';
 import { ListAgentsView } from './ListAgentsView';
 import { ScheduleWakeupView } from './ScheduleWakeupView';
+import { ReadViewFull } from './ReadViewFull';
+import { SearchViewFull } from './SearchViewFull';
+import { ViewImageFull } from './ViewImageFull';
+import { ApplyPatchFull } from './ApplyPatchFull';
+import { ShellControlFull } from './ShellControlFull';
 
 export type ToolViewProps = {
     tool: ToolCall;
@@ -55,6 +60,7 @@ export const toolViewRegistry: Record<string, ToolViewComponent> = {
     CodexBash: CodexBashView,
     CodexPatch: CodexPatchView,
     CodexDiff: CodexDiffView,
+    GeminiDiff: CodexDiffView,
     Write: WriteView,
     TodoWrite: TodoView,
     ExitPlanMode: ExitPlanToolView,
@@ -65,6 +71,8 @@ export const toolViewRegistry: Record<string, ToolViewComponent> = {
     TaskCreate: TaskTrackerView,
     TaskUpdate: TaskTrackerView,
     AskUserQuestion: AskUserQuestionView,
+    request_user_input: AskUserQuestionView,
+    ask_user_question: AskUserQuestionView,
     Skill: SkillView,
     SendMessage: SendMessageView,
     ListAgents: ListAgentsView,
@@ -79,21 +87,58 @@ export const toolViewRegistry: Record<string, ToolViewComponent> = {
 export const toolFullViewRegistry: Record<string, ToolViewComponent> = {
     Bash: BashViewFull,
     exec_command: BashViewFull,
+    CodexBash: BashViewFull,
+    GeminiBash: BashViewFull,
+    shell: BashViewFull,
+    run_terminal_command: BashViewFull,
     CursorBash: CursorBashViewFull,
     CursorEdit: CursorEditViewFull,
     CursorWrite: CursorWriteViewFull,
     Edit: EditViewFull,
+    search_replace: EditViewFull,
     Write: WriteViewFull,
+    write: WriteViewFull,
+    Read: ReadViewFull,
+    read: ReadViewFull,
+    read_file: ReadViewFull,
+    edit_file: EditViewFull,
+    write_file: WriteViewFull,
+    list_files: SearchViewFull,
+    search_files: SearchViewFull,
+    Glob: SearchViewFull,
+    Grep: SearchViewFull,
+    grep: SearchViewFull,
+    LS: SearchViewFull,
     MultiEdit: MultiEditViewFull,
+    apply_patch: ApplyPatchFull,
+    CodexPatch: ApplyPatchFull,
+    GeminiPatch: ApplyPatchFull,
+    view_image: ViewImageFull,
+    write_stdin: ShellControlFull,
+    BashInput: ShellControlFull,
+    BashOutput: ShellControlFull,
+    send_command_input: ShellControlFull,
+    kill_session: ShellControlFull,
+    BashStop: ShellControlFull,
+    kill_command_or_subagent: ShellControlFull,
+    get_command_or_subagent_output: ShellControlFull,
     CodexDiff: CodexDiffView,
+    TodoWrite: TodoView,
+    ExitPlanMode: ExitPlanToolView,
+    exit_plan_mode: ExitPlanToolView,
     // The answer is the content: on the message page there is no card header to carry it, and the
     // generic body would render the structured result as raw JSON (or, when the card reads as an
     // error, as "[object Object]").
     AskUserQuestion: AskUserQuestionView,
+    request_user_input: AskUserQuestionView,
+    ask_user_question: AskUserQuestionView,
     // Gemini
     edit: GeminiEditView,
     execute: GeminiExecuteView,
     Task: TaskView, // Task output is in children (sidechain agent-text), not tool.result
+    TaskCreate: TaskTrackerView,
+    TaskUpdate: TaskTrackerView,
+    ScheduleWakeup: ScheduleWakeupView,
     Agent: AgentViewFull,
     Skill: SkillView,
     Workflow: TaskView,

@@ -3096,6 +3096,107 @@ describe('reducer', () => {
             expect(result.messages).toHaveLength(0);
         });
 
+        it('merges streamed chunks into one bubble and lets a reset replace tentative text', () => {
+            const state = createReducer();
+            const chunk = (
+                id: string,
+                text: string,
+                extra: { stream?: string; reset?: boolean; createdAt?: number } = {},
+            ): NormalizedMessage => ({
+                id,
+                localId: null,
+                createdAt: extra.createdAt ?? 1000,
+                role: 'agent',
+                isSidechain: false,
+                stream: extra.stream ?? 'stream-1',
+                ...(extra.reset ? { reset: true } : {}),
+                content: [{ type: 'text', text, uuid: id, parentUUID: null }],
+            });
+            reducer(state, [chunk('s1', 'Hel')]);
+            reducer(state, [chunk('s2', 'lo')]);
+            let result = reducer(state, [chunk('s3', ' world')]);
+            expect(result.messages.filter((m) => m.kind === 'agent-text')).toHaveLength(1);
+            const bubbleId = result.messages.find((m) => m.kind === 'agent-text')!.id;
+            expect((result.messages.find((m) => m.kind === 'agent-text') as any).text).toBe('Hello world');
+
+            result = reducer(state, [chunk('s4', '', { reset: true, createdAt: 1001 })]);
+            expect(result.changed.has(bubbleId)).toBe(true);
+            expect((result.messages.find((m) => m.id === bubbleId) as any).text).toBe('');
+
+            result = reducer(state, [chunk('s5', 'fixed', { createdAt: 1002 })]);
+            expect((result.messages.find((m) => m.id === bubbleId) as any).text).toBe('fixed');
+            // A new stream id is a separate bubble even though the old one is consecutive.
+            result = reducer(state, [chunk('s6', ' other', { stream: 'stream-2', createdAt: 1003 })]);
+            expect(result.messages.filter((m) => m.kind === 'agent-text')).toHaveLength(1);
+            expect((result.messages.find((m) => m.kind === 'agent-text') as any).text).toBe(' other');
+        });
+
+        it('keeps streamed sidechain chunks in one child bubble and applies resets', () => {
+            const state = createReducer();
+            const result = reducer(state, [
+                {
+                    id: 'parent-msg',
+                    localId: null,
+                    createdAt: 1000,
+                    role: 'agent',
+                    isSidechain: false,
+                    content: [{
+                        type: 'tool-call',
+                        id: 'tool-parent',
+                        name: 'Task',
+                        input: { prompt: 'Inspect auth flow' },
+                        description: null,
+                        uuid: 'parent-uuid',
+                        parentUUID: null,
+                    }],
+                },
+                {
+                    id: 'child-1',
+                    localId: null,
+                    createdAt: 1100,
+                    role: 'agent',
+                    isSidechain: true,
+                    stream: 'child-stream',
+                    content: [{ type: 'text', text: 'Sub', uuid: 'child-uuid', parentUUID: 'tool-parent' }],
+                },
+            ]);
+            reducer(state, [{
+                id: 'child-2',
+                localId: null,
+                createdAt: 1101,
+                role: 'agent',
+                isSidechain: true,
+                stream: 'child-stream',
+                content: [{ type: 'text', text: 'agent', uuid: 'child-uuid-2', parentUUID: 'tool-parent' }],
+            }]);
+            reducer(state, [{
+                id: 'child-3',
+                localId: null,
+                createdAt: 1102,
+                role: 'agent',
+                isSidechain: true,
+                stream: 'child-stream',
+                reset: true,
+                content: [{ type: 'text', text: '', uuid: 'child-uuid-3', parentUUID: 'tool-parent' }],
+            }]);
+            const final = reducer(state, [{
+                id: 'child-4',
+                localId: null,
+                createdAt: 1103,
+                role: 'agent',
+                isSidechain: true,
+                stream: 'child-stream',
+                content: [{ type: 'text', text: 'fixed', uuid: 'child-uuid-4', parentUUID: 'tool-parent' }],
+            }]);
+            const parent = final.messages.find((m) => m.kind === 'tool-call');
+            expect(parent?.kind).toBe('tool-call');
+            if (parent?.kind === 'tool-call') {
+                expect(parent.children).toHaveLength(1);
+                expect(parent.children[0].kind).toBe('agent-text');
+                expect((parent.children[0] as any).text).toBe('fixed');
+            }
+        });
+
         it('nests subagent-linked sidechain messages under parent tool calls', () => {
             const state = createReducer();
             const result = reducer(state, [
@@ -3237,6 +3338,72 @@ describe('reducer', () => {
                 content: { type: 'message', message: 'Compaction completed' },
             }]);
 
+            expect(state.latestUsage?.model).toBe('claude-opus-5');
+        });
+
+        it('updates one row across a compaction lifecycle and clears context on completion', () => {
+            const state = createReducer();
+            reducer(state, [{
+                id: 'live-model-3',
+                localId: null,
+                createdAt: 1,
+                role: 'agent',
+                isSidechain: false,
+                content: [{ type: 'text', text: 'tick', uuid: 'live-model-3', parentUUID: null }],
+                usage: { input_tokens: 249_234, model: 'claude-opus-5' },
+            }]);
+
+            const running = reducer(state, [{
+                id: 'compact-run-1',
+                localId: null,
+                createdAt: 2,
+                role: 'event',
+                isSidechain: false,
+                content: {
+                    type: 'compaction',
+                    compactionId: 'compact-1',
+                    status: 'running',
+                    trigger: 'manual',
+                    tokensBefore: 249_234,
+                    startedAt: 2,
+                },
+            }]);
+            expect(running.messages).toHaveLength(1);
+            expect(running.messages[0]).toMatchObject({
+                kind: 'agent-event',
+                event: { type: 'compaction', status: 'running', tokensBefore: 249_234 },
+            });
+            expect(state.latestUsage?.contextSize).toBe(249_234);
+            const rowId = running.messages[0].id;
+
+            const completed = reducer(state, [{
+                id: 'compact-done-1',
+                localId: null,
+                createdAt: 3,
+                role: 'event',
+                isSidechain: false,
+                content: {
+                    type: 'compaction',
+                    compactionId: 'compact-1',
+                    status: 'completed',
+                    trigger: 'manual',
+                    tokensBefore: 249_234,
+                    tokensAfter: 5_330,
+                    startedAt: 2,
+                    completedAt: 3,
+                },
+            }]);
+            expect(completed.messages).toHaveLength(1);
+            expect(completed.messages[0].id).toBe(rowId);
+            expect(completed.messages[0]).toMatchObject({
+                kind: 'agent-event',
+                event: {
+                    type: 'compaction',
+                    status: 'completed',
+                    tokensAfter: 5_330,
+                },
+            });
+            expect(state.latestUsage?.contextSize).toBe(0);
             expect(state.latestUsage?.model).toBe('claude-opus-5');
         });
 

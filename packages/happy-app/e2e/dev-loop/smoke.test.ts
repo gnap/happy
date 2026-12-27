@@ -1,6 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { expect, test, type Page } from '@playwright/test';
+import { expect, test, type ElementHandle, type Page } from '@playwright/test';
 import nacl from 'tweetnacl';
 import { devLoopAccount, seedIsolatedAuth } from './auth';
 
@@ -882,6 +882,14 @@ test('turn fold baseline matches the settled-turn rendering contract', async ({ 
     await expect(page.getByTestId('tool-call-baseline-t1')).toBeVisible();
     await expect(page.getByTestId('tool-call-baseline-t2')).toBeVisible();
     await expect(page.getByTestId('tool-call-baseline-t3')).toBeVisible();
+    await expect(page.getByTestId('tool-call-baseline-t1-verb')).toHaveText('Bash');
+    await expect(page.getByTestId('tool-call-baseline-t1-subject')).toHaveText('npm test');
+    await expect(page.getByTestId('tool-call-baseline-t2-verb')).toHaveText('Edited');
+    await expect(page.getByTestId('tool-call-baseline-t2-subject')).toHaveText('Cache.swift');
+    await expect(page.getByTestId('tool-call-baseline-t2-added')).toHaveText('+1');
+    await expect(page.getByTestId('tool-call-baseline-t2-deleted')).toHaveText('−1');
+    await expect(page.getByTestId('tool-call-baseline-t3-verb')).toHaveText('Read');
+    await expect(page.getByTestId('tool-call-baseline-t3-subject')).toHaveText('CacheTests.swift');
     await expect(page.getByTestId('tool-run')).toBeVisible();
     // Opening the trace disables grouping for this settled turn: Edit and
     // Read are rows of their own, with no section summary replacing them.
@@ -906,6 +914,26 @@ test('turn fold baseline matches the settled-turn rendering contract', async ({ 
     await expect(page.getByTestId('tool-call-baseline-t1')).toHaveCount(0);
     await expect(inspect).toBeVisible();
     await expect(final).toBeVisible();
+});
+
+test('holding a compact tool row lifts its subject for copy', async ({ context, page }) => {
+    await page.setViewportSize({ width: 1400, height: 900 });
+    await seedIsolatedAuth(context);
+    await page.goto('/dev/turn-fold-baseline');
+    await expect(page.getByTestId('agent-turn-traces')).toBeVisible({ timeout: 60_000 });
+    await page.getByTestId('agent-turn-traces').click();
+    const row = page.getByTestId('tool-call-baseline-t3');
+    await expect(row).toBeVisible();
+    await expect(row).toHaveAttribute('aria-label', 'Read CacheTests.swift');
+    const box = await row.boundingBox();
+    expect(box).not.toBeNull();
+    await page.mouse.move(box!.x + box!.width / 2, box!.y + box!.height / 2);
+    await page.mouse.down();
+    await page.waitForTimeout(700);
+    await page.mouse.up();
+    await expect(page.getByTestId('message-lift-card')).toBeVisible({ timeout: 5_000 });
+    await expect(page.getByTestId('message-lift-card')).toContainText('CacheTests.swift');
+    await screenshot(page, 'turnfold-baseline-web-tool-hold');
 });
 
 test('turn fold baseline keeps tool-only and running turns from collapsing', async ({ context, page }) => {
@@ -972,6 +1000,9 @@ test('turn fold baseline keeps tool-only and running turns from collapsing', asy
     await expect(page.getByTestId('tool-call-running-bash')).toHaveCount(0);
     await expect(page.getByTestId('tool-call-running-test')).toHaveCount(0);
     await expect(page.getByTestId('tool-call-running-live-read')).toBeVisible();
+    await expect(page.getByTestId('tool-call-running-live-read-verb')).toHaveText('Reading');
+    await expect(page.getByTestId('tool-call-running-live-read-subject')).toHaveText('Cache.swift');
+    await expect(page.getByTestId('tool-call-running-live-read-spinner')).toBeVisible();
     await screenshot(page, 'turnfold-baseline-web-running');
 
     // A plain answer has nothing to fold and therefore no trace control.
@@ -981,6 +1012,44 @@ test('turn fold baseline keeps tool-only and running turns from collapsing', asy
     await expect(page.getByTestId('agent-turn-row')).toHaveCount(1);
     await expect(page.getByText('View traces', { exact: true })).toHaveCount(0);
     await expect(page.getByTestId('agent-message-block-plain-answer')).toBeVisible();
+});
+
+test('turning off Group Tool Calls lists every tool call separately', async ({ context, page }) => {
+    await page.setViewportSize({ width: 1400, height: 900 });
+    await seedIsolatedAuth(context);
+
+    await page.goto('/settings/appearance');
+    const toggle = page.getByTestId('settings-appearance-group-tool-calls');
+    await expect(toggle).toBeVisible({ timeout: 60_000 });
+    await toggle.click();
+    await expect(page.getByText('Group Tool Calls', { exact: true })).toBeVisible();
+
+    // Running: no grouped summary line; every ended and live call is a row.
+    await page.goto('/dev/turn-fold-baseline?state=running');
+    await expect(page.getByTestId('live-turn-summary')).toBeVisible({ timeout: 60_000 });
+    await expect(page.getByTestId('tool-section-summary')).toHaveCount(0);
+    await expect(page.getByTestId('tool-run')).toHaveCount(0);
+    for (const id of [
+        'tool-call-running-read',
+        'tool-call-running-bash',
+        'tool-call-running-test',
+        'tool-call-running-live-read',
+    ]) {
+        await expect(page.getByTestId(id)).toBeVisible();
+    }
+    await screenshot(page, 'turnfold-baseline-web-running-ungrouped');
+
+    // Closed Desktop still folds all work; opening brings every call back individually.
+    await page.goto('/dev/turn-fold-baseline');
+    await expect(page.getByTestId('agent-turn-traces')).toBeVisible({ timeout: 60_000 });
+    await expect(page.getByTestId('tool-call-baseline-t2')).toHaveCount(0);
+    await page.getByTestId('agent-turn-traces').click();
+    await expect(page.getByTestId('tool-call-baseline-t1')).toBeVisible();
+    await expect(page.getByTestId('tool-call-baseline-t2')).toBeVisible();
+    await expect(page.getByTestId('tool-call-baseline-t3')).toBeVisible();
+    await expect(page.getByTestId('tool-run')).toHaveCount(0);
+    await expect(page.getByTestId('tool-section-summary')).toHaveCount(0);
+    await screenshot(page, 'turnfold-baseline-web-open-ungrouped');
 });
 
 test('turn fold failure actions map context overflow to New chat', async ({ context, page }) => {
@@ -1000,6 +1069,150 @@ test('turn fold failure actions map context overflow to New chat', async ({ cont
         .toHaveText('newChat:context-error:Rewrite the entire repository.');
     await expect(page.getByTestId('agent-failure-resolution-context-error')).toContainText('Handled');
     await expect(page.getByTestId('agent-failure-action-context-error')).toHaveCount(0);
+});
+
+test('turn fold failure actions switch to the composer model and continue', async ({ context, page }) => {
+    await page.setViewportSize({ width: 1400, height: 900 });
+    await seedIsolatedAuth(context);
+    await page.goto('/dev/turn-fold-baseline?state=switch-failure');
+
+    const failure = page.getByTestId('agent-failure-switch-error');
+    await expect(failure).toBeVisible({ timeout: 60_000 });
+    await expect(failure).toContainText('Codex usage limit reached');
+    const action = page.getByTestId('agent-failure-action-switch-error');
+    await expect(action).toHaveText('Switch to Astra and continue');
+    await screenshot(page, 'turnfold-baseline-web-switch-failure');
+
+    await action.click();
+    await expect(page.getByTestId('turn-fold-baseline-last-action'))
+        .toHaveText('switch:switch-error:Continue the migration.:Astra');
+    await expect(page.getByTestId('agent-failure-resolution-switch-error')).toContainText('Switched to Astra');
+    await expect(page.getByTestId('agent-failure-action-switch-error')).toHaveCount(0);
+});
+
+test('opening and folding a trace keeps the tapped control in place', async ({ context, page }) => {
+    await page.setViewportSize({ width: 1400, height: 900 });
+    await seedIsolatedAuth(context);
+    await page.goto('/dev/turn-fold-baseline?state=anchor');
+
+    const controls = page.getByTestId('agent-turn-traces');
+    await controls.first().waitFor({ timeout: 60_000 });
+    await page.waitForTimeout(1_200);
+    const list = page.getByTestId('chat-list');
+    await expect.poll(() => list.evaluate((el) => el.scrollHeight - el.clientHeight)).toBeGreaterThan(400);
+    await list.evaluate((el) => {
+        el.scrollTop = 500;
+        el.dispatchEvent(new Event('scroll'));
+    });
+    await page.waitForTimeout(800);
+    expect(await list.evaluate((el) => el.scrollTop)).toBeGreaterThan(100);
+
+    // Pick a trace control in the middle of the viewport so the list can hold
+    // its place in both directions; use its element handle across both toggles
+    // because opening rows can change the rendered order of turns.
+    let handle: ElementHandle<SVGElement | HTMLElement> | null = null;
+    const count = await controls.count();
+    for (let i = 0; i < count; i += 1) {
+        const box = await controls.nth(i).boundingBox();
+        if (box && box.y > 200 && box.y < 700) {
+            handle = await controls.nth(i).elementHandle();
+            break;
+        }
+    }
+    expect(handle).not.toBeNull();
+    const read = () => handle!.evaluate((el: Element) => {
+        const rect = el.getBoundingClientRect();
+        return { y: rect.top, text: el.textContent };
+    });
+    const before = await read();
+    expect(before.text).toContain('View traces');
+
+    await handle!.click();
+    await expect.poll(async () => (await read()).text).toContain('Hide traces');
+    await expect.poll(async () => Math.abs((await read()).y - before.y)).toBeLessThanOrEqual(1);
+    await screenshot(page, 'turnfold-baseline-web-anchor-open');
+
+    await handle!.click();
+    await expect.poll(async () => (await read()).text).toContain('View traces');
+    await expect.poll(async () => Math.abs((await read()).y - before.y)).toBeLessThanOrEqual(1);
+    await screenshot(page, 'turnfold-baseline-web-anchor-folded');
+});
+
+test('a failure resolution shared in session metadata settles the card', async ({ context, page }) => {
+    await page.setViewportSize({ width: 1400, height: 900 });
+    await seedIsolatedAuth(context);
+    await page.goto('/dev/turn-fold-baseline?state=shared-failure');
+
+    const failure = page.getByTestId('agent-failure-shared-failure-error');
+    await expect(failure).toBeVisible({ timeout: 60_000 });
+    await expect(page.getByTestId('agent-failure-resolution-shared-failure-error')).toContainText('Switched to Astra');
+    await expect(page.getByTestId('agent-failure-action-shared-failure-error')).toHaveCount(0);
+    await screenshot(page, 'turnfold-baseline-web-shared-failure');
+});
+
+test('compaction renders one activity row with token counts and a worked-for summary', async ({ context, page }) => {
+    await page.setViewportSize({ width: 1400, height: 900 });
+    await seedIsolatedAuth(context);
+    await page.goto('/dev/turn-fold-baseline?state=compaction');
+
+    const row = page.getByTestId('agent-compaction-compaction-event');
+    await expect(row).toBeVisible({ timeout: 60_000 });
+    await expect(page.getByTestId('agent-compaction-compaction-event-label')).toHaveText('Compacted context');
+    await expect(page.getByTestId('agent-compaction-compaction-event-subject')).toHaveText('249k → 5.3k tokens');
+    const iconBox = await page.getByTestId('agent-compaction-compaction-event-icon').boundingBox();
+    const labelBox = await page.getByTestId('agent-compaction-compaction-event-label').boundingBox();
+    expect(iconBox).not.toBeNull();
+    expect(labelBox).not.toBeNull();
+    expect(iconBox!.x).toBeLessThan(labelBox!.x);
+    await expect(page.getByTestId('turn-summary')).toContainText('Worked for 27s');
+    await screenshot(page, 'turnfold-baseline-web-compaction');
+});
+
+test('compaction detail shows before/after tokens and failure reason', async ({ context, page }) => {
+    await page.setViewportSize({ width: 1400, height: 900 });
+    await seedIsolatedAuth(context);
+
+    await page.goto('/dev/compaction-detail');
+    await expect(page.getByTestId('compaction-detail')).toBeVisible({ timeout: 60_000 });
+    await expect(page.getByTestId('compaction-detail-status')).toBeVisible();
+    await expect(page.getByTestId('compaction-detail-before')).toContainText('249k tokens');
+    await expect(page.getByTestId('compaction-detail-after')).toContainText('5.3k tokens');
+    await screenshot(page, 'compaction-detail-web-completed');
+
+    await page.goto('/dev/compaction-detail?status=failed');
+    await expect(page.getByTestId('compaction-detail-failure')).toBeVisible({ timeout: 60_000 });
+    await expect(page.getByTestId('compaction-detail-failure')).toContainText('provider refused');
+    await screenshot(page, 'compaction-detail-web-failed');
+});
+
+test('configuration changes render as notices before the answer', async ({ context, page }) => {
+    await page.setViewportSize({ width: 1400, height: 900 });
+    await seedIsolatedAuth(context);
+    await page.goto('/dev/turn-fold-baseline?state=configuration');
+
+    await expect(page.getByTestId('agent-configuration-configuration-event')).toBeVisible({ timeout: 60_000 });
+    await expect(page.getByTestId('agent-configuration-configuration-event-model')).toHaveText('Model Sonnet → Opus');
+    await expect(page.getByTestId('agent-configuration-configuration-event-effort')).toHaveText('Effort Medium → High');
+    await expect(page.getByTestId('agent-configuration-configuration-event-permissions')).toHaveText('Permissions Default → Yolo');
+    await expect(page.getByTestId('agent-configuration-configuration-event-profile')).toHaveText('Profile Anthropic (Default) → DeepSeek (Reasoner)');
+    await screenshot(page, 'turnfold-baseline-web-configuration');
+});
+
+test('request_user_input renders the question card without folding', async ({ context, page }) => {
+    await page.setViewportSize({ width: 1400, height: 900 });
+    await seedIsolatedAuth(context);
+    await page.goto('/dev/turn-fold-baseline?state=question');
+
+    const row = page.getByTestId('tool-call-question-request-user-input');
+    await expect(row).toBeVisible({ timeout: 60_000 });
+    await expect(row).toContainText('Deploy');
+    await expect(page.getByTestId('ask-user-question-answers')).toBeVisible();
+    await expect(page.getByTestId('ask-user-question-rule-0')).toHaveText('Choose one');
+    await expect(page.getByTestId('ask-user-question-option-0-0')).toBeVisible();
+    await expect(page.getByTestId('ask-user-question-option-0-1')).toBeVisible();
+    await expect(page.getByTestId('ask-user-question-answer-0')).toHaveText('Canary');
+    await expect(page.getByTestId('ask-user-question-submit')).toBeVisible();
+    await screenshot(page, 'turnfold-baseline-web-question-alias');
 });
 
 test('a finished turn still closes when a tool row is stuck running', async ({ context, page }) => {
@@ -1033,22 +1246,33 @@ test('a turn running while the App was elsewhere is not drawn as completed', asy
     await screenshot(page, 'chat-turns-background-running');
 });
 
-test('a turn whose prompt is outside the window still closes and keeps height', async ({ context, page }) => {
+test('a turn whose prompt is outside the window folds behind its trace control', async ({ context, page }) => {
     await seedIsolatedAuth(context);
     await page.goto('/dev/chat-turns?orphan=1');
 
     // The prompt is older than the loaded window, so the duration is unknown
-    // — but the durable turn-end still closes the turn.
+    // — but the durable turn-end still closes the turn and synthesizes the
+    // orphan turn for folding.
     await expect(page.getByTestId('live-turn-summary')).toHaveCount(0, { timeout: 60_000 });
     await expect(page.getByTestId('turn-summary')).toHaveCount(1);
     await expect(page.getByText('Completed', { exact: true })).toBeVisible();
 
-    // A history run keeps its full height, so the list can still page; only a
-    // running turn's run is clipped.
+    const turnRow = page.getByTestId('agent-turn-row');
+    await expect(turnRow).toBeVisible();
+    await expect(page.getByTestId('tool-message-orphan-tool-0')).toBeVisible();
+    await expect(page.getByTestId('tool-message-orphan-tool-23')).toHaveCount(0);
+    await turnRow.hover();
+    await expect(page.getByTestId('agent-turn-traces-count')).toHaveText('24 tools');
+    await expect(page.getByTestId('agent-turn-traces')).toHaveAttribute('aria-label', 'View traces, 24 tools');
+
+    // Opening the trace restores every call; a history run keeps its full
+    // height, so the list can still page and nothing is clipped.
+    await page.getByTestId('agent-turn-traces').click();
     const run = page.getByTestId('tool-run');
     const runBox = await run.boundingBox();
     expect(runBox).not.toBeNull();
     expect(Math.round(runBox!.height)).toBeGreaterThan(500);
+    await expect(page.getByTestId('tool-section-summary')).toHaveCount(0);
     await expect(page.getByText('None earlier calls', { exact: true })).toHaveCount(0);
 });
 
@@ -1947,6 +2171,7 @@ test('a tool row opens its diff detail', async ({ context, page }) => {
     // The row opens the message detail, whose Edit view is the full diff frame.
     const detail = page.getByTestId('diff-detail');
     await expect(detail).toBeVisible({ timeout: 30_000 });
+    await expect(page.getByTestId('tool-header-title')).toHaveText('demo.ts');
     const oldNumbers = page.locator('[data-testid^="diffview-old-"]');
     const newNumbers = page.locator('[data-testid^="diffview-new-"]');
     await expect(oldNumbers.first()).toBeVisible();
@@ -1977,6 +2202,9 @@ test('the Codex tool fixture keeps command, patch, and image rows readable', asy
     await expect(command).toContainText('printf codex-ok');
     await expect(patch).toContainText('src/a.ts +1');
     await expect(image).toContainText('/tmp/pixel.png');
+    const imagePreview = page.getByTestId('tool-call-codex-image-1-image-preview');
+    await expect(imagePreview).toBeVisible();
+    await imagePreview.scrollIntoViewIfNeeded();
 
     for (const row of [command, patch, image]) {
         const box = await row.boundingBox();
@@ -1985,6 +2213,305 @@ test('the Codex tool fixture keeps command, patch, and image rows readable', asy
         expect(box!.height).toBeGreaterThan(20);
     }
     await screenshot(page, 'codex-tool-views');
+});
+
+test('compact tool activity verbs follow stopped, input, wait and web states', async ({ context, page }) => {
+    await page.setViewportSize({ width: 1400, height: 900 });
+    await seedIsolatedAuth(context);
+    await page.goto('/dev/tools2');
+
+    await expect(page.getByTestId('tool-views-demo')).toBeVisible({ timeout: 60_000 });
+    await page.getByTestId('dev-tool-activity-verbs').click();
+
+    const wait = page.getByTestId('tool-call-activity-wait');
+    const typed = page.getByTestId('tool-call-activity-typed');
+    const searched = page.getByTestId('tool-call-activity-searched');
+    const fetched = page.getByTestId('tool-call-activity-fetched');
+    const stopped = page.getByTestId('tool-call-activity-stopped');
+    const spawned = page.getByTestId('tool-call-activity-spawn');
+    const createTask = page.getByTestId('tool-call-activity-create-task');
+    const listTasks = page.getByTestId('tool-call-activity-list-tasks');
+    const unknown = page.getByTestId('tool-call-activity-unknown');
+    await expect(wait).toContainText('Waiting');
+    await expect(wait).toContainText('for 30 seconds');
+    await expect(page.getByTestId('tool-call-activity-wait-still-glyph')).toBeVisible();
+    await expect(page.getByTestId('tool-call-activity-wait-spinner')).toHaveCount(0);
+    await expect(typed).toContainText('Typed');
+    await expect(typed).toContainText('session 7');
+    await expect(searched).toContainText('Searched');
+    await expect(searched).toContainText('swift tool verbs');
+    await expect(fetched).toContainText('Fetched');
+    await expect(fetched).toContainText('example.com');
+    await expect(stopped).toContainText('Stopped');
+    await expect(stopped).toContainText('/demo/secret.txt');
+    await expect(page.getByTestId('tool-call-activity-stopped-status-glyph')).toBeVisible();
+    await expect(spawned).toContainText('Spawned');
+    await expect(spawned).toContainText('Explore the cache');
+    await expect(spawned).not.toContainText('Sonnet');
+    await expect(createTask).toContainText('Create task');
+    await expect(createTask).not.toContainText('Spawning');
+    await expect(listTasks).toContainText('List tasks');
+    await expect(listTasks).not.toContainText('list_tasks');
+    await expect(unknown).toContainText('Send agent message');
+    await expect(unknown).not.toContainText('Used');
+    const preview = page.getByTestId('tool-call-activity-image-image-preview');
+    await expect(preview).toBeVisible();
+    await preview.scrollIntoViewIfNeeded();
+    await expect(page.getByTestId('tool-call-activity-image-image-preview-image')).toBeVisible();
+    await screenshot(page, 'activity-image-preview');
+    await screenshot(page, 'activity-verbs');
+});
+
+test('Read, Glob and Grep details show structured arguments and results', async ({ context, page }) => {
+    await page.setViewportSize({ width: 1400, height: 900 });
+    await seedIsolatedAuth(context);
+
+    await page.goto('/dev/tool-detail?kind=read');
+    await expect(page.getByTestId('read-tool-full')).toBeVisible({ timeout: 60_000 });
+    await expect(page.getByTestId('read-tool-file')).toContainText('Cache.swift');
+    await expect(page.getByTestId('read-tool-lines')).toHaveText('100–102 / 240');
+    await expect(page.getByTestId('read-tool-content')).toContainText('let cache = Cache()');
+    await expect(page.getByTestId('read-tool-truncated')).toBeVisible();
+    await screenshot(page, 'tool-detail-web-read');
+
+    await page.goto('/dev/tool-detail?kind=glob');
+    await expect(page.getByTestId('search-tool-full')).toBeVisible({ timeout: 60_000 });
+    await expect(page.getByTestId('search-tool-pattern')).toContainText('src/**/*.ts');
+    await expect(page.getByTestId('search-tool-facts')).toContainText('/demo');
+    await expect(page.getByTestId('search-tool-facts')).toContainText('2');
+    await expect(page.getByTestId('search-tool-found')).toContainText('/demo/src/a.ts');
+    await expect(page.getByTestId('search-tool-truncated')).toHaveCount(0);
+    await screenshot(page, 'tool-detail-web-glob');
+
+    await page.goto('/dev/tool-detail?kind=grep');
+    await expect(page.getByTestId('search-tool-full')).toBeVisible({ timeout: 60_000 });
+    await expect(page.getByTestId('search-tool-pattern')).toContainText('TODO');
+    await expect(page.getByTestId('search-tool-facts')).toContainText('*.ts');
+    await expect(page.getByTestId('search-tool-facts')).toContainText('content');
+    await expect(page.getByTestId('search-tool-found')).toContainText('src/a.ts:10:TODO first');
+    await expect(page.getByTestId('search-tool-truncated')).toBeVisible();
+    await screenshot(page, 'tool-detail-web-grep');
+
+    await page.goto('/dev/tool-detail?kind=read-absolute&root=/demo');
+    await expect(page.getByTestId('read-tool-full')).toBeVisible({ timeout: 60_000 });
+    await expect(page.getByTestId('read-tool-file')).toHaveText('Cache.swift');
+});
+
+test('shell control details show the shell state and typed input', async ({ context, page }) => {
+    await page.setViewportSize({ width: 1400, height: 900 });
+    await seedIsolatedAuth(context);
+
+    await page.goto('/dev/tool-detail?kind=shell-control');
+    await expect(page.getByTestId('shell-control-full')).toBeVisible({ timeout: 60_000 });
+    await expect(page.getByTestId('tool-header-title')).toHaveText('Sending input to shell (7)');
+    await expect(page.getByTestId('shell-control-command')).toContainText('Sending input to shell (7)');
+    await expect(page.getByTestId('shell-control-input')).toContainText('Input');
+    await expect(page.getByTestId('shell-control-input')).toContainText('y');
+    await screenshot(page, 'tool-detail-web-shell-control');
+});
+
+test('tool detail headers prefer provider titles and terminal commands', async ({ context, page }) => {
+    await page.setViewportSize({ width: 1400, height: 900 });
+    await seedIsolatedAuth(context);
+
+    await page.goto('/dev/tool-detail?kind=read-named');
+    await expect(page.getByTestId('tool-header-title')).toHaveText('Read the config');
+    await expect(page.getByTestId('read-tool-full')).toBeVisible({ timeout: 60_000 });
+    await screenshot(page, 'tool-detail-web-named-header');
+
+    await page.goto('/dev/tool-detail?kind=bash');
+    await expect(page.getByTestId('tool-header-title')).toHaveText('ls -la');
+    await expect(page.getByTestId('tool-header-title')).not.toContainText('List files');
+    await screenshot(page, 'tool-detail-web-terminal-header');
+
+    await page.goto('/dev/tool-detail?kind=mcp');
+    await expect(page.getByTestId('tool-header-title')).toHaveText('MCP: Linear Create Issue');
+    await page.goto('/dev/tool-detail?kind=unknown');
+    await expect(page.getByTestId('tool-header-title')).toHaveText('Read agent history');
+    await page.goto('/dev/tool-detail?kind=unknown-titled');
+    await expect(page.getByTestId('tool-header-title')).toHaveText('Deploy preview');
+    await expect(page.getByTestId('tool-full-description')).toContainText('Deploy preview');
+    await screenshot(page, 'tool-detail-web-unknown-header');
+});
+
+test('Task tracking and ScheduleWakeup details show their state', async ({ context, page }) => {
+    await page.setViewportSize({ width: 1400, height: 900 });
+    await seedIsolatedAuth(context);
+
+    await page.goto('/dev/tool-detail?kind=task');
+    await expect(page.getByTestId('task-tracker-view')).toBeVisible({ timeout: 60_000 });
+    await expect(page.getByTestId('task-tracker-item')).toContainText('#4 Fix the cache invalidation');
+    await screenshot(page, 'tool-detail-web-task');
+
+    await page.goto('/dev/tool-detail?kind=wakeup');
+    await expect(page.getByTestId('schedule-wakeup-view')).toBeVisible({ timeout: 60_000 });
+    await screenshot(page, 'tool-detail-web-wakeup');
+});
+
+test('Gemini execute details show the command, output, stderr and cwd', async ({ context, page }) => {
+    await page.setViewportSize({ width: 1400, height: 900 });
+    await seedIsolatedAuth(context);
+
+    await page.goto('/dev/tool-detail?kind=execute');
+    await expect(page.getByTestId('gemini-execute-full')).toBeVisible({ timeout: 60_000 });
+    await expect(page.getByTestId('tool-header-title')).toHaveText('rm a');
+    const view = page.getByTestId('gemini-execute-full');
+    await expect(view).toContainText('rm a');
+    await expect(view).toContainText('removed');
+    await expect(view).toContainText('warning: x');
+    await expect(view).toContainText('/w');
+    await expect(view).toContainText('Remove it');
+    await screenshot(page, 'tool-detail-web-execute');
+});
+
+test('CodexPatch details show each file as a diff', async ({ context, page }) => {
+    await page.setViewportSize({ width: 1400, height: 900 });
+    await seedIsolatedAuth(context);
+
+    await page.goto('/dev/tool-detail?kind=codex-patch');
+    await expect(page.getByTestId('apply-patch-full')).toBeVisible({ timeout: 60_000 });
+    await expect(page.getByTestId('apply-patch-file-0')).toContainText('a.ts');
+    await expect(page.getByTestId('apply-patch-diff-0')).toContainText('new');
+    await expect(page.getByTestId('apply-patch-file-1')).toContainText('b.ts');
+    await expect(page.getByTestId('apply-patch-diff-1')).toContainText('# B');
+    await screenshot(page, 'tool-detail-web-codex-patch');
+});
+
+test('a failure whose prompt is outside the window still offers Retry', async ({ context, page }) => {
+    await page.setViewportSize({ width: 1400, height: 900 });
+    await seedIsolatedAuth(context);
+    await page.goto('/dev/turn-fold-baseline?state=outside-failure');
+
+    const failure = page.getByTestId('agent-failure-outside-failure-error');
+    await expect(failure).toBeVisible({ timeout: 60_000 });
+    const action = page.getByTestId('agent-failure-action-outside-failure-error');
+    await expect(action).toHaveText('Retry');
+    await action.click();
+    await expect(page.getByTestId('turn-fold-baseline-last-action'))
+        .toHaveText('retry:outside-failure-error:');
+    await expect(page.getByTestId('agent-failure-resolution-outside-failure-error')).toContainText('Retried');
+    await screenshot(page, 'turnfold-baseline-web-outside-failure');
+});
+
+test('ExitPlanMode permissions offer allow everything', async ({ context, page }) => {
+    await page.setViewportSize({ width: 1400, height: 900 });
+    await seedIsolatedAuth(context);
+    await page.goto('/dev/tools2');
+
+    await expect(page.getByTestId('tool-views-demo')).toBeVisible({ timeout: 60_000 });
+    await page.getByTestId('dev-tool-filter-permissions').click();
+    const plan = page.getByTestId('tool-call-plan-perm');
+    await expect(plan).toBeVisible();
+    await expect(page.getByTestId('permission-approve-plan-perm')).toBeVisible();
+    await expect(page.getByTestId('permission-approve-all-edits-plan-perm')).toBeVisible();
+    await expect(page.getByTestId('permission-approve-everything-plan-perm')).toBeVisible();
+    await expect(page.getByTestId('exit-plan-view')).toBeVisible();
+    await expect(page.getByTestId('exit-plan-view')).toContainText('Update the schema');
+    await plan.scrollIntoViewIfNeeded();
+    await screenshot(page, 'exit-plan-permissions');
+});
+
+test('CodexBash details show the command with stdout and stderr', async ({ context, page }) => {
+    await page.setViewportSize({ width: 1400, height: 900 });
+    await seedIsolatedAuth(context);
+
+    await page.goto('/dev/tool-detail?kind=codex-bash');
+    await expect(page.getByTestId('bash-full')).toBeVisible({ timeout: 60_000 });
+    await expect(page.getByTestId('tool-header-title')).toHaveText('make');
+    const bash = page.getByTestId('bash-full');
+    await expect(bash).toContainText('make');
+    await expect(bash).toContainText('built');
+    await expect(bash).toContainText('warning: x');
+    await screenshot(page, 'tool-detail-web-codex-bash');
+});
+
+test('TodoWrite and ExitPlanMode details render checklists and plans', async ({ context, page }) => {
+    await page.setViewportSize({ width: 1400, height: 900 });
+    await seedIsolatedAuth(context);
+
+    await page.goto('/dev/tool-detail?kind=todo');
+    await expect(page.getByTestId('todo-view')).toBeVisible({ timeout: 60_000 });
+    await expect(page.getByTestId('todo-item-0')).toContainText('☑ Write tests');
+    await expect(page.getByTestId('todo-item-1')).toContainText('☐ Fix cache');
+    await expect(page.getByTestId('todo-item-2')).toContainText('☐ Ship it');
+    await screenshot(page, 'tool-detail-web-todo');
+
+    await page.goto('/dev/tool-detail?kind=plan');
+    await expect(page.getByTestId('exit-plan-view')).toBeVisible({ timeout: 60_000 });
+    await expect(page.getByTestId('exit-plan-view')).toContainText('Migration plan');
+    await expect(page.getByTestId('exit-plan-view')).toContainText('Update the schema');
+    await screenshot(page, 'tool-detail-web-plan');
+});
+
+test('legacy Happy Harness snake-case tools open structured detail views', async ({ context, page }) => {
+    await page.setViewportSize({ width: 1400, height: 900 });
+    await seedIsolatedAuth(context);
+
+    await page.goto('/dev/tool-detail?kind=read-file');
+    await expect(page.getByTestId('read-tool-full')).toBeVisible({ timeout: 60_000 });
+    await expect(page.getByTestId('read-tool-file')).toContainText('Cache.swift');
+    await expect(page.getByTestId('read-tool-lines')).toHaveText('12–13 / 50');
+    await expect(page.getByTestId('read-tool-content')).toContainText('let cache = Cache()');
+    await expect(page.getByTestId('read-tool-truncated')).toBeVisible();
+    await screenshot(page, 'tool-detail-web-legacy-read');
+
+    await page.goto('/dev/tool-detail?kind=edit-file');
+    await expect(page.getByTestId('diff-detail')).toBeVisible({ timeout: 60_000 });
+    await expect(page.getByTestId('diff-detail')).toContainText('return cached');
+    await screenshot(page, 'tool-detail-web-legacy-edit');
+
+    await page.goto('/dev/tool-detail?kind=write-file');
+    await expect(page.getByTestId('diff-detail')).toBeVisible({ timeout: 60_000 });
+    await expect(page.getByTestId('diff-detail')).toContainText('let cache = Cache()');
+    await screenshot(page, 'tool-detail-web-legacy-write');
+
+    await page.goto('/dev/tool-detail?kind=apply-patch');
+    await expect(page.getByTestId('apply-patch-full')).toBeVisible({ timeout: 60_000 });
+    await expect(page.getByTestId('apply-patch-file-0')).toBeVisible();
+    await expect(page.getByTestId('apply-patch-file-0')).toContainText('src/a.ts');
+    await expect(page.getByTestId('apply-patch-diff-0')).toContainText('new');
+    await expect(page.getByTestId('apply-patch-file-1')).toContainText('src/b.ts');
+    await screenshot(page, 'tool-detail-web-apply-patch');
+
+    await page.goto('/dev/tool-detail?kind=view-image');
+    await expect(page.getByTestId('view-image-full')).toBeVisible({ timeout: 60_000 });
+    await expect(page.getByTestId('view-image-file')).toContainText('pixel.png');
+    await expect(page.getByTestId('view-image-type')).toHaveText('image/png');
+    await expect(page.getByTestId('view-image-size')).toContainText('448');
+    await expect(page.getByTestId('view-image-preview')).toBeVisible();
+    await screenshot(page, 'tool-detail-web-view-image');
+
+    await page.goto('/dev/tool-detail?kind=list-files');
+    await expect(page.getByTestId('search-tool-full')).toBeVisible({ timeout: 60_000 });
+    await expect(page.getByTestId('search-tool-facts')).toContainText('/demo');
+    await expect(page.getByTestId('search-tool-facts')).toContainText('2');
+    await expect(page.getByTestId('search-tool-found')).toContainText('src/a.ts');
+    await expect(page.getByTestId('search-tool-truncated')).toBeVisible();
+    await screenshot(page, 'tool-detail-web-legacy-list');
+
+    await page.goto('/dev/tool-detail?kind=search-files');
+    await expect(page.getByTestId('search-tool-full')).toBeVisible({ timeout: 60_000 });
+    await expect(page.getByTestId('search-tool-pattern')).toContainText('TODO');
+    await expect(page.getByTestId('search-tool-facts')).toContainText('/demo');
+    await expect(page.getByTestId('search-tool-facts')).toContainText('1');
+    await expect(page.getByTestId('search-tool-found')).toContainText('TODO first');
+    await screenshot(page, 'tool-detail-web-legacy-search');
+});
+
+test('streamed chunks update one bubble and reset replaces tentative text', async ({ context, page }) => {
+    await page.setViewportSize({ width: 1400, height: 900 });
+    await seedIsolatedAuth(context);
+
+    await page.goto('/dev/streaming-fixture');
+    await expect(page.getByText('Streaming text into one bubble.', { exact: true }))
+        .toBeVisible({ timeout: 60_000 });
+    await expect(page.getByText('Streaming ', { exact: true })).toHaveCount(0);
+    await screenshot(page, 'streaming-fixture-web');
+
+    await page.goto('/dev/streaming-fixture?mode=reset');
+    await expect(page.getByText('Fixed answer.', { exact: true })).toBeVisible({ timeout: 60_000 });
+    await expect(page.getByText('Broken', { exact: true })).toHaveCount(0);
+    await screenshot(page, 'streaming-fixture-web-reset');
 });
 
 test('the in-app test page keeps its layout', async ({ context, page }) => {

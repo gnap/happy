@@ -20,6 +20,14 @@ import type { Session } from '@/sync/storageTypes';
  * - `running`: a turn still in progress; nothing may fold (`testARunningTurnAndAPlainAnswerAreLeftAlone`).
  * - `plain`: an answer with no tool work; it has no trace control.
  * - `context-failure`: an error whose context overflow maps to "New chat".
+ * - `switch-failure`: another composer model turns a retryable failure into
+ *   "Switch to <model> and continue".
+ * - `anchor`: a tall transcript for holding the tapped trace control's place
+ *   while a turn opens and folds.
+ * - `configuration`: durable mode-change notices before the answer.
+ * - `question`: an answered request_user_input question alias stays unfolded.
+ * - `shared-failure`: another device's failure resolution arrives in session metadata.
+ * - `compaction`: a standalone manual compaction activity and its worked-for summary.
  *
  * A development page, not a product surface.
  */
@@ -164,6 +172,183 @@ const contextFailureMessages: Message[] = [
     },
 ];
 
+/** Typed failure with the composer on another model: Switch replaces Retry. */
+const switchFailureMessages: Message[] = [
+    {
+        kind: 'agent-event', id: 'switch-ready', createdAt: now - 5_000,
+        event: { type: 'ready' },
+        meta: { turnReason: 'error' },
+    },
+    {
+        kind: 'agent-event', id: 'switch-error', createdAt: now - 6_000,
+        event: {
+            type: 'message',
+            message: 'Error: Codex usage limit reached.',
+            failure: {
+                kind: 'usage_limit',
+                retryable: true,
+                providerId: 'happy',
+                modelId: 'gpt-6.2-sol',
+            },
+        },
+    },
+    {
+        kind: 'user-text', id: 'switch-user', localId: null, createdAt: now - 9_000,
+        text: 'Continue the migration.',
+    },
+];
+
+/** Enough settled turns to scroll, for trace-toggle scroll anchoring. */
+const anchorMessages: Message[] = Array.from({ length: 8 }, (_, turn) => {
+    const base = now - turn * 30_000;
+    return [
+        {
+            kind: 'agent-event' as const, id: `anchor-ready-${turn}`, createdAt: base,
+            event: { type: 'ready' as const }, meta: { turnReason: 'completed' as const },
+        },
+        {
+            kind: 'agent-text' as const, id: `anchor-final-${turn}`, localId: null, createdAt: base - 1_000,
+            text: `Turn ${turn + 1} is finished.`,
+        },
+        tool(`anchor-${turn}-t3`, 'Read', base - 2_000, { file_path: `/demo/file-${turn}.ts` }),
+        tool(`anchor-${turn}-t2`, 'Read', base - 2_500, { file_path: `/demo/cache-${turn}.ts` }),
+        tool(`anchor-${turn}-t1`, 'Bash', base - 3_000, { command: `npm test -- turn ${turn}` }),
+        {
+            kind: 'user-text' as const, id: `anchor-user-${turn}`, localId: null, createdAt: base - 4_000,
+            text: `Check turn ${turn + 1}.`,
+        },
+    ];
+}).flat();
+
+/** Mode-change notices, as the CLI emits before a turn starts under new settings. */
+const configurationMessages: Message[] = [
+    {
+        kind: 'agent-event', id: 'configuration-ready', createdAt: now - 5_000,
+        event: { type: 'ready' }, meta: { turnReason: 'completed' },
+    },
+    {
+        kind: 'agent-text', id: 'configuration-final', localId: null, createdAt: now - 6_000,
+        text: 'Switched modes.',
+    },
+    {
+        kind: 'agent-event', id: 'configuration-event', createdAt: now - 6_500,
+        event: {
+            type: 'configuration',
+            changes: [
+                { field: 'model', before: 'Sonnet', after: 'Opus' },
+                { field: 'effort', before: 'Medium', after: 'High' },
+                { field: 'permissions', before: 'default', after: 'bypassPermissions' },
+                { field: 'profile', before: 'anthropic', after: 'deepseek' },
+            ],
+        },
+    },
+    {
+        kind: 'user-text', id: 'configuration-user', localId: null, createdAt: now - 9_000,
+        text: 'Use Opus for this one.',
+    },
+];
+
+/** AgentWire's request_user_input alias renders the question card and never folds away. */
+const questionMessages: Message[] = [
+    {
+        kind: 'agent-event', id: 'question-ready', createdAt: now - 5_000,
+        event: { type: 'ready' }, meta: { turnReason: 'completed' },
+    },
+    {
+        kind: 'tool-call', id: 'question-tool', localId: null, createdAt: now - 6_000,
+        tool: {
+            name: 'request_user_input',
+            callId: 'question-request-user-input',
+            state: 'completed',
+            input: {
+                input: {
+                    questions: [{
+                        question: 'Pick a deployment',
+                        header: 'Deploy',
+                        options: [
+                            { label: 'Canary', description: 'Roll out to one machine first' },
+                            { label: 'Stable', description: 'Roll out everywhere' },
+                        ],
+                        multiSelect: false,
+                    }],
+                },
+            },
+            createdAt: now - 6_000,
+            startedAt: now - 5_900,
+            completedAt: now - 5_000,
+            description: null,
+            result: { answers: { 'Pick a deployment': 'Canary' } },
+        },
+        children: [],
+    },
+    {
+        kind: 'user-text', id: 'question-user', localId: null, createdAt: now - 9_000,
+        text: 'Which rollout?',
+    },
+];
+
+/** A standalone manual compaction: one activity row updated by status, then a worked-for line. */
+const compactionMessages: Message[] = [
+    {
+        kind: 'agent-event', id: 'compaction-ready', createdAt: now - 5_000,
+        event: { type: 'ready' }, meta: { turn: 'compaction-turn', turnReason: 'compaction' },
+    },
+    {
+        kind: 'agent-event', id: 'compaction-event', createdAt: now - 6_000,
+        event: {
+            type: 'compaction',
+            compactionId: 'compaction-demo-1',
+            status: 'completed',
+            trigger: 'manual',
+            tokensBefore: 249_234,
+            tokensAfter: 5_330,
+            startedAt: now - 32_000,
+            completedAt: now - 5_000,
+        },
+    },
+    {
+        kind: 'agent-event', id: 'compaction-turn-start', createdAt: now - 32_000,
+        event: { type: 'turn-start', turn: 'compaction-turn' },
+    },
+];
+
+/** A failure settled by another device, carried in the session's shared metadata. */
+const sharedFailureMessages: Message[] = [
+    {
+        kind: 'agent-event', id: 'shared-failure-ready', createdAt: now - 5_000,
+        event: { type: 'ready' }, meta: { turnReason: 'error' },
+    },
+    {
+        kind: 'agent-event', id: 'shared-failure-error', createdAt: now - 6_000,
+        event: {
+            type: 'message',
+            message: 'Error: Codex usage limit reached.',
+            failure: { kind: 'usage_limit', retryable: true, providerId: 'happy', modelId: 'gpt-6.2-sol' },
+        },
+    },
+    {
+        kind: 'user-text', id: 'shared-failure-user', localId: null, createdAt: now - 9_000,
+        text: 'Continue the migration.',
+    },
+];
+
+/** A failure whose opening prompt is outside the loaded window: the session RPC can still retry it. */
+const outsideFailureMessages: Message[] = [
+    {
+        kind: 'agent-event', id: 'outside-failure-ready', createdAt: now - 5_000,
+        event: { type: 'ready' },
+        meta: { turnReason: 'error' },
+    },
+    {
+        kind: 'agent-event', id: 'outside-failure-error', createdAt: now - 6_000,
+        event: {
+            type: 'message',
+            message: 'Error: Codex usage limit reached.',
+            failure: { kind: 'usage_limit', retryable: true, providerId: 'happy', modelId: 'gpt-6.2-sol' },
+        },
+    },
+];
+
 export default React.memo(function TurnFoldBaselineDemo() {
     const { theme } = useUnistyles();
     const { state } = useLocalSearchParams<{ state?: string }>();
@@ -177,7 +362,21 @@ export default React.memo(function TurnFoldBaselineDemo() {
                     ? plainMessages
                     : state === 'context-failure'
                         ? contextFailureMessages
-                        : settledMessages),
+                        : state === 'switch-failure'
+                            ? switchFailureMessages
+                            : state === 'anchor'
+                                ? anchorMessages
+                                : state === 'configuration'
+                                    ? configurationMessages
+                                    : state === 'question'
+                                        ? questionMessages
+                                        : state === 'shared-failure'
+                                            ? sharedFailureMessages
+                                            : state === 'compaction'
+                                                ? compactionMessages
+                                                : state === 'outside-failure'
+                                                    ? outsideFailureMessages
+                                                    : settledMessages),
         [state],
     );
     const sessionId = useDemoMessages(messages);
@@ -190,21 +389,49 @@ export default React.memo(function TurnFoldBaselineDemo() {
         updatedAt: now,
         active: true,
         activeAt: now,
-        metadata: { path: '/demo', host: 'demo', flavor: 'claude' } as Session['metadata'],
+        metadata: (state === 'switch-failure'
+            ? {
+                path: '/demo',
+                host: 'demo',
+                flavor: 'happy-agent',
+                currentModelCode: 'sol',
+                sessionModel: 'gpt-6.2-sol',
+                currentModelProviderId: 'happy',
+            }
+            : state === 'configuration'
+                ? { path: '/demo', host: 'demo', flavor: 'happy-agent' }
+                : state === 'question' || state === 'compaction'
+                    ? { path: '/demo', host: 'demo', flavor: 'happy-agent' }
+                    : state === 'shared-failure'
+                        ? {
+                            path: '/demo',
+                            host: 'demo',
+                            flavor: 'happy-agent',
+                            currentModelCode: 'sol',
+                            sessionModel: 'gpt-6.2-sol',
+                            failureResolutions: {
+                                'shared-failure-error': { action: 'switched', model: 'Astra', at: now },
+                            },
+                        }
+                        : { path: '/demo', host: 'demo', flavor: 'claude' }) as Session['metadata'],
         metadataVersion: 0,
         agentState: null,
         agentStateVersion: 0,
         thinking: running,
         thinkingAt: running ? now : 0,
         presence: 'online',
-    }), [sessionId, messages.length, running]);
+    }), [sessionId, messages.length, running, state]);
 
     return (
         <View style={{ flex: 1, backgroundColor: theme.colors.surface }}>
             <ChatList
                 session={session}
+                modelMode={state === 'switch-failure' ? { key: 'astra', name: 'Astra' } : null}
                 onFailureRetry={(failure) => setLastFailureAction(
                     `retry:${failure.messageId}:${failure.prompt?.text ?? ''}`,
+                )}
+                onFailureSwitch={(failure) => setLastFailureAction(
+                    `switch:${failure.messageId}:${failure.prompt?.text ?? ''}:${failure.switchTarget?.label ?? ''}`,
                 )}
                 onFailureNewChat={(failure) => setLastFailureAction(
                     `newChat:${failure.messageId}:${failure.prompt?.text ?? ''}`,

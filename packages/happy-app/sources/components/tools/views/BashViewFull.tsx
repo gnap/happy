@@ -2,10 +2,10 @@ import * as React from 'react';
 import { View, ScrollView, StyleSheet, ActivityIndicator } from 'react-native';
 import { ToolCall } from '@/sync/typesMessage';
 import { Metadata } from '@/sync/storageTypes';
-import { knownTools } from '@/components/tools/knownTools';
 import { toolFullViewStyles } from '../ToolFullView';
 import { CommandView } from '@/components/CommandView';
 import { useLazyToolInput } from './useLazyToolInput';
+import { toolActivityTerminalCommand } from '../toolActivity';
 
 interface BashViewFullProps {
     tool: ToolCall;
@@ -20,40 +20,51 @@ export const BashViewFull = React.memo<BashViewFullProps>(({ tool, metadata, ses
     const { loading, resolvedInput, resolvedResult } = useLazyToolInput(tool, sessionId, messageId);
     const input = resolvedInput;
     const result = resolvedResult !== undefined ? resolvedResult : tool.result;
-    const command = typeof input.command === 'string'
-        ? input.command
-        : typeof input.cmd === 'string'
-            ? input.cmd
-            : '';
+    const command = toolActivityTerminalCommand(tool)
+        ?? (typeof input.command === 'string'
+            ? input.command
+            : Array.isArray(input.command)
+                ? input.command.join(' ')
+                : typeof input.cmd === 'string'
+                    ? input.cmd
+                    : '');
     const { state } = tool;
 
-    // Parse the result
+    // Parse the result: Bash's {stdout, stderr}, CodexBash's {output, stderr}, a plain string,
+    // or an arbitrary JSON value.
     let parsedResult: { stdout?: string; stderr?: string } | null = null;
     let unparsedOutput: string | null = null;
     let error: string | null = null;
 
     if (state === 'completed' && result) {
         if (typeof result === 'string') {
-            // Handle unparsed string result
             unparsedOutput = result;
-        } else {
-            // Try to parse as structured result
-            const parsed = knownTools.Bash.result.safeParse(result);
-            if (parsed.success && (parsed.data.stdout !== undefined || parsed.data.stderr !== undefined)) {
-                parsedResult = parsed.data;
-            } else if (typeof result.output === 'string') {
-                unparsedOutput = result.output;
+        } else if (typeof result === 'object') {
+            const record = result as Record<string, unknown>;
+            const stdout = typeof record.stdout === 'string'
+                ? record.stdout
+                : typeof record.output === 'string'
+                    ? record.output
+                    : undefined;
+            const stderr = typeof record.stderr === 'string' ? record.stderr : undefined;
+            if (stdout !== undefined || stderr !== undefined) {
+                parsedResult = { stdout, stderr };
             } else {
-                // If parsing fails but it's not a string, stringify it
                 unparsedOutput = JSON.stringify(result);
             }
+        } else {
+            unparsedOutput = String(result);
         }
-    } else if (state === 'error' && typeof result === 'string') {
-        error = result;
+    } else if (state === 'error') {
+        if (typeof result === 'string') {
+            error = result;
+        } else if (result && typeof result === 'object' && typeof (result as Record<string, unknown>).error === 'string') {
+            error = String((result as Record<string, unknown>).error);
+        }
     }
 
     return (
-        <View style={styles.container}>
+        <View testID="bash-full" style={styles.container}>
             {loading && (
                 <ActivityIndicator size="small" style={{ marginBottom: 8 }} />
             )}

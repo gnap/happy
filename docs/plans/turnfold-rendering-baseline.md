@@ -18,7 +18,11 @@ usage rollup；iOS 按官方 iOS `TraceLayout` 保持 `View traces · N tools`�
 显示汇总行；用户通过 View traces 打开的 settled turn 按官方 opened 语义取消分组，所有调用
 逐条显示。
 随后映射 failure 卡片动作：默认 `Retry`（重发失败 turn 的起始 prompt），context 溢出显示
-`New chat`（带原 prompt 与 machine/path 跳转 `/new`），动作后卡片记录 `Retried` / `Handled`。
+`New chat`（带原 prompt 与 machine/path 跳转 `/new`），动作后卡片记录 `Retried` / `Handled`，
+并将 resolution 持久化到本机 MMKV。
+另加入官方 iOS 同形的 Appearance › Group Tool Calls 开关（默认开）：关闭后不再生成
+tool section，running 显示每次调用；iOS closed 保留 file_diff/编辑类 result 并在最终回答前
+放置 trace 控制；Web/Desktop 保持官方 Desktop 的 closed 折叠策略，但运行中/展开后逐条显示。
 其余差异仍按后续排期；本文既是当前验收基准，也是后续对齐官方 `TurnFold` 的差异清单。**
 
 相关文档：`docs/plans/happy-harness-parity.md`、`docs/upstream-visual-reference.md`、
@@ -232,18 +236,29 @@ PATH="$JAVA_HOME/bin:$PATH" \
 |---|---|---|---|---|---|
 | closed 隐藏 tool work | 是 | 是 | 是 | 是 | 一致 |
 | closed 中间 assistant 文本 | **隐藏**（只留最终回答） | **保留全部回复** | 保留全部回复 | 隐藏（只留最终回答） | 已按平台决定并对齐（iOS 跟官方 iOS，Web/Desktop 跟官方 Desktop） |
-| file edit 折叠 | ungrouped 保留；grouped 折叠 | 折叠 | 折叠（含 Edit/file_diff） | 折叠（含 Edit/file_diff） | 已决定统一折叠（官方 Desktop + iOS 默认 grouped）；无 ungrouped 模式 |
+| file edit 折叠 | ungrouped 保留；grouped 折叠 | 折叠 | 折叠（含 Edit/file_diff） | grouped 折叠；ungrouped 保留编辑类 result | 默认 grouped 对齐；Appearance › Group Tool Calls 关闭后 iOS 按上游 `tool.isResult` 保留，Desktop 保持折叠 |
+| Group tool calls | 默认开，可关闭；关闭后每调用一行 | 参考实现无设置，按内容折叠 | 默认开；关闭后不会生成 tool-run 汇总，running/open 逐条显示 | 同左；closed ungrouped 保留 file_diff 并把 trace 放在最终回答/最后 step 之前 | 已实现并双端验证 |
 | trace 控制文案 | `View traces` + `N tools` | `View traces` + `N tools · X tokens` | `View traces` + `N tools · X tokens` | `View traces` + `N tools` | 双端按官方差异对齐（Desktop token 来自 turn-end usage rollup） |
 | trace 控制位置（closed） | 最终回答之前 | 首个 agent-owned 行 meta | 首个可见 agent-owned 行上方（中间 prose 保留） | 最终回答之前（中间 prose 折叠后首个可见行即最终回答） | 双端均已对齐 |
 | trace 控制位置（open） | 首个 step 之前 | 首个 agent-owned 行 | 首个可见 agent-owned 行上方（tool-first 时即首个 tool 前） | 同左 | tool-first 场景对齐 |
 | author/identity 行 | 新设计不在每个普通 turn 前画 identity | 每 turn 一个 author header，控制附着其上 | identity 行移到首个可见 agent 行正上方；仍是独立行，未并入 message 结构 | 普通 prompt 无 identity 行；仅 injected turn 保留 origin 行 | Desktop 视觉位置对齐，DOM 结构仍有差异 |
 | 状态行 + copy | `Completed in 12s` + copy | `Completed in 12s` + copy | `Completed in 12s` + copy | `Completed in 12s` + copy（新增） | 已对齐（iOS 本轮随 trace 控制移除 `Worked for` 后补齐） |
 | tool-only turn | 保留最后 step + trace + status | 保留 last activity/child，不伪造回答 | 最后一条 tool/task step 保留在 trace 控制下方，其余 token 折叠；展开恢复整组 | 同左 | 已对齐 last-step anchor |
-| failure 保留与动作 | failure 永不折叠并在 status 前保留；retryable 显示 Retry，context too long 显示 New chat；动作后显示 Retried/Handled | 同上，Retry 走 daemon `retryFailedTurn`，New chat 打开新会话 | failure 卡片保留；默认 `Retry` 重发失败 turn 起始 prompt，context 溢出显示 `New chat` 并带 prompt/machine/path 跳转 `/new`；动作后本地记录 `Retried`/`Handled` | 同左 | 已映射 retry/new-chat 与分辨率；legacy session protocol 无 retryFailedTurn RPC/resolution envelope，重试为客户端重发 prompt，resolution 仅进程内保存 |
-| tool section 汇总 | grouped：live 显示最新 call；ended 显示 kinds + duration；opened 逐条显示 | grouped 可选：live 最新 call / ended 汇总 `Read 4 · Edit 2 · …` | grouped live 只渲染最新调用；ended 多调用 run 只渲染 `kinds · duration` 汇总行；opened settled turn 不分组，逐条渲染 | 同左 | 已对齐严格 grouped / live / opened 语义 |
+| failure 保留与动作 | failure 永不折叠并在 status 前保留；retryable 在 composer 仍用失败模型时显示 Retry，换到另一模型显示 `Switch to <model> and continue`，context too long 显示 New chat；动作后显示 Retried/Switched/Handled | 同上，Retry 走 daemon `retryFailedTurn`，Switch 走 `switchAndContinue`，New chat 打开新会话 | failure 卡片保留；即使原始 prompt 不在加载窗口内也保留 Retry/Switch 动作；默认 `Retry` 走 session RPC `retryFailedTurn`（CLI 写入 metadata 后用 system nudge 继续原失败 turn，不产生第二条用户气泡），composer 已换模型时显示 `Switch to <model> and continue` 并走 session RPC `switchAndContinue`（CLI 更新当前模型、写入共享 metadata 后用 system nudge 继续原 turn），context 溢出显示 `New chat` 并带 prompt/machine/path 跳转 `/new`；旧 CLI 对 Retry/Switch 回退到重发起始 prompt + 消息 meta；动作后本地缓存并显示 `Retried`/`Switched to X`/`Handled` | 同左 | 已映射 retry/switch/new-chat 与共享分辨率；Happy Harness 走 `retryFailedTurn` / `switchAndContinue` / `failureResolution` RPC，legacy session protocol 没有这些 RPC/resolution envelope，回退为按当前 composer 模型重发 prompt |
+| tool compact 行 | 单行 verb + subject + glyph；运行中 spinner 替换 glyph；长按 copy subject；file_diff 带 +/− 行数；view_image/media 行下显示图片 | 同左，ActivityRow 展示 verb/subject 与 diff stats | tool compact 行渲染本地化 verb（Read/Edit/Explore/Bash/Spawned…）+ subject（路径/命令/pattern），shell 命令用 mono，Edit/MultiEdit/Write/apply_patch 显示 `+N` / `−N`；运行中 spinner 占据 glyph 槽且不再重复显示 trailing 状态；denied/canceled/tool-use-error 显示 `Stopped`（spawn 含 `Task`/`Agent` 为 `Stopped spawning`），Task/Agent 正常态显示 `Spawning/Spawned` + `input.description` subject（不因 `input.model` 覆盖成模型名），Happy Harness `create_task`/`create_bot` 使用 humanize 名称而非 spawn 动词，terminal input 显示 `Typing/Typed`，`wait`/`wait_until` 显示 `Waiting/Waited` 且以 clock glyph 代替 spinner、subject 按参数显示 `for 30 seconds`/`until <at>`，WebSearch/WebFetch 显示 `Searching/Searched`、`Fetching/Fetched`；无已知标题/描述的工具行用官方 humanize 名称作 verb/subject（如 `Send agent message`、`Explored List tasks`），不再显示 `snake_case`；长按触发共享 hold/copy overlay 复制 subject；任意带结构化 image payload 的 compact 行下内联预览 base64 图片（含 view_image / imagegen） | 同左 | 已对齐主体 verb/subject、diff stats、运行中 glyph、stopped/terminal-input/wait/web 动词与 clock glyph、wait subject、unknown tool humanize、长按 copy 与 media 预览；未覆盖全部 presentation 类型 |
+| tool section 汇总 | grouped：live 显示最新 call；ended 显示 kinds + duration；opened 逐条显示 | grouped 可选：live 最新 call / ended 汇总 `Read 4 · Edit 2 · …` | grouped live 只渲染最新调用；ended 多调用 run 只渲染 `kinds · duration` 汇总行；kind 名称使用本地化 verb key；opened settled turn 不分组，逐条渲染 | 同左 | 已对齐严格 grouped / live / opened 语义与本地化 kind |
 | running turn | 不折叠，显示工作 | 不折叠，显示工作 | 不折叠，tool 可见 + live line | 不折叠，tool 可见 + live line | 一致 |
-| answered question | 永不折叠 | 保留 request | 保留 `AskUserQuestion` / `request_user_input` / `create_agent` / pending approval | 同上 | 基本一致 |
-| 打开/关闭滚动锚点 | 保持 | 保持，且不留底部空白 | 反序列表底边锚定；本次只验证顺序/几何，未单列断言 | 同 Web 分支机制 | 后续对齐时补验 |
+| compaction 行 | 活动行显示 Compacting/Compacted context 与 token 区间；点击进入 Before/After 详情；standalone manual compaction 后接 summary | 同左，`ActivityRow` 展示 token 主体并可展开 failure reason | 按 `compactionId` 原地更新的左对齐 activity 行：funnel-outline 图标（失败改为 alert + error 色），`Compacting context` / `Compacted context` / `Compaction cancelled` / `Compaction failed` + `from 249k tokens` / `249k → 5.3k tokens` + failure detail；点击进入 `CompactionFullView` 详情（状态 / Before / After / failure）；独立 manual compaction 后接 `Worked for 27s` | 同左 | 文案、token 格式、状态原地更新、左对齐 tool 行、图标与详情页对齐 |
+| answered question | 永不折叠；已回答问题保持填写后的表单尺寸与选项勾选，只读，保留 Choose one / Choose any 规则 | grouped 下可折叠为单行 evidence；展开保留 request | 保留 `AskUserQuestion` / `request_user_input` / `ask_user_question` / `create_agent` / pending approval；request_user_input 支持官方嵌套 `input.questions` 结构；已回答问题渲染只读完整表单：规则文案、选项、已选 radio/checkbox 与禁用 Submit | 同左 | 已对齐 answered 表单外观与三种 question 工具名共用卡片/保留规则 |
+| pending permission | 展示待决策 input body；ExitPlanMode 提供 Yes / allow all edits / allow everything / deny | 同左 | pending 时展示 input view（plan/diff 等）；ExitPlanMode 四按钮含 allow everything（bypassPermissions），Yes 传 default mode | 同左 | 已对齐 |
+| TodoWrite / ExitPlanMode 详情 | TodoView 清单 / ExitPlan 计划 markdown | 同左 | 点击 compact 行进入详情页渲染 Todo 清单（完成删除线/进行中/待办）或 Plan markdown，不再回退 raw JSON | 同左 | 已对齐 |
+| Task tracker / wakeup 详情 | TaskCreate/TaskUpdate 状态清单 / ScheduleWakeup 倒计时 | 同左 | TaskTracker 展示 `#id` + 状态图标/颜色，ScheduleWakeup 展示倒计时 | 同左 | 已对齐 |
+| 工具详情路径 | 标题/详情按 session root 相对路径 | 同左 | 消息详情页把 session metadata 传给 `ToolHeader` / `ToolFullView`，Read/Edit 等路径按 session root 解析 | 同左 | 已对齐 |
+| 工具详情标题 | shell control label / terminal 命令 / provider 显式 title / knownTools 回退 | 同左 | `ToolHeader` 按官方优先级显示标题，terminal 与 shell control 不重复显示 subtitle；未知工具用 humanize 名称、MCP 用 `MCP: ...` | 同左 | 已对齐 |
+| shell control 详情 | 终端面板显示 shell 控制 label（Stopping/Reading/Sending/Waiting）与输出，再显示 Input 区块 | 同左 | `write_stdin` / `BashInput` / `BashOutput` / `kill_session` 等详情页渲染本地化控制 label + 输出 + `Input` 代码区块 | 同左 | 已对齐 |
+| terminal 详情 | 命令 + stdout/stderr/error 面板 | 同左 | `Bash` / `exec_command` / `CodexBash` / `GeminiBash` / `shell` / `run_terminal_command` 详情页解析 parsed_cmd / command 数组并展示 stdout + stderr；Gemini `execute` 保留 cwd/description 并展示输出与 stderr | 同左 | 已对齐 |
+| patch 详情 | 每个文件独立 diff 卡片 + 文件名/增删 | 同左 | `apply_patch` / `CodexPatch` / `GeminiPatch` 解析并逐文件展示 diff；`CodexDiff` / `GeminiDiff` 使用统一 diff 视图 | 同左 | 已对齐 |
+| 打开/关闭滚动锚点 | 保持 | 保持，且不留底部空白 | 已实现：点击 trace 控制时记录其屏幕位置，行布局变化后按 measured delta 调整 inverted list offset；长 transcript Web 断言开/关后控制 y 误差 ≤1px | 同左（iOS hierarchy 实测开/关后控制 y 不变） | 已对齐可滚动 transcript 的折叠锚点；短于视口的 transcript 仍保持底部锚定 |
 
 ## 5. 验收结论与后续决策
 
@@ -291,11 +306,27 @@ token 总数的决定（2026-12-26）：
 
 剩余差异：
 
-1. **ungrouped 模式**：当前没有 Group tool calls 设置；若未来增加开关，需要按官方 iOS
-   ungrouped 保留 `file_diff`，并允许用户在 grouped/ungrouped 间切换。
-2. **legacy failure 协议限制**：当前 session envelope 只有 `Error:` 文本，没有 typed
-   `kind`/`resolution`；因此动作类型靠文本分类（context 溢出识别），Retry 通过重发失败
-   turn 的起始 prompt 实现（会产生新的用户消息），resolution 只存在 App 运行期内存中，
-   冷启动或换设备不会保留；官方 `Switch` 动作也未映射。
-3. **orphan / 无 turn anchor 的历史 run**：没有 prompt/turn 锚点时仍保留逐条详情（不显示
-   grouped 汇总），以避免丢失历史工具详情。
+1. **ungrouped 模式**：已完成 Appearance › Group Tool Calls 设置，默认 grouped；关闭后按
+   官方 iOS 保留 file_diff/编辑类 result、running 逐条显示且无 section 汇总；Desktop 仍按
+   官方 Desktop 在 closed 折叠工具。
+2. **legacy failure 协议限制**：当前 session envelope 没有 `resolution` envelope；
+   Happy Harness 的 typed failure 元数据已随 `Error:` service 事件提供
+   `kind`/`retryable`/`providerId`/`modelId`。failure 卡片按这些字段与当前 composer 模型
+   决定 Retry 或 `Switch to <model> and continue`（context 溢出为 `New chat`）；Retry 走
+   session RPC `retryFailedTurn`，Switch 走 session RPC `switchAndContinue`（CLI 写入
+   metadata、更新当前模型后用 system nudge 继续原失败 turn，不产生新的用户消息/气泡；
+   旧 CLI 回退到重发 prompt + meta）；`New chat` 调用 session RPC `failureResolution`
+   （`action: 'handled'`）写入同一 metadata，不向旧会话发送用户消息，并在 App 端
+   best-effort 失败时仍可正常跳转。CLI 将 `retried` / `switched` / `handled` 写入 session
+   metadata 的 `failureResolutions`（按稳定 envelope id 键控、保留最近 250 条），其他设备
+   从 metadata 读取并显示 `Retried` / `Switched to X` / `Handled`；`retried` /
+   `{ switchedTo }` / `handled` 同时保留本地 MMKV 缓存（`failure-resolutions-v1`）。
+3. **compaction 的 token 估算**：官方 Agent API 的 `tokensAfter` 由 daemon 估算；当前
+   legacy mapper 在 compaction 完成后按 replacement context 的可见文本/工具参数长度 / 4
+   粗略估算，仅用于 activity 行的区间显示，不代表下一次 provider 实测的完整 context。
+   下一次 inference 的 usage 仍会以 provider 实测值覆盖 context gauge。
+4. **orphan / 无 turn anchor 的历史 run**：已用合成 orphan turn（无用户气泡）处理加载窗口
+   从 turn 中间开始的情况：ready/turn-end 仍闭合该 run；closed 保留最后 step 与 trace 控制、
+   隐藏其余调用，打开 trace 后恢复完整逐条详情（Desktop 按 identity 行、iOS 按 standalone
+   trace 控制）；Web 测试 `prompt is outside the window` 与 iOS `.maestro/orphan-turn.yml`
+   通过，截图见 `.dev-loop/artifacts/orphan-turn-ios-{closed,open}.png`。

@@ -1,0 +1,37 @@
+appId: ${APP_ID}
+---
+- stopApp
+- launchApp:
+    stopApp: true
+- extendedWaitUntil:
+    visible:
+      id: "home-settings"
+    timeout: 120000
+- tapOn:
+    id: "home-settings"
+- scrollUntilVisible:
+    element:
+      id: "settings-developer-tools"
+    direction: DOWN
+    timeout: 60000
+- tapOn:
+    id: "settings-developer-tools"
+- scrollUntilVisible:
+    element:
+      id: "dev-compaction-detail"
+    direction: DOWN
+    timeout: 60000
+- tapOn:
+    id: "dev-compaction-detail"
+- extendedWaitUntil:
+    visible:
+      id: "compaction-detail"
+    timeout: 30000
+- waitForAnimationToEnd
+- assertVisible:
+    id: "compaction-detail-status"
+- assertVisible:
+    id: "compaction-detail-before"
+- assertVisible:
+    id: "compaction-detail-after"
+- takeScreenshot: "compaction-detail-ios"

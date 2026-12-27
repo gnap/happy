@@ -1,0 +1,317 @@
+appId: ${APP_ID}
+---
+# Structured Read / Glob / Grep tool details on the native iOS lane: each view
+# keeps the search or read arguments and the result readable without raw JSON.
+- stopApp
+- launchApp:
+    stopApp: true
+- extendedWaitUntil:
+    visible:
+      id: "home-settings"
+    timeout: 120000
+- tapOn:
+    id: "home-settings"
+- scrollUntilVisible:
+    element:
+      id: "settings-developer-tools"
+    direction: DOWN
+    timeout: 60000
+- tapOn:
+    id: "settings-developer-tools"
+- scrollUntilVisible:
+    element:
+      id: "dev-tool-detail-read"
+    direction: DOWN
+    timeout: 60000
+- tapOn:
+    id: "dev-tool-detail-read"
+- extendedWaitUntil:
+    visible:
+      id: "read-tool-full"
+    timeout: 30000
+- waitForAnimationToEnd
+- assertVisible:
+    id: "read-tool-file"
+- assertVisible:
+    id: "read-tool-lines"
+- assertVisible:
+    id: "read-tool-truncated"
+- takeScreenshot: "tool-detail-read"
+- tapOn: "Back|返回"
+- scrollUntilVisible:
+    element:
+      id: "dev-tool-detail-glob"
+    direction: DOWN
+    timeout: 60000
+- tapOn:
+    id: "dev-tool-detail-glob"
+- extendedWaitUntil:
+    visible:
+      id: "search-tool-full"
+    timeout: 30000
+- waitForAnimationToEnd
+- assertVisible:
+    id: "search-tool-pattern"
+- assertVisible:
+    id: "search-tool-facts"
+- assertVisible:
+    id: "search-tool-found"
+- takeScreenshot: "tool-detail-glob"
+- tapOn: "Back|返回"
+- scrollUntilVisible:
+    element:
+      id: "dev-tool-detail-grep"
+    direction: DOWN
+    timeout: 60000
+- tapOn:
+    id: "dev-tool-detail-grep"
+- extendedWaitUntil:
+    visible:
+      id: "search-tool-full"
+    timeout: 30000
+- waitForAnimationToEnd
+- assertVisible:
+    id: "search-tool-pattern"
+- assertVisible:
+    id: "search-tool-truncated"
+- takeScreenshot: "tool-detail-grep"
+# Legacy Happy Harness snake_case tools use the same structured detail views.
+- tapOn: "Back|返回"
+- scrollUntilVisible:
+    element:
+      id: "dev-tool-detail-read-file"
+    direction: DOWN
+    timeout: 60000
+- tapOn:
+    id: "dev-tool-detail-read-file"
+- extendedWaitUntil:
+    visible:
+      id: "read-tool-full"
+    timeout: 30000
+- waitForAnimationToEnd
+- assertVisible:
+    id: "read-tool-file"
+- assertVisible:
+    id: "read-tool-truncated"
+- takeScreenshot: "tool-detail-read-file"
+- tapOn: "Back|返回"
+- scrollUntilVisible:
+    element:
+      id: "dev-tool-detail-edit-file"
+    direction: DOWN
+    timeout: 60000
+- tapOn:
+    id: "dev-tool-detail-edit-file"
+- extendedWaitUntil:
+    visible:
+      id: "diff-detail"
+    timeout: 30000
+- waitForAnimationToEnd
+- takeScreenshot: "tool-detail-edit-file"
+- tapOn: "Back|返回"
+- scrollUntilVisible:
+    element:
+      id: "dev-tool-detail-search-files"
+    direction: DOWN
+    timeout: 60000
+- tapOn:
+    id: "dev-tool-detail-search-files"
+- extendedWaitUntil:
+    visible:
+      id: "search-tool-full"
+    timeout: 30000
+- waitForAnimationToEnd
+- assertVisible:
+    id: "search-tool-found"
+- takeScreenshot: "tool-detail-search-files"
+# Codex-surface apply_patch renders per-file diffs.
+- tapOn: "Back|返回"
+- scrollUntilVisible:
+    element:
+      id: "dev-tool-detail-apply-patch"
+    direction: DOWN
+    timeout: 60000
+- tapOn:
+    id: "dev-tool-detail-apply-patch"
+- extendedWaitUntil:
+    visible:
+      id: "apply-patch-full"
+    timeout: 30000
+- waitForAnimationToEnd
+- assertVisible:
+    id: "apply-patch-file-0"
+- assertVisible:
+    id: "apply-patch-diff-0"
+- takeScreenshot: "tool-detail-apply-patch"
+# Codex-surface view_image renders the image and its file facts.
+- tapOn: "Back|返回"
+- scrollUntilVisible:
+    element:
+      id: "dev-tool-detail-view-image"
+    direction: DOWN
+    timeout: 60000
+- tapOn:
+    id: "dev-tool-detail-view-image"
+- extendedWaitUntil:
+    visible:
+      id: "view-image-full"
+    timeout: 30000
+- waitForAnimationToEnd
+- assertVisible:
+    id: "view-image-file"
+- assertVisible:
+    id: "view-image-preview"
+- takeScreenshot: "tool-detail-view-image"
+# Gemini execute shows the shell command with output, stderr and cwd.
+- tapOn: "Back|返回"
+- scrollUntilVisible:
+    element:
+      id: "dev-tool-detail-execute"
+    direction: DOWN
+    timeout: 60000
+- tapOn:
+    id: "dev-tool-detail-execute"
+- extendedWaitUntil:
+    visible:
+      id: "gemini-execute-full"
+    timeout: 30000
+- waitForAnimationToEnd
+- takeScreenshot: "tool-detail-execute"
+# CodexPatch shows each modified file with its diff.
+- tapOn: "Back|返回"
+- scrollUntilVisible:
+    element:
+      id: "dev-tool-detail-codex-patch"
+    direction: DOWN
+    timeout: 60000
+- tapOn:
+    id: "dev-tool-detail-codex-patch"
+- extendedWaitUntil:
+    visible:
+      id: "apply-patch-full"
+    timeout: 30000
+- waitForAnimationToEnd
+- assertVisible:
+    id: "apply-patch-file-0"
+- assertVisible:
+    id: "apply-patch-diff-0"
+- takeScreenshot: "tool-detail-codex-patch"
+# CodexBash shows the command with its stdout and stderr.
+- tapOn: "Back|返回"
+- scrollUntilVisible:
+    element:
+      id: "dev-tool-detail-codex-bash"
+    direction: DOWN
+    timeout: 60000
+- tapOn:
+    id: "dev-tool-detail-codex-bash"
+- extendedWaitUntil:
+    visible:
+      id: "bash-full"
+    timeout: 30000
+- waitForAnimationToEnd
+- takeScreenshot: "tool-detail-codex-bash"
+# TaskCreate and ScheduleWakeup details render their state.
+- tapOn: "Back|返回"
+- scrollUntilVisible:
+    element:
+      id: "dev-tool-detail-task"
+    direction: DOWN
+    timeout: 60000
+- tapOn:
+    id: "dev-tool-detail-task"
+- extendedWaitUntil:
+    visible:
+      id: "task-tracker-view"
+    timeout: 30000
+- waitForAnimationToEnd
+- assertVisible:
+    id: "task-tracker-item"
+- takeScreenshot: "tool-detail-task"
+- tapOn: "Back|返回"
+- scrollUntilVisible:
+    element:
+      id: "dev-tool-detail-wakeup"
+    direction: DOWN
+    timeout: 60000
+- tapOn:
+    id: "dev-tool-detail-wakeup"
+- extendedWaitUntil:
+    visible:
+      id: "schedule-wakeup-view"
+    timeout: 30000
+- waitForAnimationToEnd
+- takeScreenshot: "tool-detail-wakeup"
+# A running-shell control names the shell action and shows what was typed.
+- tapOn: "Back|返回"
+- scrollUntilVisible:
+    element:
+      id: "dev-tool-detail-shell-control"
+    direction: DOWN
+    timeout: 60000
+- tapOn:
+    id: "dev-tool-detail-shell-control"
+- extendedWaitUntil:
+    visible:
+      id: "shell-control-full"
+    timeout: 30000
+- waitForAnimationToEnd
+- assertVisible:
+    id: "tool-header-title"
+- assertVisible:
+    id: "shell-control-command"
+- assertVisible:
+    id: "shell-control-input"
+- takeScreenshot: "tool-detail-shell-control"
+# TodoWrite renders its checklist with completed and open items.
+- tapOn: "Back|返回"
+- scrollUntilVisible:
+    element:
+      id: "dev-tool-detail-todo"
+    direction: DOWN
+    timeout: 60000
+- tapOn:
+    id: "dev-tool-detail-todo"
+- extendedWaitUntil:
+    visible:
+      id: "todo-view"
+    timeout: 30000
+- waitForAnimationToEnd
+- assertVisible:
+    id: "todo-item-0"
+- assertVisible:
+    id: "todo-item-1"
+- assertVisible:
+    id: "todo-item-2"
+- takeScreenshot: "tool-detail-todo"
+# ExitPlanMode renders the plan markdown instead of raw JSON.
+- tapOn: "Back|返回"
+- scrollUntilVisible:
+    element:
+      id: "dev-tool-detail-plan"
+    direction: DOWN
+    timeout: 60000
+- tapOn:
+    id: "dev-tool-detail-plan"
+- extendedWaitUntil:
+    visible:
+      id: "exit-plan-view"
+    timeout: 30000
+- waitForAnimationToEnd
+- takeScreenshot: "tool-detail-plan"
+- tapOn: "Back|返回"
+- scrollUntilVisible:
+    element:
+      id: "dev-tool-detail-read-root"
+    direction: UP
+    timeout: 60000
+- tapOn:
+    id: "dev-tool-detail-read-root"
+- extendedWaitUntil:
+    visible:
+      id: "read-tool-full"
+    timeout: 30000
+- waitForAnimationToEnd
+- assertVisible:
+    id: "read-tool-file"
+- takeScreenshot: "tool-detail-read-root"

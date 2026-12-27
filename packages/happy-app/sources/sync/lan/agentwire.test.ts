@@ -6,6 +6,7 @@ import {
     agentWireEventsUrl,
     daemonPayloadSessionId,
     parseAgentWireReady,
+    resetAgentWireRelayCapabilityCacheForTests,
     type AgentWireFetch,
     type AgentWireStreamOptions,
     type AgentWireStreamState,
@@ -84,6 +85,7 @@ async function waitFor(predicate: () => boolean, timeoutMs = 500): Promise<void>
 
 afterEach(() => {
     vi.clearAllMocks();
+    resetAgentWireRelayCapabilityCacheForTests();
 });
 
 describe('SseParser', () => {
@@ -256,6 +258,77 @@ describe('AgentWireStream', () => {
         response.push(readyFrame({ protocol: 'some-future-protocol' }));
         await waitFor(() => onUnsupported.mock.calls.length === 1);
         expect(onUnsupported.mock.calls[0]![0]).toContain('ready');
+    });
+
+    it('falls back before opening SSE when an old relay does not advertise agentwire-sse', async () => {
+        const relayBase = `https://relay.example/r/${'a'.repeat(32)}`;
+        const fetchImpl = vi.fn(async () => new Response(
+            JSON.stringify({ ok: true, daemons: 18 }),
+            { status: 200, headers: { 'content-type': 'application/json' } },
+        )) as unknown as AgentWireFetch;
+        const getToken = vi.fn(async () => ({ token: 't1' }));
+        const onUnsupported = vi.fn();
+        const stream = new AgentWireStream(streamOptions({
+            baseUrl: relayBase,
+            fetchImpl,
+            getToken,
+            onUnsupported,
+        }));
+
+        stream.start();
+        await waitFor(() => onUnsupported.mock.calls.length === 1);
+        expect(onUnsupported.mock.calls[0]![0]).toContain('advertise');
+        expect(getToken).not.toHaveBeenCalled();
+        expect(fetchImpl).toHaveBeenCalledTimes(1);
+        const call = (fetchImpl as unknown as { mock: { calls: [string, RequestInit][] } }).mock.calls[0]!;
+        expect(call[0]).toBe('https://relay.example/health');
+    });
+
+    it('opens the relay AgentWire path after /health advertises the feature', async () => {
+        const relayBase = `https://relay.example/r/${'b'.repeat(32)}`;
+        const response = streamResponse();
+        let call = 0;
+        const fetchImpl = vi.fn(async () => {
+            call += 1;
+            if (call === 1) {
+                return new Response(
+                    JSON.stringify({ ok: true, daemons: 1, features: ['agentwire-sse'] }),
+                    { status: 200, headers: { 'content-type': 'application/json' } },
+                );
+            }
+            return response.response;
+        }) as unknown as AgentWireFetch;
+        const ready = vi.fn();
+        const stream = new AgentWireStream(streamOptions({
+            baseUrl: relayBase,
+            fetchImpl,
+            onReady: ready,
+        }));
+
+        stream.start();
+        await waitFor(() => call === 2);
+        const callArgs = (fetchImpl as unknown as { mock: { calls: [string, RequestInit][] } }).mock.calls[1]!;
+        expect(callArgs[0]).toBe(`https://relay.example/r/${'b'.repeat(32)}/agentwire/v1/sessions/s1/events`);
+        expect((callArgs[1].headers as Record<string, string>).authorization).toBe('Bearer t1');
+        response.push(readyFrame());
+        await waitFor(() => ready.mock.calls.length === 1);
+        stream.close();
+    });
+
+    it('retries instead of treating a failing relay health endpoint as unsupported', async () => {
+        const relayBase = `https://relay.example/r/${'c'.repeat(32)}`;
+        const fetchImpl = vi.fn(async () => new Response('unavailable', { status: 503 })) as unknown as AgentWireFetch;
+        const onUnsupported = vi.fn();
+        const stream = new AgentWireStream(streamOptions({
+            baseUrl: relayBase,
+            fetchImpl,
+            onUnsupported,
+        }));
+
+        stream.start();
+        await waitFor(() => (fetchImpl as unknown as { mock: { calls: unknown[] } }).mock.calls.length >= 2);
+        expect(onUnsupported).not.toHaveBeenCalled();
+        stream.close();
     });
 
     it('reconnects after the daemon closes the stream and stops cleanly when closed', async () => {
