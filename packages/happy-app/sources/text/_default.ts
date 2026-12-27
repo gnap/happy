@@ -829,6 +829,96 @@ export const en = {
             showed: 'Showed',
             stopped: 'Stopped',
             stoppedSpawning: 'Stopped spawning',
+            failed: 'Failed',
+            compacting: 'Compacting',
+            compacted: 'Compacted',
+            subAgent: 'sub-agent',
+            subAgentModel: ({ model }: { model: string }) => `${model} sub-agent`,
+            artifact: 'artifact',
+            added: 'Added',
+            deleted: 'Deleted',
+            forSubagents: 'for subagents',
+            ui: 'UI',
+            mediaImage: 'Image',
+            mediaImages: 'Images',
+            mediaVideo: 'Video',
+            mediaVideos: 'Videos',
+            mediaDocument: 'Document',
+            mediaDocuments: 'Documents',
+            mediaFile: 'File',
+            mediaFiles: 'Files',
+            readSkill: 'Read skill:',
+            readingSkill: 'Reading skill:',
+            planProgress: ({ done, total }: { done: number; total: number }) => `plan · ${done} of ${total} done`,
+            compactionContext: 'context',
+            compactionTo: ({ tokens }: { tokens: string }) => `context to ${tokens} tokens`,
+            compactionFrom: ({ tokens }: { tokens: string }) => `context from ${tokens} tokens`,
+            compactionRange: ({ before, after }: { before: string; after: string }) => `context ${before} → ${after} tokens`,
+            isRunning: ({ tool }: { tool: string }) => `${tool} is running`,
+        },
+        detail: {
+            kind: {
+                fileEdit: 'File edit',
+                exploration: 'Exploration',
+                web: 'Web page',
+                subagent: 'Subagent',
+                media: 'Shown to you',
+                artifact: 'Artifact',
+                toolCall: 'Tool call',
+            },
+            section: {
+                command: 'Command',
+                result: 'Result',
+                arguments: 'Arguments',
+                plan: 'Plan',
+                explanation: 'Explanation',
+                sources: 'Sources',
+                operations: 'Operations',
+                questions: 'Questions',
+                patch: 'Patch',
+                review: 'Review',
+            },
+            field: {
+                file: 'File',
+                folder: 'Folder',
+                path: 'Path',
+                workingDirectory: 'Working directory',
+                url: 'URL',
+                query: 'Query',
+                searched: 'Searched',
+                title: 'Title',
+                type: 'Type',
+                version: 'Version',
+                model: 'Model',
+                to: 'To',
+                summary: 'Summary',
+            },
+            op: {
+                list: 'List',
+                searchIn: ({ query, path }: { query: string; path: string }) => `${query} in ${path}`,
+            },
+            value: {
+                noOutput: '(no output)',
+            },
+            review: {
+                allowed: 'Allowed',
+                denied: 'Denied',
+                unproven: 'Not reviewed',
+                decision: 'Decision',
+                risk: 'Risk',
+                askedFor: 'Asked for',
+                access: 'Access',
+                fullAccess: 'Ran with Full access',
+                sandboxed: 'Stayed in the sandbox',
+                reason: 'Reason',
+                timedOut: 'Timed out',
+                unavailable: 'Unavailable',
+                low: 'Low',
+                medium: 'Medium',
+                high: 'High',
+                critical: 'Critical',
+                unknown: 'Unknown',
+            },
         },
         shellControl: {
             stopping: ({ target }: { target: string }) => target ? `Stopping shell (${target})` : 'Stopping shell',
@@ -1449,18 +1539,14 @@ export type Translations = typeof en;
  * Generic translation type that matches the structure of Translations
  * but allows different string values (for other languages)
  */
+type TranslationValue<T> = T extends string
+    ? string
+    : T extends (...args: any[]) => string
+        ? T
+        : T extends object
+            ? { readonly [K in keyof T]: TranslationValue<T[K]> }
+            : T;
+
 export type TranslationStructure = {
-    readonly [K in keyof Translations]: {
-        readonly [P in keyof Translations[K]]: Translations[K][P] extends string 
-            ? string 
-            : Translations[K][P] extends (...args: any[]) => string 
-                ? Translations[K][P] 
-                : Translations[K][P] extends object
-                    ? {
-                        readonly [Q in keyof Translations[K][P]]: Translations[K][P][Q] extends string
-                            ? string
-                            : Translations[K][P][Q]
-                      }
-                    : Translations[K][P]
-    }
+    readonly [K in keyof Translations]: TranslationValue<Translations[K]>;
 };

@@ -1,6 +1,6 @@
 # Happy Harness Agent API / 执行 / 渲染 Parity 计划
 
-**状态：2026-12-27/28 Phase 0–5 在当前 AgentWire / Agent API 契约内完成（含 rich output、streaming、runtime web/skills/media/Gen UI、MCP、goals/todos、artifact create 与 slash commands）；Phase 6 Happy Harness 视觉/无障碍收尾 v1 完成。**
+**状态：2026-12-27/28 Phase 0–5 在当前 AgentWire / Agent API 契约内完成（含 rich output、streaming、runtime web/skills/media/Gen UI、MCP、goals/todos、artifact create 与 slash commands）；Phase 2/6 Happy Harness 专用 ToolWords/ToolDetail/ToolFullPresentation 渲染路径与视觉/无障碍收尾完成。**
 
 ## 1. 范围与边界
 
@@ -84,7 +84,7 @@
 | P0 | 协议模型 | 官方 Agent API 实体与事件共享契约（Agent/Run/Bootstrap/MessagesResponse/Question/Draft/SlashCommand/Context/Event） | Phase 1 | 已完成共享契约（`agentWire.ts`） |
 | P0 | 协议模型 | 客户端/daemon 实际消费这些实体与事件；runs/delta/partial/subagent/question 流 | Phase 1–4 | 已完成（当前契约）：CLI 从 legacy envelope 产生 run/message/delta/partial/tool/compaction/failure/subagent/context/draft 事件，`/v0/health` 声明 `messagePartials`；partial 为带 seq 的节流全量快照，run 携带 usage/cost/duration/contextUsage，子代理发 `agent.created` 与父级 subagents 计数；历史投影保留 usage 与附件 bytes；App store 以 seq 去重并幂等应用 partial/delta |
 | P0 | 渲染 | Happy Harness 没有专用 renderer；当前共享 `ToolView`/`ChatList` 用 tool name + raw input 近似 | Phase 2 | 已完成 v1：Agent API adapter + 专用 `HappyHarnessChatList`，SessionView 按 happy-agent/API 可用性切换，旧 renderer fallback |
-| P0 | 渲染 | tool row/card/detail 的官方 `ToolWords`/`ToolDetail`/`ToolFullPresentation` 语义仅在共享 legacy 渲染里零散补丁 | Phase 2 | 待开始 |
+| P0 | 渲染 | tool row/card/detail 的官方 `ToolWords`/`ToolDetail`/`ToolFullPresentation` 语义仅在共享 legacy 渲染里零散补丁 | Phase 2 | 已完成：专用 `toolWords` / `toolDetail` 语义模型、ToolWords 行（typed cards 共用）与 ToolDetail/Header 屏幕；untyped/MCP/runtime tool 不再回退 legacy `ToolView`/`ToolFullView` |
 | P1 | 渲染 | turn/run 折叠与 tool section 例外（media/artifact/gen_ui/file_diff/question/delegation/compaction）不完整 | Phase 2 | 已完成 v1：run/turn summary、tool section 折叠/live 单行、settled turn trace fold、question/agent_spawn 常显、tool-only 保留最后步骤、iOS 中间 assistant 文本折叠、Desktop 保留 prose |
 | P1 | 渲染 | 11 种 typed presentation（另 2 种 retired opaque）缺完整视图；file_diff/exploration/search/media/exec/background terminal/agent_spawn 等 | Phase 2/4 | 已完成 v1：11 种 known presentation 专用卡片/详情 + retired opaque blocks；CLI tool presentation 合成、file diff hunks/文件跳转、media 图片/视频/音频与 tree 布局、compiled Gen UI（grid/plot/box 布局、button variants、image source）、artifact/page 打开与 search/terminal 详情已接；trace toggle 显示 run token 总数 |
 | P1 | 协作 | question lifecycle（pending/answer/cancel、自由文本/required/context、提交中/失败重试）缺失 | Phase 3 | 已完成：AskUserQuestion/普通工具 approval 映射 AgentWireQuestion；official nested answer route + flat compatibility；required 校验、context、owner 隔离（main/child）、cancel/error retry、pendingQuestionId SSE、App question/permission card |
@@ -343,3 +343,11 @@
   - 修复 typed presentation card 外层 Pressable 包裹内部媒体播放/打开/操作按钮导致的 Web 嵌套 button 错误：卡片改为 View + header-only Pressable（testID 保持在卡片容器），并补 failed 状态红色边框/图标/标题与 accessibilityLabel/busy 状态。
   - 媒体卡片 detail 行补充像素尺寸（如 1280×720）；file diff 文件行 accessibilityLabel 带路径；question 选项使用 radio/checkbox role、label 与 selected/disabled 状态；tool section toggle 补 accessibilityLabel；Gen UI plot 补 accessibilityRole/image + summary label。
   - dev-loop 验证：Web Happy Harness 9 cases 通过（新增断言播放音频后无 nested button warning；截图 `.dev-loop/artifacts/happy-harness-presentations.png` 无红色错误 toast）；iOS `happy-harness-presentations.yml` 与 `happy-harness-question.yml` 通过，截图更新到 `.dev-loop/artifacts/ios-happy-harness-*`；App typecheck 通过；App full unit 150 files passed / 1 skipped，1563 passed / 57 skipped。
+
+- 2026-12-28：Phase 2 专用 ToolWords / ToolDetail / ToolFullPresentation 里程碑：
+  - 新增 App `components/happyHarness/toolWords.ts`：官方 ToolWords 纯语义（verb/subject/mono/glyph/added/deleted/spoken），覆盖 typed presentation、内置 ToolSummary、plan progress、skill、MCP 身份、terminal input、wait subject、文件/命令 fallback，以及可打开的 workspace 文件；typed presentation cards/headers 共用同一套 ToolWords 并显示 diff 统计。
+  - 新增 `components/happyHarness/toolDetail.ts`：官方 ToolDetail 纯模型（kind/toolName/status/sections），按 presentation 或工具参数构建 terminal、file change diff（hunks/unified patch 或 old/new pair）、operations、fields（值分类/深度 JSON/字段排序）、code/text/checklist/links/questions/error、错误提取、结果正文解析与 review；另实现 `happyHarnessToolFullTitle` / `happyHarnessToolFullOutcome` 的 ToolFullPresentation 语义。
+  - 新增 `HappyHarnessToolRow.tsx`、`HappyHarnessToolHeader.tsx`、`HappyHarnessToolDetail.tsx`、`HappyHarnessToolGlyph.tsx`：untyped/MCP/runtime Happy Harness 工具调用在 transcript 使用专用 ToolWords 行（运行 spinner/clock glyph、失败颜色、elevated 标记、diff 计数、长按复制、文件打开按钮、深链详情），详情路由使用专用 ToolDetail screen（header card/kind/name/status pill、sections、lazy full-content、review、错误盒）与 ToolFullPresentation 标题；legacy `ToolView`/`ToolFullView` 仅继续服务非 Happy Harness 会话与旧 daemon fallback。
+  - adapter 为 Agent API tool leaves 标记 `agentApi` 并保留 `elevated`/`review`；message detail route 对 Happy Harness untyped tool 切到新 header/detail，typed presentation 保持专用 rich detail；新增 `tools.activity.*` 与 `tools.detail.*` 文案覆盖全部 10 个 locale，`TranslationStructure` 支持递归本地化键。
+  - fixture/tests：新增 `/dev/happy-harness-tool-detail`（plan/MCP/terminal/edit/read/review）与 dev index 入口；新增 `toolWords.test.ts` 16、`toolDetail.test.ts` 12、adapter review 测试；Web Happy Harness 10 cases 通过（新增 ToolWords 行断言与 ToolDetail 全 section 断言，截图 `happy-harness-tool-detail-{plan,mcp,terminal,edit,read,review}.png`）；新增 iOS `happy-harness-tool-detail.yml` 并回归 `happy-harness-{transcript,presentations,question,permission}.yml` 全部通过（截图 `ios-happy-harness-tool-detail-{plan,mcp,terminal,edit,review}.png`）。
+  - 验证：App typecheck 通过；App full unit 152 files passed / 1 skipped，1592 passed / 57 skipped；iOS Maestro 5 个 Happy Harness flows 通过。当前 AgentWire 契约无字段的 image before/after diff、artifact update（需 CLI 不持有的 account 私钥）与官方 Desktop 独立 Task/Team 协作模型仍按既有边界未实现。

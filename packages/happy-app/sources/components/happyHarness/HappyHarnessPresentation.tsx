@@ -7,7 +7,9 @@ import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import type { AgentWirePresentation } from '@slopus/happy-wire';
 import type { HappyHarnessToolCallMessage } from './adapter';
 import { HappyHarnessGenUi } from './HappyHarnessGenUi';
-import { toolActivityVerbKey } from '@/components/tools/toolActivity';
+import { HappyHarnessToolGlyph } from './HappyHarnessToolGlyph';
+import { buildHappyHarnessToolWords, formatToolWordCount } from './toolWords';
+import { toolTranslate } from './toolTranslate';
 import { formatAttachmentSize } from '@/components/AttachmentPreviewModal';
 import { DiffText } from '@/components/diff/DiffText';
 import { storage } from '@/sync/storage';
@@ -63,55 +65,6 @@ function arrayOf(value: unknown): unknown[] {
 function truncate(text: string, max = 160): string {
   const oneLine = text.replace(/\s+/g, ' ').trim();
   return oneLine.length > max ? `${oneLine.slice(0, max - 1)}…` : oneLine;
-}
-
-function presentationTitle(message: HappyHarnessToolCallMessage, presentation: RecordValue): string | null {
-  const type = asString(presentation.type);
-  if (type === 'user_input') return t('tools.names.question');
-  if (type === 'gen_ui' || type === 'media') return null;
-  const key = toolActivityVerbKey(message.tool.name, message.tool.state);
-  return key ? t(key) : t('tools.activity.tool');
-}
-
-function presentationSubject(presentation: RecordValue): string {
-  const type = presentation.type;
-  if (type === 'exploration') {
-    const operations = arrayOf(presentation.operations).map(asRecord).filter(Boolean) as RecordValue[];
-    return operations.map((op) => {
-      if (op.kind === 'list') return asString(op.target) ?? 'list';
-      if (op.kind === 'read') return asString(op.name) ?? 'read';
-      if (op.kind === 'search') return asString(op.query) ?? asString(op.command) ?? 'search';
-      return asString(op.kind) ?? 'operation';
-    }).slice(0, 3).join(' · ');
-  }
-  if (type === 'exec_command') return asString(presentation.command) ?? '';
-  if (type === 'background_terminal_interaction') return asString(presentation.command) ?? '';
-  if (type === 'file_diff') {
-    const files = arrayOf(presentation.files).map(asRecord).filter(Boolean) as RecordValue[];
-    const first = asString(files[0]?.path) ?? '';
-    return files.length > 1 ? `${first} +${files.length - 1}` : first;
-  }
-  if (type === 'search') return asString(presentation.query) ?? '';
-  if (type === 'agent_spawn') {
-    const model = asRecord(presentation.model);
-    return asString(model?.name) ?? asString(model?.modelId) ?? asString(presentation.agentId) ?? '';
-  }
-  if (type === 'media') {
-    const items = arrayOf(presentation.items).map(asRecord).filter(Boolean) as RecordValue[];
-    const first = asString(items[0]?.name) ?? '';
-    return items.length > 1 ? `${first} +${items.length - 1}` : first;
-  }
-  if (type === 'artifact') return asString(presentation.title) ?? asString(presentation.artifactId) ?? '';
-  if (type === 'page') return asString(presentation.title) ?? asString(presentation.url) ?? '';
-  if (type === 'user_input') {
-    const questions = arrayOf(presentation.questions).map(asRecord).filter(Boolean) as RecordValue[];
-    return asString(questions[0]?.question) ?? asString(questions[0]?.header) ?? '';
-  }
-  if (type === 'gen_ui') {
-    const document = asRecord(presentation.document);
-    return compiledGenUiPreview(document) ?? genUiTextPreview(document) ?? '';
-  }
-  return '';
 }
 
 function genUiTextNodes(document: RecordValue | null, limit = 6): React.ReactNode[] {
@@ -886,6 +839,35 @@ export const HappyHarnessOpaqueBlock = React.memo(function HappyHarnessOpaqueBlo
     );
 });
 
+function presentationWords(message: HappyHarnessToolCallMessage) {
+    return buildHappyHarnessToolWords({ tool: message.tool, presentation: message.presentation }, toolTranslate);
+}
+
+function presentationTitle(message: HappyHarnessToolCallMessage, presentation: RecordValue, words: ReturnType<typeof buildHappyHarnessToolWords>): string {
+    if (words.verb) return words.verb;
+    if (presentation.type === 'user_input') return t('tools.names.question');
+    return '';
+}
+
+function PresentationStats(props: { added?: number; deleted?: number; muted?: boolean }) {
+    const { theme } = useUnistyles();
+    if (props.added === undefined && props.deleted === undefined) return null;
+    return (
+        <View style={styles.statsRow}>
+            {props.added !== undefined ? (
+                <Text style={[styles.statCount, { color: props.muted ? theme.colors.textSecondary : theme.colors.gitAddedText }]}>
+                    {`+${formatToolWordCount(props.added)}`}
+                </Text>
+            ) : null}
+            {props.deleted !== undefined ? (
+                <Text style={[styles.statCount, { color: props.muted ? theme.colors.textSecondary : theme.colors.gitRemovedText }]}>
+                    {`−${formatToolWordCount(props.deleted)}`}
+                </Text>
+            ) : null}
+        </View>
+    );
+}
+
 export const HappyHarnessPresentationCard = React.memo(function HappyHarnessPresentationCard(props: {
     message: HappyHarnessToolCallMessage;
     onPress?: () => void;
@@ -895,12 +877,25 @@ export const HappyHarnessPresentationCard = React.memo(function HappyHarnessPres
     const { theme } = useUnistyles();
     const presentation = asRecord(props.message.presentation);
     if (!presentation) return null;
-    const title = presentationTitle(props.message, presentation);
-    const subject = presentationSubject(presentation);
+    const words = presentationWords(props.message);
+    const title = presentationTitle(props.message, presentation, words);
+    const subject = words.subject;
     const running = props.message.tool.state === 'running';
     const failed = props.message.tool.state === 'error';
     const accent = failed ? theme.colors.textDestructive : theme.colors.textSecondary;
-    const accessibilityLabel = [title, subject].filter((part): part is string => typeof part === 'string' && part.length > 0).join(' · ');
+    const genUiPreview = presentation.type === 'gen_ui'
+        ? (() => {
+            const document = asRecord(presentation.document);
+            return compiledGenUiPreview(document) ?? genUiTextPreview(document) ?? '';
+        })()
+        : '';
+    const accessibilityLabel = [
+        title,
+        subject,
+        genUiPreview,
+        words.added !== undefined ? `+${formatToolWordCount(words.added)}` : '',
+        words.deleted !== undefined ? `−${formatToolWordCount(words.deleted)}` : '',
+    ].filter((part) => part.length > 0).join(' · ');
     return (
         <View
             testID={`happy-harness-presentation-${asString(presentation.type) ?? 'unknown'}`}
@@ -917,11 +912,29 @@ export const HappyHarnessPresentationCard = React.memo(function HappyHarnessPres
                 style={({ pressed }) => [styles.header, { opacity: pressed ? 0.75 : 1 }]}
             >
                 <View style={[styles.iconCircle, { backgroundColor: theme.colors.surface }]}>
-                    <Ionicons name={presentationIcon(asString(presentation.type))} size={16} color={accent} />
+                    <HappyHarnessToolGlyph glyph={words.glyph} size={16} color={accent} />
                 </View>
                 <View style={styles.headerText}>
-                    {title && <Text style={[styles.title, { color: failed ? theme.colors.textDestructive : theme.colors.textSecondary }]} numberOfLines={1}>{title}</Text>}
-                    {subject.length > 0 && <Text style={[styles.subject, { color: theme.colors.text }]} numberOfLines={2}>{subject}</Text>}
+                    {title ? <Text style={[styles.title, { color: failed ? theme.colors.textDestructive : theme.colors.textSecondary }]} numberOfLines={1}>{title}</Text> : null}
+                    {(subject.length > 0 || words.added !== undefined || words.deleted !== undefined) ? (
+                        <View style={styles.subjectRow}>
+                            {subject.length > 0 ? (
+                                <Text style={[styles.subject, words.mono && styles.subjectMono, { color: failed ? theme.colors.textDestructive : theme.colors.text }]} numberOfLines={2}>
+                                    {subject}
+                                </Text>
+                            ) : null}
+                            <PresentationStats
+                                added={words.added}
+                                deleted={words.deleted}
+                                muted={failed}
+                            />
+                        </View>
+                    ) : null}
+                    {genUiPreview.length > 0 ? (
+                        <Text style={[styles.genUiPreview, { color: theme.colors.textSecondary }]} numberOfLines={2}>
+                            {genUiPreview}
+                        </Text>
+                    ) : null}
                 </View>
                 {running ? (
                     <ActivityIndicator size="small" color={theme.colors.textSecondary} />
@@ -944,14 +957,15 @@ export const HappyHarnessPresentationHeader = React.memo(function HappyHarnessPr
     const { theme } = useUnistyles();
     const presentation = asRecord(props.message.presentation);
     if (!presentation) return null;
-    const title = presentationTitle(props.message, presentation);
-    const subject = presentationSubject(presentation);
+    const words = presentationWords(props.message);
+    const title = presentationTitle(props.message, presentation, words);
+    const subject = words.subject;
     return (
         <View style={styles.navHeader}>
-            <Ionicons name={presentationIcon(asString(presentation.type))} size={18} color={theme.colors.text} />
+            <HappyHarnessToolGlyph glyph={words.glyph} size={18} color={theme.colors.text} />
             <View style={styles.navHeaderText}>
-                {title && <Text style={[styles.navHeaderTitle, { color: theme.colors.textSecondary }]} numberOfLines={1}>{title}</Text>}
-                {subject.length > 0 && <Text style={[styles.navHeaderSubject, { color: theme.colors.text }]} numberOfLines={1}>{subject}</Text>}
+                {title ? <Text style={[styles.navHeaderTitle, { color: theme.colors.textSecondary }]} numberOfLines={1}>{title}</Text> : null}
+                {subject.length > 0 ? <Text style={[styles.navHeaderSubject, { color: theme.colors.text }]} numberOfLines={1}>{subject}</Text> : null}
             </View>
         </View>
     );
@@ -965,17 +979,25 @@ export const HappyHarnessPresentationDetail = React.memo(function HappyHarnessPr
     const { theme } = useUnistyles();
     const presentation = asRecord(props.message.presentation);
     if (!presentation) return null;
-    const title = presentationTitle(props.message, presentation);
-    const subject = presentationSubject(presentation);
+    const words = presentationWords(props.message);
+    const title = presentationTitle(props.message, presentation, words);
+    const subject = words.subject;
     return (
         <View testID={`happy-harness-presentation-detail-${asString(presentation.type) ?? 'unknown'}`} style={styles.detailRoot}>
             <View style={styles.header}>
                 <View style={[styles.iconCircle, { backgroundColor: theme.colors.surfaceHigh }]}>
-                    <Ionicons name={presentationIcon(asString(presentation.type))} size={18} color={theme.colors.textSecondary} />
+                    <HappyHarnessToolGlyph glyph={words.glyph} size={18} color={theme.colors.textSecondary} />
                 </View>
                 <View style={styles.headerText}>
-                    {title && <Text style={[styles.title, { color: theme.colors.textSecondary }]}>{title}</Text>}
-                    {subject.length > 0 && <Text style={[styles.subject, { color: theme.colors.text }]}>{subject}</Text>}
+                    {title ? <Text style={[styles.title, { color: theme.colors.textSecondary }]}>{title}</Text> : null}
+                    {(subject.length > 0 || words.added !== undefined || words.deleted !== undefined) ? (
+                        <View style={styles.subjectRow}>
+                            {subject.length > 0 ? (
+                                <Text style={[styles.subject, words.mono && styles.subjectMono, { color: theme.colors.text }]}>{subject}</Text>
+                            ) : null}
+                            <PresentationStats added={words.added} deleted={words.deleted} />
+                        </View>
+                    ) : null}
                 </View>
             </View>
             <DetailBody presentation={presentation} expanded={true} sessionId={props.sessionId} subagentId={props.subagentId} />
@@ -1031,9 +1053,35 @@ const styles = StyleSheet.create((theme) => ({
         lineHeight: 16,
         ...Typography.ui('medium'),
     },
+    subjectRow: {
+        flexDirection: 'row',
+        alignItems: 'center',
+        gap: 6,
+        flexWrap: 'wrap',
+    },
     subject: {
         fontSize: 14,
         lineHeight: 20,
+        flexShrink: 1,
+        ...Typography.ui('regular'),
+    },
+    subjectMono: {
+        fontSize: 13,
+        ...Typography.mono('regular'),
+    },
+    statsRow: {
+        flexDirection: 'row',
+        alignItems: 'center',
+        gap: 6,
+    },
+    statCount: {
+        fontSize: 12,
+        lineHeight: 18,
+        ...Typography.mono('regular'),
+    },
+    genUiPreview: {
+        fontSize: 13,
+        lineHeight: 18,
         ...Typography.ui('regular'),
     },
     body: {

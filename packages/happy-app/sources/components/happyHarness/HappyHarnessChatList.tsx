@@ -9,6 +9,7 @@ import { TurnSummary } from '@/components/TurnSummary';
 import { LiveTurnSummary } from '@/components/LiveTurnSummary';
 import { TraceToggle } from '@/components/TraceToggle';
 import { HappyHarnessQuestionCard } from './HappyHarnessQuestionCard';
+import { HappyHarnessToolRow } from './HappyHarnessToolRow';
 import { ChatFooter } from '@/components/ChatFooter';
 import { ComposerInsetContext } from '@/components/ComposerInsetContext';
 import { useHeaderHeight } from '@/utils/responsive';
@@ -473,20 +474,29 @@ const HappyHarnessToolSection = React.memo((props: {
         }
         router.push(`/session/${props.sessionId}/message/${message.id}${props.subagentId ? `?subagent=${encodeURIComponent(props.subagentId)}` : ''}`);
     }, [props.sessionId, props.subagentId, router]);
-    const renderTool = (message: HappyHarnessToolSectionRow['messages'][number]) => (
-        message.opaqueBlock
-            ? <HappyHarnessOpaqueBlock message={message} />
-            : supportsHappyHarnessPresentation(message.presentation)
-                ? (
-                    <HappyHarnessPresentationCard
-                        message={message}
-                        onPress={() => openTool(message)}
-                        sessionId={props.sessionId}
-                        subagentId={props.subagentId}
-                    />
-                )
-                : <MessageView message={message} metadata={props.metadata} sessionId={props.sessionId} />
-    );
+    const renderTool = (message: HappyHarnessToolSectionRow['messages'][number]) => {
+        if (message.opaqueBlock) return <HappyHarnessOpaqueBlock message={message} />;
+        if (supportsHappyHarnessPresentation(message.presentation)) {
+            return (
+                <HappyHarnessPresentationCard
+                    message={message}
+                    onPress={() => openTool(message)}
+                    sessionId={props.sessionId}
+                    subagentId={props.subagentId}
+                />
+            );
+        }
+        if (message.agentApi && message.tool.name !== 'file') {
+            return (
+                <HappyHarnessToolRow
+                    message={message}
+                    sessionId={props.sessionId}
+                    subagentId={props.subagentId}
+                />
+            );
+        }
+        return <MessageView message={message} metadata={props.metadata} sessionId={props.sessionId} />;
+    };
     const [expanded, setExpanded] = React.useState(false);
     const ordered = props.row.messages;
     const latest = ordered[ordered.length - 1]!;
