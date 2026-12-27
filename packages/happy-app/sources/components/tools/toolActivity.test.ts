@@ -5,6 +5,7 @@ import {
     toolActivityLivePhase,
     toolActivityMissingFileSubject,
     toolActivityMono,
+    toolActivityOpenableFilePath,
     toolActivityStats,
     toolActivityStillGlyph,
     toolActivitySummarySubject,
@@ -76,6 +77,18 @@ describe('toolActivity', () => {
         expect(toolActivityMissingFileSubject(tool('read', { locations: [{ path: '/demo/a.ts' }] }))).toBe(false);
         expect(toolActivityMissingFileSubject(tool('read', { locations: [] }))).toBe(true);
         expect(toolActivityMissingFileSubject(tool('Bash', {}))).toBe(false);
+    });
+
+    it('finds the workspace file a row can open, excluding artifact files', () => {
+        expect(toolActivityOpenableFilePath(tool('Write', { file_path: '/demo/new.ts' }))).toBe('/demo/new.ts');
+        expect(toolActivityOpenableFilePath(tool('Edit', { filePath: ' src/a.ts ' }))).toBe('src/a.ts');
+        expect(toolActivityOpenableFilePath(tool('Read', { path: '/demo/a.ts' }))).toBe('/demo/a.ts');
+        expect(toolActivityOpenableFilePath(tool('NotebookEdit', { notebook_path: '/demo/a.ipynb' }))).toBe('/demo/a.ipynb');
+        expect(toolActivityOpenableFilePath(tool('write_artifact_file', { path: 'index.html' }))).toBeNull();
+        expect(toolActivityOpenableFilePath(tool('update_artifact', { path: 'index.html' }))).toBeNull();
+        expect(toolActivityOpenableFilePath(tool('Bash', { command: 'ls' }))).toBeNull();
+        expect(toolActivityOpenableFilePath(tool('Read', { locations: [{ path: '/demo/a.ts' }] }))).toBeNull();
+        expect(toolActivityOpenableFilePath(tool('Edit', { file_path: '   ' }))).toBeNull();
     });
 
     it('ranks question, wait, and ordinary running tools for the live line', () => {

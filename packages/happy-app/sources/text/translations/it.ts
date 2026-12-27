@@ -1030,6 +1030,7 @@ export const it: TranslationStructure = {
         listLayout: 'Elenco',
         treeLayout: 'Albero',
         recentFiles: 'Recenti',
+        openFile: ({ name }: { name: string }) => `Apri ${name}`,
     },
 
     settingsVoice: {

@@ -2312,6 +2312,8 @@ test('compact tool activity verbs follow stopped, input, wait and web states', a
     await expect(writeRow).toContainText('Wrote');
     await expect(writeRow).toContainText('new.ts');
     await expect(page.getByTestId('tool-call-activity-write-added')).toHaveText('+2');
+    await expect(page.getByTestId('tool-call-activity-write-open-file')).toBeVisible();
+    await expect(page.getByTestId('tool-call-activity-wait-open-file')).toHaveCount(0);
     const editMissing = page.getByTestId('tool-call-activity-edit-missing');
     await expect(editMissing).toContainText('Editing');
     await expect(editMissing).toContainText('a file');
@@ -2323,6 +2325,20 @@ test('compact tool activity verbs follow stopped, input, wait and web states', a
     await expect(page.getByTestId('tool-call-activity-image-image-preview-image')).toBeVisible();
     await screenshot(page, 'activity-image-preview');
     await screenshot(page, 'activity-verbs');
+});
+
+test('a file-tool activity row opens the session file viewer', async ({ context, page }) => {
+    await page.setViewportSize({ width: 1400, height: 900 });
+    await seedIsolatedAuth(context);
+    await page.goto('/dev/tools2');
+
+    await expect(page.getByTestId('tool-views-demo')).toBeVisible({ timeout: 60_000 });
+    await page.getByTestId('dev-tool-activity-verbs').click();
+    const openFile = page.getByTestId('tool-call-activity-write-open-file');
+    await openFile.scrollIntoViewIfNeeded();
+    await expect(openFile).toBeVisible();
+    await openFile.click();
+    await expect(page).toHaveURL(/\/session\/dev-tools2\/file\?path=/);
 });
 
 test('Read, Glob and Grep details show structured arguments and results', async ({ context, page }) => {

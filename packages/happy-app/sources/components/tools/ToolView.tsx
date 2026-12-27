@@ -1,7 +1,8 @@
 import * as React from 'react';
-import { Platform, Text, View, TouchableOpacity, ActivityIndicator, useWindowDimensions } from 'react-native';
+import { Platform, Text, View, TouchableOpacity, Pressable, ActivityIndicator, useWindowDimensions } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { Ionicons, Octicons } from '@expo/vector-icons';
+import { encodeFilePathParam } from '@/utils/filePathParam';
 import { Image } from 'expo-image';
 import { getToolViewComponent } from './views/_all';
 import { FileView } from './views/FileView';
@@ -11,7 +12,7 @@ import { ToolSectionView } from './ToolSectionView';
 import { useElapsedTime } from '@/hooks/useElapsedTime';
 import { ToolError } from './ToolError';
 import { knownTools } from '@/components/tools/knownTools';
-import { formatToolActivityCount, humanizeToolActivityName, toolActivityMissingFileSubject, toolActivityMono, toolActivityStats, toolActivityStillGlyph, toolActivitySummarySubject, toolActivityTerminalInputSummary, toolActivityVerbKey, toolActivityWaitSubject } from './toolActivity';
+import { formatToolActivityCount, humanizeToolActivityName, toolActivityMissingFileSubject, toolActivityMono, toolActivityOpenableFilePath, toolActivityStats, toolActivityStillGlyph, toolActivitySummarySubject, toolActivityTerminalInputSummary, toolActivityVerbKey, toolActivityWaitSubject } from './toolActivity';
 import { parseViewImagePayload } from './views/viewImagePayload';
 import { Metadata } from '@/sync/storageTypes';
 import { useRouter } from 'expo-router';
@@ -170,6 +171,8 @@ export const ToolView = ((props: ToolViewProps) => {
         || tool.name === 'ask_user_question';
     const isAttachment = tool.name === 'file';
     const isCompact = !pendingApproval && !isQuestion && !isAttachment;
+    const openableFilePath = isCompact && sessionId ? toolActivityOpenableFilePath(tool) : null;
+    const hasOpenFileButton = isCompact && !!sessionId && !!openableFilePath;
     const isToolUseError = tool.state === 'error' && !!tool.result && parseToolUseError(tool.result).isToolUseError;
     const compactStopped = isCompact && (
         isToolUseError
@@ -366,26 +369,49 @@ export const ToolView = ((props: ToolViewProps) => {
         </View>
     );
 
+    const rowHeader = isPressable ? (
+        <TouchableOpacity
+            testID={rowTestID}
+            style={isCompact ? [styles.compactHeader, hasOpenFileButton && styles.compactHeaderFlex] : styles.header}
+            onPress={handlePress}
+            onLongPress={isCompact && props.onLongPressCopy && compactSubject.length > 0
+                ? (event) => props.onLongPressCopy!(compactSubject, event)
+                : undefined}
+            accessibilityLabel={compactAccessibilityLabel}
+            activeOpacity={isCompact ? 0.6 : 0.8}
+        >
+            {headerBody}
+        </TouchableOpacity>
+    ) : (
+        <View
+            testID={rowTestID}
+            style={isCompact ? [styles.compactHeader, hasOpenFileButton && styles.compactHeaderFlex] : styles.header}
+        >
+            {headerBody}
+        </View>
+    );
+
     return (
         <View style={isCompact ? styles.compactContainer : styles.container}>
-            {isPressable ? (
-                <TouchableOpacity
-                    testID={rowTestID}
-                    style={isCompact ? styles.compactHeader : styles.header}
-                    onPress={handlePress}
-                    onLongPress={isCompact && props.onLongPressCopy && compactSubject.length > 0
-                        ? (event) => props.onLongPressCopy!(compactSubject, event)
-                        : undefined}
-                    accessibilityLabel={compactAccessibilityLabel}
-                    activeOpacity={isCompact ? 0.6 : 0.8}
-                >
-                    {headerBody}
-                </TouchableOpacity>
-            ) : (
-                <View testID={rowTestID} style={isCompact ? styles.compactHeader : styles.header}>
-                    {headerBody}
+            {hasOpenFileButton ? (
+                <View style={styles.compactRow}>
+                    {rowHeader}
+                    <Pressable
+                        testID={partTestID('open-file')}
+                        style={styles.compactOpenFile}
+                        onPress={() => {
+                            if (sessionId && openableFilePath) {
+                                router.push(`/session/${sessionId}/file?path=${encodeFilePathParam(openableFilePath)}`);
+                            }
+                        }}
+                        hitSlop={8}
+                        accessibilityRole="button"
+                        accessibilityLabel={t('files.openFile', { name: openableFilePath!.split('/').pop() || openableFilePath! })}
+                    >
+                        <Ionicons name="eye-outline" size={15} color={theme.colors.textSecondary} />
+                    </Pressable>
                 </View>
-            )}
+            ) : rowHeader}
 
             {/* Content area - either custom children or tool-specific view */}
             {(() => {
@@ -536,6 +562,10 @@ const styles = StyleSheet.create((theme) => ({
         lineHeight: 20,
         color: theme.colors.text,
     },
+    compactRow: {
+        flexDirection: 'row',
+        alignItems: 'center',
+    },
     compactHeader: {
         flexDirection: 'row',
         alignItems: 'center',
@@ -543,6 +573,17 @@ const styles = StyleSheet.create((theme) => ({
         paddingHorizontal: 8,
         paddingVertical: 3,
         borderRadius: 4,
+    },
+    compactHeaderFlex: {
+        flex: 1,
+        minWidth: 0,
+    },
+    compactOpenFile: {
+        width: 28,
+        height: 28,
+        alignItems: 'center',
+        justifyContent: 'center',
+        marginRight: 2,
     },
     compactHeaderLeft: {
         flexDirection: 'row',

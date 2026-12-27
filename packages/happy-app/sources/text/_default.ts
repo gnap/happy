@@ -890,6 +890,7 @@ export const en = {
         listLayout: 'List',
         treeLayout: 'Tree',
         recentFiles: 'Recent',
+        openFile: ({ name }: { name: string }) => `Open ${name}`,
     },
 
     settingsVoice: {

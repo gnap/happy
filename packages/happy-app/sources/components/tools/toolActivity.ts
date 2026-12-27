@@ -102,6 +102,25 @@ export function toolActivityStillGlyph(name: string): 'clock' | undefined {
     return /^(wait|wait_until)$/.test(name.toLowerCase()) ? 'clock' : undefined;
 }
 
+const ARTIFACT_FILE_TOOLS = new Set([
+    'write_artifact_file', 'edit_artifact_file', 'edit_artifact_files', 'update_artifact',
+]);
+
+/**
+ * The workspace file a compact tool row can open in the viewer (official Desktop
+ * `toolSubjectPath`): a path argument, excluding an artifact's own files.
+ */
+export function toolActivityOpenableFilePath(tool: Pick<ToolCall, 'name' | 'input'>): string | null {
+    if (ARTIFACT_FILE_TOOLS.has(tool.name.toLowerCase())) return null;
+    const input = tool.input as Record<string, unknown> | null | undefined;
+    if (!input || typeof input !== 'object' || Array.isArray(input)) return null;
+    for (const field of FILE_PATH_FIELDS) {
+        const value = input[field];
+        if (typeof value === 'string' && value.trim().length > 0) return value.trim();
+    }
+    return null;
+}
+
 /**
  * What a scheduled wait is waiting for, in its own arguments' words (official Desktop
  * `waitSubject`): `wait_until`'s date, or `wait`'s duration text or unit counts. The row's verb

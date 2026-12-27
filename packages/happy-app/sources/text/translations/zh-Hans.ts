@@ -899,6 +899,7 @@ export const zhHans: TranslationStructure = {
         listLayout: '列表',
         treeLayout: '树',
         recentFiles: '最近打开',
+        openFile: ({ name }: { name: string }) => `打开 ${name}`,
     },
 
     settingsVoice: {

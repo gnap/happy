@@ -897,6 +897,7 @@ export const ca: TranslationStructure = {
         listLayout: 'Llista',
         treeLayout: 'Arbre',
         recentFiles: 'Recents',
+        openFile: ({ name }: { name: string }) => `Obre ${name}`,
     },
 
     settingsVoice: {

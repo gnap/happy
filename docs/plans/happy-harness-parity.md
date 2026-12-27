@@ -878,6 +878,16 @@ tool-only turn 未保留最后 step、iOS settled turn 缺状态行/copy、trace
   `.dev-loop/artifacts/activity-write-verbs.png` 与
   `.dev-loop/artifacts/tool-views-activity-write-ios.png`。
 
+- 对齐 compact 文件工具行的“打开文件”入口：按官方 Desktop `toolSubjectPath` 新增
+  `toolActivityOpenableFilePath`（读取 `file_path` / `filePath` / `path` /
+  `notebook_path`，排除 artifact 文件工具），带路径的 compact 行尾部渲染 eye 按钮，点击跳转
+  `/session/[id]/file?path=...` 文件查看器；新增本地化 `files.openFile` 覆盖全部 locale。
+  新增 helper 单测、Activity Verbs fixture 的 Write 行 sessionId 与 Web Playwright 断言
+  （可见性、非文件工具不出现、点击跳转 URL）；iOS `.maestro/tool-views.yml` 增加
+  `tool-call-activity-write-open-file` 断言，截图见
+  `.dev-loop/artifacts/activity-write-verbs.png` 与
+  `.dev-loop/artifacts/tool-views-activity-open-file-ios.png`。
+
 其余 Phase 5 项暂无待排期条目。
 
 ## 开放问题

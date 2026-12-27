@@ -519,6 +519,7 @@ export function formatTime(date: Date): string {
         activityWrite: {
             name: 'Write',
             callId: 'activity-write',
+            sessionId: 'dev-tools2',
             state: 'completed' as const,
             input: { file_path: '/demo/new.ts', content: 'one\ntwo\n' },
             createdAt: Date.now() - 9000,
@@ -678,7 +679,7 @@ export function formatTime(date: Date): string {
                 <ToolView 
                     tool={example} 
                     metadata={null}
-                    sessionId={example?.permission ? 'dev-tools2' : undefined}
+                    sessionId={example?.sessionId ?? (example?.permission ? 'dev-tools2' : undefined)}
                     onPress={() => console.log(`Pressed tool: ${key}`)}
                 />
             </View>

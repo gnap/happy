@@ -898,6 +898,7 @@ export const zhHant: TranslationStructure = {
         listLayout: '清單',
         treeLayout: '樹',
         recentFiles: '最近開啟',
+        openFile: ({ name }: { name: string }) => `開啟 ${name}`,
     },
 
     settingsVoice: {

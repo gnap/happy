@@ -907,6 +907,7 @@ export const ru: TranslationStructure = {
         listLayout: 'Список',
         treeLayout: 'Дерево',
         recentFiles: 'Недавние',
+        openFile: ({ name }: { name: string }) => `Открыть ${name}`,
     },
 
     settingsVoice: {

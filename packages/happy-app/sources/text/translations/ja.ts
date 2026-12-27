@@ -1033,6 +1033,7 @@ export const ja: TranslationStructure = {
         listLayout: 'リスト',
         treeLayout: 'ツリー',
         recentFiles: '最近',
+        openFile: ({ name }: { name: string }) => `${name}を開く`,
     },
 
     settingsVoice: {

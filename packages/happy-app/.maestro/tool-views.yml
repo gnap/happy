@@ -177,6 +177,8 @@ appId: ${APP_ID}
 - assertVisible: "new.ts"
 - assertVisible:
     id: "tool-call-activity-write-added"
+- assertVisible:
+    id: "tool-call-activity-write-open-file"
 - scrollUntilVisible:
     element:
       id: "tool-call-activity-edit-missing"
