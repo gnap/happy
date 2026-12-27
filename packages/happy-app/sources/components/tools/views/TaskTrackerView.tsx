@@ -2,8 +2,9 @@ import * as React from 'react';
 import { View, Text, StyleSheet } from 'react-native';
 import { ToolViewProps } from './_all';
 import { ToolSectionView } from '../ToolSectionView';
+import { toolFullViewStyles } from '../ToolFullView';
 
-export const TaskTrackerView = React.memo<ToolViewProps>(({ tool }) => {
+export const TaskTrackerView = React.memo<ToolViewProps>(({ tool, compact }) => {
     const input = (tool.input || {}) as Record<string, unknown>;
     const subject = typeof input.subject === 'string' ? input.subject : '';
     const description = typeof input.description === 'string' ? input.description : '';
@@ -33,17 +34,19 @@ export const TaskTrackerView = React.memo<ToolViewProps>(({ tool }) => {
         textStyle = [styles.taskText, styles.pendingText];
     }
 
-    return (
-        <ToolSectionView>
-            <View style={styles.container}>
-                <View style={styles.taskItem}>
-                    <Text style={textStyle}>
-                        {icon} {taskId ? `#${taskId} ` : ''}{title}
-                    </Text>
-                </View>
+    const body = (
+        <View style={styles.container}>
+            <View style={styles.taskItem}>
+                <Text testID="task-tracker-item" style={textStyle}>
+                    {icon} {taskId ? `#${taskId} ` : ''}{title}
+                </Text>
             </View>
-        </ToolSectionView>
+        </View>
     );
+    if (compact) {
+        return <ToolSectionView>{body}</ToolSectionView>;
+    }
+    return <View testID="task-tracker-view" style={toolFullViewStyles.section}>{body}</View>;
 });
 
 const styles = StyleSheet.create({

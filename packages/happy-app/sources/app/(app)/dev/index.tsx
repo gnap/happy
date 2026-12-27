@@ -576,6 +576,20 @@ export default function DevScreen() {
                     testID="dev-tool-detail-codex-bash"
                 />
                 <Item
+                    title="Tool Detail: Task tracking"
+                    subtitle="TaskCreate/TaskUpdate checklist row"
+                    icon={<Ionicons name="checkbox-outline" size={28} color="#007AFF" />}
+                    onPress={() => router.push('/dev/tool-detail?kind=task')}
+                    testID="dev-tool-detail-task"
+                />
+                <Item
+                    title="Tool Detail: ScheduleWakeup"
+                    subtitle="Countdown to the scheduled wake"
+                    icon={<Ionicons name="time-outline" size={28} color="#007AFF" />}
+                    onPress={() => router.push('/dev/tool-detail?kind=wakeup')}
+                    testID="dev-tool-detail-wakeup"
+                />
+                <Item
                     title="Tool Detail: Shell control"
                     subtitle="Running-shell input and output"
                     icon={<Ionicons name="terminal-outline" size={28} color="#007AFF" />}

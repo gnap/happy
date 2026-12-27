@@ -136,6 +136,9 @@ export const toolFullViewRegistry: Record<string, ToolViewComponent> = {
     edit: GeminiEditView,
     execute: GeminiExecuteView,
     Task: TaskView, // Task output is in children (sidechain agent-text), not tool.result
+    TaskCreate: TaskTrackerView,
+    TaskUpdate: TaskTrackerView,
+    ScheduleWakeup: ScheduleWakeupView,
     Agent: AgentViewFull,
     Skill: SkillView,
     Workflow: TaskView,

@@ -641,6 +641,12 @@ tool-only turn 未保留最后 step、iOS settled turn 缺状态行/copy、trace
   `humanizeToolName`，无已知标题/描述的工具把 `send_agent_message` 显示为
   `Send agent message` 而不是 `Used send_agent_message`）。`/dev/tools2` Activity Verbs
   fixture 增加 unknown tool 行，Web/iOS 断言更新；截图已刷新。
+- 对齐 task / wakeup 详情：`toolFullViewRegistry` 注册 `TaskCreate` / `TaskUpdate` →
+  `TaskTrackerView`、`ScheduleWakeup` → `ScheduleWakeupView`；TaskTracker 详情展示
+  `#taskId` + 状态图标/颜色，ScheduleWakeup 详情展示倒计时。新增
+  `/dev/tool-detail?kind=task|wakeup` fixture、Web 断言与 iOS `.maestro/tool-detail.yml`
+  步骤，截图见 `.dev-loop/artifacts/tool-detail-task-ios.png` /
+  `tool-detail-wakeup-ios.png`。
 - 对齐 Gemini `execute` 工具详情：`GeminiExecuteView` 保留 command / cwd / description，
   并改用 `CommandView` 展示执行结果中的 stdout、stderr 与 error（此前只显示命令，不显示输出），
   增加 `gemini-execute-full` testID、`/dev/tool-detail?kind=execute` fixture、Web 断言与 iOS

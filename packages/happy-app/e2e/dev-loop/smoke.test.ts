@@ -2329,6 +2329,20 @@ test('tool detail headers prefer provider titles and terminal commands', async (
     await screenshot(page, 'tool-detail-web-unknown-header');
 });
 
+test('Task tracking and ScheduleWakeup details show their state', async ({ context, page }) => {
+    await page.setViewportSize({ width: 1400, height: 900 });
+    await seedIsolatedAuth(context);
+
+    await page.goto('/dev/tool-detail?kind=task');
+    await expect(page.getByTestId('task-tracker-view')).toBeVisible({ timeout: 60_000 });
+    await expect(page.getByTestId('task-tracker-item')).toContainText('#4 Fix the cache invalidation');
+    await screenshot(page, 'tool-detail-web-task');
+
+    await page.goto('/dev/tool-detail?kind=wakeup');
+    await expect(page.getByTestId('schedule-wakeup-view')).toBeVisible({ timeout: 60_000 });
+    await screenshot(page, 'tool-detail-web-wakeup');
+});
+
 test('Gemini execute details show the command, output, stderr and cwd', async ({ context, page }) => {
     await page.setViewportSize({ width: 1400, height: 900 });
     await seedIsolatedAuth(context);

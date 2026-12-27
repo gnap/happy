@@ -211,6 +211,37 @@ appId: ${APP_ID}
     timeout: 30000
 - waitForAnimationToEnd
 - takeScreenshot: "tool-detail-codex-bash"
+# TaskCreate and ScheduleWakeup details render their state.
+- tapOn: "Back|返回"
+- scrollUntilVisible:
+    element:
+      id: "dev-tool-detail-task"
+    direction: DOWN
+    timeout: 60000
+- tapOn:
+    id: "dev-tool-detail-task"
+- extendedWaitUntil:
+    visible:
+      id: "task-tracker-view"
+    timeout: 30000
+- waitForAnimationToEnd
+- assertVisible:
+    id: "task-tracker-item"
+- takeScreenshot: "tool-detail-task"
+- tapOn: "Back|返回"
+- scrollUntilVisible:
+    element:
+      id: "dev-tool-detail-wakeup"
+    direction: DOWN
+    timeout: 60000
+- tapOn:
+    id: "dev-tool-detail-wakeup"
+- extendedWaitUntil:
+    visible:
+      id: "schedule-wakeup-view"
+    timeout: 30000
+- waitForAnimationToEnd
+- takeScreenshot: "tool-detail-wakeup"
 # A running-shell control names the shell action and shows what was typed.
 - tapOn: "Back|返回"
 - scrollUntilVisible:
