@@ -1618,11 +1618,12 @@ export async function runHappyAgent(opts: RunHappyAgentOptions): Promise<void> {
             if (!permissionHandler) throw new Error('question answering is unavailable');
             return await permissionHandler.answerQuestion(questionId, answers);
         },
-        readEntries: () => readLegacyAgentProjectionEntries({
+        readEntries: (subagent) => readLegacyAgentProjectionEntries({
             tag: sessionTag,
             site: settings.machineId,
             encryptionKey: session.sessionEncryptionKey,
             encryptionVariant: opts.credentials.encryption.type === 'dataKey' ? 'dataKey' : 'legacy',
+            ...(subagent ? { subagent } : {}),
         }),
         deliverUserMessage: async (message) => {
             const localId = message.localKey ?? randomUUID();

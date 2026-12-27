@@ -1134,10 +1134,14 @@ export async function startLanServer(opts: LanServerOptions): Promise<LanServerH
       return reply.code(401).send({ error: 'unauthorized' });
     }
     const { agentId } = request.params as { agentId: string };
+    const { subagent } = request.query as { subagent?: string };
     // Snapshot the event cursor before reading: events emitted while the history is being
     // projected keep a larger cursor and replay on the new stream, closing the read/open gap.
     const cursor = agentApiCursorFor(agentId);
-    const answer = await callAgentApi(agentId, { op: 'bootstrap' });
+    const answer = await callAgentApi(agentId, {
+      op: 'bootstrap',
+      ...(typeof subagent === 'string' && subagent.length > 0 ? { subagent } : {}),
+    });
     if (!answer.ok) return sendAgentApiFailure(reply, answer);
     return reply.send(withAgentApiCursor(answer.result, cursor));
   });
@@ -1147,7 +1151,7 @@ export async function startLanServer(opts: LanServerOptions): Promise<LanServerH
       return reply.code(401).send({ error: 'unauthorized' });
     }
     const { agentId } = request.params as { agentId: string };
-    const query = request.query as { before?: string; after?: string; limit?: string; omitToolData?: string };
+    const query = request.query as { before?: string; after?: string; limit?: string; omitToolData?: string; subagent?: string };
     const limit = query.limit !== undefined ? Number.parseInt(query.limit, 10) : undefined;
     const cursor = agentApiCursorFor(agentId);
     const answer = await callAgentApi(agentId, {
@@ -1156,6 +1160,7 @@ export async function startLanServer(opts: LanServerOptions): Promise<LanServerH
       ...(query.after ? { after: query.after } : {}),
       ...(limit !== undefined && Number.isFinite(limit) ? { limit } : {}),
       ...(query.omitToolData === 'true' || query.omitToolData === '1' ? { omitToolData: true } : {}),
+      ...(typeof query.subagent === 'string' && query.subagent.length > 0 ? { subagent: query.subagent } : {}),
     });
     if (!answer.ok) return sendAgentApiFailure(reply, answer);
     return reply.send(withAgentApiCursor(answer.result ?? { runs: [], hasMore: false }, cursor));

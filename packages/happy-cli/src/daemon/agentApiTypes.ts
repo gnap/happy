@@ -1,7 +1,7 @@
 /** Request/response protocol between the daemon HTTP routes and a live Happy Harness process. */
 export type AgentApiRequest =
-  | { op: 'bootstrap' }
-  | { op: 'messages'; before?: string; after?: string; limit?: number; omitToolData?: boolean }
+  | { op: 'bootstrap'; subagent?: string }
+  | { op: 'messages'; before?: string; after?: string; limit?: number; omitToolData?: boolean; subagent?: string }
   | { op: 'send'; body: unknown }
   | { op: 'answerQuestion'; body: unknown }
   | { op: 'abort' };

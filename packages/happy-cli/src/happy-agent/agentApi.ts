@@ -27,7 +27,7 @@ export type HappyHarnessAgentApiOptions = {
   getSlashCommands?: () => AgentWireSlashCommand[];
   getQuestions?: () => AgentWireQuestion[];
   answerQuestion?: (questionId: string, answers: Record<string, string[]>) => Promise<AgentWireQuestion>;
-  readEntries: () => Promise<LegacySessionProjectionEntry[]>;
+  readEntries: (subagent?: string) => Promise<LegacySessionProjectionEntry[]>;
   deliverUserMessage: (message: UserMessage) => Promise<void>;
   abort: () => Promise<void>;
   now?: () => number;
@@ -195,6 +195,7 @@ export async function readLegacyAgentProjectionEntries(options: {
   site: string | undefined;
   encryptionKey: Uint8Array;
   encryptionVariant: 'legacy' | 'dataKey';
+  subagent?: string;
   maxPages?: number;
 }): Promise<LegacySessionProjectionEntry[]> {
   const entries: SessionLogEntry[] = [];
@@ -218,7 +219,13 @@ export async function readLegacyAgentProjectionEntries(options: {
     try {
       const body = decrypt(options.encryptionKey, options.encryptionVariant, decodeBase64(entry.c));
       if (body && typeof body === 'object') {
-        projected.push({ id: entry.id, localId: entry.localId, at: entry.at, body });
+        projected.push({
+          id: entry.id,
+          localId: entry.localId,
+          at: entry.at,
+          ...(entry.subagent !== undefined ? { subagent: entry.subagent } : {}),
+          body,
+        });
       }
     } catch {
       // A single unreadable old entry must not hide the rest of the history.
@@ -242,8 +249,12 @@ export class HappyHarnessAgentApi {
 
   async handle(request: AgentApiRequest): Promise<AgentApiResponse> {
     switch (request.op) {
-      case 'bootstrap':
-        return { ok: true, result: this.bootstrap() };
+      case 'bootstrap': {
+        const result = this.bootstrap(request.subagent);
+        return result
+          ? { ok: true, result }
+          : { ok: false, error: 'subagent not found', reason: 'absent' };
+      }
       case 'messages':
         return { ok: true, result: await this.messages(request) };
       case 'send': {
@@ -290,34 +301,47 @@ export class HappyHarnessAgentApi {
     }
   }
 
-  private bootstrap(): AgentWireBootstrap {
+  private bootstrap(subagentId?: string): AgentWireBootstrap | null {
     const now = this.now();
-    const questions = this.options.getQuestions?.() ?? [];
-    const agent: AgentWireAgent = {
-      id: this.options.sessionId,
-      workspaceId: this.options.workspaceId,
-      parentAgentId: null,
-      title: this.options.getTitle?.() ?? null,
-      status: this.options.isWorking() ? 'working' : 'idle',
-      pendingQuestionId: questions[0]?.id ?? null,
-      canSendMessages: true,
-      updatedAt: now,
-    };
+    const questions = subagentId ? [] : (this.options.getQuestions?.() ?? []);
+    let agent: AgentWireAgent;
+    if (subagentId) {
+      const child = this.options.getSubagents?.().find((candidate) => candidate.id === subagentId);
+      if (!child) return null;
+      agent = {
+        ...child,
+        parentAgentId: child.parentAgentId ?? this.options.sessionId,
+        canSendMessages: false,
+        pendingQuestionId: null,
+        updatedAt: child.updatedAt ?? now,
+      };
+    } else {
+      agent = {
+        id: this.options.sessionId,
+        workspaceId: this.options.workspaceId,
+        parentAgentId: null,
+        title: this.options.getTitle?.() ?? null,
+        status: this.options.isWorking() ? 'working' : 'idle',
+        pendingQuestionId: questions[0]?.id ?? null,
+        canSendMessages: true,
+        updatedAt: now,
+      };
+    }
     return {
       agent,
       mode: this.options.getMode(),
       draft: null,
       pending: [],
-      subagents: this.options.getSubagents?.() ?? [],
+      subagents: subagentId ? [] : (this.options.getSubagents?.() ?? []),
       context: this.options.getContext?.() ?? null,
-      slashCommands: this.options.getSlashCommands?.() ?? [],
+      slashCommands: subagentId ? [] : (this.options.getSlashCommands?.() ?? []),
       questions,
     };
   }
 
   private async messages(request: Extract<AgentApiRequest, { op: 'messages' }>): Promise<AgentWireMessagesResponse> {
-    const entries = await this.options.readEntries();
-    let runs = projectLegacySessionToAgentWire(entries);
+    const entries = await this.options.readEntries(request.subagent);
+    let runs = projectLegacySessionToAgentWire(entries, request.subagent ? { subagent: request.subagent } : {});
     if (request.after) {
       const index = runs.findIndex((run) => run.id === request.after);
       if (index !== -1) runs = runs.slice(index + 1);

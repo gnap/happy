@@ -145,7 +145,7 @@ export class HappyHarnessAgentApiEventProducer {
         payload: {
           agentId: this.turnAgentId(envelope),
           run: snapshotRun(run),
-          acceptedMessageIds: this.pendingUserMessageIds.length > 0
+          acceptedMessageIds: !envelope.subagent && this.pendingUserMessageIds.length > 0
             ? this.pendingUserMessageIds.splice(0)
             : null,
         },

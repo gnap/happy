@@ -112,6 +112,50 @@ describe('HappyHarnessAgentApi', () => {
         expect((light as any).result.runs[0].messages[0].content[0].result).toBeUndefined();
     });
 
+    it('serves child agent bootstrap and projects only the child stream', async () => {
+        const readEntries = vi.fn(async (_subagent?: string) => [
+            {
+                id: 'p1', at: 90,
+                body: { role: 'session', content: { id: 'p1', time: 90, role: 'agent', turn: 't1', ev: { t: 'turn-start' } } },
+            },
+            {
+                id: 'c1', at: 100,
+                subagent: 'child-1',
+                body: { role: 'session', content: { id: 'c1', time: 100, role: 'agent', subagent: 'child-1', turn: 't1', ev: { t: 'turn-start' } } },
+            },
+            {
+                id: 'c2', at: 101,
+                subagent: 'child-1',
+                body: { role: 'session', content: { id: 'c2', time: 101, role: 'agent', subagent: 'child-1', turn: 't1', ev: { t: 'text', text: 'child work' } } },
+            },
+            {
+                id: 'c3', at: 102,
+                subagent: 'child-1',
+                body: { role: 'session', content: { id: 'c3', time: 102, role: 'agent', subagent: 'child-1', turn: 't1', ev: { t: 'turn-end', status: 'completed' } } },
+            },
+        ]);
+        const { api } = makeApi({ readEntries });
+        const bootstrap = await api.handle({ op: 'bootstrap', subagent: 'child-1' });
+        expect(bootstrap.ok).toBe(true);
+        if (bootstrap.ok) {
+            expect((bootstrap.result as any).agent).toMatchObject({
+                id: 'child-1',
+                parentAgentId: 'agent-main',
+                canSendMessages: false,
+                title: 'Explore',
+            });
+            expect((bootstrap.result as any).subagents).toEqual([]);
+        }
+        expect(await api.handle({ op: 'bootstrap', subagent: 'missing' })).toMatchObject({
+            ok: false,
+            reason: 'absent',
+        });
+        const messages = await api.handle({ op: 'messages', subagent: 'child-1' });
+        expect(readEntries).toHaveBeenCalledWith('child-1');
+        expect((messages as any).result.runs.map((run: any) => run.id)).toEqual(['turn:child-1:t1']);
+        expect((messages as any).result.runs[0].messages[0].content).toEqual([{ type: 'text', text: 'child work' }]);
+    });
+
     it('maps send text, images and mode into the existing user-message delivery', async () => {
         const { api, delivered } = makeApi();
         const answer = await api.handle({
