@@ -641,6 +641,11 @@ tool-only turn 未保留最后 step、iOS settled turn 缺状态行/copy、trace
   `humanizeToolName`，无已知标题/描述的工具把 `send_agent_message` 显示为
   `Send agent message` 而不是 `Used send_agent_message`）。`/dev/tools2` Activity Verbs
   fixture 增加 unknown tool 行，Web/iOS 断言更新；截图已刷新。
+- 对齐 diff/patch 详情 outcome：`ToolFullView` 在 specialized diff/patch view 后渲染
+  `ToolFullOutcome`（完成时显示工具 output，失败时显示 error box，`apply_patch` 已有错误框时
+  不重复），覆盖 Edit/Write/MultiEdit/apply_patch/CodexPatch/GeminiPatch/CodexDiff/GeminiDiff/
+  Cursor edit 等；新增 `edit-error` fixture、Web 断言与 iOS `.maestro/tool-detail.yml` 的
+  outcome 断言；并修正 tool-detail flow 中 read-file 的滚动方向。
 - 对齐 grouped section kind 命名：`toolSectionKindName` 新增 WebSearch → `Searched`、
   WebFetch → `Fetched`、terminal input → `Typed`、wait → `Waited`、spawn → `Spawned`，
   `toolSectionVerbKey` 复用已有本地化 activity key；新增 mixed-summary baseline fixture、

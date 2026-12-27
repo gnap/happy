@@ -2382,6 +2382,7 @@ test('CodexPatch details show each file as a diff', async ({ context, page }) =>
     await expect(page.getByTestId('apply-patch-diff-0')).toContainText('new');
     await expect(page.getByTestId('apply-patch-file-1')).toContainText('b.ts');
     await expect(page.getByTestId('apply-patch-diff-1')).toContainText('# B');
+    await expect(page.getByTestId('tool-full-outcome-output')).toContainText('completed');
     await screenshot(page, 'tool-detail-web-codex-patch');
 });
 
@@ -2445,6 +2446,16 @@ test('ExitPlanMode permissions offer allow everything', async ({ context, page }
     await expect(page.getByTestId('exit-plan-view')).toContainText('Update the schema');
     await plan.scrollIntoViewIfNeeded();
     await screenshot(page, 'exit-plan-permissions');
+});
+
+test('a failed diff detail shows its error below the diff', async ({ context, page }) => {
+    await page.setViewportSize({ width: 1400, height: 900 });
+    await seedIsolatedAuth(context);
+
+    await page.goto('/dev/tool-detail?kind=edit-error');
+    await expect(page.getByTestId('diff-detail')).toBeVisible({ timeout: 60_000 });
+    await expect(page.getByTestId('tool-full-outcome-error')).toContainText('String not found in file');
+    await screenshot(page, 'tool-detail-web-edit-error');
 });
 
 test('CodexBash details show the command with stdout and stderr', async ({ context, page }) => {

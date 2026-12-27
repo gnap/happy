@@ -88,6 +88,17 @@ const fixtures: Record<string, ToolCall> = {
         description: null,
         result: { path: 'New.swift', bytes: 18, created: true },
     },
+    'edit-error': {
+        name: 'Edit',
+        callId: 'fixture-edit-error-1',
+        state: 'error',
+        input: { file_path: '/demo/Cache.swift', old_string: 'return nil', new_string: 'return cached' },
+        createdAt: now - 3_000,
+        startedAt: now - 2_900,
+        completedAt: now - 2_000,
+        description: null,
+        result: 'String not found in file',
+    },
     'edit-file': {
         name: 'edit_file',
         callId: 'fixture-edit-file-1',

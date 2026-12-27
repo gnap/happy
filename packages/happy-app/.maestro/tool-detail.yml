@@ -80,7 +80,7 @@ appId: ${APP_ID}
 - scrollUntilVisible:
     element:
       id: "dev-tool-detail-read-file"
-    direction: DOWN
+    direction: UP
     timeout: 60000
 - tapOn:
     id: "dev-tool-detail-read-file"
@@ -195,6 +195,8 @@ appId: ${APP_ID}
     id: "apply-patch-file-0"
 - assertVisible:
     id: "apply-patch-diff-0"
+- assertVisible:
+    id: "tool-full-outcome-output"
 - takeScreenshot: "tool-detail-codex-patch"
 # CodexBash shows the command with its stdout and stderr.
 - tapOn: "Back|返回"
