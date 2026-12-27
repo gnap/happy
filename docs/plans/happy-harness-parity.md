@@ -888,6 +888,17 @@ tool-only turn 未保留最后 step、iOS settled turn 缺状态行/copy、trace
   `.dev-loop/artifacts/activity-write-verbs.png` 与
   `.dev-loop/artifacts/tool-views-activity-open-file-ios.png`。
 
+- 对齐最新官方 Desktop `ToolSummary` 细节：`copy_vault_file` / `move_vault_file` /
+  `move_vault_folder` 将 `path` 与 `toPath` 组合为 `path → toPath`；
+  `request_user_input` / `ask_user_question` 多问题以 ` · ` 连接全部非空问题；
+  `send_agent_message` 优先 `textShort` 再回退 `explanation`；补齐
+  `create_vault_surface.name` 映射；summary 超过 120 个 Unicode 码点时截断为 119 字符 +
+  `…`（不再直接硬切）。新增 `toolActivity.test.ts` 断言与 Activity Verbs 的
+  `activityTextShort` fixture（`textShort` 覆盖 `explanation`），Web Playwright 与 iOS
+  `.maestro/tool-views.yml` 断言，截图见
+  `.dev-loop/artifacts/activity-tool-summary.png` 与
+  `.dev-loop/artifacts/tool-views-activity-summary-ios.png`。
+
 其余 Phase 5 项暂无待排期条目。
 
 ## 开放问题

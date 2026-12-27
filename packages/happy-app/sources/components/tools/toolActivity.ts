@@ -239,6 +239,8 @@ function summaryFields(name: string): string[] {
     let fallback: string[];
     switch (name) {
         case 'send_agent_message':
+            fallback = ['textShort', 'explanation'];
+            break;
         case 'send_bot_message':
         case 'send_task_message':
         case 'update_plan':
@@ -257,6 +259,7 @@ function summaryFields(name: string): string[] {
         case 'create_chat_surface':
         case 'create_document_surface':
         case 'create_todo_surface':
+        case 'create_vault_surface':
         case 'set_bot_name':
         case 'set_node_name':
         case 'set_title':
@@ -309,11 +312,23 @@ function summaryFields(name: string): string[] {
     return (SUMMARY_DESCRIBED.has(name) ? ['description'] : []).concat(fallback);
 }
 
-function normalizeSummary(value: unknown): string | null {
+function normalizeSummaryText(value: unknown): string | null {
     if (typeof value !== 'string') return null;
     const words = value.trim().split(/\s+/).filter((word) => word.length > 0).join(' ');
-    if (!words) return null;
-    return Array.from(words).slice(0, 120).join('');
+    return words.length > 0 ? words : null;
+}
+
+/** Keep a row summary to 120 code points, ending in an ellipsis when it had to cut. */
+function truncateSummary(text: string): string {
+    const characters = Array.from(text);
+    return characters.length <= 120
+        ? text
+        : `${characters.slice(0, 119).join('').trimEnd()}…`;
+}
+
+function normalizeSummary(value: unknown): string | null {
+    const text = normalizeSummaryText(value);
+    return text === null ? null : truncateSummary(text);
 }
 
 /**
@@ -324,6 +339,12 @@ function normalizeSummary(value: unknown): string | null {
 export function toolActivitySummarySubject(name: string, input: unknown): string | null {
     if (!input || typeof input !== 'object' || Array.isArray(input)) return null;
     const record = input as Record<string, unknown>;
+    if (name === 'copy_vault_file' || name === 'move_vault_file' || name === 'move_vault_folder') {
+        const path = normalizeSummaryText(record.path);
+        const toPath = normalizeSummaryText(record.toPath);
+        const combined = [path, toPath].filter((value): value is string => value !== null).join(' → ');
+        if (combined) return truncateSummary(combined);
+    }
     for (const field of summaryFields(name)) {
         const label = normalizeSummary(record[field]);
         if (label) return label;
@@ -333,12 +354,12 @@ export function toolActivitySummarySubject(name: string, input: unknown): string
             ? record.input as Record<string, unknown>
             : record;
         if (Array.isArray(nested.questions)) {
-            for (const question of nested.questions) {
-                const label = normalizeSummary(question && typeof question === 'object'
+            const labels = nested.questions
+                .map((question) => normalizeSummaryText(question && typeof question === 'object'
                     ? (question as Record<string, unknown>).question
-                    : undefined);
-                if (label) return label;
-            }
+                    : undefined))
+                .filter((label): label is string => label !== null);
+            if (labels.length > 0) return truncateSummary(labels.join(' · '));
         }
     }
     return null;

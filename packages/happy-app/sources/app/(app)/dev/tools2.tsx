@@ -504,6 +504,18 @@ export function formatTime(date: Date): string {
             result: 'ok',
             children: []
         },
+        activityTextShort: {
+            name: 'send_agent_message',
+            callId: 'activity-text-short',
+            state: 'completed' as const,
+            input: { textShort: 'Share short', explanation: 'Share findings' },
+            createdAt: Date.now() - 9000,
+            startedAt: Date.now() - 9000,
+            completedAt: Date.now() - 8000,
+            description: null,
+            result: 'ok',
+            children: []
+        },
         activityUnknown: {
             name: 'send_agent_message',
             callId: 'activity-unknown',
@@ -813,6 +825,7 @@ export function formatTime(date: Date): string {
                                 {renderExample('activityCodexPatch', examples.activityCodexPatch)}
                                 {renderExample('activityMcp', examples.activityMcp)}
                                 {renderExample('activitySendMessage', examples.activitySendMessage)}
+                                {renderExample('activityTextShort', examples.activityTextShort)}
                                 {renderExample('activityUnknown', examples.activityUnknown)}
                                 {renderExample('activityWrite', examples.activityWrite)}
                                 {renderExample('activityEditMissing', examples.activityEditMissing)}

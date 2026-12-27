@@ -2304,6 +2304,11 @@ test('compact tool activity verbs follow stopped, input, wait and web states', a
     await expect(mcp).toContainText('linear · create_issue');
     await expect(sendMessage).toContainText('Send agent message');
     await expect(sendMessage).toContainText('Share findings');
+    const textShort = page.getByTestId('tool-call-activity-text-short');
+    await expect(textShort).toContainText('Share short');
+    await expect(textShort).not.toContainText('Share findings');
+    await textShort.scrollIntoViewIfNeeded();
+    await screenshot(page, 'activity-tool-summary');
     await expect(page.getByTestId('tool-call-activity-codex-patch-added')).toHaveText('+2');
     await expect(page.getByTestId('tool-call-activity-codex-patch-deleted')).toHaveText('−1');
     await expect(unknown).toContainText('Send agent message');

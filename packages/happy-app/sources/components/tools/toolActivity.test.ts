@@ -162,6 +162,13 @@ describe('toolActivity', () => {
             .toBe('Check startup');
         expect(toolActivitySummarySubject('move_vault_file', { path: ' ', toPath: 'notes/plan.md' }))
             .toBe('notes/plan.md');
+        expect(toolActivitySummarySubject('move_vault_file', { path: 'notes/old.md', toPath: 'notes/new.md' }))
+            .toBe('notes/old.md → notes/new.md');
+        expect(toolActivitySummarySubject('copy_vault_file', { path: 'a.md', toPath: 'b.md' }))
+            .toBe('a.md → b.md');
+        expect(toolActivitySummarySubject('send_agent_message', { textShort: 'Short', explanation: 'Long' }))
+            .toBe('Short');
+        expect(toolActivitySummarySubject('create_vault_surface', { name: 'Docs' })).toBe('Docs');
         expect(toolActivitySummarySubject('read_agent_history', { query: 'auth flow' })).toBe('auth flow');
         expect(toolActivitySummarySubject('unknown_tool', { description: 'Semantic input', name: 'PRIVATE_KEY', title: 'Input title' }))
             .toBeNull();
@@ -170,8 +177,14 @@ describe('toolActivity', () => {
         expect(toolActivitySummarySubject('request_user_input', {
             questions: [{ question: ' \n ' }, { question: ' Which\nbranch? ' }],
         })).toBe('Which branch?');
+        expect(toolActivitySummarySubject('request_user_input', {
+            questions: [{ question: 'Which branch?' }, { question: 'Which file?' }],
+        })).toBe('Which branch? · Which file?');
         const long = '👩‍💻'.repeat(60);
         expect(Array.from(toolActivitySummarySubject('read_agent_history', { query: long }) ?? '').length).toBeLessThanOrEqual(120);
+        const tooLong = toolActivitySummarySubject('read_agent_history', { query: 'x'.repeat(150) }) ?? '';
+        expect(Array.from(tooLong)).toHaveLength(120);
+        expect(tooLong.endsWith('…')).toBe(true);
     });
 
     it('humanizes unknown tool names instead of showing snake_case', () => {
