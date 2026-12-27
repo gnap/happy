@@ -117,6 +117,57 @@ export function toolActivityWaitSubject(tool: Pick<ToolCall, 'name' | 'input'>):
     return parts.length > 0 ? `for ${parts.join(' ')}` : null;
 }
 
+const TERMINAL_TOOL_NAMES = new Set([
+    'bash', 'codexbash', 'geminibash', 'shell', 'execute', 'exec_command', 'run_terminal_command',
+]);
+const SHELL_WRAPPERS = new Set(['bash', '/bin/bash', 'sh', '/bin/sh', 'zsh', '/bin/zsh']);
+
+function stringifyTerminalCommand(value: unknown): string | null {
+    if (typeof value === 'string') {
+        const trimmed = value.trim();
+        return trimmed.length > 0 ? trimmed : null;
+    }
+    if (!Array.isArray(value)) return null;
+    const parts = value
+        .filter((part): part is string => typeof part === 'string')
+        .map((part) => part.trim())
+        .filter((part) => part.length > 0);
+    if (parts.length === 0) return null;
+    if (parts.length >= 3 && SHELL_WRAPPERS.has(parts[0]!) && (parts[1] === '-c' || parts[1] === '-lc')) {
+        const wrapped = parts.slice(2).join(' ').trim();
+        return wrapped.length > 0 ? wrapped : null;
+    }
+    return parts.join(' ');
+}
+
+/**
+ * The command a terminal tool ran, from whichever field carried it (official `terminalCommand`).
+ * The detail header is titled by this rather than by the tool's description.
+ */
+export function toolActivityTerminalCommand(tool: Pick<ToolCall, 'name' | 'input'>): string | null {
+    const lower = tool.name.toLowerCase();
+    if (!TERMINAL_TOOL_NAMES.has(lower)) return null;
+    const input = tool.input as Record<string, unknown> | null | undefined;
+    if (!input || typeof input !== 'object') return null;
+    if (Array.isArray(input.parsed_cmd)) {
+        for (const entry of input.parsed_cmd) {
+            if (!entry || typeof entry !== 'object') continue;
+            const cmd = (entry as Record<string, unknown>).cmd;
+            if (typeof cmd === 'string' && cmd.trim()) return cmd.trim();
+        }
+    }
+    const command = stringifyTerminalCommand(input.command ?? input.cmd);
+    if (command) return command;
+    const title = (input.toolCall as Record<string, unknown> | undefined)?.title;
+    if (typeof title === 'string' && title.trim()) {
+        const trimmed = title.trim();
+        const bracket = trimmed.indexOf(' [');
+        const withoutBracket = bracket > 0 ? trimmed.slice(0, bracket) : trimmed;
+        if (withoutBracket.trim()) return withoutBracket.trim();
+    }
+    return null;
+}
+
 const HUMANIZED_TOOL_NAMES: Readonly<Record<string, string>> = {
     Agent: 'Subagent',
     compact: 'Context compaction',

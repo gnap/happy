@@ -4,6 +4,9 @@ import { Ionicons } from '@expo/vector-icons';
 import { ToolCall } from '@/sync/typesMessage';
 import { Metadata } from '@/sync/storageTypes';
 import { knownTools } from '@/components/tools/knownTools';
+import { toolActivityTerminalCommand } from '@/components/tools/toolActivity';
+import { shellControlDetail } from '@/components/tools/shellControl';
+import { t } from '@/text';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 
 interface ToolHeaderProps {
@@ -15,35 +18,36 @@ export function ToolHeader({ tool, metadata = null }: ToolHeaderProps) {
     const { theme } = useUnistyles();
     const knownTool = knownTools[tool.name as keyof typeof knownTools] as any;
 
-    // Extract status first for Bash tool to potentially use as title
-    let status: string | null = null;
-    if (knownTool && typeof knownTool.extractStatus === 'function') {
-        const extractedStatus = knownTool.extractStatus({ tool, metadata });
-        if (typeof extractedStatus === 'string' && extractedStatus) {
-            status = extractedStatus;
-        }
-    }
-
-    // A harness's own display title/description is friendlier than the
-    // internal tool name; the known-tool mapping below still wins. MCP calls
-    // sometimes carry the friendly name in their arguments.
+    // Official ToolFullPresentation.title: shell controls and terminal tools are titled by what
+    // they control/ran, a provider that named the call keeps that name, and only otherwise does
+    // the knownTools mapping supply the title.
+    const shellControl = shellControlDetail(tool);
+    const terminalCommand = shellControl ? null : toolActivityTerminalCommand(tool);
+    const providerTitle = tool.title?.trim();
+    const providerTitleIsUseful = !!providerTitle && providerTitle.toLowerCase() !== tool.name.toLowerCase();
     const titleInput = tool.input as Record<string, unknown> | undefined;
     const argTitle = typeof titleInput?.title === 'string' ? titleInput.title.trim() : '';
     const argDescription = typeof titleInput?.description === 'string' ? titleInput.description.trim() : '';
-    let toolTitle = tool.title?.trim() || tool.description?.trim() || argTitle || argDescription || tool.name;
-    if (knownTool?.title) {
-        if (typeof knownTool.title === 'function') {
-            toolTitle = knownTool.title({ tool, metadata });
-        } else {
-            toolTitle = knownTool.title;
-        }
+
+    let toolTitle: string;
+    let subtitle: string | null = null;
+    if (shellControl) {
+        toolTitle = t(`tools.shellControl.${shellControl.kind}` as const, { target: shellControl.target });
+    } else if (terminalCommand) {
+        toolTitle = terminalCommand;
+    } else if (providerTitleIsUseful) {
+        toolTitle = providerTitle!;
+    } else if (knownTool?.title) {
+        toolTitle = typeof knownTool.title === 'function'
+            ? knownTool.title({ tool, metadata })
+            : knownTool.title;
+    } else {
+        toolTitle = tool.title?.trim() || tool.description?.trim() || argTitle || argDescription || tool.name;
     }
 
     const icon = knownTool?.icon ? knownTool.icon(18, theme.colors.header.tint) : <Ionicons name="construct-outline" size={18} color={theme.colors.header.tint} />;
 
-    // Extract subtitle using the same logic as ToolView
-    let subtitle = null;
-    if (knownTool && typeof knownTool.extractSubtitle === 'function') {
+    if (!shellControl && !terminalCommand && knownTool && typeof knownTool.extractSubtitle === 'function') {
         const extractedSubtitle = knownTool.extractSubtitle({ tool, metadata });
         if (typeof extractedSubtitle === 'string' && extractedSubtitle) {
             subtitle = extractedSubtitle;

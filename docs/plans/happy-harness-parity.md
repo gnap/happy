@@ -641,6 +641,15 @@ tool-only turn 未保留最后 step、iOS settled turn 缺状态行/copy、trace
   `humanizeToolName`，无已知标题/描述的工具把 `send_agent_message` 显示为
   `Send agent message` 而不是 `Used send_agent_message`）。`/dev/tools2` Activity Verbs
   fixture 增加 unknown tool 行，Web/iOS 断言更新；截图已刷新。
+- 对齐工具详情标题：`ToolHeader` 按官方 `ToolFullPresentation.title` 取值——shell control
+  显示本地化控制 label（如 `Sending input to shell (7)`），terminal 工具显示实际执行命令
+  （`Bash` command / `bash -lc` 解包 / `CodexBash` parsed_cmd / `exec_command` cmd /
+  `execute` title），provider 显式命名的调用（非裸 tool name）保留 title，否则回退
+  `knownTools.title`；terminal / shell control 不再重复显示副标题。新增
+  `toolActivityTerminalCommand` 单测、`/dev/tool-detail?kind=read-named|bash` fixture、
+  Web 断言与 iOS `tool-header-title` 断言，截图见
+  `.dev-loop/artifacts/tool-detail-terminal-header-web.png`、`tool-detail-named-header-web.png`、
+  `tool-detail-shell-control-ios.png`。
 - 对齐 shell control 详情：新增 `shellControlDetail` 与 `ShellControlFull`，为
   `write_stdin` / `BashInput` / `send_command_input` / `BashOutput` /
   `get_command_or_subagent_output` / `kill_session` / `BashStop` /

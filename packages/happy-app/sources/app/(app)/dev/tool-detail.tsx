@@ -2,6 +2,7 @@ import * as React from 'react';
 import { View } from 'react-native';
 import { Stack, useLocalSearchParams } from 'expo-router';
 import { ToolFullView } from '@/components/tools/ToolFullView';
+import { ToolHeader } from '@/components/tools/ToolHeader';
 import type { ToolCall } from '@/sync/typesMessage';
 import type { Metadata } from '@/sync/storageTypes';
 
@@ -163,6 +164,29 @@ const fixtures: Record<string, ToolCall> = {
         description: null,
         result: { pattern: 'TODO', matches: ['src/a.ts:10:TODO first'], truncated: false },
     },
+    'read-named': {
+        name: 'Read',
+        callId: 'fixture-read-named-1',
+        state: 'completed',
+        input: { file_path: '/demo/Cache.swift' },
+        title: 'Read the config',
+        createdAt: now - 3_000,
+        startedAt: now - 2_900,
+        completedAt: now - 2_000,
+        description: null,
+        result: { path: '/demo/Cache.swift', content: 'let cache = Cache()' },
+    },
+    bash: {
+        name: 'Bash',
+        callId: 'fixture-bash-1',
+        state: 'completed',
+        input: { command: 'ls -la' },
+        createdAt: now - 3_000,
+        startedAt: now - 2_900,
+        completedAt: now - 2_000,
+        description: 'List files',
+        result: { stdout: 'a.ts', stderr: '' },
+    },
     'shell-control': {
         name: 'write_stdin',
         callId: 'fixture-shell-control-1',
@@ -237,7 +261,7 @@ export default React.memo(function ToolDetailFixture() {
         : null;
     return (
         <>
-            <Stack.Screen options={{ headerTitle: `Tool Detail: ${String(kind)}` }} />
+            <Stack.Screen options={{ headerTitle: () => <ToolHeader tool={tool} metadata={metadata} /> }} />
             <View testID={`tool-detail-fixture-${String(kind)}`} style={{ flex: 1 }}>
                 <ToolFullView tool={tool} metadata={metadata} messages={[]} />
             </View>

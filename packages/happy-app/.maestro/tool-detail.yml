@@ -177,6 +177,8 @@ appId: ${APP_ID}
     timeout: 30000
 - waitForAnimationToEnd
 - assertVisible:
+    id: "tool-header-title"
+- assertVisible:
     id: "shell-control-command"
 - assertVisible:
     id: "shell-control-input"

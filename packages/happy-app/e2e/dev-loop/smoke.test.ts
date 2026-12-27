@@ -2291,10 +2291,26 @@ test('shell control details show the shell state and typed input', async ({ cont
 
     await page.goto('/dev/tool-detail?kind=shell-control');
     await expect(page.getByTestId('shell-control-full')).toBeVisible({ timeout: 60_000 });
+    await expect(page.getByTestId('tool-header-title')).toHaveText('Sending input to shell (7)');
     await expect(page.getByTestId('shell-control-command')).toContainText('Sending input to shell (7)');
     await expect(page.getByTestId('shell-control-input')).toContainText('Input');
     await expect(page.getByTestId('shell-control-input')).toContainText('y');
     await screenshot(page, 'tool-detail-web-shell-control');
+});
+
+test('tool detail headers prefer provider titles and terminal commands', async ({ context, page }) => {
+    await page.setViewportSize({ width: 1400, height: 900 });
+    await seedIsolatedAuth(context);
+
+    await page.goto('/dev/tool-detail?kind=read-named');
+    await expect(page.getByTestId('tool-header-title')).toHaveText('Read the config');
+    await expect(page.getByTestId('read-tool-full')).toBeVisible({ timeout: 60_000 });
+    await screenshot(page, 'tool-detail-web-named-header');
+
+    await page.goto('/dev/tool-detail?kind=bash');
+    await expect(page.getByTestId('tool-header-title')).toHaveText('ls -la');
+    await expect(page.getByTestId('tool-header-title')).not.toContainText('List files');
+    await screenshot(page, 'tool-detail-web-terminal-header');
 });
 
 test('TodoWrite and ExitPlanMode details render checklists and plans', async ({ context, page }) => {

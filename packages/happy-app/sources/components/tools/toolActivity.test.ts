@@ -5,6 +5,7 @@ import {
     toolActivityMono,
     toolActivityStats,
     toolActivityStillGlyph,
+    toolActivityTerminalCommand,
     toolActivityVerbKey,
     toolActivityWaitSubject,
     toolSectionVerbKey,
@@ -73,6 +74,23 @@ describe('toolActivity', () => {
             .toBe('until 2026-12-27T00:00:00Z');
         expect(toolActivityWaitSubject({ name: 'wait', input: {} })).toBeNull();
         expect(toolActivityWaitSubject({ name: 'Bash', input: { seconds: 30 } })).toBeNull();
+    });
+
+    it('reads the command a terminal tool ran for its detail header', () => {
+        expect(toolActivityTerminalCommand({ name: 'Bash', input: { command: ['bash', '-lc', 'npm test'], description: 'Run tests' } }))
+            .toBe('npm test');
+        expect(toolActivityTerminalCommand({ name: 'Bash', input: { command: 'ls -la' } })).toBe('ls -la');
+        expect(toolActivityTerminalCommand({ name: 'exec_command', input: { cmd: 'printf ok' } }))
+            .toBe('printf ok');
+        expect(toolActivityTerminalCommand({
+            name: 'CodexBash',
+            input: { parsed_cmd: [{ type: 'read', cmd: 'cat src/a.ts' }] },
+        })).toBe('cat src/a.ts');
+        expect(toolActivityTerminalCommand({
+            name: 'execute',
+            input: { toolCall: { title: 'rm a [cwd /w]' } },
+        })).toBe('rm a');
+        expect(toolActivityTerminalCommand({ name: 'Read', input: { file_path: '/a' } })).toBeNull();
     });
 
     it('humanizes unknown tool names instead of showing snake_case', () => {
