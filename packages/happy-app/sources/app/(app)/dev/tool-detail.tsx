@@ -214,6 +214,19 @@ const fixtures: Record<string, ToolCall> = {
         description: null,
         result: { output: 'built', stderr: 'warning: x' },
     },
+    execute: {
+        name: 'execute',
+        callId: 'fixture-execute-1',
+        state: 'completed',
+        input: {
+            toolCall: { title: 'rm a [current working directory /w] (Remove it)' },
+        },
+        createdAt: now - 3_000,
+        startedAt: now - 2_900,
+        completedAt: now - 2_000,
+        description: null,
+        result: { output: 'removed', stderr: 'warning: x' },
+    },
     mcp: {
         name: 'mcp__linear__create_issue',
         callId: 'fixture-mcp-1',

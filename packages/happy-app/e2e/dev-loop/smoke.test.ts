@@ -2323,6 +2323,22 @@ test('tool detail headers prefer provider titles and terminal commands', async (
     await screenshot(page, 'tool-detail-web-unknown-header');
 });
 
+test('Gemini execute details show the command, output, stderr and cwd', async ({ context, page }) => {
+    await page.setViewportSize({ width: 1400, height: 900 });
+    await seedIsolatedAuth(context);
+
+    await page.goto('/dev/tool-detail?kind=execute');
+    await expect(page.getByTestId('gemini-execute-full')).toBeVisible({ timeout: 60_000 });
+    await expect(page.getByTestId('tool-header-title')).toHaveText('rm a');
+    const view = page.getByTestId('gemini-execute-full');
+    await expect(view).toContainText('rm a');
+    await expect(view).toContainText('removed');
+    await expect(view).toContainText('warning: x');
+    await expect(view).toContainText('/w');
+    await expect(view).toContainText('Remove it');
+    await screenshot(page, 'tool-detail-web-execute');
+});
+
 test('CodexPatch details show each file as a diff', async ({ context, page }) => {
     await page.setViewportSize({ width: 1400, height: 900 });
     await seedIsolatedAuth(context);

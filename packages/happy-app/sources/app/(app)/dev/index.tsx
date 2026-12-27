@@ -555,6 +555,13 @@ export default function DevScreen() {
                     testID="dev-tool-detail-grep"
                 />
                 <Item
+                    title="Tool Detail: execute"
+                    subtitle="Gemini shell command with stdout and stderr"
+                    icon={<Ionicons name="terminal-outline" size={28} color="#007AFF" />}
+                    onPress={() => router.push('/dev/tool-detail?kind=execute')}
+                    testID="dev-tool-detail-execute"
+                />
+                <Item
                     title="Tool Detail: CodexPatch"
                     subtitle="Multi-file changes as per-file diffs"
                     icon={<Ionicons name="git-compare-outline" size={28} color="#007AFF" />}
