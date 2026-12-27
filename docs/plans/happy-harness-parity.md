@@ -14,6 +14,9 @@ Web/Desktop 保留）、file_diff 统一折叠策略、Desktop trace 控制的 t
 failure 保留与 tool section 汇总行、严格 grouped / live 单行语义，以及 failure 卡片的
 retry/new-chat 动作映射。
 App 渲染/协议迁移与其他 Phase 5 验证项仍按后续排期。
+2026-12-27 起，Happy Harness 的新 Agent API、执行能力与渲染对齐收敛为
+Happy Harness-only 计划，见 `docs/plans/happy-harness-agent-parity-plan.md`；其他 harness 与
+App 框架性视觉布局不在本轮对拍范围内。
 `@slopus/happy-agent-modules` 未发布，暂不引入；`@slopus/happy-providers` 升级评估后暂缓。**
 
 ## 背景
@@ -289,6 +292,9 @@ session envelope。
 - Relay：`GET /r/<tag>/agentwire/v1/sessions/:sessionId/events`
   - 仅 `/agentwire` 命名空间进入新路径；legacy `/r/<tag>/lan/...` 继续走原 `http` 帧。
   - 对 `/agentwire/...` 的 WebSocket Upgrade 返回 426，不代理到 LAN socket。
+- Agent API（Phase 1 追加）：`GET /r/<tag>/v0/events/stream` 使用同一套 `shttp-*` 帧协议，
+  通过独立能力 `agent-api-sse` 协商；对 `/v0/events/stream` 的 WebSocket Upgrade 返回 426
+  `agent-api-sse-only`。daemon 仍对 `/v0/agents/:id/*` 使用原有缓冲 `http` 帧。
 
 **SSE 协议（`agentwire-sse-v1`）**
 
@@ -920,3 +926,7 @@ tool-only turn 未保留最后 step、iOS settled turn 缺状态行/copy、trace
    **已决定并实现（2026-12-26）**：iOS 折叠中间 assistant 文本、只保留最终回答；Web/Desktop
    保留全部 agent 回复（各自跟随官方平台差异）。差异对照与验证见
    `docs/plans/turnfold-rendering-baseline.md`。
+
+- 2026-12-27：Agent API 事件流 `/r/<tag>/v0/events/stream` 复用 `agentwire-sse` 的 nginx 长连接
+  配置思路，需要同等 `proxy_buffering off`；relay feature 与 daemon capability 使用独立的
+  `agent-api-sse`，旧 relay 立即返回 `agent-api-sse-unsupported`。

@@ -12,6 +12,7 @@ import { getSuggestions } from '@/components/autocomplete/suggestions';
 import { ChatHeaderView } from '@/components/ChatHeaderView';
 import { layout } from '@/components/layout';
 import { ChatList } from '@/components/ChatList';
+import { HappyHarnessChatList } from '@/components/happyHarness/HappyHarnessChatList';
 import { ChatHeaderScrim } from '@/components/ChatHeaderScrim';
 import { WorktreeTabStrip, WORKTREE_TAB_STRIP_HEIGHT } from '@/components/WorktreeTabStrip';
 import { TitlebarIconButton } from '@/components/TitlebarIconButton';
@@ -21,6 +22,7 @@ import { ActivityRailDrawer } from '@/components/ActivityRailDrawer';
 import { EmptyMessages } from '@/components/EmptyMessages';
 import { VoiceAssistantStatusBar } from '@/components/VoiceAssistantStatusBar';
 import { useDraft } from '@/hooks/useDraft';
+import { useHappyHarnessAgentApiState } from '@/hooks/useHappyHarnessAgentApi';
 import { useActivityRailVisible } from '@/hooks/useActivityRail';
 import { useStartSiblingSession } from '@/hooks/useStartSiblingSession';
 import { useArchiveCheckoutTab } from '@/hooks/useArchiveCheckoutTab';
@@ -711,6 +713,7 @@ function SessionViewLoaded({ sessionId, session, activityInRail, onOpenActivity,
     const { pickFile } = useFilePicker();
     const realtimeStatus = useRealtimeStatus();
     const { messages, isLoaded, isFetching } = useSessionMessages(sessionId);
+    const happyHarnessAgentApi = useHappyHarnessAgentApiState(sessionId);
     const acknowledgedCliVersions = useLocalSetting('acknowledgedCliVersions');
     const perfFrameProbe = useLocalSetting('perfFrameProbe');
 
@@ -721,6 +724,15 @@ function SessionViewLoaded({ sessionId, session, activityInRail, onOpenActivity,
     const isAcknowledged = machineId && acknowledgedCliVersions[machineId] === cliVersion;
     const shouldShowCliWarning = isCliOutdated && !isAcknowledged;
     const flavor = session.metadata?.flavor;
+    const hasLegacyHarnessInteraction = Object.keys(session.agentState?.requests ?? {}).length > 0
+        || Object.values(happyHarnessAgentApi?.questions ?? {}).some((question) => question.status === 'pending');
+    const useHappyHarnessTranscript = flavor === 'happy-agent'
+        && happyHarnessAgentApi?.availability === 'available'
+        && happyHarnessAgentApi.bootstrap !== null
+        && !hasLegacyHarnessInteraction;
+    const happyHarnessMessageCount = useHappyHarnessTranscript
+        ? (happyHarnessAgentApi?.runs ?? []).reduce((count, run) => count + (run.messages?.length ?? 0), 0)
+        : 0;
     const profiles = useSetting('profiles');
     const happyAgentProfileEnv = React.useMemo(() => {
         if (flavor !== 'happy-agent' || !session.profileId) return undefined;
@@ -906,25 +918,44 @@ function SessionViewLoaded({ sessionId, session, activityInRail, onOpenActivity,
         }, [sessionId])
     );
 
+    const hasTranscriptContent = useHappyHarnessTranscript
+        ? happyHarnessMessageCount > 0
+        : messages.length > 0;
     let content = (
         <>
-            {messages.length > 0 && (
-                <ChatList session={session} modelMode={modelMode} onScrollOffset={onScrollOffset} topExtra={topExtra} />
+            {hasTranscriptContent && (
+                useHappyHarnessTranscript && happyHarnessAgentApi ? (
+                    <HappyHarnessChatList
+                        session={session}
+                        state={happyHarnessAgentApi}
+                        modelMode={modelMode}
+                        onScrollOffset={onScrollOffset}
+                        topExtra={topExtra}
+                    />
+                ) : (
+                    <ChatList session={session} modelMode={modelMode} onScrollOffset={onScrollOffset} topExtra={topExtra} />
+                )
             )}
         </>
     );
-    const placeholder = messages.length === 0 ? (
-        <>
-            {/* `session.seq` is the *server's* count of what a session has said, and it is 0 for a
-                session the server cannot describe — which is every session when the server channel is
-                switched off. Reading that as "this session has nothing" showed the empty state over a
-                load that was still running, so a read in flight now wins over it. */}
-            {isLoaded && !isFetching && session.seq <= 0 ? (
-                <EmptyMessages session={session} />
-            ) : (
-                <ActivityIndicator size="small" color={theme.colors.textSecondary} />
-            )}
-        </>
+    const placeholder = !hasTranscriptContent ? (
+        useHappyHarnessTranscript ? (
+            happyHarnessAgentApi?.loading
+                ? <ActivityIndicator size="small" color={theme.colors.textSecondary} />
+                : <EmptyMessages session={session} />
+        ) : (
+            <>
+                {/* `session.seq` is the *server's* count of what a session has said, and it is 0 for a
+                    session the server cannot describe — which is every session when the server channel is
+                    switched off. Reading that as "this session has nothing" showed the empty state over a
+                    load that was still running, so a read in flight now wins over it. */}
+                {isLoaded && !isFetching && session.seq <= 0 ? (
+                    <EmptyMessages session={session} />
+                ) : (
+                    <ActivityIndicator size="small" color={theme.colors.textSecondary} />
+                )}
+            </>
+        )
     ) : null;
 
     // The composer badges and the rail read the same fields; compute them once here so the

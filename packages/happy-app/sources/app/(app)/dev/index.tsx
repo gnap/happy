@@ -499,6 +499,20 @@ export default function DevScreen() {
                     testID="dev-tools2"
                 />
                 <Item
+                    title="Happy Harness Transcript"
+                    subtitle="Agent API runs, grouped tools, turn summary and live turn"
+                    icon={<Ionicons name="layers-outline" size={28} color="#5856D6" />}
+                    onPress={() => router.push('/dev/happy-harness-transcript')}
+                    testID="dev-happy-harness-transcript"
+                />
+                <Item
+                    title="Happy Harness Presentations"
+                    subtitle="All typed AgentWire presentation cards"
+                    icon={<Ionicons name="sparkles-outline" size={28} color="#5856D6" />}
+                    onPress={() => router.push('/dev/happy-harness-transcript?presentations=1')}
+                    testID="dev-happy-harness-presentations"
+                />
+                <Item
                     title="Streaming Fixture"
                     subtitle="Streamed chunks merge into one bubble; reset replaces tentative text"
                     icon={<Ionicons name="pulse-outline" size={28} color="#007AFF" />}

@@ -1,0 +1,192 @@
+import { describe, expect, it, vi } from 'vitest';
+import { AgentApiSessionController, AgentApiSessions } from './controller';
+import type { AgentApiFetch } from './client';
+import type { AgentApiEventStreamOptions } from './stream';
+
+const mode = {
+    providerId: 'happy',
+    modelId: 'deepseek-flash',
+    effort: 'medium',
+    serviceTier: null,
+    permissionMode: 'auto' as const,
+};
+
+const bootstrap = {
+    agent: { id: 'agent-1', workspaceId: '/work/repo', status: 'idle' },
+    mode,
+    draft: null,
+    pending: [],
+    subagents: [],
+    context: null,
+    slashCommands: [],
+    cursor: '4',
+};
+
+function streamResponse(): {
+    response: Response;
+    push: (text: string) => void;
+    close: () => void;
+} {
+    let controller!: ReadableStreamDefaultController<Uint8Array>;
+    const encoder = new TextEncoder();
+    const body = new ReadableStream<Uint8Array>({
+        start(c) {
+            controller = c;
+        },
+    });
+    return {
+        response: new Response(body, { status: 200, headers: { 'content-type': 'text/event-stream' } }),
+        push: (text) => controller.enqueue(encoder.encode(text)),
+        close: () => controller.close(),
+    };
+}
+
+async function waitFor(predicate: () => boolean, timeoutMs = 1000): Promise<void> {
+    const started = Date.now();
+    while (!predicate()) {
+        if (Date.now() - started > timeoutMs) throw new Error('timed out waiting for condition');
+        await new Promise((resolve) => setTimeout(resolve, 2));
+    }
+}
+
+function target(fetchImpl: AgentApiFetch) {
+    return {
+        sessionId: 'agent-1',
+        baseUrl: 'http://10.0.0.2:55673',
+        machineKey: new Uint8Array(32),
+        fetchImpl,
+        getToken: vi.fn(async () => ({ token: 't1' })),
+        invalidateToken: vi.fn(),
+        clientVersion: '1.0.0-1',
+    };
+}
+
+describe('AgentApiSessionController', () => {
+    it('loads bootstrap/messages and opens SSE from the snapshot cursor', async () => {
+        const stream = streamResponse();
+        const calls: Array<{ url: string; headers: Headers }> = [];
+        const fetchImpl = vi.fn(async (url: string, init?: RequestInit) => {
+            calls.push({ url, headers: new Headers(init?.headers) });
+            if (url.endsWith('/v0/health')) return new Response(JSON.stringify({ ready: true, capabilities: {} }), { status: 200 });
+            if (url.endsWith('/bootstrap')) return new Response(JSON.stringify(bootstrap), { status: 200 });
+            if (url.includes('/messages')) return new Response(JSON.stringify({ runs: [], hasMore: false }), { status: 200 });
+            return stream.response;
+        }) as unknown as AgentApiFetch;
+        const controller = new AgentApiSessionController(target(fetchImpl), {
+            streamOptions: { reconnectMinMs: 5, reconnectMaxMs: 10, connectTimeoutMs: 200, idleTimeoutMs: 200 },
+        });
+        try {
+            expect(await controller.start()).toBe('available');
+            await waitFor(() => calls.some((call) => call.url.includes('/v0/events/stream')));
+            const streamCall = calls.find((call) => call.url.includes('/v0/events/stream'))!;
+            expect(streamCall.url).toBe('http://10.0.0.2:55673/v0/events/stream?agentId=agent-1');
+            expect(streamCall.headers.get('last-event-id')).toBe('4');
+            expect(controller.store.getState().lastCursor).toBe('4');
+
+            stream.push(
+                'id: 5\n' +
+                'event: run.started\n' +
+                'data: {"type":"run.started","cursor":"5","payload":{"agentId":"agent-1","run":{"id":"turn:t1","status":"running","startedAt":1},"acceptedMessageIds":null}}\n\n',
+            );
+            await waitFor(() => controller.store.getState().runs.length === 1);
+            expect(controller.store.getState().runs[0]!.id).toBe('turn:t1');
+            expect(controller.store.getState().lastCursor).toBe('5');
+            await waitFor(() => controller.getStreamState() === 'live');
+        } finally {
+            controller.stop();
+        }
+    });
+
+    it('does not open SSE when the daemon does not support the Agent API', async () => {
+        const calls: string[] = [];
+        const fetchImpl = vi.fn(async (url: string) => {
+            calls.push(url);
+            return new Response(JSON.stringify({ error: 'no route' }), { status: 404 });
+        }) as unknown as AgentApiFetch;
+        const controller = new AgentApiSessionController(target(fetchImpl));
+        expect(await controller.start()).toBe('unsupported');
+        await new Promise((resolve) => setTimeout(resolve, 30));
+        expect(calls.some((url) => url.includes('/v0/events/stream'))).toBe(false);
+        controller.stop();
+    });
+});
+
+describe('AgentApiSessions', () => {
+    it('reconciles targets and stops replaced sessions', async () => {
+        const started: string[] = [];
+        const stopped: string[] = [];
+        const availability: Array<[string, string]> = [];
+        const sessions = new AgentApiSessions({
+            fetchImpl: vi.fn() as unknown as AgentApiFetch,
+            getToken: vi.fn(async () => ({ token: 't1' })),
+            invalidateToken: vi.fn(),
+            onAvailability: (sessionId, state) => availability.push([sessionId, state]),
+            createController: ((input: { sessionId: string }) => ({
+                store: { subscribe: vi.fn(() => () => {}) },
+                start: vi.fn(async () => {
+                    started.push(input.sessionId);
+                    return 'available' as const;
+                }),
+                stop: vi.fn(() => { stopped.push(input.sessionId); }),
+            })) as never,
+        });
+        const baseTarget = {
+            sessionId: 'agent-1',
+            machineId: 'machine-1',
+            route: 'lan',
+            baseUrl: 'http://10.0.0.2:55673',
+            machineKey: new Uint8Array(32),
+        };
+        sessions.wantOnly([baseTarget]);
+        await waitFor(() => availability.length === 1);
+        expect(started).toEqual(['agent-1']);
+        expect(availability[0]).toEqual(['agent-1', 'available']);
+
+        // Same target is idempotent.
+        sessions.wantOnly([baseTarget]);
+        expect(started).toEqual(['agent-1']);
+
+        // Address change closes the old controller and starts a new one.
+        sessions.wantOnly([{ ...baseTarget, baseUrl: 'http://10.0.0.3:55673' }]);
+        expect(stopped).toEqual(['agent-1']);
+        await waitFor(() => started.length === 2);
+        expect(sessions.activeSessionIds()).toEqual(['agent-1']);
+
+        sessions.closeAll('done');
+        expect(stopped).toEqual(['agent-1', 'agent-1']);
+        expect(sessions.activeSessionIds()).toEqual([]);
+    });
+
+    it('cools down an unsupported target and lets reconciliation retry', async () => {
+        let attempt = 0;
+        let retryWanted = 0;
+        const sessions = new AgentApiSessions({
+            fetchImpl: vi.fn() as unknown as AgentApiFetch,
+            getToken: vi.fn(async () => ({ token: 't1' })),
+            invalidateToken: vi.fn(),
+            cooldownMs: 10,
+            onRetryWanted: () => {
+                retryWanted += 1;
+                sessions.wantOnly([target]);
+            },
+            createController: (() => ({
+                store: { subscribe: vi.fn(() => () => {}) },
+                start: vi.fn(async () => (++attempt === 1 ? 'unsupported' as const : 'available' as const)),
+                stop: vi.fn(),
+            })) as never,
+        });
+        const target = {
+            sessionId: 'agent-1',
+            machineId: 'machine-1',
+            route: 'lan',
+            baseUrl: 'http://10.0.0.2:55673',
+            machineKey: new Uint8Array(32),
+        };
+        sessions.wantOnly([target]);
+        await waitFor(() => attempt === 1 && sessions.activeSessionIds().length === 0);
+        await waitFor(() => attempt === 2);
+        expect(retryWanted).toBe(1);
+        await waitFor(() => sessions.activeSessionIds().length === 1);
+        sessions.closeAll('done');
+    });
+});

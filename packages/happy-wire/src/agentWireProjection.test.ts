@@ -1,0 +1,102 @@
+import { describe, expect, it } from 'vitest';
+import { projectLegacySessionToAgentWire } from './agentWireProjection';
+
+const envelope = (id: string, time: number, role: 'agent' | 'user', ev: Record<string, unknown>, turn?: string) => ({
+    id,
+    time,
+    role,
+    ...(turn ? { turn } : {}),
+    ev,
+});
+
+describe('projectLegacySessionToAgentWire', () => {
+    it('projects a user prompt, streamed text, tool call and turn end into runs', () => {
+        const runs = projectLegacySessionToAgentWire([
+            {
+                id: 'u1', at: 100,
+                body: { role: 'user', content: { type: 'text', text: 'Fix the cache' } },
+            },
+            {
+                id: 'e1', at: 101,
+                body: { role: 'session', content: envelope('e1', 101, 'agent', { t: 'turn-start' }, 't1') },
+            },
+            {
+                id: 'e2', at: 102,
+                body: { role: 'session', content: envelope('e2', 102, 'agent', { t: 'text', text: 'Hello ' }, 't1') },
+            },
+            {
+                id: 'e3', at: 103,
+                body: { role: 'session', content: envelope('e3', 103, 'agent', { t: 'text', text: 'world' }, 't1') },
+            },
+            {
+                id: 'e4', at: 104,
+                body: { role: 'session', content: envelope('e4', 104, 'agent', {
+                    t: 'tool-call-start', call: 'c1', name: 'Read', title: 'README', description: 'README', args: { file_path: 'README' },
+                }, 't1') },
+            },
+            {
+                id: 'e5', at: 105,
+                body: { role: 'session', content: envelope('e5', 105, 'agent', {
+                    t: 'tool-call-end', call: 'c1', result: 'ok',
+                }, 't1') },
+            },
+            {
+                id: 'e6', at: 106,
+                body: { role: 'session', content: envelope('e6', 106, 'agent', { t: 'turn-end', status: 'completed' }, 't1') },
+            },
+        ]);
+
+        expect(runs).toHaveLength(1);
+        expect(runs[0]).toMatchObject({ id: 'turn:t1', status: 'completed', startedAt: 101, endedAt: 106 });
+        const messages = runs[0]!.messages!;
+        expect(messages[0]).toMatchObject({ id: 'u1', role: 'user', runId: 'turn:t1' });
+        const assistant = messages[1]!;
+        expect(assistant.role).toBe('agent');
+        expect(assistant.content[0]).toEqual({ type: 'text', text: 'Hello world' });
+        expect(assistant.content[1]).toMatchObject({ type: 'tool_call', id: 'c1', status: 'completed', result: 'ok' });
+    });
+
+    it('projects service failures and compaction into service messages', () => {
+        const runs = projectLegacySessionToAgentWire([
+            {
+                id: 'e1', at: 200,
+                body: { role: 'session', content: envelope('e1', 200, 'agent', { t: 'compaction', compactionId: 'cmp1', status: 'completed', trigger: 'manual', tokensBefore: 10, tokensAfter: 2, startedAt: 199, completedAt: 200 }, 't1') },
+            },
+            {
+                id: 'e2', at: 201,
+                body: { role: 'session', content: envelope('e2', 201, 'agent', { t: 'service', text: 'Error: out of usage', failure: { kind: 'usage_limit', retryable: false } }, 't1') },
+            },
+            {
+                id: 'e3', at: 202,
+                body: { role: 'session', content: envelope('e3', 202, 'agent', { t: 'turn-end', status: 'failed' }, 't1') },
+            },
+        ]);
+        expect(runs[0]!.status).toBe('failed');
+        expect(runs[0]!.messages?.[0]?.content[0]).toMatchObject({ type: 'compaction', status: 'completed' });
+        expect(runs[0]!.messages?.[1]).toMatchObject({
+            role: 'service',
+            failure: { kind: 'usage_limit', message: 'Error: out of usage' },
+        });
+    });
+
+    it('keeps user images and non-image files in the user message', () => {
+        const runs = projectLegacySessionToAgentWire([{
+            id: 'u1', at: 1,
+            body: {
+                role: 'user',
+                content: {
+                    type: 'content',
+                    blocks: [
+                        { type: 'text', text: 'see files' },
+                        { type: 'file', name: 'shot.png', size: 3, mimeType: 'image/png', data: 'YWJj' },
+                        { type: 'file', name: 'notes.pdf', size: 20, mimeType: 'application/pdf', data: 'ZGVm' },
+                    ],
+                },
+            },
+        }]);
+        const content = runs[0]!.messages?.[0]?.content ?? [];
+        expect(content[0]).toEqual({ type: 'text', text: 'see files' });
+        expect(content[1]).toMatchObject({ type: 'image', mimeType: 'image/png', data: 'YWJj' });
+        expect(content[2]).toMatchObject({ type: 'file', name: 'notes.pdf', mimeType: 'application/pdf' });
+    });
+});

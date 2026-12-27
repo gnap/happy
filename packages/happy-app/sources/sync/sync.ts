@@ -73,6 +73,7 @@ import type { ChannelReason } from './channels/types';
 import { FetchSlots } from './fetchSlots';
 import { DaemonConnections, type DaemonTarget } from './lan/daemonConnections';
 import { AgentWireConnections, type AgentWireTarget } from './lan/agentWireConnections';
+import { AgentApiSessions, type AgentApiTarget, type AgentApiSessionController } from './agentApi/controller';
 import { daemonPayloadSessionId, type AgentWireFetch, type AgentWireReady } from './lan/agentwire';
 import { carryOlderThanPage, daemonWindowEdges, judgeDaemonPage, judgeStaleAnchor, pageMovedTheLog, planDaemonRead } from './lan/windowPlan';
 import type { DaemonRoute, LanSessionLogEntry, LanSessionSummary, LanSubagentSummary, SessionChannel } from './lan/types';
@@ -661,6 +662,27 @@ class Sync {
         log: (message) => { log.log(message); },
     });
     /**
+     * Happy Harness Agent API sessions (v0 bootstrap/messages + `/v0/events/stream`).
+     *
+     * Kept beside the legacy AgentWire transport while the new API becomes primary. Only visible
+     * happy-agent sessions with a daemon route are held; a daemon/relay that does not serve `/v0`
+     * reports unsupported and the legacy reducer/renderer continues untouched.
+     */
+    private agentApi = new AgentApiSessions({
+        fetchImpl: agentWireStreamingFetch(),
+        getToken: getLanCredential,
+        invalidateToken: invalidateLanCredential,
+        clientVersion: lanClientVersion(),
+        onAvailability: (sessionId, availability) => {
+            log.log(`[agent-api] session=${sessionId} availability=${availability}`);
+        },
+        onUnsupported: (sessionId, reason) => {
+            log.log(`[agent-api] session=${sessionId} stream unavailable: ${reason}`);
+        },
+        onRetryWanted: () => { this.reconcileAgentWireStreams(); },
+        log: (message) => { log.log(message); },
+    });
+    /**
      * The session key each LAN read unwrapped, by session. The live socket is handed entries with
      * no read and no wrapped key around them, so this is the only place it can come from.
      */
@@ -920,6 +942,7 @@ class Sync {
                     // SSE streams can read as open after a suspension while carrying nothing; drop
                     // and reconnect with the saved cursor, with the legacy socket covering the gap.
                     this.agentWire.reconnectNow();
+                    this.agentApi.reconnectNow();
                     // Probe only covers sockets that still have a live entry. iOS can close a LAN
                     // socket during suspension without the App seeing the close, and a connection
                     // the manager no longer holds is never probed — the icon then sits "connecting"
@@ -3939,6 +3962,7 @@ class Sync {
         this.relayHub?.probeAfterResume();
         this.connections.probeAfterResume();
         this.agentWire.reconnectNow();
+        this.agentApi.reconnectNow();
         this.reconcileDaemonSockets();
         log.log(`🔁 network ${reason}: relay hub and machine sockets probed (${Object.keys(storage.getState().relayDirectory).length} machine(s) in the directory)`);
         // A network change invalidating every session causes a fetch storm that delays the
@@ -4005,6 +4029,7 @@ class Sync {
     stopBackgroundWork(): void {
         this.readScheduler.stop();
         this.agentWire.closeAll('sync stopped');
+        this.agentApi.closeAll('sync stopped');
         this.agentWireRetainedSessions.clear();
         if (this.sessionsRefreshInterval !== null) {
             clearInterval(this.sessionsRefreshInterval);
@@ -5614,6 +5639,7 @@ class Sync {
             // Remove session from storage
             storage.getState().deleteSession(sessionId);
             this.agentWire.forget(sessionId);
+            this.agentApi.forget(sessionId);
 
             // Remove encryption keys from memory. A local-first row may have been registered
             // under both names; neither should survive the deletion.
@@ -10568,10 +10594,37 @@ class Sync {
     private reconcileAgentWireStreams(): void {
         if (activeSyncInstance !== this) {
             this.agentWire.closeAll('superseded sync instance');
+            this.agentApi.closeAll('superseded sync instance');
             return;
         }
         this.agentWire.wantOnly(this.agentWireTargets());
+        this.agentApi.wantOnly(this.agentApiTargets());
     }
+
+    private agentApiTargets(): AgentApiTarget[] {
+        return this.agentWireTargets().map((target) => ({
+            sessionId: target.sessionId,
+            machineId: target.machineId,
+            route: target.route,
+            baseUrl: target.baseUrl,
+            machineKey: target.machineKey,
+        }));
+    }
+
+    /**
+     * The Agent API controller for a visible happy-agent session, when its daemon answered `/v0`.
+     * Phase 2's renderer reads its store; legacy sessions never have one.
+     */
+    getAgentApiSession(sessionId: string): AgentApiSessionController | undefined {
+        return this.agentApi.get(sessionId);
+    }
+
+    /** Hook into Agent API controller/store changes for the Happy Harness transcript. */
+    subscribeAgentApiSessions = (listener: () => void): (() => void) => {
+        return this.agentApi.subscribe(listener);
+    };
+
+    getAgentApiSessionVersion = (): number => this.agentApi.getVersion();
 
     /**
      * Mark everything the session has taken in as delivered.

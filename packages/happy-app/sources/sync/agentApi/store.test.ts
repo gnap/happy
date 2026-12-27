@@ -1,0 +1,275 @@
+import { describe, expect, it, vi } from 'vitest';
+import type { AgentWireBootstrap, AgentWireMode, AgentWireRun } from '@slopus/happy-wire';
+import { HappyAgentApiClient } from './client';
+import {
+    AgentApiSessionStore,
+    createAgentApiInitialState,
+    reduceAgentApiEvent,
+    type AgentApiSessionState,
+} from './store';
+
+const mode: AgentWireMode = {
+    providerId: 'happy',
+    modelId: 'deepseek-flash',
+    effort: 'medium',
+    serviceTier: null,
+    permissionMode: 'auto',
+};
+
+function bootstrap(): AgentWireBootstrap {
+    return {
+        agent: { id: 'agent-1', workspaceId: '/work/repo', status: 'idle', title: 'Fix cache' },
+        mode,
+        draft: null,
+        pending: [],
+        subagents: [],
+        context: null,
+        slashCommands: [],
+    };
+}
+
+function run(id: string, overrides: Partial<AgentWireRun> = {}): AgentWireRun {
+    return {
+        id,
+        status: 'running',
+        startedAt: 100,
+        messages: [],
+        ...overrides,
+    };
+}
+
+function makeStore(fetchImpl: (url: string, init?: RequestInit) => Promise<Response>) {
+    const client = new HappyAgentApiClient({
+        baseUrl: 'http://10.0.0.2:55673',
+        machineKey: new Uint8Array(32),
+        fetchImpl,
+        getToken: vi.fn(async () => ({ token: 't1' })),
+        invalidateToken: vi.fn(),
+    });
+    return new AgentApiSessionStore({ sessionId: 'agent-1', client });
+}
+
+describe('reduceAgentApiEvent', () => {
+    it('applies run lifecycle and message events to the transcript', () => {
+        let state = createAgentApiInitialState('agent-1');
+        state = reduceAgentApiEvent(state, {
+            type: 'run.started',
+            cursor: '1',
+            payload: { run: run('turn:t1'), acceptedMessageIds: null },
+        });
+        expect(state.runs).toHaveLength(1);
+        expect(state.lastCursor).toBe('1');
+
+        state = reduceAgentApiEvent(state, {
+            type: 'message.created',
+            cursor: '2',
+            payload: {
+                runId: 'turn:t1',
+                message: {
+                    id: 'turn:turn:t1:assistant',
+                    role: 'agent',
+                    createdAt: 101,
+                    metadata: {},
+                    content: [],
+                    runId: 'turn:t1',
+                },
+            },
+        });
+        state = reduceAgentApiEvent(state, {
+            type: 'message.delta',
+            cursor: '3',
+            payload: {
+                runId: 'turn:t1',
+                messageId: 'turn:turn:t1:assistant',
+                blockIndex: 0,
+                offset: 0,
+                append: 'Hello',
+            },
+        });
+        expect(state.runs[0]!.messages?.[0]?.content[0]).toEqual({ type: 'text', text: 'Hello' });
+
+        state = reduceAgentApiEvent(state, {
+            type: 'message.updated',
+            cursor: '4',
+            payload: {
+                runId: 'turn:t1',
+                message: {
+                    id: 'turn:turn:t1:assistant',
+                    role: 'agent',
+                    createdAt: 101,
+                    metadata: {},
+                    content: [
+                        { type: 'text', text: 'Hello' },
+                        { type: 'tool_call', id: 'call-1', name: 'read_file', status: 'completed', arguments: {}, result: 'ok' },
+                    ],
+                    runId: 'turn:t1',
+                },
+            },
+        });
+        expect(state.runs[0]!.messages?.[0]?.content[1]).toMatchObject({ type: 'tool_call', status: 'completed' });
+
+        state = reduceAgentApiEvent(state, {
+            type: 'run.finished',
+            cursor: '5',
+            payload: { run: run('turn:t1', { status: 'completed', endedAt: 200 }) },
+        });
+        expect(state.runs[0]).toMatchObject({ status: 'completed', endedAt: 200 });
+        // A run summary without messages must not erase the loaded transcript.
+        expect(state.runs[0]!.messages).toHaveLength(1);
+    });
+
+    it('creates a synthetic run for a live delta before run.started', () => {
+        let state = createAgentApiInitialState('agent-1');
+        state = reduceAgentApiEvent(state, {
+            type: 'message.delta',
+            cursor: '1',
+            payload: {
+                runId: 'turn:t1',
+                messageId: 'assistant-1',
+                blockIndex: 0,
+                offset: 0,
+                append: 'hi',
+            },
+        });
+        expect(state.runs[0]!.id).toBe('turn:t1');
+        expect(state.runs[0]!.messages?.[0]?.content[0]).toEqual({ type: 'text', text: 'hi' });
+    });
+
+    it('moves an accepted optimistic user message into the started run without leaving an empty run', () => {
+        let state = createAgentApiInitialState('agent-1');
+        state = reduceAgentApiEvent(state, {
+            type: 'message.created',
+            cursor: '1',
+            payload: {
+                runId: null,
+                message: {
+                    id: 'local-1',
+                    role: 'user',
+                    createdAt: 100,
+                    metadata: {},
+                    content: [{ type: 'text', text: 'hello' }],
+                    status: 'accepted',
+                    delivery: 'queue',
+                    mode: null,
+                    runId: null,
+                },
+            },
+        });
+        expect(state.runs.map((item) => item.id)).toEqual(['run:local-1']);
+        state = reduceAgentApiEvent(state, {
+            type: 'run.started',
+            cursor: '2',
+            payload: { run: run('turn:t1'), acceptedMessageIds: ['local-1'] },
+        });
+        expect(state.runs.map((item) => item.id)).toEqual(['turn:t1']);
+        expect(state.runs[0]!.messages?.[0]).toMatchObject({ id: 'local-1', runId: 'turn:t1' });
+    });
+
+    it('merges agent, context, draft, slash and question updates', () => {
+        let state: AgentApiSessionState = { ...createAgentApiInitialState('agent-1'), bootstrap: bootstrap() };
+        state = reduceAgentApiEvent(state, {
+            type: 'agent.updated',
+            cursor: '1',
+            payload: { agentId: 'agent-1', changes: { status: 'working', title: 'Renamed' } },
+        });
+        expect(state.bootstrap!.agent).toMatchObject({ status: 'working', title: 'Renamed' });
+
+        state = reduceAgentApiEvent(state, {
+            type: 'agent.context.updated',
+            cursor: '2',
+            payload: {
+                context: {
+                    approximate: false,
+                    contextTokens: 1234,
+                    contextWindow: 100000,
+                    modelId: 'deepseek-flash',
+                    providerId: 'happy',
+                },
+            },
+        });
+        expect(state.bootstrap!.context?.contextTokens).toBe(1234);
+
+        state = reduceAgentApiEvent(state, {
+            type: 'agent.draft.updated',
+            cursor: '3',
+            payload: { draft: { value: { text: 'unfinished', ...mode }, updatedAt: 10 } },
+        });
+        expect(state.bootstrap!.draft?.value?.text).toBe('unfinished');
+
+        state = reduceAgentApiEvent(state, {
+            type: 'agent.slash_commands.updated',
+            cursor: '4',
+            payload: { slashCommands: [{ name: 'compact', hasArguments: false, description: 'Compact' }] },
+        });
+        expect(state.bootstrap!.slashCommands?.[0]?.name).toBe('compact');
+
+        state = reduceAgentApiEvent(state, {
+            type: 'question.created',
+            cursor: '5',
+            payload: {
+                question: {
+                    id: 'q1',
+                    status: 'pending',
+                    questions: [{ id: 'q', question: 'Proceed?', options: [{ label: 'Yes' }] }],
+                },
+            },
+        });
+        expect(state.questions.q1?.status).toBe('pending');
+        state = reduceAgentApiEvent(state, {
+            type: 'question.updated',
+            cursor: '6',
+            payload: { questionId: 'q1', changes: { status: 'answered', answers: { q: ['Yes'] } } },
+        });
+        expect(state.questions.q1).toMatchObject({ status: 'answered', answers: { q: ['Yes'] } });
+    });
+
+    it('ignores unknown event types while still advancing the cursor', () => {
+        const before = createAgentApiInitialState('agent-1');
+        const after = reduceAgentApiEvent(before, { type: 'future.event', cursor: '9', payload: {} });
+        expect(after.lastCursor).toBe('9');
+        expect(after.runs).toBe(before.runs);
+    });
+});
+
+describe('AgentApiSessionStore', () => {
+    it('loads bootstrap and messages, and marks old daemons unsupported', async () => {
+        const fetchImpl = vi.fn(async (url: string) => {
+            if (url.endsWith('/v0/health')) return new Response(JSON.stringify({ ready: true, capabilities: {} }), { status: 200 });
+            if (url.endsWith('/bootstrap')) return new Response(JSON.stringify(bootstrap()), { status: 200 });
+            return new Response(JSON.stringify({ runs: [run('turn:t1')], hasMore: false, cursor: '7' }), { status: 200 });
+        });
+        const store = makeStore(fetchImpl as unknown as (url: string, init?: RequestInit) => Promise<Response>);
+        expect(await store.initialize()).toBe('available');
+        expect(store.getState()).toMatchObject({
+            availability: 'available',
+            lastCursor: '7',
+            bootstrap: { agent: { id: 'agent-1' } },
+            runs: [{ id: 'turn:t1' }],
+        });
+
+        const oldDaemon = makeStore(vi.fn(async () => new Response(JSON.stringify({ error: 'no route' }), { status: 404 })) as unknown as (url: string, init?: RequestInit) => Promise<Response>);
+        expect(await oldDaemon.initialize()).toBe('unsupported');
+        expect(oldDaemon.getState().availability).toBe('unsupported');
+    });
+
+    it('applies live events and notifies subscribers', async () => {
+        const fetchImpl = vi.fn(async (url: string) => {
+            if (url.endsWith('/v0/health')) return new Response(JSON.stringify({ ready: true, capabilities: {} }), { status: 200 });
+            if (url.endsWith('/bootstrap')) return new Response(JSON.stringify(bootstrap()), { status: 200 });
+            if (url.endsWith('/messages?limit=50')) return new Response(JSON.stringify({ runs: [], hasMore: false }), { status: 200 });
+            return new Response(JSON.stringify({}), { status: 200 });
+        });
+        const store = makeStore(fetchImpl as unknown as (url: string, init?: RequestInit) => Promise<Response>);
+        await store.initialize();
+        const listener = vi.fn();
+        store.subscribe(listener);
+        store.applyEvent({
+            type: 'run.started',
+            cursor: '8',
+            payload: { run: run('turn:t2'), acceptedMessageIds: null },
+        });
+        expect(store.getState().runs.map((item) => item.id)).toEqual(['turn:t2']);
+        expect(listener).toHaveBeenCalledTimes(1);
+        expect(store.getState().lastCursor).toBe('8');
+    });
+});

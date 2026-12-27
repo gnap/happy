@@ -1,0 +1,483 @@
+import * as React from 'react';
+import { FlatList, Platform, Pressable, Text, View } from 'react-native';
+import { Ionicons } from '@expo/vector-icons';
+import { useRouter } from 'expo-router';
+import { StyleSheet, useUnistyles } from 'react-native-unistyles';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { MessageView } from '@/components/MessageView';
+import { TurnSummary } from '@/components/TurnSummary';
+import { LiveTurnSummary } from '@/components/LiveTurnSummary';
+import { TraceToggle } from '@/components/TraceToggle';
+import { ChatFooter } from '@/components/ChatFooter';
+import { ComposerInsetContext } from '@/components/ComposerInsetContext';
+import { useHeaderHeight } from '@/utils/responsive';
+import { Typography } from '@/constants/Typography';
+import { t } from '@/text';
+import { sync } from '@/sync/sync';
+import {
+    failureActionForMessage,
+    failureSwitchTargetForSession,
+    isFailureMessageText,
+    newChatParams,
+    retryFailedTurn,
+    switchAndContinue,
+    shareFailureResolution,
+    type FailureActionContext,
+} from '@/utils/failureActions';
+import type { Session } from '@/sync/storageTypes';
+import type { AgentApiSessionState } from '@/sync/agentApi/store';
+import type { Message, UserTextMessage } from '@/sync/typesMessage';
+import {
+    formatToolSectionDuration,
+    toolSectionDurationMs,
+    toolSectionKinds,
+} from '@/utils/toolSectionSummary';
+import { toolSectionVerbKey } from '@/components/tools/toolActivity';
+import {
+    HappyHarnessPresentationCard,
+    supportsHappyHarnessPresentation,
+} from './HappyHarnessPresentation';
+import {
+    buildHappyHarnessRows,
+    liveHappyHarnessRun,
+    type HappyHarnessRow,
+    type HappyHarnessToolSectionRow,
+} from './adapter';
+
+/**
+ * Happy Harness transcript v1.
+ *
+ * Consumes the official Agent API store (runs/messages/blocks) instead of the legacy session
+ * reducer. The legacy ChatList remains the renderer for every other harness and as the fallback
+ * when a daemon/relay does not serve `/v0`.
+ */
+export const HappyHarnessChatList = React.memo((props: {
+    session: Session;
+    state: AgentApiSessionState;
+    /** The composer's selected model; a failure card offers Switch when it differs. */
+    modelMode?: { key: string; name: string } | null;
+    onScrollOffset?: (offset: number) => void;
+    topExtra?: number;
+}) => {
+    const { theme } = useUnistyles();
+    const router = useRouter();
+    const composerInset = React.useContext(ComposerInsetContext);
+    const failureSwitchTarget = React.useMemo(
+        () => failureSwitchTargetForSession({ metadata: props.session.metadata }, props.modelMode),
+        [props.session.metadata, props.modelMode],
+    );
+    const [shownTurns, setShownTurns] = React.useState<Set<string>>(() => new Set());
+    const toggleRunTraces = React.useCallback((runId: string) => {
+        setShownTurns((previous) => {
+            const next = new Set(previous);
+            if (next.has(runId)) next.delete(runId);
+            else next.add(runId);
+            return next;
+        });
+    }, []);
+    const rows = React.useMemo(
+        () => buildHappyHarnessRows(props.state, { shownRunIds: shownTurns, isIOS: Platform.OS === 'ios' }),
+        [props.state, shownTurns],
+    );
+    const displayRows = React.useMemo(() => [...rows].reverse(), [rows]);
+    const liveRun = React.useMemo(() => liveHappyHarnessRun(props.state), [props.state]);
+    const messagesById = React.useMemo(() => {
+        const map = new Map<string, Message>();
+        for (const row of rows) {
+            if (row.kind === 'message') map.set(row.message.id, row.message);
+        }
+        return map;
+    }, [rows]);
+    const getMessageById = React.useCallback((id: string) => messagesById.get(id) ?? null, [messagesById]);
+    const flatListRef = React.useRef<FlatList<HappyHarnessRow>>(null);
+    const followNewestRef = React.useRef(true);
+    const [awayFromLatest, setAwayFromLatest] = React.useState(false);
+    const scrollOffsetRef = React.useRef(0);
+    const previousRowCountRef = React.useRef(displayRows.length);
+
+    const handleScrollBeginDrag = React.useCallback(() => {
+        followNewestRef.current = false;
+    }, []);
+    const handleScroll = React.useCallback((event: { nativeEvent: { contentOffset: { y: number } } }) => {
+        const offset = event.nativeEvent.contentOffset.y;
+        scrollOffsetRef.current = offset;
+        const atBottom = offset <= 24;
+        followNewestRef.current = atBottom;
+        setAwayFromLatest((previous) => previous === !atBottom ? previous : !atBottom);
+        props.onScrollOffset?.(offset);
+    }, [props.onScrollOffset]);
+    const resumeFollowIfAtBottom = React.useCallback((event: { nativeEvent: { contentOffset: { y: number } } }) => {
+        if (event.nativeEvent.contentOffset.y <= 24) {
+            followNewestRef.current = true;
+            setAwayFromLatest(false);
+        }
+    }, []);
+    const jumpToLatest = React.useCallback(() => {
+        followNewestRef.current = true;
+        setAwayFromLatest(false);
+        flatListRef.current?.scrollToOffset({ offset: 0, animated: Platform.OS !== 'web' });
+    }, []);
+
+    React.useEffect(() => {
+        const previous = previousRowCountRef.current;
+        previousRowCountRef.current = displayRows.length;
+        if (displayRows.length > previous && followNewestRef.current) {
+            flatListRef.current?.scrollToOffset({ offset: 0, animated: false });
+        }
+    }, [displayRows.length]);
+
+    const failurePrompts = React.useMemo(() => {
+        const map = new Map<string, UserTextMessage | null>();
+        let lastPrompt: UserTextMessage | null = null;
+        for (const row of rows) {
+            if (row.kind !== 'message') continue;
+            if (row.message.kind === 'user-text') {
+                lastPrompt = row.message;
+                continue;
+            }
+            if (
+                row.message.kind === 'agent-event'
+                && row.message.event.type === 'message'
+                && isFailureMessageText(row.message.event.message)
+            ) {
+                map.set(row.id, lastPrompt);
+            }
+        }
+        return map;
+    }, [rows]);
+
+    const resendFailurePrompt = React.useCallback(async (
+        prompt: FailureActionContext['prompt'],
+        resolution?: { messageId: string; action: 'retried' | 'switched'; model?: string },
+    ) => {
+        if (!prompt) return;
+        await sync.sendMessage(
+            props.session.id,
+            prompt.text,
+            prompt.displayText,
+            undefined,
+            prompt.files && prompt.files.length > 0 ? prompt.files : undefined,
+            resolution ? { failureResolution: resolution } : undefined,
+        );
+    }, [props.session.id]);
+
+    const retryFailure = React.useCallback(async (failure: FailureActionContext) => {
+        const messageId = failure.resolutionId ?? failure.messageId;
+        const retried = await retryFailedTurn(
+            (sessionId, method, params) => sync.sessionRpc<unknown, unknown>(sessionId, method, params),
+            props.session.id,
+            messageId,
+        );
+        if (retried) return;
+        await resendFailurePrompt(failure.prompt, { messageId, action: 'retried' });
+    }, [props.session.id, resendFailurePrompt]);
+
+    const switchFailure = React.useCallback(async (failure: FailureActionContext) => {
+        const messageId = failure.resolutionId ?? failure.messageId;
+        const target = failure.switchTarget;
+        if (target) {
+            const switched = await switchAndContinue(
+                (sessionId, method, params) => sync.sessionRpc<unknown, unknown>(sessionId, method, params),
+                props.session.id,
+                messageId,
+                target,
+            );
+            if (switched) return;
+        }
+        const model = target?.label;
+        await resendFailurePrompt(failure.prompt, {
+            messageId,
+            action: 'switched',
+            ...(model ? { model } : {}),
+        });
+    }, [props.session.id, resendFailurePrompt]);
+
+    const newChatFailure = React.useCallback(async (failure: FailureActionContext) => {
+        const messageId = failure.resolutionId ?? failure.messageId;
+        void shareFailureResolution(
+            (sessionId, method, params) => sync.sessionRpc<unknown, unknown>(sessionId, method, params),
+            props.session.id,
+            { messageId, action: 'handled' },
+        );
+        const prompt = failure.prompt;
+        router.push({
+            pathname: '/new',
+            params: newChatParams({
+                prompt: prompt?.text ?? prompt?.displayText,
+                machineId: props.session.metadata?.machineId,
+                path: props.session.metadata?.path,
+            }),
+        });
+    }, [props.session.id, props.session.metadata, router]);
+
+    const keyExtractor = React.useCallback((row: HappyHarnessRow) => row.id, []);
+    const renderItem = React.useCallback(({ item }: { item: HappyHarnessRow }) => {
+        if (item.kind === 'turn-summary') {
+            return (
+                <TurnSummary
+                    durationMs={item.durationMs}
+                    reason={item.reason}
+                    copyText={item.copyText}
+                />
+            );
+        }
+        if (item.kind === 'trace-toggle') {
+            return (
+                <TraceToggle
+                    hidden={item.hidden}
+                    toolCount={item.toolCount}
+                    onToggle={() => toggleRunTraces(item.runId)}
+                />
+            );
+        }
+        if (item.kind === 'tool-section') {
+            return (
+                <HappyHarnessToolSection
+                    row={item}
+                    metadata={props.session.metadata}
+                    sessionId={props.session.id}
+                />
+            );
+        }
+        if (
+            item.message.kind === 'agent-event'
+            && item.message.event.type === 'message'
+            && isFailureMessageText(item.message.event.message)
+        ) {
+            const prompt = failurePrompts.get(item.id) ?? null;
+            const resolutionId = item.id;
+            const context: FailureActionContext = {
+                sessionId: props.session.id,
+                messageId: item.id,
+                resolutionId,
+                prompt,
+                ...(failureSwitchTarget ? { switchTarget: failureSwitchTarget } : {}),
+            };
+            const actionKind = failureActionForMessage(
+                item.message.event.message,
+                item.message.event.failure,
+                failureSwitchTarget,
+            );
+            return (
+                <MessageView
+                    message={item.message}
+                    metadata={props.session.metadata}
+                    sessionId={props.session.id}
+                    failureResolutionId={resolutionId}
+                    failureSwitchTarget={failureSwitchTarget}
+                    failureAction={{
+                        onRetry: actionKind === 'retry' ? () => retryFailure(context) : undefined,
+                        onSwitch: actionKind === 'switch' ? () => switchFailure(context) : undefined,
+                        onNewChat: actionKind === 'newChat' ? () => newChatFailure(context) : undefined,
+                    }}
+                />
+            );
+        }
+        return (
+            <MessageView
+                message={item.message}
+                metadata={props.session.metadata}
+                sessionId={props.session.id}
+                getMessageById={getMessageById}
+            />
+        );
+    }, [
+        props.session.metadata,
+        props.session.id,
+        getMessageById,
+        toggleRunTraces,
+        failurePrompts,
+        failureSwitchTarget,
+        retryFailure,
+        switchFailure,
+        newChatFailure,
+    ]);
+
+    const listHeader = React.useMemo(() => (
+        <>
+            {liveRun && (
+                <LiveTurnSummary
+                    startedAt={liveRun.startedAt ?? props.state.bootstrap?.agent.updatedAt ?? Date.now()}
+                    label={t('session.working')}
+                />
+            )}
+            <ChatFooter controlledByUser={props.session.agentState?.controlledByUser || false} />
+            <View style={{ height: composerInset }} />
+        </>
+    ), [liveRun, composerInset, props.session.agentState?.controlledByUser, props.state.bootstrap?.agent.updatedAt]);
+
+    const listFooter = React.useMemo(() => (
+        <HappyHarnessListTop topExtra={props.topExtra} />
+    ), [props.topExtra]);
+
+    return (
+        <View style={styles.root} testID="happy-harness-transcript">
+            <FlatList<HappyHarnessRow>
+                ref={flatListRef}
+                testID="chat-list"
+                data={displayRows}
+                inverted={true}
+                contentContainerStyle={(Platform.OS === 'web' || Platform.OS === 'macos') ? { paddingHorizontal: 14 } : undefined}
+                keyExtractor={keyExtractor}
+                keyboardShouldPersistTaps="handled"
+                keyboardDismissMode={Platform.OS === 'ios' ? 'interactive' : 'none'}
+                renderItem={renderItem}
+                onScroll={handleScroll}
+                onScrollBeginDrag={handleScrollBeginDrag}
+                onScrollEndDrag={resumeFollowIfAtBottom}
+                onMomentumScrollEnd={resumeFollowIfAtBottom}
+                scrollEventThrottle={100}
+                ListHeaderComponent={listHeader}
+                ListFooterComponent={listFooter}
+                initialNumToRender={8}
+                maxToRenderPerBatch={8}
+                updateCellsBatchingPeriod={100}
+                windowSize={7}
+            />
+            {awayFromLatest && displayRows.length > 0 ? (
+                <View pointerEvents="box-none" style={[styles.jumpLayer, { paddingBottom: composerInset + 12 }]}>
+                    <Pressable
+                        testID="jump-latest"
+                        accessibilityRole="button"
+                        accessibilityLabel={t('session.jumpToLatest')}
+                        onPress={jumpToLatest}
+                        style={({ pressed }) => [styles.jumpButton, pressed && styles.jumpButtonPressed, { backgroundColor: theme.colors.surfaceHighest }]}
+                    >
+                        <Ionicons name="arrow-down" size={18} color={theme.colors.text} />
+                    </Pressable>
+                </View>
+            ) : null}
+        </View>
+    );
+});
+
+const HappyHarnessListTop = React.memo((props: { topExtra?: number }) => {
+    const headerHeight = useHeaderHeight();
+    const safeArea = useSafeAreaInsets();
+    return <View style={{ flexDirection: 'row', alignItems: 'center', height: headerHeight + safeArea.top + 32 + (props.topExtra ?? 0) }} />;
+});
+
+const HappyHarnessToolSection = React.memo((props: {
+    row: HappyHarnessToolSectionRow;
+    metadata: Session['metadata'];
+    sessionId: string;
+}) => {
+    const { theme } = useUnistyles();
+    const router = useRouter();
+    const openTool = React.useCallback((message: HappyHarnessToolSectionRow['messages'][number]) => {
+        const presentation = message.presentation as Record<string, unknown> | undefined;
+        if (presentation?.type === 'agent_spawn' && typeof presentation.agentId === 'string' && presentation.agentId.length > 0) {
+            router.push(`/session/${props.sessionId}/agent/${presentation.agentId}`);
+            return;
+        }
+        router.push(`/session/${props.sessionId}/message/${message.id}`);
+    }, [props.sessionId, router]);
+    const renderTool = (message: HappyHarnessToolSectionRow['messages'][number]) => (
+        supportsHappyHarnessPresentation(message.presentation)
+            ? <HappyHarnessPresentationCard message={message} onPress={() => openTool(message)} />
+            : <MessageView message={message} metadata={props.metadata} sessionId={props.sessionId} />
+    );
+    const [expanded, setExpanded] = React.useState(false);
+    const ordered = props.row.messages;
+    const latest = ordered[ordered.length - 1]!;
+    const summary = React.useMemo(() => {
+        if (ordered.length < 2) return null;
+        const { kinds, rest } = toolSectionKinds(ordered.map((message) => message.tool.name));
+        const kindLabel = (name: string) => {
+            const key = toolSectionVerbKey(name);
+            return key ? t(key) : name;
+        };
+        const parts = kinds.map(({ name, count }) => count > 1 ? `${kindLabel(name)} ${count}` : kindLabel(name));
+        if (rest > 0) parts.push(t('session.toolSectionMore', { count: rest }));
+        const duration = formatToolSectionDuration(toolSectionDurationMs(ordered.map((message) => ({
+            createdAt: message.createdAt,
+            startedAt: message.tool.startedAt,
+            completedAt: message.tool.completedAt,
+        }))));
+        if (duration) parts.push(duration);
+        return parts.length > 0 ? parts.join(' · ') : null;
+    }, [ordered]);
+
+    if (ordered.length === 1) {
+        return (
+            <View testID="happy-harness-tool-section">
+                {renderTool(latest)}
+            </View>
+        );
+    }
+    // Live grouped semantics match the legacy renderer: the running section is its latest call.
+    if (props.row.runLive) {
+        return (
+            <View testID="happy-harness-tool-section">
+                {renderTool(latest)}
+            </View>
+        );
+    }
+    const summaryLabel = summary ?? t('session.toolSectionMore', { count: ordered.length });
+    return (
+        <View testID="happy-harness-tool-section">
+            <Pressable
+                testID="happy-harness-tool-section-toggle"
+                onPress={() => setExpanded((value) => !value)}
+                accessibilityRole="button"
+                accessibilityState={{ expanded }}
+                style={styles.toolSectionHeader}
+            >
+                <View style={styles.toolSectionSummaryIcon}>
+                    <Ionicons name="flash-outline" size={13} color={theme.colors.textSecondary} />
+                </View>
+                <Text style={[styles.toolSectionSummaryText, { color: theme.colors.textSecondary }]} numberOfLines={1}>
+                    {summaryLabel}
+                </Text>
+                <Ionicons name={expanded ? 'chevron-up' : 'chevron-down'} size={14} color={theme.colors.textSecondary} />
+            </Pressable>
+            {expanded && ordered.map((message) => (
+                <React.Fragment key={message.id}>
+                    {renderTool(message)}
+                </React.Fragment>
+            ))}
+        </View>
+    );
+});
+
+const styles = StyleSheet.create((theme) => ({
+    root: {
+        flex: 1,
+        position: 'relative',
+    },
+    toolSectionHeader: {
+        flexDirection: 'row',
+        alignItems: 'center',
+        gap: 6,
+        minHeight: 30,
+        marginHorizontal: 8,
+        paddingHorizontal: 8,
+    },
+    toolSectionSummaryIcon: {
+        width: 18,
+        alignItems: 'center',
+    },
+    toolSectionSummaryText: {
+        flex: 1,
+        fontSize: 14,
+        lineHeight: 20,
+        ...Typography.ui('regular'),
+    },
+    jumpLayer: {
+        position: 'absolute',
+        right: 16,
+        bottom: 0,
+        alignItems: 'center',
+        justifyContent: 'flex-end',
+    },
+    jumpButton: {
+        width: 36,
+        height: 36,
+        borderRadius: 18,
+        alignItems: 'center',
+        justifyContent: 'center',
+    },
+    jumpButtonPressed: {
+        opacity: 0.7,
+    },
+}));

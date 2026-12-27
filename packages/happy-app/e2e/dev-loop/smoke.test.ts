@@ -1503,6 +1503,75 @@ test('a running chat title carries the sheen sweep instead of blue thinking copy
     await screenshot(page, 'shimmer-text');
 });
 
+test('Happy Harness transcript renders Agent API runs, turn fold, grouped tools and the live turn', async ({ context, page }) => {
+    await seedIsolatedAuth(context);
+    await page.goto('/dev/happy-harness-transcript');
+    await expect(page.getByTestId('happy-harness-transcript')).toBeVisible({ timeout: 60_000 });
+    await expect(page.getByText('Read the demo file and summarize it.')).toBeVisible();
+    await expect(page.getByText('Done. The demo file exports')).toBeVisible();
+    const traceToggle = page.getByTestId('agent-turn-traces');
+    await expect(traceToggle).toBeVisible();
+    await expect(traceToggle).toContainText('View traces');
+    await expect(traceToggle).toContainText('2 tools');
+    await expect(page.getByTestId('happy-harness-tool-section-toggle')).toHaveCount(0);
+    await expect(page.getByTestId('turn-summary')).toBeVisible();
+    await expect(page.getByTestId('live-turn-summary')).toBeVisible();
+    await screenshot(page, 'happy-harness-transcript-collapsed');
+
+    await traceToggle.click();
+    await expect(page.getByTestId('happy-harness-tool-section-toggle')).toBeVisible();
+    await expect(page.getByTestId('happy-harness-tool-section-toggle')).toContainText('Read');
+    await expect(traceToggle).toContainText('Hide traces');
+    await screenshot(page, 'happy-harness-transcript-traces');
+
+    await page.getByTestId('happy-harness-tool-section-toggle').click();
+    await expect(page.getByTestId('tool-call-call-1')).toBeVisible();
+    await expect(page.getByTestId('tool-call-call-2')).toBeVisible();
+    await screenshot(page, 'happy-harness-transcript-tools');
+});
+
+test('Happy Harness transcript renders all typed AgentWire presentations', async ({ context, page }) => {
+    await seedIsolatedAuth(context);
+    await page.goto('/dev/happy-harness-transcript?presentations=1');
+    await expect(page.getByTestId('happy-harness-transcript')).toBeVisible({ timeout: 60_000 });
+    await expect(page.getByText('All typed presentations rendered.')).toBeVisible();
+    await page.getByTestId('agent-turn-traces').click();
+    await page.getByTestId('happy-harness-tool-section-toggle').click();
+    const types = [
+        'exploration',
+        'exec_command',
+        'background_terminal_interaction',
+        'file_diff',
+        'search',
+        'agent_spawn',
+        'media',
+        'gen_ui',
+        'artifact',
+        'page',
+        'user_input',
+    ];
+    for (const type of types) {
+        await expect(page.getByTestId(`happy-harness-presentation-${type}`)).toBeVisible();
+    }
+    await expect(page.getByTestId('happy-harness-presentation-file_diff')).toContainText('src/a.ts');
+    await expect(page.getByTestId('happy-harness-presentation-file_diff')).toContainText('+1');
+    await expect(page.getByTestId('happy-harness-presentation-search')).toContainText('typebox value check');
+    await expect(page.getByTestId('happy-harness-presentation-user_input')).toContainText('Steve');
+    await expect(page.getByTestId('happy-harness-presentation-gen_ui')).toContainText('Hello');
+    await screenshot(page, 'happy-harness-presentations');
+});
+
+test('Happy Harness transcript renders a failure card with its action', async ({ context, page }) => {
+    await seedIsolatedAuth(context);
+    await page.goto('/dev/happy-harness-transcript?failure=1');
+    await expect(page.getByTestId('happy-harness-transcript')).toBeVisible({ timeout: 60_000 });
+    const failureCard = page.locator('[data-testid^="agent-failure-"]').first();
+    await expect(failureCard).toBeVisible();
+    await expect(failureCard).toContainText('Error: The model request failed.');
+    await expect(page.locator('[data-testid^="agent-failure-action-"]').first()).toBeVisible();
+    await screenshot(page, 'happy-harness-failure');
+});
+
 test('the isolated context can open a dev page', async ({ context, page }) => {
     await seedIsolatedAuth(context);
     await page.goto('/dev/timeline-demo');

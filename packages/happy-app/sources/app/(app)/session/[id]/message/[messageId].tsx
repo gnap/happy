@@ -2,6 +2,9 @@ import * as React from 'react';
 import { useLocalSearchParams, Stack, useRouter } from "expo-router";
 import { Text, View, ActivityIndicator } from "react-native";
 import { useMessage, useSession, useSessionMessages } from "@/sync/storage";
+import { useHappyHarnessAgentApiState } from '@/hooks/useHappyHarnessAgentApi';
+import { findHappyHarnessMessage, type HappyHarnessToolCallMessage } from '@/components/happyHarness/adapter';
+import { HappyHarnessPresentationDetail, HappyHarnessPresentationHeader, supportsHappyHarnessPresentation } from '@/components/happyHarness/HappyHarnessPresentation';
 import type { Session } from "@/sync/storageTypes";
 import { sync } from '@/sync/sync';
 import { Deferred } from "@/components/Deferred";
@@ -36,8 +39,16 @@ export default React.memo(() => {
     const { id: sessionId, messageId } = useLocalSearchParams<{ id: string; messageId: string }>();
     const router = useRouter();
     const session = useSession(sessionId!);
-    const { isLoaded: messagesLoaded } = useSessionMessages(sessionId!);
-    const message = useMessage(sessionId!, messageId!);
+    const { isLoaded: legacyMessagesLoaded } = useSessionMessages(sessionId!);
+    const legacyMessage = useMessage(sessionId!, messageId!);
+    const agentApiState = useHappyHarnessAgentApiState(sessionId!);
+    const agentApiMessage = React.useMemo(() => {
+        if (agentApiState?.availability !== 'available') return null;
+        return findHappyHarnessMessage(agentApiState, messageId);
+    }, [agentApiState, messageId]);
+    const message = legacyMessage ?? agentApiMessage;
+    const messagesLoaded = legacyMessagesLoaded
+        || (agentApiState?.availability === 'available' && agentApiState.bootstrap !== null);
     const { theme } = useUnistyles();
     const styles = stylesheet;
     
@@ -102,8 +113,16 @@ export default React.memo(() => {
             {message && message.kind === 'tool-call' && message.tool && (
                 <Stack.Screen
                     options={{
-                        headerTitle: () => <ToolHeader tool={message.tool} metadata={session.metadata} />,
-                        headerRight: () => <ToolHeaderRight tool={message.tool} />,
+                        headerTitle: () => (
+                            supportsHappyHarnessPresentation((message as HappyHarnessToolCallMessage).presentation)
+                                ? <HappyHarnessPresentationHeader message={message as HappyHarnessToolCallMessage} />
+                                : <ToolHeader tool={message.tool} metadata={session.metadata} />
+                        ),
+                        headerRight: () => (
+                            supportsHappyHarnessPresentation((message as HappyHarnessToolCallMessage).presentation)
+                                ? null
+                                : <ToolHeaderRight tool={message.tool} />
+                        ),
                         headerStyle: {
                             backgroundColor: theme.colors.header.background,
                         },
@@ -124,6 +143,14 @@ function FullView(props: { message: Message; sessionId: string; metadata: Sessio
     const styles = stylesheet;
     
     if (props.message.kind === 'tool-call') {
+        const toolMessage = props.message as HappyHarnessToolCallMessage;
+        if (supportsHappyHarnessPresentation(toolMessage.presentation)) {
+            return (
+                <View style={styles.fullViewContainer}>
+                    <HappyHarnessPresentationDetail message={toolMessage} />
+                </View>
+            );
+        }
         return <ToolFullView tool={props.message.tool} metadata={props.metadata} messages={props.message.children} sessionId={props.sessionId} messageId={props.message.id} />
     }
     if (props.message.kind === 'agent-event' && props.message.event.type === 'compaction') {
