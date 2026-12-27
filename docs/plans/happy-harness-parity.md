@@ -641,6 +641,14 @@ tool-only turn 未保留最后 step、iOS settled turn 缺状态行/copy、trace
   `humanizeToolName`，无已知标题/描述的工具把 `send_agent_message` 显示为
   `Send agent message` 而不是 `Used send_agent_message`）。`/dev/tools2` Activity Verbs
   fixture 增加 unknown tool 行，Web/iOS 断言更新；截图已刷新。
+- 对齐 prompt 不在加载窗口内的 failure 动作：`ChatList` 不再要求 `prompt !== null` 才显示
+  Retry / Switch；Happy Harness 的 retryFailedTurn / switchAndContinue session RPC 不依赖
+  App 里的原始 prompt，旧 CLI 回退 resend 无 prompt 时自然无操作。新增
+  `/dev/turn-fold-baseline?state=outside-failure` fixture（只有 failure 事件、无 user prompt）、
+  Web Playwright 与 iOS `.maestro/turn-fold-baseline.yml` 步骤，点击 Retry 后显示
+  `Retried` 并隐藏动作；截图见
+  `.dev-loop/artifacts/turnfold-baseline-web-outside-failure.png` 与
+  `.dev-loop/artifacts/turnfold-baseline-ios-outside-failure*.png`。
 - 对齐 ExitPlanMode 权限决策：PermissionFooter 为 plan 工具新增
   `Yes, allow everything during this session`（`sessionAllow(..., 'bypassPermissions')` 并更新
   本地 permission mode，按钮 testID `permission-approve-everything-<id>`），`Yes` 对 plan

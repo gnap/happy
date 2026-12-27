@@ -431,6 +431,13 @@ export default function DevScreen() {
                     testID="dev-turn-fold-compaction"
                 />
                 <Item
+                    title="Turn Fold: Failure outside window"
+                    subtitle="Retry remains available without the opening prompt"
+                    icon={<Ionicons name="alert-circle-outline" size={28} color="#007AFF" />}
+                    onPress={() => router.push('/dev/turn-fold-baseline?state=outside-failure')}
+                    testID="dev-turn-fold-outside-failure"
+                />
+                <Item
                     title="TurnFold Scroll Anchor"
                     subtitle="Opening a trace keeps the tapped control in place"
                     icon={<Ionicons name="layers-outline" size={28} color="#5856D6" />}

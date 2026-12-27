@@ -330,6 +330,23 @@ const sharedFailureMessages: Message[] = [
     },
 ];
 
+/** A failure whose opening prompt is outside the loaded window: the session RPC can still retry it. */
+const outsideFailureMessages: Message[] = [
+    {
+        kind: 'agent-event', id: 'outside-failure-ready', createdAt: now - 5_000,
+        event: { type: 'ready' },
+        meta: { turnReason: 'error' },
+    },
+    {
+        kind: 'agent-event', id: 'outside-failure-error', createdAt: now - 6_000,
+        event: {
+            type: 'message',
+            message: 'Error: Codex usage limit reached.',
+            failure: { kind: 'usage_limit', retryable: true, providerId: 'happy', modelId: 'gpt-6.2-sol' },
+        },
+    },
+];
+
 export default React.memo(function TurnFoldBaselineDemo() {
     const { theme } = useUnistyles();
     const { state } = useLocalSearchParams<{ state?: string }>();
@@ -355,7 +372,9 @@ export default React.memo(function TurnFoldBaselineDemo() {
                                             ? sharedFailureMessages
                                             : state === 'compaction'
                                                 ? compactionMessages
-                                                : settledMessages),
+                                                : state === 'outside-failure'
+                                                    ? outsideFailureMessages
+                                                    : settledMessages),
         [state],
     );
     const sessionId = useDemoMessages(messages);

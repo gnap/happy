@@ -294,6 +294,7 @@ appId: ${APP_ID}
       id: "dev-turn-fold-question"
     direction: DOWN
     timeout: 60000
+- waitForAnimationToEnd
 - tapOn:
     id: "dev-turn-fold-question"
 - extendedWaitUntil:
@@ -352,3 +353,28 @@ appId: ${APP_ID}
 - assertVisible:
     id: "turn-summary"
 - takeScreenshot: "turnfold-baseline-ios-compaction"
+# A failure whose opening prompt is outside the loaded window still offers Retry.
+- tapOn: "Back|返回"
+- scrollUntilVisible:
+    element:
+      id: "dev-turn-fold-outside-failure"
+    direction: DOWN
+    timeout: 60000
+- tapOn:
+    id: "dev-turn-fold-outside-failure"
+- extendedWaitUntil:
+    visible:
+      id: "agent-failure-outside-failure-error"
+    timeout: 30000
+- waitForAnimationToEnd
+- assertVisible:
+    id: "agent-failure-action-outside-failure-error"
+- takeScreenshot: "turnfold-baseline-ios-outside-failure"
+- tapOn:
+    id: "agent-failure-action-outside-failure-error"
+- waitForAnimationToEnd
+- assertVisible:
+    id: "agent-failure-resolution-outside-failure-error"
+- assertNotVisible:
+    id: "agent-failure-action-outside-failure-error"
+- takeScreenshot: "turnfold-baseline-ios-outside-failure-retried"

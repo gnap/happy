@@ -2377,6 +2377,22 @@ test('CodexPatch details show each file as a diff', async ({ context, page }) =>
     await screenshot(page, 'tool-detail-web-codex-patch');
 });
 
+test('a failure whose prompt is outside the window still offers Retry', async ({ context, page }) => {
+    await page.setViewportSize({ width: 1400, height: 900 });
+    await seedIsolatedAuth(context);
+    await page.goto('/dev/turn-fold-baseline?state=outside-failure');
+
+    const failure = page.getByTestId('agent-failure-outside-failure-error');
+    await expect(failure).toBeVisible({ timeout: 60_000 });
+    const action = page.getByTestId('agent-failure-action-outside-failure-error');
+    await expect(action).toHaveText('Retry');
+    await action.click();
+    await expect(page.getByTestId('turn-fold-baseline-last-action'))
+        .toHaveText('retry:outside-failure-error:');
+    await expect(page.getByTestId('agent-failure-resolution-outside-failure-error')).toContainText('Retried');
+    await screenshot(page, 'turnfold-baseline-web-outside-failure');
+});
+
 test('ExitPlanMode permissions offer allow everything', async ({ context, page }) => {
     await page.setViewportSize({ width: 1400, height: 900 });
     await seedIsolatedAuth(context);

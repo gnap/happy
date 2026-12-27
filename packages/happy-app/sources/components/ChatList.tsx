@@ -1308,10 +1308,10 @@ const ChatListInternal = React.memo((props: {
                     failureResolutionId={resolutionId}
                     failureSwitchTarget={switchTarget}
                     failureAction={{
-                        onRetry: actionKind === 'retry' && prompt !== null && props.onFailureRetry
+                        onRetry: actionKind === 'retry' && props.onFailureRetry
                             ? () => props.onFailureRetry!(context)
                             : undefined,
-                        onSwitch: actionKind === 'switch' && prompt !== null && props.onFailureSwitch
+                        onSwitch: actionKind === 'switch' && props.onFailureSwitch
                             ? () => props.onFailureSwitch!(context)
                             : undefined,
                         onNewChat: actionKind === 'newChat' && props.onFailureNewChat
