@@ -1,6 +1,6 @@
 # Happy Harness Agent API / 执行 / 渲染 Parity 计划
 
-**状态：2026-12-27 Phase 0、Phase 1、Phase 2 renderer v1、Phase 3 协作/运行生命周期与 Phase 4 rich output/presentation（v1 + 深化）在当前 AgentWire 契约内完成；下一步进入 Phase 5 runtime 工具/模块。**
+**状态：2026-12-27/28 Phase 0–4 完成（当前 AgentWire 契约内），Phase 5 runtime 工具 v1 完成（web_search/web_fetch/load_skill/present_files/show_page/gen_ui + structured result presentation）；后续 Phase 5 继续 MCP、goals/tasks 与 artifact runtime。**
 
 ## 1. 范围与边界
 
@@ -92,7 +92,7 @@
 | P1 | 运行态 | failure typed taxonomy/recovery、compaction/config/service、live phase、运行中 delta/partial 语义不完整 | Phase 1–4 | 已完成 v1：failure typed 映射与 retry/switch Agent API、compaction/configuration/service 行、context 更新、live phase、partial 快照与 delta 幂等恢复、run usage/cost/duration/contextUsage、子代理 created/status 计数已接；官方 desktop 独立 Task/Team 协作模型不在本轮 |
 | P1 | 输出 | artifact / Gen UI / page 输出的新模型与渲染缺失 | Phase 4 | 已完成 v1（当前契约）：compiled Gen UI document 解析/交互（box equal/wrap/divide/grow、grid columns align/header/density/divide、plot line/area/bar/donut、button variants、image source、retired opaque）；artifact 元数据与现有本地 artifact 路由打开、page 展示/打开；独立 artifact 列表/内容页按范围不在本轮 |
 | P2 | 输出 | media/video/audio、媒体网格、动态附件 outbox/下载状态、image before/after diff、文件 diff 高亮/折叠/行链接 | Phase 4 | 已完成 v1（当前契约）：media 图片/视频/音频（时长、内联 data、源文件打开）、columns/tree 布局；pending 消息/附件显示 sending（spinner/时间图标），附件 bytes 在 optimistic/echo/历史投影中保留；file diff 文件行/hunks/omitted；image before/after diff 在当前 AgentWire 契约无字段，暂不实现 |
-| P1/P2 | Harness 能力 | MCP、skills/slash、goals/tasks、web search/fetch、artifact/media/Gen UI 等 runtime 工具面低于官方 | Phase 5 | 待开始 |
+| P1/P2 | Harness 能力 | MCP、skills/slash、goals/tasks、web search/fetch、artifact/media/Gen UI 等 runtime 工具面低于官方 | Phase 5 | 进行中：runtime tools v1 已接 `web_search`/`web_fetch`/`load_skill`/`present_files`/`show_page`/`gen_ui` 与结构化 tool result presentation override（web 私有地址防护、skill 读取、media bytes/layout、prompt 指引、presentation 合成测试）；MCP、goals/tasks、artifact runtime 与完整 slash 命令面待后续 |
 | P2 | 上下文 | Happy Harness 会话历史/滚动/共享框架整合等若影响专用 renderer 再处理；框架本身不默认改 | Phase 4/6 | 按需 review |
 
 ## 5. 阶段与验收
@@ -318,3 +318,15 @@
   - App 渲染：`TraceToggle` 支持 `totalTokens`，Happy Harness trace row 从 run usage（flat legacy 与 provider/model breakdown 两种形状）累计 token 总数；pending 消息/附件通过 `outboxStatus="sending"` 显示发送中状态（附件 spinner）；`HappyHarnessPresentation` 新增 media tree 布局（element/text/item、grid-template-columns、基础 CSS 子集）并修复 RN 文本节点包裹；`HappyHarnessGenUi` 扩展 box/grid/press/button/image props，新增 react-native-svg plot（line/area/bar/donut、轴/刻度/图例/donut center）。
   - fixture/tests：`/dev/happy-harness-transcript` 增加 run usage（1.4k tokens）、pending attachment fixture、Gen UI grid+plot、`detail=media_tree` 与 dev detail 按钮；Web Happy Harness 9 cases 通过（含 pending attachment、media tree、Gen UI plot；截图 `happy-harness-presentation-gen-ui-detail.png`、`happy-harness-presentation-media-tree-detail.png`、`happy-harness-pending-attachment.png`）；iOS `happy-harness-presentations.yml` 及全部其余 4 个 Happy Harness Maestro flows 通过（截图 `ios-happy-harness-presentation-{gen-ui,media-tree}-detail.png`）。
   - 验证：App typecheck；App full unit 150 files passed / 1 skipped，1563 passed / 57 skipped；happy-wire 35 passed；CLI 4 个相关文件 151 passed / 1 skipped（agentApiEvents 9、agentApi 10、runHappyAgent integration 15、lanServer 118+1 skipped）。
+- 2026-12-28：Phase 5 runtime 工具 v1（web / skills / media / page / Gen UI）：
+  - 新增 CLI `happy-agent/runtimeTools.ts`：
+    - `web_search`：公开网页结果解析（Bing HTML、搜索重定向解包、来源标题/URL/snippet、limit 1–10、结构化 sources 进入 search presentation）；
+    - `web_fetch`：http(s) 公共地址校验（阻止 localhost/私网/链接本地/凭据 URL、重定向逐跳校验、超时与响应大小限制）、HTML 标题/正文提取、结构化 finalUrl/title/text/source；
+    - `load_skill`：复用 installed skills 发现，列出或按名称读取 SKILL.md（64KB 上限、脱敏路径安全）；
+    - `present_files`：读取本地图片/视频/音频/文档，图片头解析尺寸，内联 data（8MB 上限）、source path、可选 columns/tree 布局，生成已通过 AgentWire schema 的 media presentation；
+    - `show_page`：校验并展示 http(s) 页面 URL/title/display；
+    - `gen_ui`：校验 compiled `genuiRender:1` document 并输出 gen_ui presentation。
+  - `HappyHarnessAgentApiEventProducer.onToolResult`：使用 Agent Base 的 structured `outcome.result.data` 重新合成 presentation 并发 `message.updated`，不污染 legacy envelope/旧客户端；`present_files` fallback、media 布局、PDF/text document kind 兼容历史投影。
+  - `runHappyAgent` 注册 runtime tools 到所有 Happy Harness 工具面，system prompt 增加 web/skills/present_files/show_page/gen_ui 使用指引。
+  - 验证：`runtimeTools.test.ts` 5 tests（mock fetch HTML/search/private URL、skill load、media bytes/layout/schema、show_page/gen_ui）+ `toolPresentations.test.ts` 9、`agentApiEvents.test.ts` 10、`agentApi.test.ts` 10、`runHappyAgent.integration.test.ts` 15、`systemPrompt.test.ts`、`tools.test.ts` 10、`platformTools.test.ts` 7、`lanServer.test.ts` 118+1 skipped；9 个 CLI 相关测试文件 188 passed / 1 skipped。
+
