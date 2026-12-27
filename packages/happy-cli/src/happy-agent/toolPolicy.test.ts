@@ -28,6 +28,13 @@ describe('authorizeHappyToolCall', () => {
         expect(happyToolAccess('memory_search')).toBe('read');
         expect(happyToolAccess('memory_remember')).toBe('write');
         expect(happyToolAccess('memory_retract')).toBe('write');
+        expect(happyToolAccess('web_search')).toBe('read');
+        expect(happyToolAccess('web_fetch')).toBe('read');
+        expect(happyToolAccess('load_skill')).toBe('read');
+        expect(happyToolAccess('present_files')).toBe('read');
+        expect(happyToolAccess('show_page')).toBe('read');
+        expect(happyToolAccess('gen_ui')).toBe('read');
+        expect(happyToolAccess('mcp__echo__echo')).toBe('shell');
     });
 
     it('keeps memory reads available in read_only and gates memory writes like other writes', async () => {

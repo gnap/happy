@@ -23,6 +23,13 @@ const READ_TOOLS = new Set([
     'agent_status',
     'memory_context',
     'memory_search',
+    // Happy Harness runtime read/presentation tools.
+    'web_search',
+    'web_fetch',
+    'load_skill',
+    'present_files',
+    'show_page',
+    'gen_ui',
 ]);
 const WRITE_TOOLS = new Set(['write_file', 'edit_file', 'memory_remember', 'memory_retract', 'Write', 'Edit', 'apply_patch']);
 

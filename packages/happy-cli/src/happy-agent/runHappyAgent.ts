@@ -79,6 +79,7 @@ import {
 import { happyUserInputBlocks } from './attachments';
 import { createHappyPlatformTools } from './platformTools';
 import { createHappyHarnessRuntimeTools } from './runtimeTools';
+import { createHappyHarnessMcpRuntime, type HappyHarnessMcpRuntime } from './mcpTools';
 import { HappyHarnessAgentApi, readLegacyAgentProjectionEntries } from './agentApi';
 import { agentWireUserMessageFromUserMessage, HappyHarnessAgentApiEventProducer } from './agentApiEvents';
 import type { AgentApiRequest, AgentApiResponse } from '@/daemon/agentApiTypes';
@@ -362,6 +363,7 @@ export async function runHappyAgent(opts: RunHappyAgentOptions): Promise<void> {
     let system: AgentSystemLocal<any> | null = null;
     let databaseConnection: Awaited<ReturnType<typeof openAgentSQLiteDatabase>> | null = null;
     let sandboxCleanup: (() => Promise<void>) | null = null;
+    let mcpRuntime: HappyHarnessMcpRuntime | null = null;
     let bridgeAdapter: BridgeSessionAdapter | null = null;
     let happyServer: Awaited<ReturnType<typeof startHappyServer>> | null = null;
     const bridgeTurns = new BridgeTurnTracker(() => bridgeAdapter);
@@ -1430,6 +1432,18 @@ export async function runHappyAgent(opts: RunHappyAgentOptions): Promise<void> {
         ...(toolSandbox ? { sandbox: toolSandbox } : {}),
         happyHomeDir: configuration.happyHomeDir,
     });
+    try {
+        mcpRuntime = await createHappyHarnessMcpRuntime({
+            workspacePath: process.cwd(),
+            happyHomeDir: configuration.happyHomeDir,
+        });
+        if (mcpRuntime.servers.length > 0) {
+            logger.debug('[happy-agent] MCP servers:', JSON.stringify(mcpRuntime.servers));
+        }
+    } catch (error) {
+        logger.debug('[happy-agent] MCP discovery failed:', error);
+        mcpRuntime = null;
+    }
     const platformTools = createHappyPlatformTools({
         getSession: () => session,
         peerId: sessionTag,
@@ -1459,7 +1473,7 @@ export async function runHappyAgent(opts: RunHappyAgentOptions): Promise<void> {
         },
     });
     for (const tools of Object.values(happyToolSets)) {
-        tools.push(createAgentTool, agentStatusTool, ...platformTools, ...runtimeTools);
+        tools.push(createAgentTool, agentStatusTool, ...platformTools, ...runtimeTools, ...(mcpRuntime?.tools ?? []));
     }
 
     let currentModelCode = runtime.defaultModelCode;
@@ -1998,6 +2012,11 @@ export async function runHappyAgent(opts: RunHappyAgentOptions): Promise<void> {
             }
         } catch (error) {
             logger.debug('[happy-agent] agent system close failed:', error);
+        }
+        try {
+            await mcpRuntime?.close();
+        } catch (error) {
+            logger.debug('[happy-agent] MCP cleanup failed:', error);
         }
         try {
             await sandboxCleanup?.();
