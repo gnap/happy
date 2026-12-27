@@ -27,6 +27,8 @@ export type AgentApiFetch = (input: string, init?: RequestInit) => Promise<Respo
 export type AgentApiClientOptions = {
     baseUrl: string;
     machineKey: Uint8Array;
+    /** When set, bootstrap/messages read this child agent's stream under the parent session path. */
+    subagentId?: string;
     fetchImpl: AgentApiFetch;
     getToken: (baseUrl: string, machineKey: Uint8Array) => Promise<{ token: string }>;
     invalidateToken: (baseUrl: string) => void;
@@ -196,10 +198,16 @@ export class HappyAgentApiClient {
         return requestJson(this.options, '/v0/health', { method: 'GET' }, agentWireHealthSchema as unknown as z.ZodType<AgentWireHealth>);
     }
 
+    private withSubagent(path: string): string {
+        if (!this.options.subagentId) return path;
+        const separator = path.includes('?') ? '&' : '?';
+        return `${path}${separator}subagent=${encodeURIComponent(this.options.subagentId)}`;
+    }
+
     bootstrap(agentId: string): Promise<AgentWireBootstrap> {
         return requestJson(
             this.options,
-            agentApiAgentPath(agentId, 'bootstrap'),
+            this.withSubagent(agentApiAgentPath(agentId, 'bootstrap')),
             { method: 'GET' },
             agentWireBootstrapSchema as unknown as z.ZodType<AgentWireBootstrap>,
         );
@@ -215,7 +223,7 @@ export class HappyAgentApiClient {
         const suffix = queryString.length > 0 ? `messages?${queryString}` : 'messages';
         return requestJson(
             this.options,
-            agentApiAgentPath(agentId, suffix),
+            this.withSubagent(agentApiAgentPath(agentId, suffix)),
             { method: 'GET' },
             agentWireMessagesResponseSchema as unknown as z.ZodType<AgentWireMessagesResponse>,
         );

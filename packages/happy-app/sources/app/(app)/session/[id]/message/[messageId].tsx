@@ -2,7 +2,7 @@ import * as React from 'react';
 import { useLocalSearchParams, Stack, useRouter } from "expo-router";
 import { Text, View, ActivityIndicator } from "react-native";
 import { useMessage, useSession, useSessionMessages } from "@/sync/storage";
-import { useHappyHarnessAgentApiState } from '@/hooks/useHappyHarnessAgentApi';
+import { useHappyHarnessAgentApiState, useHappyHarnessSubagentAgentApiState } from '@/hooks/useHappyHarnessAgentApi';
 import { findHappyHarnessMessage, type HappyHarnessToolCallMessage } from '@/components/happyHarness/adapter';
 import { HappyHarnessPresentationDetail, HappyHarnessPresentationHeader, supportsHappyHarnessPresentation } from '@/components/happyHarness/HappyHarnessPresentation';
 import type { Session } from "@/sync/storageTypes";
@@ -36,12 +36,18 @@ const stylesheet = StyleSheet.create((theme) => ({
 }));
 
 export default React.memo(() => {
-    const { id: sessionId, messageId } = useLocalSearchParams<{ id: string; messageId: string }>();
+    const { id: sessionId, messageId, subagent } = useLocalSearchParams<{ id: string; messageId: string; subagent?: string }>();
     const router = useRouter();
     const session = useSession(sessionId!);
     const { isLoaded: legacyMessagesLoaded } = useSessionMessages(sessionId!);
     const legacyMessage = useMessage(sessionId!, messageId!);
-    const agentApiState = useHappyHarnessAgentApiState(sessionId!);
+    const mainAgentApiState = useHappyHarnessAgentApiState(sessionId!);
+    const subagentApiState = useHappyHarnessSubagentAgentApiState(
+        sessionId,
+        subagent,
+        !!session && !!subagent,
+    );
+    const agentApiState = subagent ? subagentApiState : mainAgentApiState;
     const agentApiMessage = React.useMemo(() => {
         if (agentApiState?.availability !== 'available') return null;
         return findHappyHarnessMessage(agentApiState, messageId);

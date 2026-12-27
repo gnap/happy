@@ -16,6 +16,8 @@ export type LegacySessionProjectionEntry = {
     localId?: string | null;
     /** Entry timestamp in milliseconds. */
     at: number;
+    /** Plaintext sub-agent tag from the session log, when this entry belongs to a child. */
+    subagent?: string | null;
     /** Decrypted message body: a legacy session record or a user message. */
     body: unknown;
 };
@@ -128,12 +130,21 @@ function buildToolCallBlock(ev: Record<string, unknown>, status: 'running' | 'co
     };
 }
 
+export type LegacyAgentWireProjectionOptions = {
+    /** Read one child agent's stream instead of the main conversation. */
+    subagent?: string;
+};
+
 /**
  * Project decrypted legacy records into official AgentWire runs/messages.
- * Entries are expected oldest-first. Sub-agent streams are omitted here; a
- * separate child-agent API will read them by sub-agent id.
+ * Entries are expected oldest-first. The main projection omits sub-agent streams; passing
+ * `subagent` projects that child agent's run ids with the same `turn:<subagent>:<turn>` shape
+ * that the live Agent API event producer uses.
  */
-export function projectLegacySessionToAgentWire(entries: readonly LegacySessionProjectionEntry[]): AgentWireRun[] {
+export function projectLegacySessionToAgentWire(
+    entries: readonly LegacySessionProjectionEntry[],
+    options: LegacyAgentWireProjectionOptions = {},
+): AgentWireRun[] {
     const runs: AgentWireRun[] = [];
     const runByKey = new Map<string, AgentWireRun>();
     const assistantByRun = new Map<string, AgentWireMessage>();
@@ -182,6 +193,11 @@ export function projectLegacySessionToAgentWire(entries: readonly LegacySessionP
         if (!body) continue;
 
         if (body.role === 'user') {
+            if (options.subagent !== undefined) {
+                if (entry.subagent !== options.subagent) continue;
+            } else if (entry.subagent !== undefined && entry.subagent !== null) {
+                continue;
+            }
             const blocks = userMessageBlocks(body);
             if (blocks.length === 0) continue;
             pendingUserMessages.push({
@@ -201,9 +217,15 @@ export function projectLegacySessionToAgentWire(entries: readonly LegacySessionP
 
         const envelope = envelopeFromBody(body);
         if (!envelope) continue;
-        if (envelope.subagent !== undefined) continue;
+        if (options.subagent !== undefined) {
+            if (envelope.subagent !== options.subagent) continue;
+        } else if (envelope.subagent !== undefined) {
+            continue;
+        }
         const ev = envelope.ev;
-        const turnKey = envelope.turn ? `turn:${envelope.turn}` : null;
+        const turnKey = envelope.turn
+            ? `turn:${options.subagent !== undefined ? `${options.subagent}:` : ''}${envelope.turn}`
+            : null;
 
         if (ev.t === 'turn-start' && turnKey) {
             const run = ensureRun(turnKey, envelope.time, {

@@ -16,6 +16,8 @@ import type { NormalizedMessage } from '@/sync/typesRaw';
 import type { Message } from '@/sync/typesMessage';
 import type { LanSessionRead } from '@/sync/lan/sessionChannel';
 import { useElapsedTime } from '@/hooks/useElapsedTime';
+import { HappyHarnessChatList } from '@/components/happyHarness/HappyHarnessChatList';
+import { useHappyHarnessSubagentAgentApiState } from '@/hooks/useHappyHarnessAgentApi';
 import { useSubagentStreams } from '@/hooks/useSubagentStreams';
 import {
     findSubagentPrompt,
@@ -48,6 +50,11 @@ export default React.memo(() => {
     const { id: sessionId, subagentId } = useLocalSearchParams<{ id: string; subagentId: string }>();
     const session = useSession(sessionId);
     const { messages: parentMessages } = useSessionMessages(sessionId);
+    const subagentAgentApi = useHappyHarnessSubagentAgentApiState(
+        sessionId,
+        subagentId,
+        !!session && session.metadata?.flavor === 'happy-agent',
+    );
     const { theme } = useUnistyles();
     const insets = useSafeAreaInsets();
     const records = session?.agentState?.subagents;
@@ -236,7 +243,19 @@ export default React.memo(() => {
     const title = info?.description ?? t('session.subagentStream');
 
     let content: React.ReactNode;
-    if (messages.length > 0) {
+    const hasSubagentAgentApiMessages = subagentAgentApi?.availability === 'available'
+        && subagentAgentApi.bootstrap !== null
+        && subagentAgentApi.runs.some((run) => (run.messages?.length ?? 0) > 0);
+    if (session && hasSubagentAgentApiMessages && subagentAgentApi) {
+        content = (
+            <HappyHarnessChatList
+                session={session}
+                state={subagentAgentApi}
+                subagentId={subagentId}
+                hideTopSpacer
+            />
+        );
+    } else if (messages.length > 0) {
         content = (
             <FlatList
                 testID="subagent-transcript"

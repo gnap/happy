@@ -4,6 +4,8 @@ import { AgentApiEventStream, type AgentApiEventStreamOptions, type AgentApiStre
 
 export type AgentApiSessionTarget = {
     sessionId: string;
+    /** Optional child agent id; routes use the parent session id with `?subagent=` reads. */
+    subagentId?: string;
     baseUrl: string;
     machineKey: Uint8Array;
     fetchImpl: AgentApiFetch;
@@ -27,6 +29,7 @@ function clientOptionsFor(target: AgentApiSessionTarget): AgentApiClientOptions 
     return {
         baseUrl: target.baseUrl,
         machineKey: target.machineKey,
+        ...(target.subagentId ? { subagentId: target.subagentId } : {}),
         fetchImpl: target.fetchImpl,
         getToken: target.getToken,
         invalidateToken: target.invalidateToken,

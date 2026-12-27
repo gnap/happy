@@ -57,6 +57,10 @@ export const HappyHarnessChatList = React.memo((props: {
     state: AgentApiSessionState;
     /** The composer's selected model; a failure card offers Switch when it differs. */
     modelMode?: { key: string; name: string } | null;
+    /** Read a child agent's transcript; tool detail routes carry this query parameter. */
+    subagentId?: string;
+    /** The sub-agent screen owns its header/meta band; do not reserve a stack header again. */
+    hideTopSpacer?: boolean;
     onScrollOffset?: (offset: number) => void;
     topExtra?: number;
 }) => {
@@ -275,6 +279,7 @@ export const HappyHarnessChatList = React.memo((props: {
                     row={item}
                     metadata={props.session.metadata}
                     sessionId={props.session.id}
+                    subagentId={props.subagentId}
                 />
             );
         }
@@ -353,8 +358,10 @@ export const HappyHarnessChatList = React.memo((props: {
     ), [liveRun, composerInset, props.session.agentState?.controlledByUser, props.state.bootstrap?.agent.updatedAt, pendingQuestions, props.session.id, liveLabel]);
 
     const listFooter = React.useMemo(() => (
-        <HappyHarnessListTop topExtra={props.topExtra} />
-    ), [props.topExtra]);
+        props.hideTopSpacer
+            ? <View style={{ height: props.topExtra ?? 0 }} />
+            : <HappyHarnessListTop topExtra={props.topExtra} />
+    ), [props.hideTopSpacer, props.topExtra]);
 
     return (
         <View style={styles.root} testID="happy-harness-transcript">
@@ -407,6 +414,7 @@ const HappyHarnessToolSection = React.memo((props: {
     row: HappyHarnessToolSectionRow;
     metadata: Session['metadata'];
     sessionId: string;
+    subagentId?: string;
 }) => {
     const { theme } = useUnistyles();
     const router = useRouter();
@@ -416,8 +424,8 @@ const HappyHarnessToolSection = React.memo((props: {
             router.push(`/session/${props.sessionId}/agent/${presentation.agentId}`);
             return;
         }
-        router.push(`/session/${props.sessionId}/message/${message.id}`);
-    }, [props.sessionId, router]);
+        router.push(`/session/${props.sessionId}/message/${message.id}${props.subagentId ? `?subagent=${encodeURIComponent(props.subagentId)}` : ''}`);
+    }, [props.sessionId, props.subagentId, router]);
     const renderTool = (message: HappyHarnessToolSectionRow['messages'][number]) => (
         supportsHappyHarnessPresentation(message.presentation)
             ? <HappyHarnessPresentationCard message={message} onPress={() => openTool(message)} />

@@ -285,3 +285,12 @@
     contextWindow 从 curated model 元数据读取。
   - 验证：App typecheck；full unit suite 1551 passed / 57 skipped；Web Happy Harness 5 cases 通过；CLI 4 个相关
     测试文件 130 passed / 1 skipped；iOS `happy-harness-transcript.yml` 回归通过。
+
+- 2026-12-27：Phase 3 子代理 transcript 接入 Agent API：
+  - CLI `/v0/agents/:id/bootstrap|messages?subagent=<id>` 支持读取 Happy Harness 子代理流；legacy log 投影按
+    subagent metadata 过滤，并生成与 live producer 一致的 `turn:<subagent>:<turn>` run id。
+  - App Agent API client/controller 增加 subagent query 支持；新增 `useHappyHarnessSubagentAgentApiState`
+    controller 生命周期 hook；子代理 screen 在 API available 时用新 `HappyHarnessChatList` 渲染（legacy 路径保留 fallback），
+    tool detail route 携带 `subagent` 查询并在子代理 store 中解析消息。子代理 live 事件不再混入主 transcript。
+  - 验证：App typecheck；App full unit 1552 passed / 57 skipped；happy-wire 35 tests；CLI 相关 4 文件 131 passed /
+    1 skipped；Web Happy Harness 5 cases 回归通过。

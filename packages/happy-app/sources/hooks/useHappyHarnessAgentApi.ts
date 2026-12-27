@@ -1,6 +1,8 @@
+import * as React from 'react';
 import { useSyncExternalStore } from 'react';
 import { sync } from '@/sync/sync';
 import type { AgentApiSessionState } from '@/sync/agentApi/store';
+import type { AgentApiSessionController } from '@/sync/agentApi/controller';
 
 /**
  * Subscribe to the Happy Harness Agent API store for one session.
@@ -16,4 +18,35 @@ export function useHappyHarnessAgentApiState(sessionId: string): AgentApiSession
         sync.getAgentApiSessionVersion,
     );
     return sync.getAgentApiSession(sessionId)?.store.getState() ?? null;
+}
+
+
+/**
+ * Subscribe to one child agent's Agent API store for the sub-agent transcript screen.
+ * The controller reuses the parent session path with `?subagent=...` and filters child events.
+ */
+export function useHappyHarnessSubagentAgentApiState(
+    sessionId: string | undefined,
+    subagentId: string | undefined,
+    enabled: boolean,
+): AgentApiSessionState | null {
+    const [controller, setController] = React.useState<AgentApiSessionController | null>(null);
+    const [, setTick] = React.useState(0);
+    React.useEffect(() => {
+        if (!sessionId || !subagentId || !enabled) {
+            setController(null);
+            return;
+        }
+        const next = sync.createAgentApiSubagentController(sessionId, subagentId);
+        setController(next);
+        if (!next) return;
+        const unsubscribe = next.store.subscribe(() => setTick((value) => value + 1));
+        void next.start();
+        return () => {
+            unsubscribe();
+            next.stop();
+            setController((current) => current === next ? null : current);
+        };
+    }, [sessionId, subagentId, enabled]);
+    return controller?.store.getState() ?? null;
 }

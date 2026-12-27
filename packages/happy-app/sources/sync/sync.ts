@@ -73,7 +73,7 @@ import type { ChannelReason } from './channels/types';
 import { FetchSlots } from './fetchSlots';
 import { DaemonConnections, type DaemonTarget } from './lan/daemonConnections';
 import { AgentWireConnections, type AgentWireTarget } from './lan/agentWireConnections';
-import { AgentApiSessions, type AgentApiTarget, type AgentApiSessionController } from './agentApi/controller';
+import { AgentApiSessions, AgentApiSessionController, type AgentApiTarget } from './agentApi/controller';
 import { daemonPayloadSessionId, type AgentWireFetch, type AgentWireReady } from './lan/agentwire';
 import { carryOlderThanPage, daemonWindowEdges, judgeDaemonPage, judgeStaleAnchor, pageMovedTheLog, planDaemonRead } from './lan/windowPlan';
 import type { DaemonRoute, LanSessionLogEntry, LanSessionSummary, LanSubagentSummary, SessionChannel } from './lan/types';
@@ -10617,6 +10617,25 @@ class Sync {
      */
     getAgentApiSession(sessionId: string): AgentApiSessionController | undefined {
         return this.agentApi.get(sessionId);
+    }
+
+    /** Create a short-lived controller for one Happy Harness child agent transcript view. */
+    createAgentApiSubagentController(
+        sessionId: string,
+        subagentId: string,
+    ): AgentApiSessionController | null {
+        const target = this.agentWireTargetFor(sessionId);
+        if (!target) return null;
+        return new AgentApiSessionController({
+            sessionId: target.sessionId,
+            subagentId,
+            baseUrl: target.baseUrl,
+            machineKey: target.machineKey,
+            fetchImpl: agentWireStreamingFetch(),
+            getToken: getLanCredential,
+            invalidateToken: invalidateLanCredential,
+            clientVersion: lanClientVersion(),
+        });
     }
 
     /** Hook into Agent API controller/store changes for the Happy Harness transcript. */

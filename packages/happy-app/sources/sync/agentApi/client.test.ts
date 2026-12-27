@@ -116,6 +116,34 @@ describe('HappyAgentApiClient', () => {
         await expect(malformed.client.health()).rejects.toMatchObject({ code: 'invalid' });
     });
 
+    it('reads a child agent snapshot with the subagent query parameter', async () => {
+        const calls: string[] = [];
+        const fetchImpl = vi.fn(async (url: string) => {
+            calls.push(url);
+            if (url.includes('/bootstrap')) {
+                return new Response(JSON.stringify({
+                    agent: { id: 'child-1', workspaceId: '/work/repo', parentAgentId: 'agent-1', status: 'working' },
+                    mode,
+                    draft: null,
+                    pending: [],
+                    subagents: [],
+                    context: null,
+                    slashCommands: [],
+                    questions: [],
+                }), { status: 200 });
+            }
+            return new Response(JSON.stringify({ runs: [], hasMore: false }), { status: 200 });
+        }) as unknown as AgentApiFetch;
+        const { client } = makeClient(fetchImpl, { subagentId: 'child-1' });
+        const bootstrap = await client.bootstrap('agent-1');
+        expect(bootstrap.agent.id).toBe('child-1');
+        await client.messages('agent-1', { limit: 20 });
+        expect(calls).toEqual([
+            'http://10.0.0.2:55673/v0/agents/agent-1/bootstrap?subagent=child-1',
+            'http://10.0.0.2:55673/v0/agents/agent-1/messages?limit=20&subagent=child-1',
+        ]);
+    });
+
     it('answers a pending question with questionId and answers', async () => {
         const calls: Array<{ url: string; init?: RequestInit }> = [];
         const fetchImpl = vi.fn(async (url: string, init?: RequestInit) => {

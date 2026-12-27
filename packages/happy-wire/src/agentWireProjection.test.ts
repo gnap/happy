@@ -99,4 +99,29 @@ describe('projectLegacySessionToAgentWire', () => {
         expect(content[1]).toMatchObject({ type: 'image', mimeType: 'image/png', data: 'YWJj' });
         expect(content[2]).toMatchObject({ type: 'file', name: 'notes.pdf', mimeType: 'application/pdf' });
     });
+
+    it('projects a child subagent stream with the same run id shape as live events', () => {
+        const runs = projectLegacySessionToAgentWire([
+            {
+                id: 'p1', at: 90,
+                body: { role: 'session', content: envelope('p1', 90, 'agent', { t: 'turn-start' }, 't1') },
+            },
+            {
+                id: 'c1', at: 100,
+                body: { role: 'session', content: { ...envelope('c1', 100, 'agent', { t: 'turn-start' }, 't1'), subagent: 'child-1' } },
+            },
+            {
+                id: 'c2', at: 101,
+                body: { role: 'session', content: { ...envelope('c2', 101, 'agent', { t: 'text', text: 'child' }, 't1'), subagent: 'child-1' } },
+            },
+            {
+                id: 'c3', at: 102,
+                body: { role: 'session', content: { ...envelope('c3', 102, 'agent', { t: 'turn-end', status: 'completed' }, 't1'), subagent: 'child-1' } },
+            },
+        ], { subagent: 'child-1' });
+        expect(runs).toHaveLength(1);
+        expect(runs[0]).toMatchObject({ id: 'turn:child-1:t1', status: 'completed' });
+        expect(runs[0]!.messages?.[0]).toMatchObject({ role: 'agent' });
+        expect(runs[0]!.messages?.[0]?.content[0]).toEqual({ type: 'text', text: 'child' });
+    });
 });
