@@ -1,0 +1,42 @@
+appId: ${APP_ID}
+---
+# Pending Agent API tool approval card on the native iOS lane.
+- stopApp
+- launchApp:
+    stopApp: true
+- extendedWaitUntil:
+    visible:
+      id: "home-settings"
+    timeout: 120000
+- tapOn:
+    id: "home-settings"
+- scrollUntilVisible:
+    element:
+      id: "settings-developer-tools"
+    direction: DOWN
+    timeout: 60000
+- tapOn:
+    id: "settings-developer-tools"
+- scrollUntilVisible:
+    element:
+      id: "dev-happy-harness-permission"
+    direction: DOWN
+    timeout: 60000
+    centerElement: true
+- tapOn:
+    id: "dev-happy-harness-permission"
+- extendedWaitUntil:
+    visible:
+      id: "happy-harness-question-permission-call"
+    timeout: 30000
+- waitForAnimationToEnd
+- assertVisible:
+    id: "happy-harness-question-option-permission-0"
+- assertVisible:
+    id: "happy-harness-question-option-permission-1"
+- tapOn:
+    id: "happy-harness-question-option-permission-1"
+- assertVisible:
+    id: "happy-harness-question-submit"
+- takeScreenshot: "happy-harness-permission"
+- tapOn: "Back|返回"

@@ -1586,6 +1586,20 @@ test('Happy Harness transcript renders a pending Agent API question card', async
     await screenshot(page, 'happy-harness-question');
 });
 
+test('Happy Harness transcript renders a pending tool permission question card', async ({ context, page }) => {
+    await seedIsolatedAuth(context);
+    await page.goto('/dev/happy-harness-transcript?permission=1');
+    await expect(page.getByTestId('happy-harness-transcript')).toBeVisible({ timeout: 60_000 });
+    const card = page.getByTestId('happy-harness-question-permission-call');
+    await expect(card).toBeVisible();
+    await expect(card).toContainText('permission required');
+    await expect(card).toContainText('npm test');
+    await expect(card).toContainText("Yes, don't ask again for this tool");
+    await page.getByTestId('happy-harness-question-option-permission-1').click();
+    await expect(page.getByTestId('happy-harness-question-submit')).toBeVisible();
+    await screenshot(page, 'happy-harness-permission');
+});
+
 test('the isolated context can open a dev page', async ({ context, page }) => {
     await seedIsolatedAuth(context);
     await page.goto('/dev/timeline-demo');

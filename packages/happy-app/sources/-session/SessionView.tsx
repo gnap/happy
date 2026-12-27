@@ -724,13 +724,13 @@ function SessionViewLoaded({ sessionId, session, activityInRail, onOpenActivity,
     const isAcknowledged = machineId && acknowledgedCliVersions[machineId] === cliVersion;
     const shouldShowCliWarning = isCliOutdated && !isAcknowledged;
     const flavor = session.metadata?.flavor;
-    const legacyHarnessRequests = Object.values(session.agentState?.requests ?? {});
-    const isQuestionRequest = (tool: string | undefined) =>
-        tool === 'AskUserQuestion' || tool === 'request_user_input' || tool === 'ask_user_question';
-    const hasNonQuestionLegacyRequest = legacyHarnessRequests.some((request) => !isQuestionRequest(request.tool));
-    const hasLegacyQuestionWithoutApi = legacyHarnessRequests.some((request) => isQuestionRequest(request.tool))
-        && !Object.values(happyHarnessAgentApi?.questions ?? {}).some((question) => question.status === 'pending');
-    const hasLegacyHarnessInteraction = hasNonQuestionLegacyRequest || hasLegacyQuestionWithoutApi;
+    const pendingApiQuestionIds = new Set(
+        Object.values(happyHarnessAgentApi?.questions ?? {})
+            .filter((question) => question.status === 'pending')
+            .map((question) => question.id),
+    );
+    const hasLegacyHarnessInteraction = Object.entries(session.agentState?.requests ?? {})
+        .some(([id]) => !pendingApiQuestionIds.has(id));
     const useHappyHarnessTranscript = flavor === 'happy-agent'
         && happyHarnessAgentApi?.availability === 'available'
         && happyHarnessAgentApi.bootstrap !== null

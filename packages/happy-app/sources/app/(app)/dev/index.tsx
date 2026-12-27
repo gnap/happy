@@ -520,6 +520,13 @@ export default function DevScreen() {
                     testID="dev-happy-harness-question"
                 />
                 <Item
+                    title="Happy Harness Permission"
+                    subtitle="Pending Agent API tool approval card"
+                    icon={<Ionicons name="shield-checkmark-outline" size={28} color="#5856D6" />}
+                    onPress={() => router.push('/dev/happy-harness-transcript?permission=1')}
+                    testID="dev-happy-harness-permission"
+                />
+                <Item
                     title="Streaming Fixture"
                     subtitle="Streamed chunks merge into one bubble; reset replaces tentative text"
                     icon={<Ionicons name="pulse-outline" size={28} color="#007AFF" />}

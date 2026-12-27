@@ -373,6 +373,36 @@ const questionState: AgentApiSessionState = {
     },
 };
 
+const permissionState: AgentApiSessionState = {
+    ...questionState,
+    sessionId: 'happy-harness-permission',
+    bootstrap: {
+        ...questionState.bootstrap!,
+        agent: { ...questionState.bootstrap!.agent, id: 'happy-harness-permission', pendingQuestionId: 'permission-call' },
+    },
+    questions: {
+        'permission-call': {
+            id: 'permission-call',
+            agentId: 'happy-harness-permission',
+            runId: 'turn:question',
+            status: 'pending',
+            permission: { toolName: 'bash', input: { command: 'npm test' } },
+            questions: [{
+                id: 'permission',
+                header: 'bash',
+                question: 'npm test',
+                multiSelect: false,
+                options: [
+                    { label: 'Allow' },
+                    { label: 'Allow for session' },
+                    { label: 'Deny' },
+                ],
+            }],
+            answers: null,
+        },
+    },
+};
+
 const session: Session = {
     id: 'happy-harness-fixture',
     seq: 5,
@@ -391,10 +421,11 @@ const session: Session = {
 
 export default React.memo(function HappyHarnessTranscriptFixture() {
     const { theme } = useUnistyles();
-    const { presentations, failure, question } = useLocalSearchParams<{
+    const { presentations, failure, question, permission } = useLocalSearchParams<{
         presentations?: string;
         failure?: string;
         question?: string;
+        permission?: string;
     }>();
     const fixtureState = presentations === '1'
         ? presentationsState
@@ -402,7 +433,9 @@ export default React.memo(function HappyHarnessTranscriptFixture() {
             ? failureState
             : question === '1'
                 ? questionState
-                : state;
+                : permission === '1'
+                    ? permissionState
+                    : state;
     const fixtureSession = presentations === '1'
         ? {
             ...session,
@@ -430,7 +463,16 @@ export default React.memo(function HappyHarnessTranscriptFixture() {
                     thinkingAt: now - 3_000,
                     metadata: { ...session.metadata, flavor: 'happy-agent' } as Session['metadata'],
                 }
-                : session;
+                : permission === '1'
+                    ? {
+                        ...session,
+                        id: 'happy-harness-permission',
+                        seq: 2,
+                        thinking: true,
+                        thinkingAt: now - 3_000,
+                        metadata: { ...session.metadata, flavor: 'happy-agent' } as Session['metadata'],
+                    }
+                    : session;
     return (
         <View style={{ flex: 1, backgroundColor: theme.colors.surface }}>
             <HappyHarnessChatList session={fixtureSession} state={fixtureState} />

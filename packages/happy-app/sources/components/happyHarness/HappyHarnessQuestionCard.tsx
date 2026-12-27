@@ -4,6 +4,7 @@ import { Ionicons } from '@expo/vector-icons';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import type { AgentWireQuestion } from '@slopus/happy-wire';
 import { sync } from '@/sync/sync';
+import { storage } from '@/sync/storage';
 import { Typography } from '@/constants/Typography';
 import { t } from '@/text';
 
@@ -13,6 +14,18 @@ import { t } from '@/text';
  * Selections are submitted through the session's Agent API controller; the CLI resolves the
  * question through its permission handler and emits `question.updated`, closing the card.
  */
+function questionOptionLabel(label: string, isPermission: boolean): string {
+    if (!isPermission) return label;
+    switch (label) {
+        case 'Allow': return t('common.yes');
+        case 'Allow for session': return t('claude.permissions.yesForTool');
+        case 'Allow all edits': return t('claude.permissions.yesAllowAllEdits');
+        case 'Allow everything': return t('claude.permissions.yesAllowEverything');
+        case 'Deny': return t('claude.permissions.noTellClaude');
+        default: return label;
+    }
+}
+
 export const HappyHarnessQuestionCard = React.memo(function HappyHarnessQuestionCard(props: {
     question: AgentWireQuestion;
     sessionId: string;
@@ -31,6 +44,7 @@ export const HappyHarnessQuestionCard = React.memo(function HappyHarnessQuestion
     const [error, setError] = React.useState<string | null>(null);
     const pending = props.question.status === 'pending';
     const answered = props.question.status === 'answered';
+    const isPermission = !!props.question.permission;
 
     const toggleOption = React.useCallback((promptId: string, label: string, multiSelect: boolean) => {
         if (!pending || submitting) return;
@@ -45,6 +59,7 @@ export const HappyHarnessQuestionCard = React.memo(function HappyHarnessQuestion
 
     const allAnswered = props.question.questions.every((prompt) => {
         const options = prompt.options ?? [];
+        if (isPermission) return (selected[prompt.id]?.length ?? 0) > 0;
         if (options.length === 0) return (freeText[prompt.id] ?? '').trim().length > 0;
         return (selected[prompt.id]?.length ?? 0) > 0 || (freeText[prompt.id] ?? '').trim().length > 0;
     });
@@ -64,12 +79,20 @@ export const HappyHarnessQuestionCard = React.memo(function HappyHarnessQuestion
             const controller = sync.getAgentApiSession(props.sessionId);
             if (!controller) throw new Error('Agent API session is not available');
             await controller.answerQuestion(props.question.id, answers);
+            if (isPermission) {
+                const choice = answers.permission?.[0];
+                if (choice === 'Allow all edits') {
+                    storage.getState().updateSessionPermissionMode(props.sessionId, 'acceptEdits');
+                } else if (choice === 'Allow everything') {
+                    storage.getState().updateSessionPermissionMode(props.sessionId, 'bypassPermissions');
+                }
+            }
         } catch (submitError) {
             setError(submitError instanceof Error ? submitError.message : String(submitError));
         } finally {
             setSubmitting(false);
         }
-    }, [pending, allAnswered, submitting, props.question, props.sessionId, selected, freeText]);
+    }, [pending, allAnswered, submitting, props.question, props.sessionId, selected, freeText, isPermission]);
 
     if (!pending && !answered) return null;
 
@@ -81,9 +104,11 @@ export const HappyHarnessQuestionCard = React.memo(function HappyHarnessQuestion
             <View style={styles.titleRow}>
                 <Ionicons name="help-circle-outline" size={16} color={theme.colors.textSecondary} />
                 <Text style={[styles.title, { color: theme.colors.textSecondary }]}>
-                    {props.question.questions.length > 1
-                        ? t('tools.askUserQuestion.multipleQuestions', { count: props.question.questions.length })
-                        : t('tools.names.question')}
+                    {isPermission
+                        ? t('status.permissionRequired')
+                        : props.question.questions.length > 1
+                            ? t('tools.askUserQuestion.multipleQuestions', { count: props.question.questions.length })
+                            : t('tools.names.question')}
                 </Text>
                 {submitting && <ActivityIndicator size="small" color={theme.colors.textSecondary} />}
             </View>
@@ -97,9 +122,11 @@ export const HappyHarnessQuestionCard = React.memo(function HappyHarnessQuestion
                                 <Text style={[styles.headerChipText, { color: theme.colors.textSecondary }]}>{prompt.header}</Text>
                             </View>
                         )}
-                        <Text style={[styles.rule, { color: theme.colors.textSecondary }]}>
-                            {prompt.multiSelect ? t('tools.askUserQuestion.chooseAny') : t('tools.askUserQuestion.chooseOne')}
-                        </Text>
+                        {!isPermission && (
+                            <Text style={[styles.rule, { color: theme.colors.textSecondary }]}>
+                                {prompt.multiSelect ? t('tools.askUserQuestion.chooseAny') : t('tools.askUserQuestion.chooseOne')}
+                            </Text>
+                        )}
                         <Text style={[styles.promptText, { color: theme.colors.text }]}>{prompt.question}</Text>
                         {options.map((option, index) => {
                             const isSelected = chosen.includes(option.label);
@@ -131,7 +158,9 @@ export const HappyHarnessQuestionCard = React.memo(function HappyHarnessQuestion
                                             : <View style={[styles.radioDot, { backgroundColor: theme.colors.radio.dot }]} />)}
                                     </View>
                                     <View style={styles.optionText}>
-                                        <Text style={[styles.optionLabel, { color: theme.colors.text }]}>{option.label}</Text>
+                                        <Text style={[styles.optionLabel, { color: theme.colors.text }]}>
+                                            {questionOptionLabel(option.label, isPermission)}
+                                        </Text>
                                         {option.description ? (
                                             <Text style={[styles.optionDescription, { color: theme.colors.textSecondary }]}>{option.description}</Text>
                                         ) : null}
@@ -139,7 +168,7 @@ export const HappyHarnessQuestionCard = React.memo(function HappyHarnessQuestion
                                 </Pressable>
                             );
                         })}
-                        {pending && (
+                        {pending && !isPermission && (
                             <TextInput
                                 testID={`happy-harness-question-other-${prompt.id}`}
                                 value={freeText[prompt.id] ?? ''}
