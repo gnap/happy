@@ -6,6 +6,7 @@ import {
   type AgentWireContextUsage,
   type AgentWireMessagesResponse,
   type AgentWireMode,
+  type AgentWireQuestion,
   type AgentWireRun,
   type AgentWireSlashCommand,
   type LegacySessionProjectionEntry,
@@ -24,6 +25,8 @@ export type HappyHarnessAgentApiOptions = {
   getSubagents?: () => AgentWireAgent[];
   getContext?: () => AgentWireContextUsage | null;
   getSlashCommands?: () => AgentWireSlashCommand[];
+  getQuestions?: () => AgentWireQuestion[];
+  answerQuestion?: (questionId: string, answers: Record<string, string[]>) => Promise<AgentWireQuestion>;
   readEntries: () => Promise<LegacySessionProjectionEntry[]>;
   deliverUserMessage: (message: UserMessage) => Promise<void>;
   abort: () => Promise<void>;
@@ -149,6 +152,28 @@ function userMessageFromSendBody(input: unknown): UserMessage | null {
   };
 }
 
+function questionAnswerFromBody(input: unknown): { questionId: string; answers: Record<string, string[]> } | null {
+  const body = asRecord(input);
+  if (!body) return null;
+  const questionId = typeof body.questionId === 'string' && body.questionId.length > 0
+    ? body.questionId
+    : typeof body.id === 'string' && body.id.length > 0
+      ? body.id
+      : null;
+  const rawAnswers = asRecord(body.answers);
+  if (!questionId || !rawAnswers) return null;
+  const answers: Record<string, string[]> = {};
+  for (const [key, raw] of Object.entries(rawAnswers)) {
+    if (Array.isArray(raw)) {
+      const values = raw.filter((entry): entry is string => typeof entry === 'string');
+      if (values.length > 0) answers[key] = values;
+    } else if (typeof raw === 'string' && raw.length > 0) {
+      answers[key] = [raw];
+    }
+  }
+  return { questionId, answers };
+}
+
 function stripToolData(run: AgentWireRun): AgentWireRun {
   if (!run.messages) return run;
   return {
@@ -233,6 +258,26 @@ export class HappyHarnessAgentApi {
           return { ok: false, error: error instanceof Error ? error.message : String(error), reason: 'error' };
         }
       }
+      case 'answerQuestion': {
+        const parsed = questionAnswerFromBody(request.body);
+        if (!parsed) {
+          return { ok: false, error: 'answerQuestion requires questionId and answers', reason: 'invalid' };
+        }
+        if (!this.options.answerQuestion) {
+          return { ok: false, error: 'question answering is unavailable', reason: 'error' };
+        }
+        try {
+          const question = await this.options.answerQuestion(parsed.questionId, parsed.answers);
+          return { ok: true, result: { question } };
+        } catch (error) {
+          const message = error instanceof Error ? error.message : String(error);
+          return {
+            ok: false,
+            error: message,
+            reason: /not found|already resolved/i.test(message) ? 'absent' : 'error',
+          };
+        }
+      }
       case 'abort':
         try {
           await this.options.abort();
@@ -247,12 +292,14 @@ export class HappyHarnessAgentApi {
 
   private bootstrap(): AgentWireBootstrap {
     const now = this.now();
+    const questions = this.options.getQuestions?.() ?? [];
     const agent: AgentWireAgent = {
       id: this.options.sessionId,
       workspaceId: this.options.workspaceId,
       parentAgentId: null,
       title: this.options.getTitle?.() ?? null,
       status: this.options.isWorking() ? 'working' : 'idle',
+      pendingQuestionId: questions[0]?.id ?? null,
       canSendMessages: true,
       updatedAt: now,
     };
@@ -264,6 +311,7 @@ export class HappyHarnessAgentApi {
       subagents: this.options.getSubagents?.() ?? [],
       context: this.options.getContext?.() ?? null,
       slashCommands: this.options.getSlashCommands?.() ?? [],
+      questions,
     };
   }
 

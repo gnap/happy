@@ -1181,6 +1181,17 @@ export async function startLanServer(opts: LanServerOptions): Promise<LanServerH
     return reply.send(answer.result ?? {});
   });
 
+  app.post('/v0/agents/:agentId/question', { bodyLimit: AGENT_API_BODY_LIMIT_BYTES }, async (request, reply) => {
+    if (!requireToken(request)) {
+      return reply.code(401).send({ error: 'unauthorized' });
+    }
+    const { agentId } = request.params as { agentId: string };
+    const cursor = agentApiCursorFor(agentId);
+    const answer = await callAgentApi(agentId, { op: 'answerQuestion', body: request.body });
+    if (!answer.ok) return sendAgentApiFailure(reply, answer);
+    return reply.send(withAgentApiCursor(answer.result ?? {}, cursor));
+  });
+
   const sendAgentApiEventToSubscriber = (
     subscriber: AgentApiSseSubscriber,
     event: AgentApiBufferedEvent,

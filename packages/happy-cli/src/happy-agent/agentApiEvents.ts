@@ -3,6 +3,7 @@ import {
   type AgentWireEventEnvelope,
   type AgentWireKnownEvent,
   type AgentWireMessage,
+  type AgentWireQuestion,
   type AgentWireRun,
   type AgentWireToolCallBlock,
   type SessionEnvelope,
@@ -202,6 +203,21 @@ export class HappyHarnessAgentApiEventProducer {
   onAgentUpdated(changes: Record<string, unknown>): void {
     if (Object.keys(changes).length === 0) return;
     this.emitAgentUpdated(changes);
+  }
+
+  onQuestionCreated(question: AgentWireQuestion): void {
+    this.emit({ type: 'question.created', payload: { question } });
+    this.emitAgentUpdated({ pendingQuestionId: question.id });
+  }
+
+  onQuestionUpdated(
+    questionId: string,
+    changes: { status?: string; answers?: Record<string, string[]> | null },
+  ): void {
+    this.emit({ type: 'question.updated', payload: { questionId, changes } });
+    if (changes.status !== undefined && changes.status !== 'pending') {
+      this.emitAgentUpdated({ pendingQuestionId: null });
+    }
   }
 
   onUserMessage(message: UserMessage): void {

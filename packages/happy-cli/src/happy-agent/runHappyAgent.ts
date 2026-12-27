@@ -538,7 +538,16 @@ export async function runHappyAgent(opts: RunHappyAgentOptions): Promise<void> {
         },
     });
     session = initialSession;
-    permissionHandler = new HappyAgentPermissionHandler(session);
+    agentApiEvents = new HappyHarnessAgentApiEventProducer({
+        sessionId: session.sessionId,
+        emit: (event) => {
+            forwardAgentApiEventToDaemon(event as unknown as Record<string, unknown>);
+        },
+    });
+    permissionHandler = new HappyAgentPermissionHandler(session, {
+        onQuestion: (question) => agentApiEvents?.onQuestionCreated(question),
+        onQuestionUpdated: (questionId, changes) => agentApiEvents?.onQuestionUpdated(questionId, changes),
+    });
 
     const persistedSubagents = session.getAgentState()?.subagents;
     if (persistedSubagents && persistedSubagents.length > 0) {
@@ -1560,12 +1569,6 @@ export async function runHappyAgent(opts: RunHappyAgentOptions): Promise<void> {
             .catch((error) => logger.warn(`[happy-agent] message delivery failed: ${errorMessage(error)}`));
     };
     session.onUserMessage(userMessageHandler);
-    agentApiEvents = new HappyHarnessAgentApiEventProducer({
-        sessionId: session.sessionId,
-        emit: (event) => {
-            forwardAgentApiEventToDaemon(event as unknown as Record<string, unknown>);
-        },
-    });
     const happyHarnessAgentApi = new HappyHarnessAgentApi({
         sessionId: session.sessionId,
         workspaceId: metadata.path,
@@ -1588,6 +1591,11 @@ export async function runHappyAgent(opts: RunHappyAgentOptions): Promise<void> {
         })),
         getContext: () => null,
         getSlashCommands: () => [],
+        getQuestions: () => permissionHandler?.getPendingQuestions() ?? [],
+        answerQuestion: async (questionId, answers) => {
+            if (!permissionHandler) throw new Error('question answering is unavailable');
+            return await permissionHandler.answerQuestion(questionId, answers);
+        },
         readEntries: () => readLegacyAgentProjectionEntries({
             tag: sessionTag,
             site: settings.machineId,

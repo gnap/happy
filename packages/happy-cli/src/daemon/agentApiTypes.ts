@@ -3,6 +3,7 @@ export type AgentApiRequest =
   | { op: 'bootstrap' }
   | { op: 'messages'; before?: string; after?: string; limit?: number; omitToolData?: boolean }
   | { op: 'send'; body: unknown }
+  | { op: 'answerQuestion'; body: unknown }
   | { op: 'abort' };
 
 export type AgentApiResponse =

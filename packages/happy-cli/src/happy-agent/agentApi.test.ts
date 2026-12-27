@@ -151,6 +151,48 @@ describe('HappyHarnessAgentApi', () => {
         });
     });
 
+    it('serves pending questions in bootstrap and answers them through the question op', async () => {
+        const question = {
+            id: 'q1',
+            status: 'pending',
+            questions: [{
+                id: 'q0',
+                header: 'Reviewer',
+                question: 'Who should review?',
+                multiSelect: false,
+                options: [{ label: 'Steve' }],
+            }],
+            answers: null,
+        };
+        const answerQuestion = vi.fn(async (questionId: string, answers: Record<string, string[]>) => ({
+            ...question,
+            status: 'answered',
+            answers: { [questionId]: ['Steve'], ...answers },
+        }));
+        const { api } = makeApi({
+            getQuestions: () => [question],
+            answerQuestion,
+        });
+        const bootstrap = await api.handle({ op: 'bootstrap' });
+        expect(bootstrap.ok).toBe(true);
+        if (!bootstrap.ok) return;
+        expect((bootstrap.result as any).questions).toEqual([question]);
+
+        const answer = await api.handle({
+            op: 'answerQuestion',
+            body: { questionId: 'q1', answers: { q0: ['Steve'] } },
+        });
+        expect(answer.ok).toBe(true);
+        expect(answerQuestion).toHaveBeenCalledWith('q1', { q0: ['Steve'] });
+        if (answer.ok) {
+            expect((answer.result as any).question).toMatchObject({ id: 'q1', status: 'answered' });
+        }
+        expect(await api.handle({ op: 'answerQuestion', body: {} })).toMatchObject({
+            ok: false,
+            reason: 'invalid',
+        });
+    });
+
     it('rejects empty sends and forwards abort', async () => {
         const { api, abort } = makeApi();
         const empty = await api.handle({ op: 'send', body: {} });

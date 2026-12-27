@@ -2267,6 +2267,7 @@ describe('lanServer Happy Harness Agent API', () => {
             if (request.op === 'bootstrap') return { ok: true, result: { agent: { id: sessionId, workspaceId: '/work/happy', status: 'working' } } };
             if (request.op === 'messages') return { ok: true, result: { runs: [], hasMore: false } };
             if (request.op === 'send') return { ok: true, result: {} };
+            if (request.op === 'answerQuestion') return { ok: true, result: { question: { id: 'q1', status: 'answered' } } };
             if (request.op === 'abort') return { ok: true, result: {} };
             return { ok: false, error: 'bad op', reason: 'invalid' };
         };
@@ -2282,6 +2283,14 @@ describe('lanServer Happy Harness Agent API', () => {
                 body: JSON.stringify({ text: 'hello' }),
             });
             expect(send.status).toBe(200);
+            const question = await fetch(url('/v0/agents/happy-1/question'), {
+                ...authorized(token),
+                method: 'POST',
+                headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' },
+                body: JSON.stringify({ questionId: 'q1', answers: { q0: ['Steve'] } }),
+            });
+            expect(question.status).toBe(200);
+            expect(await question.json()).toMatchObject({ question: { id: 'q1', status: 'answered' } });
             const abort = await fetch(url('/v0/agents/happy-1/abort'), {
                 ...authorized(token),
                 method: 'POST',
@@ -2291,6 +2300,7 @@ describe('lanServer Happy Harness Agent API', () => {
                 { op: 'bootstrap' },
                 { op: 'messages', limit: 10 },
                 { op: 'send', body: { text: 'hello' } },
+                { op: 'answerQuestion', body: { questionId: 'q1', answers: { q0: ['Steve'] } } },
                 { op: 'abort' },
             ]);
             expect(calls.every((call) => call.sessionId === 'happy-1')).toBe(true);

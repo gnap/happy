@@ -83,69 +83,82 @@ export abstract class BasePermissionHandler {
         this.session.rpcHandlerManager.registerHandler<PermissionResponse, void>(
             'permission',
             async (response) => {
-                const pending = this.pendingRequests.get(response.id);
-                if (!pending) {
-                    logger.debug(`${this.getLogPrefix()} Permission request not found or already resolved`);
-                    return;
-                }
-
-                // Remove from pending
-                this.pendingRequests.delete(response.id);
-
-                // Resolve the permission request
-                const result: PermissionResult = response.approved
-                    ? {
-                        decision: response.decision === 'approved_for_session' ? 'approved_for_session' : 'approved',
-                        ...(response.updatedInput ? { updatedInput: response.updatedInput } : {}),
-                    }
-                    : { decision: response.decision === 'denied' ? 'denied' : 'abort' };
-
-                pending.resolve(result);
-
-                // Emit permission-result as a replayable session protocol envelope.
-                // This embeds the permission decision into the message stream so the
-                // App reducer can replay it from cached messages rather than relying
-                // solely on agentState.completedRequests.
-                this.session.sendSessionProtocolMessage(
-                    createEnvelope('agent', {
-                        t: 'permission-result',
-                        call: response.id,
-                        status: response.approved ? 'approved' : 'denied',
-                        decision: result.decision,
-                        ...(response.mode ? { mode: response.mode } : {}),
-                        ...(response.allowTools ? { allowedTools: response.allowTools } : {}),
-                        ...(response.reason ? { reason: response.reason } : {}),
-                        ...(response.updatedInput ? { updatedInput: response.updatedInput } : {}),
-                    }),
-                );
-
-                // Move request to completed in agent state, trimmed to last 20.
-                this.session.updateAgentState((currentState) => {
-                    const request = currentState.requests?.[response.id];
-                    if (!request) return currentState;
-
-                    const { [response.id]: _, ...remainingRequests } = currentState.requests || {};
-
-                    const entries = Object.entries({ ...currentState.completedRequests, [response.id]: {
-                        ...request,
-                        completedAt: Date.now(),
-                        status: response.approved ? 'approved' as const : 'denied' as const,
-                        decision: result.decision,
-                        updatedInput: response.updatedInput,
-                    } }).slice(-20);
-
-                    let res = {
-                        ...currentState,
-                        requests: remainingRequests,
-                        completedRequests: Object.fromEntries(entries),
-                    } satisfies AgentState;
-                    return res;
-                });
-
-                logger.debug(`${this.getLogPrefix()} Permission ${response.approved ? 'approved' : 'denied'} for ${pending.toolName}`);
+                await this.handlePermissionResponse(response);
             }
         );
     }
+
+    /**
+     * Resolve one pending permission request. The RPC path and the Happy Harness Agent API
+     * answer endpoint both use this so state updates and replayable envelopes stay identical.
+     */
+    protected async handlePermissionResponse(response: PermissionResponse): Promise<boolean> {
+        const pending = this.pendingRequests.get(response.id);
+        if (!pending) {
+            logger.debug(`${this.getLogPrefix()} Permission request not found or already resolved`);
+            return false;
+        }
+
+        // Remove from pending
+        this.pendingRequests.delete(response.id);
+
+        // Resolve the permission request
+        const result: PermissionResult = response.approved
+            ? {
+                decision: response.decision === 'approved_for_session' ? 'approved_for_session' : 'approved',
+                ...(response.updatedInput ? { updatedInput: response.updatedInput } : {}),
+            }
+            : { decision: response.decision === 'denied' ? 'denied' : 'abort' };
+
+        pending.resolve(result);
+
+        // Emit permission-result as a replayable session protocol envelope.
+        // This embeds the permission decision into the message stream so the
+        // App reducer can replay it from cached messages rather than relying
+        // solely on agentState.completedRequests.
+        this.session.sendSessionProtocolMessage(
+            createEnvelope('agent', {
+                t: 'permission-result',
+                call: response.id,
+                status: response.approved ? 'approved' : 'denied',
+                decision: result.decision,
+                ...(response.mode ? { mode: response.mode } : {}),
+                ...(response.allowTools ? { allowedTools: response.allowTools } : {}),
+                ...(response.reason ? { reason: response.reason } : {}),
+                ...(response.updatedInput ? { updatedInput: response.updatedInput } : {}),
+            }),
+        );
+
+        // Move request to completed in agent state, trimmed to last 20.
+        this.session.updateAgentState((currentState) => {
+            const request = currentState.requests?.[response.id];
+            if (!request) return currentState;
+
+            const { [response.id]: _, ...remainingRequests } = currentState.requests || {};
+
+            const entries = Object.entries({ ...currentState.completedRequests, [response.id]: {
+                ...request,
+                completedAt: Date.now(),
+                status: response.approved ? 'approved' as const : 'denied' as const,
+                decision: result.decision,
+                updatedInput: response.updatedInput,
+            } }).slice(-20);
+
+            let res = {
+                ...currentState,
+                requests: remainingRequests,
+                completedRequests: Object.fromEntries(entries),
+            } satisfies AgentState;
+            return res;
+        });
+
+        logger.debug(`${this.getLogPrefix()} Permission ${response.approved ? 'approved' : 'denied'} for ${pending.toolName}`);
+        this.onPermissionResolved(response);
+        return true;
+    }
+
+    /** Called after a pending request settles (approved or denied), on either answer path. */
+    protected onPermissionResolved(_response: PermissionResponse): void {}
 
     /**
      * Add a pending request to the agent state.
