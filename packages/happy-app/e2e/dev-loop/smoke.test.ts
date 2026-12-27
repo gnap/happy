@@ -2448,6 +2448,19 @@ test('ExitPlanMode permissions offer allow everything', async ({ context, page }
     await screenshot(page, 'exit-plan-permissions');
 });
 
+test('CodexPatch list-form changes render per-file diffs', async ({ context, page }) => {
+    await page.setViewportSize({ width: 1400, height: 900 });
+    await seedIsolatedAuth(context);
+
+    await page.goto('/dev/tool-detail?kind=codex-patch-list');
+    await expect(page.getByTestId('apply-patch-full')).toBeVisible({ timeout: 60_000 });
+    await expect(page.getByTestId('apply-patch-file-0')).toContainText('a.ts');
+    await expect(page.getByTestId('apply-patch-diff-0')).toContainText('new');
+    await expect(page.getByTestId('apply-patch-file-1')).toContainText('b.ts');
+    await expect(page.getByTestId('tool-full-outcome-output')).toContainText('Done');
+    await screenshot(page, 'tool-detail-web-codex-patch-list');
+});
+
 test('a failed diff detail shows its error below the diff', async ({ context, page }) => {
     await page.setViewportSize({ width: 1400, height: 900 });
     await seedIsolatedAuth(context);
