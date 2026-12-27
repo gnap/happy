@@ -134,7 +134,7 @@ export default React.memo(function HappyHarnessToolDetailFixture() {
                     <Pressable
                         key={item.id}
                         testID={`happy-harness-tool-detail-case-${item.id}`}
-                        onPress={() => router.push(`/dev/happy-harness-tool-detail?case=${item.id}`)}
+                        onPress={() => router.push((`/dev/happy-harness-tool-detail?case=${item.id}`) as any)}
                         accessibilityRole="button"
                         accessibilityState={{ selected: item.id === current.id }}
                         style={{

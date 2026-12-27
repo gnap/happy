@@ -516,7 +516,7 @@ export default function DevScreen() {
                     title="Happy Harness Tool Detail"
                     subtitle="ToolWords rows and ToolDetail screens for untyped calls"
                     icon={<Ionicons name="construct-outline" size={28} color="#5856D6" />}
-                    onPress={() => router.push('/dev/happy-harness-tool-detail')}
+                    onPress={() => router.push('/dev/happy-harness-tool-detail' as any)}
                     testID="dev-happy-harness-tool-detail"
                 />
                 <Item
